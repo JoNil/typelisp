@@ -2422,9 +2422,8 @@
   (storage-roots (__tl_dyn-array i64))
   (storage-root-kinds (__tl_dyn-array i64))
   (storage-root-names (__tl_dyn-array i64))
-  ;; Root -> bit 0 once a Copy value read out of it stayed in place
-  ;; (`lower-state-storage-lend!`), bit 1 while a tail call forwards it
-  ;; (`lower-tail-call-forward-roots!`).
+  ;; Root -> 1 once a Copy value read out of it stayed in place
+  ;; (`lower-state-storage-lend!`).
   (storage-root-lent (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
   (storage-raw-views (__tl_dyn-array i64))
@@ -14758,14 +14757,6 @@
       (& (__tl-project-field (__tl-box-place d) storage-root-lent))
       r)))
 
-(define (lower-state-storage-lent-set! [s : LowerState] [r : i64] [lent : i64]) : unit
-  (let
-    [d (lower-state-box s)]
-    (lower-state-dense-set!
-      (&mut (__tl-project-field (__tl-box-place d) storage-root-lent))
-      r
-      lent)))
-
 ;; Record that a Copy value of type `ty` read out of the storage `value` points
 ;; into stays there while other code runs.
 (define (lower-state-storage-lend!
@@ -14779,15 +14770,17 @@
         [root : i64 (lower-state-storage-root s id)]
         (when
           (and (>= root 0) (lower-type-copyable-borrowed? ctx ty))
-          (lower-state-storage-lent-set!
-            s
-            root
-            (bit-or (lower-state-storage-lent s root) 1))))]
+          (let
+            [d (lower-state-box s)]
+            (lower-state-dense-set!
+              (&mut (__tl-project-field (__tl-box-place d) storage-root-lent))
+              root
+              1))))]
     [_ unit]))
 
 ;; Whether moving a value of type `ty` out of `root` must leave the storage
-;; behind: an earlier Copy read still uses it, and the move is not the tail call
-;; that ends this activation and its reads.
+;; behind: an earlier Copy read still uses it. The operand of a tail call never
+;; asks (`LowerSnapshotMode`): the call ends this activation and its reads.
 (define (lower-storage-lent-move?
   [ctx : tc_core.TcContext]
   [s : LowerState]
@@ -28617,8 +28610,15 @@
     0
     (lower_arg_writeback_vec.new)))
 
+;; What the operands are for. A tail call's callee runs after this frame is
+;; gone, so a copy in the frame would be gone too. `lower-tail-call-unsafe-args?`
+;; has admitted a memory-class operand only as the bare name of an unwritten
+;; by-value parameter: its incoming storage is passed on, lent or not, because
+;; no read of this activation is left. This holds for the operands themselves;
+;; a call nested in one has a mode of its own.
 (defenum LowerSnapshotMode
   (Call)
+  (TailCall)
   (ExistingDestination)
   (FreshDestination))
 
@@ -29204,7 +29204,26 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 false false))
+  (lower-args-as-at scope state args types (Call)))
+
+(define (lower-tail-call-args
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [args : (& args ast.AstExprList)]
+  [func-ty : ast.AstType]) : ResultLowerArgs
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type scope.ctx func-ty))
+    [(Func param-types _)
+      (lower-args-as-at
+        scope
+        state
+        args
+        (&
+          (tc_core.tc-resolve-type-list
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types)))
+        (TailCall))]
+    [_ (lower-args scope state (deref args))]))
 
 ;; Every constructor operand must be a value before destination writes start.
 ;; The last memory aggregate may alias an earlier destination field too; a
@@ -29214,7 +29233,7 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 true false))
+  (lower-args-as-at scope state args types (ExistingDestination)))
 
 ;; A constructor whose destination is reserved after its operands are
 ;; evaluated: no operand can alias that fresh storage, so an operand needs a
@@ -29225,18 +29244,14 @@
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& ast.AstTypeList)]) : ResultLowerArgs
-  (lower-args-as-at scope state (& args) types 0 true true))
+  (lower-args-as-at scope state args types (FreshDestination)))
 
-;; `writes` is the `lower-operand-snapshot` status of the arguments from
-;; `index` on.
 (define (lower-args-as-at
   [scope : LowerExprScope]
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
-  [index : i64]
-  [snapshot-final? : bool]
-  [fresh-destination? : bool]) : ResultLowerArgs
+  [snapshot-mode : LowerSnapshotMode]) : ResultLowerArgs
   (let
     [wb : lower_arg_writeback_vec.Vec (lower_arg_writeback_vec.with-capacity 0)]
     (lower-typed-args-as-at
@@ -29244,13 +29259,9 @@
       state
       args
       types
-      index
+      0
       false
-      (if snapshot-final?
-        (if fresh-destination?
-          (FreshDestination)
-          (ExistingDestination))
-        (Call))
+      snapshot-mode
       (&mut wb))))
 
 ;; Mutable-reference formals need call-aware lowering for writebacks.
@@ -38864,24 +38875,6 @@
                 (lower-state-emit-at-id ctx allocated instr origin)
                 (Var var-id)
                 result-ty)))])]))
-
-(define (lower-indirect-call-args
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [args : ast.AstExprList]
-  [func-ty : ast.AstType]) : ResultLowerArgs
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type scope.ctx func-ty))
-    [(Func param-types _)
-      (lower-args-as
-        scope
-        state
-        args
-        (&
-          (tc_core.tc-resolve-type-list
-            scope.ctx
-            (tc_core.tc-context-type-list scope.ctx param-types))))]
-    [_ (lower-args scope state args)]))
 
 (define (lower-indirect-call-args-with-writebacks
   [scope : LowerExprScope]
@@ -71549,22 +71542,10 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name : i64]
-  [args : ast.AstExprList]) : ResultLowerArgs
+  [args : (& ast.AstExprList)]) : ResultLowerArgs
   (match (lower-scope-lookup-type-id scope state name)
-    [(Ok fn-ty)
-      (match (tc_core.tc-type-strip-region
-        (tc_core.tc-resolve-type scope.ctx fn-ty))
-        [(Func param-types _)
-          (lower-args-as
-            scope
-            state
-            args
-            (&
-              (tc_core.tc-resolve-type-list
-                scope.ctx
-                (tc_core.tc-context-type-list scope.ctx param-types))))]
-        [_ (lower-args scope state args)])]
-    [(Err _) (lower-args scope state args)]))
+    [(Ok fn-ty) (lower-tail-call-args scope state args fn-ty)]
+    [(Err _) (lower-args scope state (deref args))]))
 
 (define (lower-tail-call-indirect-supported?
   [scope : LowerExprScope]
@@ -71641,18 +71622,12 @@
                     (& args)))])]
           (match captured-func
             [(Expr func-state func-value lowered-func-ty)
-              (lower-tail-call-forward-roots! scope func-state (& args) true)
-              (match (lower-indirect-call-args
+              (match (lower-tail-call-args
                 scope
                 func-state
-                args
+                (& args)
                 lowered-func-ty)
                 [(Ok args-state values)
-                  (lower-tail-call-forward-roots!
-                    scope
-                    args-state
-                    (& args)
-                    false)
                   (match (lower-tail-call-prepend-current-sret-arg
                     scope.ctx
                     args-state
@@ -72712,44 +72687,6 @@
     (ast.AstType.U64)
     (lower-one-word-register-storage-type ctx ret-ty)))
 
-;; A tail call's own operands may forward a by-value parameter's incoming
-;; storage. The callee runs after this frame is gone, so no earlier read of that
-;; storage is left to protect, and a copy in the frame would be gone too: the
-;; storage itself is passed on. `forward?` brackets the operands' lowering.
-(define (lower-tail-call-forward-roots!
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [args : (& ast.AstExprList)]
-  [forward? : bool]) : unit
-  (for [index (iterator.range 0 args.len)]
-    (match (ast.ast-expr-segment-bases-get-unspanned
-      (tc_core.tc-context-expr-bases scope.ctx)
-      (lower-context-expr-transparent-id
-        scope.ctx
-        (ast.ast-expr-list-get args index 0)))
-      [(Var name)
-        (let
-          [id : i64 (sym_i64_env.sym-i64-lookup-id-or scope.env name -1)]
-          [root : i64
-            (if (>= id 0)
-              (lower-state-storage-root state id)
-              -1)]
-          (when
-            (and
-              (>= root 0)
-              (=
-                (lower-state-storage-root-kind state root)
-                lower-storage-kind-param))
-            (let
-              [lent : i64 (lower-state-storage-lent state root)]
-              (lower-state-storage-lent-set!
-                state
-                root
-                (if forward?
-                  (bit-or lent 2)
-                  (bit-and lent 1))))))]
-      [_ unit])))
-
 (define (lower-tail-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -72795,34 +72732,28 @@
               ;; Otherwise a compatible caller-owned shadow can capture the call.
               (lower-return-expr scope state origin-id ret-ty sret-var)]
             [(and
-              unshadowed
-              ;; Prove argument storage survives this frame's release using
-              ;; the same formal types and implicit borrows as argument lowering.
-              (match (lower-scope-lookup-type-id scope state name)
-                [(Ok func-ty)
-                  (not
-                    (lower-tail-call-frame-risk?
-                      scope
-                      state
-                      func-ty
-                      args
-                      ret-ty
-                      0
-                      sret-var))]
-                [(Err _) false])
-              (lower-tail-call-direct-supported? scope state name ret-ty)
-              ;; A borrowed temporary lives in this frame until the call
-              ;; returns and may need cleanup afterwards, so the call cannot
-              ;; replace the frame.
-              (not (lower-call-args-borrow-temporary? scope (& args))))
-              (lower-tail-call-forward-roots! scope state (& args) true)
-              (match (lower-tail-call-args-for-target scope state name args)
+                unshadowed
+                ;; Prove argument storage survives this frame's release using
+                ;; the same formal types and implicit borrows as argument lowering.
+                (match (lower-scope-lookup-type-id scope state name)
+                  [(Ok func-ty)
+                    (not
+                      (lower-tail-call-frame-risk?
+                        scope
+                        state
+                        func-ty
+                        args
+                        ret-ty
+                        0
+                        sret-var))]
+                  [(Err _) false])
+                (lower-tail-call-direct-supported? scope state name ret-ty)
+                ;; A borrowed temporary lives in this frame until the call
+                ;; returns and may need cleanup afterwards, so the call cannot
+                ;; replace the frame.
+                (not (lower-call-args-borrow-temporary? scope (& args))))
+              (match (lower-tail-call-args-for-target scope state name (& args))
                 [(ResultLowerArgs.Ok args-state values)
-                  (lower-tail-call-forward-roots!
-                    scope
-                    args-state
-                    (& args)
-                    false)
                   (match (lower-tail-call-prepend-current-sret-arg
                     scope.ctx
                     args-state

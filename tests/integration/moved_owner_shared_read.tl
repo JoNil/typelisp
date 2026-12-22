@@ -523,6 +523,79 @@
   (want 61 (tail-direct (mk) 1000000 0) 15)
   (want 48 (case-48) 3))
 
+;; An operand of a tail call returns early after moving the parameter that a later
+;; operand forwards. That move happens in this frame, so it asks like any other.
+(define (after [_n : i64] [s : S]) : i64
+  s.i.a)
+
+(define (early-operand [s : S]) : i64
+  (after
+    (if (> s.i.b 0)
+      (return (first-of s.i (write-s s)))
+      1)
+    s))
+
+(define (early-self [n : i64] [s : S]) : i64
+  (let
+    [t s.i]
+    (early-self
+      (if (> n 0)
+        (return (first-of t (write-s s)))
+        (+ n 1))
+      s)))
+
+(define (early-lambda [s : S]) : i64
+  (let
+    [t s.i]
+    [k : i64 5]
+    ((lambda ([n : i64] [_p : S]) : i64
+        (+ n k))
+      (if (> t.b 0)
+        (return (first-of t (write-s s)))
+        1)
+      s)))
+
+;; The early return is an operand of a tail call inside another one's operand.
+(define (early-nested [s : S]) : i64
+  (let
+    [t s.i]
+    (after
+      (if (> t.b 0)
+        (return
+          (after
+            (if (> t.c 0)
+              (return (first-of t (write-s s)))
+              1)
+            s))
+        1)
+      s)))
+
+;; An operand has a tail call of its own that forwards the same parameter, and a
+;; later operand still moves it in this frame.
+(define (after-two [n : i64] [_m : i64] [s : S]) : i64
+  (+ n s.i.a))
+
+(define (early-own-tail [s : S] [pick : i64]) : i64
+  (let
+    [t s.i]
+    (after-two
+      (if (= pick 1)
+        (return (write-s s))
+        1)
+      (if (= pick 2)
+        (return (first-of t (write-s s)))
+        1)
+      s)))
+
+(define (early-returns) : unit
+  (want 62 (early-operand (mk)) 15)
+  (want 63 (early-self 0 (mk)) 15)
+  (want 64 (early-lambda (mk)) 15)
+  (want 65 (early-nested (mk)) 15)
+  (want 66 (early-own-tail (mk) 1) 5)
+  (want 67 (early-own-tail (mk) 2) 15)
+  (want 68 (early-own-tail (mk) 3) 2))
+
 ;; The copy or the owner is a pattern binding.
 (define (case-50) : i64
   (let
@@ -589,6 +662,7 @@
   (resources)
   (paths)
   (calls)
+  (early-returns)
   (patterns)
   (if (= failed 0)
     42

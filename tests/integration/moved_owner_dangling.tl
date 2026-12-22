@@ -215,11 +215,32 @@
         [(B _ _ _) (set! t (+ t 90))]))
     t))
 
+;; An operand of a tail call returns early after moving the forwarded parameter.
+(define (after [n : i64] [_s : (SE r)]) : i64
+  n)
+
+(define (early-operand [s : (SE r)]) : i64
+  (after
+    (match s.i
+      [(A v)
+        (return
+          (begin
+            (to-b s)
+            (view-value (& v) 0)))]
+      [(B _ _ _) 97])
+    s))
+
+(define (case-24) : i64
+  (let
+    [n : i64 7]
+    (early-operand (SE (A (In (& n) 1 2)) (box 4)))))
+
 (define (variants) : unit
   (want 20 (case-20) 7)
   (want 21 (case-21) 7)
   (want 22 (case-22) 7)
-  (want 23 (case-23) 14))
+  (want 23 (case-23) 14)
+  (want 24 (case-24) 7))
 
 (define (case-30) : i64
   (let
