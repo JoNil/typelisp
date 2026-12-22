@@ -95665,6 +95665,94 @@ exit:
     0
     "a store in the array's elements lets the length load leave the loop"))
 
+;; Loads LICM leaves in a loop that reads an array length at `%12` and
+;; stores in the local `%4`. `address` defines `%12`.
+(define (opt-licm-frame-loop-loads [address : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @licm_frame(a=%0:(&mut r (__tl_dyn-array i64)), n=%1:i64, c=%2:bool, h=%5:(MutPtr (&mut r (__tl_dyn-array i64)))) -> i64 vars 24 {
+             entry:
+               %3 = alloc i64
+               %4 = alloc i64
+               %6 = addr_of %4 storage 2
+               %7 = gep %6, 8 : u8
+               %8 = mov 0 : i64
+               branch %2, left, right
+             left:
+               jump pre
+             right:
+               jump pre
+             pre:
+               "
+          address
+          "
+               jump loop
+             loop:
+               %10 = phi [%8, pre], [%15, loop] : i64
+               %11 = phi [%8, pre], [%14, loop] : i64
+               %13 = load %12 : i64
+               %14 = add %11, %13 : i64
+               store_ptr %7, %10 : i64
+               %15 = add %10, 1 : i64
+               %16 = lt %15, %1 : i64
+               branch %16, loop, exit
+             exit:
+               return %14
+           }"))]
+    [next
+      (opt-licm-function (ast.ast-node-pool-reader-type-segment-bases) (& func))]
+    [blocks (opt.opt-function-blocks next)]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view blocks)
+      (ir.compiler-ir-label "loop"))))
+
+;; #12540: a store in a local can change any word a pointer of unknown origin
+;; reads. Only a pointer known to lead elsewhere may leave the loop.
+(test
+  opt-licm-unknown-pointer-may-read-the-frame
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = phi [%6, left], [%0, right] : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer joined from a local and a parameter")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%17 = gep %6, 0 : u8
+       %9 = phi [%6, left], [%17, right] : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer joined from two words of one local")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = load %5 : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer read from memory")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%9 = mov %0 : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    0
+    "a parameter never points into this frame, so its length still moves")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "%17 = addr_of %0
+       %18 = call touch(%17) : unit
+       %12 = gep %0, 8 : u8")
+    1
+    "unless its own address is taken")
+  (test.assert-i64-eq
+    (opt-licm-frame-loop-loads
+      "store @gp, %6 : (MutPtr i64)
+       %17 = gep @gp, 0 : u8
+       %9 = mov %17 : (&mut r (__tl_dyn-array i64))
+       %12 = gep %9, 8 : u8")
+    1
+    "a pointer that a global holds"))
+
 ;; A var whose address is taken has no kind and no root, and neither has its
 ;; address, unless the var is an `alloc`.
 (test
@@ -109782,7 +109870,8 @@ i0.cont:
     [provenance
       (opt.OptLicmProvenance
         (opt.opt-licm-ptr-env-new)
-        (opt.opt-licm-root-env-with-capacity 17))]
+        (opt.opt-licm-root-env-with-capacity 17)
+        (opt.opt-var-set-new 0))]
     [state
       (opt.opt-licm-store-state-new
         (opt.opt-global-mod-ref-any)
