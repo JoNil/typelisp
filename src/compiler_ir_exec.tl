@@ -86,8 +86,7 @@
 ;; of one word which type it is.
 ;; The mask of a word nobody computed; the word is the address of the input
 ;; word it is. It turns into a value when something uses it, and only then is it
-;; known whether it has to be a pointer. Low bits, if any, are the defined bytes
-;; of a word copied in part.
+;; known whether it has to be a pointer.
 (define m-input : i64
   65536)
 
@@ -949,11 +948,7 @@
 (define (resolved! [x : (&mut Exec)] [v : i64]) : i64
   (if (has? x.rmask m-input)
     (begin
-      (set!
-        x.rmask
-        (if (= x.rmask m-input)
-          255
-          (- x.rmask m-input)))
+      (set! x.rmask 255)
       (generated-word! x v))
     v))
 
@@ -1135,17 +1130,11 @@
                 0)]
             (cond
               [(and aligned? (= part 8)) (write! x (+ dst at) 8 v x.rmask)]
-              [(and aligned? (= x.rmask m-input) (untouched? x (+ dst at)))
-                (set-word! x (+ dst at) v (+ m-input (- (shl 1 part) 1)))]
               [else
                 (let
                   [v (read! x (+ src at) part)]
                   (write! x (+ dst at) part v x.rmask))])
             (+= done part)))))))
-
-(define (untouched? [x : (&mut Exec)] [address : i64]) : bool
-  (raw-word! x address)
-  (= x.rmask 0))
 
 ;; Drop what the run wrote to an object.
 (define (forget! [x : (&mut Exec)] [slot : i64]) : unit
@@ -2087,19 +2076,6 @@
   (when (!= (bit-and mask 255) 255) (fail! x end-undefined 0))
   (= (bit-and mask 255) 255))
 
-;; The mask of `a and b`: a zero byte decides the result alone. For `or`, pass
-;; the complements.
-(define (and-mask [a : i64] [am : i64] [b : i64] [bm : i64]) : i64
-  (let
-    [out : i64 (bit-and am bm)]
-    (for [i (iterator.range 0 8)]
-      (when
-        (or
-          (and (has? am (shl 1 i)) (= (bit-and (ushr a (* 8 i)) 255) 0))
-          (and (has? bm (shl 1 i)) (= (bit-and (ushr b (* 8 i)) 255) 0)))
-        (set! out (bit-or out (shl 1 i)))))
-    out))
-
 (define (below? [a : i64] [b : i64] [ty : i64]) : bool
   (if (has? ty t-signed)
     (< a b)
@@ -2127,7 +2103,6 @@
         (if shift?
           extra
           ty))]
-    [bytes (shr b 3)]
     [mask : i64
       (if (= (bit-and am bm) 255)
         255
@@ -2137,15 +2112,9 @@
       [(= op op-add) (set! out (+ a b))]
       [(= op op-sub) (set! out (- a b))]
       [(= op op-mul) (set! out (* a b))]
-      [(= op op-and)
-        (set! out (bit-and a b))
-        (set! mask (and-mask a am b bm))]
-      [(= op op-or)
-        (set! out (bit-or a b))
-        (set! mask (and-mask (bit-not a) am (bit-not b) bm))]
-      [(= op op-xor)
-        (set! out (bit-xor a b))
-        (set! mask (bit-and am bm))]
+      [(= op op-and) (set! out (bit-and a b))]
+      [(= op op-or) (set! out (bit-or a b))]
+      [(= op op-xor) (set! out (bit-xor a b))]
       [(or shift? (= op op-div) (= op op-mod))
         (cond
           [(not (defined! x bm)) unit]
@@ -2166,20 +2135,13 @@
                 end-undefined
                 end-trap)
               trap-div)]
-          [(= op op-shl)
-            (set! out (shl a b))
-            (when
-              (= (bit-and b 7) 0)
-              (set! mask (bit-and 255 (- (shl (+ am 1) bytes) 1))))]
+          [(= op op-shl) (set! out (shl a b))]
           [(= op op-shr)
             (set!
               out
               (if signed?
                 (shr a b)
-                (ushr a b)))
-            (when
-              (and (not signed?) (= (bit-and b 7) 0))
-              (set! mask (bit-and 255 (shr (bit-or am 65280) bytes))))]
+                (ushr a b)))]
           [(= op op-rotr)
             (set!
               out
@@ -2193,12 +2155,7 @@
           [signed? (set! out (% a b))]
           [else (set! out (cast (% (cast a : u64) (cast b : u64)) : i64))])]
       [(or (= op op-bit-test-eq) (= op op-bit-test-ne))
-        (set! out (truth (= (= (bit-and a b) 0) (= op op-bit-test-eq))))
-        (set!
-          mask
-          (if (= (and-mask a am b bm) 255)
-            255
-            0))]
+        (set! out (truth (= (= (bit-and a b) 0) (= op op-bit-test-eq))))]
       [else
         (set!
           out
@@ -3099,8 +3056,8 @@
         [(= op op-not) (truth (= v 0))]
         [(and (has? ty t-signed) (< v 0)) 0]
         [else (bit-length v)])
-      (if (or (= mask 255) (= op op-bit-not))
-        mask
+      (if (= mask 255)
+        255
         0))))
 
 (define (bit-length [v : i64]) : i64

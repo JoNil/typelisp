@@ -1779,6 +1779,66 @@
      }"))
 
 (test
+  ir-exec-indirect-calls
+  (differs!
+    "a global kept across a call that can reach its writer"
+    "return"
+    "global @len : i64 = 4
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @other() -> unit vars 0 {
+     entry:
+       return
+     }
+     function @table() -> (-> unit) vars 1 {
+     entry:
+       return fn@shrink
+     }
+     function @f(g=%0:(-> unit)) -> i64 vars 20 {
+     entry:
+       %1 = mov @len : i64
+       %2 = call* %0() : unit abi (-> unit)
+       return @len
+     }"
+    "function @f(g=%0:(-> unit)) -> i64 vars 20 {
+     entry:
+       %1 = mov @len : i64
+       %2 = call* %0() : unit abi (-> unit)
+       return %1
+     }")
+  (same!
+    "no function whose address is taken writes it"
+    "global @len : i64 = 4
+     function @shrink() -> unit vars 0 {
+     entry:
+       store @len, 1 : i64
+       return
+     }
+     function @other() -> unit vars 0 {
+     entry:
+       return
+     }
+     function @table() -> (-> unit) vars 1 {
+     entry:
+       return fn@other
+     }
+     function @f(g=%0:(-> unit)) -> i64 vars 20 {
+     entry:
+       %1 = mov @len : i64
+       %2 = call* %0() : unit abi (-> unit)
+       return @len
+     }"
+    "function @f(g=%0:(-> unit)) -> i64 vars 20 {
+     entry:
+       %1 = mov @len : i64
+       %2 = call* %0() : unit abi (-> unit)
+       return %1
+     }"))
+
+(test
   ir-exec-steps
   (differs!
     "it ended before and now it never does"
