@@ -1,12 +1,30 @@
-# #12429: a many-array sum that the text backend emits reads each array once,
-# also when a spilled base is reloaded into another array's base register.
+# #12429, #12492: the text backend reads each array through its own base, also
+# when a spilled base is reloaded into another array's base register.
 target -
 
 case c433-many-array-bases-run
 source tests/spmd/c433_many_array_bases.tl
 do link-run
 mode scalar sse2 avx2 avx512
-opt 0 1 2
+opt 0 1 2 s
+exit 42
+in stderr
+empty
+
+case c433-borrowed-base-lane-load-run
+source tests/spmd/c433_borrowed_base_lane_load.tl
+do link-run
+mode sse2
+opt 0 1 2 s
+exit 42
+in stderr
+empty
+
+case c433-borrowed-base-out-of-bounds-run
+source tests/spmd/c433_borrowed_base_out_of_bounds.tl
+do link-run
+mode scalar sse2 avx2 avx512
+opt 0 1 2 s
 exit 42
 in stderr
 empty
