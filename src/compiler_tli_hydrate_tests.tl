@@ -2985,6 +2985,32 @@
             (test.assert-false damaged? "a damaged row has no declaration")]
           [_ (test.assert-true damaged? "the row has its declaration")])))))
 
+;; A `.tli` keeps no source place, so its link rows have the zero span.
+(test
+  tli-hydrated-link-rows-have-no-span
+  (let
+    [rows : (__tl_dyn-array tli.TliExternLinkInput)
+      (__tl_make-array
+        (tli.TliExternLinkInput 0 "m")
+        (tli.TliExternLinkInput 1 "dir")
+        (tli.TliExternLinkInput 2 "-x"))]
+    [links : ast.AstExternLinkInputList
+      (hydrate.tli-hydrate-link-inputs (& rows))]
+    (test.assert-i64-eq links.len 3 "rows")
+    (for [i (iterator.range 0 3)]
+      (let
+        [link (& (array-ref links.slots i))]
+        (test.assert-i64-eq
+          (ast.ast-extern-link-kind-tag (& link.kind))
+          i
+          "kind")
+        (test.assert-string-eq (& link.text) (& (array-ref rows i).name) "text")
+        (test.assert-true
+          (ast.ast-source-span-eq?
+            (ast.clone-ast-source-span (& link.span))
+            (ast.ast-source-span 0 0 0 0))
+          "no span")))))
+
 (define (tli-test-owned-directory [wire : (& (__tl_dyn-array u8))]) : codec.TliDirectory
   (match (codec.tli-decode-directory-copy wire codec.TliTrust.Owned)
     [(codec.TliDirectoryResult.Ok directory) directory]

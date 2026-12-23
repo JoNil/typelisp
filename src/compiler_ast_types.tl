@@ -691,10 +691,17 @@
   (Value)
   (Function))
 
-(defenum AstExternLinkInput
-  (Lib String)
-  (Search String)
-  (Arg String))
+(defenum AstExternLinkKind
+  (Lib)
+  (Search)
+  (Arg))
+
+;; One `:link-lib`, `:link-search` or `:link-arg` row. A row read from a `.tli`
+;; has no source: its span is zero.
+(defstruct AstExternLinkInput
+  (kind AstExternLinkKind)
+  (text String)
+  (span AstSourceSpan))
 
 (defstruct AstExternLinkInputList
   (slots (__tl_dyn-array AstExternLinkInput))
@@ -6455,12 +6462,24 @@
     [(AstExternAbi.CVarargsTyped elem) (AstExternAbi.CVarargsTyped elem)]
     [(AstExternAbi.TypeLisp) AstExternAbi.TypeLisp]))
 
+;; The kind's number in the surface AST and in a `.tli`.
+(define (ast-extern-link-kind-tag [kind : (& AstExternLinkKind)]) : i64
+  (match kind
+    [(Lib) 0]
+    [(Search) 1]
+    [(Arg) 2]))
+
+(define (ast-extern-link-kind-from-tag [tag : i64]) : AstExternLinkKind
+  (match tag
+    [0 (Lib)]
+    [1 (Search)]
+    [_ (Arg)]))
+
 (define (clone-ast-extern-link-input [item : (& AstExternLinkInput)]) : AstExternLinkInput
-  (match item
-    [(AstExternLinkInput.Lib text) (AstExternLinkInput.Lib (string.copy text))]
-    [(AstExternLinkInput.Search text)
-      (AstExternLinkInput.Search (string.copy text))]
-    [(AstExternLinkInput.Arg text) (AstExternLinkInput.Arg (string.copy text))]))
+  (AstExternLinkInput
+    (deref (& item.kind))
+    (string.copy (& item.text))
+    (clone-ast-source-span (& item.span))))
 
 (define (clone-ast-extern-link-input-list [items : (& AstExternLinkInputList)]) : AstExternLinkInputList
   (let
@@ -7230,9 +7249,6 @@
           (AstFieldDef.Def name ty cleanup opaque?)]))
     (ast-field-def-list-append-from (&mut out) rest 0)
     out))
-
-(define (ast-extern-link-input-fallback) : AstExternLinkInput
-  (Arg ""))
 
 (dense_list.compiler-dense-list-operations
   AstExternLinkInput
@@ -12353,38 +12369,6 @@
     [(CVarargsTyped ty) (CVarargsTyped (ast-compaction-remap-type remap ty))]
     [(TypeLisp) TypeLisp]))
 
-(define (ast-compaction-remap-extern-link-input
-  [input : (& AstExternLinkInput)]) : AstExternLinkInput
-  (match input
-    [(Lib name) (Lib (string.copy name))]
-    [(Search dir) (Search (string.copy dir))]
-    [(Arg arg) (Arg (string.copy arg))]))
-
-(define (ast-compaction-remap-extern-link-input-list-into
-  [inputs : (& inputs AstExternLinkInputList)]
-  [index : i64]
-  [out : (&mut out AstExternLinkInputList)]) : unit
-  (unless
-    (>= index (ast-extern-link-input-list-len inputs))
-    (ast-extern-link-input-list-push
-      out
-      (ast-compaction-remap-extern-link-input
-        (&
-          (ast-extern-link-input-list-get
-            inputs
-            index
-            (ast-extern-link-input-fallback)))))
-    (ast-compaction-remap-extern-link-input-list-into inputs (+ index 1) out)))
-
-(define (ast-compaction-remap-extern-link-input-list
-  [inputs : (& AstExternLinkInputList)]) : AstExternLinkInputList
-  (let
-    [out : AstExternLinkInputList
-      (ast-extern-link-input-list-with-capacity
-        (ast-extern-link-input-list-len inputs))]
-    (ast-compaction-remap-extern-link-input-list-into inputs 0 (&mut out))
-    out))
-
 (define (ast-compaction-remap-imported-spmd-metadata
   [remap : (& remap AstProgramCompactionRemap)]
   [metadata : (& AstImportedSpmdMetadata)]) : AstImportedSpmdMetadata
@@ -12410,7 +12394,7 @@
       (Metadata
         (ast-compaction-remap-extern-abi remap (& abi))
         symbol
-        (ast-compaction-remap-extern-link-input-list (& links))
+        (clone-ast-extern-link-input-list (& links))
         flags
         (ast-compaction-remap-imported-spmd-metadata remap (& imported-spmd)))]))
 
@@ -13675,50 +13659,22 @@
     ast-type-abi-ids-eq?
     bases))
 
-(define (ast-extern-link-input-eq?
-  [a : (& AstExternLinkInput)]
-  [b : (& AstExternLinkInput)]) : bool
-  (match a
-    [(Lib aname)
-      (match b
-        [(Lib bname) (string.eq aname bname)]
-        [_ false])]
-    [(Search adir)
-      (match b
-        [(Search bdir) (string.eq adir bdir)]
-        [_ false])]
-    [(Arg aarg)
-      (match b
-        [(Arg barg) (string.eq aarg barg)]
-        [_ false])]))
-
 (define (ast-extern-link-input-list-eq?
   [a : (& AstExternLinkInputList)]
   [b : (& AstExternLinkInputList)]) : bool
-  (let
-    [alen : i64 (ast-extern-link-input-list-len a)]
-    [blen : i64 (ast-extern-link-input-list-len b)]
-    (and (= alen blen) (ast-extern-link-input-list-eq-at? a b alen))))
-
-(define (ast-extern-link-input-list-eq-at?
-  [a : (& a AstExternLinkInputList)]
-  [b : (& b AstExternLinkInputList)]
-  [len : i64]) : bool
-  (for [index (iterator.range 0 len)]
-    (unless
-      (ast-extern-link-input-eq?
-        (&
-          (ast-extern-link-input-list-get
-            a
-            index
-            (ast-extern-link-input-fallback)))
-        (&
-          (ast-extern-link-input-list-get
-            b
-            index
-            (ast-extern-link-input-fallback))))
-      (return false))
-    unit)
+  (when (!= a.len b.len) (return false))
+  (for [index (iterator.range 0 a.len)]
+    (let
+      [left (& (array-ref a.slots index))]
+      [right (& (array-ref b.slots index))]
+      (unless
+        (and
+          (=
+            (ast-extern-link-kind-tag (& left.kind))
+            (ast-extern-link-kind-tag (& right.kind)))
+          (string.eq (& left.text) (& right.text))
+          (ast-source-span-eq? (deref (& left.span)) (deref (& right.span))))
+        (return false))))
   true)
 
 (define (ast-extern-metadata-symbol [metadata : (& AstExternMetadata)]) : String

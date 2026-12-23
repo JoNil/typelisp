@@ -1983,12 +1983,9 @@
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
-  (for [i (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
-    (match (ast.ast-extern-link-input-list-get
-      items
-      i
-      (ast.ast-extern-link-input-fallback))
-      [(Arg _)
+  (for [i (iterator.range 0 items.len)]
+    (match (& (array-ref items.slots i).kind)
+      [(Arg)
         (return
           (Err
             (build-package-failure
@@ -2000,9 +1997,10 @@
                   "extern `"
                   (string.copy (& symbol))
                   "` `(:link-arg ...)`")))))]
-      [(Lib library)
+      [(Lib)
         (unless
-          (build-package-native-library-name? (& library))
+          (build-package-native-library-name?
+            (& (array-ref items.slots i).text))
           (return
             (Err
               (build-package-failure
@@ -2014,12 +2012,14 @@
                   "` extern `"
                   (string.copy (& symbol))
                   "` `:link-lib` requires a plain native library name, got `"
-                  library
+                  (& (array-ref items.slots i).text)
                   "`")))))]
-      [(Search path)
+      [(Search)
         (let
           [paths : fs.FsStringVector (fs.string-vector-new)]
-          (fs.string-vector-push! (&mut paths) path)
+          (fs.string-vector-push!
+            (&mut paths)
+            (string.copy (& (array-ref items.slots i).text)))
           (let
             [_
               (try
@@ -2048,7 +2048,7 @@
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
               (when
-                (> (ast.ast-extern-link-input-list-len items) 0)
+                (> items.len 0)
                 (let
                   [path : String (ast.ast-decl-path-list-get paths index "")]
                   [checkout : i64

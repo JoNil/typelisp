@@ -4168,38 +4168,47 @@
   [ctx : (& (be_state.CompilerBackendEmissionContext ctx_l))]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
   (match ctx
-    [(fields function-state program-index source-function spans target-policy)
+    [(fields source-function spans)
       (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
         spans
         (compiler_ir_types.compiler-ir-symbol-typed-id source-function)
         instr)
         [(No) unit]
         [(Some location)
-          (let
-            [path-id : i64 location.path-id]
-            [span : compiler_ast_types.AstSourceSpan location.span]
-            (when
-              (> path-id 0)
-              (be_state.compiler-backend-function-state-set-bool!
-                function-state
-                be_state.compiler-backend-function-bool-abort-site-active
-                true)
-              (compiler-backend-abort-site-path-install!
-                function-state
-                program-index
-                source-function
-                path-id)
-              (be_state.compiler-backend-function-state-set-i64!
-                function-state
-                be_state.compiler-backend-function-i64-abort-site-line
-                (compiler_ast_types.ast-source-span-start-line span))
-              (be_state.compiler-backend-function-state-set-i64!
-                function-state
-                be_state.compiler-backend-function-i64-abort-site-column
-                (compiler_ast_types.ast-source-span-start-col span))
-              (be_state.compiler-backend-function-state-set-abort-target!
-                function-state
-                target-policy.target)))])]))
+          (when
+            (> location.path-id 0)
+            (compiler-backend-abort-site-position-install!
+              ctx
+              location.path-id
+              location.span))])]))
+
+;; Make the position of one abort call the active one.
+(define (compiler-backend-abort-site-position-install!
+  [ctx : (& (be_state.CompilerBackendEmissionContext ctx_l))]
+  [path-id : i64]
+  [span : compiler_ast_types.AstSourceSpan]) : unit
+  (match ctx
+    [(fields function-state program-index source-function target-policy)
+      (be_state.compiler-backend-function-state-set-bool!
+        function-state
+        be_state.compiler-backend-function-bool-abort-site-active
+        true)
+      (compiler-backend-abort-site-path-install!
+        function-state
+        program-index
+        source-function
+        path-id)
+      (be_state.compiler-backend-function-state-set-i64!
+        function-state
+        be_state.compiler-backend-function-i64-abort-site-line
+        (compiler_ast_types.ast-source-span-start-line span))
+      (be_state.compiler-backend-function-state-set-i64!
+        function-state
+        be_state.compiler-backend-function-i64-abort-site-column
+        (compiler_ast_types.ast-source-span-start-col span))
+      (be_state.compiler-backend-function-state-set-abort-target!
+        function-state
+        target-policy.target)]))
 
 (define (compiler-backend-abort-arg-reg
   [backend-state : be_state.CompilerBackendState]
@@ -14770,8 +14779,133 @@
             length
             backend-state)))]))
 
+;; The success label of a check that bounds_dom moved ahead of earlier ones says
+;; how many checks its record holds. This finds a lost entry, not a wrong one: a
+;; record with the entries out of order or with a wrong distance would pass.
+(define (compiler-backend-bounds-record-whole? [label : i64] [earlier : i64]) : bool
+  (= earlier (compiler_ir_types.compiler-ir-widened-label-count label)))
+
+;; Without its whole record the abort could name the wrong access.
+(define (compiler-backend-check-bounds-record! [label : i64] [earlier : i64]) : unit
+  (unless
+    (compiler-backend-bounds-record-whole? label earlier)
+    (io.panic
+      "internal compiler error: a widened bounds check lost part of its record")))
+
+;; The abort of the check at the active site, with its arguments in place.
+(define (compiler-backend-bounds-abort-call-asm
+  [ctx : (& (be_state.CompilerBackendEmissionContext ctx_l))]) : String
+  (match ctx
+    [(fields function backend-state)
+      (if (compiler-backend-abort-site-active? backend-state)
+        (str_cat.str-cat
+          "    call .L_tl_abort_tl_oob_abort_at\n"
+          (compiler-backend-abort-site-return-label
+            backend-state
+            (compiler-backend-abort-site-next-label backend-state "bounds")
+            "tl_oob_abort_at"))
+        (begin
+          (be_state.compiler-backend-function-state-set-bool!
+            (be_state.compiler-backend-state-function-state backend-state)
+            be_state.compiler-backend-function-bool-plain-bounds
+            true)
+          (str_cat.str-cat
+            "    jmp .L"
+            (string.copy function)
+            "_tl_bounds_fail\n")))]))
+
+;; A widened check failed, with its index and length in the abort's argument
+;; registers: rerun the checks that ran before it in the source, so the first
+;; one that fails aborts with its own index and position, then abort for the
+;; check itself. Typed MIR does the same in `emit-earlier-checks!`. Empty for a
+;; check without a record. The site of the check itself is active afterwards.
+(define (compiler-backend-bounds-rerun-asm
+  [ctx : (& (be_state.CompilerBackendEmissionContext ctx_l))]
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : String
+  (match ctx
+    [(fields function-state source-function spans target-policy backend-state)
+      (let
+        [label : i64
+          (match instr
+            [(BoundsCheck _ _ ok-label) ok-label]
+            [_ -1])]
+        [record : compiler_ir_types.CompilerSourceSpansInstrEntryList
+          (match spans
+            [(Spans _ entries _ _)
+              (compiler_ir_types.compiler-source-spans-record
+                entries
+                source-function
+                label)])]
+        [out : String ""]
+        [bias : i64 0]
+        (compiler-backend-check-bounds-record! label record.len)
+        (when (= record.len 0) (return ""))
+        (be_state.compiler-backend-function-state-set-abort-target!
+          function-state
+          target-policy.target)
+        (let
+          [index : String (compiler-backend-abort-arg-reg backend-state 1)]
+          [length : String (compiler-backend-abort-arg-reg backend-state 2)]
+          (for [at (iterator.range 0 record.len)]
+            (let
+              [entry (& (array-ref record.slots at))]
+              [offset : i64 (cast entry.offset : i64)]
+              [next : String
+                (str_cat.str-cat
+                  ".L_tl_bounds_next_"
+                  (string.int->string
+                    (be_state.compiler-backend-state-next-abort-site-counter!
+                      backend-state)))]
+              (be_state.compiler-backend-function-state-set-bool!
+                function-state
+                be_state.compiler-backend-function-bool-abort-site-active
+                false)
+              (when
+                (> entry.path-id 0)
+                (compiler-backend-abort-site-position-install!
+                  ctx
+                  entry.path-id
+                  (compiler_ast_types.clone-ast-source-span (& entry.span))))
+              (set!
+                out
+                (str_cat.str-cat
+                  out
+                  (compiler-backend-bounds-shift-index-asm
+                    (& index)
+                    (- offset bias))
+                  (str_cat.str-cat
+                    "    cmpq "
+                    (string.copy (& length))
+                    ", "
+                    (string.copy (& index))
+                    "\n    jb "
+                    (string.copy (& next)))
+                  "\n"
+                  (compiler-backend-bounds-abort-call-asm ctx)
+                  next
+                  ":\n"))
+              (set! bias offset)))
+          (compiler-backend-runtime-abort-site-install-candidate! ctx instr)
+          (str_cat.str-cat
+            out
+            (compiler-backend-bounds-shift-index-asm (& index) (- 0 bias))
+            (compiler-backend-bounds-abort-call-asm ctx))))]))
+
+(define (compiler-backend-bounds-shift-index-asm [reg : (& str)] [by : i64]) : String
+  (if (= by 0)
+    ""
+    (str_cat.str-cat
+      "    leaq "
+      (string.int->string by)
+      "("
+      (string.copy reg)
+      "), "
+      (str_cat.str-cat (string.copy reg) "\n"))))
+
 ;; Fold an imm32 index into the compare by reversing the operands (len > K
 ;; unsigned). The abort still receives index then length in either spelling.
+;; `rerun` is the check's `compiler-backend-bounds-rerun-asm`: it replaces the
+;; abort call of a widened check.
 (define (compiler-backend-bounds-check-asm
   [index-asm : String]
   [length-asm : String]
@@ -14780,6 +14914,7 @@
   [constant-index? : bool]
   [function : (& str)]
   [ok-label : i64]
+  [rerun : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (str_cat.str-cat
     index-asm
@@ -14792,7 +14927,9 @@
           (be_operand.compiler-backend-string-prefix-at? length-operand "%" 0))
         (str_cat.str-cat "    testq " length-operand ", " length-operand)]
       [else (str_cat.str-cat "    cmpq " index-operand ", " length-operand)])
-    (if (compiler-backend-abort-site-active? backend-state)
+    (if (or
+      (not (string.eq (& rerun) ""))
+      (compiler-backend-abort-site-active? backend-state))
       (let
         [ok (be_operand.compiler-backend-asm-label function ok-label)]
         (str_cat.str-cat
@@ -14801,13 +14938,20 @@
             "\n    jb ")
           ok
           "\n"
-          (compiler-backend-abort-call-three-asm
-            "tl_oob_abort_at"
-            "bounds"
-            (str_cat.str-cat "    pushq " length-operand "\n")
-            (str_cat.str-cat "    pushq " index-operand "\n")
-            0
-            backend-state)
+          (if (string.eq (& rerun) "")
+            (compiler-backend-abort-call-three-asm
+              "tl_oob_abort_at"
+              "bounds"
+              (str_cat.str-cat "    pushq " length-operand "\n")
+              (str_cat.str-cat "    pushq " index-operand "\n")
+              0
+              backend-state)
+            (str_cat.str-cat
+              (compiler-backend-abort-stage-two
+                (str_cat.str-cat "    pushq " length-operand "\n")
+                (str_cat.str-cat "    pushq " index-operand "\n")
+                backend-state)
+              rerun))
           ok
           ":\n"))
       ;; Plain checks need no operands on failure. Branch to one cold call
@@ -14843,6 +14987,7 @@
   [index : compiler_ir_types.CompilerIrValue]
   [length : compiler_ir_types.CompilerIrValue]
   [ok-label : i64]
+  [rerun : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [index-reg : String
@@ -14919,6 +15064,7 @@
         constant-index?
         function
         ok-label
+        rerun
         backend-state))))
 
 (define (compiler-backend-cast-scratch

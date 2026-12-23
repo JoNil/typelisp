@@ -328,6 +328,14 @@
     (set! out.facts.rows facts.rows)
     out))
 
+(define (source-tool-link-span [span : (& ast.AstSourceSpan)])
+  (:cold) : native_types.SourceSpan
+  (native_types.SourceSpan
+    (cast span.start-line : u64)
+    (cast span.start-col : u64)
+    (cast span.end-line : u64)
+    (cast span.end-col : u64)))
+
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)])
@@ -340,42 +348,27 @@
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
-              (for [item-index
-                (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+              (for [item-index (iterator.range 0 items.len)]
                 (let
-                  [item : ast.AstExternLinkInput
-                    (ast.ast-extern-link-input-list-get
-                      items
-                      item-index
-                      (ast.ast-extern-link-input-fallback))]
-                  [origin : nlf.NativeLinkOrigin
-                    (nlf.NativeLinkOrigin.Extern
-                      (string.copy
-                        (&
-                          (ast.ast-extern-metadata-symbol (& (deref metadata)))))
-                      (string.copy
-                        (& (ast.ast-decl-path-list-get paths index ""))))]
+                  [item (& (array-ref items.slots item-index))]
                   (set!
                     out
-                    (match (& item)
-                      [(Lib value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.Library)
-                          value
-                          origin)]
-                      [(Search value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.SearchPath)
-                          value
-                          origin)]
-                      [(Arg value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.RawArg)
-                          value
-                          origin)]))))])]
+                    (source-tool-link-inputs-add
+                      out
+                      (match (& item.kind)
+                        [(Lib) (nlf.NativeLinkKind.Library)]
+                        [(Search) (nlf.NativeLinkKind.SearchPath)]
+                        [(Arg) (nlf.NativeLinkKind.RawArg)])
+                      (& item.text)
+                      (nlf.NativeLinkOrigin.Extern
+                        ;; Copies: the declarations are freed before the link.
+                        (string.copy
+                          (&
+                            (ast.ast-extern-metadata-symbol
+                              (& (deref metadata)))))
+                        (string.copy
+                          (& (ast.ast-decl-path-list-get paths index "")))
+                        (source-tool-link-span (& item.span)))))))])]
         [_ unit]))
     out))
 
@@ -1061,7 +1054,7 @@
                     "\nnote: native library `"
                     (& name)
                     "` is required by "
-                    (nlf.native-link-declared-by fact)))
+                    (nlf.native-link-declared-at fact)))
                 (set! named true))))
           (if named
             (let

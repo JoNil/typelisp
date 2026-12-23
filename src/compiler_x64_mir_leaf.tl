@@ -85,9 +85,22 @@
   (dst-bi i64)
   (mir-blk i64)
   (abort? bool)
-  (aux i64))
+  (aux i64)
+  ;; `at + 1` in `ctx.earlier` when this stub is the abort of an earlier check
+  ;; that a widened check's stub reruns, else 0.
+  (earlier i64))
+
+;; One entry of the record of the widened bounds check whose site key is `key`:
+;; a check that ran before it in the source, at its index plus `offset`. The
+;; entries of a key stand together, in program order. `site` is a value of
+;; `abort-sites!`.
+(defstruct EarlierCheck
+  (key i64)
+  (offset i64)
+  (site i64))
 
 (import (vector.vector PhiTramp core) as phi_tramps)
+(import (vector.vector EarlierCheck core) as earlier_checks)
 (import (vector.vector i64 core) as tail_ends)
 (import (vector.vector mir_dbg.MirDebugParam core) as dbg_params)
 
@@ -208,7 +221,8 @@
   (gep-disp (__tl_dyn-array i64))
   ;; Crypto symbols preserve constant-time, wipe, and atomic-ticket asm shapes.
   (crypto? bool)
-  (o2? bool))
+  (o2? bool)
+  (earlier earlier_checks.Vec))
 
 ;; The LeafCtx fields of these names as code without the frame sees them:
 ;; nothing saved, %rsp as the caller left it.
@@ -6388,7 +6402,7 @@
   [bi : i64]) : i64
   (let
     [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
-    (phi_tramps.push-ref! tramps (PhiTramp from-lbl bi tid false 0))
+    (phi_tramps.push-ref! tramps (PhiTramp from-lbl bi tid false 0 0))
     tid))
 
 ;; The MIR block `head-edges!` lays out just before block `bi` for the edge
@@ -7925,7 +7939,7 @@
       [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
       (phi_tramps.push-ref!
         tramps
-        (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true 0))
+        (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true 0 0))
       (cmp! b mo.mir-op-test-rr (ty-w ct) r-rcx r-rcx 0)
       (br! b mo.mir-op-jcc 8 tid)
       (cmp! b mo.mir-op-cmp-ri (ty-w ct) r-rcx 0 (* w 8))
@@ -12027,6 +12041,16 @@
         -1)]
     [_ -1]))
 
+;; `path-id << 32 | row location`, or -1 without a file.
+(define (abort-location-val [path-id : i64] [span : (& ast.AstSourceSpan)]) : i64
+  (if (> path-id 0)
+    (bit-or
+      (shl path-id 32)
+      (bsc.compiler-backend-abort-row-location
+        (ast.ast-source-span-start-line (deref span))
+        (ast.ast-source-span-start-col (deref span))))
+    -1))
+
 (define (abort-site-val
   [spans : (& ir.CompilerSourceSpans)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
@@ -12042,15 +12066,27 @@
       spans
       (ir.compiler-ir-symbol-typed-id fname)
       ins))
-    [(Some loc)
-      (if (> loc.path-id 0)
-        (bit-or
-          (shl loc.path-id 32)
-          (bsc.compiler-backend-abort-row-location
-            (ast.ast-source-span-start-line loc.span)
-            (ast.ast-source-span-start-col loc.span)))
-        -1)]
+    [(Some loc) (abort-location-val loc.path-id (& loc.span))]
     [(No) -1]))
+
+;; Append the record of the bounds check `label` to `earlier`.
+(define (note-earlier-checks!
+  [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [fname : i64]
+  [label : i64]
+  [key : i64]
+  [earlier : (&mut earlier_checks.Vec)]) : unit
+  (let
+    [record (ir.compiler-source-spans-record ispans fname label)]
+    (for [at (it.range 0 record.len)]
+      (let
+        [entry (& (array-ref record.slots at))]
+        (earlier_checks.push-ref!
+          earlier
+          (EarlierCheck
+            key
+            (cast entry.offset : i64)
+            (abort-location-val entry.path-id (& entry.span))))))))
 
 (define (abort-sites!
   [bases : i64]
@@ -12064,7 +12100,8 @@
   [seq : (& ir.CompilerIrBlockSeq)]
   [scan : (&mut ScanInfo)]
   [sb : (& (__tl_dyn-array i64))]
-  [win? : bool]) : lmap.Map
+  [win? : bool]
+  [earlier : (&mut earlier_checks.Vec)]) : lmap.Map
   (let
     [m : lmap.Map (lmap.with-capacity 4)]
     [linked? : bool (bs.compiler-backend-instr-span-index-linked? span-index)]
@@ -12130,6 +12167,17 @@
                       (if ispans-ready?
                         (abort-site-val spans ispans linked? fname ins)
                         (abort-site-val spans (& lazy-ispans) linked? fname ins))))]
+                (match ins
+                  [(BoundsCheck _ _ label)
+                    (if ispans-ready?
+                      (note-earlier-checks! ispans fname label key earlier)
+                      (note-earlier-checks!
+                        (& lazy-ispans)
+                        fname
+                        label
+                        key
+                        earlier))]
+                  [_ unit])
                 ;; The located lookup reserves its own home area. A plain
                 ;; symbol can bind outside this object, so honor Platform.
                 (when
@@ -12260,17 +12308,82 @@
   [kind : i64]) : unit
   (emit-abort-call-entry! b ctx pi site kind ""))
 
+;; The first entry of `key` in `earlier`, or its length.
+(define (earlier-start [earlier : (& earlier_checks.Vec)] [key : i64]) : i64
+  (for [at (it.range 0 earlier.len)]
+    (when (= (array-ref earlier.slots at).key key) (return at)))
+  earlier.len)
+
+;; How many entries of `key` stand at `start`.
+(define (earlier-count
+  [earlier : (& earlier_checks.Vec)]
+  [key : i64]
+  [start : i64]) : i64
+  (let
+    [at : i64 start]
+    (while (and (< at earlier.len) (= (array-ref earlier.slots at).key key))
+      (+= at 1))
+    (- at start)))
+
+;; A widened check failed, with its index in `r1` and its length in `r2`: rerun
+;; the checks that ran before it in the source, so the first one that fails
+;; aborts with its own index and position. Each has the same length and this
+;; index plus a constant, modulo 2^64. Then `r1` is this check's index again.
+(define (emit-earlier-checks!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [tr : PhiTramp]
+  [start : i64]
+  [r1 : i64]
+  [r2 : i64]) : unit
+  (let
+    [key : i64 (array-ref ctx.earlier.slots start).key]
+    [at : i64 start]
+    [bias : i64 0]
+    (while (and
+      (< at ctx.earlier.len)
+      (= (array-ref ctx.earlier.slots at).key key))
+      (let
+        [offset : i64 (array-ref ctx.earlier.slots at).offset]
+        [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
+        (when
+          (!= offset bias)
+          (lea-addr! b r1 (MirAddr true false r1 no-reg 0 (- offset bias))))
+        (set! bias offset)
+        (cmp! b mo.mir-op-cmp-rr 8 r1 r2 0)
+        (phi_tramps.push-ref!
+          tramps
+          (PhiTramp tr.from-lbl tr.dst-bi tid true 0 (+ at 1)))
+        (br! b mo.mir-op-jcc 3 tid)
+        (+= at 1)))
+    (when
+      (!= bias 0)
+      (lea-addr! b r1 (MirAddr true false r1 no-reg 0 (- 0 bias))))))
+
 ;; Bounds stubs pass (index, length); div stubs pass the staged dividend
 ;; (%rax) and divisor register (`aux & 0xff`), normalized from type `aux >> 8`;
 ;; shift stubs pass the count staged in %rcx, the operand width in bits and
-;; whether the count is unsigned.
+;; whether the count is unsigned. The stub of a widened check first reruns the
+;; checks of its record; each of those has a stub of its own, entered with the
+;; arguments in place.
 (define (emit-abort-stub!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
   [tr : PhiTramp]) : bool
+  (when
+    (> tr.earlier 0)
+    (emit-abort-call!
+      b
+      ctx
+      pi
+      (array-ref ctx.earlier.slots (- tr.earlier 1)).site
+      1)
+    (return true))
   (match (& (array-ref seq.slots tr.from-lbl))
     [(Block _ instrs)
       (let
@@ -12290,9 +12403,17 @@
         [r2 : i64 (abi.compiler-abi-gp-arg-register-id fa (Platform) 2)]
         [pm : ParMoves (par-new 2)]
         [call-override : String ""]
+        [earlier : i64 (earlier-start (& ctx.earlier) key)]
+        [rerun? : bool (< earlier ctx.earlier.len)]
         (when (< key 0) (return false))
+        (match ins
+          [(BoundsCheck _ _ label)
+            (bsc.compiler-backend-check-bounds-record!
+              label
+              (earlier-count (& ctx.earlier) key earlier))]
+          [_ unit])
         (when
-          (>= site 0)
+          (or rerun? (>= site 0))
           (match ins
             [(BinOp _ op _ _ ty)
               (when
@@ -12368,7 +12489,7 @@
                     (bit-or pm.dst-rm (bit-or (shl 1 r2) (shl 1 tmp))))))
               (match (const-val (resolve-val ctx idx))
                 [(Some k)
-                  (if (imm32? k)
+                  (if (and (imm32? k) (not rerun?))
                     (set! call-override (oob-const-thunk-sym r1 k))
                     (unless
                       (par-add-val! (&mut pm) ctx 0 r1 24 (resolve-val ctx idx))
@@ -12392,7 +12513,8 @@
           (when
             (= kind 2)
             (extend! b r1 r1 (shr tr.aux 8))
-            (extend! b r2 r2 (shr tr.aux 8))))
+            (extend! b r2 r2 (shr tr.aux 8)))
+          (when rerun? (emit-earlier-checks! b ctx tramps tr earlier r1 r2)))
         (emit-abort-call-entry! b ctx pi site kind (& call-override))
         true)]))
 
@@ -12470,7 +12592,7 @@
     [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
     (phi_tramps.push-ref!
       tramps
-      (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux))
+      (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux 0))
     (br! b mo.mir-op-jcc cc tid)))
 
 ;; Forward inline copy: 16-byte `movups` chunks through free volatile XMM
@@ -21289,7 +21411,7 @@
                   floc)))
             (unless
               (if tr.abort?
-                (emit-abort-stub! b (& ctx) fa pi seq tr)
+                (emit-abort-stub! b (& ctx) fa pi seq (&mut tramps) tr)
                 (emit-edge! b (& ctx) pi seq tr.from-lbl tr.dst-bi -1))
               (when (= ctx.emerg-off no-slot) (set! (deref need-emerg) true))
               (set! (deref fail-reason) fb-lower-scratch-guard)
@@ -22001,6 +22123,7 @@
                         (and dbg? fp)
                         (pick dwarf? (shr floc 40) 0))]
                     [win? : bool tp.windows]
+                    [earlier : earlier_checks.Vec (earlier_checks.new)]
                     [sites
                       (abort-sites!
                         bases
@@ -22014,7 +22137,8 @@
                         seq
                         (&mut scan)
                         (& sb)
-                        win?)]
+                        win?
+                        (&mut earlier))]
                     [out-bytes : i64
                       (if (and
                         crypto?
@@ -22238,7 +22362,8 @@
                                 (set! (array-ref gd i) (array-ref gep-disp i)))
                               gd)
                             crypto?
-                            o2?)]
+                            o2?
+                            earlier)]
                         [_ : unit (arg-homes! (&mut ctx) tp.abi pi params seq)]
                         [busy : Busy
                           (busy-build (& ctx) seq use-blocks use-vars)]
