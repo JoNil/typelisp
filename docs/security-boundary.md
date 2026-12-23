@@ -41,11 +41,12 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 758. 662 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 759. 662 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
 | `surface::c-export` | public | safe | conditional | declaration-context | - / - | [builtin/ctfe,parser/slot/parse-ast-define-fn-rest](../src/compiler_parse_core.tl) |
+| `surface::safe` | public | conditional | conditional | declaration-context | undefined-behavior / The declaration contract must hold for every argument | [builtin/ctfe,parser/slot/parse-ast-extern-metadata](../src/compiler_parse_core.tl) |
 | `surface:CFunc` | public | conditional | conditional | parse | foreign-call / An indirect call must obey its declared ABI, pointer mode and unsafe effect. | [builtin/ctfe,lsp/hover/lsp-builtin-hover,lsp/type,parser/dispatch,parser/type](../src/compiler_parse_core.tl) |
 | `surface:__tl_array-data` | compiler-private | unsafe | unassessed | parse | borrow-escape / Keep array backing storage live and prevent reallocation or conflicting access. | [parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type](../src/compiler_parse_core.tl) |
 | `surface:__tl_float_from_bits` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |

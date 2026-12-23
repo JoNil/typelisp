@@ -8441,12 +8441,18 @@
       "(define (main) : i64
   (let [holder : (Box (-> i64 i64)) (unsafe (box danger))]
     42))")
-    (compiler-typecheck-error-ok?
+    ;; A foreign declaration may be a value, but only inside `unsafe`.
+    (compiler-typecheck-ok?
       "(unsafe (extern (raw-call [arg0 : i64]) : i64))
 (define (main) : i64
   (let [f : (-> i64 i64) (unsafe raw-call)]
+    (f 42)))")
+    (compiler-typecheck-error-ok?
+      "(unsafe (extern (raw-call [arg0 : i64]) : i64))
+(define (main) : i64
+  (let [f : (-> i64 i64) raw-call]
     (f 42)))"
-      "typecheck: raw-call is an unsafe callable and cannot be used as a plain function value; call it directly inside unsafe")
+      "typecheck: raw-call requires unsafe context")
     (compiler-typecheck-error-ok?
       "(module foreign)
 (unsafe (define (danger [x : i64]) : i64 x))
@@ -8497,7 +8503,7 @@
         (let [_ : i64 (unsafe (danger-ext (lane-value i)))]
           unit)))
     0))")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-ok?
       "(unsafe (extern (danger-ext [x : i64]) : i64))
 (define (main) : i64
   (begin
@@ -8506,8 +8512,7 @@
         (let [f : (-> i64 i64) (unsafe danger-ext)]
           (let [_ : i64 (f (lane-value i))]
             unit))))
-    0))"
-      "typecheck: danger-ext is an unsafe callable and cannot be used as a plain function value; call it directly inside unsafe")))
+    0))")))
 
 (define (compiler-typecheck-arena-unsafe-tests-ok?) : bool
   (and
