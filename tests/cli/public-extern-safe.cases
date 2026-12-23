@@ -81,6 +81,12 @@ file src/ext.tl
 (declare made)
 (declare-safe made-safe)
 (declare-data made-data)
+(defmacro (make) : Module
+  `(begin
+    (module generated.foreign)
+    (unsafe (extern (raw [x : i64]) : i64 (:symbol "gen_raw") (:link-arg "-Lgen")))
+    (unsafe (extern (checked [x : i64]) : i64 (:symbol "gen_raw") (:safe) (:link-arg "-Lgen")))
+    (unsafe (extern count (:symbol "gen_count") : i64))))
 (defmacro (read-count) : Expr `count)
 (defmacro (read-count-unsafe) : Expr `(unsafe count))
 (defmacro (raw-value) : Expr `(unsafe raw))
@@ -96,6 +102,7 @@ file src/use.tl
 (import ext.raw)
 (import ext.raw as renamed)
 (import ext.count as counter)
+(import (ext.make) as gen)
 (define early : i64 (run-late))
 (define (run-late) : i64 (late 1))
 (define late : (-> i64 i64) (unsafe ext.raw))
@@ -114,13 +121,15 @@ file src/use.tl
   (unsafe
     (+ (ptr-read (ptr-addr-of ext.count)) (ptr-read (ptr-addr-of ext.pair.a)))))
 (define (macros) : i64 (ext.read-count-unsafe))
+(define (generated) : i64
+  (+ (+ (gen.checked 1) (apply gen.checked 2)) (unsafe (+ (gen.raw 3) (+ (apply gen.raw 4) gen.count)))))
 (define (main) : i64
-  (+ early (+ (calls) (+ (values) (+ (data) (+ (addresses) (macros)))))))
+  (+ early (+ (calls) (+ (values) (+ (data) (+ (addresses) (+ (macros) (generated))))))))
 end-file
 file src/bad.tl
 (import ext)
 (import ext.raw)
-(import ext.danger)(import ext.count)
+(import ext.danger)(import ext.count)(import (ext.make) as gen)
 (define (apply [f : (-> i64 i64)]) : i64 (f 1))
 (define (r5) : i64 (ext.raw 1))
 (define (r6) : i64 (raw 1))
@@ -141,6 +150,9 @@ file src/bad.tl
 (define (r21) : unit (set! count 1))
 (define (r22) : unit (ext.write-count))
 (define (r23) : unit (begin (unsafe (lambda ([x : i64]) : i64 (ext.raw x))) unit))
+(define (r24) : i64 (gen.raw 1))
+(define (r25) : i64 (apply gen.raw))
+(define (r26) : i64 gen.count)
 (define (main) : i64 0)
 end-file
 file rejected
@@ -163,6 +175,9 @@ E0209 20
 E0209 21
 E0209 22
 E0209 23
+E0209 24
+E0209 25
+E0209 26
 end-file
 file codes.sh
 sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p; s/^ *--> .*bad\.tl:\([0-9]*\):.*/\1/p' "$1" | paste -d ' ' - - > "$1.codes"
