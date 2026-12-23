@@ -3,6 +3,9 @@
 ;; even when the phi and the address share a register. The jump-forwarding table
 ;; used to call such a block empty, and the build stopped with "jump-forward
 ;; drift on a jump-only block" at -O2 and -Os (#11695).
+(import stdlib.iterator)
+(import stdlib.string)
+
 (defstruct P
   (x i64)
   (y i64))
@@ -19,7 +22,8 @@
   (N (make-p k) (+ k 40) (make-p (+ k 30))))
 
 ;; Every field holds a different value, so a wrong or missing edge copy changes
-;; the result.
+;; the result. `ptr-addr-of` gives `z` storage of its own, whose one address is
+;; made at the entry, so no edge has to recompute it.
 (define (pick [seed : i64] [t : i64]) : i64
   (let
     [z : P (P seed 100)]
@@ -54,7 +58,62 @@
       1
       0)))
 
+;; `s` is only lent to shared borrows, so it stays a value and the edge that
+;; chooses it recomputes the address of its storage. Only the text generator has
+;; a jump-forwarding table: the `foreach` over a helper keeps `lend` there, off
+;; the typed MIR path that `pick` takes.
+(defstruct Titles
+  (a i64)
+  (name String)
+  (b i64)
+  (title String)
+  (c i64))
+
+(define (make-titles [k : i64]) : Titles
+  (Titles k "four" (+ k 40) "sixsix" (+ k 30)))
+
+(define (put [xs : (&mut (__tl_dyn-array i64))] [x : i64] [y : i64] [i : i64]) : unit
+  (set! (array-ref xs i) (+ (+ (* x 10) (* y 100)) (array-ref xs i))))
+
+(define (lend
+  [s : String]
+  [xs : (&mut (__tl_dyn-array i64))]
+  [seed : i64]
+  [t : i64]) : i64
+  (let
+    [n : Titles (make-titles 1)]
+    [r
+      (if (< seed t)
+        (& n.title)
+        (if (< t t)
+          (& n.name)
+          (& s)))]
+    (foreach ([i : i64 0 (array-length xs)]) (put xs seed t i))
+    (string.string-length r)))
+
+(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : i64]) : bool
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+    [got : i64
+      (lend
+        (if (> n 5)
+          "eleven chars"
+          "one")
+        (&mut xs)
+        seed
+        5)]
+    [ok : bool (= got want)]
+    (for [i (iterator.range 0 9)]
+      (when (!= (array-ref xs i) cell) (set! ok false)))
+    ok))
+
 (define (main) : i64
-  (if (and (= (pick 7 5) 21) (= (pick 3 5) 41) (= (null-probe) 0))
+  (if (and
+    (= (pick 7 5) 21)
+    (= (pick 3 5) 41)
+    (= (null-probe) 0)
+    (lend-is? 7 7 12 570)
+    (lend-is? 3 7 3 570)
+    (lend-is? 3 3 6 530))
     42
     1))
