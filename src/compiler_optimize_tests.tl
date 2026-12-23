@@ -25273,11 +25273,11 @@ tailcall pos_other() : i64"))]
     ;; them.
     (let
       [blocks (opt-inline-pos-blocks 10)]
-      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
+      (opt.opt-inline-tiny-predicate-acyclic? blocks))
     (not
       (let
         [blocks (opt-inline-pos-blocks 5)]
-        (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
+        (opt.opt-inline-tiny-predicate-acyclic? blocks)))
     ;; THE TRUE ENTRY SITE is untouched by the caller clause: the caller of
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
@@ -38664,8 +38664,7 @@ tailcall pos_other() : i64"))]
       (& index)
       0)))
 
-;; The integer lookup must not depend on live global stamps or a particular
-;; label spelling. Synthetic numeric labels also exercise high bits without
+;; Synthetic labels exercise high bits and independent indexes without
 ;; growing the global spelling pool to those ids.
 (define (opt-cfg-label-index-property [count : i64] [stride : i64] [base : i64]) : bool
   (let
@@ -108068,8 +108067,7 @@ i0.cont:
 (test
   c342-pr1-opt-round-state-invariants
   ;; Verify OptAnalysisCache boxing + OptCfgIndex deduplication sizes, zero-copy
-  ;; opt-pass-ctx-ref borrowing, read-only empty-context sentinel, observe? flag,
-  ;; and packed u64 label table.
+  ;; opt-pass-ctx-ref borrowing, read-only empty-context sentinel and observe? flag.
   (test.assert-i64-eq
     (comptime (size-of (type opt.OptAnalysisCache)))
     16
@@ -108120,23 +108118,174 @@ i0.cont:
     (let
       [ready : opt.OptPassState (opt.opt-pass-ensure-context empty-state)]
       [live-ctx (opt.opt-pass-ctx-ref ready)]
-      [lbl : i64 (ir.compiler-ir-label "c342_pr1_lbl")]
-      [gen1 : i64 (opt.opt-cfg-label-table-begin!)]
       (test.assert-i64-eq
         (opt.opt-cfg-index-block-count (& live-ctx.doms.index))
         1
-        "opt-pass-ctx-ref on Cfg analysis must borrow the boxed context")
-      (opt.opt-cfg-label-table-put! lbl 7 gen1)
-      (test.assert-i64-eq
-        (opt.opt-cfg-label-table-get lbl gen1)
-        7
-        "packed u64 label table must return stored slot for current generation")
+        "opt-pass-ctx-ref on Cfg analysis must borrow the boxed context"))))
+
+(define (opt-test-inline-label-policy
+  [blocks : ir.CompilerIrBlockList]
+  [forward? : bool]
+  [structure? : bool]) : unit
+  (let
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "label_policy")
+        (irt.params "x=%0:i64")
+        (I64)
+        1
+        blocks
+        Ordinary
+        true)]
+    [body (opt.opt-function-blocks (& func))]
+    [summary (opt.opt-inline-callee-summary-compute (& func) false 0)]
+    (test.assert-bool-eq summary.acyclic? forward? "summary forward edges")
+    (test.assert-bool-eq
+      (opt.opt-inline-tiny-predicate-acyclic? body)
+      forward?
+      "standalone forward edges")
+    (test.assert-bool-eq
+      (opt.opt-inline-structure-ok? body)
+      structure?
+      "structure checks require known targets")))
+
+(test
+  inline-label-isolation
+  (let
+    [outer (irt.blocks "entry:\njump shared\nshared:\nreturn 0")]
+    [inner (irt.blocks "shared:\nreturn 0\nentry:\njump shared")]
+    [shared (ir.compiler-ir-label "shared")]
+    [entry (ir.compiler-ir-label "entry")]
+    [labels (opt.opt-inline-labels 2)]
+    [scratch (arena.make)]
+    (test.assert-true
+      (opt.opt-inline-add-label! (&mut labels) entry false)
+      "outer scan has reached entry")
+    (for [_walk (iterator.range 0 2)]
       (let
-        [gen2 : i64 (opt.opt-cfg-label-table-begin!)]
-        (test.assert-i64-eq
-          (opt.opt-cfg-label-table-get lbl gen2)
-          -1
-          "packed u64 label table must reject stale generation")))))
+        [phase (arena.phase scratch)]
+        (in-arena
+          scratch
+          (let
+            [other (opt.opt-inline-labels 2)]
+            (test.assert-true
+              (opt.opt-inline-add-label! (&mut other) shared false)
+              "inner scan has reached shared")
+            (test.assert-false
+              (opt.opt-inline-label-seen? (& other) entry)
+              "inner scan cannot see the outer entry")
+            (let
+              [before (arena.mark)]
+              [forward? (opt.opt-inline-tiny-predicate-acyclic? (& inner))]
+              [after (arena.mark)]
+              (test.assert-false forward? "inner edge goes back")
+              (test.assert-true
+                (arena.mark-eq? before after)
+                "temporary labels were rewound"))
+            (test.assert-true
+              (opt.opt-inline-structure-ok? (& outer))
+              "nested structure check")
+            (test.assert-false
+              (opt.opt-inline-label-seen? (& labels) shared)
+              "outer edge stays forward during nested walks")
+            (test.assert-true
+              (opt.opt-inline-label-seen? (& other) shared)
+              "inner scan still has its own source")))
+        (arena.rewind-safe! phase)))
+    (arena.destroy-safe! scratch)
+    (test.assert-true
+      (opt.opt-inline-label-seen? (& labels) entry)
+      "outer index survives scratch reuse and retirement")
+    (test.assert-true
+      (opt.opt-inline-add-label! (&mut labels) shared false)
+      "outer scan can still advance")))
+
+(test
+  inline-label-domain
+  ;; Numeric labels exercise the accepted spare slots and malformed IR that
+  ;; the text reader cannot spell. Storage must depend only on block count.
+  (let
+    [_seed (irt.blocks "first:\nreturn 0\nsecond:\nreturn 1\nthird:\nreturn 2")]
+    [limit (opt_i64_i64_map.round-capacity (ir.compiler-ir-label-count-value))]
+    [last (- limit 1)]
+    [sparse
+      (ir.compiler-ir-blocks
+        (Block 0 (opt-test-instrs (Jump last)))
+        (Block last (irt.instrs "return 0")))]
+    [index (opt.opt-inline-labels 2)]
+    (test.assert-true
+      (opt.opt-inline-add-label! (&mut index) last false)
+      "last slot is in range")
+    (test.assert-i64-eq
+      (array-length index.slots)
+      4
+      "two blocks need four slots")
+    (opt-test-inline-label-policy sparse true true)
+    (for [bad (array limit -1 9223372036854775807)]
+      ;; A self-edge still resolves in the fallback CFG. Structure ignores
+      ;; the definition even for duplicate checks, but rejects a jump to it.
+      (opt-test-inline-label-policy
+        (ir.compiler-ir-blocks (Block bad (opt-test-instrs (Jump bad))))
+        false
+        false)
+      (opt-test-inline-label-policy
+        (ir.compiler-ir-blocks
+          (Block bad (irt.instrs "return 0"))
+          (Block bad (irt.instrs "return 1")))
+        true
+        true))))
+
+(test
+  inline-label-edges
+  ;; The duplicate's jump is not in the first definition's successor row.
+  (opt-test-inline-label-policy
+    (irt.blocks "entry:\nreturn 0\nentry:\njump entry")
+    true
+    false)
+  ;; The first jump is forward at its definition but backward at the duplicate.
+  (opt-test-inline-label-policy
+    (irt.blocks "entry:\njump done\ndone:\nreturn 0\nentry:\nreturn 1")
+    false
+    false)
+  (opt-test-inline-label-policy
+    (irt.blocks "entry:\nbranch %0, entry, absent")
+    false
+    false)
+  (opt-test-inline-label-policy
+    (irt.blocks
+      "entry:\nswitch %0 base 0 [0:absent] default done : i64\ndone:\nreturn 0")
+    true
+    false)
+  (opt-test-inline-label-policy
+    (irt.blocks
+      "entry:\nswitch %0 base 0 [0:done] default entry : i64\ndone:\nreturn 0")
+    false
+    true)
+  ;; IR text renders total dispatches as ordinary branches and switches.
+  (let
+    [entry (ir.compiler-ir-label "entry")]
+    [done (ir.compiler-ir-label "done")]
+    (opt-test-inline-label-policy
+      (ir.compiler-ir-blocks
+        (Block entry (opt-test-instrs (TotalEnumBranch (Var 0) done entry)))
+        (Block done (irt.instrs "return 0")))
+      false
+      true)
+    (for [arm (array entry done)]
+      (opt-test-inline-label-policy
+        (ir.compiler-ir-blocks
+          (Block
+            entry
+            (opt-test-instrs
+              (TotalEnumSwitch
+                (Var 0)
+                0
+                (ir.compiler-ir-switch-case-seq1 (Case 0 arm))
+                done
+                entry)))
+          (Block done (irt.instrs "return 0")))
+        (= arm done)
+        true))))
 
 (test
   global-entry-loads-mid-block-back-edge

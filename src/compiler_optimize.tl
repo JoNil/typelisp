@@ -10824,76 +10824,12 @@
 ;; lookup. Existing callers still consume OptLabelSet adapters, but each CFG
 ;; snapshot is indexed once and rebuilt only after block-list-mutating
 ;; optimization passes.
-;; Label id -> dense CFG index, without a hash map. Block labels are interned
-;; ids drawn densely from `compiler-ir-label-count`, so one array indexed by the
-;; label id answers the query directly. A per-build generation stamp makes
-;; "belongs to this CFG" a compare instead of a clear, so a rebuild costs one
-;; counter bump rather than a pass over the table.
-;;
-;; The table holds exactly one build, so it only serves the build itself --
-;; resolving successor labels while the rows are filled. A finished index answers
-;; `opt-cfg-index-id` from its own table instead (see `opt-cfg-index-id-map`),
-;; because a later build stamps over this one and passes routinely query an
-;; index that is no longer the newest.
-;; Packed `(generation_u32 << 32) | slot_u32` (1 cache line/probe, -2 MiB).
-(define opt-cfg-label-slot : (__tl_dyn-array u64)
-  (__tl_make-array u64 1))
-(define opt-cfg-label-generation : i64
-  0)
-
-;; DELIBERATE-RAW (#6620): these globals do not own an arena handle. The table
-;; is process-lifetime storage bound to the IR label arena -- the same
-;; dedicated, never-reset arena the label pool uses -- and outlives every
-;; optimizer scratch rewind. Growing it in the ambient arena instead leaves the
-;; globals pointing into memory a later rewind frees. Keep this family outside
-;; CompilerOptOwnedState unless the IR label pool itself gains a reset owner.
-(define (opt-cfg-label-table-reserve! [count : i64]) : unit
-  (if (<= count (array-length opt-cfg-label-slot))
-    unit
-    (let
-      [size : i64 (array-length opt-cfg-label-slot)]
-      (while (< size count)
-        (set! size (* size 2)))
-      ;; Fresh stamps are 0; keep generation monotonic (>= 1) across resizes.
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle (ir.compiler-ir-label-arena)))
-        (set! opt-cfg-label-slot (__tl_make-array u64 size))))))
-
-(define (opt-cfg-label-table-begin!) : i64
-  (opt-cfg-label-table-reserve! (ir.compiler-ir-label-count-value))
-  (when
-    (>= opt-cfg-label-generation 4294967295)
-    (for [i (iterator.range 0 (array-length opt-cfg-label-slot))]
-      (set! (array-ref opt-cfg-label-slot i) (cast 0 : u64)))
-    (set! opt-cfg-label-generation 0))
-  (+= opt-cfg-label-generation 1)
-  opt-cfg-label-generation)
-
-(define (opt-cfg-label-table-put! [label : i64] [id : i64] [generation : i64]) : unit
-  (unless
-    (or (< label 0) (>= label (array-length opt-cfg-label-slot)))
-    (set!
-      (array-ref opt-cfg-label-slot label)
-      (bit-or
-        (shl (cast generation : u64) 32)
-        (bit-and (cast id : u64) (cast 4294967295 : u64))))))
-
-(define (opt-cfg-label-table-get [label : i64] [generation : i64]) : i64
-  (if (or (< label 0) (>= label (array-length opt-cfg-label-slot)))
-    -1
-    (let
-      [entry : u64 (array-ref opt-cfg-label-slot label)]
-      (if (= (shr entry 32) (cast generation : u64))
-        (cast (bit-and entry (cast 4294967295 : u64)) : i64)
-        -1))))
-
 ;; Which generated-block markers a label's text contains, one row per label.
 ;; Label ids are never reused and their text never changes, so each row is
 ;; computed once, instead of a substring search for every block of every pass
 ;; that asks, inliner trials included: bit 0 says the row is filled, bit k + 1
 ;; that the text contains marker k. DELIBERATE-RAW (#6620): process storage in
-;; the IR label arena, exactly like opt-cfg-label-slot above.
+;; the IR label arena.
 (define opt-label-marker-rows : (__tl_dyn-array i64)
   (__tl_make-array i64 1))
 
@@ -11509,10 +11445,7 @@
     (array-ref index.labels id)
     (ir.compiler-ir-label-none)))
 
-;; Probing this index's own table answers the query whether or not a later build
-;; has stamped over the shared one, so a stale index costs the same as the newest
-;; one. An unknown label lands on an empty slot, which the capacity rule
-;; guarantees exists.
+;; An unknown label lands on an empty slot, guaranteed by the capacity rule.
 (define (opt-cfg-index-id [index : (& index OptCfgIndex)] [label : i64]) : option_i64.Option
   (if (= (array-length index.id-map) 0)
     (None)
@@ -106631,106 +106564,121 @@
             (opt-inline-tiny-predicate-instrs-ok-from? (& instrs))
             (opt-inline-tiny-predicate-blocks-ok? rest))])]))
 
-(define (opt-inline-tiny-predicate-forward-successors?
-  [index : (& index OptCfgIndex)]
-  [source-id : i64]
-  [succs : OptLabelSet]) : bool
-  (match succs
-    [(Nil) true]
-    [(Dense _ _)
-      (match (opt-cfg-index-id index (opt-label-ref succs 0))
-        [(Some target-id)
-          (and
-            (> target-id source-id)
-            (opt-inline-tiny-predicate-forward-successors?
-              index
-              source-id
-              (opt-label-tail succs)))]
-        [(None) false])]))
-
-(define (opt-inline-tiny-predicate-forward-edges-from?
-  [index : (& index OptCfgIndex)]
-  [count : i64]) : bool
-  (for [id (iterator.range 0 count)]
-    (unless
-      (opt-inline-tiny-predicate-forward-successors?
-        index
-        id
-        (opt-cfg-index-successors index (opt-cfg-index-label index id)))
-      (return false)))
-  true)
-
-;; The inliner only needs to know whether every resolved successor is
-;; forward in block order. A fallthrough always is when labels are unique.
-;; Check explicit edges against the same temporary label table that a full
-;; CFG build uses, without constructing predecessor rows or traversing RPO.
-(define (opt-inline-forward-label?
-  [generation : i64]
-  [source : i64]
-  [label : i64]) : bool
+;; On malformed IR, each occurrence uses the first definition's successors.
+;; Checking that row at the last occurrence is the strongest constraint and
+;; visits even a large, repeated switch row only once.
+(define (opt-inline-cfg-forward-edges? [blocks : (& ir.CompilerIrBlockList)]) : bool
   (let
-    [target : i64 (opt-cfg-label-table-get label generation)]
-    (or (< target 0) (> target source))))
+    [index (opt-cfg-index-build blocks)]
+    [count (opt-cfg-index-block-count (& index))]
+    [seen (__tl_make-array bool count)]
+    (for [offset (iterator.range 0 count)]
+      (let
+        [source (- (- count 1) offset)]
+        (match (opt-cfg-index-id (& index) (array-ref index.labels source))
+          [(None) unit]
+          [(Some row)
+            (when (array-ref seen row) (continue))
+            (set! (array-ref seen row) true)
+            (for [edge
+              (iterator.range
+                (opt-i32-at index.succs.offsets row)
+                (opt-i32-at index.succs.offsets (+ row 1)))]
+              (when
+                (<= (opt-i32-at index.succs.edges edge) source)
+                (return false)))])))
+    true))
+
+;; Insert each source before scanning its edges. A seen target is then a
+;; self-edge or a back edge. Unresolved targets, like forward ones, are
+;; absent. Structure checks use the same set after inserting every block.
+(defstruct OptInlineLabels
+  (slots (__tl_dyn-array i64))
+  (limit i64))
+
+(define (opt-inline-labels [count : i64]) : OptInlineLabels
+  (OptInlineLabels
+    (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))
+    (ir.compiler-ir-label-count-value)))
+
+;; Same hash and half-full bound as the CFG index. The set needs only
+;; label + 1 (zero is empty). Return the vacant slot or -1 for a hit.
+(define (opt-inline-label-vacancy [labels : (& OptInlineLabels)] [label : i64]) : i64
+  (let
+    [mask (- (array-length labels.slots) 1)]
+    [slot (ir.compiler-ir-label-id-slot label mask)]
+    (while true
+      (let
+        [entry (array-ref labels.slots slot)]
+        (when (= entry 0) (return slot))
+        (when (= entry (+ label 1)) (return -1))
+        (set! slot (bit-and (+ slot 1) mask))))
+    -1))
+
+(define (opt-inline-label-seen? [labels : (& OptInlineLabels)] [label : i64]) : bool
+  (< (opt-inline-label-vacancy labels label) 0))
+
+(define (opt-inline-add-label!
+  [labels : (&mut OptInlineLabels)]
+  [label : i64]
+  [ignore-invalid? : bool]) : bool
+  ;; Synthetic labels may use the spare slots of the power-of-two domain.
+  ;; Structure ignores invalid definitions. Forward checks need CFG fallback.
+  (when
+    (>= label labels.limit)
+    (set! labels.limit (opt_i64_i64_map.round-capacity labels.limit)))
+  (when (or (< label 0) (>= label labels.limit)) (return ignore-invalid?))
+  (let
+    [slot (opt-inline-label-vacancy labels label)]
+    (when (< slot 0) (return false))
+    (set! (array-ref labels.slots slot) (+ label 1))
+    true))
 
 (define (opt-inline-forward-instrs?
-  [generation : i64]
-  [source : i64]
+  [labels : (& OptInlineLabels)]
   [instrs : (& ir.CompilerIrInstrSeq)]) : bool
   (for [i (iterator.range 0 instrs.len)]
     (match (ir.compiler-ir-instr-seq-borrow instrs i)
-      [(Jump label)
-        (unless
-          (opt-inline-forward-label? generation source label)
-          (return false))]
+      [(Jump label) (when (opt-inline-label-seen? labels label) (return false))]
       [(or (Branch _ yes no) (TotalEnumBranch _ yes no))
-        (unless
-          (and
-            (opt-inline-forward-label? generation source yes)
-            (opt-inline-forward-label? generation source no))
+        (when
+          (or
+            (opt-inline-label-seen? labels yes)
+            (opt-inline-label-seen? labels no))
           (return false))]
       [(or (Switch _ _ cases default-label _)
            (TotalEnumSwitch _ _ cases default-label _))
-        (unless
-          (opt-inline-forward-label? generation source default-label)
-          (return false))
+        (when (opt-inline-label-seen? labels default-label) (return false))
         (for [ci (iterator.range 0 cases.len)]
           (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
             [(Case _ label)
-              (unless
-                (opt-inline-forward-label? generation source label)
-                (return false))]))]
+              (when (opt-inline-label-seen? labels label) (return false))]))]
       [_ unit]))
   true)
 
+;; The census also asks before per-caller scratch exists. Only the boolean
+;; escapes this walk, including the first-occurrence CFG on malformed IR.
 (define (opt-inline-tiny-predicate-acyclic?
   [blocks : (& ir.CompilerIrBlockList)]) : bool
-  (match blocks
-    [(Array seq)
-      (let
-        [generation : i64 (opt-cfg-label-table-begin!)]
-        (for [id (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-borrow seq id)
-            [(Block label _)
-              ;; Use the index's first-occurrence semantics on malformed IR.
-              (when
-                (or
-                  (< label 0)
-                  (>= label (array-length opt-cfg-label-slot))
-                  (>= (opt-cfg-label-table-get label generation) 0))
-                (let
-                  [index : OptCfgIndex (opt-cfg-index-build blocks)]
-                  (return
-                    (opt-inline-tiny-predicate-forward-edges-from?
-                      (& index)
-                      seq.len))))
-              (opt-cfg-label-table-put! label id generation)]))
-        (for [id (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-borrow seq id)
-            [(Block _ instrs)
-              (unless
-                (opt-inline-forward-instrs? generation id instrs)
-                (return false))]))
-        true)]))
+  (let
+    [mark (arena.mark)]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [labels (opt-inline-labels (length view))]
+    [ok true]
+    (for [block view]
+      (match block
+        [(Block label instrs)
+          (unless
+            (opt-inline-add-label! (&mut labels) label false)
+            (set! ok (opt-inline-cfg-forward-edges? blocks))
+            (break))
+          (unless
+            (opt-inline-forward-instrs? (& labels) instrs)
+            (set! ok false)
+            (break))]))
+    (unsafe
+      (arena.rewind mark))
+    ok))
 
 (define (opt-inline-tiny-predicate-callee?
   [callee : (& ir.CompilerIrFunction)]
@@ -108683,7 +108631,7 @@
     (or
       (not (opt-inline-bounds-loop-site-in-loop? facts caller-blocks))
       shallow-loop-ok?)
-    (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
+    (opt-inline-tiny-predicate-acyclic? blocks)))
 
 ;; Class 1 is exactly the LLVM predicate: one static reference (a self-call
 ;; would be a second, so a directly recursive callee is never class 1), not
@@ -108724,7 +108672,7 @@
     (or
       (and
         (<= body-cost 64)
-        (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
+        (opt-inline-tiny-predicate-acyclic? blocks)
         (let
           [merged-blocks : i64
             (+ site.caller-blocks (+ site.added-so-far added-blocks))]
@@ -109262,7 +109210,7 @@
   (opt-inline-hot-loop-leaf-ok-with-summary?
     (opt-inline-census-address-taken? index census ctx.callee-name)
     (opt-inline-blocks-call-free? blocks)
-    (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
+    (opt-inline-tiny-predicate-acyclic? blocks)
     facts
     ctx
     blocks))
@@ -109921,10 +109869,9 @@
 ;; every two-arm loser is loop-bearing anyway. The arm count is published for
 ;; the census (`arms=` on the trace line) and read by nothing.
 ;;
-;; The clause is the callee summary's `acyclic?`
-;; (opt-inline-tiny-predicate-acyclic-reclaiming?, taken once per callee by the
-;; census), read where opt-inline-static-plan-call! settles the site's position
-;; class: a dispatch position over a cyclic callee falls back to none.
+;; The static plan reads the callee summary's `acyclic?` when it settles the
+;; site's position class: a dispatch position over a cyclic callee falls back
+;; to none.
 ;;
 ;; THE CALLER CLAUSE, asked ONLY of the two new readings. A true entry site
 ;; keeps the admission it has today, caller shape and all.
@@ -110573,15 +110520,12 @@
   (branch-mask i64)
   (arith-mask i64)
   (str-mask i64)
-  (label-gen i64)
-  (block-id i64)
+  (labels OptInlineLabels)
   (acyclic? bool))
 
 (define (opt-inline-fwd-note! [acc : (&mut OptInlineSummaryAccum)] [lbl : i64]) : unit
   (when
-    (and
-      acc.acyclic?
-      (not (opt-inline-forward-label? acc.label-gen acc.block-id lbl)))
+    (and acc.acyclic? (opt-inline-label-seen? (& acc.labels) lbl))
     (set! acc.acyclic? false)))
 
 (define (opt-inline-summary-scan-instr!
@@ -110732,8 +110676,7 @@
         [str-param-types : i64 0]
         [branch-chain? : bool true]
         [block-count : i64 (ir.compiler-ir-block-list-count blocks)]
-        [label-gen : i64 (opt-cfg-label-table-begin!)]
-        [label-table-ok? : bool true]
+        [fallback? false]
         (for [pi (iterator.range 0 (opt-inline-cost-min np 62))]
           (match (ir.compiler-ir-param-seq-borrow params pi)
             [(Param _ ty _)
@@ -110762,30 +110705,26 @@
               0
               0
               0
-              label-gen
-              0
+              (opt-inline-labels block-count)
               true)]
           (match blocks
             [(Array seq)
               (for [bi (iterator.range 0 block-count)]
                 (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block label _)
-                    (if (or
-                      (< label 0)
-                      (>= label (array-length opt-cfg-label-slot))
-                      (>= (opt-cfg-label-table-get label label-gen) 0))
-                      (begin
-                        (set! label-table-ok? false)
-                        (set! acc.acyclic? false)
-                        (break))
-                      (opt-cfg-label-table-put! label bi label-gen))]))
-              (for [bi (iterator.range 0 block-count)]
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block _ iseq)
+                  [(Block label iseq)
                     (let
                       [icount : i64 (ir.compiler-ir-instr-seq-count iseq)]
                       (set! acc.block-cost 0)
-                      (set! acc.block-id bi)
+                      (when
+                        (and
+                          acc.acyclic?
+                          (not
+                            (opt-inline-add-label!
+                              (&mut acc.labels)
+                              label
+                              false)))
+                        (set! fallback? true)
+                        (set! acc.acyclic? false))
                       (for [ii (iterator.range 0 icount)]
                         (opt-inline-summary-scan-instr!
                           (&mut acc)
@@ -110821,9 +110760,9 @@
                     (<= acc.instr-count 40)
                     (not acc.self-recursive?))))]
             [acyclic? : bool
-              (if label-table-ok?
-                acc.acyclic?
-                (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))]
+              (if fallback?
+                (opt-inline-cfg-forward-edges? blocks)
+                acc.acyclic?)]
             [max-loop-depth : i64 0]
             [loop-count : i64 0]
             [loop-instrs : i64
@@ -114784,19 +114723,19 @@
 (define (opt-inline-switch-known?
   [cases : (& ir.CompilerIrSwitchCaseSeq)]
   [def : i64]
-  [g : i64]) : bool
-  (when (< (opt-cfg-label-table-get def g) 0) (return false))
+  [labels : (& OptInlineLabels)]) : bool
+  (unless (opt-inline-label-seen? labels def) (return false))
   (for [ci (iterator.range 0 cases.len)]
     (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
       [(Case _ label)
-        (when (< (opt-cfg-label-table-get label g) 0) (return false))]))
+        (unless (opt-inline-label-seen? labels label) (return false))]))
   true)
 
 (define (opt-inline-structure-ok? [blocks : (& ir.CompilerIrBlockList)]) : bool
   (match blocks
     [(Array seq)
       (let
-        [g : i64 (opt-cfg-label-table-begin!)]
+        [labels (opt-inline-labels seq.len)]
         [b0 : i64 -1]
         [seen : opt_string_i64_map.Map (opt_string_i64_map.with-capacity 0)]
         [has-phi? : bool false]
@@ -114804,8 +114743,9 @@
         (for [b (iterator.range 0 seq.len)]
           (match (ir.compiler-ir-block-seq-borrow seq b)
             [(Block label _)
-              (when (>= (opt-cfg-label-table-get label g) 0) (return false))
-              (opt-cfg-label-table-put! label b g)]))
+              (unless
+                (opt-inline-add-label! (&mut labels) label true)
+                (return false))]))
         (for [b (iterator.range 0 seq.len)]
           (match (ir.compiler-ir-block-seq-borrow seq b)
             [(Block _ instrs)
@@ -114826,27 +114766,29 @@
                         (opt_string_i64_map.insert-ref! (&mut seen) ok 1)])]
                   [(Jump label)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
-                    (when
-                      (< (opt-cfg-label-table-get label g) 0)
+                    (unless
+                      (opt-inline-label-seen? (& labels) label)
                       (return false))]
                   [(or (Branch _ t f) (TotalEnumBranch _ t f))
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
-                    (when
-                      (or
-                        (< (opt-cfg-label-table-get t g) 0)
-                        (< (opt-cfg-label-table-get f g) 0))
+                    (unless
+                      (and
+                        (opt-inline-label-seen? (& labels) t)
+                        (opt-inline-label-seen? (& labels) f))
                       (return false))]
                   [(Switch _ _ cs def _)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
-                    (unless (opt-inline-switch-known? cs def g) (return false))]
+                    (unless
+                      (opt-inline-switch-known? cs def (& labels))
+                      (return false))]
                   [(TotalEnumSwitch _ _ cs def trap)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
                     (when
                       (or
-                        (not (opt-inline-switch-known? cs def g))
+                        (not (opt-inline-switch-known? cs def (& labels)))
                         (and
                           (!= trap (ir.compiler-ir-label-none))
-                          (< (opt-cfg-label-table-get trap g) 0)))
+                          (not (opt-inline-label-seen? (& labels) trap))))
                       (return false))]
                   [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)
                        (Call _ _ _ _) (CallIndirect _) (CallIndirectC _))
@@ -114882,24 +114824,6 @@
             (arena.set! scratch))]
         [mark : arena.ArenaMark (arena.mark)]
         [ok : bool (opt-inline-structure-ok? blocks)]
-        (unsafe
-          (arena.rewind mark)
-          (arena.set! enclosing))
-        ok))))
-
-(define (opt-inline-tiny-predicate-acyclic-reclaiming?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (let
-    [scratch : arena.Arena compiler-opt-owned-state.inline-state.verify-scratch]
-    (if (= (arena.raw-handle scratch) 0)
-      (opt-inline-tiny-predicate-acyclic? blocks)
-      (let
-        [enclosing : arena.Arena (arena.current)]
-        [_switch : unit
-          (unsafe
-            (arena.set! scratch))]
-        [mark : arena.ArenaMark (arena.mark)]
-        [ok : bool (opt-inline-tiny-predicate-acyclic? blocks)]
         (unsafe
           (arena.rewind mark)
           (arena.set! enclosing))
@@ -115885,7 +115809,7 @@
             32
             20))
         (or alloc? fold?)
-        (or (= count 1) (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
+        (or (= count 1) (opt-inline-tiny-predicate-acyclic? blocks)))
         (OptInlinePreCleanupPlan true count pre.cost alloc? fold?)
         skip))))
 
