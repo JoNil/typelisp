@@ -62413,12 +62413,7 @@
                       (opt-bounds-dom-var-fact-global-nonneg)))]
                 [(Load dst (GlobalAddr name) (I64))
                   (when
-                    (and
-                      (= pass 0)
-                      (opt-global-cell-has?
-                        nonneg
-                        (ir.compiler-ir-symbol-id name)
-                        2))
+                    (and (= pass 0) (opt-nonneg-cell? nonneg name))
                     (opt-bounds-dom-var-facts-set!
                       (&mut var-facts)
                       dst
@@ -127895,18 +127890,23 @@
         (arena.tl_arena_destroy scratch))
       out)))
 
+;; Asks for the fact and tells the IR execution check that a pass relies on it.
+(define (opt-nonneg-cell?
+  [nonneg : (& nonneg OptGlobalCellSummary)]
+  [name : i64]) : bool
+  (let
+    [nonneg? : bool
+      (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+    (cfg
+      ir-exec
+      (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
+    nonneg?))
+
 (define (opt-nonneg-global?
   [nonneg : (& nonneg OptGlobalCellSummary)]
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
-    [(Global name)
-      (let
-        [nonneg? : bool
-          (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
-        (cfg
-          ir-exec
-          (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
-        nonneg?)]
+    [(Global name) (opt-nonneg-cell? nonneg name)]
     [_ false]))
 
 (define (opt-global-cell-summary-build-with-call-memory
