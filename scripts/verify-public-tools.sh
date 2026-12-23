@@ -98,6 +98,7 @@ cli_transcripts_files() {
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
                 tests/cli/public-macro-made-names.cases \
+                tests/cli/public-macro-fresh-names.cases \
                 tests/cli/public-macro-names.cases \
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-generated-decl-context.cases \
