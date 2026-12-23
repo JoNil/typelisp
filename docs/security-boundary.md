@@ -1336,7 +1336,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.format_writer_core/format-writer-register` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
-- `function:stdlib.format_writer_core/format-writer-registry-find-free-from` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
+- `function:stdlib.format_writer_core/format-writer-registry-find-free` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format_writer_core/format-writer-registry-i64-ref` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
@@ -1355,6 +1355,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.format_writer_core/format-writer-registry-unlock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format_writer_core/format-writer-release` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
+
+- `function:stdlib.format_writer_core/format-writer-try-register` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format_writer_core/format-writer-unregister` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
@@ -2066,6 +2068,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/invalid-path-error` (safe-wrapper, submitted). Applicability: G1.
 
+- `function:stdlib.io/io-win-hold!` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
+
 - `function:stdlib.io/io-windows-access` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/io-windows-close` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
@@ -2184,17 +2188,19 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/write-path-status` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/write-print-bool` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
 - `function:stdlib.io/write-print-char` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/write-print-f32` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/write-print-f64` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
+- `function:stdlib.io/write-print-few` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
 - `function:stdlib.io/write-print-parts` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/write-print-piece` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/write-print-scalar` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/write-print-signed` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 

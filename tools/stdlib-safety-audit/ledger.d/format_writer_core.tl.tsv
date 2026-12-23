@@ -7,18 +7,19 @@ call	function:stdlib.format_writer_core/format-writer-acquire-address	function:s
 call	function:stdlib.format_writer_core/format-writer-acquire-address	function:stdlib.format_writer_core/format-writer-registry-unlock!
 call	function:stdlib.format_writer_core/format-writer-acquire-address	function:stdlib.string/eq
 call	function:stdlib.format_writer_core/format-writer-register	extern:stdlib.format_writer_core/format-writer-registry-abort
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-register
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-find-free-from
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-i64-ref
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-i64-set!
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-key-set!
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-lock!
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-unlock!
-call	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function:stdlib.format_writer_core/format-writer-registry-i64-ref
+call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-try-register
+call	function:stdlib.format_writer_core/format-writer-registry-find-free	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-set!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-lock!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-unlock!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-find-free
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-i64-ref
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-i64-set!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-key-set!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-lock!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-unlock!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-try-register
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-set!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-lock!
@@ -30,9 +31,9 @@ call	value:stdlib.format_writer_core/format-writer-registry-generations	function
 call	value:stdlib.format_writer_core/format-writer-registry-keys	function:stdlib.format_writer_core/format-writer-registry-make-key-table
 call	value:stdlib.format_writer_core/format-writer-registry-states	function:stdlib.format_writer_core/format-writer-registry-make-i64-table
 decl	extern:stdlib.format_writer_core/format-writer-registry-abort	extern	stdlib/format_writer_core.tl	112	1	ordinary	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-acquire-address	function	stdlib/format_writer_core.tl	218	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-register	function	stdlib/format_writer_core.tl	156	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function	stdlib/format_writer_core.tl	135	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-acquire-address	function	stdlib/format_writer_core.tl	236	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-register	function	stdlib/format_writer_core.tl	155	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-registry-find-free	function	stdlib/format_writer_core.tl	135	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-i64-ref	function	stdlib/format_writer_core.tl	85	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-i64-set!	function	stdlib/format_writer_core.tl	91	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-key-ref	function	stdlib/format_writer_core.tl	100	3	unsafe	-	-	-
@@ -41,8 +42,9 @@ decl	function:stdlib.format_writer_core/format-writer-registry-lock!	function	st
 decl	function:stdlib.format_writer_core/format-writer-registry-make-i64-table	function	stdlib/format_writer_core.tl	37	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-make-key-table	function	stdlib/format_writer_core.tl	46	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-unlock!	function	stdlib/format_writer_core.tl	129	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	269	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	315	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	287	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-try-register	function	stdlib/format_writer_core.tl	172	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	333	3	unsafe	-	-	-
 decl	macro:stdlib.format_writer_core/format-writer-key	macro	stdlib/format_writer_core.tl	27	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-addresses	value	stdlib/format_writer_core.tl	66	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-capacity	value	stdlib/format_writer_core.tl	19	1	ordinary	-	-	-
@@ -62,22 +64,17 @@ operation	function:stdlib.format_writer_core/format-writer-acquire-address	surfa
 operation	function:stdlib.format_writer_core/format-writer-acquire-address	surface:begin
 operation	function:stdlib.format_writer_core/format-writer-acquire-address	surface:if
 operation	function:stdlib.format_writer_core/format-writer-acquire-address	surface:unsafe
-operation	function:stdlib.format_writer_core/format-writer-register	surface:%
-operation	function:stdlib.format_writer_core/format-writer-register	surface:*
-operation	function:stdlib.format_writer_core/format-writer-register	surface:+
-operation	function:stdlib.format_writer_core/format-writer-register	surface:<
-operation	function:stdlib.format_writer_core/format-writer-register	surface:>
-operation	function:stdlib.format_writer_core/format-writer-register	surface:begin
+operation	function:stdlib.format_writer_core/format-writer-register	surface:=
 operation	function:stdlib.format_writer_core/format-writer-register	surface:if
 operation	function:stdlib.format_writer_core/format-writer-register	surface:unsafe
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:%
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:+
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:<
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:=
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:begin
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:if
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:unsafe
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:while
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:%
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:+
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:<
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:=
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:begin
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:if
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:unsafe
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:while
 operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-cast
 operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-offset
 operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-read
@@ -114,6 +111,14 @@ operation	function:stdlib.format_writer_core/format-writer-release	surface:>
 operation	function:stdlib.format_writer_core/format-writer-release	surface:begin
 operation	function:stdlib.format_writer_core/format-writer-release	surface:if
 operation	function:stdlib.format_writer_core/format-writer-release	surface:unsafe
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:%
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:*
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:+
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:<
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:>
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:begin
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:if
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:unsafe
 operation	function:stdlib.format_writer_core/format-writer-unregister	surface:%
 operation	function:stdlib.format_writer_core/format-writer-unregister	surface:/
 operation	function:stdlib.format_writer_core/format-writer-unregister	surface:<
@@ -172,17 +177,17 @@ reaches-operation	function:stdlib.format_writer_core/format-writer-register	surf
 reaches-operation	function:stdlib.format_writer_core/format-writer-register	surface:ptr-write!
 reaches-operation	function:stdlib.format_writer_core/format-writer-register	surface:unsafe
 reaches-operation	function:stdlib.format_writer_core/format-writer-register	surface:while
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:%
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:+
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:<
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:=
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:begin
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:if
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:ptr-cast
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:ptr-offset
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:ptr-read
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:unsafe
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:while
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:%
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:+
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:<
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:=
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:begin
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:if
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:ptr-cast
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:ptr-offset
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:ptr-read
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:unsafe
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:while
 reaches-operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-cast
 reaches-operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-offset
 reaches-operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-read
@@ -228,6 +233,24 @@ reaches-operation	function:stdlib.format_writer_core/format-writer-release	surfa
 reaches-operation	function:stdlib.format_writer_core/format-writer-release	surface:ptr-write!
 reaches-operation	function:stdlib.format_writer_core/format-writer-release	surface:unsafe
 reaches-operation	function:stdlib.format_writer_core/format-writer-release	surface:while
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:!=
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:%
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:*
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:+
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:<
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:=
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:>
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:atomic-cas!
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:atomic-store!
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:begin
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:if
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-addr-of
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-cast
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-offset
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-read
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-write!
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:unsafe
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:while
 reaches-operation	function:stdlib.format_writer_core/format-writer-unregister	surface:!=
 reaches-operation	function:stdlib.format_writer_core/format-writer-unregister	surface:%
 reaches-operation	function:stdlib.format_writer_core/format-writer-unregister	surface:/
@@ -261,7 +284,7 @@ reaches-operation	value:stdlib.format_writer_core/format-writer-registry-states	
 scc	extern:stdlib.format_writer_core/format-writer-registry-abort	extern:stdlib.format_writer_core/format-writer-registry-abort
 scc	function:stdlib.format_writer_core/format-writer-acquire-address	function:stdlib.format_writer_core/format-writer-acquire-address
 scc	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-register
-scc	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function:stdlib.format_writer_core/format-writer-registry-find-free-from
+scc	function:stdlib.format_writer_core/format-writer-registry-find-free	function:stdlib.format_writer_core/format-writer-registry-find-free
 scc	function:stdlib.format_writer_core/format-writer-registry-i64-ref	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 scc	function:stdlib.format_writer_core/format-writer-registry-i64-set!	function:stdlib.format_writer_core/format-writer-registry-i64-set!
 scc	function:stdlib.format_writer_core/format-writer-registry-key-ref	function:stdlib.format_writer_core/format-writer-registry-key-ref
@@ -271,6 +294,7 @@ scc	function:stdlib.format_writer_core/format-writer-registry-make-i64-table	fun
 scc	function:stdlib.format_writer_core/format-writer-registry-make-key-table	function:stdlib.format_writer_core/format-writer-registry-make-key-table
 scc	function:stdlib.format_writer_core/format-writer-registry-unlock!	function:stdlib.format_writer_core/format-writer-registry-unlock!
 scc	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-release
+scc	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-try-register
 scc	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-unregister
 scc	macro:stdlib.format_writer_core/format-writer-key	macro:stdlib.format_writer_core/format-writer-key
 scc	value:stdlib.format_writer_core/format-writer-registry-addresses	value:stdlib.format_writer_core/format-writer-registry-addresses
@@ -286,7 +310,7 @@ unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#1
 unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#2
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-acquire-address	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-register	present
-unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-find-free-from	present
+unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-find-free	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-i64-ref	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-i64-set!	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-key-ref	present
@@ -296,6 +320,7 @@ unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registr
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-make-key-table	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-unlock!	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-release	present
+unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-try-register	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-unregister	present
 unsafe-declaration-path	value:stdlib.format_writer_core/format-writer-registry-addresses	present
 unsafe-declaration-path	value:stdlib.format_writer_core/format-writer-registry-generations	present
@@ -310,18 +335,19 @@ call	function:stdlib.format_writer_core/format-writer-acquire-address	function:s
 call	function:stdlib.format_writer_core/format-writer-acquire-address	function:stdlib.format_writer_core/format-writer-registry-unlock!
 call	function:stdlib.format_writer_core/format-writer-acquire-address	function:stdlib.string/eq
 call	function:stdlib.format_writer_core/format-writer-register	extern:stdlib.format_writer_core/format-writer-registry-abort
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-register
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-find-free-from
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-i64-ref
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-i64-set!
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-key-set!
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-lock!
-call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-registry-unlock!
-call	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function:stdlib.format_writer_core/format-writer-registry-i64-ref
+call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-try-register
+call	function:stdlib.format_writer_core/format-writer-registry-find-free	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-set!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-lock!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-unlock!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-find-free
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-i64-ref
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-i64-set!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-key-set!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-lock!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-registry-unlock!
+call	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-try-register
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-set!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-lock!
@@ -333,9 +359,9 @@ call	value:stdlib.format_writer_core/format-writer-registry-generations	function
 call	value:stdlib.format_writer_core/format-writer-registry-keys	function:stdlib.format_writer_core/format-writer-registry-make-key-table
 call	value:stdlib.format_writer_core/format-writer-registry-states	function:stdlib.format_writer_core/format-writer-registry-make-i64-table
 decl	extern:stdlib.format_writer_core/format-writer-registry-abort	extern	stdlib/format_writer_core.tl	112	1	ordinary	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-acquire-address	function	stdlib/format_writer_core.tl	218	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-register	function	stdlib/format_writer_core.tl	156	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function	stdlib/format_writer_core.tl	135	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-acquire-address	function	stdlib/format_writer_core.tl	236	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-register	function	stdlib/format_writer_core.tl	155	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-registry-find-free	function	stdlib/format_writer_core.tl	135	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-i64-ref	function	stdlib/format_writer_core.tl	85	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-i64-set!	function	stdlib/format_writer_core.tl	91	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-key-ref	function	stdlib/format_writer_core.tl	100	3	unsafe	-	-	-
@@ -344,8 +370,9 @@ decl	function:stdlib.format_writer_core/format-writer-registry-lock!	function	st
 decl	function:stdlib.format_writer_core/format-writer-registry-make-i64-table	function	stdlib/format_writer_core.tl	37	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-make-key-table	function	stdlib/format_writer_core.tl	46	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-unlock!	function	stdlib/format_writer_core.tl	129	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	269	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	315	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	287	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-try-register	function	stdlib/format_writer_core.tl	172	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	333	3	unsafe	-	-	-
 decl	macro:stdlib.format_writer_core/format-writer-key	macro	stdlib/format_writer_core.tl	27	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-addresses	value	stdlib/format_writer_core.tl	66	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-capacity	value	stdlib/format_writer_core.tl	19	1	ordinary	-	-	-
@@ -365,22 +392,17 @@ operation	function:stdlib.format_writer_core/format-writer-acquire-address	surfa
 operation	function:stdlib.format_writer_core/format-writer-acquire-address	surface:begin
 operation	function:stdlib.format_writer_core/format-writer-acquire-address	surface:if
 operation	function:stdlib.format_writer_core/format-writer-acquire-address	surface:unsafe
-operation	function:stdlib.format_writer_core/format-writer-register	surface:%
-operation	function:stdlib.format_writer_core/format-writer-register	surface:*
-operation	function:stdlib.format_writer_core/format-writer-register	surface:+
-operation	function:stdlib.format_writer_core/format-writer-register	surface:<
-operation	function:stdlib.format_writer_core/format-writer-register	surface:>
-operation	function:stdlib.format_writer_core/format-writer-register	surface:begin
+operation	function:stdlib.format_writer_core/format-writer-register	surface:=
 operation	function:stdlib.format_writer_core/format-writer-register	surface:if
 operation	function:stdlib.format_writer_core/format-writer-register	surface:unsafe
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:%
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:+
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:<
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:=
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:begin
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:if
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:unsafe
-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:while
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:%
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:+
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:<
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:=
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:begin
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:if
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:unsafe
+operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:while
 operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-cast
 operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-offset
 operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-read
@@ -417,6 +439,14 @@ operation	function:stdlib.format_writer_core/format-writer-release	surface:>
 operation	function:stdlib.format_writer_core/format-writer-release	surface:begin
 operation	function:stdlib.format_writer_core/format-writer-release	surface:if
 operation	function:stdlib.format_writer_core/format-writer-release	surface:unsafe
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:%
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:*
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:+
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:<
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:>
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:begin
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:if
+operation	function:stdlib.format_writer_core/format-writer-try-register	surface:unsafe
 operation	function:stdlib.format_writer_core/format-writer-unregister	surface:%
 operation	function:stdlib.format_writer_core/format-writer-unregister	surface:/
 operation	function:stdlib.format_writer_core/format-writer-unregister	surface:<
@@ -475,17 +505,17 @@ reaches-operation	function:stdlib.format_writer_core/format-writer-register	surf
 reaches-operation	function:stdlib.format_writer_core/format-writer-register	surface:ptr-write!
 reaches-operation	function:stdlib.format_writer_core/format-writer-register	surface:unsafe
 reaches-operation	function:stdlib.format_writer_core/format-writer-register	surface:while
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:%
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:+
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:<
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:=
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:begin
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:if
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:ptr-cast
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:ptr-offset
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:ptr-read
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:unsafe
-reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free-from	surface:while
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:%
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:+
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:<
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:=
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:begin
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:if
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:ptr-cast
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:ptr-offset
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:ptr-read
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:unsafe
+reaches-operation	function:stdlib.format_writer_core/format-writer-registry-find-free	surface:while
 reaches-operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-cast
 reaches-operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-offset
 reaches-operation	function:stdlib.format_writer_core/format-writer-registry-i64-ref	surface:ptr-read
@@ -531,6 +561,24 @@ reaches-operation	function:stdlib.format_writer_core/format-writer-release	surfa
 reaches-operation	function:stdlib.format_writer_core/format-writer-release	surface:ptr-write!
 reaches-operation	function:stdlib.format_writer_core/format-writer-release	surface:unsafe
 reaches-operation	function:stdlib.format_writer_core/format-writer-release	surface:while
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:!=
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:%
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:*
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:+
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:<
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:=
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:>
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:atomic-cas!
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:atomic-store!
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:begin
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:if
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-addr-of
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-cast
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-offset
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-read
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:ptr-write!
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:unsafe
+reaches-operation	function:stdlib.format_writer_core/format-writer-try-register	surface:while
 reaches-operation	function:stdlib.format_writer_core/format-writer-unregister	surface:!=
 reaches-operation	function:stdlib.format_writer_core/format-writer-unregister	surface:%
 reaches-operation	function:stdlib.format_writer_core/format-writer-unregister	surface:/
@@ -564,7 +612,7 @@ reaches-operation	value:stdlib.format_writer_core/format-writer-registry-states	
 scc	extern:stdlib.format_writer_core/format-writer-registry-abort	extern:stdlib.format_writer_core/format-writer-registry-abort
 scc	function:stdlib.format_writer_core/format-writer-acquire-address	function:stdlib.format_writer_core/format-writer-acquire-address
 scc	function:stdlib.format_writer_core/format-writer-register	function:stdlib.format_writer_core/format-writer-register
-scc	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function:stdlib.format_writer_core/format-writer-registry-find-free-from
+scc	function:stdlib.format_writer_core/format-writer-registry-find-free	function:stdlib.format_writer_core/format-writer-registry-find-free
 scc	function:stdlib.format_writer_core/format-writer-registry-i64-ref	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 scc	function:stdlib.format_writer_core/format-writer-registry-i64-set!	function:stdlib.format_writer_core/format-writer-registry-i64-set!
 scc	function:stdlib.format_writer_core/format-writer-registry-key-ref	function:stdlib.format_writer_core/format-writer-registry-key-ref
@@ -574,6 +622,7 @@ scc	function:stdlib.format_writer_core/format-writer-registry-make-i64-table	fun
 scc	function:stdlib.format_writer_core/format-writer-registry-make-key-table	function:stdlib.format_writer_core/format-writer-registry-make-key-table
 scc	function:stdlib.format_writer_core/format-writer-registry-unlock!	function:stdlib.format_writer_core/format-writer-registry-unlock!
 scc	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-release
+scc	function:stdlib.format_writer_core/format-writer-try-register	function:stdlib.format_writer_core/format-writer-try-register
 scc	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-unregister
 scc	macro:stdlib.format_writer_core/format-writer-key	macro:stdlib.format_writer_core/format-writer-key
 scc	value:stdlib.format_writer_core/format-writer-registry-addresses	value:stdlib.format_writer_core/format-writer-registry-addresses
@@ -589,7 +638,7 @@ unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#1
 unresolved-call	macro:stdlib.format_writer_core/format-writer-key	unknown#2
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-acquire-address	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-register	present
-unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-find-free-from	present
+unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-find-free	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-i64-ref	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-i64-set!	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-key-ref	present
@@ -599,6 +648,7 @@ unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registr
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-make-key-table	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-registry-unlock!	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-release	present
+unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-try-register	present
 unsafe-declaration-path	function:stdlib.format_writer_core/format-writer-unregister	present
 unsafe-declaration-path	value:stdlib.format_writer_core/format-writer-registry-addresses	present
 unsafe-declaration-path	value:stdlib.format_writer_core/format-writer-registry-generations	present
