@@ -1418,6 +1418,8 @@
   (owner-address i64)
   (bases i64)
   (active-pool? bool)
+  ;; `lower-stdlib-math-loaded?`
+  (stdlib-math? bool)
   (child-ids ast.AstExprList)
   ;; The walked body's name-cache key (-1 outside a body). Source names below
   ;; the creation-time pool length use one interleaved [tag = names-key + 1,
@@ -9546,7 +9548,9 @@
     [(Ok name lookup-id)
       (if (or
         (string.eq name "")
-        (and skip-bitcast-public (lower-float-bitcast-public-target? (& name))))
+        (and
+          skip-bitcast-public
+          (lower-float-bitcast-public-target? ctx (& name))))
         (No)
         (let
           [handle : i64 (tc_core.tc-callee-symbol-handle ctx lookup-id)]
@@ -9895,11 +9899,10 @@
         n
         lead)]
     [decl : i64 (lower-spmd-declared-name c n)]
-    [sess (tc_core.tc-context-structural-session c)]
     (when
       (or
         (lower-id-set-contains? sh root)
-        (not (tc_core.macro-hygiene-global-user-binding-id? sess decl)))
+        (not (tc_core.macro-hygiene-global-user-binding-id? c decl)))
       (return n))
     (let
       [cc : tc_core.TcContext (lower-spmd-scope-ctx (& ch.caller))]
@@ -10490,7 +10493,7 @@
                   bound
                   func)
                   [(Ok name _)
-                    (lower-float-bitcast-public-target-kind (& name))]
+                    (lower-float-bitcast-public-target-kind helper-ctx (& name))]
                   [(Err _) 0])])))]
       [_ 0])))
 
@@ -11722,7 +11725,7 @@
     (if (< logical-id 0)
       false
       (match (lower-name-cache-lookup-id-ref names logical-id)
-        [(Some name) (lower-float-bitcast-public-target? name)]
+        [(Some name) (> (lower-float-bitcast-public-name-kind name) 0)]
         [(No) false]))))
 
 (define (lower-reach-float-to-bits-literal-arg? [bases : i64] [expr-id : i64]) : bool
@@ -11743,6 +11746,29 @@
                 [_ false])]
             [_ false]))]
       [_ false])))
+
+;; Whether DECLS hold the stdlib's `stdlib.math`: a user module of that name
+;; keeps every function its calls reach.
+(define (lower-stdlib-math-loaded?
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]) : bool
+  (let
+    [math-id : i64 (ci.intern "stdlib.math")]
+    (any? [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name)
+          (and
+            (= name math-id)
+            (=
+              (load.compiler-load-provider-id-for-path
+                (&
+                  (ci.intern-str
+                    (ast.ast-decl-path-list-provenance-id
+                      paths
+                      index
+                      cbi.compiler-builtin-id-fix-empty))))
+              (load.compiler-load-provider-stdlib)))]
+        [_ false]))))
 
 (define (lower-reach-string-concat-call?
   [bases : i64]
@@ -12035,6 +12061,7 @@
                       ;; dead wrapper just for that call.
                       (unless
                         (and
+                          state.stdlib-math?
                           (= args.len 1)
                           (lower-reach-float-to-bits-literal-arg?
                             state.bases
@@ -13991,6 +14018,7 @@
                       lower-state.address
                       bases
                       (= bases (ast.ast-node-pool-active-expr-segment-bases))
+                      (lower-stdlib-math-loaded? decls paths)
                       (ast.ast-expr-list-empty-shared)
                       -1
                       (ci.intern-pool-len)
@@ -20018,15 +20046,36 @@
             "string-concat"))
         (lower-stdlib-string-helper-unshadowed-id? ctx env state name-id)))))
 
-(define (lower-string-concat-public-target? [name : (& name str)]) : bool
+;; Whether NAME, a resolved `module/function` key of module MODULE, is declared
+;; by the stdlib: a user module may have the module's name (#12654).
+(define (lower-stdlib-target?
+  [ctx : tc_core.TcContext]
+  [module : String]
+  [name : (& name str)]) : bool
+  (csym.compiler-symbols-handle-found?
+    (tc_core.tc-stdlib-value-handle
+      ctx
+      (ci.intern module)
+      (ci.intern (tc_core.tc-qualified-name-base name))
+      (csym.compiler-symbols-missing-handle))))
+
+(define (lower-string-concat-public-target?
+  [ctx : tc_core.TcContext]
+  [name : (& name str)]) : bool
   ;; Dotted imports resolve to module-key names before direct-call lowering.
   ;; Match that identity instead of the source spelling, so aliases remain
   ;; eligible while same-shaped user functions remain ordinary calls.
-  (or
-    (string.eq name (csym.compiler-symbol-module-key "stdlib.string" "append"))
-    (string.eq name (csym.compiler-symbol-module-key "stdlib.string" "concat"))))
+  (and
+    (or
+      (string.eq
+        name
+        (csym.compiler-symbol-module-key "stdlib.string" "append"))
+      (string.eq
+        name
+        (csym.compiler-symbol-module-key "stdlib.string" "concat")))
+    (lower-stdlib-target? ctx "stdlib.string" name)))
 
-(define (lower-float-bitcast-public-target-kind [name : (& name str)]) : i64
+(define (lower-float-bitcast-public-name-kind [name : (& name str)]) : i64
   ;; Public stdlib wrappers are semantically the private bitcast intrinsic.
   ;; Match their resolved module identity so aliases are eligible while
   ;; same-shaped user functions remain ordinary calls.
@@ -20057,33 +20106,38 @@
       4]
     [else 0]))
 
-(define (lower-float-bitcast-public-target? [name : (& name str)]) : bool
-  (> (lower-float-bitcast-public-target-kind name) 0))
+(define (lower-float-bitcast-public-target-kind
+  [ctx : tc_core.TcContext]
+  [name : (& name str)]) : i64
+  (let
+    [kind : i64 (lower-float-bitcast-public-name-kind name)]
+    (if (and (> kind 0) (lower-stdlib-target? ctx "stdlib.math" name))
+      kind
+      0)))
 
-(define (lower-float-mul-add-public-target? [name : (& name str)]) : bool
+(define (lower-float-bitcast-public-target?
+  [ctx : tc_core.TcContext]
+  [name : (& name str)]) : bool
+  (> (lower-float-bitcast-public-target-kind ctx name) 0))
+
+(define (lower-float-mul-add-public-target?
+  [ctx : tc_core.TcContext]
+  [name : (& name str)]) : bool
   ;; Public stdlib wrappers lower to `FloatMulAdd` in FMA3 vector modes even
   ;; when hydrated from a scalar prebuilt stdlib `.tli`. Match their resolved
   ;; module identity so aliases qualify while same-shaped user functions stay
   ;; ordinary calls.
-  (or
-    (string.eq name "stdlib.math/f64-mul-add")
-    (string.eq name "math.tl::stdlib.math/f64-mul-add")
-    (string.eq name "stdlib/math.tl::stdlib.math/f64-mul-add")
-    (string.eq name "stdlib\\math.tl::stdlib.math/f64-mul-add")
-    (string.eq name "stdlib.math/f32-mul-add")
-    (string.eq name "math.tl::stdlib.math/f32-mul-add")
-    (string.eq name "stdlib/math.tl::stdlib.math/f32-mul-add")
-    (string.eq name "stdlib\\math.tl::stdlib.math/f32-mul-add")))
-
-(define (lower-string-concat-public-source-name? [name : (& name str)]) : bool
-  ;; These canonical spellings dominate compiler source and must not re-run
-  ;; dotted-import resolution at every node of one deep tree. A local binding
-  ;; is still rejected by the caller before this fast path is used.
-  (or
-    (string.eq name "string.append")
-    (string.eq name "string.concat")
-    (string.eq name "stdlib.string.append")
-    (string.eq name "stdlib.string.concat")))
+  (and
+    (or
+      (string.eq name "stdlib.math/f64-mul-add")
+      (string.eq name "math.tl::stdlib.math/f64-mul-add")
+      (string.eq name "stdlib/math.tl::stdlib.math/f64-mul-add")
+      (string.eq name "stdlib\\math.tl::stdlib.math/f64-mul-add")
+      (string.eq name "stdlib.math/f32-mul-add")
+      (string.eq name "math.tl::stdlib.math/f32-mul-add")
+      (string.eq name "stdlib/math.tl::stdlib.math/f32-mul-add")
+      (string.eq name "stdlib\\math.tl::stdlib.math/f32-mul-add"))
+    (lower-stdlib-target? ctx "stdlib.math" name)))
 
 ;; A tail call first runs direct-call/TCO eligibility checks over its arguments.
 ;; Those checks typecheck the whole argument subtree, which is needlessly
@@ -20113,7 +20167,8 @@
           source-id
           name-id)
         (match (lower-source-name-lookup-key-id ctx type-env source-id)
-          [(Ok lookup-name) (lower-string-concat-public-target? lookup-name)]
+          [(Ok lookup-name)
+            (lower-string-concat-public-target? ctx lookup-name)]
           [(Err _) false])))))
 
 (define (lower-string-concat-call-parts
@@ -20136,18 +20191,8 @@
                   (tc_core.tc-context-structural-session ctx)
                   name
                   name)]
-              [raw-name : String (lower-context-intern-str ctx raw-name-id)]
               (if (= args.len 2)
                 (if (or
-                  (and
-                    (lower-string-concat-public-source-name? raw-name)
-                    (not
-                      (tc_core.tc-dotted-local-field-name-id?
-                        ctx
-                        type-env
-                        raw-name-id))
-                    (not (sym_i64_env.sym-i64-contains-id env raw-name-id))
-                    (not (lower-top-level-value-defined-id? ctx raw-name-id)))
                   (lower-string-concat-legacy-call-id?
                     ctx
                     env
@@ -20160,7 +20205,7 @@
                     type-env
                     raw-name-id)
                     [(Ok lookup-name)
-                      (lower-string-concat-public-target? lookup-name)]
+                      (lower-string-concat-public-target? ctx lookup-name)]
                     [(Err _) false]))
                   (Some
                     (ast.ast-expr-list-get (& args) 0 0)
@@ -26657,15 +26702,19 @@
       (or
         (not (csym.compiler-symbols-handle-found? handle))
         (let
+          [index : i64 (csym.compiler-symbol-handle-index handle)]
           [owner : i64
             (csym.compiler-symbols-owner-module-id-at-index-or
               (tc_core.tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle)
+              index
               -1)]
           [module : String (tc_core.tc-context-module ctx)]
           (or
-            (= owner cbi.compiler-builtin-id-runtime-module)
-            (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)
+            (and
+              (or
+                (= owner cbi.compiler-builtin-id-runtime-module)
+                (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string))
+              (tc_core.tc-stdlib-provided? ctx index))
             (and
               (= (string.string-length module) 0)
               (not (csym.compiler-symbol-root-module-id? owner))
@@ -36129,7 +36178,9 @@
     ;; Keep it on the ordinary direct-call path; only a nested public tree needs
     ;; the fused runtime batches. Legacy intrinsics have always used the runtime
     ;; path, including their two-leaf form.
-    (if (and (lower-string-concat-public-target? name) (= exprs.len 2))
+    (if (and
+      (lower-string-concat-public-target? scope.ctx name)
+      (= exprs.len 2))
       (lower-direct-call-id scope state source-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
@@ -41475,8 +41526,7 @@
                             (and
                               cis.intern-macro-global-runtime-owned?
                               (tc_core.macro-hygiene-global-runtime-binding-id?
-                                (tc_core.tc-context-structural-session
-                                  scope.ctx)
+                                scope.ctx
                                 raw-name)))
                           (lower-top-level-builtin-available-id?
                             scope.ctx
@@ -41523,10 +41573,13 @@
                         [(and
                             (lower-mode-fma? (lower-state-mode state))
                             (or
-                              (lower-float-mul-add-public-target? name)
+                              (lower-float-mul-add-public-target?
+                                scope.ctx
+                                name)
                               (and
                                 hygiene-global
                                 (lower-float-mul-add-public-target?
+                                  scope.ctx
                                   (& hygiene-name)))))
                           (lower-float-mul-add-call
                             scope
@@ -41540,7 +41593,7 @@
                         [(and
                             hygiene-global
                             (tc_core.macro-hygiene-global-user-binding-id?
-                              (tc_core.tc-context-structural-session scope.ctx)
+                              scope.ctx
                               raw-name))
                           (lower-call-ordinary
                             scope
@@ -41561,8 +41614,14 @@
                                 scope.ctx
                                 head
                                 source-id))
-                            (not (lower-float-bitcast-public-target? name))
-                            (not (lower-string-concat-public-target? name)))
+                            (not
+                              (lower-float-bitcast-public-target?
+                                scope.ctx
+                                name))
+                            (not
+                              (lower-string-concat-public-target?
+                                scope.ctx
+                                name)))
                           (lower-call-ordinary
                             scope
                             state
@@ -41675,7 +41734,9 @@
                             origin)]
                         [(and
                             (or
-                              (lower-string-concat-public-target? name)
+                              (lower-string-concat-public-target?
+                                scope.ctx
+                                name)
                               (lower-string-concat-legacy-call-id?
                                 scope.ctx
                                 scope.env
@@ -41694,7 +41755,7 @@
                             result-ty
                             origin)]
                         [(or
-                            (lower-float-bitcast-public-target? name)
+                            (lower-float-bitcast-public-target? scope.ctx name)
                             (and
                               builtin-available
                               (cbi.compiler-builtin-lower-float-bitcast-id?
@@ -42576,6 +42637,7 @@
     (string.eq name "volatile-store!")))
 
 (define (lower-atomic-pointer-func?
+  [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
   [func : (& func ast.AstExpr)]) : bool
   (let
@@ -42594,14 +42656,9 @@
             (or
               (and
                 cis.intern-macro-global-runtime-owned?
-                (tc_core.macro-hygiene-global-runtime-binding-id?
-                  (tc_core.tc-type-env-structural-session type-env)
-                  raw-name))
+                (tc_core.macro-hygiene-global-runtime-binding-id? ctx raw-name))
               (not (tc_core.tc-name-bound-id? type-env name-id)))
-            (not
-              (tc_core.macro-hygiene-global-user-binding-id?
-                (tc_core.tc-type-env-structural-session type-env)
-                raw-name))))]
+            (not (tc_core.macro-hygiene-global-user-binding-id? ctx raw-name))))]
       [_ false])))
 
 (define (lower-atomic-pointer-load-name? [name : (& name str)]) : bool
@@ -53762,7 +53819,7 @@
                               name)]
                           [_ ""])))
                     0)
-                  (lower-atomic-pointer-func? type-env func)
+                  (lower-atomic-pointer-func? ctx type-env func)
                   (lower-vector-call-target-has-atomic?
                     ctx
                     function-state
