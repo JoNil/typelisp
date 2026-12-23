@@ -2958,3 +2958,90 @@
       (step! x "copy" (with-copy "4"))
       ""
       "what the callee reads is as before")))
+
+;; `f` stores two words of `p` in memory and gives that to a callee that reads
+;; somewhere in it: one that calls out, and one that only returns what it read.
+(define (with-stored [memory : String] [words : String]) : String
+  (with-send
+    (str_cat.str-cat
+      "function @any(p=%0:(Ptr i64), i=%1:i64) -> i64 vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       return %3
+     }
+     "
+      (only-stored memory words))))
+
+(define (only-stored [memory : String] [words : String]) : String
+  (str_cat.str-cat
+    "function @f(p=%0:(Ptr i64), q=%1:(MutPtr i64), i=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = load %0 : i64
+       %4 = gep %0, 1 : i64
+       %5 = load %4 : i64
+       %6 = add %3, 0 : i64
+       %7 = add %5, 0 : i64
+       "
+    memory
+    "
+       %9 = gep %8, 1 : i64
+       "
+    words
+    "
+       %10 = call send(%8, %2) : unit
+       %11 = call any(%8, %2) : i64
+       return %11
+     }"))
+
+(define (stored! [name : String] [memory : String]) : unit
+  (let
+    [name (& name)]
+    [memory (& memory)]
+    [before "store_ptr %8, %6 : i64
+       store_ptr %9, %7 : i64"]
+    (same!
+      (str_cat.str-cat name ", the same words")
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored
+        (string.copy memory)
+        "store_ptr %8, %3 : i64
+       store_ptr %9, %5 : i64"))
+    (differs!
+      (str_cat.str-cat name ", another first word")
+      "callee reads"
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored
+        (string.copy memory)
+        "store_ptr %8, %5 : i64
+       store_ptr %9, %5 : i64"))
+    (differs!
+      (str_cat.str-cat name ", another second word")
+      "callee reads"
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored
+        (string.copy memory)
+        "store_ptr %8, %3 : i64
+       store_ptr %9, %3 : i64"))
+    (differs!
+      (str_cat.str-cat name ", the first word is not stored")
+      "callee reads"
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored (string.copy memory) "store_ptr %9, %5 : i64"))))
+
+(test
+  ir-exec-stored-input-words
+  (stored! "input memory" "%8 = mov %1 : (MutPtr i64)")
+  (stored! "allocated memory" "%8 = call tl_alloc(16) : u64")
+  (same!
+    "a word stored where it was"
+    (with-stored
+      "%8 = mov %0 : (Ptr i64)"
+      "store_ptr %8, %6 : i64
+       store_ptr %9, %7 : i64")
+    (only-stored "%8 = mov %0 : (Ptr i64)" "%12 = mov 0 : i64"))
+  (differs!
+    "a word stored where another was"
+    "callee reads"
+    (with-stored "%8 = mov %0 : (Ptr i64)" "store_ptr %9, %7 : i64")
+    (only-stored "%8 = mov %0 : (Ptr i64)" "store_ptr %9, %6 : i64")))

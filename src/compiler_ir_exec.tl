@@ -2559,11 +2559,22 @@
 ;; known, as one number: which input memory it is a copy of, if any, and the
 ;; words that differ from that. With a `key` all are also logged, because a pass
 ;; may put anything into an undefined word a callee can see.
+;; Only a var's home or the memory for a result counts as a copy by the word
+;; stored first: a pass may use the original instead. That takes an input word
+;; that was only moved, and a pass may also begin or cease to compute with it.
+;; Other memory is what it was at first and the words that differ by value.
 (define (contents! [x : (&mut Exec)] [key : i64] [address : i64] [size : i64]) : i64
   (let
     [slot (address-slot address)]
     [start (bit-and address -8)]
-    [source (raw-word! x start)]
+    [temporary?
+      (or
+        (= (array-ref x.obj-kind slot) obj-output)
+        (and (local? x address) (< slot heap-base)))]
+    [source
+      (if temporary?
+        (raw-word! x start)
+        (initial-word! x start))]
     [copy? (has? x.rmask m-input)]
     [sum : i64 0]
     (when
@@ -2603,9 +2614,8 @@
         [_copied : unit (when copy? (set! x.rmask m-input))]
         [before (resolved! x first)]
         [before-mask x.rmask]
-        [raw (raw-word! x word)]
-        [same? (and copy? (has? x.rmask m-input) (= raw first))]
-        [v (resolved! x raw)]
+        [v (word! x word)]
+        [same? (and copy? (= x.rmask before-mask) (= v before))]
         [seen (seen-word x v)]
         (unless
           same?
