@@ -220,6 +220,8 @@
         [children : ExprList (comptime.expr-list-empty)]
         [steps : ExprList (comptime.expr-list-empty)]
         [ordinals : ExprList (comptime.expr-list-empty)]
+        [viewer : String ""]
+        [viewed : Expr node]
         [index : i64 0]
         (if (match kind
           ["ref" true]
@@ -262,7 +264,35 @@
                     (set! status 5)
                     unit)
                   unit)]
-              [_ unit]))
+              ["Vec" (set! viewer "view")]
+              ["IntoIter" (set! viewer "into-view")]
+              [_ unit])
+            ;; A generated vector or its consuming iterator prints as the list
+            ;; its module's view returns: its own fields are private (#12626).
+            (if (if (> length 24)
+              (if (string.eq
+                (comptime.string-slice module 0 24)
+                "stdlib.vector.generated.")
+                (comptime.module-value? module viewer)
+                false)
+              false)
+              (begin
+                (set! shape "element")
+                (set!
+                  viewed
+                  (reference-element-type
+                    (function-return-type
+                      (comptime.module-value-type module viewer))))
+                (set!
+                  info
+                  (comptime.expr-list-cons
+                    (comptime.expr-int 0)
+                    (comptime.expr-list-cons
+                      (comptime.module-value-expr module viewer)
+                      (comptime.expr-list-cons
+                        (comptime.type-expr viewed)
+                        (comptime.expr-list-empty))))))
+              unit))
           unit)
         (if (= status 5)
           (set!
@@ -390,7 +420,7 @@
                     ["box" (box-element-type node)]
                     ["ref" (reference-element-type node)]
                     ["mut-ref" (reference-element-type node)]
-                    [_ (array-element-type node)])]
+                    [_ (array-element-type viewed)])]
                 [step : String
                   (match kind
                     ["box" ".box"]
@@ -818,14 +848,25 @@
                         ,(comptime.expr-var "__debug_context"))]
                     (set! children (comptime.expr-list-cons call children))))
                 (set! index (- index 1)))
-              `(stdlib.debug.render
-                ,T
-                ,view
-                ,sink
-                ,context
-                ,mode
-                ,prefix
-                ,@children)))
+              (if (= (comptime.expr-list-length info) 3)
+                `(let
+                  [items (,(comptime.expr-list-nth info 1) ,view)]
+                  (stdlib.debug.render
+                    ,(comptime.expr-list-nth info 2)
+                    items
+                    ,sink
+                    ,context
+                    ,mode
+                    ,prefix
+                    ,@children))
+                `(stdlib.debug.render
+                  ,T
+                  ,view
+                  ,sink
+                  ,context
+                  ,mode
+                  ,prefix
+                  ,@children))))
           (if (= (comptime.expr-list-length info) 2)
             `(,(comptime.expr-list-nth info 1) ,value ,sink ,context)
             (if (= status 5)

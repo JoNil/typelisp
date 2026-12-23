@@ -72988,10 +72988,11 @@
               (- (string.string-length generator) (+ slash 1)))))
         (cload.compiler-load-provider-stdlib)))))
 
-;; The one macro that may declare a module named like `module`, or "" when any
-;; code may. The checker trusts these module names: a `.tli` row keeps nothing
-;; else of its generator, and `tc-sealed-module-ok` rejects every other source
-;; of one before a `.tli` can hold it (#12644, #12647).
+;; The macro that may declare a module named like `module`, or "" when any code
+;; may; `stdlib.sort/vec` may add to a vector's. The checker trusts these module
+;; names: a `.tli` row keeps nothing else of its generator, and
+;; `tc-sealed-module-ok` rejects every other source of one before a `.tli` can
+;; hold it (#12644, #12647).
 (define (tc-sealed-module-generator [module : (& str)]) : String
   (cond
     [(not (tc-string-prefix? module "stdlib.")) ""]
@@ -73001,6 +73002,8 @@
       "stdlib.sync/channel"]
     [(tc-string-prefix? module "stdlib.sync.mutex.generated.")
       "stdlib.sync/mutex"]
+    [(tc-string-prefix? module "stdlib.vector.generated.")
+      "stdlib.vector/vector"]
     [else ""]))
 
 (define (tc-sealed-module-ok [ctx : TcContext] [decl : (& ast.AstDecl)]) : ResultTcUnit
@@ -73012,7 +73015,13 @@
       (tc-tli-hydrated-context? ctx)
       (match (ast.ast-decl-generated-meta-ref decl)
         [(Some by _ _ _)
-          (and (string.eq by generator) (tc-stdlib-macro? ctx by))]
+          (and
+            (or
+              (string.eq by generator)
+              (and
+                (string.eq by "stdlib.sort/vec")
+                (string.eq generator "stdlib.vector/vector")))
+            (tc-stdlib-macro? ctx by))]
         [(No) false]))
       Ok
       (Err
@@ -88392,6 +88401,7 @@
           provider
           (tc-context-provider-provenance-id ctx))
         provider
+        false
         (tc-opaque-module-providers ctx))]
     (if (tc-macro-walk-field state macro-expand-ctfe-env-ready)
       (ctfe_support.ctfe-env-rebase-pools-and-representation
@@ -89298,7 +89308,6 @@
             (return
               (ResultTcField.Err
                 (tc-field-opacity-message
-                  ctx
                   name
                   "cannot access a private field of"))))]
         [_ unit])]
@@ -97024,8 +97033,8 @@
     [resolved : ast.AstType (tc-type-without-regions (tc-resolve-type ctx ty))]
     (match (& resolved)
       [(or (Struct name) (StructArgs name _))
-        (if (tc-foreign-field-construction? ctx name)
-          (Err (tc-field-opacity-message ctx name "cannot initialize"))
+        (if (tc-foreign-field-zero? ctx name)
+          (Err (tc-field-opacity-message name "cannot initialize"))
           (match (try (tc-struct-decl-id ctx name))
             [(TcStructDecl _ _ fields)
               (let
@@ -97100,9 +97109,8 @@
         (match (& elem)
           [(or (Struct name) (StructArgs name _))
             (when
-              (tc-foreign-field-construction? ctx name)
-              (return
-                (Err (tc-field-opacity-message ctx name "cannot initialize"))))]
+              (tc-foreign-field-zero? ctx name)
+              (return (Err (tc-field-opacity-message name "cannot initialize"))))]
           [_ unit]))]
     [sealed : i64 (tc-sealed-handle-foreign-element ctx env (& elem))]
     [_
@@ -103787,45 +103795,22 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-;; What to use instead of a private field of struct NAME: the collection
-;; functions its module has, as "; use its module's `len`, `slots`". Looked up by
-;; name, so a prebuilt dependency reports what its source would.
-(define (tc-opaque-field-api-hint [ctx : TcContext] [name : i64])
-  (:cold) : String
-  (let
-    [functions : (Array String 8)
-      (array
-        "len"
-        "slots"
-        "view"
-        "view-mut"
-        "set-ref!"
-        "push-ref!"
-        "pop-ref!"
-        "into-next")]
-    [hint : String ""]
-    (for [i (iterator.range 0 8)]
-      (when
-        (csym.compiler-symbols-handle-found?
-          (tc-move-nominal-module-value-handle
-            ctx
-            name
-            (ci.intern-borrowed (& (array-ref functions i)))))
-        (set!
-          hint
-          (str_cat.str-cat
-            hint
-            (if (= (string.string-length hint) 0)
-              "; use its module's `"
-              ", `")
-            (& (array-ref functions i))
-            "`"))))
-    hint))
+;; Whether NAME is struct ITEM of a module the stdlib `vector` generated.
+(define (tc-generated-vector-struct? [name : i64] [item : String])
+  (:cold) : bool
+  (tc-sealed-name?
+    (& (tc-nominal-name-id-display name))
+    "stdlib.vector/vector"
+    item))
 
-(define (tc-field-opacity-message
-  [ctx : TcContext]
-  [name : i64]
-  [operation : String])
+;; Whether zero-initializing struct NAME here would forge its private fields. A
+;; zeroed consuming iterator is one with nothing left to yield (#12626).
+(define (tc-foreign-field-zero? [ctx : TcContext] [name : i64]) : bool
+  (and
+    (tc-foreign-field-construction? ctx name)
+    (not (tc-generated-vector-struct? name "IntoIter"))))
+
+(define (tc-field-opacity-message [name : i64] [operation : String])
   (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
@@ -103835,11 +103820,17 @@
       " "
       (tc-nominal-name-id-display name)
       " with an opaque field outside its module family"
-      (tc-opaque-field-api-hint ctx name))))
+      ;; Functions of its module that take the type itself.
+      (cond
+        [(tc-generated-vector-struct? name "Vec")
+          "; use its module's `len`, `slots`, `view`, `view-mut`, `set-ref!`, `push-ref!`"]
+        [(tc-generated-vector-struct? name "IntoIter")
+          "; use its module's `into-next`"]
+        [else ""]))))
 
 (define (tc-struct-pattern-opacity-ok [ctx : TcContext] [name : i64]) : ResultTcUnit
   (if (tc-foreign-field-construction? ctx name)
-    (Err (tc-field-opacity-message ctx name "cannot match"))
+    (Err (tc-field-opacity-message name "cannot match"))
     (tc-opaque-name-representation-ok ctx name "cannot match the")))
 
 ;; The name of TY when TY is a struct or enum declared (:opaque) whose module
@@ -104377,7 +104368,7 @@
         (>= nominal 0)
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
-      (return (Err (tc-field-opacity-message ctx nominal "cannot construct"))))
+      (return (Err (tc-field-opacity-message nominal "cannot construct"))))
     (when
       (and
         (>= nominal 0)
@@ -106262,6 +106253,16 @@
   [ty : (& ty ast.AstType)]
   [caller? : bool]
   [fallback : i64]) : i64
+  ;; A module interface names a call's bucket by this signature.
+  (when
+    (and
+      caller?
+      (!=
+        (tc-job-state-field (tc-context-job-state ctx) record-arena-calls i64)
+        0))
+    (let
+      [_ : i64 (tc-arena-store-func-node! ctx fallback ty true false)]
+      unit))
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
     [(Func params-box ret-id)
       (let
@@ -106381,21 +106382,30 @@
               collector.bindings.len)]
           (when (< index 0) (return indirect))
           (match (tc-global-effect-binding collector index)
-            [(Binding _ _ init)
-              (when (< init 0) (return indirect))
-              (match (ast.ast-expr-segment-bases-get-unspanned
-                (tc-context-expr-segment-bases ctx)
-                init)
-                [(Lambda payload)
-                  (match (& (deref payload))
-                    [(Lambda params ret _)
-                      (tc-plain-effect-param-bucket!
-                        ctx
-                        params
-                        ret
-                        true
-                        indirect)])]
-                [_ indirect])]))]
+            [(Binding _ _ init) (set! func init)]))]
+      [_ unit])
+    (when (< func 0) (return indirect))
+    (match (ast.ast-expr-segment-bases-get-unspanned
+      (tc-context-expr-segment-bases ctx)
+      func)
+      [(Lambda payload)
+        (match (& (deref payload))
+          [(Lambda params ret _)
+            (let
+              [types (ast.ast-type-list-with-capacity params.len)]
+              [result
+                (match ret
+                  [(Some ty) (tc-resolve-type-ref ctx ty)]
+                  [(No)
+                    (ast.AstType.Var
+                      (ci.intern-borrowed
+                        (& (tli.tli-lambda-callback-return-var))))])]
+              (tc-param-type-list-into ctx params 0 (&mut types))
+              (tc-plain-effect-func-node!
+                ctx
+                (& (ast.ast-ty-func types (& result)))
+                true
+                indirect))])]
       [_ indirect])))
 
 (define (tc-arena-store-name-part-hash [id : i64]) : i64
@@ -108665,6 +108675,21 @@
         (&mut collector.scan-stack)
         (ast.ast-expr-list-get items index 0)))))
 
+;; Whether this scan records reads of globals. An arena scan does for a module
+;; interface, which takes the effects of the library's lambdas from it. Reads of
+;; declarations 0 and 1 share the arena store keys: prelude code, never globals.
+(define (tc-global-effect-records-reads?
+  [ctx : (& ctx TcContext)]
+  [collector : (& collector TcGlobalEffectCollector)]) : bool
+  (or
+    (not collector.arena)
+    (!=
+      (tc-job-state-field
+        (tc-context-job-state (deref ctx))
+        record-arena-calls
+        i64)
+      0)))
+
 ;; The row of expression `id`, addressed through the pool's segment bases.
 ;; Record that `node` reads the global value `handle` names; `raw?` when it
 ;; only derives a raw pointer from it (`raw-operand`).
@@ -108829,7 +108854,7 @@
                     (let
                       [need-read : bool
                         (and
-                          (not collector.arena)
+                          (tc-global-effect-records-reads? ctx collector)
                           (or
                             (not collector.address-only)
                             collector.capture-scan))]
@@ -109037,7 +109062,7 @@
                 (when
                   (and
                     (not collector.prefix-only)
-                    (not collector.arena)
+                    (tc-global-effect-records-reads? ctx collector)
                     (or (not collector.address-only) collector.capture-scan)
                     (= callee collector.graph.indirect))
                   (let
@@ -110350,7 +110375,7 @@
                     false)
                   (when
                     (and
-                      (not collector.arena)
+                      (tc-global-effect-records-reads? (& owner) collector)
                       (tc-spawn-global-value-symbol? owner handle))
                     (tc-global-effect-read! collector index handle false)))))
             ;; The arena graph reaches the union only through what the
@@ -110978,7 +111003,7 @@
                 [(= kind 0)
                   (tc-global-effect-insert-call! collector node target)]
                 [(= kind 2) (tc-global-effect-temporary! collector node target)]
-                [collector.arena unit]
+                [(not (tc-global-effect-records-reads? (& ctx) collector)) unit]
                 [(= kind 1)
                   (tc-global-effect-graph-add-write!
                     (&mut collector.graph)
@@ -137206,7 +137231,6 @@
   [declaration-id : i64]
   ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name-id : i64]
-  ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name : (& str)]
   [params : (& ast.AstMacroParamList)]
   [body : ast.AstExpr]
@@ -137338,7 +137362,10 @@
             ctx
             declaration-id
             fallback-module-id
-            macro-name-id))
+            macro-name-id)
+          (and
+            (string.eq macro-name "stdlib.vector/vector")
+            (tc-stdlib-generator? ctx "stdlib.vector" "vector")))
         (ctfe_support.ctfe-fuel-limit))
         [(Ok value _)
           (begin

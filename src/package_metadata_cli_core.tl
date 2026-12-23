@@ -16,6 +16,7 @@
 (import build_cli_core as build)
 (import build_run_core)
 (import native_link_facts as nlf)
+(import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
 (import compiler_load as load)
 (import config_cli_core as config)
@@ -270,7 +271,8 @@
   [manifest : (& load.CompilerPkgManifest)]
   [dep-inputs : (& build_run_core.SourceToolNativeLink)]
   [complete : bool]
-  [target : be_state.CompilerBackendTarget]) : json.Json
+  [target : be_state.CompilerBackendTarget]
+  [failed : (&mut bool)]) : json.Json
   (let
     [inputs : build_run_core.SourceToolNativeLink
       (build.build-package-effective-link-inputs
@@ -309,11 +311,15 @@
       (&mut record)
       "linker_args"
       (metadata-args
-        (match target
-          [(Linux)
-            (build_run_core.source-tool-link-inputs-linux-args (& inputs))]
-          [(Windows)
-            (build_run_core.source-tool-link-inputs-windows-args (& inputs))])))
+        (match (build_run_core.source-tool-link-rows target (& inputs))
+          [(Ok rows)
+            (build_run_core.source-tool-link-args
+              (be_facts.compiler-backend-target-windows? target)
+              (& rows))]
+          [(Err message)
+            (events.report-error message)
+            (set! (deref failed) true)
+            (process.args-empty)])))
     (json-object record)))
 
 ;; Add the package an edge reaches unless an earlier edge added it.
@@ -462,7 +468,8 @@
         (& query.manifest)
         (& dep-inputs)
         complete
-        target))
+        target
+        failed))
     (json-object document)))
 
 ;; The test context opens every dependency either context activates; each

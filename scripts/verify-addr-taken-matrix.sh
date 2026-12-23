@@ -13,7 +13,8 @@ set -eu
 #
 #   ;; Expected exit 42 at --opt-level 0, 1, 2 and s.
 #
-# The gate compiles the program four times, assembles and links each result
+# The gate compiles the program four times with --verify-ir, requires the same
+# assembly without it (unflagged_same in scripts/lib-gate.sh), assembles and links each result
 # with as/ld (scripts/lib-native-link.sh), runs it with no arguments, and fails
 # when the four exit codes differ or differ from the declared expected exit.
 # Programs take no arguments, so io.arg-count is 1.
@@ -74,12 +75,14 @@ run_program() {
         _obj=$WORKDIR/work/$_name.opt$_level.$OBJ_EXT
         _bin=$WORKDIR/work/$_name.opt$_level$BIN_EXT
         _log=$WORKDIR/work/$_name.opt$_level.log
-        if ! "$COMPILER" compile "$_source" --verify-ir -o "$_asm" \
-            --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
-            --opt-level "$_level" > "$_log" 2>&1; then
+        set -- "$COMPILER" compile "$_source" --target "$NL_BOOTSTRAP_TARGET" \
+            $(native_target_cfg_args) --opt-level "$_level"
+        if ! "$@" --verify-ir -o "$_asm" > "$_log" 2>&1; then
             tail -n 5 "$_log" 2>/dev/null | sed 's/^/  /' >&2 || true
             fail "$_source: opt$_level compile failed (log: $_log)"
         fi
+        unflagged_same "$_asm" "$@" >&2 ||
+            fail "$_source: opt$_level differs without --verify-ir"
         if ! assemble_and_link "$COMPILER" "$_name.opt$_level" "$_asm" "$_obj" "$_bin" \
             >> "$_log" 2>&1; then
             tail -n 5 "$_log" 2>/dev/null | sed 's/^/  /' >&2 || true
@@ -174,4 +177,5 @@ if [ "$failed" -gt 0 ]; then
         "(table: $WORKDIR/matrix.tsv)"
 fi
 echo "[addr-taken-matrix] $program_count program(s) agree at opt0/1/2/s and with" \
-    "their declared exit (table: $WORKDIR/matrix.tsv)"
+    "their declared exit, $((program_count * 4)) assembly pairs with and without" \
+    "--verify-ir are identical (table: $WORKDIR/matrix.tsv)"

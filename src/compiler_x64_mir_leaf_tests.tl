@@ -7724,7 +7724,7 @@ ok:
               (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))
-              0
+              false
               false
               "imports.exe").result
               [(Linked _) unit]

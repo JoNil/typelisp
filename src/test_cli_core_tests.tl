@@ -1396,7 +1396,8 @@
                       "tltest"
                       "."
                       (& legacy-roots)
-                      source)]
+                      source
+                      "")]
                   [harness : TlTestFixtureHarness
                     (tltest-fixture-harness
                       (& owned-source)

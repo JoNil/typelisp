@@ -4,8 +4,7 @@ The checked tables in this directory, and the gates and scripts that own them:
 
 | File | Owner |
 | --- | --- |
-| `benchmarks/<case>.tsv` | per-benchmark suite membership and exact C instruction baselines (`scripts/check-instruction-counts.sh`, `scripts/lib-benchmark.sh`) |
-| `benchmarks/<case>.provenance.json` | per-benchmark C comparison provenance (`scripts/lib-c-provenance.sh`) |
+| `benchmarks/<case>.tsv` | per-benchmark suite membership (`scripts/lib-benchmark.sh`) |
 | `insn-exec-declarations/pr-<N>.tsv` | PR N's declared TypeLisp instruction-count regression ceiling (`scripts/check-instruction-counts.sh`) |
 | `compiler-scaling-budgets.tsv` | `linux-compiler-scaling-budgets` (`scripts/check-compiler-scaling.sh`) |
 | `spmd-mode-insn-baseline.tsv`, `spmd-mode-support.tsv` | opt-in `scripts/measure-spmd-mode-instruction-counts.sh` |
@@ -19,11 +18,7 @@ Measured deltas belong in the PR that changes a row, not in this file.
 
 Per-benchmark files `perf/benchmarks/<case>.tsv` record suite membership
 (`benchmark`, `optimization-opt2`, `instruction-main`, `instruction-heavy`,
-`realistic-kernel`) and exact C reference counts (`benchmark/c-scalar/<case>`,
-plus optional `benchmark/c/<case>` for heavy cases), paired with per-case C
-provenance records in `perf/benchmarks/<case>.provenance.json`. Neither
-manifest files nor provenance carry `benchmark/typelisp/*` or `self_compile/*`
-rows.
+`realistic-kernel`) and nothing else. No count is checked in.
 
 TypeLisp `Ir` baselines are CI-owned: `.github/workflows/self-compile-reference.yml`
 publishes the `insn-exec-reference` artifact on every push to `main` and checks
@@ -35,8 +30,6 @@ publishes the `insn-exec-reference` artifact on every push to `main` and checks
 - `head > base` (even `+1 Ir`) fails closed unless declared in
   `perf/insn-exec-declarations/pr-<N>.tsv` (`benchmark/typelisp/<case><TAB>+<max_delta_ir><TAB><reason>`),
   which is append-only per PR (a PR may only add its own `pr-<N>.tsv`).
-- C rows (`benchmark/c-scalar/<case>`, optional `benchmark/c/<case>`) remain
-  exact in both directions against `perf/benchmarks/<case>.tsv`.
 - **Unbuildable-base ancestor fallback:** Both PR CI (`finalize-ci`) and
   post-merge `main-check` always try the immediate base/parent `B` first
   (hosted reference, then in-place fallback; API errors always fail closed
@@ -56,21 +49,13 @@ publishes the `insn-exec-reference` artifact on every push to `main` and checks
   once by the next run's `main-check` and checked against its own parent under
   its own declarations, exactly as its own run would have.
 
-### Local comparison & refreshing C baselines
+### Local comparison
 
 Compare TypeLisp counts locally by snapshotting a base checkout and checking a branch against it:
 
 ```sh
 scripts/check-instruction-counts.sh --write-reference target/exp/base-ref.tsv
 scripts/check-instruction-counts.sh --base-ref target/exp/base-ref.tsv
-```
-
-When a benchmark's `baseline.c` changes intentionally, refresh ONLY its C rows
-and per-case provenance on Linux with the recorded tools described under
-[C comparison provenance](#c-comparison-provenance):
-
-```sh
-scripts/check-instruction-counts.sh --update-c-baseline --benchmarks <case>
 ```
 
 ### `self_compile`
@@ -394,193 +379,40 @@ CI, marked `local`. The `self_compile` optimizer level is selected by
 Unless `TYPELISP_IR_CHECK_COMPILER` names a prebuilt compiler (CI passes its
 bootstrap stage2), the checker builds a fresh full CLI stage1 and stage2 under
 its work directory and measures benchmarks with that fixed stage2 compiler.
-Measured paths reach the counts (a C benchmark's input path, the self-compile
+Measured paths reach the counts (a benchmark's own path, the self-compile
 `-o` path), so CI's benchmark gate and the `self_compile` gate both keep their
 historical paths under `target/instruction-count-check` and never run at once
 (the `instruction-count` gate lock).
-Benchmark binaries are built at **opt-level 2**, so the TypeLisp-vs-C rows are
-a release-vs-release comparison (TypeLisp opt2 against `clang -O2`); override
-with `TYPELISP_IR_BENCH_OPT_LEVEL`. A selected benchmark case must contain both
+Benchmark binaries are built at **opt-level 2**; override with
+`TYPELISP_IR_BENCH_OPT_LEVEL`. A selected benchmark case must contain both
 `bench.tl` and `baseline.c`.
 
-TypeLisp deliberately does not auto-vectorize ordinary loops. Explicit SPMD
-(`foreach`, `spmd-reduce`, and `spmd-scan`) is the data-parallel model.
-Accordingly, every TypeLisp row (`benchmark/typelisp/<name>`) must carry its
-scalar-fair counterpart `benchmark/c-scalar/<name>`, built with
-`clang -O2 -fno-vectorize -fno-slp-vectorize`, and `check-instruction-counts.sh`
-enforces that pairing. The measurement also runs `benchmark/c/<name>` with
-ordinary `clang -O2` auto-vectorization, making the auto-vectorizer gap visible;
-`ratios.tsv` reports both `typelisp_over_clang_scalar_x` and
-`typelisp_over_clang_auto_x`. A baseline opts into gating the auto-vectorized
-row by carrying `benchmark/c/<name>` rows: the default baseline gates only the
-TypeLisp and scalar-fair rows, while the heavy baseline keeps them. Every measured run must also reproduce exact stdout, stderr, and exit status across
-TypeLisp, auto-vectorized C, and scalar-fair C.
+Each case also builds its `baseline.c` with stock `clang -O2` and runs it
+natively, with the same arguments and clean environment (`env -i LC_ALL=C`). Its
+stdout, stderr and exit status must equal those of the counted TypeLisp run. The
+C program is not counted.
 
-`scripts/measure-instruction-counts.sh --c-fma` adds an opt-in, informational
-`benchmark/c-fma/<name>` leg built with
-`clang -O2 -mavx2 -mfma -mno-avx512f -ffp-contract=fast` (contracting FMA even
-when `baseline.c` sets `#pragma STDC FP_CONTRACT OFF`). It checks exit-status
-and stderr parity with TypeLisp (allowing FP-rounding stdout differences vs
-TypeLisp while enforcing exact self-parity across `c-fma`'s own Cachegrind and
-native `--cycles` runs), reports `c-fma` in `summary.tsv`, `ratios.tsv`
-(`clang_fma_ir`, `typelisp_over_clang_fma_x`), and `--cycles` tables, stays out
-of `c-provenance.json`, and is never enabled by CI or
-`check-instruction-counts.sh`.
-
-For local-only headroom checks (never enabled in routine CI or
-`check-instruction-counts.sh`), `scripts/measure-instruction-counts.sh` also
-accepts `--c-o3` (`clang -O3 -march=x86-64 -ffp-contract=off`, `benchmark/c-o3/<name>`) and
-`--c-o3-v3` (`clang -O3 -march=x86-64-v3 -ffp-contract=off`,
-`benchmark/c-o3-v3/<name>`), plus `--cpu N` when paired with `--cycles`. Both
-legs enforce exact exit-status, stdout, and stderr parity against TypeLisp (no
-relaxed FP parity), stay out of `c-provenance.json`, retain paired raw rows in
-`runs.tsv` and `cycle-runs.tsv`, rotate leg order per round during `--cycles`,
-and emit `clang_o3_ir`/`typelisp_over_clang_o3_x` and
-`clang_o3_v3_ir`/`typelisp_over_clang_o3_v3_x` in `ratios.tsv`:
-
-```sh
-scripts/measure-instruction-counts.sh --c-o3 --cycles --cycle-runs 3 --cpu 0 \
-  --cases route_http,json_parse --output target/local-o3-ic
-```
-
-C baselines are compiled with `benchmarks/cachegrind-region.c` and run with
-Cachegrind instrumentation off until the C `main` boundary. This excludes
-dynamic-loader and PIE startup while retaining the benchmark, libc work reached
-by the benchmark, and process-exit path. The C harness requires a Cachegrind
-version and development header that provide
-`CACHEGRIND_START_INSTRUMENTATION`. Its self-test compiles binaries with
-different constructor workloads and requires identical nonzero measured-region
-counts across both workloads and a repeated invocation; it fails with an
-explicit unsupported-environment diagnostic if the request is unavailable:
+The harness self-test covers that comparison, case selection, the SDE count
+parser and the files a `self_compile` fallback overlays on an older checkout:
 
 ```sh
 scripts/measure-instruction-counts.sh --self-test
 ```
-
-A clang, libc, or Valgrind change that alters instructions executed from `main`
-onward is still a real, reviewable C comparison change; only pre-`main` loader
-startup is excluded.
-
-### Hardware cycles and workload geomeans
-
-`scripts/check-instruction-counts.sh --cycles` adds native hardware samples to
-the usual exact Ir check. Both measurement scripts also accept `--cycles`
-directly and take `--cycle-runs N` to set the native sample count (default
-five). They run the same executables and arguments under `perf stat` collecting
-six whole-process user-mode events (`cycles:u`, `instructions:u`, `branches:u`,
-`branch-misses:u`, `L1-dcache-load-misses:u`, `L1-icache-load-misses:u`),
-including startup. Every counter must report 100% scheduled coverage with zero
-multiplexing (`> 0` for `cycles:u`/`instructions:u`, `>= 0` for branch/miss
-counts). On hosts with fewer than six free PMCs (such as 5 free PMCs when
-`nmi_watchdog=1`), the harness probes 6-in-1 first and falls back to
-un-multiplexed split groups (`5+1`, `3+3`, `2+2+2`, or `1x6`), keeping
-`cycles:u` and `instructions:u` together whenever at least two PMCs are free,
-and records `events` and `counter_groups` in `cycle-metadata.tsv`. Each sample
-run must match the Cachegrind run's observable output and exit status.
-
-The main measurement prints TypeLisp/Clang Ir geomeans for the
-`realistic-kernel` cases listed in the benchmark manifest, with the pair
-count and separate scalar and auto-vectorized C references (plus `c-fma`,
-`c-o3`, and `c-o3-v3` when those opt-in flags are enabled). It prints the
-corresponding median-cycle geomeans with `--cycles`. The group covers the compiler kernels, routing, graph, physics,
-bytecode, CRC and sorting workloads. The FP probes and microbenchmarks retain
-per-pair ratios. The SPMD mode matrix reports its own geomeans, including all
-eight AVX2 pairs on a full AVX2 run. A filtered run aggregates the selected
-pairs. The cycle reports keep their leading cycle columns and append per-counter
-samples (`cycle-runs.tsv`), per-counter medians, `ipc`
-(`median_instructions / median_cycles`), and `branch_miss_pct`
-(`cycle-summary.tsv`), `ipc_delta` (`tl - ref`), signed `branch_misses_delta`,
-`l1d_misses_delta`, `l1i_misses_delta`, and miss ratios (`n/a` when the
-reference count is 0) (`cycle-ratios.tsv`), plus matching geomean/delta
-aggregates (`cycle-geomeans.tsv`) and host metadata (`cycle-metadata.tsv`).
-Hardware counters are host-dependent and informational. Required CI gates the
-exact Ir rows.
-
-### C comparison provenance
-
-Each benchmark measurement writes `measure/c-provenance.json` under the
-checker's output directory (`c-provenance.json` for direct measurements).
-Schema 1 records the resolved compiler path, full version, executable SHA-256
-and target; Valgrind and linker identities; libc version and each executable's
-resolved libc path/hash; architecture, OS release, cwd and runner image/kernel
-information. Each `benchmark/c/…` and `benchmark/c-scalar/…` row retains its
-count, exact build/run argv, binary, C source and optimization-metadata hashes,
-and hashes of file arguments such as the compiler-derived input corpus. The
-instrumentation wrapper hash, Cachegrind options and clean runtime environment
-are recorded too. `absent` marks an optional optimization-metadata file that
-does not exist. `unknown` explicitly means unavailable; it is never a match
-proving comparability. `complete:false` records an interrupted/failed run and
-cannot be used as a producer record. Exact output/status checks still run
-before a record becomes complete.
-Disposable output directories must remain inside the checkout's `target/`;
-the scripts validate that boundary before clearing a previous output.
-
-The required CI lane that runs the Linux instruction-count gates
-(`scripts/ci-gates.d/*.tsv`; today `CI lane linux-1`) uploads
-`c-comparison-provenance-<lane>-r<run>-a<attempt>` on success or failure, with
-both suites' records, summaries, checked rows and numerical diffs. Its
-recorded repository, workflow, run ID, attempt, job and commit identify the
-producer. The artifact is retained for 90 days. No host environment variable
-is passed to the measured process: its environment remains `env -i LC_ALL=C`.
-
-`<baseline>.provenance.json` describes the producer of the checked C rows.
-The initial schema-1 sidecars explicitly mark historical provenance unknown;
-they make no claim about which tools produced the existing values. To
-establish provenance, run the complete required CI for an identified
-commit, retaining that lane's `c-comparison-provenance-<lane>-r<run>-a<attempt>`
-artifact and successful gate logs. Verify that **every checked C row in each suite matches exactly** and
-that output parity and required case coverage passed. Copy that suite's
-complete measured record into its sidecar in a reviewed, record-only PR;
-include the run/attempt, job and direct artifact URL in that PR. Preserve all
-baseline counts. Do not promote a subset, a failed run, or this host's metadata
-as historical identity. A later TypeLisp-only row refresh needs no C metadata
-refresh; a deliberate C count/source/tool change needs new authoritative
-evidence and review. The sidecar's per-row counts bind its claimed producer
-to the corresponding C pins; an old record never explains a different pin.
-
-On a numerical mismatch the checker still exits nonzero in either direction.
-For each affected C row it distinguishes unknown/unavailable provenance,
-different recorded toolchain/commands/workload, and the same recorded identity
-(which needs investigation). The record is evidence, not proof that it captures
-every possible host influence. A TypeLisp row keeps its own exact failure.
-Malformed records fail validation; missing historical records are diagnosed as
-unknown. Neither absence nor incompatibility skips C rows, substitutes a mode,
-changes tolerances, or authorizes a baseline update. The scalar/auto modes
-remain separate, and the TypeLisp <=1.01x C target is unchanged.
-
-The five added pairs and revised `borrowed_disjoint_store` were pinned in a
-local Ubuntu 24.04 reproduction with Ubuntu Clang 18.1.3 (1ubuntu1), glibc
-2.39, Valgrind 3.22.0, and GNU ld 2.42. The executable hashes for Clang,
-Valgrind and ld and the libc hash match the existing hosted sidecar. That
-sidecar still describes its original hosted run. Newly added rows have no
-hosted producer there, and the old borrowed row is bound to its previous
-count. Use a successful hosted artifact for a subsequent producer refresh.
-
-To reproduce a hosted comparison locally, use a disposable VM or container
-matching the record's OS/architecture, and install its exact Clang, libc,
-linker and Valgrind versions **inside that environment**. Restore the named
-source commit and input hashes, mount the checkout at the recorded cwd, and
-use the gate's historical output paths and recorded argv. Verify executable
-hashes as well as version labels; runner image/package revisions can differ
-under the same version. Invoke `scripts/check-instruction-counts.sh` there
-(and the heavy command above). Alternatively put an isolated tool prefix first
-in PATH when libc and the other recorded inputs already match. Replacing host
-tools globally or changing shared Git configuration is unnecessary. A passing
-local reproduction does not replace required hosted CI.
 
 ### Suite membership
 
 Per-benchmark manifests under `perf/benchmarks/<case>.tsv` assign positive
 membership to the Linux generic `benchmark` suite, the `optimization-opt2`
 optimizer-corpus suite, and the `instruction-main` and `instruction-heavy`
-suites. Every `realistic-kernel` report case also belongs to `instruction-main`. `scripts/lib-benchmark.sh`
+suites. `realistic-kernel` marks the cases for cycle comparisons made outside
+this repository; each also belongs to `instruction-main`. `scripts/lib-benchmark.sh`
 enforces that no `instruction-heavy` case is also in `benchmark`: its measured
 execution already supplies output parity. An `instruction-main` case may also
 be in `benchmark` or `optimization-opt2`, because each suite checks something
 the others do not. `benchmark` correctness builds TypeLisp at the default
 level (opt1). The opt2 corpus refuses compiler stderr and links through its
-own assembler path. The instruction gate checks opt2 parity across TypeLisp,
-auto and scalar C and pins the counts. The eleven original kernels are in all
+own assembler path. The instruction gate checks opt2 parity between TypeLisp and C
+and gates the TypeLisp counts. The eleven original kernels are in all
 the suites they were in before they were gated. Local `--cases` and `--filter`
 selections are independent of CI membership.
 
@@ -677,11 +509,10 @@ it is on the compiler's own sources.
 mode comparison for the eight SPMD benchmarks. It builds TypeLisp explicitly at
 `--opt-level 2 --backend-mode scalar|avx2`; scalar rows are paired with
 `clang -O2 -fno-vectorize -fno-slp-vectorize`, while AVX2 rows are paired with
-auto-vectorized `clang -O2 -mavx2 -mno-avx512f`. Thus each
-benchmark/mode/implementation row lives in the same checked
-`perf/spmd-mode-insn-baseline.tsv` table: scalar measures like-for-like codegen,
-and AVX2 measures the explicit TypeLisp SPMD backend against clang's
-auto-vectorized end-state target. Every measured pair must return the same exit
+auto-vectorized `clang -O2 -mavx2 -mno-avx512f`. The checked
+`perf/spmd-mode-insn-baseline.tsv` table holds the TypeLisp rows only. Scalar
+measures like-for-like codegen, and AVX2 measures the explicit TypeLisp SPMD
+backend against clang's auto-vectorized end-state target. Every measured pair must return the same exit
 status. The checked support contract is `perf/spmd-mode-support.tsv`; an
 unsupported TypeLisp row must fail with its exact recorded lowering diagnostic
 and is emitted as `unsupported`, never as a missing or zero count.
