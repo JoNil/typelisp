@@ -3,8 +3,9 @@ set -eu
 
 # verify-native-link-linux.sh - Linux native checks for the selfhost driver.
 #
-# Runs tests/codegen/native-link.cases with the supplied compiler.
-# The assembly it emits must assemble, link and run.
+# Runs tests/codegen/native-link.cases and native-link-order.cases with the
+# supplied compiler. The assembly it emits must assemble, link and run, and a
+# link must pick the definitions gcc picks.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -22,9 +23,10 @@ GATE_FAIL_PREFIX='FAIL: '
 gate_compiler
 gate_compiler_absolute
 gate_require_compiler
-for tool in as ld ar readelf; do
+for tool in as ld ar gcc readelf; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing tool: $tool"
 done
 
 exec env NATIVE_LINK_COMPILER="$COMPILER" TYPELISP_BIN="$COMPILER" \
-    scripts/verify-codegen-cases.sh tests/codegen/native-link.cases
+    scripts/verify-codegen-cases.sh tests/codegen/native-link.cases \
+    tests/codegen/native-link-order.cases

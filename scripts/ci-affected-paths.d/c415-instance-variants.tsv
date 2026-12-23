@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-instance-variants.cases	stage2-c415-instance-variants	@corpus	Stdlib instance variant cases.

@@ -8,6 +8,11 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SCRIPT_PATH="$ROOT/scripts/$(basename -- "$0")"
 # shellcheck source=scripts/lib-linux-entry.sh
 . "$ROOT/scripts/lib-linux-entry.sh"
+. "$ROOT/scripts/lib-gate.sh"
+
+# Seeds divisible by this must compile to the same output without --verify-ir.
+# It is coprime to the generator's cycles of 4, 9 and 13, so no kind is missed.
+UNFLAGGED_SHARE=5
 
 usage() {
     cat >&2 <<'EOF'
@@ -115,6 +120,17 @@ if [ "${1:-}" = "--_worker" ]; then
         exit 0
     }
 
+    # Compare $WORK/NAME.s ($1) if the seed is in the unflagged share.
+    require_unflagged_same() {
+        [ $((SEED % UNFLAGGED_SHARE)) -eq 0 ] || return 0
+        _rus_name=$1
+        shift
+        unflagged_same "$WORK/$_rus_name.s" "$COMPILER" compile "$SRC" "$@" \
+            --stdlib-root "$STDLIB_ROOT" > "$WORK/$_rus_name.unflagged.err" 2>&1 && return 0
+        cat "$WORK/$_rus_name.unflagged.err" >&2
+        save_failure "verify-ir-changes-output" "$_rus_name,$UNFLAGGED_REPRO"
+    }
+    UNFLAGGED_REPRO="scripts/run-diff-fuzzer.sh --compiler $COMPILER --seeds 1 --seed-start $SEED --campaign $CAMPAIGN"
     # 1. Check vs build(opt0) agreement.
     check_rc=0
     "$COMPILER" check "$SRC" --stdlib-root "$STDLIB_ROOT" \
@@ -145,6 +161,11 @@ if [ "${1:-}" = "--_worker" ]; then
         fi
         if ! grep -Eq "error\[($(printf '%s' "$CODES" | tr ',' '|'))\]" "$WORK/check.err"; then
             save_failure "reject-wrong-code" "expected=$CODES"
+        fi
+        if [ "$VERIFY_IR" -eq 1 ] && [ $((SEED % UNFLAGGED_SHARE)) -eq 0 ] &&
+            ! flagged_reject_same "$build0_rc" "$WORK/build0.err" "$COMPILER" compile "$SRC" \
+                --opt-level 0 --backend-mode scalar --stdlib-root "$STDLIB_ROOT" >&2; then
+            save_failure "verify-ir-changes-rejection" "$UNFLAGGED_REPRO"
         fi
         ctl_rc=0
         "$COMPILER" check "${SRC%.tl}.ctl.tl" --stdlib-root "$STDLIB_ROOT" \
@@ -183,6 +204,7 @@ if [ "${1:-}" = "--_worker" ]; then
         if [ "$v0_rc" -ne 0 ]; then
             save_failure "verify-ir-opt0-fail" "rc=$v0_rc"
         fi
+        require_unflagged_same v0 --opt-level 0 --backend-mode scalar
 
         for opt in 1 2 s; do
             vrc=0
@@ -192,6 +214,7 @@ if [ "${1:-}" = "--_worker" ]; then
             if [ "$vrc" -ne 0 ]; then
                 save_failure "verify-ir-opt${opt}-fail" "rc=$vrc"
             fi
+            require_unflagged_same "v$opt" --opt-level "$opt" --backend-mode scalar
             lrc=0
             assemble_and_link_verify_asm "$WORK/v${opt}.s" "$WORK/v${opt}.o" \
                 "$WORK/bin${opt}" "$WORK/link${opt}.err" || lrc=$?
@@ -288,6 +311,7 @@ if [ "${1:-}" = "--_worker" ]; then
             if [ "$v_avx_rc" -ne 0 ]; then
                 save_failure "verify-ir-avx2-fail" "rc=$v_avx_rc"
             fi
+            require_unflagged_same v_avx2 --opt-level 2 --backend-mode avx2
             l_avx_rc=0
             assemble_and_link_verify_asm "$WORK/v_avx2.s" "$WORK/v_avx2.o" \
                 "$WORK/bin_avx2" "$WORK/link_avx2.err" || l_avx_rc=$?
@@ -412,6 +436,7 @@ GEN_BIN="$OUT_DIR/diff-fuzzer-gen"
 
 "$GEN_BIN" --batch "$SEED_START" "$SEEDS" "$OUT_DIR/cases" "$CAMPAIGN"
 
+export CAMPAIGN
 xargs -P "$JOBS" -n 7 sh "$SCRIPT_PATH" --_worker \
     "$COMPILER" "$ROOT/stdlib" "$OUT_DIR" "$VERIFY_IR" "$HAS_AVX2" \
     < "$OUT_DIR/cases/manifest.tsv"
@@ -423,7 +448,7 @@ SUMMARY="$OUT_DIR/summary.tsv"
 find "$OUT_DIR/results" -type f -name 'seed_*.tsv' | LC_ALL=C sort | xargs cat > "$SUMMARY"
 
 awk -F '\t' -v elapsed="$ELAPSED" -v verify_ir="$VERIFY_IR" -v has_avx2="$HAS_AVX2" \
-    -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" '
+    -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" -v share="$UNFLAGGED_SHARE" '
 BEGIN {
     total = 0; pass = 0; invalid = 0; fail = 0;
     mutants = 0; rejected = 0; accepted = 0; mutant_fail = 0;
@@ -439,6 +464,7 @@ BEGIN {
     if ($4 == "1") spmd_total++
     if ($2 == "fill.miss") fill_misses++
     if ($2 == "fill.hit" && status == "pass" && verify_ir) fill_hits++
+    if (verify_ir && $1 % share == 0 && (status == "pass" || status == "rejected")) compared++
     if (status == "pass") pass++
     else if (status == "invalid") invalid++
     else if (status == "rejected") rejected++
@@ -464,6 +490,7 @@ END {
         mutants, rejected, accepted, mutant_fail
     printf "diff-fuzzer: arena-seeds=%d spmd-seeds=%d\n", arena_total, spmd_total
     printf "diff-fuzzer: zero-fills rewritten=%d near-misses=%d\n", fill_hits, fill_misses
+    printf "diff-fuzzer: seeds with equal output with and without --verify-ir=%d\n", compared
     if (fail > 0) {
         printf "diff-fuzzer: failure-breakdown:\n"
         for (r in reasons) {

@@ -4645,8 +4645,8 @@
         "compiler-surface-producer")
       cfgs)))
 
-;; Package lowering names declarations by owned `<package>/...` paths and the
-;; entry `main` by none. Report the declaring file as `check` does.
+;; Package lowering names declarations by owned `<package>/...` paths and an
+;; executable's entry `main` by none. Report the declaring file as `check` does.
 (define (build-package-diagnostic-physical-path
   [source : (& test_cli_core.TlTestDiagnosticSource)]
   [path : String])
@@ -4806,7 +4806,7 @@
 ;; dependency's static archive, and the native requirements its `(link ...)`
 ;; section declares for `target`, anchored at that dependency's manifest.
 ;; Libraries, search paths and archives link once; raw arguments stay with
-;; each package (nlf.native-link-values).
+;; each package (nlf.native-link-linked).
 (defenum ResultBuildPackageLinkInputs
   (:must-use)
   (Ok build_run_core.SourceToolNativeLink)
@@ -5214,7 +5214,8 @@
           (string.copy package-name)
           manifest-dir
           stdlib-roots
-          (string.copy decl-path))]
+          (string.copy decl-path)
+          "")]
       [canonical : String
         (load.compiler-load-canonical-module-id-from-path (& owned))]
       (if (> (string.string-length (& canonical)) 0)
@@ -5418,7 +5419,7 @@
   (match (build_string_i64_map.get
     owned-sources
     (load.compiler-load-canonical-path path))
-    [(LookupFound _) true]
+    [(LookupFound _) (not (load.compiler-load-stdlib-import? path))]
     [(LookupMissing) false]))
 
 ;; Module bodies inherit their enclosing declaration's path index. At the
@@ -6207,122 +6208,61 @@
       (Err
         (str_cat.str-cat "build: cannot fingerprint native link input: " why))]))
 
-;; Paths outside a prepared dynamic link use the ordinary file transcript.
-(define (build-package-link-paths-transcript
-  [args : (& process.ProcessStringList)]) : ResultBuildString
-  (let
-    [out (text_buf.empty)]
-    (for [i (iterator.range 0 (process.args-count args))]
-      (let
-        [file
-          (try (build-package-link-path-transcript (process.args-ref args i)))]
-        (set! out (text_buf.append out file))))
-    (Ok (text_buf.render out))))
-
-(define (build-package-link-resources-transcript
-  [args : (& process.ProcessStringList)]) : ResultBuildString
-  (let
-    [remaining : i64 pe_input.max-bytes]
-    [out (text_buf.empty)]
-    (for [i (iterator.range 0 (process.args-count args))]
-      (let
-        [file
-          (try
-            (build-package-link-resource-transcript
-              (process.args-ref args i)
-              (&mut remaining)))]
-        (set! out (text_buf.append out file))))
-    (Ok (text_buf.render out))))
-
 (define (build-package-link-library-candidate [dir : (& str)] [name : (& str)])
   (:cold) : String
   (if (= (string.string-length dir) 0)
     (string.copy name)
     (load.compiler-load-join-root-path (string.copy dir) (string.copy name))))
 
-(define (build-package-link-windows-libraries-transcript
+(define (build-package-link-windows-library-transcript
+  [dirs : (& cli_svec.Vec)]
+  [library : (& str)])
+  (:cold) : ResultBuildString
+  (let
+    [lib (str_cat.str-cat-scoped library ".lib")]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [dir dirs]
+      (for [name (array (string.copy library) (string.copy (& lib)))]
+        (let
+          [file
+            (try
+              (build-package-link-path-transcript
+                (build-package-link-library-candidate dir (& name))))]
+          (set! out (text_buf.append out file)))))
+    (Ok (text_buf.render out))))
+
+(define (build-package-windows-manifest-transcript
   [inputs : (& build_run_core.SourceToolNativeLink)])
   (:cold) : ResultBuildString
   (let
-    [libraries : process.ProcessStringList
-      (build_run_core.source-tool-link-inputs-libs inputs)]
-    [dirs : process.ProcessStringList
-      (build_run_core.source-tool-link-inputs-search-dirs inputs)]
-    [count (process.args-count (& dirs))]
-    [out : text_buf.TextBuf (text_buf.empty)]
-    (for [i (iterator.range 0 (process.args-count (& libraries)))]
-      (let
-        [library (process.args-ref (& libraries) i)]
-        [lib (str_cat.str-cat-scoped (& library) ".lib")]
-        (for [j
-          (iterator.range
-            0
-            (if (= count 0)
-              1
-              count))]
+    [mf (& inputs.windows-manifest)]
+    (Ok
+      (match (& mf.mode)
+        [(or (Unset) (Default))
+          (build-package-transcript-field "windows-manifest-mode" "default")]
+        [(None) (build-package-transcript-field "windows-manifest-mode" "none")]
+        [(Structured)
+          (str_cat.str-cat
+            (build-package-transcript-field
+              "windows-manifest-mode"
+              "structured")
+            (build-package-transcript-field
+              "windows-manifest-execution-level"
+              (load.compiler-pkg-windows-execution-level-name
+                (& mf.execution-level)))
+            (build-package-transcript-field
+              "windows-manifest-active-code-page"
+              (if mf.active-code-page-utf8
+                "utf-8"
+                "none")))]
+        [(File)
           (let
-            [dir
-              (if (= count 0)
-                ""
-                (process.args-ref (& dirs) j))]
-            [direct
+            [file-text
               (try
-                (build-package-link-path-transcript
-                  (build-package-link-library-candidate (& dir) (& library))))]
-            [file
-              (try
-                (build-package-link-path-transcript
-                  (build-package-link-library-candidate (& dir) (& lib))))]
-            (set! out (text_buf.append (text_buf.append out direct) file))))))
-    (Ok (text_buf.render out))))
-
-(define (build-package-link-windows-resources-transcript
-  [target : be_state.CompilerBackendTarget]
-  [inputs : (& build_run_core.SourceToolNativeLink)])
-  (:cold) : ResultBuildString
-  (match target
-    [(Linux) (Ok "")]
-    [(Windows)
-      (let
-        [out
-          (try
-            (build-package-link-resources-transcript
-              (&
-                (build_run_core.source-tool-link-inputs-windows-resources
-                  inputs))))]
-        [mf (& inputs.windows-manifest)]
-        [manifest-text : String
-          (match (& mf.mode)
-            [(or (Unset) (Default))
-              (build-package-transcript-field "windows-manifest-mode" "default")]
-            [(None)
-              (build-package-transcript-field "windows-manifest-mode" "none")]
-            [(Structured)
-              (str_cat.str-cat
-                (build-package-transcript-field
-                  "windows-manifest-mode"
-                  "structured")
-                (build-package-transcript-field
-                  "windows-manifest-execution-level"
-                  (load.compiler-pkg-windows-execution-level-name
-                    (& mf.execution-level)))
-                (build-package-transcript-field
-                  "windows-manifest-active-code-page"
-                  (if mf.active-code-page-utf8
-                    "utf-8"
-                    "none")))]
-            [(File)
-              (let
-                [file-text
-                  (try
-                    (build-package-link-path-transcript
-                      (string.copy (& mf.path))))]
-                (str_cat.str-cat
-                  (build-package-transcript-field
-                    "windows-manifest-mode"
-                    "file")
-                  file-text))])]
-        (Ok (str_cat.str-cat out manifest-text)))]))
+                (build-package-link-path-transcript (string.copy (& mf.path))))]
+            (str_cat.str-cat
+              (build-package-transcript-field "windows-manifest-mode" "file")
+              file-text))]))))
 
 ;; Direct files precede the script and profile inventory, in the same
 ;; order selection sees. The reserved program object is an output.
@@ -6390,22 +6330,38 @@
         (Ok (text_buf.render out)))]
     [(Other)
       (let
-        [raw-text
-          (try
-            (build-package-link-paths-transcript
-              (& (build_run_core.source-tool-link-inputs-raw-args inputs))))]
-        [archives
-          (try
-            (build-package-link-paths-transcript
-              (& (build_run_core.source-tool-link-inputs-archives inputs))))]
-        [library-text
-          (match target
-            [(Linux) ""]
-            [(Windows)
-              (try (build-package-link-windows-libraries-transcript inputs))])]
-        [windows-res-text
-          (try (build-package-link-windows-resources-transcript target inputs))]
-        (Ok (str_cat.str-cat raw-text archives library-text windows-res-text)))]))
+        [rows : nlf.NativeLinkFacts
+          (try (build_run_core.source-tool-link-rows target inputs))]
+        [dirs : cli_svec.Vec (nlf.native-link-search-paths (& rows))]
+        [remaining : i64 pe_input.max-bytes]
+        [out : text_buf.TextBuf (text_buf.empty)]
+        (when (= (cli_svec.len (& dirs)) 0) (cli_svec.push-ref! (&mut dirs) ""))
+        (for [row (& rows.rows)]
+          (let
+            [value : String (string.copy (& row.value))]
+            [file
+              (try
+                (match (& row.kind)
+                  [(or (RawArg) (Archive))
+                    (build-package-link-path-transcript value)]
+                  [(Library)
+                    (build-package-link-windows-library-transcript
+                      (& dirs)
+                      (& value))]
+                  [(WindowsResource)
+                    (build-package-link-resource-transcript
+                      value
+                      (&mut remaining))]
+                  [_ (Ok "")]))]
+            (set! out (text_buf.append out file))))
+        (when
+          (be_facts.compiler-backend-target-windows? target)
+          (set!
+            out
+            (text_buf.append
+              out
+              (try (build-package-windows-manifest-transcript inputs)))))
+        (Ok (text_buf.render out)))]))
 
 ;; Each declared link input's kind, value and declaring package, manifest and
 ;; field, in declaration order.
@@ -6471,7 +6427,8 @@
                 target
                 link-inputs
                 (&
-                  (build_run_core.source-tool-link-inputs-archives link-inputs)))
+                  (try
+                    (build_run_core.source-tool-link-rows target link-inputs))))
               (str_cat.str-cat
                 (build-package-transcript-field
                   "runtime artifact tool"
@@ -8452,6 +8409,7 @@
           (when
             (and
               (build-package-tlci-source-owned? (& owned-sources) (& raw-p))
+              (not (load.compiler-load-stdlib-import? (& owned-p)))
               (> (string.string-length (& owned-p)) 0))
             (let
               [slot : i64
@@ -8533,7 +8491,8 @@
               (string.copy package-name)
               manifest-dir
               stdlib-roots
-              (string.copy entry-path))]
+              (string.copy entry-path)
+              "")]
           [canon : String
             (load.compiler-load-canonical-module-id-from-path (& entry-owned))]
           [mod-name : String
@@ -8667,11 +8626,13 @@
     (:cold) : build_string_i64_map.Map
     (let
       [out : build_string_i64_map.Map (build_string_i64_map.with-capacity 16)]
+      ;; A stdlib path keeps its spelling, which no package source has.
       (for [index (iterator.range 0 (ast.ast-decl-path-list-len owned-paths))]
-        (build_string_i64_map.insert-ref!
-          (&mut out)
-          (ast.ast-decl-path-list-get owned-paths index "")
-          index))
+        (let
+          [owned : String (ast.ast-decl-path-list-get owned-paths index "")]
+          (unless
+            (load.compiler-load-stdlib-import? (& owned))
+            (build_string_i64_map.insert-ref! (&mut out) owned index))))
       out)))
 
 ;; Pin in-bundle import digests (external ones were snapshotted from the load
@@ -9458,7 +9419,8 @@
                   (string.copy (& request.manifest.name))
                   (> (array-length macro-names) 0)
                   (make-array u8 32)
-                  macro-names)]
+                  macro-names
+                  (tli_extract.tli-extract-template-modules (& templates)))]
               [bundle : tli.TliBundle
                 (tli_extract.tli-extract-checked-with-companion
                   ctx
@@ -10373,6 +10335,7 @@
                   (& request.manifest-dir)
                   (& request.resolved.stdlib-bindings)
                   (& request.entry-path)
+                  request.emit-entry
                   (& decls)
                   (& paths))]
               (if is-lib

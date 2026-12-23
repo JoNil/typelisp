@@ -1,20 +1,17 @@
 ;; Negative-control fixture for MIR fallback detection.
-;; - Calling stdlib.runtime.atomic-i64-load-ptr emits the structural inline
-;;   memory runtime helper `tl_atomic_i64_load_ptr`, which triggers
-;;   `precheck:sym-runtime` at -O2 on both Linux ELF64 and Windows COFF64.
+;; - `lane-control` reads its lane index in scalar mode. Typed MIR has no lane
+;;   identity there, so it takes the text backend (`precheck:instr-shape`) at
+;;   -O0 and -O2 on both Linux ELF64 and Windows COFF64.
 ;; - `call-fallback-control` performs a call and lowers via MIR at -O0 and -O2.
-(import stdlib.runtime)
+(define (lane-control [n : i64])
+  (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (+ (program-count) (program-index))))
 
-(define (atomic-load-control [seed : i64]) : i64
-  (let
-    [word : i64 (+ (* seed 3) 7)]
-    (unsafe
-      (let
-        [p : (Ptr i64) (ptr-cast (ptr-addr-of word) : (Ptr i64))]
-        (runtime.atomic-i64-load-ptr p)))))
-
-(define (call-fallback-control [x : i64]) : i64
-  (+ (atomic-load-control x) 11))
+(define (call-fallback-control [x : i64])
+  (:cold) : i64
+  (+ (lane-control x) 11))
 
 (define (main) : i64
-  (- (call-fallback-control 5) 33))
+  (begin
+    (call-fallback-control 5)
+    0))

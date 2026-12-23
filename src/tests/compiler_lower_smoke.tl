@@ -102,6 +102,9 @@
         ok)]
     [(Err _) false]))
 
+(define (compiler-lower-smoke-foreach-several-stores-diagnostic) : String
+  "lower: SPMD foreach with several stores evaluates every value before the first store, so this store may not share its array with another access")
+
 (define (compiler-lower-smoke-foreach-multi-output-shape-ok?) : bool
   (and
     (compiler-lower-smoke-foreach-multi-output-mode-shape-ok? (Avx2) true)
@@ -109,11 +112,11 @@
     (lower_tests.compiler-lower-mode-error-ok?
       (compiler-lower-smoke-foreach-multi-output-same-destination-source)
       (Avx2)
-      (lower.lower-simd-foreach-fallback-diagnostic))
+      (compiler-lower-smoke-foreach-several-stores-diagnostic))
     (lower_tests.compiler-lower-mode-error-ok?
       (compiler-lower-smoke-foreach-multi-output-alias-source)
       (Avx2)
-      (lower.lower-simd-foreach-fallback-diagnostic))
+      (compiler-lower-smoke-foreach-several-stores-diagnostic))
     (lower_tests.compiler-lower-mode-error-ok?
       (compiler-lower-smoke-foreach-multi-output-mixed-source)
       (Avx2)

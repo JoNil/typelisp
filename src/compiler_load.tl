@@ -815,7 +815,7 @@
   (module-ids (__tl_dyn-array sym_i64_env.SymI64Env))
   (embedded-source-paths (__tl_dyn-array sym_i64_env.SymI64Env))
   (equivalence-cache (__tl_dyn-array sym_i64_env.SymI64Env))
-  ;; Physical source path -> stdlib suffix, for each stdlib module read from a
+  ;; Absolute source path -> stdlib suffix, for each stdlib module read from a
   ;; path not already spelled `stdlib/<suffix>` (#8430). The module's name
   ;; identity is `stdlib/<suffix>` wherever its root lies relative to the cwd;
   ;; its path stays physical. -1 marks a path whose suffix another file also
@@ -2879,8 +2879,9 @@
           (= summary.declaration-module-id module-id)
           (set!
             path
-            (compiler-load-canonical-stdlib-path
-              (string.copy (& summary.source-path))))
+            (compiler-load-stdlib-decl-path
+              (string.copy (& summary.source-path))
+              module))
           (break))))
     (str_cat.str-cat path "::" (string.copy module) "/")))
 
@@ -5966,34 +5967,36 @@
             index))
         source))))
 
+;: The path STATE first read the module `stdlib/<suffix>` from, or -1.
+(define (compiler-load-session-state-stdlib-claimant
+  [state : (& CompilerLoadSessionState)]
+  [stdlib-path : (& str)]) : i64
+  (let
+    [claims : sym_i64_env.SymI64Env
+      (array-ref
+        (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
+        0)]
+    (if (compiler-load-stdlib-import? stdlib-path)
+      (match (ci.intern-lookup (compiler-load-stdlib-suffix stdlib-path))
+        [(InternLookupFound id)
+          (sym_i64_env.sym-i64-lookup-id-or (& claims) id -1)]
+        [(InternLookupMissing) -1])
+      -1)))
+
 (define (compiler-load-session-state-settled-stdlib-suffix
   [state : (& CompilerLoadSessionState)]
   [normalized : (& str)]
   [path-id : i64]) : String
   (let
-    [paths : sym_i64_env.SymI64Env
-      (array-ref
-        (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
-        0)]
-    [suffix-id : i64 (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id -1)]
-    (if (>= suffix-id 0)
-      (ci.intern-str suffix-id)
-      (if (compiler-load-stdlib-import? normalized)
-        (let
-          [candidate : String (compiler-load-stdlib-suffix normalized)]
-          [claims : sym_i64_env.SymI64Env
-            (array-ref
-              (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
-              0)]
-          (match (ci.intern-lookup (string.copy (& candidate)))
-            [(InternLookupFound cand-id)
-              (if (=
-                (sym_i64_env.sym-i64-lookup-id-or (& claims) cand-id -1)
-                path-id)
-                candidate
-                "")]
-            [(InternLookupMissing) ""]))
-        ""))))
+    [suffix-id : i64
+      (compiler-load-session-state-stdlib-suffix-id state normalized)]
+    (cond
+      [(>= suffix-id 0) (ci.intern-str suffix-id)]
+      [(=
+          (compiler-load-session-state-stdlib-claimant state normalized)
+          path-id)
+        (compiler-load-stdlib-suffix normalized)]
+      [else ""])))
 
 ;; When disk PATH is not under a configured stdlib root, return the embedded
 ;; stdlib suffix it was settled for, so the loader can verify the exact parsed
@@ -6149,6 +6152,8 @@
     [path : String (compiler-load-normalize-path disk-path)]
     [identity? : bool (string.eq path (str_cat.str-cat "stdlib/" suffix))]
     [path-id : i64 (compiler-load-session-state-intern state path)]
+    [cwd : String
+      (string.copy (& (compiler-load-session-invocation-paths-ref state).cwd))]
     [claims : sym_i64_env.SymI64Env
       (array-ref
         (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
@@ -6157,38 +6162,47 @@
       (array-ref
         (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
         0)]
-    [claimant : i64 (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
+    [claimant : i64
+      (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id path-id)]
+    ;; The stdlib image records every interned name, so no checkout path here.
+    [key : i64
+      (if (and identity? (= claimant path-id))
+        path-id
+        (compiler-load-session-state-intern
+          state
+          (compiler-load-canonical-path-at (& cwd) disk-path)))]
+    [claimant-key : i64
+      (if (= claimant path-id)
+        key
+        (compiler-load-session-state-intern
+          state
+          (compiler-load-canonical-path-at (& cwd) (& (ci.intern-str claimant)))))]
     (in-arena
       (unsafe
         (arena.from-raw-handle
           (compiler-load-session-state-embedded-provenance-arena state)))
       (when
-        (< claimant 0)
+        (= (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1) -1)
         (owned_view.compiler-owned-cell-set!
           (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
           0
           (sym_i64_env.sym-i64-bind-id claims suffix-id path-id)))
       (cond
-        [(and
-            (>= claimant 0)
-            (or
-              (= claimant path-id)
-              (= (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id 0) -1)))
-          unit]
-        [(or (< claimant 0) (compiler-load-multi-view? state))
+        [(= (sym_i64_env.sym-i64-lookup-id-or (& paths) key 0) -1) unit]
+        [(or (= claimant-key key) (compiler-load-multi-view? state))
           (unless
             identity?
             (owned_view.compiler-owned-cell-set!
               (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
               0
-              (sym_i64_env.sym-i64-bind-id paths path-id suffix-id)))]
+              (sym_i64_env.sym-i64-bind-id paths key suffix-id)))]
         [else
           (owned_view.compiler-owned-cell-set!
             (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
             0
             (sym_i64_env.sym-i64-bind-id
-              (sym_i64_env.sym-i64-bind-id paths claimant -1)
-              path-id
+              (sym_i64_env.sym-i64-bind-id paths claimant-key -1)
+              key
               -1))]))))
 
 (define (compiler-load-session-note-stdlib-path!
@@ -6334,7 +6348,9 @@
           [owned-id : i64
             (ci.intern
               (compiler-load-stdlib-owned-path-from-roots
-                (compiler-load-canonical-stdlib-path (string.copy path))
+                (compiler-load-stdlib-decl-path
+                  (string.copy path)
+                  (& (ci.intern-str module-id)))
                 roots))]
           [parse : CompilerLoadParseLog
             (CompilerLoadParseLog path-id (sym_i64_env.sym-i64-empty) -1)]
@@ -6513,21 +6529,46 @@
 ;: the driver installs the session's own table as the active one.
 (define (compiler-load-canonical-stdlib-path [path : String]) : String
   (let
+    [suffix-id : i64
+      (compiler-load-session-state-stdlib-suffix-id
+        (& compiler-load-active-session-state)
+        (& path))]
+    (if (< suffix-id 0)
+      path
+      (str_cat.str-cat "stdlib/" (ci.intern-str suffix-id)))))
+
+(define (compiler-load-session-state-stdlib-suffix-id
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : i64
+  (let
     [paths : sym_i64_env.SymI64Env
       (array-ref
-        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.canonical-paths
+        (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
         0)]
-    (if (< paths.head 0)
-      path
-      (match (ci.intern-lookup (compiler-load-normalize-path (& path)))
-        [(InternLookupFound path-id)
-          (let
-            [suffix-id : i64
-              (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id -1)]
-            (if (< suffix-id 0)
-              path
-              (str_cat.str-cat "stdlib/" (ci.intern-str suffix-id))))]
-        [(InternLookupMissing) path]))))
+    (if (or (< paths.head 0) (compiler-load-stdlib-import? path))
+      -1
+      (match (ci.intern-lookup (compiler-load-canonical-path path))
+        [(InternLookupFound key)
+          (sym_i64_env.sym-i64-lookup-id-or (& paths) key -1)]
+        [(InternLookupMissing) -1]))))
+
+;: The name identity of a declaration of MODULE read from PATH. One file can be
+;: both `stdlib.<name>` and a package's own module: only the former is stdlib.
+;: Under roots of different depth it is several of them, and each keeps its name.
+(define (compiler-load-stdlib-decl-path [path : String] [module : (& str)]) : String
+  (if (string.eq
+    (& (compiler-load-canonical-stdlib-path (string.copy path)))
+    path)
+    path
+    (let
+      [own : String (compiler-load-dotted-module-path-uncached module)]
+      (if (<
+        (compiler-load-session-state-stdlib-claimant
+          (& compiler-load-active-session-state)
+          (& own))
+        0)
+        path
+        own))))
 
 ;: The file this session read the prelude displayed at PATH from. A prelude
 ;: keeps its canonical path whichever root supplied it, so source-quoting routes
@@ -6546,16 +6587,14 @@
       (compiler-load-stdlib-suffix (& (compiler-load-normalize-path path))))
       [(InternLookupFound suffix-id)
         (let
-          [claims : sym_i64_env.SymI64Env
-            (array-ref
-              (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.suffix-claims
-              0)]
           [failure : CompilerLoadPreludeFailure
             (array-ref
               (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.prelude-failure
               0)]
           [claim : i64
-            (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
+            (compiler-load-session-state-stdlib-claimant
+              (& compiler-load-active-session-state)
+              (& (compiler-load-normalize-path path)))]
           ;; A transitive load failure still quotes its configured importer.
           ;; Its primary may name a working-directory file at a prelude path.
           [from-prelude? : bool
@@ -18292,15 +18331,28 @@
   [package-owner : String]
   [package-root : (& str)]
   [stdlib-roots : (& svec.Vec)]
-  [path : String]) : String
+  [path : String]
+  [module : (& str)]) : String
   (let
     [stdlib-path : String
-      (if (compiler-load-stdlib-import? path)
-        (compiler-load-normalize-path path)
-        (compiler-load-stdlib-owned-path-from-roots
+      (compiler-load-stdlib-owned-path-from-roots
+        (if (= (string.string-length module) 0)
           (string.copy path)
-          stdlib-roots))]
-    (if (compiler-load-stdlib-import? stdlib-path)
+          (compiler-load-canonical-stdlib-path
+            (compiler-load-stdlib-decl-path (string.copy path) module)))
+        stdlib-roots)]
+    (if (and
+      (compiler-load-stdlib-import? stdlib-path)
+      (or
+        (= (string.string-length module) 0)
+        (compiler-load-stdlib-import? path)
+        (string.eq
+          (& (compiler-load-canonical-module-id-from-path (& stdlib-path)))
+          module)
+        (not
+          (compiler-load-path-under-root?
+            (& (compiler-load-canonical-path path))
+            (& (compiler-load-canonical-path package-root))))))
       stdlib-path
       (if (= (string.string-length package-owner) 0)
         path
@@ -18313,6 +18365,7 @@
   [stdlib-roots : (& svec.Vec)]
   [path : String]
   [path-id : i64]
+  [module : (& str)]
   [force-source? : bool]) : i64
   (match (load_i64_i64_map.get cache path-id)
     [(LookupFound owned-id) owned-id]
@@ -18330,7 +18383,8 @@
                 package-owner
                 package-root
                 stdlib-roots
-                path)])]
+                path
+                module)])]
         [owned-id : i64 (ci.intern-generated-canonical-name owned)]
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
@@ -18372,11 +18426,14 @@
         inner-box)]
     [_ false]))
 
+;; Only an executable's entry `main` is unowned: lowering gives a `main` without
+;; a path the symbol `main`. In a library it is a declaration like any other.
 (define (compiler-load-package-owned-paths-for-decls
   [package-owner : (& str)]
   [package-root : (& str)]
   [stdlib-roots : (& svec.Vec)]
   [entry-path : (& str)]
+  [emit-entry : bool]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
   (let
@@ -18386,7 +18443,11 @@
     [owned-cache : load_i64_i64_map.Map
       (load_i64_i64_map.with-capacity (+ (* count 2) 16))]
     [force-source? : bool (compiler-load-dependency-tlci-force-source?)]
+    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module next) (set! module-id next)]
+        [_ unit])
       (let
         [decl-path : String
           (ast.ast-decl-path-list-get paths index (string.copy entry-path))]
@@ -18406,10 +18467,12 @@
             index
             cbi.compiler-builtin-id-fix-empty)]
         [owned-path-id : i64
-          (if (compiler-load-package-owned-decl-entry-main-normalized?
-            (& normalized-entry-path)
-            (& decl-path)
-            (ast.ast-decl-list-ref-borrowed decls index))
+          (if (and
+            emit-entry
+            (compiler-load-package-owned-decl-entry-main-normalized?
+              (& normalized-entry-path)
+              (& decl-path)
+              (ast.ast-decl-list-ref-borrowed decls index)))
             cbi.compiler-builtin-id-fix-empty
             (compiler-load-package-owned-path-cached!
               (&mut owned-cache)
@@ -18417,7 +18480,8 @@
               package-root
               stdlib-roots
               decl-path
-              decl-path-id
+              (ci.intern-composite-pair-id decl-path-id module-id)
+              (& (ci.intern-str module-id))
               force-source?))]
         (ast.ast-decl-path-list-push-with-owner-and-provenance-id
           (&mut out)
@@ -18702,7 +18766,8 @@
                 (string.copy entry.owner)
                 (& canonical-root)
                 stdlib-roots
-                (compiler-load-canonical-path (& resolved)))]
+                (compiler-load-canonical-path (& resolved))
+                (& module-id-fallback))]
             (match (compiler-load-session-state-tli-hydrate-package-file!
               (& compiler-load-active-session-state)
               (& canonical-root)
