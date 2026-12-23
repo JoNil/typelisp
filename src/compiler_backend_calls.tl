@@ -10236,6 +10236,22 @@
     (compiler-backend-spmd-call-values-into! args uniform-only (&mut builder))
     (compiler_ir_types.compiler-ir-value-builder-to-seq builder)))
 
+(define (compiler-backend-spmd-scalar-args
+  [active-mask : (& compiler_ir_types.CompilerIrValue)]
+  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]) : compiler_ir_types.CompilerIrCallArgs
+  (let
+    [values : compiler_ir_types.CompilerIrValueSeq
+      (compiler_ir_types.compiler-ir-value-seq-prepend
+        active-mask
+        (& (compiler-backend-spmd-call-values args false)))]
+    (compiler_ir_types.compiler-ir-call-args-from-seq (& values))))
+
+;; What a scalar SPMD call passes, of the types
+;; `compiler-backend-spmd-scalar-call-types` gives.
+(define (compiler-backend-spmd-scalar-call-args
+  [payload : (& compiler_ir_types.CompilerIrInstrSpmdCallPayload)]) : compiler_ir_types.CompilerIrCallArgs
+  (compiler-backend-spmd-scalar-args (& payload.active-mask) (& payload.args)))
+
 (define (compiler-backend-spmd-call-types-from
   [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
   [index : i64]
@@ -10744,12 +10760,8 @@
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [values : compiler_ir_types.CompilerIrValueSeq
-      (compiler_ir_types.compiler-ir-value-seq-prepend
-        (& active-mask)
-        (& (compiler-backend-spmd-call-values args false)))]
     [call-args : compiler_ir_types.CompilerIrCallArgs
-      (compiler_ir_types.compiler-ir-call-args-from-seq (& values))]
+      (compiler-backend-spmd-scalar-args (& active-mask) args)]
     [param-types : compiler_ast_types.AstTypeList
       (compiler-backend-spmd-scalar-call-types args)]
     [call-space : i64
