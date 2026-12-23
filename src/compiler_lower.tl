@@ -49567,6 +49567,128 @@
           (LowerIfMerge then-end-label merge-label)
           expr-ty))]))
 
+;; Where a constant branch condition goes, or `other` for one computed at
+;; runtime.
+(define (lower-cond-target
+  [ctx : tc_core.TcContext]
+  [cond-id : i64]
+  [true-label : i64]
+  [false-label : i64]
+  [other : i64]) : i64
+  (match (lower-word-view-unwrap-id ctx cond-id false)
+    [(Literal (Bool value))
+      (if value
+        true-label
+        false-label)]
+    [_ other]))
+
+;; Ends the current block with a branch on `cond-id`. `not` swaps the targets
+;; and an `if`, which `and` and `or` expand to, branches on each of its parts,
+;; so no part becomes a value that is tested again. Wrappers are entered as in
+;; `lower-expr-origin-id`: a part keeps its source file and location. Only
+;; scalar conditions reach this; a varying one is lowered to a mask before.
+(define (lower-cond-branch
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [cond-id : i64]
+  [origin : i64]
+  [true-label : i64]
+  [false-label : i64]) : ResultLowerState
+  (let
+    [inner : i64 (lower-context-span-wrapper-inner (& scope.ctx) cond-id)]
+    (when
+      (>= inner 0)
+      (lower-exposure-enter-scope! state scope.env inner)
+      (return
+        (lower-cond-branch scope state inner origin true-label false-label)))
+    (match (tc_core.tc-context-expr-get scope.ctx cond-id)
+      [(MacroExpansion body provenance _)
+        (lower-with-expression-source
+          state
+          (lower-macro-origin-path-or provenance -1)
+          (lower-cond-branch scope state body origin true-label false-label))]
+      [(Ann body _)
+        (lower-cond-branch scope state body origin true-label false-label)]
+      [(Unary (Not) operand)
+        (lower-cond-branch scope state operand operand false-label true-label)]
+      [(If test then-id else-id)
+        (lower-cond-if scope state test then-id else-id true-label false-label)]
+      [_
+        (match (try (lower-expr-origin-id scope state cond-id origin))
+          [(Expr cond-state cond-value cond-ty)
+            (if (tc_core.tc-type-compatible? (Bool) cond-ty)
+              (Ok
+                (lower-state-emit
+                  cond-state
+                  (Branch cond-value true-label false-label)))
+              (Err
+                (lower-err-at-id
+                  scope.ctx
+                  origin
+                  "typecheck: if condition must be bool")))])])))
+
+(define (lower-cond-if
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [test-id : i64]
+  [then-id : i64]
+  [else-id : i64]
+  [true-label : i64]
+  [false-label : i64]) : ResultLowerState
+  (match (lower-state-fresh-label state "cond_then")
+    [(Label then-label-state then-fresh)
+      (match (lower-state-fresh-label then-label-state "cond_else")
+        [(Label labels-state else-fresh)
+          (let
+            [then-label : i64
+              (lower-cond-target
+                scope.ctx
+                then-id
+                true-label
+                false-label
+                then-fresh)]
+            [else-target : i64
+              (lower-cond-target
+                scope.ctx
+                else-id
+                true-label
+                false-label
+                else-fresh)]
+            ;; Two equal constant arms: a branch needs distinct targets.
+            [else-label : i64
+              (if (= else-target then-label)
+                else-fresh
+                else-target)]
+            [tested : LowerState
+              (try
+                (lower-cond-branch
+                  scope
+                  labels-state
+                  test-id
+                  test-id
+                  then-label
+                  else-label))]
+            [then-done : LowerState
+              (if (= then-label then-fresh)
+                (try
+                  (lower-cond-branch
+                    scope
+                    (lower-state-finish-block tested then-fresh)
+                    then-id
+                    then-id
+                    true-label
+                    false-label))
+                tested)]
+            (if (= else-label else-fresh)
+              (lower-cond-branch
+                scope
+                (lower-state-finish-block then-done else-fresh)
+                else-id
+                else-id
+                true-label
+                false-label)
+              (Ok then-done)))])]))
+
 (define (lower-if-branch-ids
   [scope : LowerExprScope]
   [state : LowerState]
@@ -49575,34 +49697,31 @@
   [else-branch-id : i64]
   [fallback-bool : bool]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (match (try (lower-expr-id scope state cond-id))
-    [(Expr cond-state cond-value cond-ty)
-      (if (tc_core.tc-type-compatible? (Bool) cond-ty)
-        (match (lower-state-fresh-label cond-state "if_then")
-          [(Label then-label-state then-label)
-            (match (lower-state-fresh-label then-label-state "if_else")
-              [(Label else-label-state else-label)
-                (match (lower-state-fresh-label else-label-state "if_merge")
-                  [(Label merge-label-state merge-label)
-                    (let
-                      [branch-state : LowerState
-                        (lower-state-emit
-                          merge-label-state
-                          (Branch cond-value then-label else-label))]
-                      (lower-if-then
-                        scope
-                        (lower-state-finish-block branch-state then-label)
-                        then-branch-id
-                        else-branch-id
-                        fallback-bool
-                        else-label
-                        merge-label
-                        expr-ty))])])])
-        (Err
-          (lower-err-at-id
-            scope.ctx
-            cond-id
-            "typecheck: if condition must be bool")))]))
+  (match (lower-state-fresh-label state "if_then")
+    [(Label then-label-state then-label)
+      (match (lower-state-fresh-label then-label-state "if_else")
+        [(Label else-label-state else-label)
+          (match (lower-state-fresh-label else-label-state "if_merge")
+            [(Label merge-label-state merge-label)
+              (let
+                [branch-state : LowerState
+                  (try
+                    (lower-cond-branch
+                      scope
+                      merge-label-state
+                      cond-id
+                      cond-id
+                      then-label
+                      else-label))]
+                (lower-if-then
+                  scope
+                  (lower-state-finish-block branch-state then-label)
+                  then-branch-id
+                  else-branch-id
+                  fallback-bool
+                  else-label
+                  merge-label
+                  expr-ty))])])]))
 
 (define (lower-while-active
   [scope : LowerExprScope]
@@ -73945,31 +74064,34 @@
   [else-branch-id : i64]
   [ret-ty : (& ast.AstType)]
   [sret-var : i64]) : ResultLowerState
-  (match (try (lower-expr-id scope state cond-id))
-    [(Expr cond-state cond-value _)
-      (match (lower-state-fresh-label cond-state "if_then")
-        [(Label then-label-state then-label)
-          (match (lower-state-fresh-label then-label-state "if_else")
-            [(Label else-label-state else-label)
-              (let
-                [branch-state : LowerState
-                  (lower-state-emit
-                    else-label-state
-                    (Branch cond-value then-label else-label))]
-                [then-state
-                  (try
-                    (lower-tail-expr
-                      scope
-                      (lower-state-finish-block branch-state then-label)
-                      then-branch-id
-                      ret-ty
-                      sret-var))]
+  (match (lower-state-fresh-label state "if_then")
+    [(Label then-label-state then-label)
+      (match (lower-state-fresh-label then-label-state "if_else")
+        [(Label else-label-state else-label)
+          (let
+            [branch-state : LowerState
+              (try
+                (lower-cond-branch
+                  scope
+                  else-label-state
+                  cond-id
+                  cond-id
+                  then-label
+                  else-label))]
+            [then-state
+              (try
                 (lower-tail-expr
                   scope
-                  (lower-state-finish-block then-state else-label)
-                  else-branch-id
+                  (lower-state-finish-block branch-state then-label)
+                  then-branch-id
                   ret-ty
-                  sret-var))])])]))
+                  sret-var))]
+            (lower-tail-expr
+              scope
+              (lower-state-finish-block then-state else-label)
+              else-branch-id
+              ret-ty
+              sret-var))])]))
 
 ;; Per-match variant arm resolution memo. Each arm of one match re-runs the
 ;; same constructor/payload resolution chain (tc-env-key-name-text, scrutinee
