@@ -1,0 +1,124 @@
+;; Which accesses a loop or tail guard covers, and at which element. The rest get a
+;; check of their own.
+(import compiler_checked_access as checked)
+(import compiler_ir_types as ir)
+(import stdlib.test)
+
+;; A gang of 16 lanes from %5 over array %1 up to offset 2, and array %2 at offset 0.
+(define (gang) : checked.GuardedArrays
+  (let
+    [guards : checked.GuardedArrays (checked.guarded-arrays-empty 5 16)]
+    (checked.guarded-arrays-add! (&mut guards) (Var 1) 2 (Var 11))
+    (checked.guarded-arrays-add! (&mut guards) (Var 2) 0 (Var 12))
+    guards))
+
+(define (part [guards : (& checked.GuardedArrays)] [first : i64] [lanes : i64]) : checked.GuardedArrays
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    (checked.guarded-arrays-part!
+      guards
+      (&mut instrs)
+      (&mut next-var)
+      first
+      lanes)))
+
+;; The lanes of the access that GUARDS allows, or 0 if it covers none.
+(define (lanes
+  [guards : (& checked.GuardedArrays)]
+  [base : ir.CompilerIrValue]
+  [offset : i64]
+  [active : ir.CompilerIrMaybeValue]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [element : checked.GangElement
+      (checked.gang-element! guards (&mut instrs) (&mut next-var) offset)]
+    (match (checked.guard-access (& element) base (Var 21) active 8)
+      [(Some access) (checked.access-lanes (& access))]
+      [(No) 0])))
+
+(define (var-of [value : ir.CompilerIrValue]) : i64
+  (match value
+    [(Var var) var]
+    [_ -1]))
+
+(test
+  guard-covers-its-arrays-up-to-their-offset
+  (let
+    [guards : checked.GuardedArrays (gang)]
+    (test.assert-i64-eq (lanes (& guards) (Var 1) 0 (No)) 16 "offset 0")
+    (test.assert-i64-eq (lanes (& guards) (Var 1) 2 (No)) 16 "last offset")
+    (test.assert-i64-eq (lanes (& guards) (Var 1) 3 (No)) 0 "past the offset")
+    (test.assert-i64-eq (lanes (& guards) (Var 1) -1 (No)) 0 "no offset")
+    (test.assert-i64-eq (lanes (& guards) (Var 2) 0 (Some (Var 9))) 16 "masked")
+    (test.assert-i64-eq (lanes (& guards) (Var 2) 1 (No)) 0 "another offset")
+    (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 0 "another array")))
+
+(test
+  empty-guard-covers-nothing
+  (let
+    [guards : checked.GuardedArrays (checked.guarded-arrays-empty 5 16)]
+    (test.assert-i64-eq (lanes (& guards) (Var 1) 0 (Some (Var 9))) 0 "empty")))
+
+;; Guards share their entries, and an array added to one stays out of the others.
+(test
+  added-array-stays-in-its-guard
+  (let
+    [guards : checked.GuardedArrays (gang)]
+    [tail : checked.GuardedArrays (checked.guarded-arrays-tail guards (Var 9))]
+    (checked.guarded-arrays-add! (&mut guards) (Var 3) 0 (Var 13))
+    (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 16 "added")
+    (test.assert-i64-eq (lanes (& tail) (Var 3) 0 (Some (Var 9))) 0 "the copy")
+    (test.assert-i64-eq (lanes (& tail) (Var 1) 0 (Some (Var 9))) 16 "shared")))
+
+(test
+  tail-guard-needs-a-mask
+  (let
+    [guards : checked.GuardedArrays
+      (checked.guarded-arrays-tail (gang) (Var 9))]
+    (test.assert-i64-eq (lanes (& guards) (Var 1) 2 (Some (Var 9))) 16 "masked")
+    (test.assert-i64-eq (lanes (& guards) (Var 1) 2 (No)) 0 "every lane")))
+
+(test
+  part-stays-inside-its-gang
+  (let
+    [guards : checked.GuardedArrays (gang)]
+    [tail : checked.GuardedArrays (checked.guarded-arrays-tail guards (Var 9))]
+    [last (part (& guards) 12 4)]
+    [past (part (& guards) 13 4)]
+    [before (part (& guards) -1 4)]
+    [masked (part (& tail) 12 4)]
+    (test.assert-i64-eq (checked.gang-index (& last)) 30 "its own index")
+    (test.assert-i64-eq (lanes (& last) (Var 1) 2 (No)) 4 "last part")
+    (test.assert-i64-eq (lanes (& past) (Var 1) 0 (No)) 0 "past the gang")
+    (test.assert-i64-eq (lanes (& before) (Var 1) 0 (No)) 0 "before the gang")
+    (test.assert-i64-eq
+      (lanes (& masked) (Var 1) 0 (Some (Var 8)))
+      4
+      "tail part")
+    (test.assert-i64-eq
+      (lanes (& masked) (Var 1) 0 (No))
+      0
+      "all of a tail part")))
+
+;; An access reads the element its guard was asked about: the module adds the offset.
+(test
+  element-is-the-gang-index-plus-its-offset
+  (let
+    [guards : checked.GuardedArrays (gang)]
+    [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next-var : i64 30]
+    [here (checked.gang-element! (& guards) (&mut instrs) (&mut next-var) 0)]
+    (test.assert-i64-eq next-var 30 "no add at offset 0")
+    (test.assert-i64-eq (var-of (checked.element-first (& here))) 5 "index")
+    (let
+      [ahead (checked.gang-element! (& guards) (&mut instrs) (&mut next-var) 2)]
+      [seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-builder-to-seq instrs)]
+      (test.assert-i64-eq next-var 31 "one new variable")
+      (test.assert-i64-eq (var-of (checked.element-first (& ahead))) 30 "sum")
+      (test.assert-true
+        (match (ir.compiler-ir-instr-seq-borrow seq 0)
+          [(BinOp 30 (Add) (Var 5) (I64 2) _) true]
+          [_ false])
+        "%30 = %5 + 2"))))
