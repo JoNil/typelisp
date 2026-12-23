@@ -1,5 +1,6 @@
-; Scalar reference semantics for spmd-shuffle (#3545). The selector is varying
-; but evaluates to lane 0 for every scalar gang.
+; Reference semantics for spmd-shuffle (#3545). The selector is varying but
+; evaluates to lane 0, so every lane gets the first element of its gang: 1, 4, 7,
+; 10, 13 in one-lane gangs and 1, 1, 7, 7, 13 in two-lane ones.
 ; Compatibility exception for #3772: spmd-shuffle value expressions still use
 ; bare `array-ref` so the checker sees the compiler array-read AST.
 (import stdlib.vector)
@@ -25,6 +26,13 @@
       (set! i (+ i 1)))
     acc))
 
+;; The gang width of an i64 loop, as a native loop sees it.
+(define (gang-width) : i64
+  (let
+    [count (make-array i64 1)]
+    (foreach ([i : i64 0 1]) (set! (array-ref count i) (program-count)))
+    (array-ref count 0)))
+
 (define (main) : i64
   (let
     [n : i64 5]
@@ -39,6 +47,10 @@
         (set!
           (array-ref out-slots i)
           (spmd-shuffle (array-ref xs-slots i) (- i i)))))
-    (if (= (sum (& out) n) 35)
+    (if (=
+      (sum (& out) n)
+      (if (= (gang-width) 1)
+        35
+        29))
       42
       1)))

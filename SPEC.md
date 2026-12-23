@@ -7184,6 +7184,13 @@ Lane identity forms:
   backend-mode-observable; the compiler need not preserve scalar-equivalent
   exit status, output, or memory contents for them. Safe SPMD programs that
   do not evaluate these forms retain scalar equivalence.
+- A SIMD mode without a native plan for a rank-1 `foreach` or a `spmd-reduce`
+  runs its lanes one at a time, in increasing index order. The lanes keep their
+  gangs: `(program-count)` is the native lane count of the element type the loop
+  stores, or of the reduction type, and of `i64` when neither has lanes. A
+  `foreach` without a native plan that evaluates a lane identity or cross-lane
+  form is rejected when it stores elements of two lane counts, or through a
+  helper or a place whose element type its header does not show.
 - Ordinary float bit conversions and square root reached through a `foreach`
   body or its source helpers can use scalar-reference lowering. In SIMD
   modes this route requires a body independent of gang identity, `foreach-active`,
@@ -7612,7 +7619,33 @@ Cross-lane operations:
   computed lane before the loop. A `spmd-scan` body runs in scalar order instead.
 - `spmd-shuffle`: `lane` has type `i64` and may be uniform or varying. The
   result SPMD class follows `value`; a varying selector does not make a
-  uniform `value` varying.
+  uniform `value` varying. Only the element that the selected lane reads is
+  bounds-checked.
+- A loop that runs its lanes one at a time evaluates `value` again for the selected
+  lane, so a varying `value` may not call a function or read a varying local. A
+  gang evaluates `value` once, before any lane's next statement. SIMD modes
+  therefore also reject, in such a loop, a form whose `value` or `lane` has an
+  effect or may read what the body changes, a form in an arm of a varying `match`,
+  and any lane identity or cross-lane form beside an atomic operation, a call whose
+  body is not visible or any store but `set!` of a name or an array element. For
+  reads, the check tells globals, array elements, and fields, boxes and tuples
+  apart, but not one from another of its kind, and a read through a reference
+  counts as reading all of them. A `set!` of a global counts as changing every
+  global. Any other change but `set!` of a local or an array element counts as
+  changing all of them: a store to a field or tuple or through a reference,
+  `replace!`, a form the check does not know, such as `with` or a lambda, and a
+  call whose body is not visible, such as an atomic operation or that of a function
+  parameter. Such a form or call in a `value` or `lane` also counts as reading all
+  of them. A `value` or `lane` is also rejected if it has an `unsafe` block,
+  compares arrays or matches one with an array pattern, because each may read the
+  array that the loop stores. The check is known to miss two changes, after which a
+  broadcast may differ between lanes: a write through a raw pointer to a name bound
+  outside the loop, and a push to a compiler-private growable array whose length is
+  broadcast. Two forms need no gang: a shuffle by `(program-index)` gives the
+  lane's own value and has none of these limits, and a broadcast of a uniform
+  `value` from literal lane `0` is only rejected if it has an effect, may read what
+  the body changes or is in such an arm. AVX2 and AVX-512 also reject a
+  `spmd-shuffle` in a `foreach` without a native plan.
 - In scalar backend modes the current gang has one active lane: source lane
   `0` returns `value`, and any other source lane traps through the standard
   out-of-bounds abort path.
