@@ -90,6 +90,10 @@
     .quad 0
     .quad 0
     .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
 ")
 
 (define (compiler-backend-emit-avx2-i64-lane-id-rodata-into
@@ -132,7 +136,12 @@
           (text_buf.append
             buf
             (be_operand.compiler-backend-rodata-section target))
-          "    .balign 32\n")
+          "    .balign 32
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+")
         (compiler-backend-tail-mask-table-label))
       ":\n")
     (compiler-backend-tail-mask-table-data)))

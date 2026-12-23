@@ -222,6 +222,8 @@
   ;; Crypto symbols preserve constant-time, wipe, and atomic-ticket asm shapes.
   (crypto? bool)
   (o2? bool)
+  ;; The function's vector width in bytes, or 0.
+  (vw i64)
   (earlier earlier_checks.Vec))
 
 ;; The LeafCtx fields of these names as code without the frame sees them:
@@ -272,7 +274,9 @@
   (params ir.CompilerIrParamSeq)
   (gep-disp (__tl_dyn-array i64))
   ;; Loop depth of each planned block; empty when unknown (a SIMD plan).
-  (loop-depths (__tl_dyn-array i64)))
+  (loop-depths (__tl_dyn-array i64))
+  ;; The function's vector width in bytes, or 0.
+  (vec-bytes i64))
 
 ;; Two-word group (`String`, slice refs, 16-B all-GP register groups): word0 at
 ;; the home's low slot / first register, word1 at +8 / second register.
@@ -409,11 +413,10 @@
       [else 0])))
 
 ;; The type of a `lanes`-lane mask in a function of `vw`-byte vectors, or 0:
-;; all-ones or zero per 4- or 8-byte lane of a whole integer vector, or an AVX-512
-;; opmask.
+;; all-ones or zero per lane of a whole integer vector, or an AVX-512 opmask.
 (define (mask-ty [lanes : i64] [vw : i64]) : i64
   (cond
-    [(and (!= (* lanes 4) vw) (!= (* lanes 8) vw)) 0]
+    [(or (<= lanes 0) (> (/ vw lanes) 8) (!= (% vw lanes) 0)) 0]
     [(= vw 64) (bit-or ty-vi (bit-or ty-vz ty-vk))]
     [(= vw 32) (bit-or ty-vi ty-vy)]
     [else ty-vi]))
@@ -1678,15 +1681,11 @@
         (var-val? (& p.rhs) vars)
         (!= (vec-ty p.lanes (& p.ty)) 0)
         (>= (compare-code (& p.op)) 0))]
-    [(MaskNot d v _) (and (var-ok? d vars) (var-val? v vars))]
-    [(MaskBinOp d op l r _)
-      (and
-        (var-ok? d vars)
-        (var-val? l vars)
-        (var-val? r vars)
-        (match op
-          [(And) true]
-          [_ false]))]
+    [(LaneId d _ ty) (and (var-ok? d vars) (= (elem-of ty) el-i64))]
+    [(or (MaskNot d v _) (MaskReduce d _ v _))
+      (and (var-ok? d vars) (var-val? v vars))]
+    [(MaskBinOp d _ l r _)
+      (and (var-ok? d vars) (var-val? l vars) (var-val? r vars))]
     [(TailMask d idx end _)
       (and (var-ok? d vars) (gp-arg-ok? idx vars) (gp-arg-ok? end vars))]
     [(PredicatedLoad p)
@@ -2069,16 +2068,17 @@
     [(or (Splat _ _ _ _) (VectorLoad _ _ _ _ _) (VectorStore _) (VectorBinOp _)
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
-         (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _))
+         (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
+         (MaskReduce _ _ _ _))
       (set! (deref vec?) true)
       (not last?)]
     [_ false]))
 
 ;; The vector type an instruction (`vec-instr?`) works in, or 0, in a function
-;; of `vw`-byte vectors. With `vw` 0 an operation on lane masks alone has none.
+;; of `vw`-byte vectors.
 (define (vec-instr-ty [ins : (& ir.CompilerIrInstr)] [vw : i64]) : i64
   (match ins
-    [(Splat _ _ lanes ty) (vec-ty lanes ty)]
+    [(or (Splat _ _ lanes ty) (LaneId _ lanes ty)) (vec-ty lanes ty)]
     [(or (VectorLoad _ _ _ lanes ty) (VectorReduce _ _ _ lanes ty))
       (vec-ty lanes (& (ir-ty ty)))]
     [(VectorStore p) (vec-ty p.lanes (& p.ty))]
@@ -2089,7 +2089,8 @@
     [(PredicatedLoad p) (vec-ty p.lanes (& p.ty))]
     [(PredicatedStore p) (vec-ty p.lanes (& p.ty))]
     [(Select p) (vec-ty p.lanes (& p.ty))]
-    [(or (MaskBinOp _ _ _ _ lanes) (TailMask _ _ _ lanes) (MaskNot _ _ lanes))
+    [(or (MaskBinOp _ _ _ _ lanes) (TailMask _ _ _ lanes) (MaskNot _ _ lanes)
+         (MaskReduce _ _ _ lanes))
       (mask-ty lanes vw)]
     [(SpmdCall p) (pick (spmd-scalar? p) 0 (spmd-mask-ty p))]
     [_ 0]))
@@ -2119,7 +2120,8 @@
     [(or (Splat _ _ _ _) (VectorLoad _ _ _ _ _) (VectorStore _) (VectorBinOp _)
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
-         (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _))
+         (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
+         (MaskReduce _ _ _ _))
       true]
     [(Select sp) (> sp.lanes 0)]
     [(SpmdCall p) (not (spmd-scalar? p))]
@@ -2470,8 +2472,8 @@
         [(= code fb-lower-compact-switch) "lower:compact-switch"]
         [else "lower:other"]))))
 
-;; `vec-fn` is set for a function with a vector instruction (`vec-fn?`), if MIR
-;; takes it.
+;; `vec-bytes` gets the vector width of a function with a vector instruction, if
+;; MIR takes it.
 (define (precheck?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -2483,7 +2485,7 @@
   [emit-entry : bool]
   [crt-entry : bool]
   [vw : i64]
-  [vec-fn : (&mut bool)]) : i64
+  [vec-bytes : (&mut i64)]) : i64
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
   (match func
@@ -2506,7 +2508,7 @@
         ;; The function's vector width, once a vector instruction needs it.
         [width : i64 (pick (> va.width 0) va.width -1)]
         (when (or (= rt 0) (< va.ret 0)) (return fb-precheck-ret-type))
-        (when (> va.width 0) (set! (deref vec-fn) true))
+        (when (> va.width 0) (set! (deref vec-bytes) va.width))
         (match raw-blocks
           [(Array seq)
             (when (<= seq.len 0) (return fb-precheck-empty-or-phi))
@@ -2553,7 +2555,7 @@
                                   (set!
                                     width
                                     (fn-vec-width fn-abi raw-blocks vw))
-                                  (set! (deref vec-fn) true))
+                                  (set! (deref vec-bytes) width))
                                 (and
                                   (> width 0)
                                   (=
@@ -2931,7 +2933,8 @@
   [vars : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [va : (& VecAbi)]
-  [seq : (& ir.CompilerIrBlockSeq)]) : (__tl_dyn-array i64)
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [vw : i64]) : (__tl_dyn-array i64)
   (unless
     (or
       (> va.width 0)
@@ -2945,11 +2948,6 @@
     [vt : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [any : bool (> va.width 0)]
     [ok : bool true]
-    ;; A helper's masks may be the only vectors it has.
-    [vw : i64
-      (if (> va.width 0)
-        va.width
-        (seq-vec-bytes seq))]
     (for [p (it.range 0 (array-length va.params))]
       (match (& (array-ref params.slots p))
         [(Param _ _ pid) (set! (array-ref vt pid) (array-ref va.params p))]))
@@ -2960,7 +2958,8 @@
             (let
               [ty-d : (Array i64 2)
                 (match (& (array-ref ins.slots i))
-                  [(Splat d _ lanes ty) (array d (vec-ty lanes ty))]
+                  [(or (Splat d _ lanes ty) (LaneId d lanes ty))
+                    (array d (vec-ty lanes ty))]
                   [(VectorLoad d _ _ lanes ty)
                     (array d (vec-ty lanes (& (ir-ty ty))))]
                   [(VectorBinOp p) (array p.dst (vec-ty p.lanes (& p.ty)))]
@@ -3090,18 +3089,6 @@
         0)]
     [_ 0]))
 
-;; The bytes of the vectors `seq` works in (16, 32 or 64), or 0. `precheck?` allows
-;; one width in a function, so its first vector tells.
-(define (seq-vec-bytes [seq : (& ir.CompilerIrBlockSeq)]) : i64
-  (for [bi (it.range 0 seq.len)]
-    (match (& (array-ref seq.slots bi))
-      [(Block _ ins)
-        (for [i (it.range 0 ins.len)]
-          (let
-            [t : i64 (vec-instr-ty (& (array-ref ins.slots i)) 0)]
-            (when (!= t 0) (return (vty-bytes t)))))]))
-  0)
-
 ;; Whether `instr` reads vector vars exactly in its vector operand slots and
 ;; defines one exactly when it is a vector def (or a move of one).
 (define (vec-slots-ok?
@@ -3111,6 +3098,7 @@
   [ids : (&mut ir.CompilerIrIdList)]) : bool
   (match instr
     [(Splat _ v _ _) (= (vec-of vt v) 0)]
+    [(LaneId _ _ _) true]
     [(VectorLoad _ base idx _ _)
       (and (= (vec-of vt base) 0) (= (vec-of vt idx) 0))]
     [(VectorStore p)
@@ -3148,6 +3136,10 @@
         [t : i64 (vec-ty p.lanes (& p.ty))]
         (and (= (vec-of vt (& p.lhs)) t) (= (vec-of vt (& p.rhs)) t)))]
     [(MaskNot _ v _) (mask-ty? (vec-of vt v))]
+    [(MaskReduce d _ v _)
+      (and
+        (mask-ty? (vec-of vt v))
+        (= (vec-of vt (& (ir.CompilerIrValue.Var d))) 0))]
     [(MaskBinOp _ _ l r _)
       (and (mask-ty? (vec-of vt l)) (= (vec-of vt r) (vec-of vt l)))]
     [(TailMask _ idx end _) (and (= (vec-of vt idx) 0) (= (vec-of vt end) 0))]
@@ -3206,26 +3198,8 @@
             (vec-of vt (& (ir.CompilerIrValue.Var (array-ref ids.slots u))))
             0))))))
 
-(define (scan-fn
-  [bases : i64]
-  [tp : bs.CompilerBackendTargetPolicy]
-  [pi : bs.CompilerBackendProgramIndex]
-  [vars : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [ret-t : i64]
-  [seq : (& fn ir.CompilerIrBlockSeq)]) : ScanInfo
-  (scan-fn-with-tail
-    bases
-    tp
-    pi
-    vars
-    params
-    (& (VecAbi 0 (__tl_make-array i64 0) 0))
-    ret-t
-    false
-    seq))
-
 (define (scan-fn-with-tail
+  [vw : i64]
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
   [pi : bs.CompilerBackendProgramIndex]
@@ -3265,7 +3239,7 @@
     [var-div : bool false]
     [ok : bool true]
     [ppos : (__tl_dyn-array i64) (__tl_make-array i64 (* params.len 2))]
-    [vt : (__tl_dyn-array i64) (vec-vars vars params va seq)]
+    [vt : (__tl_dyn-array i64) (vec-vars vars params va seq vw)]
     [vids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
     [_vt-ok : unit (when (> (array-length vt) vars) (set! ok false))]
     [in-stack : i64 (param-words bases tp.abi pi params va (&mut ppos))]
@@ -3788,8 +3762,8 @@
                     (or (>= (lbl-of (& lbls) tl) 0) (>= (lbl-of (& lbls) fl) 0))
                     (set! loop true))]
                 [(Return (Some v)) (mark-val! (&mut refs) (&mut uses) v)]
-                [(or (Splat d _ _ _) (VectorLoad d _ _ _ _)
-                     (VectorReduce d _ _ _ _))
+                [(or (Splat d _ _ _) (VectorLoad d _ _ _ _) (LaneId d _ _)
+                     (VectorReduce d _ _ _ _) (MaskReduce d _ _ _))
                   (let
                     [ins : (& fn ir.CompilerIrInstr)
                       (& (array-ref instrs.slots ii))]
@@ -3803,6 +3777,8 @@
                         (match ins
                           [(VectorReduce _ _ _ _ ty)
                             (ty-of bases pi (& (ir-ty ty)) false)]
+                          [(MaskReduce _ _ _ _)
+                            (ty-of bases pi (& (ast.AstType.Bool)) false)]
                           [_ (array-ref vt d)]))
                       (set! ok false)))]
                 [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
@@ -4411,9 +4387,10 @@
         (when (var-is? (& pp.base) d) (+= is-d 1))]
       [(Splat _ v _ _) (when (var-is? v d) (return -1))]
       [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
-           (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (VectorPrefix _))
+           (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (VectorPrefix _)
+           (LaneId _ _ _))
         unit]
-      [(VectorReduce g _ _ _ _) (set! dst g)]
+      [(or (VectorReduce g _ _ _ _) (MaskReduce g _ _ _)) (set! dst g)]
       [(Call _ cname args _)
         (let
           [imem : String (bf.compiler-backend-inline-memory-helper pi cname)]
@@ -5041,7 +5018,7 @@
       b
       (vty-bytes t)
       (if (ty-vk? t)
-        vf.kmovw-kk
+        vf.kmovq-kk
         (vec-load-row t))
       x
       0
@@ -11601,11 +11578,18 @@
   [off : i64]) : bool
   (match v
     [(Bool set?)
-      (let
-        [ones : i64 (pick (ty-vk? t) (- (shl 1 lanes) 1) -1)]
-        (for [k (it.range 0 (/ (home-bytes t) 8))]
-          (rsp-store-i! b (pick set? ones 0) (+ off (* k 8))))
-        true)]
+      (cond
+        [(and set? (ty-vk? t) (= lanes 32))
+          ;; An 8-byte store sign-extends its immediate.
+          (mem-imm! b mo.mir-op-store-i 4 r-rsp no-reg 0 off -1)
+          (mem-imm! b mo.mir-op-store-i 4 r-rsp no-reg 0 (+ off 4) 0)]
+        [else
+          (let
+            [ones : i64
+              (pick (and (ty-vk? t) (< lanes 32)) (- (shl 1 lanes) 1) -1)]
+            (for [k (it.range 0 (/ (home-bytes t) 8))]
+              (rsp-store-i! b (pick set? ones 0) (+ off (* k 8)))))])
+      true]
     [_
       (let
         [x : i64 (vin-at! b ctx v (pick (ty-vk? t) 0 15))]
@@ -11809,7 +11793,7 @@
       (unless
         (bf.compiler-backend-runtime-abort-call? pi name)
         (note-callee-ipra! ctx clob (& csym)))
-      ;; Same stack-slot decision as `scan-fn`.
+      ;; Same stack-slot decision as `scan-fn-with-tail`.
       (when
         (and
           tail?
@@ -14117,12 +14101,88 @@
       b
       (vty-bytes t)
       (if (ty-vk? t)
-        vf.kmovw-kk
+        vf.kmovq-kk
         (vec-load-row t))
       x
       0
       (rsp-addr off))
     (fp-ins! b (ty-w t) mo.mir-fp-load x r-rsp no-reg 0 mo.mir-fp-vec-flag off)))
+
+;; `d` of type `t` with each 64-bit lane its own number, by scratch register
+;; `ctx.s1`.
+(define (vec-lane-id!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [t : i64]
+  [d : i64]) : bool
+  (let
+    [r : i64 ctx.s1]
+    [label : String
+      (if (ty-vz? t)
+        (bf.compiler-backend-avx512-i64-lane-id-label)
+        (bf.compiler-backend-avx2-i64-lane-id-label))]
+    (when (or (< r 0) (< d 0)) (return false))
+    (mov!
+      b
+      mo.mir-op-lea-sym
+      8
+      r
+      0
+      0
+      (mo.mir-fn-builder-intern-sym! b (& label)))
+    (if (ty-vw? t)
+      (vec-mem!
+        b
+        (vty-bytes t)
+        (vec-load-row t)
+        d
+        0
+        (MirAddr true false r no-reg 0 0))
+      (fp-ins! b 8 mo.mir-fp-load d r no-reg 0 mo.mir-fp-vec-flag 0))
+    true))
+
+;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
+(define (vec-mask-reduce!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstr)]) : bool
+  (match ins
+    [(MaskReduce d op src lanes)
+      (let
+        [dr : i64 (array-ref ctx.regs d)]
+        [r : i64 (pick (gp-reg? dr) dr ctx.s1)]
+        [t : i64 (vec-of (& ctx.tys) src)]
+        [k? : bool (ty-vk? t)]
+        [m : i64
+          (if k?
+            (kin! b ctx ins src)
+            (vin! b ctx ins src))]
+        [all? : bool
+          (match op
+            [(All) true]
+            [(Any) false])]
+        (when (or (< r 0) (< m 0)) (return false))
+        (cond
+          ;; `kortest` sets the carry flag for all ones.
+          [k?
+            (vec-ins!
+              b
+              64
+              (k-row lanes vf.kortestb vf.kortestw vf.kortestd vf.kortestq)
+              m
+              m
+              0
+              0)]
+          [(ty-vy? t) (vec-ins! b 32 vf.vpmovmskb r m 0 0)]
+          [else (fp-ins! b 4 mo.mir-fp-x2g r m 0 0 mo.mir-fp-vec-flag 0)])
+        (cond
+          [k? unit]
+          [all? (cmp! b mo.mir-op-cmp-ri 4 r 0 (pick (ty-vy? t) -1 65535))]
+          [else (cmp! b mo.mir-op-test-rr 4 r r 0)])
+        (alu! b mo.mir-op-setcc 1 (cond [(not all?) 5] [k? 2] [else 4]) r 0 0)
+        (mov! b mo.mir-op-mov-zx 1 r r 0 0)
+        (store-var! b ctx d r))]
+    [_ false]))
 
 (define (vec-slot-store!
   [b : (&mut mo.MirFnBuilder)]
@@ -14134,7 +14194,7 @@
       b
       (vty-bytes t)
       (if (ty-vk? t)
-        vf.kmovw-store
+        vf.kmovq-store
         (vec-store-row t))
       x
       0
@@ -14312,6 +14372,16 @@
     [(BitXor) vop-xor]
     [_ -1]))
 
+;; The operation that combines lane masks held in vectors.
+(define (mask-vop [op : (& ir.CompilerIrMaskBinOp)]) : i64
+  (match op
+    [(And) vop-and]
+    [(Or) vop-or]))
+
+;; Of the rows for an opmask of 8, 16, 32 and 64 bits, the one for `lanes`.
+(define (k-row [lanes : i64] [b : i64] [w : i64] [d : i64] [q : i64]) : i64
+  (cond [(= lanes 8) b] [(= lanes 16) w] [(= lanes 32) d] [else q]))
+
 ;; The predicate of `vpcmp*` for `op`, or -1.
 (define (compare-code [op : (& ir.CompilerIrBinOp)]) : i64
   (match op
@@ -14488,11 +14558,15 @@
         true)]
     [_ false]))
 
-;; The `lanes`-lane tail mask of `end - idx` (mask type `mt`) into XMM/YMM
-;; `dx`, or opmask `dx` for AVX-512. As the text backend: clamp `end - idx`
-;; to `[0, lanes]` and load 16 (SSE2) or 32 (AVX2) bytes
-;; at `table + 32 - rem * lane-bytes` (32 x 0xff, then 32 x 0). An opmask
-;; takes the sign bits of the 16 bytes at `table + 32 - rem`: `rem` ones.
+;; The scale field for elements of `n` bytes, a power of two up to 8.
+(define (log2 [n : i64]) : i64
+  (cond [(= n 8) 3] [(= n 4) 2] [(= n 2) 1] [else 0]))
+
+;; The `lanes`-lane tail mask of `end - idx` (mask type `mt`) into vector or
+;; opmask `dx`. As the text backend: clamp `end - idx` to `[0, lanes]` and load
+;; the 16 or 32 bytes at `table + 32 - rem * lane-bytes` (32 x 0xff, then as many
+;; zeros). An opmask takes the sign bits of 16 bytes at `table + 32 - rem`, `rem`
+;; ones, or tests all 64 there: the table has 32 x 0xff before it too.
 (define (tail-mask!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -14506,12 +14580,14 @@
     [rem : i64 ctx.s1]
     [tmp : i64 ctx.s2]
     [ix : i64 (gp-of ctx idx)]
+    [slot : i64 (spill-slot ctx idx)]
     [ic : opt64.Option (const-val (resolve-val ctx idx))]
     (when (or (< dx 0) (< rem 0) (< tmp 0)) (return false))
     (alu! b mo.mir-op-alu-rr 4 mo.mir-alu-xor tmp tmp 0)
     (unless (load! b ctx pi end 24 rem) (return false))
     (cond
       [(>= ix 0) (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub rem ix 0)]
+      [(!= slot no-slot) (rsp-alu-rm! b 8 mo.mir-alu-sub rem slot)]
       [else
         (match ic
           [(Some n) (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-sub rem 0 n)]
@@ -14532,6 +14608,16 @@
         b
         (& (bf.compiler-backend-tail-mask-table-label))))
     (cond
+      [(and (ty-vk? mt) (> lanes 16))
+        (vec-mem!
+          b
+          64
+          vf.vmovdqu64-z-load
+          0
+          0
+          (MirAddr true false tmp rem 0 32))
+        (vec-ins! b 64 vf.vpxord-z 1 1 1 0)
+        (vec-ins! b 64 vf.vpcmpub-z dx 0 1 4)]
       [(ty-vk? mt)
         (fp-ins! b 8 mo.mir-fp-load 0 tmp rem 0 mo.mir-fp-vec-flag 32)
         (fp-ins! b 4 mo.mir-fp-x2g tmp 0 0 0 mo.mir-fp-vec-flag 0)
@@ -14543,7 +14629,7 @@
           vf.vmovdqu-load
           dx
           0
-          (MirAddr true false tmp rem (pick (= lanes 8) 2 3) 32))]
+          (MirAddr true false tmp rem (log2 (/ 32 lanes)) 32))]
       [else
         (fp-ins!
           b
@@ -14552,7 +14638,7 @@
           dx
           tmp
           rem
-          (pick (= lanes 4) 2 3)
+          (log2 (/ 16 lanes))
           mo.mir-fp-vec-flag
           32)])
     true))
@@ -14595,7 +14681,7 @@
 ;; Copy a whole vector or opmask of type `t`.
 (define (vec-move! [b : (&mut mo.MirFnBuilder)] [t : i64] [d : i64] [s : i64]) : unit
   (cond
-    [(ty-vk? t) (when (!= d s) (zop! b vf.kmovw-kk d s 0))]
+    [(ty-vk? t) (when (!= d s) (zop! b vf.kmovq-kk d s 0))]
     [(ty-vz? t) (zmov! b t d s)]
     [(ty-vy? t) (ymov! b t d s)]
     [else (vmov! b t d s)]))
@@ -14929,10 +15015,11 @@
                   true)]
               [_ false])
             (vec-compare! b ctx ins dx)))]
-      [(MaskBinOp _ _ l r _)
+      [(MaskBinOp _ op l r _)
         (let
+          [t : i64 (array-ref ctx.tys d)]
           [lx : i64 (vin! b ctx ins l)]
-          (vec-op-in! b ctx (array-ref ctx.tys d) vf.vpand dx lx r))]
+          (vec-op-in! b ctx t (vec-op-row t (mask-vop op) el-i64) dx lx r))]
       [(MaskNot _ v _)
         (let
           [sx : i64 (vin! b ctx ins v)]
@@ -15129,7 +15216,7 @@
           (let
             [ks : i64 (kin! b ctx ins src)]
             (when (or (< kd 0) (< ks 0)) (return false))
-            (when (!= kd ks) (zop! b vf.kmovw-kk kd ks 0))
+            (when (!= kd ks) (zop! b vf.kmovq-kk kd ks 0))
             true)
           (let
             [sx : i64 (vin! b ctx ins src)]
@@ -15198,19 +15285,26 @@
             (vec-mem! b ew (vec-store-row (vec-ty p.lanes (& p.ty))) sx 0 a)
             true))]
       [(VectorCompare _) (vec-compare! b ctx ins kd)]
-      [(MaskBinOp _ _ l r _)
+      [(MaskBinOp _ op l r _)
         (let
           [kl : i64 (kin! b ctx ins l)]
           [kr : i64 (kin! b ctx ins r)]
           (when (or (< kd 0) (< kl 0) (< kr 0)) (return false))
-          (zop! b vf.kandw kd kl kr)
+          (zop!
+            b
+            (match op
+              [(And) vf.kandq]
+              [(Or) vf.korq])
+            kd
+            kl
+            kr)
           true)]
-      ;; 8 lanes are the low byte of an opmask, and `knotb` clears the rest.
+      ;; Bits past the lanes of an opmask stay clear.
       [(MaskNot _ v lanes)
         (let
           [ks : i64 (kin! b ctx ins v)]
           (when (or (< kd 0) (< ks 0)) (return false))
-          (zop! b (pick (= lanes 8) vf.knotb vf.knotw) kd ks 0)
+          (zop! b (k-row lanes vf.knotb vf.knotw vf.knotd vf.knotq) kd ks 0)
           true)]
       ;; The false lanes, then the true ones merged under the mask, as the text
       ;; backend.
@@ -15345,10 +15439,16 @@
       (return true))
     (unless
       (cond
-        [(or (ty-vz? (vec-instr-ty ins 0)) (ty-vz? t))
-          (lower-vec-z! b ctx pi instrs ii dx dr)]
-        [(or (ty-vy? (vec-instr-ty ins 0)) (ty-vy? t))
-          (lower-vec-y! b ctx pi instrs ii dx)]
+        [(match ins
+            [(LaneId _ _ _) true]
+            [_ false])
+          (vec-lane-id! b ctx t dx)]
+        [(match ins
+            [(MaskReduce _ _ _ _) true]
+            [_ false])
+          (vec-mask-reduce! b ctx ins)]
+        [(= ctx.vw 64) (lower-vec-z! b ctx pi instrs ii dx dr)]
+        [(= ctx.vw 32) (lower-vec-y! b ctx pi instrs ii dx)]
         [else (lower-vec-x! b ctx pi instrs ii dx)])
       (return false))
     (when (!= slot no-slot) (vec-slot-store! b t (pick (ty-vk? t) 7 14) slot))
@@ -15510,12 +15610,12 @@
           (when (or (< dx 0) (< sx 0)) (return false))
           (vec-not! b (array-ref ctx.tys d) dx sx)
           true)]
-      [(MaskBinOp _ _ l r _)
+      [(MaskBinOp _ op l r _)
         (let
           [lx : i64 (vin! b ctx ins l)]
           [rx : i64 (vin! b ctx ins r)]
           (when (or (< dx 0) (< lx 0) (< rx 0)) (return false))
-          (vop3! b (array-ref ctx.tys d) vop-and el-i64 dx lx rx)
+          (vop3! b (array-ref ctx.tys d) (mask-vop op) el-i64 dx lx rx)
           true)]
       [(Select p)
         (let
@@ -15822,8 +15922,9 @@
     (lea-addr! b ctx.s1 a)
     (MirAddr true false ctx.s1 no-reg 0 0)))
 
-;; Test the lane at byte `at` of mask `mx` for a predicated access at `a`: `je` to the label
-;; it returns skips an inactive one. The mask stays in `s1`, or is read again.
+;; Test the lane at byte `at` of mask `mx` for a predicated access at `a`: `je` to
+;; the label it returns skips an inactive one. The mask stays in `s1`, or is read
+;; again.
 (define (pred-lane!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -15865,7 +15966,8 @@
     [(or (Splat _ _ _ _) (VectorStore _) (VectorBinOp _) (VectorUnOp _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
          (MaskNot _ _ _) (TailMask _ _ _ _) (PredicatedLoad _)
-         (PredicatedStore _) (VectorPrefix _))
+         (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
+         (MaskReduce _ _ _ _))
       (ok-next (lower-vec! b ctx pi instrs ii) ii)]
     [(or (AddrOf dst src _) (Lend dst (Var src) _))
       (let
@@ -17174,6 +17276,7 @@
 ;; are carried in stack-only temps on that call's edge alone, so the bypass
 ;; path keeps them in caller-saved registers.
 (define (plan-o2
+  [vw : i64]
   [bases : i64]
   [fn-abi : abi.CompilerRegTargetAbi]
   [st : bs.CompilerBackendState]
@@ -17183,15 +17286,15 @@
   [rbp? : bool]
   [crypto? : bool]) : O2Plan
   (when
-    (vec-fn? func)
+    (> vw 0)
     (return
       (match func
         [(Function _ _ _ _ blks _ _)
           (if (be_simd.compiler-backend-simd-select-factor-has-candidate? blks)
             (let
               [ff : ir.CompilerIrFunction (vec-factored func)]
-              (plan-o2-vec bases fn-abi st pi (& ff) gep-disp))
-            (plan-o2-vec bases fn-abi st pi func gep-disp))])))
+              (plan-o2-vec vw bases fn-abi st pi (& ff) gep-disp))
+            (plan-o2-vec vw bases fn-abi st pi func gep-disp))])))
   (if (and (not crypto?) (cold-call-split? bases fn-abi func))
     (match (regalloc.compiler-reg-cold-call-rewrite-function-with-representations
       bases
@@ -17409,17 +17512,6 @@
             [(PredicatedStore p) (not (ty-vw? (vec-ty p.lanes (& p.ty))))]
             [_ false]))])))
 
-(define (vec-fn? [func : (& ir.CompilerIrFunction)]) : bool
-  (match func
-    [(Function _ _ _ _ (Array seq) fabi _)
-      (or
-        (> (vec-abi-width fabi) 0)
-        (any? [bi (it.range 0 seq.len)]
-          (match (& (array-ref seq.slots bi))
-            [(Block _ ins)
-              (any? [i (it.range 0 ins.len)]
-                (vec-instr? (& (array-ref ins.slots i))))])))]))
-
 ;; What a vector SPMD helper takes and returns outside the Internal convention.
 ;; Its caller stores the active mask and then each varying and mask argument, in
 ;; order, in a block of `width`-byte cells, and passes the block's address in
@@ -17500,6 +17592,7 @@
 ;; lane masks in opmask registers. The pass returns no loop depths, so any fold
 ;; gives a spilling SIMD function its second plan (`fold-gep-offsets`).
 (define (plan-o2-vec
+  [vw : i64]
   [bases : i64]
   [fn-abi : abi.CompilerRegTargetAbi]
   [st : bs.CompilerBackendState]
@@ -17513,8 +17606,7 @@
         [splan : regalloc.CompilerRegPlan
           (match blks
             [(Array seq)
-              ;; A helper's masks may be the only vectors it has.
-              (if (or (= (vec-abi-width fabi) 64) (= (seq-vec-bytes seq) 64))
+              (if (= vw 64)
                 (regalloc.compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
                   bases
                   fn-abi
@@ -17551,7 +17643,8 @@
             (for [i (it.range 0 n)]
               (set! (array-ref out i) (array-ref gep-disp i)))
             out)
-          (__tl_make-array i64 0)))]))
+          (__tl_make-array i64 0)
+          vw))]))
 
 (define (plan-o2-split
   [bases : i64]
@@ -17626,7 +17719,8 @@
           color
           (empty-params)
           (remap-gep-disp gep-disp (& origins) out-vars)
-          ps.loop-depths)])))
+          ps.loop-depths
+          0)])))
 
 (define (assign-o2-from-plan!
   [vars : i64]
@@ -21250,7 +21344,8 @@
          (EntryEnvp _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Select _) (Load _ _ _)
          (StorePtr _ _ _) (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (CopyBytes _ _ _) (BoundsCheck _ _ _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (Splat _ _ _ _) (TailMask _ _ _ _))
+         (VectorStore _) (Splat _ _ _ _) (TailMask _ _ _ _) (LaneId _ _ _)
+         (MaskReduce _ _ _ _))
       true]
     ;; Not while its lane buffer is the emergency bytes.
     [(or (PredicatedLoad _) (PredicatedStore _))
@@ -22418,6 +22513,7 @@
             (set! (array-ref uses v) 2)))))))
 
 (define (lower-blocks-and-commit!
+  [vw : i64]
   [bases : i64]
   [target : bs.CompilerBackendTarget]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -22497,6 +22593,7 @@
             [need-emerg : bool false]
             [scan : ScanInfo
               (scan-fn-with-tail
+                vw
                 bases
                 tp
                 pi
@@ -22767,28 +22864,16 @@
                           use-blocks
                           (& scan.use-counts))
                         (__tl_make-array i64 0))]
-                    ;; AVX-512 compares write opmasks: no sign-bit plan.
-                    [vz-fn? : bool
-                      (any? [v (it.range 0 use-vars)]
-                        (ty-vz? (array-ref scan.var-tys v)))]
                     [vsb : (__tl_dyn-array i64)
                       (vec-sign-bits
                         use-vars
                         seq
                         (& scan.use-counts)
-                        (cond
-                          [vz-fn? 0]
-                          [(any? [v (it.range 0 use-vars)]
-                              (ty-vy? (array-ref scan.var-tys v)))
-                            4]
-                          [else 2]))]
+                        ;; AVX-512 compares write opmasks: no sign-bit plan.
+                        (cond [(= vw 16) 2] [(= vw 32) 4] [else 0]))]
                     [b : mo.MirFnBuilder
                       (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
-                    [_vz : unit
-                      (set!
-                        b.vzeroupper?
-                        (any? [v (it.range 0 use-vars)]
-                          (ty-vy? (array-ref scan.var-tys v))))]
+                    [_vz : unit (set! b.vzeroupper? (= vw 32))]
                     [fsrc : ir.CompilerMaybeSourceLocation
                       (if dbg?
                         (bs.compiler-backend-source-span-index-lookup-location
@@ -22999,7 +23084,7 @@
                             sb
                             mf
                             vsb
-                            (if (or b.vzeroupper? vz-fn?)
+                            (if (> vw 16)
                               (branch-pairs use-vars seq)
                               (__tl_make-array i64 0))
                             scan.blk-phi-end
@@ -23059,6 +23144,7 @@
                               gd)
                             crypto?
                             o2?
+                            vw
                             earlier)]
                         [_ : unit (arg-homes! (&mut ctx) tp.abi pi params seq)]
                         [busy : Busy
@@ -23322,6 +23408,8 @@
 
 ;; Pre-plan alloc/zero fusion, entry-word split, O2 regalloc, and wave escape.
 (define (prepare-o2-plan
+  ;; The function's vector width in bytes, or 0 (`precheck?`).
+  [vw : i64]
   [bases : i64]
   [target : bs.CompilerBackendTarget]
   [pi : bs.CompilerBackendProgramIndex]
@@ -23412,7 +23500,7 @@
                     (not (bs.compiler-backend-state-optimize-for-size? st))))]
               [no-disp : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               [o2p : O2Plan
-                (plan-o2 bases tp.abi st pi pf (& no-disp) rbp? crypto?)]
+                (plan-o2 vw bases tp.abi st pi pf (& no-disp) rbp? crypto?)]
               (when (!= o2p.fail-reason fb-ok) (return o2p))
               ;; Only keep pre-regalloc `fold-gep-offsets` when `plan-o2`
               ;; actually spills and folding eliminates at least one spill of a
@@ -23455,6 +23543,7 @@
                           cold?)]
                       [fo2p : O2Plan
                         (plan-o2
+                          vw
                           bases
                           tp.abi
                           st
@@ -23549,7 +23638,8 @@
                               (ir.clone-compiler-ir-param-seq params)
                               (empty-params))
                             gd
-                            (__tl_make-array i64 0))))))))
+                            (__tl_make-array i64 0)
+                            o2p.vec-bytes)))))))
               o2p)]))]))
 
 ;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
@@ -23787,9 +23877,6 @@
     ;; The vector register width of the mode: 16 SSE2, 32 AVX2, 64 AVX-512,
     ;; 0 none.
     [vw : i64 (cond [sse2? 16] [avx2? 32] [avx512? 64] [else 0])]
-    ;; -O2 planning, which a vector function takes at every level: its vectors
-    ;; need the SIMD plan's homes. `precheck?` finds those.
-    [vo2? : bool o2?]
     [scratch : arena.Arena
       (unsafe
         (arena.from-raw-handle scratch-handle))]
@@ -23812,6 +23899,7 @@
                 (ptr->int (ptr-offset (__tl_array-data w.plans) slot)))]
             (set! (array-ref w.plans slot).fail-reason fb-lower-other)
             (let
+              [fvw : i64 0]
               [wave-fail : i64
                 (with-escape
                   scratch
@@ -23833,11 +23921,12 @@
                           emit-entry
                           crt-entry
                           vw
-                          (&mut vo2?))]
+                          (&mut fvw))]
                       (if (= pre fb-ok)
                         (let
                           [p : O2Plan
                             (prepare-o2-plan
+                              fvw
                               bases
                               target
                               pi
@@ -23863,12 +23952,14 @@
               (__tl_make-array i64 0)
               (empty-params)
               (__tl_make-array i64 0)
-              (__tl_make-array i64 0))]
+              (__tl_make-array i64 0)
+              0)]
           [taken : O2Plan
             (if planned?
               (replace! (array-ref w.plans (- pos w.lo)) none)
               none)]
           [sym : String (bo.compiler-backend-function-symbol-index pi fname)]
+          [fvw : i64 0]
           (when
             (and planned? (!= taken.fail-reason fb-ok))
             (record-fallback! st (& sym) taken.fail-reason)
@@ -23888,13 +23979,16 @@
                   emit-entry
                   crt-entry
                   vw
-                  (&mut vo2?))]
+                  (&mut fvw))]
               (when
                 (!= pre fb-ok)
                 (record-fallback! st (& sym) pre)
                 (return (None)))))
           (let
             [fail-reason : i64 fb-ok]
+            ;; -O2 planning, which a vector function takes at every level: its
+            ;; vectors need the SIMD plan's homes.
+            [vo2? : bool (or o2? (> fvw 0))]
             (match (with-escape
               scratch
               (unsafe
@@ -23902,9 +23996,10 @@
                   [wp : O2Plan
                     (cond
                       [planned? taken]
-                      [o2? (prepare-o2-plan bases target pi func 0 0)]
+                      [o2? (prepare-o2-plan fvw bases target pi func 0 0)]
                       [vo2?
                         (prepare-o2-plan
+                          fvw
                           bases
                           target
                           pi
@@ -24021,6 +24116,7 @@
                                     orig-vars))))
                             unit))
                         (lower-blocks-and-commit!
+                          wp.vec-bytes
                           bases
                           target
                           tp

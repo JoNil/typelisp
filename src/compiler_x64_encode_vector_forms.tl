@@ -2522,20 +2522,32 @@
   29)
 (define divps : i64
   30)
-(define kandw : i64
-  40)
+(define kandq : i64
+  39)
+(define kmovq-kk : i64
+  49)
 (define kmovq-store : i64
   50)
-(define kmovw-kk : i64
-  53)
-(define kmovw-store : i64
-  54)
 (define kmovw-gk : i64
   55)
 (define knotb : i64
   57)
+(define knotd : i64
+  58)
+(define knotq : i64
+  59)
 (define knotw : i64
   60)
+(define korq : i64
+  63)
+(define kortestb : i64
+  64)
+(define kortestd : i64
+  65)
+(define kortestq : i64
+  66)
+(define kortestw : i64
+  67)
 (define mulpd : i64
   121)
 (define mulps : i64
@@ -2666,6 +2678,8 @@
   340)
 (define vpcmpq-z : i64
   344)
+(define vpcmpub-z : i64
+  345)
 (define vperm2i128 : i64
   350)
 (define vpermq-i : i64
@@ -2674,6 +2688,8 @@
   366)
 (define vpmaskmovq-store : i64
   367)
+(define vpmovmskb : i64
+  382)
 (define vpmullq-z : i64
   401)
 (define vpmuludq : i64

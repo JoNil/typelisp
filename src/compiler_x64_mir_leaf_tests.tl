@@ -2994,6 +2994,7 @@
       (__tl_make-array i64 0)
       false
       true
+      0
       (earlier_checks.new))))
 
 ;; Every home of the dividend and the result, shared ones included, against
@@ -6925,13 +6926,16 @@ join:
                   exts
                   (profile_state.compiler-profile-state-new))]
               [scan
-                (mir_leaf.scan-fn
+                (mir_leaf.scan-fn-with-tail
+                  0
                   bases
                   (be_state.compiler-backend-target-policy-new target)
                   pi
                   vars
                   params
+                  (& (mir_leaf.VecAbi 0 (__tl_make-array i64 0) 0))
                   24
+                  false
                   seq)]
               (test.assert-true scan.ok "the alloc fixture must scan")
               (test.assert-true
@@ -7191,14 +7195,17 @@ entry:
               [(Function _ params ret vars (Array seq) _ _)
                 (let
                   [scan
-                    (mir_leaf.scan-fn
+                    (mir_leaf.scan-fn-with-tail
+                      0
                       bases
                       (be_state.compiler-backend-target-policy-new
                         (be_state.CompilerBackendTarget.Linux))
                       pi
                       vars
                       params
+                      (& (mir_leaf.VecAbi 0 (__tl_make-array i64 0) 0))
                       (mir_leaf.ty-of bases pi (& ret) true)
+                      false
                       seq)]
                   [regs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
                   [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
@@ -16877,6 +16884,7 @@ exit:
           (__tl_make-array i64 0)
           false
           true
+          0
           (earlier_checks.new))]
       [bregs : (__tl_dyn-array (__tl_dyn-array i64))
         (__tl_make-array (__tl_dyn-array i64) 3)]
@@ -17018,6 +17026,7 @@ exit:
           (__tl_make-array i64 0)
           false
           true
+          0
           (earlier_checks.new))]
       [busy : mir_leaf.Busy (mir_leaf.busy-none)]
       (match (& blks)
@@ -17412,6 +17421,7 @@ b:
           (__tl_make-array i64 0)
           false
           true
+          0
           (earlier_checks.new))]
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       ;; Emit `mov %rdi,%r8; sub %rsi,%r8; mov %r8,24(%rsp)` matching spilled sub.
@@ -19771,8 +19781,9 @@ entry:
   (run-ir-linux-at stem text stub must-be-mir 1))
 
 ;; Whether function `f` of `text` keeps the -O2 plan made after
-;; `fold-gep-offsets`: only that plan records Gep displacements.
-(define (o2-keeps-gep-folds? [text : (& str)] [f : i64]) : bool
+;; `fold-gep-offsets`: only that plan records Gep displacements. `vw` is the
+;; function's vector width in bytes, or 0.
+(define (o2-keeps-gep-folds? [text : (& str)] [f : i64] [vw : i64]) : bool
   (let
     [st
       (be_state.compiler-backend-state-new
@@ -19794,6 +19805,7 @@ entry:
               (profile_state.compiler-profile-state-new))]
           [plan
             (mir_leaf.prepare-o2-plan
+              vw
               bases
               (be_state.CompilerBackendTarget.Linux)
               pi
@@ -19883,19 +19895,19 @@ done:
     [simd (gep-loop-text "" true "  jump done")]
     [cold-simd (gep-loop-text "cold " true "  jump done")]
     (test.assert-true
-      (not (o2-keeps-gep-folds? (& once) 0))
+      (not (o2-keeps-gep-folds? (& once) 0 0))
       "a fold at loop depth 1 does not plan again")
     (test.assert-true
-      (o2-keeps-gep-folds? (& nested) 0)
+      (o2-keeps-gep-folds? (& nested) 0 0)
       "a fold at loop depth 2 plans again and keeps the folded plan")
     (test.assert-true
-      (not (o2-keeps-gep-folds? (& cold) 0))
+      (not (o2-keeps-gep-folds? (& cold) 0 0))
       "a cold function does not plan again")
     (test.assert-true
-      (o2-keeps-gep-folds? (& simd) 0)
+      (o2-keeps-gep-folds? (& simd) 0 16)
       "a SIMD function plans again whatever the loop depth")
     (test.assert-true
-      (o2-keeps-gep-folds? (& cold-simd) 0)
+      (o2-keeps-gep-folds? (& cold-simd) 0 16)
       "a cold SIMD function plans again too")))
 
 ;; Regression (Bug 1): when `plan-o2` caller-save/loop shadow rewrites remap
@@ -20106,7 +20118,7 @@ _tl_start:
     (set! (array-ref fns 1) "_tl_shadow_gep_direct")
     (for [f (iterator.range 1 3)]
       (test.assert-true
-        (o2-keeps-gep-folds? (& text) f)
+        (o2-keeps-gep-folds? (& text) f 0)
         "the folded plan is the one emitted"))
     (let
       [got : i64 (run-ir-o2-linux "shadow_gep" (& text) (& stub) (& fns))]
@@ -20275,7 +20287,7 @@ _tl_start:
     (set! (array-ref fns 1) "_tl_gep_addrof_src_multi")
     (for [f (iterator.range 0 2)]
       (test.assert-true
-        (o2-keeps-gep-folds? (& text) f)
+        (o2-keeps-gep-folds? (& text) f 0)
         "the folded plan is the one emitted"))
     (let
       [got : i64 (run-ir-o2-linux "addrof_src" (& text) (& stub) (& fns))]
@@ -20488,7 +20500,7 @@ _tl_start:
     (set! (array-ref fns 1) "_tl_gep_addrof_tmp_multi")
     (for [f (iterator.range 1 3)]
       (test.assert-true
-        (o2-keeps-gep-folds? (& text) f)
+        (o2-keeps-gep-folds? (& text) f 0)
         "the folded plan is the one emitted"))
     (let
       [got : i64 (run-ir-o2-linux "addrof_tmp" (& text) (& stub) (& fns))]
@@ -20771,7 +20783,7 @@ entry:
     (assert-runs-like-legacy (& src) "71|")))
 
 ;; C392 residual: a dead Move to a Unit destination is a no-op, allowed by
-;; precheck, skipped by scan-fn, and emitted as nothing by lowering.
+;; precheck, skipped by the scan, and emitted as nothing by lowering.
 (test
   mir-mov-unit-destination-noop
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -22179,7 +22191,7 @@ c392_exit:
 ;; C392 PR10b: the AVX-512 forms of the SPMD vector program (i64x8 / f32x16
 ;; EVEX ops, `vpmullq`, reduce-sum, the opmask tail mask with masked moves, a
 ;; lane prefix scan with its carry) and of the masked kernels (`vpcmpq` into
-;; an opmask, `kandw`, opmask-merged selects) lower through typed MIR on Linux
+;; an opmask, `kandq`, opmask-merged selects) lower through typed MIR on Linux
 ;; and Win64 with zero fallbacks, no new MIR opcode and, as the text backend,
 ;; no `vzeroupper`; Win64 saves the low halves of the XMM6+ homes. A Linux
 ;; host with AVX-512 (F, BW, DQ, OS zmm state) runs them against their scalar
@@ -22219,7 +22231,7 @@ c392_exit:
           (if masked?
             (array
               "vpcmpq $0, %zmm"
-              "kandw %k"
+              "kandq %k"
               "{%k1}{z}"
               "pmovmskb %xmm0"
               "kmovw %"

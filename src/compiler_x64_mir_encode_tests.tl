@@ -715,21 +715,23 @@
       (NamedRow forms.cmpps 16 "cmpps $156, %xmm10, %xmm9" "450fc2ca9c")
       (NamedRow forms.divpd 16 "divpd %xmm10, %xmm9" "66450f5eca")
       (NamedRow forms.divps 16 "divps %xmm10, %xmm9" "450f5eca")
-      (NamedRow forms.kandw 64 "kandw %k3, %k2, %k1" "c5ec41cb")
+      (NamedRow forms.kandq 64 "kandq %k3, %k2, %k1" "c4e1ec41cb")
+      (NamedRow forms.kmovq-kk 64 "kmovq %k2, %k1" "c4e1f890ca")
       (NamedRow
         forms.kmovq-store
         64
         "kmovq %k1, 448(%r13,%r14,8)"
         "c481f8918cf5c0010000")
-      (NamedRow forms.kmovw-kk 64 "kmovw %k2, %k1" "c5f890ca")
-      (NamedRow
-        forms.kmovw-store
-        64
-        "kmovw %k1, 448(%r13,%r14,8)"
-        "c48178918cf5c0010000")
       (NamedRow forms.kmovw-gk 64 "kmovw %r10d, %k1" "c4c17892ca")
       (NamedRow forms.knotb 64 "knotb %k2, %k1" "c5f944ca")
+      (NamedRow forms.knotd 64 "knotd %k2, %k1" "c4e1f944ca")
+      (NamedRow forms.knotq 64 "knotq %k2, %k1" "c4e1f844ca")
       (NamedRow forms.knotw 64 "knotw %k2, %k1" "c5f844ca")
+      (NamedRow forms.korq 64 "korq %k3, %k2, %k1" "c4e1ec45cb")
+      (NamedRow forms.kortestb 64 "kortestb %k2, %k1" "c5f998ca")
+      (NamedRow forms.kortestd 64 "kortestd %k2, %k1" "c4e1f998ca")
+      (NamedRow forms.kortestq 64 "kortestq %k2, %k1" "c4e1f898ca")
+      (NamedRow forms.kortestw 64 "kortestw %k2, %k1" "c5f898ca")
       (NamedRow forms.mulpd 16 "mulpd %xmm10, %xmm9" "66450f59ca")
       (NamedRow forms.mulps 16 "mulps %xmm10, %xmm9" "450f59ca")
       (NamedRow forms.paddq 16 "paddq %xmm10, %xmm9" "66450fd4ca")
@@ -892,6 +894,11 @@
         "vpcmpq $156, %zmm3, %zmm10, %k1"
         "62f3ad481fcb9c")
       (NamedRow
+        forms.vpcmpub-z
+        64
+        "vpcmpub $156, %zmm3, %zmm10, %k1"
+        "62f32d483ecb9c")
+      (NamedRow
         forms.vperm2i128
         32
         "vperm2i128 $156, %ymm3, %ymm10, %ymm9"
@@ -907,6 +914,7 @@
         32
         "vpmaskmovq %ymm9, %ymm10, 448(%r13,%r14,8)"
         "c402ad8e8cf5c0010000")
+      (NamedRow forms.vpmovmskb 32 "vpmovmskb %ymm10, %r9d" "c4417dd7ca")
       (NamedRow
         forms.vpmullq-z
         64
