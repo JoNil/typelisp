@@ -1,10 +1,12 @@
 ;; Lines that two threads print to one pipe never mix, even when a line is
 ;; longer than the pipe holds and the kernel splits its write. The main thread
-;; replaces this process's stdout with a pipe and drains it meanwhile.
+;; replaces this process's stdout with a pipe and drains it meanwhile. After that
+;; nobody reads the pipe, and a print that blocks on it must not hold up stderr.
 (import stdlib.format)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.thread)
+(import stdlib.time)
 (import (thread.handle i64) as thread_i64)
 
 (define line-length : i64
@@ -152,6 +154,27 @@
         (set! seen (+ seen count))))
     (and whole? (= length 0) (= seen total))))
 
+;: True if stderr takes a line while a print waits for room in the unread pipe.
+;: The blocked thread ends with the process. A lost second only hides a failure.
+(define (stderr-free?) : bool
+  (match (thread_i64.spawn
+    (lambda () : i64
+      (print-lines 3)))
+    [(thread_i64.I64SpawnErr _) false]
+    [(thread_i64.I64SpawnOk _blocked)
+      (match (time.sleep-ms 1000)
+        [_ unit])
+      (match (thread_i64.spawn
+        (lambda () : i64
+          (begin
+            (io.eprintln "{} is free" "stderr")
+            0)))
+        [(thread_i64.I64SpawnErr _) false]
+        [(thread_i64.I64SpawnOk writer)
+          (match (thread_i64.wait-for (& writer) 20000)
+            [(thread.ThreadWaitReady) true]
+            [_ false])])]))
+
 (define (main) : i64
   (let
     [reader : i64 (pipe-stdout)]
@@ -168,7 +191,7 @@
       [whole? : bool
         (whole-lines? reader (* (* 2 line-count) (+ (* 2 line-length) 5)))]
       (if (and (joined? first) (joined? second))
-        (if whole?
+        (if (and whole? (stderr-free?))
           42
           2)
         3))))

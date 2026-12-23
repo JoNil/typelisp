@@ -1001,23 +1001,18 @@
         (byte_buf.bytes-data contents)
         (byte_buf.bytes-length contents)))))
 
-;: Lock word that keeps the output of one print call together.
-(define print-lock-word : i64
-  0)
-
-;: Windows semaphore of the print lock; see `io-win-hold!`.
-(cfg
-  windows
-  (define print-lock-semaphore : i64
-    0))
+;: Print lock cells: a lock word per stream, then a Windows semaphore for each.
+(define print-locks : (Array i64 4)
+  (make-array i64 4))
 
 ;: Write the whole output of one print call. On an error exit with status 134 if
 ;: `exit?`, else return the host status code.
 ;:
-;: A lock keeps the output of one call together between threads. Only the write
-;: loop holds it, so nothing under it can print. Literals call this function
-;: alone, so that they link no allocator and few helpers. The self call keeps it
-;: out of line in its callers.
+;: A lock per stream keeps the output of one call together between threads. Only
+;: the write loop holds it, so nothing under it can print. A write to a full pipe
+;: blocks with it held, so stderr must not wait for stdout. Literals call this
+;: function alone, so that they link no allocator and few helpers. The self call
+;: keeps it out of line in its callers.
 (define (write-print-text [fd : i64] [exit? : bool] [text : (& text str)]) : i64
   (if exit?
     (begin
@@ -1025,16 +1020,21 @@
       0)
     (unsafe
       (let
-        [word : (MutPtr i64) (ptr-addr-of print-lock-word)]
+        [word
+          : (MutPtr i64)
+          ;; In bounds for every `fd`; stdout is 1 and stderr 0.
+          (ptr-offset
+            (ptr-cast (ptr-addr-of print-locks) : (MutPtr i64))
+            (bit-and fd 1))]
         (cfg
           windows
-          (io-win-hold! word (ptr-addr-of print-lock-semaphore) true)
+          (io-win-hold! word (ptr-offset word 2) true)
           (io_core.io-word-lock! word))
         (let
           [status : i64 (write-string-fd-status fd text)]
           (cfg
             windows
-            (io-win-hold! word (ptr-addr-of print-lock-semaphore) false)
+            (io-win-hold! word (ptr-offset word 2) false)
             (io_core.io-word-unlock! word))
           status)))))
 
