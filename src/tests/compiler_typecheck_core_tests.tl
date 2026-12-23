@@ -12270,11 +12270,17 @@
   (let
     [state : tc_core.TcInlayHintState
       (tc_core.tc-job-state-inlay-hints (tc_core.tc-serial-job-state))]
+    [kept? : bool false]
     [readable? : bool false]
     [clean? : bool false]
     (tc_core.tc-inlay-hints-reset-for-state! state)
     (tc-inlay-hints-enable!)
     (tc-inlay-hint-record! 17 23 "serial-adapter")
+    ;; A splice resets the import caches of the job it works for. The serial
+    ;; job's file state, which `check` runs on, is not among them (C451).
+    (tc_core.macro-import-derived-cache-reset-for-state!
+      (tc_core.tc-job-state-macro-state (tc_core.tc-serial-job-state)))
+    (set! kept? (tc-inlay-hint-state-enabled? state))
     (tc-inlay-hints-disable!)
     (set!
       readable?
@@ -12297,7 +12303,7 @@
             (tc_core.tc-inlay-hint-state-data state)
             string-arena)
           0)))
-    (and readable? clean?)))
+    (and kept? readable? clean?)))
 
 (define (tc-inlay-hint-state-isolation-ok?) : bool
   (let
