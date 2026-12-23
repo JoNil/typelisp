@@ -3058,3 +3058,42 @@
 (test
   tli-deferred-damaged-link-symbol-fails-closed
   (tli-test-deferred-row "stdlib.leaf/helper" "TLI text is not valid UTF-8"))
+
+(define (tli-test-runtime-inputs [archive : (& str)] [required? : bool]) : String
+  (match (sysroot.tli-package-runtime-inputs archive required?)
+    [(OkIoString text) (str_cat.str-cat "ok:" text)]
+    [(ErrIoString (IoNotFound _)) "missing"]
+    [(ErrIoString _) "unreadable"]))
+
+;; An interface-only build leaves no runtime inputs (#12766); a file that is
+;; there and cannot be read, here a directory, is never taken for none (#12770).
+(test
+  tli-package-runtime-inputs-outcomes
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir "tli-runtime-inputs")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [archive : String (fs.path-join (& root) "lib.a")]
+    [inputs : String (fs.path-join (& root) "lib.a.runtime-inputs")]
+    (test.assert-string-eq
+      (tli-test-runtime-inputs (& archive) false)
+      "ok:"
+      "no file")
+    (test.assert-string-eq
+      (tli-test-runtime-inputs (& archive) true)
+      "missing"
+      "no file, archive required")
+    (match (fs.try-mkdir (& inputs))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (test.assert-string-eq
+      (tli-test-runtime-inputs (& archive) false)
+      "unreadable"
+      "not a file")
+    (match (fs.try-remove-dir (& inputs))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (match (fs.try-remove-dir (& root))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])))

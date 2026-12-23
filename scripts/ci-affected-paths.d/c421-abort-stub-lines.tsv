@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/dwarf-parameters/frames.tl	stage2-regalloc-backend-asm-shape-gates	-	asm-shape.d/c421-abort-stub-lines.cases reads the Win64 lines of its abort stubs.
