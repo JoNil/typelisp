@@ -574,8 +574,11 @@ in fn _tl_unchecked_limit_pointed
 match __bce_fast.*:$
 count-fixed = 1 _tl_unchecked_pointed(%rip)
 
-# The writer is another object: a package changes its own global while the
-# consumer, or the package itself, holds the value (#12603).
+# The writer is code this object does not hold, so only the rule that such a cell is
+# not the program's own keeps the value: a package changes its global while the
+# consumer holds the index (#12603), and a library's own code holds one that only the
+# consumer writes, through the pointer an instance of `limit-at` gave it. In each, more
+# values are live across the write than there are registers.
 case cell-load-fold-package
 do none
 file cells/typelisp.pkg
@@ -585,6 +588,8 @@ file cells/src/lib.tl
 (module cells.src.lib)
 
 (define index : i64 3)
+(define limit : i64 4)
+(define total : i64 0)
 (define row : (Array i64 8) (array 20 21 22 23 24 25 26 27))
 
 (define (step! [by : i64] [k : i64]) : unit
@@ -592,10 +597,30 @@ file cells/src/lib.tl
     (step! by (- k 1))
     (set! index (+ index by))))
 
+(define (limit-at [comptime k : i64]) : (MutPtr i64)
+  (unsafe (ptr-cast (ptr-addr-of limit) : (MutPtr i64))))
+
 ;; The first access checks the index, the second relies on that check.
-(define (library-guard [n : i64]) (:cold) : i64
-  (let [i : i64 (unsafe (ptr-read (ptr-addr-of index)))] [a : i64 (array-ref row i)]
-    (step! n 2)
+(define (library-guard [n : i64] [p : (MutPtr i64)]) (:cold) : i64
+  (let [i : i64 (unsafe (ptr-read (ptr-addr-of limit)))] [a : i64 (array-ref row i)]
+    [v0 : i64 (+ (* n n) 1)]
+    [v1 : i64 (+ (* v0 3) (bit-xor n v0))]
+    [v2 : i64 (+ (* v1 5) (bit-xor n v1))]
+    [v3 : i64 (+ (* v2 7) (bit-xor n v2))]
+    [v4 : i64 (+ (* v3 9) (bit-xor n v3))]
+    [v5 : i64 (+ (* v4 11) (bit-xor n v4))]
+    [v6 : i64 (+ (* v5 13) (bit-xor n v5))]
+    [v7 : i64 (+ (* v6 15) (bit-xor n v6))]
+    [v8 : i64 (+ (* v7 17) (bit-xor n v7))]
+    [v9 : i64 (+ (* v8 19) (bit-xor n v8))]
+    [v10 : i64 (+ (* v9 21) (bit-xor n v9))]
+    [v11 : i64 (+ (* v10 23) (bit-xor n v10))]
+    [v12 : i64 (+ (* v11 25) (bit-xor n v11))]
+    [v13 : i64 (+ (* v12 27) (bit-xor n v12))]
+    [v14 : i64 (+ (* v13 29) (bit-xor n v13))]
+    [v15 : i64 (+ (* v14 31) (bit-xor n v14))]
+    (unsafe (ptr-write! p (+ n 5)))
+    (set! total (+ v15 (- v14 (bit-xor v13 (+ v12 (- v11 (bit-xor v10 (+ v9 (- v8 (bit-xor v7 (+ v6 (- v5 (bit-xor v4 (+ v3 (- v2 (bit-xor v1 v0))))))))))))))))
     (+ (* a 100) (array-ref row i))))
 end-file
 file app/typelisp.pkg
@@ -606,11 +631,29 @@ file app/src/main.tl
 (import cells.src.lib as dep)
 (import stdlib.io)
 
+(define total : i64 0)
 (define row : (Array i64 8) (array 10 11 12 13 14 15 16 17))
 
 (define (app-guard [n : i64]) (:cold) : i64
   (let [i : i64 (unsafe (ptr-read (ptr-addr-of dep.index)))] [a : i64 (array-ref row i)]
+    [v0 : i64 (+ (* n n) 1)]
+    [v1 : i64 (+ (* v0 3) (bit-xor n v0))]
+    [v2 : i64 (+ (* v1 5) (bit-xor n v1))]
+    [v3 : i64 (+ (* v2 7) (bit-xor n v2))]
+    [v4 : i64 (+ (* v3 9) (bit-xor n v3))]
+    [v5 : i64 (+ (* v4 11) (bit-xor n v4))]
+    [v6 : i64 (+ (* v5 13) (bit-xor n v5))]
+    [v7 : i64 (+ (* v6 15) (bit-xor n v6))]
+    [v8 : i64 (+ (* v7 17) (bit-xor n v7))]
+    [v9 : i64 (+ (* v8 19) (bit-xor n v8))]
+    [v10 : i64 (+ (* v9 21) (bit-xor n v9))]
+    [v11 : i64 (+ (* v10 23) (bit-xor n v10))]
+    [v12 : i64 (+ (* v11 25) (bit-xor n v11))]
+    [v13 : i64 (+ (* v12 27) (bit-xor n v12))]
+    [v14 : i64 (+ (* v13 29) (bit-xor n v13))]
+    [v15 : i64 (+ (* v14 31) (bit-xor n v14))]
     (dep.step! n 2)
+    (set! total (+ v15 (- v14 (bit-xor v13 (+ v12 (- v11 (bit-xor v10 (+ v9 (- v8 (bit-xor v7 (+ v6 (- v5 (bit-xor v4 (+ v3 (- v2 (bit-xor v1 v0))))))))))))))))
     (+ (* a 100) (array-ref row i))))
 
 (define (app-once [n : i64]) (:cold) : i64
@@ -620,15 +663,18 @@ file app/src/main.tl
 
 (define (main) : i64
   (let [n : i64 (io.arg-count)]
-    (cond
-      [(!= (app-guard n) 1313) 1]
-      [(!= (dep.library-guard n) 2424) 2]
-      [(!= (app-once n) 5) 3]
-      [(!= dep.index 6) 4]
-      [else 0])))
+    (io.println "app {}" (app-guard n))
+    (io.println "library {}" (dep.library-guard n (dep.limit-at 1)))
+    (io.println "once {}" (app-once n))
+    (io.println "{} {} {} {}" dep.index dep.limit total dep.total)
+    0))
 end-file
 step build
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
 step run
 exec "{{dir}}/app/target/dev/cells_app{{exe}}"
 exit 0
+stdout contains app 1313
+stdout contains library 2424
+stdout contains once 6
+stdout contains 5 6 1555672667747128289 1555672667747128289

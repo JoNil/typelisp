@@ -13824,7 +13824,8 @@
 ;; (no scalar backend support) must never be rematerialised here.
 (define (compiler-reg-remat-recompute-value?
   [value : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]) : bool
+  [ty : (& ast.AstType)]
+  [cells-clean : bool]) : bool
   (match value
     [(or (GlobalAddr _) (Function _) (String _) (StrDesc _) (Bytes _)) true]
     ;; W3 step (c). A read of a FROZEN global cell recomputes as
@@ -13834,7 +13835,7 @@
     ;; 8 bytes, while a narrow var reloads sign/zero-extended from its slot.
     [(Global name)
       (or
-        (compiler-reg-remat-cell? name ty)
+        (compiler-reg-remat-cell? name ty cells-clean)
         ;; An aggregate's value is its address, which no write changes.
         (and
           (compiler-reg-remat-word-int-type? ty)
@@ -13843,19 +13844,28 @@
             compiler-reg-own-aggregate)))]
     [_ (compiler-reg-remat-recompute-literal? value ty)]))
 
-;; Whether the cell `name`, read at type `ty`, may be read again at every later use.
-;; A function without a write of its own proves nothing here: another thread, or
-;; another object, can write a cell between two reads (#12603).
-(define (compiler-reg-remat-cell? [name : i64] [ty : (& ast.AstType)]) : bool
-  (and
-    (compiler-reg-remat-word-int-type? ty)
-    (compiler-reg-global-frozen? (ir.compiler-ir-symbol-id name))))
+;; Whether the cell `name`, read at type `ty`, may be read again at every later use:
+;; nothing in the program writes it, or it is the program's own and this function
+;; writes no cell (`cells-clean`). In the second case only a data race can change it
+;; between two reads, and SPEC 6.5 leaves races to unsafe code. A cell another object
+;; can name is read once: its writer is not in this program (#12603).
+(define (compiler-reg-remat-cell?
+  [name : i64]
+  [ty : (& ast.AstType)]
+  [cells-clean : bool]) : bool
+  (let
+    [id : i64 (ir.compiler-ir-symbol-id name)]
+    (and
+      (compiler-reg-remat-word-int-type? ty)
+      (or
+        (compiler-reg-global-frozen? id)
+        (and cells-clean (compiler-reg-own-global-is? id compiler-reg-own-cell))))))
 
 ;; FOLDED CELL LOADS. `%x = load &@g` whose uses read the cell themselves,
 ;; `op g(%rip), %r`, needs no register. The load then happens at the use, which is
 ;; the same read only while nothing may write memory in between: a store, also one
-;; through a pointer, or a call. Another thread or object may write g at any time,
-;; so a cell that anything can write is still read exactly once.
+;; through a pointer, or a call. A load is repeated only when nothing in the program
+;; writes the cell, so a cell that anything can write is still read exactly once.
 ;; How far past a cell load its last use may stand.
 (define compiler-reg-cell-fold-window : i64
   16)
@@ -14120,7 +14130,8 @@
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
-  [folded : (& folded (__tl_dyn-array i64))]) : unit
+  [folded : (& folded (__tl_dyn-array i64))]
+  [cells-clean : bool]) : unit
   (let
     [count : i64 instrs.len]
     (for [index (iterator.range 0 count)]
@@ -14131,7 +14142,7 @@
           (when
             (if (if (or
               (!= (compiler-reg-mark folded dst) 0)
-              (compiler-reg-remat-recompute-value? (& value) (& ty)))
+              (compiler-reg-remat-recompute-value? (& value) (& ty) cells-clean))
               (compiler-reg-sv-single-def? def-counts dst)
               false)
               (if (>= dst 0)
@@ -14150,7 +14161,7 @@
               (when
                 (if (if (or
                   (!= (compiler-reg-mark folded dst) 0)
-                  (compiler-reg-remat-cell? name (& ty)))
+                  (compiler-reg-remat-cell? name (& ty) cells-clean))
                   (compiler-reg-sv-single-def? def-counts dst)
                   false)
                   (if (>= dst 0)
@@ -14180,19 +14191,27 @@
   [def-counts : (& (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
-  [folded : (& folded (__tl_dyn-array i64))]) : unit
+  [folded : (& folded (__tl_dyn-array i64))]
+  [cells-clean : bool]) : unit
   (unless
     (>= index (ir.compiler-ir-block-seq-count blocks))
     (match (ir.compiler-ir-block-seq-borrow blocks index)
       [(Block _ instrs)
-        (compiler-reg-collect-remat-seq! instrs def-counts flags vals folded)])
+        (compiler-reg-collect-remat-seq!
+          instrs
+          def-counts
+          flags
+          vals
+          folded
+          cells-clean)])
     (compiler-reg-collect-remat-seq-from!
       blocks
       (+ index 1)
       def-counts
       flags
       vals
-      folded)))
+      folded
+      cells-clean)))
 
 ;; Post-allocation rewrite: a singleton (non-coalesced) rematerialisable var that
 ;; the allocator chose to SPILL is converted to CompilerRegLocation.Remat instead -- its
@@ -14202,6 +14221,7 @@
 (define (compiler-reg-rewrite-remat-collect!
   [func : (& ir.CompilerIrFunction)]
   [folded : (& (__tl_dyn-array i64))]
+  [cells-clean : bool]
   [flags : (&mut flags (__tl_dyn-array i64))]
   [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]) : unit
   (let
@@ -14217,7 +14237,8 @@
               (& def-counts)
               flags
               vals
-              folded)])])))
+              folded
+              cells-clean)])])))
 
 (define (compiler-reg-rewrite-remat-apply!
   [assignments : CompilerRegAssignmentTable]
@@ -14261,12 +14282,18 @@
   [coalesce : (& coalesce CompilerRegCoalesceMap)]
   [shadows : (& live.CompilerLiveI64Set)]
   [folded : (& (__tl_dyn-array i64))]
+  [cells-clean : bool]
   [vars : i64]) : CompilerRegAssignmentTable
   (let
     [flags : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     [vals : (__tl_dyn-array CompilerRegLocation)
       (__tl_make-array CompilerRegLocation vars)]
-    (compiler-reg-rewrite-remat-collect! func folded (&mut flags) (&mut vals))
+    (compiler-reg-rewrite-remat-collect!
+      func
+      folded
+      cells-clean
+      (&mut flags)
+      (&mut vals))
     (compiler-reg-rewrite-remat-apply!
       assignments
       coalesce
@@ -14390,9 +14417,9 @@
   (cast 2 : u8))
 
 (defstruct CompilerRegInvariantFacts
-  ;; No instruction of this function can write a named global CELL. This only
-  ;; prices a spill: another thread or object can still write the cell, so it is
-  ;; no licence to read it again (`compiler-reg-remat-cell?`).
+  ;; No instruction of this function can write a named global CELL, so a read of
+  ;; one of the program's own is invariant across the whole body, data races aside
+  ;; (`compiler-reg-remat-cell?`).
   (cells-clean bool))
 
 ;; A descriptor HANDLE: the pointer word a `(__tl_dyn-array T)` value is,
@@ -32807,6 +32834,8 @@
     (__tl_make-array CompilerRegIntervalSeq 0)))
 
 (defstruct CompilerRegPlanLazyCache
+  (cells-clean-ready? bool)
+  (cells-clean bool)
   (group-pair-ready? bool)
   (group-pair-static CompilerRegGroupPairStatic)
   (kind0-ready? bool)
@@ -32820,6 +32849,8 @@
 
 (define (compiler-reg-plan-lazy-cache-empty) : CompilerRegPlanLazyCache
   (CompilerRegPlanLazyCache
+    false
+    false
     false
     (compiler-reg-group-pair-static-empty)
     false
@@ -33758,17 +33789,26 @@
         (& prepared.storage-identity-vars)
         interval-index.starts
         (array-length interval-index.starts))]
+    [has-spill? : bool
+      (compiler-reg-assignment-table-has-spill? expanded-assignments)]
     [final-assignments : CompilerRegAssignmentTable
-      (if (or
-        (compiler-reg-assignment-table-has-spill? expanded-assignments)
-        (> (array-length prepared.scan-folded) 0))
-        (compiler-reg-rewrite-remat-assignments
-          expanded-assignments
-          func
-          (& coalesce)
-          (& call-save-shadows)
-          (& prepared.scan-folded)
-          (array-length interval-index.starts))
+      (if (or has-spill? (> (array-length prepared.scan-folded) 0))
+        (begin
+          ;; Only a spilled value asks for it.
+          (when
+            (and has-spill? (not lazy.cells-clean-ready?))
+            (set!
+              lazy.cells-clean
+              (compiler-reg-invariant-facts-build func type-info).cells-clean)
+            (set! lazy.cells-clean-ready? true))
+          (compiler-reg-rewrite-remat-assignments
+            expanded-assignments
+            func
+            (& coalesce)
+            (& call-save-shadows)
+            (& prepared.scan-folded)
+            lazy.cells-clean
+            (array-length interval-index.starts)))
         expanded-assignments)]
     [retry-guard : CompilerRegCoalesceCrossingGuard
       (compiler-reg-solve-retry-guard

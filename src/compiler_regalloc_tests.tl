@@ -7370,50 +7370,65 @@
       ;; Static address materialisations: admitted at any word type, unchanged.
       (reg.compiler-reg-remat-recompute-value?
         (& (GlobalAddr (ir.compiler-ir-test-symbol "global")))
-        (& (U64)))
+        (& (U64))
+        false)
       (reg.compiler-reg-remat-recompute-value?
         (& (Function (ir.compiler-ir-test-symbol "fn")))
-        (& (U64)))
+        (& (U64))
+        false)
       (reg.compiler-reg-remat-recompute-value?
         (& (String (ir.compiler-ir-payload "s")))
-        (& (String)))
+        (& (String))
+        false)
       ;; W3 step (a): integer/bool/char literals at a type whose reload is
       ;; bit-identical to the immediate materialisation.
       (reg.compiler-reg-remat-recompute-value?
         (& (I64 7))
-        (& (compiler-reg-i64-ty)))
-      (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (U64)))
+        (& (compiler-reg-i64-ty))
+        false)
+      (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (U64)) false)
       (reg.compiler-reg-remat-recompute-value?
         (& (I64 -1))
-        (& (compiler-reg-i64-ty)))
-      (reg.compiler-reg-remat-recompute-value? (& (Bool false)) (& (Bool)))
+        (& (compiler-reg-i64-ty))
+        false)
+      (reg.compiler-reg-remat-recompute-value?
+        (& (Bool false))
+        (& (Bool))
+        false)
       (reg.compiler-reg-remat-recompute-value?
         (& (Bool true))
-        (& (compiler-reg-i64-ty)))
-      (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (Char)))
+        (& (compiler-reg-i64-ty))
+        false)
+      (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (Char)) false)
       ;; NEGATIVE GATE. A narrow var reloads sign/zero-EXTENDED from its slot
       ;; (movslq / movzbq), so an i64 literal homed there is not reproduced by
       ;; `movl $K` and must be refused.
-      (not (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (I32))))
-      (not (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (U8))))
-      (not (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (U8))))
+      (not
+        (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (I32)) false))
+      (not (reg.compiler-reg-remat-recompute-value? (& (I64 7)) (& (U8)) false))
+      (not
+        (reg.compiler-reg-remat-recompute-value? (& (Char 'x')) (& (U8)) false))
       ;; NEGATIVE GATE. A literal in a register-GROUP / handle type is refused:
       ;; the backend errors on a rematerialised group var.
-      (not (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (String))))
+      (not
+        (reg.compiler-reg-remat-recompute-value? (& (I64 0)) (& (String)) false))
       ;; NEGATIVE GATE. No scalar backend materialisation for f64, and a LOAD
       ;; of a global cell is not a static value.
       (not
         (reg.compiler-reg-remat-recompute-value?
           (& (F64 0x3ff0000000000000))
-          (& (compiler-reg-f64-ty))))
+          (& (compiler-reg-f64-ty))
+          false))
       (not
         (reg.compiler-reg-remat-recompute-value?
           (& (Global (ir.compiler-ir-test-symbol "global")))
-          (& (compiler-reg-i64-ty))))
+          (& (compiler-reg-i64-ty))
+          false))
       (not
         (reg.compiler-reg-remat-recompute-value?
           (& (Var 0))
-          (& (compiler-reg-i64-ty)))))))
+          (& (compiler-reg-i64-ty))
+          false)))))
 
 ;; End-to-end for the assignment-level rewrite: a SPILLED single-def literal
 ;; becomes CompilerRegLocation.Remat (so its def store dies and every use
@@ -7429,6 +7444,10 @@
         (reg.compiler-reg-assignment-table-make vars)]
       [empty-coalesce : reg.CompilerRegCoalesceMap
         (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
+      [clean? : bool
+        (reg.compiler-reg-invariant-facts-build
+          (& func)
+          (compiler-reg-function-var-types func)).cells-clean]
       (reg.compiler-reg-assignment-table-insert assignments var (Spill 0))
       (let
         [rewritten : reg.CompilerRegAssignmentTable
@@ -7438,6 +7457,7 @@
             empty-coalesce
             (& (live.compiler-live-set-empty))
             (& (__tl_make-array i64 0))
+            clean?
             vars)]
         (match (reg.compiler-reg-assignment-table-lookup rewritten var)
           [(Some location) location]
@@ -7577,16 +7597,19 @@
         (not
           (reg.compiler-reg-remat-recompute-value?
             (& cell)
-            (& (compiler-reg-i64-ty))))]
+            (& (compiler-reg-i64-ty))
+            false))]
       (compiler-reg-seed-frozen-globals!
         "global @frozen : i64 = 7\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
       (let
         [seeded? : bool
           (reg.compiler-reg-remat-recompute-value?
             (& cell)
-            (& (compiler-reg-i64-ty)))]
+            (& (compiler-reg-i64-ty))
+            false)]
         [narrow-refused? : bool
-          (not (reg.compiler-reg-remat-recompute-value? (& cell) (& (I32))))]
+          (not
+            (reg.compiler-reg-remat-recompute-value? (& cell) (& (I32)) false))]
         [mov-remat? : bool
           (match (compiler-reg-remat-assignment-spill-location
             (compiler-reg-remat-frozen-global-function false)
@@ -7607,7 +7630,8 @@
             (not
               (reg.compiler-reg-remat-recompute-value?
                 (& cell)
-                (& (compiler-reg-i64-ty))))]
+                (& (compiler-reg-i64-ty))
+                false))]
           [written-load-refused? : bool
             (not
               (compiler-reg-location-remat?
@@ -7626,6 +7650,77 @@
             load-remat?
             written-refused?
             written-load-refused?))))))
+
+;; Whether `%1` of `body`, a spilled read of a cell, is read again at its uses.
+(cfg
+  test
+  (define (compiler-reg-spilled-cell-reread-is?
+    [label : String]
+    [body : String]
+    [want : bool]) : bool
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          (str_cat.str-cat
+            "function @f(p=%0:i64) -> i64 vars 5 {\nentry:\n"
+            body
+            "\n%3 = mul %0, %1 : i64\n%4 = sub %3, %1 : i64\nreturn %4\n}"))]
+      [got : bool
+        (compiler-reg-location-remat?
+          (compiler-reg-remat-assignment-spill-location func 5 1))]
+      (unless (= got want) (io.eprintln "spilled cell: {}" (& label)))
+      (= got want))))
+
+;; Something in the program writes each of these cells. A function that writes none
+;; reads the program's own again; every other spilled value keeps its slot.
+(cfg
+  test
+  (define (compiler-reg-spilled-cell-reread-ok?) : bool
+    (begin
+      (compiler-reg-seed-frozen-globals!
+        "global @own : i64 = 7\nglobal @pair : i64 = 7 inline 16 8\nfunction @main() -> unit vars 0 {\nentry:\nreturn\n}")
+      (for [name (array "own" "pair" "foreign")]
+        (reg.compiler-reg-add-nonfrozen-global!
+          (ir.compiler-ir-symbol-id (ir.compiler-ir-test-symbol name))))
+      (let
+        [ok : bool true]
+        (for [row
+          (array
+            (compiler-reg-spilled-cell-reread-is?
+              "own, no write"
+              "%1 = load &@own : i64"
+              true)
+            (compiler-reg-spilled-cell-reread-is?
+              "own, no write, a hidden read"
+              "%1 = mov @own : i64"
+              true)
+            (compiler-reg-spilled-cell-reread-is?
+              "own, an opaque call"
+              "%1 = load &@own : i64\n%2 = call main() : unit"
+              false)
+            (compiler-reg-spilled-cell-reread-is?
+              "own, a store of the cell"
+              "%1 = load &@own : i64\nstore @own, %0 : i64"
+              false)
+            (compiler-reg-spilled-cell-reread-is?
+              "own, a store through a pointer"
+              "%1 = load &@own : i64\nstore_ptr %0, 3 : i64"
+              false)
+            (compiler-reg-spilled-cell-reread-is?
+              "another package's, no write"
+              "%1 = load &@foreign : i64"
+              false)
+            (compiler-reg-spilled-cell-reread-is?
+              "another package's, no write, a hidden read"
+              "%1 = mov @foreign : i64"
+              false)
+            (compiler-reg-spilled-cell-reread-is?
+              "the first word of an own aggregate"
+              "%1 = load &@pair : i64"
+              false))]
+          (unless row (set! ok false)))
+        (reg.compiler-reg-frozen-globals-begin!)
+        ok))))
 
 ;; Whether the allocator marks the cell read into `%1` of `body` as `want`: 1 folds, 2
 ;; moves to its use if spilled, 0 stays.
@@ -8366,6 +8461,7 @@
             test-identity-coalesce
             (& (live.compiler-live-set-empty))
             (& (__tl_make-array i64 0))
+            true
             3))]
       (match (reg.compiler-reg-assignment-lookup rewritten 0)
         [(Some (Spill _)) true]
@@ -17765,6 +17861,7 @@
     (cfg test (compiler-reg-remat-literal-assignment-ok?) true)
     (cfg test (compiler-reg-remat-frozen-global-ok?) true)
     (cfg test (compiler-reg-shared-global-not-frozen-ok?) true)
+    (cfg test (compiler-reg-spilled-cell-reread-ok?) true)
     (cfg test (compiler-reg-cell-folds-ok?) true)
     (cfg test (compiler-reg-remat-discount-weights-ok?) true)
     (cfg test (compiler-reg-remat-spill-weight-eviction-ok?) true)

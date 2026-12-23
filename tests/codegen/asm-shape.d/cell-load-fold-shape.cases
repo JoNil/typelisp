@@ -71,7 +71,7 @@ file cell_fold.tl
   (let [x : i64 (rd seed)] [gap : i64 (* (bit-xor (* n 7) m) n)]
     (bit-xor (+ gap x) (* m x))))
 
-;; Another function, so another thread, writes it: one read for both uses.
+;; Another function writes it: one read for both uses.
 (define (written-twice [n : i64] [m : i64]) (:cold) : i64
   (let [x : i64 (rd moving)] [gap : i64 (* (bit-xor (* n 7) m) n)]
     (bit-xor (+ gap x) (* m x))))
@@ -121,6 +121,70 @@ file cell_c_argument.tl
 (define (main) : i64
   (set! ratio 8.0)
   (pass))
+end-file
+
+# More live values than registers, and a cell of the program that `bump` writes.
+file cell_crowded.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define count : i64 5)
+(define other : i64 6)
+
+(define (bump [by : i64] [k : i64]) (:cold) : unit
+  (if (> k 0) (bump by (- k 1)) (set! count (+ count by))))
+
+;; Writes nothing: each use may read the cell again.
+(define (clean [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+
+;; The call may write the cell.
+(define (called [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (bump n 2)
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+
+;; A store of any cell.
+(define (stores [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (set! other n)
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println "{} {} {} {}" (clean n) (called n) (stores n) other)
+    0))
 end-file
 
 # A library: a program compiled later may write each of its globals.
@@ -203,6 +267,17 @@ count-fixed = 1 _tl_cell_fold_moving(%rip)
 in fn _tl_cell_fold_ordered
 count-fixed = 1 _tl_cell_fold_moving(%rip)
 order _tl_cell_fold_moving(%rip) || _tl_cell_fold_flag(%rip)
+
+# A spilled value: the cell is read again only where nothing can have written it.
+case cell-fold-crowded
+source {{work}}/cell_crowded.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_cell_crowded_clean
+count-fixed = 2 _tl_cell_crowded_count(%rip)
+in fn _tl_cell_crowded_called
+count-fixed = 1 _tl_cell_crowded_count(%rip)
+in fn _tl_cell_crowded_stores
+count-fixed = 1 _tl_cell_crowded_count(%rip)
 
 case cell-fold-library
 source {{work}}/cell_library.tl

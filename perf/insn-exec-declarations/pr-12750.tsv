@@ -1,2 +1,0 @@
-benchmark/typelisp/regalloc_greedy	+90000	A function no longer re-reads a global that other code in the program may write: rg-segments-span-clobber? reads the cell once at entry and spills it. Measured +89824, rounded up
-benchmark/typelisp/ssa_construct	+206000	A function no longer re-reads a global that other code in the program may write: ssa-count-candidates reads the cell once at entry and spills it, with one more saved register. Measured +205356, rounded up
