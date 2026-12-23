@@ -353,4 +353,6 @@ branches, all on result tags or owner state. Its own frame is still live during
 `tree_bang`, so the scrub no longer covers it; that frame holds only pointers,
 generations, tags and lengths. The contract requires `tree_bang` to be the last
 call before every return, which keeps the scrub after all owner cleanup and
-after the calls whose frames held key material.
+after the calls whose frames held key material. No gate checks the contents of
+the merged function's own frame: the stack-residue gate marks only words below
+the call.

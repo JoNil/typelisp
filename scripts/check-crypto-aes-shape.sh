@@ -803,7 +803,7 @@ verify_shape() {
                             in_open_tag_win, open_tag_cmp16, open_tag_back, open_tag_early_jcc,
                             seen_lbl, open_tag_lbl, calls_seen, call_seq, call_n,
                             allowed, req_arr, opt_arr, n, i, c, status, A, G, H, S, K, B,
-                            is_open_opt2, is_ctor_opt2, scrubbed, bare_exits, exits) {
+                            is_open_opt2, is_ctor_opt2, scrubbed, bare_exits, exits, jumps) {
         A = "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_"
         G = "_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_"
         H = "_tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_"
@@ -815,6 +815,7 @@ verify_shape() {
 
         is_ctor_opt2 = (family == "gcm" && opt == "2" && sym == G "construct_key")
         scrubbed = 0; bare_exits = 0; exits = 0
+        delete jumps
 
         path = work "/" sym ".resolved"
         jcc = 0; jmp_local = 0; back_br = 0; loops = 0; setcc = 0; cmov = 0
@@ -851,10 +852,13 @@ verify_shape() {
             }
 
             # A return is scrubbed when tree_bang is the last call before it and
-            # no label lets another path in between. A tail jump is a return.
+            # no label lets another path in between. A tail jump is a return, and
+            # so is any jump that does not land on a label of this body.
             if (op ~ /^(ret|jmp)q?$/ && ops !~ /^\./) {
                 exits++
                 if (!scrubbed || op !~ /^ret/) bare_exits++
+            } else if (op ~ /^(j[a-z]+|loop[a-z]*)$/) {
+                jumps[ops] = 1
             }
             if (op ~ /^(callq?|j[a-z]+|loop[a-z]*)$/) {
                 scrubbed = (op ~ /^call/ && ops !~ /^\*/ && norm_call(ops) == K "tree_bang")
@@ -1037,6 +1041,7 @@ verify_shape() {
             audit_constructor_generation(sym, S "next_generation")
             check_order(sym, call_seq, call_n, S "next_generation," S "storage_new," A "expand_bang")
         }
+        for (lbl in jumps) if (!(lbl in seen_lbl)) bare_exits++
         if (is_ctor_opt2 && (exits < 1 || bare_exits > 0)) {
             fail(sym ": returns without a final stack scrub count=" bare_exits)
         }
@@ -1897,8 +1902,11 @@ EOF
     sed "${ctor}s/^    call $scrub$/&\n    call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close/" "$work/gcm.s" > "$work/m-ctor-late-close.s"
     expect_reject constructor-call-after-scrub gcm "$work/m-ctor-late-close.s" "construct_key: returns without a final stack scrub count=1"
 
+    sed "${ctor}s/^\.L_gcm_ctor\.cont:$/&\n    jne _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close/" "$work/gcm.s" > "$work/m-ctor-jcc-exit.s"
+    expect_reject constructor-conditional-tail-exit gcm "$work/m-ctor-jcc-exit.s" "construct_key: returns without a final stack scrub count=1"
+
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (8 positive/benign controls + 57 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (8 positive/benign controls + 58 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then
