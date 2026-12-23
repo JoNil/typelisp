@@ -1933,6 +1933,15 @@
   (let
     [result : tltest_name_map.Map names]
     [count : i64 (ast.ast-decl-list-len decls)]
+    ;; The source stdlib functions the library archives link (#12770).
+    [linked : cli_svec.Vec (compiler_load.compiler-load-provider-roots)]
+    (for [symbol (& linked)]
+      (set!
+        result
+        (tltest-reach-mark-name-id
+          result
+          (ci.intern
+            (compiler_load.compiler-load-provider-symbol-part symbol 2)))))
     (for [i (iterator.range 0 count)]
       (let
         [decl : ast.AstDecl
