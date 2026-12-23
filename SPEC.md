@@ -4011,7 +4011,8 @@ For bare-name external data declarations, metadata appears before the `:`:
 
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
 Source `build`/`run` collects extern-owned link inputs from the source and its
-imports, then merges explicit CLI `--link-lib`, `--link-search`, and
+imports after macro expansion, so an `extern` that a macro makes links as if
+written there, then merges explicit CLI `--link-lib`, `--link-search`, and
 `--link-arg` inputs after metadata inputs. They link in that order, as written;
 §4.6 states the order and which repeated values link once.
 

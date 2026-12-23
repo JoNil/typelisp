@@ -2054,7 +2054,8 @@
               (when
                 (> items.len 0)
                 (let
-                  [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [path : String
+                    (build_run_core.source-tool-decl-file paths index)]
                   [canonical : String
                     (source_overlay.compiler-source-canonical-path
                       (& invocation.cwd)
@@ -2098,6 +2099,39 @@
                       unit))))])]
         [_ unit])))
   (Ok ""))
+
+;; The link rows of a package's expanded program, and whether its fetched
+;; dependencies may declare theirs.
+(defstruct BuildPackageObservedLinks
+  (:lifetimes p)
+  (home arena.Arena)
+  (invocation (& p cli_option.CompilerInvocationPaths))
+  (inputs build_run_core.SourceToolNativeLink)
+  (admitted ResultBuildPackageString))
+
+(define (build-package-observe-links
+  [context : i64]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : unit
+  (let
+    [slot : (MutPtr (BuildPackageObservedLinks decls))
+      (unsafe
+        (int->ptr
+          (cast context : u64)
+          : (MutPtr (BuildPackageObservedLinks decls))))]
+    (unsafe
+      (in-arena
+        (deref slot).home
+        (set!
+          (deref slot).admitted
+          (build-package-validate-fetched-extern-links
+            (deref slot).invocation
+            decls
+            paths))
+        (set!
+          (deref slot).inputs
+          (build_run_core.source-tool-link-inputs-from-decls decls paths))))))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
@@ -8284,14 +8318,14 @@
     [producer-identity : String]
     [entry-path : String]
     [emit-entry : bool]
-    [crt-entry : bool]
     [decls : ast.AstDeclList]
     [owned-paths : ast.AstDeclPathList]
     [output-dir : String]
     [asm-path : String]
     [obj-path : String]
     [artifact-path : String]
-    [link-inputs : build_run_core.SourceToolNativeLink]
+    [manifest-link-inputs : (& build_run_core.SourceToolNativeLink)]
+    [dep-link-inputs : (& build_run_core.SourceToolNativeLink)]
     [announce : bool]
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
@@ -8309,6 +8343,15 @@
           (string.copy (& entry-path))
           (& decls)
           (& owned-paths))]
+      [observed
+        (in-arena
+          scope.home
+          (__tl_make-array
+            (BuildPackageObservedLinks
+              scope.home
+              paths
+              (build_run_core.source-tool-link-inputs-empty)
+              (Ok ""))))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -8326,19 +8369,47 @@
               (& session.state)
               cfgs)
             opt-level
-            (load.compiler-load-dirname (& entry-path))))]
-      ;; A denied lint result of the checked program stops the build before
-      ;; any assembly, object, or fingerprint is written.
-      [_lint : unit
+            (load.compiler-load-dirname (& entry-path))
+            (lower.LowerPostExpand.Inspect
+              (unsafe
+                (cast (ptr->int (__tl_array-data observed)) : i64))
+              build-package-observe-links)))]
+      [admitted : bool
+        (match (replace! (array-ref observed 0).admitted (Ok ""))
+          [(Ok _) true]
+          [(Err failure)
+            (build-package-print-failure failure)
+            false])]
+      ;; A refused link row or a denied lint result of the checked program
+      ;; stops the build before any assembly, object, or fingerprint is
+      ;; written.
+      [_gate : unit
         (match (& lowered)
           [(Ok _ _ _ _ _ _ lower-state)
             (when
-              (build-package-lint-gate! session lint (& entry-path))
+              (or
+                (not admitted)
+                (build-package-lint-gate! session lint (& entry-path)))
               (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [_ unit])]
+          [_
+            (unless
+              admitted
+              (build-package-runtime-scope-release! scope)
+              (return 1))])]
+      [observed-inputs : build_run_core.SourceToolNativeLink
+        (replace!
+          (array-ref observed 0).inputs
+          (build_run_core.source-tool-link-inputs-empty))]
+      [link-inputs : build_run_core.SourceToolNativeLink
+        (build-package-effective-link-inputs
+          (& name)
+          manifest-path
+          manifest-link-inputs
+          (& observed-inputs)
+          dep-link-inputs)]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -8359,7 +8430,9 @@
           mode
           opt-level
           emit-entry
-          crt-entry
+          (and
+            emit-entry
+            (build_run_core.source-tool-linux-crt-entry? target (& link-inputs)))
           false)
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
@@ -10419,72 +10492,44 @@
                       paths
                       owned-paths
                       cfgs)))
-                (let
-                  [_
-                    (match (build-package-validate-fetched-extern-links
+                (ObservedReleased
+                  (Finished
+                    (build-package-finish-bin-artifacts
+                      request.resolved.values.debug
                       (& request.invocation)
-                      (& decls)
-                      (& paths))
-                      [(Err failure)
-                        (build-package-print-failure failure)
-                        (return (ObservedLive (Finished 1) scope))]
-                      [(Ok _) unit])]
-                  [metadata-link-inputs : build_run_core.SourceToolNativeLink
-                    (build_run_core.source-tool-link-inputs-from-decls
-                      (& decls)
-                      (& paths))]
-                  [effective-link-inputs : build_run_core.SourceToolNativeLink
-                    (build-package-effective-link-inputs
-                      (& request.manifest.name)
+                      (& request.tools)
+                      scope
                       (& request.manifest-path)
-                      (& request.manifest-link-inputs)
-                      (& metadata-link-inputs)
-                      (& request.dep-link-inputs))]
-                  [crt-entry : bool
-                    (and
+                      (& request.manifest-dir)
+                      (& request.manifest)
+                      (string.copy (& request.manifest.name))
+                      (load.clone-compiler-pkg-kind (& request.kind))
+                      (be_state.clone-compiler-backend-target
+                        (& request.target))
+                      request.resolved.values.opt-level
+                      (pkg_profile.clone-package-profile
+                        (& request.resolved.values.profile))
+                      (be_state.clone-compiler-backend-mode (& request.mode))
+                      (string.copy (& request.producer-identity))
+                      (string.copy (& request.entry-path))
                       request.emit-entry
-                      (build_run_core.source-tool-linux-crt-entry?
-                        (be_state.clone-compiler-backend-target
-                          (& request.target))
-                        effective-link-inputs))]
-                  (ObservedReleased
-                    (Finished
-                      (build-package-finish-bin-artifacts
-                        request.resolved.values.debug
-                        (& request.invocation)
-                        (& request.tools)
-                        scope
-                        (& request.manifest-path)
-                        (& request.manifest-dir)
-                        (& request.manifest)
+                      decls
+                      owned-paths
+                      (build-package-output-dir-profile
+                        (string.copy (& request.manifest-dir))
                         (string.copy (& request.manifest.name))
-                        (load.clone-compiler-pkg-kind (& request.kind))
-                        (be_state.clone-compiler-backend-target
-                          (& request.target))
-                        request.resolved.values.opt-level
                         (pkg_profile.clone-package-profile
-                          (& request.resolved.values.profile))
-                        (be_state.clone-compiler-backend-mode (& request.mode))
-                        (string.copy (& request.producer-identity))
-                        (string.copy (& request.entry-path))
-                        request.emit-entry
-                        crt-entry
-                        decls
-                        owned-paths
-                        (build-package-output-dir-profile
-                          (string.copy (& request.manifest-dir))
-                          (string.copy (& request.manifest.name))
-                          (pkg_profile.clone-package-profile
-                            (& request.resolved.values.profile)))
-                        (string.copy (& request.asm-path))
-                        (string.copy (& request.obj-path))
-                        (string.copy (& request.artifact-path))
-                        effective-link-inputs
-                        request.announce
-                        cfgs
-                        (& request.resolved.stdlib-bindings)
-                        session
-                        (& request.lint)))))))])))))
+                          (& request.resolved.values.profile)))
+                      (string.copy (& request.asm-path))
+                      (string.copy (& request.obj-path))
+                      (string.copy (& request.artifact-path))
+                      (& request.manifest-link-inputs)
+                      (& request.dep-link-inputs)
+                      request.announce
+                      cfgs
+                      (& request.resolved.stdlib-bindings)
+                      session
+                      (& request.lint))))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
