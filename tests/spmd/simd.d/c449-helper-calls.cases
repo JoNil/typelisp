@@ -31,6 +31,17 @@ match (movdqu|movups|vmovdqu|vmovups) 16\(%r10\), %xmm|vmovdqu 32\(%r10\), %ymm
 not-contains vzeroupper
 contains .Lmir_fn_end
 
+# So is the caller. The block's address is the last thing it sets up.
+case c449-vector-helper-call-typed
+source tests/spmd/c449_helper_live_values.tl
+opt 0 1 2 s
+mode sse2 avx2
+args --debug
+in fn _tl_c449_helper_live_values_step
+match leaq [0-9]*\(%rsp\), %r10
+contains call _tl___tl_spmd_ret_varying_
+contains .Lmir_fn_end
+
 # The scalar backend's helpers and their callers are typed MIR: `.Lmir_fn_end`
 # is only there.
 case c449-scalar-helper-typed
