@@ -1,5 +1,5 @@
-# C449: integer lanes of every width, bool lanes and lane identities in typed
-# MIR.
+# C449: integer lanes of every width, bool lanes, folds, scans and lane
+# identities in typed MIR.
 
 case c449-lane-types-run
 source tests/spmd/c449_lane_types.tl
@@ -26,6 +26,10 @@ contains .Lmir_fn_end
 in fn _tl_c449_lane_types_masked_u64
 contains .Lmir_fn_end
 in fn _tl_c449_lane_types_bools
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_folds_i32
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_folds_i64
 contains .Lmir_fn_end
 in fn _tl_c449_lane_types_lanes
 contains .Lmir_fn_end
