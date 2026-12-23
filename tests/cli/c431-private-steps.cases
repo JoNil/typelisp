@@ -21,6 +21,9 @@ file uses-vector.tl
 (define (main) : i64
   (let [n : names.Vec (names.new)] (names.push! n "a") 42))
 end-file
+file exported.tl
+(define (answer) (:c-export "exported_answer") : i64 42)
+end-file
 file batch.txt
 user.tl
 end-file
@@ -73,6 +76,13 @@ exec "{{compiler}}" check --batch batch.txt
 stdout contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
 step expand
 exec "{{compiler}}" expand user.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+step header
+exec "{{compiler}}" header exported.tl
+exit 0
+stdout contains exported_answer
+exec "{{compiler}}" header user.tl
 exit 1
 stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
 step run
