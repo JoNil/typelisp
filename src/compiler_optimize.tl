@@ -24,6 +24,7 @@
 (import compiler_abort as abort)
 (import stdlib.io)
 (cfg compile-profile (import stdlib.profile))
+(cfg ir-exec (import compiler_ir_exec as ir_exec))
 (cfg test (import stdlib.test))
 (import stdlib.comptime)
 (import stdlib.vector)
@@ -766,6 +767,12 @@
   [pass : String]
   [func : (& ir.CompilerIrFunction)])
   (:cold) : unit
+  (cfg
+    ir-exec
+    (unless
+      compiler-opt-debug-suppressed?
+      (ir_exec.hook-pass! type-segment-bases (& pass) func))
+    unit)
   (when
     (or
       compiler-opt-debug-suppressed?
@@ -60300,7 +60307,12 @@
               (and (>= var 0) (< var frame))
               (set!
                 (array-ref slots var)
-                (opt-global-cell-arg-global cells name position)))]))
+                (opt-global-cell-arg-global cells name position))
+              (cfg
+                ir-exec
+                (when
+                  (> (array-ref slots var) 0)
+                  (ir_exec.hook-fact! name position (- (array-ref slots var) 1)))))]))
       slots)))
 
 (define (opt-arg-global-cell-any-fact?
@@ -98020,6 +98032,7 @@
         (not compiler-opt-debug-suppressed?)
         (or
           compiler-opt-debug-trace-passes
+          (cfg ir-exec (ir_exec.enabled?) false)
           (>
             (string.string-length
               (& compiler-opt-owned-state.debug-state.dump-pass))
@@ -99275,25 +99288,27 @@
     ;; multiply-to-shift rewrite (opt-const-global-mul-shift-final) and empty
     ;; in the common case, which makes this a length check per function.
     [s
-      (let
-        [old-storage : u64 (opt-pass-body-storage (& s.func))]
-        [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
-        (opt-pass-with-immutable-blocks-taken
-          old-storage
-          (opt-const-length-rewrite-summary-blocks
-            type-segment-bases
-            (opt-function-name (& s.func))
-            summaries
-            (opt-pass-params s)
-            (opt-pass-frame s)
-            (match (& s.func)
-              [(Function _ _ ret-ty _ _ _ _)
-                (opt-const-divisor-rewrite-summary-blocks
-                  summaries
-                  size-opt?
-                  (& ret-ty)
-                  taken)]))
-          s))]
+      (opt-pass-observed
+        (let
+          [old-storage : u64 (opt-pass-body-storage (& s.func))]
+          [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+          (opt-pass-with-immutable-blocks-taken
+            old-storage
+            (opt-const-length-rewrite-summary-blocks
+              type-segment-bases
+              (opt-function-name (& s.func))
+              summaries
+              (opt-pass-params s)
+              (opt-pass-frame s)
+              (match (& s.func)
+                [(Function _ _ ret-ty _ _ _ _)
+                  (opt-const-divisor-rewrite-summary-blocks
+                    summaries
+                    size-opt?
+                    (& ret-ty)
+                    taken)]))
+            s))
+        "const_global")]
     [s
       (opt-stage-effect
         "str_view_scalarize"
@@ -101578,21 +101593,26 @@
       (when (> (opt-addr-taken-count) 0) (opt-function-addr-taken-invalidate!))]
     [arg-global-before-gen : i64 s.body-gen]
     [s
-      (opt-pass-apply-func
-        0
-        s
-        (opt-arg-global-final-sweep
-          type-segment-bases
-          summaries
-          (&mut s.uses)
-          s.no-mid-term?
-          func
-          representations))]
+      (opt-pass-observed
+        (opt-pass-apply-func
+          0
+          s
+          (opt-arg-global-final-sweep
+            type-segment-bases
+            summaries
+            (&mut s.uses)
+            s.no-mid-term?
+            func
+            representations))
+        "arg_global_sweep")]
     [_arg-global-cvp : unit
       (when
         (!= s.body-gen arg-global-before-gen)
         (set! s.cvp-final-needed? true))]
-    [s (opt-cvp-range-final-sweep-state type-segment-bases summaries s)]
+    [s
+      (opt-pass-observed
+        (opt-cvp-range-final-sweep-state type-segment-bases summaries s)
+        "cvp_range_final")]
     [s
       (opt-pass-apply-result
         false
@@ -104377,6 +104397,7 @@
       (not compiler-opt-debug-suppressed?)
       (or
         compiler-opt-debug-trace-passes
+        (cfg ir-exec (ir_exec.enabled?) false)
         (compiler-opt-debug-pass-selected?
           (& compiler-opt-owned-state.debug-state)
           "tailrec")))
@@ -119499,6 +119520,7 @@
                 (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
               (when
                 (and (>= n 0) (opt-bounds-ir-length-slot? offset ty))
+                (cfg ir-exec (ir_exec.hook-fact! name 8 n))
                 (opt-var-len-set! (&mut next) frame dst n)))]
           [_ unit])]
       [_ unit])
@@ -120039,7 +120061,10 @@
           (let
             [n : i64
               (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
-            (when (>= n 0) (opt-var-len-set! (&mut next) frame dst n))))]
+            (when
+              (>= n 0)
+              (cfg ir-exec (ir_exec.hook-fact! name 8 n))
+              (opt-var-len-set! (&mut next) frame dst n))))]
       [_ unit])
     next))
 
@@ -123516,6 +123541,11 @@
       (if (= family 0)
         -1
         (opt-global-cell-row table (- 0 family) 32))]
+    (cfg
+      ir-exec
+      (when
+        (>= r 0)
+        (ir_exec.hook-fact! name 8 (array-ref table.rows r).len-eq)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       (- 0 1))))
@@ -123536,7 +123566,10 @@
 (define (opt-len-eq-len-fits?
   [table : (& table OptGlobalCellSummary)]
   [name : i64]) : bool
-  (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name)))
+  (let
+    [fits? : bool (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name))]
+    (cfg ir-exec (when fits? (ir_exec.hook-fact! name 16 ir_exec.counted)))
+    fits?))
 
 ;; --- per-function value tables the writer analysis reads ---------------------
 ;;
@@ -126732,7 +126765,13 @@
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Global name)
-      (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+      (let
+        [nonneg? : bool
+          (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+        (cfg
+          ir-exec
+          (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
+        nonneg?)]
     [_ false]))
 
 (define (opt-global-cell-summary-build-with-call-memory
@@ -127934,6 +127973,14 @@
             remapped-spans))
         (begin
           (cfg compile-profile (compiler-opt-profile-start profile-state))
+          (cfg
+            ir-exec
+            (ir_exec.hook-program!
+              type-segment-bases
+              (& globals)
+              (& functions)
+              (& externs)
+              representations))
           ;; Everything the inline stage builds -- the devirtualized function
           ;; index, the call graph, the SCC and census tables, every rewritten
           ;; caller body, and every superseded spans array -- is dead once
@@ -128099,6 +128146,18 @@
                                   optimizer-functions
                                   level
                                   representations)])]
+                          [_ir-exec : unit
+                            (cfg
+                              ir-exec
+                              (ir_exec.hook-program!
+                                type-segment-bases
+                                (match (& pruned-globals)
+                                  [(Unchanged) (& globals)]
+                                  [(Filtered kept) kept])
+                                (& optimizer-functions)
+                                (& externs)
+                                representations)
+                              unit)]
                           [_summary-context : unit
                             (begin
                               (set! summaries.profile-state profile-state)
@@ -128212,6 +128271,17 @@
                                     [post-pack-bases : i64
                                       (ast.ast-node-pool-context-type-segment-bases
                                         pools)]
+                                    ;; Argument packing changed signatures.
+                                    [_ir-exec : unit
+                                      (cfg
+                                        ir-exec
+                                        (ir_exec.hook-program!
+                                          post-pack-bases
+                                          (& final-globals)
+                                          (& packed-functions)
+                                          (& stripped-externs)
+                                          representations)
+                                        unit)]
                                     [late-functions : ir.CompilerIrFunctionSeq
                                       (opt-late-function-seq-with-level
                                         (profile_state.compiler-profile-state-allocation-profile
@@ -128257,6 +128327,7 @@
                                     [_clear-ext : unit
                                       (opt-external-summaries-clear!)]
                                     (begin
+                                      (cfg ir-exec (ir_exec.hook-finish!))
                                       (cfg
                                         compile-profile
                                         (compiler-opt-profile-finish
