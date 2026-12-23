@@ -15,6 +15,12 @@ file stdlib/vector.tl
 (define (steal [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
   (tuple-ref (__tl_array-take! items live 0) 1))
 end-file
+file uses-vector.tl
+(import stdlib.vector)
+(import (vector.vector String) as names)
+(define (main) : i64
+  (let [n : names.Vec (names.new)] (names.push! n "a") 42))
+end-file
 file batch.txt
 user.tl
 end-file
@@ -34,6 +40,7 @@ done
 frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
 frame '{"jsonrpc":"2.0","method":"exit"}'
 end-file
+sh cp "{{root}}/stdlib/vector.tl" "{{dir}}/stdlib/vector_copy.tl"
 cwd {{dir}}
 step check
 exec "{{compiler}}" check user.tl
@@ -42,6 +49,23 @@ stderr contains error[E0103]: parse: __tl_for-owned-state is private to the stan
 stderr contains user.tl:2:4
 step named-like-the-stdlib
 exec "{{compiler}}" check stdlib/vector.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step stdlib-path-other-commands
+exec "{{compiler}}" build stdlib/vector.tl -o out
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" compile stdlib/vector.tl --no-entry -o out.s
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand stdlib/vector.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step unmodified-copy
+exec "{{compiler}}" check stdlib/vector_copy.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" compile stdlib/vector_copy.tl --no-entry -o out.s
 exit 1
 stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
 step batch
@@ -61,17 +85,22 @@ exit 1
 stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
 if-host linux
 step stdin
-exec "{{compiler}}" check /dev/stdin < user.tl
+exec "{{compiler}}" check /dev/stdin < "{{dir}}/user.tl"
 exit 1
 stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
 step repl
-sh "{{compiler}}" repl < repl.txt > repl.out 2>&1 || true
-sh grep -qF '__tl_for-owned-state is private to the standard library' repl.out
+sh "{{compiler}}" repl < "{{dir}}/repl.txt" > "{{dir}}/repl.out" 2>&1 || true
+sh grep -qF '__tl_for-owned-state is private to the standard library' "{{dir}}/repl.out"
 step lsp-user-buffer
-sh sh lsp-frames.sh "file://{{dir}}/user.tl" > user.in
-exec "{{compiler}}" lsp < user.in
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/user.tl" > "{{work}}/user.in"
+exec "{{compiler}}" lsp < "{{work}}/user.in"
 exit 0
 stdout contains __tl_for-owned-state is private to the standard library
+step lsp-session-already-has-the-stdlib-module
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/uses-vector.tl" "file://{{dir}}/stdlib/vector.tl" "file://{{dir}}/stdlib/vector_copy.tl" > "{{work}}/loaded.in"
+exec "{{compiler}}" lsp < "{{work}}/loaded.in" > "{{work}}/loaded.out"
+exit 0
+sh test "$(grep -oF '__tl_array-take! is private to the standard library' "{{work}}/loaded.out" | wc -l)" -ge 2
 step own-stdlib-files
 exec "{{compiler}}" check "{{root}}/stdlib/vector.tl" --stdlib-root "{{root}}/stdlib"
 exit 0
@@ -81,11 +110,62 @@ exec "{{compiler}}" lint "{{root}}/stdlib/vector.tl" --stdlib-root "{{root}}/std
 stdout not-contains is private to the standard library
 stderr not-contains is private to the standard library
 step lsp-own-stdlib-buffer
-sh sh lsp-frames.sh "file://{{root}}/stdlib/vector.tl" "file://{{root}}/stdlib/net/http_pool.tl" > own.in
+sh sh "{{dir}}/lsp-frames.sh" "file://{{root}}/stdlib/vector.tl" "file://{{root}}/stdlib/net/http_pool.tl" > "{{work}}/own.in"
 exec "{{compiler}}" lsp --stdlib-root "{{root}}/stdlib" < own.in
 exit 0
 stdout contains stdlib/net/http_pool.tl
 stdout not-contains is private to the standard library
+end-if
+
+# One LSP session checks a file first under a package whose own stdlib root holds
+# it, then for a file without that root. The parsed file is not reused.
+case private-steps-session-roots
+if-host linux
+file own/typelisp.pkg
+(package (name "own") (version "1.0.0") (kind "lib") (stdlib-root "vendor"))
+end-file
+file own/vendor/steal.tl
+(define (steal [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
+  (tuple-ref (__tl_array-take! items live 0) 1))
+end-file
+file own/src/lib.tl
+(import own.vendor.steal as mine)
+(define (use) : i64 (mine.steal (__tl_make-array i64 1) (__tl_make-array bool 1)))
+end-file
+file plain.tl
+(import own.vendor.steal as mine)
+(define (main) : i64 (mine.steal (__tl_make-array i64 1) (__tl_make-array bool 1)))
+end-file
+file lsp-frames.sh
+set -eu
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+for uri in "$@"; do
+  text=$(jq -Rs . < "${uri#file://}")
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
+done
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+cwd {{dir}}
+step own-alone
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/own/src/lib.tl" > "{{work}}/own.in"
+exec "{{compiler}}" lsp < "{{work}}/own.in"
+exit 0
+stdout not-contains is private to the standard library
+step plain-alone
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/plain.tl" > "{{work}}/plain.in"
+exec "{{compiler}}" lsp < "{{work}}/plain.in"
+exit 0
+stdout contains __tl_array-take! is private to the standard library
+step plain-after-own
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/own/src/lib.tl" "file://{{dir}}/plain.tl" > "{{work}}/both.in"
+exec "{{compiler}}" lsp < "{{work}}/both.in"
+exit 0
+stdout contains __tl_array-take! is private to the standard library
+end-if
 
 # A dependency's macros run natively; its constructors are still refused, and
 # what `for` expands to in a dependency is not.
@@ -98,7 +178,7 @@ file producer/src/lib.tl
 (defmacro (build-step [items : Expr]) : Expr
   (comptime.expr-for-owned-step items `0 (comptime.expr-var "x") (comptime.expr-bool true) `unit))
 (defmacro (sum-of [items : Expr] [total : Expr]) : Expr
-  `(for [item ,items] (+= ,total item)))
+  `(for [item : i64 ,items] (+= ,total item)))
 (define (sum [items : (Array i64 2)]) : i64
   (let [total : i64 0] (for [item items] (+= total item)) total))
 end-file
@@ -129,3 +209,182 @@ stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the s
 exec "{{compiler}}" check --manifest-path typelisp.pkg --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+
+# A library whose entry lies at a stdlib path, changed or an unmodified copy, is
+# user source, alone and as a dependency of a program that has loaded the stdlib
+# module of that name.
+case private-steps-package-origin
+each vector vector_copy
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib") (entry "stdlib/{{each}}.tl"))
+end-file
+file dep/stdlib/vector.tl
+(define (steal [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
+  (tuple-ref (__tl_array-take! items live 0) 1))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.vector)
+(import (vector.vector String) as names)
+(import dep.stdlib.{{each}} as mine)
+(define (main) : i64
+  (let [n : names.Vec (names.new)] (names.push! n "a") 42))
+end-file
+file empty/keep.txt
+keep
+end-file
+file lsp-frames.sh
+set -eu
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+for uri in "$@"; do
+  text=$(jq -Rs . < "${uri#file://}")
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
+done
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh cp "{{root}}/stdlib/vector.tl" "{{dir}}/dep/stdlib/vector_copy.tl"
+sh cp "{{dir}}/dep/stdlib/{{each}}.tl" "{{work}}/private.tl"
+step control
+sh printf '(define (one) : i64 1)\n' > "{{dir}}/dep/stdlib/{{each}}.tl"
+cwd {{dir}}/app
+exec "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 42
+sh cp "{{work}}/private.tl" "{{dir}}/dep/stdlib/{{each}}.tl"
+cwd {{dir}}/dep
+step in-dep-package-dep
+exec "{{compiler}}" check --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" build --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" check --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step in-dep-package-app
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+cwd {{dir}}/app
+step in-app-package-dep
+exec "{{compiler}}" check --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" build --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" check --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step in-app-package-app
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+cwd {{dir}}/empty
+step in-empty-package-dep
+exec "{{compiler}}" check --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" build --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" check --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step in-empty-package-app
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" expand --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+exec "{{compiler}}" check --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+if-host linux
+step lsp
+sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/dep/stdlib/{{each}}.tl" > "{{work}}/dep.in"
+exec "{{compiler}}" lsp < "{{work}}/dep.in"
+exit 0
+stdout contains __tl_array-take! is private to the standard library
+end-if
+
+# A documentation example is user source, in a package too, where its text is
+# loaded as the entry of the package. The control shows that it is compiled.
+case private-steps-doctest
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "lib"))
+end-file
+file good.tl
+;# Example.
+;#
+;# ```tl run
+;# ;; doctest-exit: 0
+;# (define (main) : i64
+;#   (let [sum : i64 0] (for [item : i64 (array 40 2)] (+= sum item)) (- sum 42)))
+;# ```
+(define (one) : i64 1)
+end-file
+file bad.tl
+;# Example.
+;#
+;# ```tl run
+;# ;; doctest-exit: 0
+;# (define (main) : i64
+;#   (let [items (__tl_make-array i64 1)] [live (__tl_make-array bool 1)]
+;#     (__tl_array-take! items live 0) 0))
+;# ```
+(define (one) : i64 1)
+end-file
+sh mkdir -p "{{dir}}/app/src" && cp "{{dir}}/good.tl" "{{dir}}/app/src/lib.tl"
+cwd {{dir}}/app
+step control
+exec "{{compiler}}" doc --test --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+exec "{{compiler}}" doc --test "{{dir}}/good.tl"
+exit 0
+step package
+sh cp "{{dir}}/bad.tl" "{{dir}}/app/src/lib.tl"
+exec "{{compiler}}" doc --test --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step file
+exec "{{compiler}}" doc --test "{{dir}}/bad.tl"
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library

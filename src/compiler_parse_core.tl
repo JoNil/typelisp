@@ -2762,8 +2762,7 @@
 (define (compiler-parse-user-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 1))
 
-;; The steps that move an element out of storage and leave the caller to keep
-;; count of it (#12640, #12562).
+;; The steps that trust their caller to take an element once (#12640, #12562).
 (define (compiler-parse-private-step-tag? [tag : i64]) : bool
   (or
     (= tag (compiler-parse-tag-expr-array-take))
