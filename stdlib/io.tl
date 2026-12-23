@@ -1139,16 +1139,28 @@
           (when (!= private 0) (format.format-arena-destroy private))
           (print-check status))))))
 
+;: Like `write-print-parts` for up to four pieces, which stay out of the frame of
+;: the caller.
+(define (write-print-few
+  [fd : i64]
+  [a : (& a str)]
+  [b : (& b str)]
+  [c : (& c str)]
+  [d : (& d str)]) : unit
+  (unsafe
+    (let
+      [parts : (Array String 4)
+        (array
+          (string-from-bytes (string-const-ptr a) (string-length a))
+          (string-from-bytes (string-const-ptr b) (string-length b))
+          (string-from-bytes (string-const-ptr c) (string-length c))
+          (string-from-bytes (string-const-ptr d) (string-length d)))]
+      (write-print-parts fd (& parts)))))
+
 ;: Write one rendered piece and an optional LF with one write.
 (define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
   (if newline?
-    (let
-      ;; A view of the borrowed bytes, which outlive this call.
-      [view : String
-        (unsafe
-          (string-from-bytes (string-const-ptr text) (string-length text)))]
-      [parts : (Array String 2) (array view "\n")]
-      (write-print-parts fd (& parts)))
+    (write-print-few fd text "\n" "" "")
     (print-check (write-print-text fd false text))))
 
 ;: Print one scalar's text and an optional LF with one write. Only an f64 can need
@@ -1305,6 +1317,7 @@
           (__tl_format_print_target
             ,fd
             stdlib.io.write-print-parts
+            stdlib.io.write-print-few
             ,(comptime.expr-var callback)
             stdlib.io.print-check
             ,write-raw)

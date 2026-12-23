@@ -4393,7 +4393,7 @@
     [index : i64 (comptime.expr-list-length pieces)]
     ;; The line end joins a final literal piece.
     [end : String
-      (comptime.expr-string-value (comptime.expr-list-nth target-items 4))]
+      (comptime.expr-string-value (comptime.expr-list-nth target-items 5))]
     (while (> index 0)
       (set! index (- index 1))
       (let
@@ -4471,6 +4471,27 @@
             (,(comptime.expr-list-nth target-items 1)
               ,(comptime.expr-list-nth target-items 0)
               (& __tl_format_print_parts)))]
+        [borrowed : comptime.ExprList (comptime.expr-list-empty)]
+        [count : i64 (comptime.expr-list-length rendered)]
+        [slot : i64
+          (if (<= count 4)
+            4
+            0)]
+        (while (> slot 0)
+          (set! slot (- slot 1))
+          (let
+            [piece : comptime.Expr
+              (if (< slot count)
+                (comptime.expr-list-nth rendered slot)
+                (comptime.expr-string ""))]
+            (set! borrowed (comptime.expr-list-cons `(& ,piece) borrowed))))
+        (if (<= count 4)
+          (set!
+            body
+            `(,(comptime.expr-list-nth target-items 2)
+              ,(comptime.expr-list-nth target-items 0)
+              ,@borrowed))
+          unit)
         ;; Bind each render first, so that a scoped operand expands on its own.
         (set! index (comptime.expr-list-length texts))
         (while (> index 0)
@@ -4493,7 +4514,7 @@
   [pieces : comptime.Expr ...]) : unit
   (let
     [target-items : comptime.ExprList (comptime.expr-call-args target)]
-    [write-raw : comptime.Expr (comptime.expr-list-nth target-items 2)]
+    [write-raw : comptime.Expr (comptime.expr-list-nth target-items 3)]
     [sink-name : String (comptime.syntax-name-fresh "__tl_format_print_sink")]
     [sink : comptime.Expr (comptime.expr-var sink-name)]
     [writes : comptime.ExprList (comptime.expr-list-empty)]
@@ -4521,7 +4542,7 @@
           ,@writes
           (stdlib.format.formatter-write-string!
             ,sink
-            ,(comptime.expr-list-nth target-items 4)))]
+            ,(comptime.expr-list-nth target-items 5)))]
       [scoped : comptime.Expr
         (comptime.expr-let-scope
           sink-name
@@ -4544,7 +4565,7 @@
         [__tl_format_print_formatter
           (stdlib.format.Formatter ,write-raw 0 0 __tl_format_print_token)]
         ,scoped
-        (,(comptime.expr-list-nth target-items 3)
+        (,(comptime.expr-list-nth target-items 4)
           (unsafe
             (stdlib.format.print-sink-finish!
               __tl_format_print_address
