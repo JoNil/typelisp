@@ -1546,7 +1546,9 @@
         (match value
           [(No) (one! x op-return -1 0 (& (Unit)))]
           [(Some v) (one! x op-return -1 ty (& v))]))]
-    [(Switch value _ cases default) (switch! x (& value) default (& cases) 0)]
+    ;; A narrow value is held extended by its own type, so the index type adds
+    ;; nothing here.
+    [(Switch value _ cases default _) (switch! x (& value) default (& cases) 0)]
     ;; Until the default is the abort block, the last enum case takes it.
     [(TotalEnumSwitch value _ cases default trap)
       (switch!

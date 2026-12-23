@@ -2639,7 +2639,7 @@
         [(>= size 8000) (+ compiler-backend-compact-switch-max-bytes 1)]
         [(> size 0) (+ (* size 3) 96)]
         [else 48])]
-    [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
+    [(or (Switch _ _ cases _ _) (TotalEnumSwitch _ _ cases _ _))
       (let
         [case-count : i64 cases.len]
         (if (or (> case-count 1000) (> max-phi-count 1000))
@@ -2791,7 +2791,7 @@
                     instrs
                     j)
                     [(Phi _ _ _) (+= block-phis 1)]
-                    [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                    [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                       (set! has-switch? true)]
                     [(or (CallIndirect _) (TailCallIndirect _ _ _))
                       (set! has-indirect? true)]
@@ -2967,7 +2967,7 @@
               0
               (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
             (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs ii)
-              [(or (Switch _ _ cases default-label)
+              [(or (Switch _ _ cases default-label _)
                    (TotalEnumSwitch _ _ cases default-label _))
                 (set!
                   out
@@ -3578,7 +3578,7 @@
       unit]
     [(LaneId _ lanes elem-ty)
       (compiler-backend-collect-lane-id-collections! collections lanes elem-ty)]
-    [(or (Switch index _ _ _) (TotalEnumSwitch index _ _ _ _))
+    [(or (Switch index _ _ _ _) (TotalEnumSwitch index _ _ _ _))
       (set! (deref has-switch) true)
       (compiler-backend-collect-value-collections! collections index)]
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)

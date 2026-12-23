@@ -11292,7 +11292,7 @@
        %4 = gep %3, 8 : u8
        %5 = load %4 : i64
        %6 = load %3 : i64
-       switch %6 base 0 [0:other] default use
+       switch %6 base 0 [0:other] default use : i64
      use:
        return %5
      other:
@@ -11362,7 +11362,7 @@
        %7 = gep %6, 0 : u8
        %8 = load %7 : i64
        %9 = add %6, 1 : i64
-       switch %9 base 0 [0:other] default use
+       switch %9 base 0 [0:other] default use : i64
      use:
        return %8
      other:
@@ -11386,7 +11386,7 @@
            %6 = load %5 : i64
            %7 = gep %12, 0 : u8
            %8 = load %7 : i64
-           switch %8 base 0 [0:other] default use")
+           switch %8 base 0 [0:other] default use : i64")
     (irt.block "use:
              return %6")
     (irt.block "other:
@@ -12301,7 +12301,7 @@
         "base=%0:u64, a=%1:i64, b=%2:i64, d=%3:i64, tag=%4:i64"
         20
         "entry:
-           switch %4 base 0 [0:e0, 1:e1] default e2
+           switch %4 base 0 [0:e0, 1:e1] default e2 : i64
          e0:
            %5 = mul %1, 56 : i64
            %6 = gep %0, %5 : u8
@@ -12829,7 +12829,7 @@
              %4 = gep %0, 8 : u8
              store_ptr %4, %2 : i64
              bounds_check %2, %1 message \"bc_ok\"
-             switch %2 base 0 [0:fast] default cold
+             switch %2 base 0 [0:fast] default cold : i64
            fast:
              jump merge
            cold:
@@ -19719,7 +19719,7 @@
       (irt.block
         "loop:
              bounds_check %1, %2 message \"switch_bounds_ok\"
-             switch %0 base 0 [0:zero, 1:one] default loop")
+             switch %0 base 0 [0:zero, 1:one] default loop : i64")
       (irt.block "zero:
                jump join")
       (irt.block "one:
@@ -19746,7 +19746,7 @@
     (irt.blocks
       "entry:
          bounds_check %1, %2 message \"switch_bounds_ok\"
-         switch %0 base 0 [0:zero, 1:one] default other
+         switch %0 base 0 [0:zero, 1:one] default other : i64
        zero:
          jump join
        one:
@@ -19803,7 +19803,7 @@
                 (and
                   (= ok-label (ir.compiler-ir-label "i0.switch_bounds_ok"))
                   (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                    [(Switch value tag-base cases default-label)
+                    [(Switch value tag-base cases default-label _)
                       (let
                         [case-labels : opt.OptLabelSet
                           (opt.opt-cfg-switch-case-successors Nil (& cases))]
@@ -20211,7 +20211,7 @@
       (irt.block
         "loop:
              bounds_check %1, %2 message \"switch_bounds_ok\"
-             switch %0 base 0 [0:zero, 1:one] default loop")
+             switch %0 base 0 [0:zero, 1:one] default loop : i64")
       (ir.CompilerIrBlock.Block (ir.compiler-ir-label "zero") zero-instrs)
       (irt.block "one:
                  jump join")
@@ -20634,7 +20634,7 @@
         (irt.block
           "loop:
                  bounds_check %1, %2 message \"switch_bounds_ok\"
-                 switch %0 base 0 [0:zero, 1:one] default loop")
+                 switch %0 base 0 [0:zero, 1:one] default loop : i64")
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "zero")
           (opt-test-instrs
@@ -21636,7 +21636,7 @@
             (opt-inline-wide-pad-instrs
               (opt-inline-wide-pad-count)
               params
-              (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop"))
+              (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop : i64"))
             (irt.instr "bounds_check %1, %2 message \"switch_bounds_ok\"")))
         (ir.CompilerIrBlock.Block (ir.compiler-ir-label "zero") zero-instrs)
         (irt.block "one:
@@ -24834,7 +24834,7 @@
     [(= mode 14)
       (irt.blocks
         "entry:
-           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3
+           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3 : i64
          s_arm1:
            %1 = call pos_leaf() : i64
            return %1
@@ -24848,7 +24848,7 @@
       (irt.blocks
         "entry:
            %4 = call pos_other() : i64
-           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3
+           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3 : i64
          s_arm1:
            %1 = call pos_leaf() : i64
            return %1
@@ -25178,7 +25178,7 @@ tailcall pos_other() : i64"))]
     [missing
       (irt.blocks
         "entry:
-        switch %0 base 0 [0:absent] default bail
+        switch %0 base 0 [0:absent] default bail : i64
       bail:
         return 0")]
     [missing-terms (opt.opt-inline-checked-terms (& missing))]
@@ -26504,7 +26504,7 @@ tailcall pos_other() : i64"))]
           params
           (opt-test-instr-seq-append
             extra-loop-instrs
-            (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop")))
+            (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop : i64")))
         (irt.instr "bounds_check %1, %2 message \"switch_bounds_ok\"")))
     (irt.block "zero:
              jump join")
@@ -27802,7 +27802,7 @@ tailcall pos_other() : i64"))]
       (irt.block
         "entry:
            bounds_check %1, %2 message \"switch_bounds_ok\"
-           switch %0 base 0 [0:zero, 1:one] default other")
+           switch %0 base 0 [0:zero, 1:one] default other : i64")
       (ir.CompilerIrBlock.Block (ir.compiler-ir-label "zero") zero-instrs))
     Ordinary
     false))
@@ -27836,7 +27836,7 @@ tailcall pos_other() : i64"))]
            jump loop")
       (irt.block
         "loop:
-             switch %0 base 0 [0:zero, 1:one] default loop")
+             switch %0 base 0 [0:zero, 1:one] default loop : i64")
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "zero")
         (opt-inline-dup-leaf-call-zero-instrs helper-name))
@@ -28220,7 +28220,7 @@ tailcall pos_other() : i64"))]
     false))
 
 (define (opt-inline-depth-leaf-switch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "switch %0 base 0 [0:zero, 1:one] default other"))
+  (irt.instrs "switch %0 base 0 [0:zero, 1:one] default other : i64"))
 
 (define (opt-inline-depth-leaf [callee-name : i64]) : ir.CompilerIrFunction
   (opt-inline-depth-leaf-named
@@ -29418,7 +29418,7 @@ tailcall pos_other() : i64"))]
     2
     (irt.blocks
       "entry:
-         switch %0 base 0 [0:zero, 1:one] default other
+         switch %0 base 0 [0:zero, 1:one] default other : i64
        zero:
          jump join
        one:
@@ -33048,7 +33048,7 @@ tailcall pos_other() : i64"))]
              %11 = add %3, 1 : i64
              %12 = add %4, 1 : i64
              %13 = add %5, 1 : i64
-             switch %6 base 0 [0:pre] default hdr
+             switch %6 base 0 [0:pre] default hdr : i64
            pre:
              jump hdr
            hdr:
@@ -38270,7 +38270,7 @@ tailcall pos_other() : i64"))]
 (define (opt-cfg-straighten-switch-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       switch %0 base 1 [1:ss-a, 2:ss-b] default ss-d
+       switch %0 base 1 [1:ss-a, 2:ss-b] default ss-d : i64
      ss-a:
        jump ss-x
      ss-b:
@@ -38333,7 +38333,7 @@ tailcall pos_other() : i64"))]
 (define (opt-cfg-switch-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       switch %0 base 1 [1:one, 2:two] default other
+       switch %0 base 1 [1:one, 2:two] default other : i64
      one:
        return 1
      two:
@@ -93427,7 +93427,7 @@ i0.cont:
       (opt-cvp-range-test-render
         "function @switch_shared_def(tag=%0:i64) -> i64 vars 6 {
          entry:
-           switch %0 base 0 [0:c0, 1:c1, 2:def] default def
+           switch %0 base 0 [0:c0, 1:c1, 2:def] default def : i64
          c0:
            return 10
          c1:
@@ -95086,7 +95086,7 @@ i0.cont:
      extern @other/tl_oob_abort symbol \"unrelated\" : (-> never) abi c
      function @caller(x=%0:i64) -> i64 vars 4 {
      entry:
-       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok
+       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok : i64
      bounds:
        %1 = call left/tl_oob_abort() : never
      divide:
@@ -96598,7 +96598,8 @@ i0.cont:
                 (ir.compiler-ir-switch-case-seq-of
                   (__tl_make-array ir.CompilerIrSwitchCase 0)
                   0)
-                (ir.compiler-ir-label "def"))))
+                (ir.compiler-ir-label "def")
+                (ir.ir-type-pack (I64)))))
           (Block
             (ir.compiler-ir-label "def")
             (ir.compiler-ir-instr-seq1 (Return (Some (I64 0))))))
@@ -96608,7 +96609,7 @@ i0.cont:
       (irt.func
         "function @sw_gap(x=%0:i64) -> i64 vars 1 {
          entry:
-           switch %0 base 0 [0:a, 2:b] default d
+           switch %0 base 0 [0:a, 2:b] default d : i64
          a:
            return 1
          b:
@@ -96620,7 +96621,7 @@ i0.cont:
       (irt.func
         "function @sw_order(x=%0:i64) -> i64 vars 1 {
          entry:
-           switch %0 base 0 [1:a, 0:b] default d
+           switch %0 base 0 [1:a, 0:b] default d : i64
          a:
            return 1
          b:
@@ -97466,8 +97467,10 @@ i0.cont:
             (string.contains (& stripped-ir) "cast %1 : i32 to i64")
             "post-fixpoint pass removes redundant cast on surviving i32 load")
           (test.assert-true
-            (string.contains (& stripped-ir) "switch %1 base 0")
-            "surviving i32 load switches directly after post-fixpoint strip"))]))
+            (string.contains
+              (& stripped-ir)
+              "switch %1 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def : i32")
+            "surviving i32 load switches directly, as an i32, after post-fixpoint strip"))]))
   ;; 3. 64-bit u64 wrap-around chain [-2, -1, 0, 1] still forms a valid switch.
   (let
     [u64-fn : ir.CompilerIrFunction
@@ -98103,7 +98106,7 @@ i0.cont:
       (irt.func
         "function @merge_jmp(tag=%0:i64, x=%1:i64) -> i64 vars 12 {
          entry:
-           switch %0 base 0 [0:arm0, 1:arm1] default other
+           switch %0 base 0 [0:arm0, 1:arm1] default other : i64
          arm0:
            %2 = add %1, 7 : i64
            %3 = call @sink(%2) : i64
@@ -98145,7 +98148,7 @@ i0.cont:
       (irt.func
         "function @merge_ret(tag=%0:i64, x=%1:i64) -> i64 vars 12 {
          entry:
-           switch %0 base 0 [0:r0, 1:r1] default r2
+           switch %0 base 0 [0:r0, 1:r1] default r2 : i64
          r0:
            %2 = mul %1, 3 : i64
            %3 = add %2, 1 : i64
@@ -98276,7 +98279,7 @@ i0.cont:
       (irt.func
         "function @merge_fixpoint(tag=%0:i64, cond=%1:bool, x=%2:i64) -> i64 vars 16 {
          entry:
-           switch %0 base 0 [0:p0, 1:p1] default other
+           switch %0 base 0 [0:p0, 1:p1] default other : i64
          p0:
            %3 = call @touch(%2) : i64
            branch %1, t0, t1
@@ -102656,7 +102659,7 @@ i0.cont:
     [(Branch _ _ _) 12]
     [(TotalEnumBranch _ _ _) 13]
     [(Return _) 14]
-    [(Switch _ _ _ _) 15]
+    [(Switch _ _ _ _ _) 15]
     [(TotalEnumSwitch _ _ _ _ _) 16]
     [(Gep _ _ _ _) 17]
     [(BinOp _ _ _ _ _) 18]
@@ -102833,7 +102836,8 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 1
                 (ir.compiler-ir-switch-case-seq1 (Case 0 1))
-                2)
+                2
+                (ir.ir-type-pack (I64)))
               (ir.CompilerIrInstr.TotalEnumSwitch
                 (opt-reach-test-value only 0)
                 1
@@ -109423,7 +109427,12 @@ other:
         (__tl_make-array ir.CompilerIrInstr 1)]
       (set!
         (array-ref sw-slots 0)
-        (ir.CompilerIrInstr.Switch (ir.CompilerIrValue.Var 0) 0 cases 102))
+        (ir.CompilerIrInstr.Switch
+          (ir.CompilerIrValue.Var 0)
+          0
+          cases
+          102
+          (ir.ir-type-pack (I64))))
       (ir.compiler-ir-block-builder-push!
         (&mut blk-builder)
         (ir.CompilerIrBlock.Block 10 (ir.CompilerIrInstrSeq sw-slots 1)))

@@ -16569,7 +16569,7 @@
                       (&mut pending)
                       top
                       no))]
-                [(or (Switch _ _ cases default)
+                [(or (Switch _ _ cases default _)
                      (TotalEnumSwitch _ _ cases default _))
                   (set!
                     top

@@ -616,7 +616,7 @@
        %6 = phi [0, entry], [%7, latch] : i64
        bounds_check %6, %1 message \"choose_ok\"
        %9 = load %2 : i64
-       switch %9 base 0 [0:one, 1:latch] default latch
+       switch %9 base 0 [0:one, 1:latch] default latch : i64
        one:
        jump latch
        latch:

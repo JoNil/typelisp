@@ -1633,12 +1633,16 @@
   (Return CompilerIrMaybeValue)
   ;; The type is the physical signature, as in CompilerIrInstrCallIndirectPayload.
   (TailCallIndirect CompilerIrValue CompilerIrCallArgs CompilerIrType)
-  (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64)
+  ;; The type is the index's: `i64`, or the narrower integer the cases were
+  ;; tested at once the optimizer has proven the index extended to 64 bits.
+  (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 CompilerIrType)
   ;; `trap-label = compiler-ir-label-none` is the optimizer's pending
   ;; exhaustive-enum proof.  The late total-switch pass materializes the final
   ;; enum case and abort block, then stores that block's explicit label here.
   ;; The ordinary default edge may subsequently point through a jump-only
   ;; preheader; backends never infer this proof from rendered label text.
+  ;; The index is always a 64-bit tag, so it carries no type (and has no room
+  ;; for one within the 64 bytes).
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
   ;; --- 44..54: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
@@ -2221,7 +2225,7 @@
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
     [(VectorBinOp payload) payload.dst]
     [(VectorUnOp payload) payload.dst]
@@ -2281,7 +2285,7 @@
          (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
@@ -2982,12 +2986,18 @@
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-ir-type ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Switch index base cases default-label)
+      [(compiler_ir_types.CompilerIrInstr.Switch
+          index
+          base
+          cases
+          default-label
+          ty)
         (compiler_ir_types.CompilerIrInstr.Switch
           (compiler-ir-map-use value ,condition index ,@use-tail)
           base
           (compiler-ir-map-switch-cases cases ,@label-tail)
-          (compiler-ir-map-field default-label ,@label-tail))]
+          (compiler-ir-map-field default-label ,@label-tail)
+          (compiler-ir-map-ir-type ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
           index
           base
@@ -3249,7 +3259,7 @@
          (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
          (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
          (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
          (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
       unit]))
 
@@ -3414,7 +3424,7 @@
         _
         ,vars?
         ,out)]
-    [(or (Branch src _ _) (Switch src _ _ _) (TotalEnumSwitch src _ _ _ _)
+    [(or (Branch src _ _) (Switch src _ _ _ _) (TotalEnumSwitch src _ _ _ _)
          (TotalEnumBranch src _ _))
       (compiler-ir-short-use-pair
         ,mode
@@ -3641,7 +3651,7 @@
       (compiler-ir-id-push! out on-true)
       (compiler-ir-id-push! out on-false)]
     [(BoundsCheck _ _ ok-label) (compiler-ir-id-push! out ok-label)]
-    [(Switch _ _ cases default-label)
+    [(Switch _ _ cases default-label _)
       (compiler-ir-switch-case-labels-into! cases out)
       (compiler-ir-id-push! out default-label)]
     [(TotalEnumSwitch _ _ cases default-label trap-label)
@@ -3857,7 +3867,7 @@
     [(compiler_ir_types.CompilerIrInstr.Pack _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Word _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label)
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label _)
       (,visitor ,@contexts default-label)
       (compiler-ir-switch-cases-visit cases ,visitor ,@contexts)]
     [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
@@ -6694,7 +6704,7 @@
     [(CompilerIrInstr.Pack _ _ _) false]
     [(CompilerIrInstr.Word _ _ _ _) false]
     [(CompilerIrInstr.TailCallIndirect _ _ _) false]
-    [(CompilerIrInstr.Switch _ _ _ _) false]
+    [(CompilerIrInstr.Switch _ _ _ _ _) false]
     [(CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) false]))
 
 (define (compiler-ir-instrs-expose-frame?
@@ -8177,12 +8187,13 @@
         callee
         (clone-compiler-ir-call-args args)
         (compiler-ir-clone-packed-type pools ty))]
-    [(Switch value default-label cases min-tag)
+    [(Switch value default-label cases min-tag ty)
       (Switch
         value
         default-label
         (clone-compiler-ir-switch-case-seq cases)
-        min-tag)]
+        min-tag
+        (compiler-ir-clone-packed-type pools ty))]
     [(TotalEnumSwitch value default-label cases min-tag trap-label)
       (TotalEnumSwitch
         value
@@ -8795,12 +8806,13 @@
         callee
         (clone-compiler-ir-call-args args)
         (clone-compiler-ir-type ty))]
-    [(Switch value default-label cases min-tag)
+    [(Switch value default-label cases min-tag ty)
       (Switch
         value
         default-label
         (clone-compiler-ir-switch-case-seq cases)
-        min-tag)]
+        min-tag
+        ty)]
     [(TotalEnumSwitch value default-label cases min-tag trap-label)
       (TotalEnumSwitch
         value
@@ -10214,17 +10226,31 @@
         (string.int->string index)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(or (Switch index base cases default-label)
-         (TotalEnumSwitch index base cases default-label _))
+    [(Switch index base cases default-label ty)
       (str_cat.str-cat
-        "  switch "
-        (compiler-ir-value-render index)
-        " base "
-        (string.int->string base)
-        " ["
-        (compiler-ir-switch-case-seq-render cases)
-        "] default "
-        (compiler-ir-label-text default-label))]))
+        (compiler-ir-switch-render index base cases default-label)
+        " : "
+        (compiler-ir-type-render
+          structural-session
+          type-segment-bases
+          (& (ir-type-unpack ty))))]
+    [(TotalEnumSwitch index base cases default-label _)
+      (compiler-ir-switch-render index base cases default-label)]))
+
+(define (compiler-ir-switch-render
+  [index : (& CompilerIrValue)]
+  [base : i64]
+  [cases : (& CompilerIrSwitchCaseSeq)]
+  [default-label : i64]) : String
+  (str_cat.str-cat
+    "  switch "
+    (compiler-ir-value-render index)
+    " base "
+    (string.int->string base)
+    " ["
+    (compiler-ir-switch-case-seq-render cases)
+    "] default "
+    (compiler-ir-label-text default-label)))
 
 ;; Render into a segmented text buffer: appending one instruction is O(its
 ;; rendered size), so a full program render is linear in output bytes rather
@@ -10727,7 +10753,7 @@
     [(Call _ name _ _) (compiler-ir-direct-call-effect-id name)]
     [(or (BoundsCheck _ _ _) (TailCall _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       ControlFlow]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
@@ -10812,7 +10838,7 @@
          (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
          (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       None]))
 
@@ -13703,7 +13729,7 @@
 (define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
   (match instr
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       true]
     [(Call _ _ _ ty) (ir-type-never? ty)]
@@ -13869,7 +13895,7 @@
           (and
             (compiler-ir-cold-target-is-cold? t label-idx cold)
             (compiler-ir-cold-target-is-cold? f label-idx cold))]
-        [(Switch _ _ cases default-label)
+        [(Switch _ _ cases default-label _)
           (and
             (compiler-ir-cold-target-is-cold? default-label label-idx cold)
             (compiler-ir-cold-switch-cases-all-cold? cases label-idx cold))]

@@ -6240,7 +6240,7 @@
       (when
         (!= tl fl)
         (compiler-reg-block-intervals-push-succ! idmap fl succ-ids))]
-    [(Switch _ _ cases default-label)
+    [(Switch _ _ cases default-label _)
       (compiler-reg-block-intervals-push-succ! idmap default-label succ-ids)
       (for [ci (iterator.range 0 cases.len)]
         (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
@@ -12497,7 +12497,7 @@
                           (array-ref targets (+ write 1))
                           (live.compiler-live-label-id-map-get ids true-label))
                         (+= write 2)))]
-                  [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                  [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                     (set!
                       write
                       (compiler-reg-loop-nest-fill-labels!
@@ -13264,7 +13264,7 @@
             (if (<= len 0)
               unit
               (match (ir.compiler-ir-instr-seq-borrow instrs (- len 1))
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                   (set! (array-ref splits index) 1)]
                 [_ unit])))]))))
 
@@ -19851,7 +19851,7 @@
         [(Jump t) (= t target-label)]
         [(or (Branch _ t f) (TotalEnumBranch _ t f))
           (or (= t target-label) (= f target-label))]
-        [(Switch _ _ cases default)
+        [(Switch _ _ cases default _)
           (and
             (= default target-label)
             (not (compiler-reg-loop-park-cases-name? (& cases) target-label)))]
@@ -20499,7 +20499,7 @@
             (if (< n 1)
               1
               n))]
-        [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
+        [(or (Switch _ _ cases _ _) (TotalEnumSwitch _ _ cases _ _))
           (let
             [n : i64 (+ cases.len 1)]
             (if (< n 1)
@@ -36052,7 +36052,7 @@
     ;; its words can retain a storage address after the tracked pointer dies.
     [(or (Alloc _ _) (AddrOf _ _ _) (Load _ _ _) (CopyBytes _ _ _)
          (LaneId _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _)
-         (Word _ _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
+         (Word _ _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       unit]
     [_
@@ -39950,8 +39950,13 @@
         storage-words)]
     ;; Only the selector can change. Keep the existing case storage, as the
     ;; var remap leaves labels alone.
-    [(Switch index base cases default-label)
-      (Switch (compiler-reg-remap-value remap index) base cases default-label)]
+    [(Switch index base cases default-label ty)
+      (Switch
+        (compiler-reg-remap-value remap index)
+        base
+        cases
+        default-label
+        ty)]
     [(TotalEnumSwitch index base cases default-label trap-label)
       (TotalEnumSwitch
         (compiler-reg-remap-value remap index)
@@ -40989,7 +40994,7 @@
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TailCall _ _ _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TailCall _ _ _)
          (TailCallIndirect _ _ _))
       true]
     [_ false]))
@@ -41096,7 +41101,7 @@
   (let
     [redirect? : bool
       (match (& instr)
-        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _)
+        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _ _)
              (TotalEnumSwitch _ _ _ _ _))
           true]
         [_ false])]
@@ -41114,12 +41119,13 @@
             cond
             (compiler-reg-loop-edit-subst-label le seq b t)
             (compiler-reg-loop-edit-subst-label le seq b f))]
-        [(Switch value width cases default)
+        [(Switch value width cases default ty)
           (Switch
             value
             width
             (compiler-reg-loop-edit-redirect-cases le seq b (& cases))
-            (compiler-reg-loop-edit-subst-label le seq b default))]
+            (compiler-reg-loop-edit-subst-label le seq b default)
+            ty)]
         [(TotalEnumSwitch value width cases default trap)
           (TotalEnumSwitch
             value
