@@ -3987,8 +3987,13 @@ Metadata appears outside the function head after the return type:
   The name is a plain library name without a path separator (`/`, and `\` for
   a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
-  `build`/`run`.
-- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
+  `build`/`run`. A relative directory starts at the directory of the file that
+  declares the `extern`, never at the working directory, also when a dependency
+  declares it. An `extern` that a macro makes belongs to the module it expands
+  into, so it starts at that module's file. In a fetched package the resulting
+  directory follows the rule for its manifest's `search-paths` (§4.6).
+- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`. It is
+  passed as written, also when it is a path.
 
 For bare-name external data declarations, metadata appears before the `:`:
 

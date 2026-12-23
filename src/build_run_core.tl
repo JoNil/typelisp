@@ -43,6 +43,8 @@
 (import compiler_x64_mir_print as mir_print)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
+(import compiler_builtin_ids as cbi)
+(import compiler_intern as ci)
 (import compiler_load as load)
 (import tli_cli_core as tli_cli)
 (import package_dep_core)
@@ -342,15 +344,18 @@
   (:cold) : SourceToolNativeLink
   (let
     [out : SourceToolNativeLink (source-tool-link-inputs-empty)]
+    [module : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
+        [(Module next) (set! module next)]
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
               (for [item-index (iterator.range 0 items.len)]
                 (let
                   [item (& (array-ref items.slots item-index))]
+                  [path : String (ast.ast-decl-path-list-get paths index "")]
                   (set!
                     out
                     (source-tool-link-inputs-add
@@ -359,30 +364,35 @@
                         [(Lib) (nlf.NativeLinkKind.Library)]
                         [(Search) (nlf.NativeLinkKind.SearchPath)]
                         [(Arg) (nlf.NativeLinkKind.RawArg)])
-                      (& item.text)
+                      (&
+                        (match (& item.kind)
+                          [(Search)
+                            (source-tool-link-resolve-search-path
+                              (& (load.compiler-load-dirname (& path)))
+                              (string.copy (& item.text)))]
+                          [_ (string.copy (& item.text))]))
                       (nlf.NativeLinkOrigin.Extern
                         ;; Copies: the declarations are freed before the link.
                         (string.copy
                           (&
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))))
-                        (string.copy
-                          (& (ast.ast-decl-path-list-get paths index "")))
+                        (string.copy (& path))
+                        (string.copy (& (ci.intern-str module)))
                         (source-tool-link-span (& item.span)))))))])]
         [_ unit]))
     out))
 
-;: Resolve a manifest `search-paths` value against the manifest directory.
-;: Relative paths are joined and normalized so package builds do not depend on
-;: the caller's working directory; absolute paths are left as written.
-(define (build-package-link-resolve-search-path
-  [manifest-dir : (& str)]
-  [value : String])
+;: Resolve a declared search path against `dir`, the directory of the manifest
+;: or source file that declares it. Relative paths are joined and normalized so
+;: builds do not depend on the caller's working directory; absolute paths are
+;: left as written.
+(define (source-tool-link-resolve-search-path [dir : (& str)] [value : String])
   (:cold) : String
   (if (load.compiler-load-absolute-path? value)
     value
     (load.compiler-load-normalize-path
-      (load.compiler-load-join-root-path (string.copy manifest-dir) value))))
+      (load.compiler-load-join-root-path dir value))))
 
 ;; Append every value of one `(link ...)` field; search paths anchor at the
 ;; declaring manifest.
@@ -406,7 +416,7 @@
         [raw : String (fs.string-vector-get vec index "")]
         [value : String
           (if anchored?
-            (build-package-link-resolve-search-path manifest-dir raw)
+            (source-tool-link-resolve-search-path manifest-dir raw)
             raw)]
         (set!
           out
@@ -486,7 +496,7 @@
         [_ false])
       (set!
         resolved.path
-        (build-package-link-resolve-search-path manifest-dir resolved.path)))
+        (source-tool-link-resolve-search-path manifest-dir resolved.path)))
     (set! inputs.windows-manifest resolved)
     (if (load.compiler-pkg-windows-manifest-set? (& inputs.windows-manifest))
       (let
@@ -950,8 +960,9 @@
   (source-tool-stderr-write (process.output-stderr output)))
 
 ;; The library a linker reported missing in `line`, or "": GNU ld's
-;; `cannot find -lNAME`, lld's `unable to find library -lNAME`, and link.exe's
-;; LNK1181 `cannot open input file 'NAME.lib'`.
+;; `cannot find -lNAME`, lld's `unable to find library -lNAME`, link.exe's
+;; LNK1181 `cannot open input file 'NAME.lib'`, and lld-link's
+;; `could not open 'NAME.lib'`.
 (define (source-tool-missing-library-in-line [line : (& line str)])
   (:cold) : String
   (let
@@ -968,11 +979,14 @@
         line
         "cannot open input file '"
         0)]
+    [lld-link : i64
+      (backend.compiler-backend-string-find-from line "could not open '" 0)]
     [start : i64
       (cond
         [(>= gnu 0) (+ gnu 14)]
         [(>= lld 0) (+ lld 25)]
         [(>= msvc 0) (+ msvc 24)]
+        [(>= lld-link 0) (+ lld-link 16)]
         [else -1])]
     [end : i64 start]
     (if (< start 0)
@@ -987,7 +1001,7 @@
         (let
           [name : String (string.substring line start (- end start))]
           (if (and
-            (>= msvc 0)
+            (or (>= msvc 0) (>= lld-link 0))
             (< gnu 0)
             (< lld 0)
             (> (string.string-length name) 4)
@@ -1062,7 +1076,10 @@
               (for [dir (& dirs)]
                 (set!
                   searched
-                  (str_cat.str-cat searched " " (source-tool-quote dir))))
+                  (str_cat.str-cat
+                    searched
+                    " "
+                    (source-tool-quote (& (events.redacted-cache-path dir))))))
               (set!
                 out
                 (str_cat.str-cat
@@ -1127,7 +1144,10 @@
               (events.json-quote
                 (&mut out)
                 (& (nlf.native-link-kind-name (& fact.kind))))
-              (events.string-field (&mut out) "value" (& fact.value))
+              (events.string-field
+                (&mut out)
+                "value"
+                (& (nlf.native-link-shown-value fact)))
               (events.string-field
                 (&mut out)
                 "declared_by"
@@ -1743,7 +1763,7 @@
         reason
         (str_cat.str-cat
           "native search directory: "
-          (cli_svec.get (& dirs) 0 ""))))
+          (events.redacted-cache-path (& (cli_svec.get (& dirs) 0 ""))))))
     (for [row (& rows.rows)]
       (let
         [value : String (string.copy (& row.value))]

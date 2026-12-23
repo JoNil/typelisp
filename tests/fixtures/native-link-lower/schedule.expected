@@ -11,8 +11,8 @@ arg -all | package.app/typelisp.pkg app args 0
 arg -lin | package.app/typelisp.pkg app linux-args 0
 arg -first | extern source:src:main.tl f 3:5-3:20
 lib x | extern source:src:main.tl f 6:5-6:20
-dir invocation:native:lib | extern source:src:net:u_95_1.tl g 9:5-9:20
-lib x | extern source:src:net:u_95_1.tl g 12:5-12:20
+dir module:src.net:native:lib | extern module:src.net g 9:5-9:20
+lib x | extern module:src.net g 12:5-12:20
 file package.two:out/libtwo.a | app -> two package.two/typelisp.pkg archives 0
 dir package.two:all | app -> two package.two/typelisp.pkg search-paths 0
 dir package.two:lin | app -> two package.two/typelisp.pkg linux-search-paths 0

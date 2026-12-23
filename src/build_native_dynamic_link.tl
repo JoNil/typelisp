@@ -11,6 +11,7 @@
 ;; link's cancel scope) and stores it. Before the link, every sealed file's
 ;; digest is checked against its profile row. Resolution then owns the bytes
 ;; shared by package freshness and the image writer.
+(import cli_event_core as events)
 (import native_link_facts as nlf)
 (import native_link_manifest_types as n)
 (import toolchain_profile_probe as probe)
@@ -515,6 +516,7 @@
     [at : i64 (- (string.string-length text) (string.string-length tail))]
     (and (>= at 0) (string.is-string-prefix-at text tail at))))
 
+;; The directories `values` for a message.
 (define (joined [values : (& svec.Vec)]) : String
   (let
     [out : String ""]
@@ -526,7 +528,7 @@
           (if (= i 0)
             ""
             ", ")
-          (svec.get values i ""))))
+          (events.redacted-cache-path (& (svec.get values i ""))))))
     out))
 
 ;; A `--link-arg` input path: an existing object, archive or shared object.
