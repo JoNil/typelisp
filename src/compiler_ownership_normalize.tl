@@ -3224,73 +3224,87 @@
 ;; mutable reborrow of any of them (#10300). A referent reached through a
 ;; known loan (`normalize-deref-route`) is accessed through that loan. An
 ;; opaque one is borrowed exclusively (shared for a read) for that instant, as
-;; an access through its reference borrows it. The references a referent
-;; holds are reached with it.
+;; an access through its reference borrows it: here that is only recorded, as a
+;; use (`normalize-access-loans!`). The references a referent holds are reached
+;; with it.
 (define (normalize-access-referents!
   [state : (&mut state NormalizeState)]
   [block : i64]
   [place : i64]
   [write? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (when (= (normalize-reference-kind state place) 0) (return (Ok unit)))
   (let
+    [referent : NormalizePlaceRoute
+      (if (= (normalize-reference-kind state place) 2)
+        (normalize-deref-route
+          state
+          (& (NormalizePlaceRoute place -1 -1 false false)))
+        (NormalizePlaceRoute -1 -1 -1 false false))]
+    ;; Not a use that demands a loan, as a retirement is not.
+    (set! state.retire-count (+ state.retire-count 1))
+    (try
+      (normalize-record-use!
+        state
+        block
+        (array-ref state.instruction-counts block)
+        (-
+          (if write?
+            (* 2 normalize-access-use)
+            normalize-access-use)
+          place)))
+    (when (< referent.place 0) (return (Ok unit)))
+    (try
+      (normalize-emit!
+        state
+        block
+        (if write?
+          (own.OwnershipInstruction.WriteThrough referent.loan referent.place)
+          (own.OwnershipInstruction.ReadThrough referent.loan referent.place))
+        source))
+    (normalize-access-referents! state block referent.place write? source)))
+
+;; A use `normalize-access-use - place` reads the opaque referents behind
+;; `place`, one from twice that writes them (`normalize-access-referents!`).
+(define normalize-access-use : i64
+  -4294967296)
+
+;; Makes the instant loans of access `use`. After the walk every referent is
+;; known, also one formed later in the text that a loop brings round (#12806).
+(define (normalize-access-loans!
+  [state : (&mut state NormalizeState)]
+  [use : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [write? : bool (<= use (* 2 normalize-access-use))]
     [moved : (__tl_dyn-array i64) (normalize-no-i64s)]
     [cursor : i64 0]
-    (when (= (normalize-reference-kind (& state) place) 0) (return (Ok unit)))
-    (normalize-push-i64! (&mut moved) place)
+    (normalize-push-i64! (&mut moved) (% (- 0 use) (- 0 normalize-access-use)))
     (while (< cursor (array-length moved))
       (let
-        [holder : i64 (array-ref moved cursor)]
-        [route : NormalizePlaceRoute
-          (NormalizePlaceRoute holder -1 -1 false false)]
-        [referent : NormalizePlaceRoute
-          (if (= (normalize-reference-kind (& state) holder) 2)
-            (normalize-deref-route state (& route))
-            (NormalizePlaceRoute -1 -1 -1 false false))]
         [index : i64 0]
         (try (normalize-charge! state 0 (array-length state.opaque-binders) 0))
-        (when
-          (>= referent.place 0)
-          (try
-            (normalize-emit!
-              state
-              block
-              (if write?
-                (own.OwnershipInstruction.WriteThrough
-                  referent.loan
-                  referent.place)
-                (own.OwnershipInstruction.ReadThrough
-                  referent.loan
-                  referent.place))
-              source))
-          (normalize-push-i64! (&mut moved) referent.place))
         (while (< index (array-length state.opaque-binders))
           (let
             [opaque : i64 (array-ref state.opaque-places index)]
-            [loan : i64 state.loan-count]
             (when
               (and
                 (or
                   (= (array-ref state.opaque-kinds index) 2)
                   (normalize-writable-view-binder?
-                    (& state)
+                    state
                     (array-ref state.opaque-binders index)))
                 (own.ownership-descendant?
                   (& state.body)
                   (array-ref state.opaque-binders index)
-                  holder)
+                  (array-ref moved cursor))
                 (not (normalize-i64-member? (& moved) opaque)))
-              (try (normalize-charge! state 1 1 0))
+              (try (normalize-charge! state 2 2 0))
+              (normalize-push! state.referent-access-loans state.loan-count)
               (normalize-loan-append!
                 state
                 (own.OwnershipLoan opaque -1 write?)
                 (own.ownership-source-copy source))
-              (normalize-push! state.referent-access-loans loan)
-              (try
-                (normalize-emit!
-                  state
-                  block
-                  (own.OwnershipInstruction.Borrow loan)
-                  source))
               (normalize-push-i64! (&mut moved) opaque)))
           (set! index (+ index 1))))
       (set! cursor (+ cursor 1)))
@@ -17012,6 +17026,12 @@
                   (or (< uindex prev-pos) (> uindex held))
                   (set! ordered? false))
                 (set! prev-pos uindex)
+                ;; At most: the trim below cuts the block to its live length.
+                (when
+                  (<= used normalize-access-use)
+                  (set! total (+ total (array-length state.opaque-binders)))
+                  (set! cursor (+ cursor 1))
+                  (continue))
                 (if (< used 0)
                   (let
                     [place : i64 (- -2 used)]
@@ -17126,6 +17146,25 @@
                         [use : i64 (cast (array-ref order cursor) : i64)]
                         [used : i64 (array-ref state.use-places use)]
                         (cond
+                          [(<= used normalize-access-use)
+                            ;; An instruction of its own follows an access.
+                            (let
+                              [loan : i64 state.loan-count]
+                              (try
+                                (normalize-access-loans!
+                                  state
+                                  used
+                                  (& (array-ref old-sources position))))
+                              (while (< loan state.loan-count)
+                                (set!
+                                  (array-ref rebuilt filled)
+                                  (own.OwnershipInstruction.Borrow loan))
+                                (set!
+                                  (array-ref rebuilt-sources filled)
+                                  (own.ownership-source-copy
+                                    (& (array-ref old-sources position))))
+                                (set! filled (+ filled 1))
+                                (set! loan (+ loan 1))))]
                           ;; The binder's storage ends (Rust's `StorageDead`): a
                           ;; loan of it still live here conflicts.
                           [(< used 0)
@@ -17290,6 +17329,7 @@
                       (normalize-err-structural
                         "ownership normalization: unordered reference use"))))))))
         (set! block (+ block 1))))
+    (normalize-trim! state)
     (Ok unit)))
 
 ;; The field name of owned box contents (`normalize-box-contents!`): no source
