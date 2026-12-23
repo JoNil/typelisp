@@ -112690,6 +112690,70 @@ return 0"
     "%1 = bit_or %0, 255 : u64
 return 0"
     "read as 1 x i64")
+  ;; every other operand an instruction names a type for
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = mov %0 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i32"
+    "%2 = add %0, %1 : i64
+return 0"
+    "operand %1 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "store @g, %0 : i64
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = neg %0 : i64
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = splat %0 lanes 4 : i64
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "store_ptr %0, 1 : i64
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = call* %0() : i64
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = vector_load %0, 0 lanes 4 : i64
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i32"
+    "%2 = vector_load %0, %1 lanes 4 : i64
+return 0"
+    "operand %1 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32, p1=%1:i64"
+    "%2 = splat %1 lanes 4 : i64
+vector_store %0, 0, %2 lanes 4 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i32"
+    "%2 = splat %0 lanes 4 : i64
+vector_store %0, %1, %2 lanes 4 : i64
+return 0"
+    "operand %1 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "branch %0, a, a
+a:
+return 0"
+    "defined as 1 x i64 but read as 1 x bool")
   ;; the result and a loop phi that reads a later definition
   (opt-operand-type-expect
     "p0=%0:i32"
@@ -112739,11 +112803,74 @@ done:
       (string.contains
         (& (opt-operand-type-verdict (& func) true))
         "operand %3 is defined as 1 x i32 but read as 1 x i64")
-      "a reader sees the narrower of two definitions")
-    ;; An ordinary build runs the same verifier on some functions and must not
-    ;; depend on this check.
+      "a reader sees the narrower of two definitions")))
+
+;; Two definitions of one variable that disagree are rejected without a reader.
+(define (opt-operand-type-clash [defs : (& str)] [want : (& str)]) : unit
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @t(p0=%0:i64, p1=%1:f64) -> i64 vars 4 {\nentry:\n"
+          defs
+          "\nreturn 0\n}"))]
+    [got : String (opt-operand-type-verdict (& func) true)]
+    (test.assert-true (string.contains (& got) want) got)))
+
+(test
+  operand-types-reject-definitions-that-disagree
+  (opt-operand-type-clash
+    "%3 = add %0, 1 : i64
+%3 = add %1, %1 : f64"
+    "%3 is defined both as 1 x i64 and as 1 x f64")
+  (opt-operand-type-clash
+    "%3 = splat %0 lanes 4 : i64
+%3 = splat 1 lanes 8 : i32"
+    "%3 is defined both as 4 x i64 and as 8 x i32")
+  (opt-operand-type-clash
+    "%3 = add %0, 1 : i64
+%3 = splat %0 lanes 4 : i64"
+    "%3 is defined both as 4 x i64 and as 1 x i64"))
+
+;; A pass runs or not on the gate's answer, so `--verify-ir` must not change it.
+;; The gate asks the verifier only about a function with an unreachable block.
+(test
+  operand-types-do-not-decide-what-runs
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t(p0=%0:i32) -> i64 vars 2 {
+entry:
+  %1 = add %0, 1 : i64
+  return %1
+dead:
+  return 0
+}")]
+    [context : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))]
+    [outer
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [flagged? : bool (opt.opt-verify-entry? "test" (& func) (& context))]
+    [commits? : bool
+      (opt.opt-verify-ok?
+        (& (opt.opt-function-commit-verify "test" (& func) (& context) false)))]
+    (opt.compiler-opt-debug-leave! outer)
     (test.assert-true
-      (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& func))))
+      (opt.opt-verify-entry? "test" (& func) (& context))
+      "accepted without --verify-ir")
+    (test.assert-true flagged? "accepted at the gate with --verify-ir")
+    (test.assert-true commits? "accepted at the commit with --verify-ir")
+    (test.assert-true
+      (string.contains
+        (& (opt-operand-type-verdict (& func) false))
+        "operand %0 is defined as 1 x i32 but read as 1 x i64")
+      "an assert still reports it")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
       "nothing is checked without --verify-ir")))
 
 ;; Passes can hide what lowering got wrong (`fold`, #12533) or, as here, drop the
@@ -112778,5 +112905,5 @@ entry:
     (test.assert-true
       (string.contains
         (& report)
-        "lowering delivered function `narrow` invalid: optimizer verify: operand %1 is defined as 1 x i8 but read as 1 x i64")
+        "lowering delivered function `narrow` invalid: block entry instruction 0: optimizer verify: operand %1 is defined as 1 x i8 but read as 1 x i64")
       report)))

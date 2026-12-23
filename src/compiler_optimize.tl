@@ -13938,15 +13938,12 @@
   62)
 
 ;; The codes of a function's variables, -1 before the definition is seen, and of
-;; its result. `unjudged` counts operands with no stated or no known type.
-;; Without `--verify-ir` there are no codes and nothing is checked: an ordinary
-;; build runs this verifier too, on functions with unreachable blocks
-;; (`opt-verify-gate`), and its output must not depend on a check.
+;; its result. `clash` describes two definitions of one variable that disagree.
 (defstruct OptOperandTypes
   (codes (__tl_dyn-array i64))
   (bases i64)
   (result i64)
-  (unjudged i64)
+  (clash String)
   (vectors? bool))
 
 ;; What a tag means to a register: the width of an integer, handle or address,
@@ -14108,8 +14105,8 @@
     [(SpmdCall _) opt-vty-unjudged]
     [_ (opt-vty-own types.bases instr)]))
 
-;; Final IR may define a variable twice: the narrower definition stands, and a
-;; copy of another class into it is then a violation at that copy.
+;; Final IR may define a variable twice: the narrower definition stands, and one
+;; of another class or lane count is a clash.
 (define (opt-vty-define!
   [types : (&mut OptOperandTypes)]
   [instr : (& ir.CompilerIrInstr)]) : unit
@@ -14120,13 +14117,29 @@
       (let
         [old : i64 (array-ref types.codes dst)]
         [code : i64 (opt-vty-def (& (deref types)) instr)]
-        (when
-          (or
+        (cond
+          [(= code old) unit]
+          [(or
             (< old 0)
             (and (< old 256) (>= code 256))
             (and (opt-vty-agrees? code old) (not (opt-vty-agrees? old code))))
-          (set! (array-ref types.codes dst) code)
-          (when (>= code 256) (set! types.vectors? true)))))))
+            (set! (array-ref types.codes dst) code)
+            (when (>= code 256) (set! types.vectors? true))]
+          [(not
+              (or
+                (= old opt-vty-unjudged)
+                (= code opt-vty-unjudged)
+                (opt-vty-agrees? old code)))
+            (set!
+              types.clash
+              (str_cat.str-cat
+                "optimizer verify: %"
+                (string.int->string dst)
+                " is defined both as "
+                (opt-vty-name old)
+                " and as "
+                (opt-vty-name code)))]
+          [else unit])))))
 
 (define (opt-operand-types-build
   [bases : i64]
@@ -14139,35 +14152,30 @@
           (match abi
             [(SpmdPrivate _) true]
             [_ false])]
-        [active? : bool compiler-opt-debug-verify-ir]
         [types : OptOperandTypes
           (OptOperandTypes
-            (__tl_make-array
-              i64
-              (if active?
-                vars
-                0))
+            (__tl_make-array i64 vars)
             bases
             (if helper?
               opt-vty-unjudged
               (opt-vty-of bases ret-ty))
-            0
-            active?)]
-        (for [var (iterator.range 0 (array-length types.codes))]
+            ""
+            true)]
+        (for [var (iterator.range 0 vars)]
           (set! (array-ref types.codes var) -1))
-        (when
-          active?
-          (for [at (iterator.range 0 params.len)]
-            (match (ir.compiler-ir-param-seq-borrow params at)
-              [(Param _ ty var)
-                (set!
-                  (array-ref types.codes var)
-                  (if helper?
-                    opt-vty-unjudged
-                    (opt-vty-of bases ty)))])))
+        (for [at (iterator.range 0 params.len)]
+          (match (ir.compiler-ir-param-seq-borrow params at)
+            [(Param _ ty var)
+              (set!
+                (array-ref types.codes var)
+                (if helper?
+                  opt-vty-unjudged
+                  (opt-vty-of bases ty)))]))
         ;; A phi can come before a vector it reads: repeat while one gains lanes.
+        ;; Only the last round, which knows every type, tells a clash.
         (while types.vectors?
           (set! types.vectors? false)
+          (set! types.clash "")
           (opt-blocks-visit blocks opt-vty-define! (&mut types)))
         types)]))
 
@@ -14190,27 +14198,28 @@
 
 ;; Operand `value` where `stated` is read, against its definition.
 (define (opt-verify-operand-type
-  [types : (&mut OptOperandTypes)]
+  [types : (& OptOperandTypes)]
   [stated : i64]
   [value : (& ir.CompilerIrValue)]) : ResultCompilerOptimizeVerify
   (match value
     [(Var var)
       (let
         [defined : i64 (array-ref types.codes var)]
-        (cond
-          [(or (= stated opt-vty-unjudged) (= defined opt-vty-unjudged))
-            (+= types.unjudged 1)]
-          [(not (or (= stated defined) (opt-vty-agrees? stated defined)))
-            (return
-              (Err
-                (str_cat.str-cat
-                  "optimizer verify: operand %"
-                  (string.int->string var)
-                  " is defined as "
-                  (opt-vty-name defined)
-                  " but read as "
-                  (opt-vty-name stated))))]
-          [else unit]))]
+        (unless
+          (or
+            (= stated defined)
+            (= stated opt-vty-unjudged)
+            (= defined opt-vty-unjudged)
+            (opt-vty-agrees? stated defined))
+          (return
+            (Err
+              (str_cat.str-cat
+                "optimizer verify: operand %"
+                (string.int->string var)
+                " is defined as "
+                (opt-vty-name defined)
+                " but read as "
+                (opt-vty-name stated))))))]
     [_ unit])
   (Ok))
 
@@ -14247,10 +14256,9 @@
 
 ;; Every variable operand of `instr` against its definition.
 (define (opt-verify-instr-types
-  [types : (&mut OptOperandTypes)]
+  [types : (& OptOperandTypes)]
   [uses : (&mut uses ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : ResultCompilerOptimizeVerify
-  (when (= (array-length types.codes) 0) (return (Ok)))
   (match instr
     [(BinOp _ op lhs rhs ty)
       (let
@@ -14297,9 +14305,7 @@
       (try (opt-verify-operand-type types 0 ptr))
       (opt-verify-operand-type types (opt-vty-of types.bases ty) value)]
     ;; A call does not carry its parameter types.
-    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
-      (+= types.unjudged (ir.compiler-ir-call-args-count args))
-      (Ok)]
+    [(or (Call _ _ _ _) (TailCall _ _ _) (Syscall _ _)) (Ok)]
     [_
       (set! uses.len 0)
       (ir.compiler-ir-instr-uses-into! instr uses)
@@ -14311,42 +14317,63 @@
               (try
                 (opt-verify-operand-type
                   types
-                  (opt-vty-stated (& (deref types)) instr use.role)
+                  (opt-vty-stated types instr use.role)
                   (& (Var use.id))))]
             [_ unit])))
       (Ok)]))
 
-;; The operand types as lowering delivers them: a pass can turn a wrong one into
-;; valid IR for something else, as `fold` did in #12533. -O0 names the instruction.
+;; Every operand of `func`, whose variables are in its frame, against its
+;; definition. Only for a verdict that asserts: one that decides whether a pass
+;; runs (`opt-verify-gate`) must not depend on `--verify-ir`.
+(define (opt-verify-operand-types
+  [bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  (unless compiler-opt-debug-verify-ir (return (Ok)))
+  (let
+    [types : OptOperandTypes (opt-operand-types-build bases func)]
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    (when (> (string.string-length types.clash) 0) (return (Err types.clash)))
+    (match (opt-function-blocks func)
+      [(Array seq)
+        (for [block (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq block)
+            [(Block label instrs)
+              (for [index (iterator.range 0 instrs.len)]
+                (match (opt-verify-instr-types
+                  (& types)
+                  (&mut uses)
+                  (ir.compiler-ir-instr-seq-borrow instrs index))
+                  [(Ok) unit]
+                  [(Err reason)
+                    (return
+                      (Err
+                        (str_cat.str-cat
+                          "block "
+                          (ir.compiler-ir-label-text label)
+                          " instruction "
+                          (string.int->string index)
+                          ": "
+                          reason)))]))]))])
+    (Ok)))
+
+;; A pass can turn a wrong operand type into valid IR for something else, as
+;; `fold` did in #12533: check them as lowering delivers them.
 (define (opt-verify-lowered-types!
   [bases : i64]
   [functions : (& ir.CompilerIrFunctionSeq)])
   (:cold) : unit
-  (let
-    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-    (for [at (iterator.range 0 functions.len)]
-      (let
-        [func (ir.compiler-ir-function-seq-borrow functions at)]
-        [types : OptOperandTypes (opt-operand-types-build bases func)]
-        (match (opt-function-blocks func)
-          [(Array seq)
-            (for [block (iterator.range 0 seq.len)]
-              (match (ir.compiler-ir-block-seq-borrow seq block)
-                [(Block _ instrs)
-                  (for [index (iterator.range 0 instrs.len)]
-                    (match (opt-verify-instr-types
-                      (&mut types)
-                      (&mut uses)
-                      (ir.compiler-ir-instr-seq-borrow instrs index))
-                      [(Ok) unit]
-                      [(Err reason)
-                        (opt-rewrite-ice!
-                          (str_cat.str-cat
-                            "optimizer: internal error: lowering delivered function `"
-                            (ir.compiler-ir-symbol-text
-                              (opt-function-name func))
-                            "` invalid: "
-                            reason))]))]))])))))
+  (for [at (iterator.range 0 functions.len)]
+    (let
+      [func (ir.compiler-ir-function-seq-borrow functions at)]
+      (match (opt-verify-operand-types bases func)
+        [(Ok) unit]
+        [(Err reason)
+          (opt-rewrite-ice!
+            (str_cat.str-cat
+              "optimizer: internal error: lowering delivered function `"
+              (ir.compiler-ir-symbol-text (opt-function-name func))
+              "` invalid: "
+              reason))]))))
 
 ;; Every use in one block's instruction sequence. `contextual?` names the
 ;; caller that reports a rejection with the block and instruction it came from;
@@ -14356,7 +14383,6 @@
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [proof : (&mut proof (OptSretStorageProof body globals))]
-  [types : (&mut OptOperandTypes)]
   [block-id : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [contextual? : bool]
@@ -14364,7 +14390,7 @@
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-      (match (match (opt-verify-instr-uses
+      (match (opt-verify-instr-uses
         (&mut uses)
         type-segment-bases
         defs
@@ -14374,12 +14400,6 @@
         (+ index 1)
         (ir.compiler-ir-instr-seq-borrow instrs index)
         check-dominance?)
-        [(Ok)
-          (opt-verify-instr-types
-            types
-            (&mut uses)
-            (ir.compiler-ir-instr-seq-borrow instrs index))]
-        [(Err message) (Err message)])
         [(Ok) unit]
         [(Err message)
           (return
@@ -14561,7 +14581,6 @@
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [proof : (&mut proof (OptSretStorageProof body globals))]
-  [types : (&mut OptOperandTypes)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [block-id : i64]
   [contextual? : bool]
@@ -14579,7 +14598,6 @@
                   defs
                   doms
                   proof
-                  types
                   block-id
                   (& instrs)
                   contextual?
@@ -14589,7 +14607,6 @@
               defs
               doms
               proof
-              types
               rest
               (+ block-id 1)
               contextual?
@@ -14649,16 +14666,11 @@
                 (& empty-globals)
                 (__tl_make-array bool 0)
                 (__tl_make-array i64 0))]
-            [types : OptOperandTypes
-              (opt-operand-types-build
-                (ast.ast-node-pool-reader-type-segment-bases)
-                func)]
             (opt-verify-block-uses
               (ast.ast-node-pool-reader-type-segment-bases)
               defs
               doms
               (&mut proof)
-              (&mut types)
               (ir.compiler-ir-block-list-view blocks)
               0
               false
@@ -14693,8 +14705,6 @@
             globals
             (__tl_make-array bool 0)
             (__tl_make-array i64 0))]
-        [types : OptOperandTypes
-          (opt-operand-types-build type-segment-bases func)]
         [_
           (try
             (opt-verify-block-uses
@@ -14702,11 +14712,11 @@
               defs
               doms
               (&mut proof)
-              (&mut types)
               (ir.compiler-ir-block-list-view blocks)
               0
               true
               check-dominance?))]
+        [_ (try (opt-verify-operand-types type-segment-bases func))]
         (if check-dead-phis?
           (opt-verify-no-dead-phis vars blocks)
           (Ok)))]))
@@ -15370,7 +15380,10 @@
     [(Function _ _ _ _ blocks _ _)
       (let
         [context (opt-cfg-context-build-borrowed blocks)]
-        (opt-verify-function-with-context func context))]))
+        [_ (try (opt-verify-function-with-context func context))]
+        (opt-verify-operand-types
+          (ast.ast-node-pool-reader-type-segment-bases)
+          func))]))
 
 (define (opt-verify-final-function-with-globals-mode
   [type-segment-bases : i64]
