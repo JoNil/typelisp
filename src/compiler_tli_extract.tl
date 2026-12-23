@@ -3430,15 +3430,12 @@
       (while (!= head 0)
         (let
           [query (tc.tc-state-cell-read head tc.TcGlobalBorrowQuery)]
-          [reads : i64
-            (- query.global (tc.tc-global-effect-safe-read-key count 0))]
-          [item : i64
-            (if (< reads 0)
-              (+ (* 4 query.global) 1)
-              (+ (* 4 reads) tli.tli-global-read-only))]
+          [item : i64 (* 4 query.global)]
           [reached (indices.new)]
-          [global (indices.new)]
-          (indices.push-ref! (&mut global) item)
+          [write (indices.new)]
+          [read (indices.new)]
+          (indices.push-ref! (&mut write) (+ item 1))
+          (indices.push-ref! (&mut read) (+ item tli.tli-global-read-only))
           (tli-extract-append-globals!
             (&mut reached)
             (& (array-ref calls query.callee)))
@@ -3464,11 +3461,16 @@
                   (or (< owner 0) (= owner slot))
                   (let
                     [out (&mut (array-ref (deref records) slot))]
-                    [row (tli-extract-write-set! out facts (& global))]
+                    [row (tli-extract-write-set! out facts (& write))]
                     [set
                       (tli-extract-spawn-call-set! out ctx roots (& reached))]
                     (indices.push-ref! (&mut out.borrowed-calls) row)
-                    (indices.push-ref! (&mut out.borrowed-calls) set))))))
+                    (indices.push-ref! (&mut out.borrowed-calls) set)
+                    (when
+                      query.exclusive?
+                      (set! row (tli-extract-write-set! out facts (& read)))
+                      (indices.push-ref! (&mut out.borrowed-calls) row)
+                      (indices.push-ref! (&mut out.borrowed-calls) set)))))))
           (set! head query.next))))))
 
 (define (tli-extract-finish-module

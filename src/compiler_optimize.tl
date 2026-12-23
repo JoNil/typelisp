@@ -107764,6 +107764,8 @@
   (selected opt_inline_site_vec.Vec)
   (rescan? bool)
   (site OptInlineLocation)
+  (literal-table OptMaybeInlineLiteralTable)
+  (literal-kinds i64)
   (single-site? bool)
   (ready? bool)
   (has-bounds? bool)
@@ -107793,6 +107795,8 @@
     (opt_inline_site_vec.Vec (__tl_make-array OptInlineSelectedSite 0) 0)
     false
     (OptInlineLocation name (ir.compiler-ir-label-none) generation)
+    (OptMaybeInlineLiteralTable.Pending -1)
+    0
     single-site?
     false
     false
@@ -111131,47 +111135,27 @@
 (define (opt-inline-checked-literal-max) : i64
   32)
 
-(define opt-inline-checked-current-literals : (__tl_dyn-array i64)
-  (__tl_make-array i64 (opt-inline-checked-literal-max)))
-(define opt-inline-checked-current-literal-count : i64
-  0)
-(define opt-inline-checked-literal-scan : (__tl_dyn-array i64)
-  (__tl_make-array i64 3))
-
-;; Set the definition count, literal flag and value cells. Only this module
-;; writes them; tests isolate one scan by saving and restoring them here.
-(define (opt-inline-checked-literal-scan-set!
-  [definitions : i64]
-  [literal : i64]
-  [value : i64]) : unit
-  (set! (array-ref opt-inline-checked-literal-scan 0) definitions)
-  (set! (array-ref opt-inline-checked-literal-scan 1) literal)
-  (set! (array-ref opt-inline-checked-literal-scan 2) value))
-
 (defstruct OptInlineLiteralTable
   (dense-cap i64)
   (defs (__tl_dyn-array i64))
   (stores (__tl_dyn-array i64))
-  (has-stores? bool)
-  (const-ok (__tl_dyn-array bool))
-  (literal-kind (__tl_dyn-array i64))
-  (literal-value (__tl_dyn-array i64)))
+  (has-stores? bool))
 
-(defstruct OptInlineLiteralPrecompute
+;; Only the two scalar columns are read once rewriting starts. The definition
+;; and store positions are meaningful only in the original blocks.
+(defstruct OptInlineLiteralFacts
   (const-ok (__tl_dyn-array bool))
-  (literal-kind (__tl_dyn-array i64))
-  (literal-value (__tl_dyn-array i64)))
+  (literal-kind (__tl_dyn-array i64)))
 
 (define (opt-inline-literal-table-precompute
-  [table : (& table OptInlineLiteralTable)]
   [blocks : (& ir.CompilerIrBlockList)]
-  [dense-cap : i64]) : OptInlineLiteralPrecompute
+  [frame : i64]) : OptInlineLiteralFacts
   (let
-    [const-ok : (__tl_dyn-array bool) (__tl_make-array bool dense-cap)]
+    [table (opt-inline-checked-literal-table-build blocks frame)]
+    [dense-cap : i64 table.dense-cap]
     [prev : (__tl_dyn-array bool) (__tl_make-array bool dense-cap)]
     [curr : (__tl_dyn-array bool) (__tl_make-array bool dense-cap)]
     [literal-kind : (__tl_dyn-array i64) (__tl_make-array i64 dense-cap)]
-    [literal-value : (__tl_dyn-array i64) (__tl_make-array i64 dense-cap)]
     (for [level (iterator.range 0 4)]
       (for [v (iterator.range 0 dense-cap)]
         (let
@@ -111202,8 +111186,6 @@
       (for [v (iterator.range 0 dense-cap)]
         (set! (array-ref prev v) (array-ref curr v))))
     (for [v (iterator.range 0 dense-cap)]
-      (set! (array-ref const-ok v) (array-ref prev v)))
-    (for [v (iterator.range 0 dense-cap)]
       (let
         [base : i64 (* 3 v)]
         (when
@@ -111219,43 +111201,25 @@
                       [(Mov _ value _)
                         (set!
                           (array-ref literal-kind v)
-                          (opt-inline-literal-kind (& value)))
-                        (match (& value)
-                          [(I64 k) (set! (array-ref literal-value v) k)]
-                          [_ unit])]
+                          (opt-inline-literal-kind (& value)))]
                       [(AddrOf _ storage words)
                         (when
                           (opt-inline-checked-addr-of-string-literal-indexed?
-                            table
+                            (& table)
                             blocks
                             v
                             storage
                             words)
                           (set! (array-ref literal-kind v) 2))]
                       [_ unit])])])))))
-    (OptInlineLiteralPrecompute const-ok literal-kind literal-value)))
+    (OptInlineLiteralFacts prev literal-kind)))
 
 (defenum OptMaybeInlineLiteralTable
-  (No)
   (Pending i64)
-  (Some OptInlineLiteralTable))
-
-(define opt-inline-checked-literal-table : (__tl_dyn-array
-    OptMaybeInlineLiteralTable)
-  (__tl_make-array (OptMaybeInlineLiteralTable.No)))
+  (Some OptInlineLiteralFacts))
 
 (define (opt-inline-checked-literal-table-max-dense) : i64
   1048576)
-
-(define (opt-inline-checked-literal-table-reset!) : unit
-  (set!
-    (array-ref opt-inline-checked-literal-table 0)
-    (OptMaybeInlineLiteralTable.No)))
-
-(define (opt-inline-checked-literal-table-arm! [frame : i64]) : unit
-  (set!
-    (array-ref opt-inline-checked-literal-table 0)
-    (OptMaybeInlineLiteralTable.Pending frame)))
 
 (define (opt-inline-checked-literal-table-record-store!
   [stores : (&mut stores (__tl_dyn-array i64))]
@@ -111386,50 +111350,18 @@
                                   ii))]
                             [_ unit])]))))
                 (+= at 3)))]))
-      (let
-        [table0 : OptInlineLiteralTable
-          (OptInlineLiteralTable
-            dense-cap
-            defs
-            stores
-            need-stores?
-            (__tl_make-array bool 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0))]
-        (match (opt-inline-literal-table-precompute (& table0) blocks dense-cap)
-          [(OptInlineLiteralPrecompute const-ok literal-kind literal-value)
-            (match table0
-              [(OptInlineLiteralTable
-                  table-cap
-                  table-defs
-                  table-stores
-                  table-stores?
-                  _
-                  _
-                  _)
-                (OptInlineLiteralTable
-                  table-cap
-                  table-defs
-                  table-stores
-                  table-stores?
-                  const-ok
-                  literal-kind
-                  literal-value)])])))))
+      (OptInlineLiteralTable dense-cap defs stores need-stores?))))
 
 (define (opt-inline-checked-literal-table-ensure!
+  [facts : (&mut (OptInlineContext budget))]
   [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (match (& (array-ref opt-inline-checked-literal-table 0))
-    [(OptMaybeInlineLiteralTable.Some _) unit]
-    [(OptMaybeInlineLiteralTable.Pending frame)
+  (match (& facts.literal-table)
+    [(Some _) unit]
+    [(Pending frame)
       (set!
-        (array-ref opt-inline-checked-literal-table 0)
+        facts.literal-table
         (OptMaybeInlineLiteralTable.Some
-          (opt-inline-checked-literal-table-build blocks frame)))]
-    [(OptMaybeInlineLiteralTable.No)
-      (set!
-        (array-ref opt-inline-checked-literal-table 0)
-        (OptMaybeInlineLiteralTable.Some
-          (opt-inline-checked-literal-table-build blocks -1)))]))
+          (opt-inline-literal-table-precompute blocks frame)))]))
 
 (define (opt-inline-checked-resolve-string-literal-indexed
   [table : (& table OptInlineLiteralTable)]
@@ -111534,132 +111466,65 @@
         2)]
     [_ 0]))
 
-(define (opt-inline-checked-scan-move! [value : (& ir.CompilerIrValue)]) : unit
-  (let
-    [kind : i64 (opt-inline-literal-kind value)]
-    (when (> kind 0) (set! (array-ref opt-inline-checked-literal-scan 1) kind))
-    (match value
-      [(I64 k) (set! (array-ref opt-inline-checked-literal-scan 2) k)]
-      [_ unit])))
-
-(define (opt-inline-checked-literal-lookup-indexed!
-  [table : (& table OptInlineLiteralTable)]
-  [var : i64]) : unit
-  (let
-    [base : i64 (* 3 var)]
-    (set!
-      (array-ref opt-inline-checked-literal-scan 0)
-      (array-ref table.defs base))
-    (set!
-      (array-ref opt-inline-checked-literal-scan 1)
-      (array-ref table.literal-kind var))
-    (set!
-      (array-ref opt-inline-checked-literal-scan 2)
-      (array-ref table.literal-value var))))
-
-(define (opt-inline-checked-literal-scan-blocks!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [var : i64]) : unit
-  (let
-    [table : OptMaybeInlineLiteralTable (OptMaybeInlineLiteralTable.No)]
-    (match blocks
-      [(Array seq)
-        (for [index (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-          (match (ir.compiler-ir-block-seq-borrow seq index)
-            [(Block _ instrs)
-              (for [i
-                (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-                (when
-                  (=
-                    (ir.compiler-ir-instr-dst
-                      (ir.compiler-ir-instr-seq-borrow instrs i))
-                    var)
-                  (set!
-                    (array-ref opt-inline-checked-literal-scan 0)
-                    (+ (array-ref opt-inline-checked-literal-scan 0) 1))
-                  (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                    [(Mov _ value _) (opt-inline-checked-scan-move! (& value))]
-                    [(AddrOf _ storage words)
-                      (when
-                        (match (& table)
-                          [(OptMaybeInlineLiteralTable.Some _) false]
-                          [_ true])
-                        (set!
-                          table
-                          (OptMaybeInlineLiteralTable.Some
-                            (opt-inline-checked-literal-table-build blocks -1))))
-                      (match (& table)
-                        [(OptMaybeInlineLiteralTable.Some built)
-                          (when
-                            (opt-inline-checked-addr-of-string-literal-indexed?
-                              built
-                              blocks
-                              var
-                              storage
-                              words)
-                            (set!
-                              (array-ref opt-inline-checked-literal-scan 1)
-                              2))]
-                        [_ unit])]
-                    [_ unit])))]))])))
+;; The first 32 arguments each have a two-bit kind. Starting a new site
+;; clears the entire word, including any unused trailing slots.
+(define (opt-inline-literal-at [kinds : i64] [slot : i64]) : i64
+  (bit-and (shr kinds (* 2 slot)) 3))
 
 (define (opt-inline-checked-literal-note!
-  [caller-blocks : (& ir.CompilerIrBlockList)]
+  [facts : (&mut (OptInlineContext budget))]
+  [blocks : (& ir.CompilerIrBlockList)]
   [slot : i64]
   [value : (& ir.CompilerIrValue)]) : i64
-  (when (>= slot (opt-inline-checked-literal-max)) (return 0))
   (let
     [kind : i64
       (match value
         [(Var var)
-          (opt-inline-checked-literal-scan-set! 0 0 0)
-          (opt-inline-checked-literal-table-ensure! caller-blocks)
-          (match (& (array-ref opt-inline-checked-literal-table 0))
-            [(OptMaybeInlineLiteralTable.Some table)
-              (if (and (>= var 0) (< var table.dense-cap))
-                (opt-inline-checked-literal-lookup-indexed! table var)
-                unit)]
-            [_ unit])
-          (if (= (array-ref opt-inline-checked-literal-scan 0) 1)
-            (array-ref opt-inline-checked-literal-scan 1)
-            0)]
+          (opt-inline-checked-literal-table-ensure! facts blocks)
+          (match (& facts.literal-table)
+            [(Some table)
+              (if (and (>= var 0) (< var (array-length table.literal-kind)))
+                (array-ref table.literal-kind var)
+                0)]
+            [(Pending _) 0])]
         [_ (opt-inline-literal-kind value)])]
-    (set! (array-ref opt-inline-checked-current-literals slot) kind)
-    (if (= kind 0)
-      0
-      1)))
+    (when (= kind 0) (return 0))
+    (set!
+      facts.literal-kinds
+      (bit-or facts.literal-kinds (shl kind (* 2 slot))))
+    1))
 
 (define (opt-inline-checked-record-literals!
-  [caller-blocks : (& ir.CompilerIrBlockList)]
-  [args : (& args ir.CompilerIrCallArgs)]) : unit
-  (for [i (iterator.range 0 (opt-inline-checked-literal-max))]
-    (set! (array-ref opt-inline-checked-current-literals i) 0))
-  (set!
-    opt-inline-checked-current-literal-count
-    (match args
-      [(Nil) 0]
-      [(One value) (opt-inline-checked-literal-note! caller-blocks 0 (& value))]
-      [(Two pair)
-        (+
-          (opt-inline-checked-literal-note! caller-blocks 0 (& pair.first))
-          (opt-inline-checked-literal-note! caller-blocks 1 (& pair.second)))]
-      [(or (Array _) (Sret _))
-        (match (ir.compiler-ir-call-args-slice args)
-          [(Some values)
-            (let
-              [acc : i64 0]
-              (for [i (iterator.range 0 (array-length values))]
-                (+=
-                  acc
-                  (opt-inline-checked-literal-note!
-                    caller-blocks
-                    i
-                    (& (array-ref values i)))))
-              acc)]
-          [(None) 0])])))
-
-(define (opt-inline-checked-literal-count-now) : i64
-  opt-inline-checked-current-literal-count)
+  [facts : (&mut (OptInlineContext budget))]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [args : (& args ir.CompilerIrCallArgs)]) : i64
+  (set! facts.literal-kinds 0)
+  (match args
+    [(Nil) 0]
+    [(One value) (opt-inline-checked-literal-note! facts blocks 0 value)]
+    [(Two pair)
+      (+
+        (opt-inline-checked-literal-note! facts blocks 0 (& pair.first))
+        (opt-inline-checked-literal-note! facts blocks 1 (& pair.second)))]
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (let
+            [count : i64 0]
+            [limit
+              (opt-inline-cost-min
+                (array-length values)
+                (opt-inline-checked-literal-max))]
+            (for [i (iterator.range 0 limit)]
+              (+=
+                count
+                (opt-inline-checked-literal-note!
+                  facts
+                  blocks
+                  i
+                  (& (array-ref values i)))))
+            count)]
+        [(None) 0])]))
 
 (define (opt-inline-trace-enabled?) : bool
   (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?)))
@@ -111794,8 +111659,9 @@
 ;; Bounded local literal-fold credit: uses the callee's frozen parameter-use
 ;; masks and the site's recorded constant arguments. Never runs O2/SCCP.
 (define (opt-inline-static-literal-fold-credit
-  [summary : (& OptInlineCalleeSummary)]) : i64
-  (if (<= opt-inline-checked-current-literal-count 0)
+  [summary : (& OptInlineCalleeSummary)]
+  [kinds : i64]) : i64
+  (if (= kinds 0)
     0
     (let
       [limit : i64
@@ -111805,7 +111671,7 @@
       [credit : i64 0]
       (for [slot (iterator.range 0 limit)]
         (let
-          [kind : i64 (array-ref opt-inline-checked-current-literals slot)]
+          [kind : i64 (opt-inline-literal-at kinds slot)]
           [bit : i64 (shl 1 slot)]
           (cond
             [(= kind 1)
@@ -112436,43 +112302,36 @@
   (shallow-loop-ok? bool)
   (caller-body (& caller ir.CompilerIrBlockList)))
 
-(define (opt-inline-caller-const-var?
-  [table : (& table OptInlineLiteralTable)]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [var : i64]) : bool
-  (and (>= var 0) (< var table.dense-cap) (array-ref table.const-ok var)))
-
 (define (opt-inline-caller-value-const?
-  [caller-blocks : (& ir.CompilerIrBlockList)]
+  [ctx : (&mut (OptInlineSpanSiteCtx caller walk budget))]
   [v : (& ir.CompilerIrValue)]) : bool
   (match v
     [(Var var)
-      (opt-inline-checked-literal-table-ensure! caller-blocks)
-      (match (& (array-ref opt-inline-checked-literal-table 0))
-        [(OptMaybeInlineLiteralTable.Some table)
-          (opt-inline-caller-const-var? table caller-blocks var)]
-        [_ false])]
+      (opt-inline-checked-literal-table-ensure! ctx.facts ctx.caller-body)
+      (match (& ctx.facts.literal-table)
+        [(Some table)
+          (and
+            (>= var 0)
+            (< var (array-length table.const-ok))
+            (array-ref table.const-ok var))]
+        [(Pending _) false])]
     [_ (opt-inline-value-constant? v)]))
 
 (define (opt-inline-caller-all-const-args?
-  [caller-blocks : (& ir.CompilerIrBlockList)]
+  [ctx : (&mut (OptInlineSpanSiteCtx caller walk budget))]
   [args : (& args ir.CompilerIrCallArgs)]) : bool
   (match args
     [(Nil) true]
-    [(One value) (opt-inline-caller-value-const? caller-blocks value)]
+    [(One value) (opt-inline-caller-value-const? ctx value)]
     [(Two pair)
       (and
-        (opt-inline-caller-value-const? caller-blocks (& pair.first))
-        (opt-inline-caller-value-const? caller-blocks (& pair.second)))]
+        (opt-inline-caller-value-const? ctx (& pair.first))
+        (opt-inline-caller-value-const? ctx (& pair.second)))]
     [(or (Array _) (Sret _))
       (match (ir.compiler-ir-call-args-slice args)
         [(Some values)
-          (for [i (iterator.range 0 (array-length values))]
-            (unless
-              (opt-inline-caller-value-const?
-                caller-blocks
-                (& (array-ref values i)))
-              (return false)))
+          (for [value values]
+            (unless (opt-inline-caller-value-const? ctx value) (return false)))
           true]
         [(None) true])]))
 
@@ -112532,7 +112391,7 @@
                 (not summary.has-bounds?)
                 (<= body-cost 24)
                 (opt-inline-pure-blocks? cblocks)
-                (opt-inline-caller-all-const-args? ctx.caller-body cargs))
+                (opt-inline-caller-all-const-args? ctx cargs))
               (and
                 (<= body-cost 3)
                 (= summary.call-count 1)
@@ -113014,15 +112873,14 @@
   (NoSitePlan)
   (SitePlan OptInlineSitePlan))
 
-(define (opt-inline-site-has-string-literal? [np : i64]) : bool
+(define (opt-inline-site-has-string-literal? [kinds : i64] [np : i64]) : bool
   (for [slot
     (iterator.range 0 (opt-inline-cost-min np (opt-inline-checked-literal-max)))]
-    (when
-      (>= (array-ref opt-inline-checked-current-literals slot) 2)
-      (return true)))
+    (when (>= (opt-inline-literal-at kinds slot) 2) (return true)))
   false)
 
 (define (opt-inline-band-copy-size-ok?
+  [args : (& ir.CompilerIrCallArgs)]
   [index : (& OptFunctionIndex)]
   [census : (& OptInlineCensus)]
   [facts : (&mut (OptInlineContext budget))]
@@ -113057,8 +112915,15 @@
               (or
                 (<= ctx.callee-instrs 32)
                 (and
-                  (> (opt-inline-checked-literal-count-now) 0)
-                  (opt-inline-site-has-string-literal? ctx.np))))))))))
+                  (>
+                    (opt-inline-checked-record-literals!
+                      facts
+                      ctx.caller-body
+                      args)
+                    0)
+                  (opt-inline-site-has-string-literal?
+                    facts.literal-kinds
+                    ctx.np))))))))))
 
 (define (opt-inline-multiblock-site-plan
   [callee-slot : i64]
@@ -113389,10 +113254,6 @@
                     hot-loop-leaf?
                     branch-chain?
                     single-site-absorb?)))]
-            [_literals : unit
-              (when
-                band-admits?
-                (opt-inline-checked-record-literals! site-ctx.caller-body cargs))]
             ;; The band owns a site only when it also clones it. A site the
             ;; band admits but its own copy-size check refuses is one the
             ;; static planner saw as unplanned and may have selected, so the
@@ -113401,6 +113262,7 @@
               (and
                 band-admits?
                 (opt-inline-band-copy-size-ok?
+                  cargs
                   index
                   census
                   site-ctx.facts
@@ -113555,6 +113417,7 @@
     c.has-alloc?))
 
 (define (opt-inline-short-descriptor?
+  [kinds : i64]
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [slot : i64]) : bool
@@ -113562,7 +113425,7 @@
     (>= slot 0)
     (< slot params.len)
     (< slot (opt-inline-checked-literal-max))
-    (= (array-ref opt-inline-checked-current-literals slot) 3)
+    (= (opt-inline-literal-at kinds slot) 3)
     (match (ir.compiler-ir-param-seq-borrow params slot)
       [(Param _ (Ref _ inner) id)
         (and
@@ -113576,6 +113439,7 @@
 ;; can expose a constant short length and fold a leaf's word loop. This is
 ;; only a price estimate. The normal pipeline proves every fold.
 (define (opt-inline-short-length-guard?
+  [kinds : i64]
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [body : (& ir.CompilerIrInstrSeq)]) : bool
@@ -113619,7 +113483,7 @@
                       (and
                         (<= _irty0.bits 1)
                         (= p ptr)
-                        (opt-inline-short-descriptor? bases params v))
+                        (opt-inline-short-descriptor? kinds bases params v))
                       (return true))]
                   [_ unit])
                 -1]
@@ -113645,7 +113509,12 @@
     (match callee
       [(Function _ params (Bool) _ (Array seq) _ _)
         (match (ir.compiler-ir-block-seq-borrow seq 0)
-          [(Block _ body) (opt-inline-short-length-guard? bases params body)])]
+          [(Block _ body)
+            (opt-inline-short-length-guard?
+              facts.literal-kinds
+              bases
+              params
+              body)])]
       [_ false])
     ;; Every call costs an instruction. Bound the whole candidate pool across
     ;; callee groups before ranking, including sites exposed on a rescan.
@@ -113833,10 +113702,12 @@
                                 (opt-inline-cold-guard-ok? (& summary) callee)
                                 (opt-inline-tiny-call-wrapper-summary?
                                   (& summary))))))
-                        (opt-inline-checked-record-literals! blocks cargs)
                         (let
                           [lit-count : i64
-                            (opt-inline-checked-literal-count-now)]
+                            (opt-inline-checked-record-literals!
+                              facts
+                              blocks
+                              cargs)]
                           (when
                             (or
                               (not tail-only?)
@@ -113931,7 +113802,8 @@
                                   (opt-inline-literal-credit-limit
                                     summary.instr-count)
                                   (opt-inline-static-literal-fold-credit
-                                    (& summary)))]
+                                    (& summary)
+                                    facts.literal-kinds))]
                               [profile
                                 (OptInlineSiteProfile
                                   facts.site.generation
@@ -115161,8 +115033,7 @@
     (when
       (= facts.site.generation 1)
       (set! facts.budget.initial-blocks caller-blocks))
-    (opt-inline-checked-literal-table-reset!)
-    (opt-inline-checked-literal-table-arm! vars)
+    (set! facts.literal-table (OptMaybeInlineLiteralTable.Pending vars))
     (opt-function-addr-taken-invalidate!)
     (let
       [block-mb : (__tl_dyn-array bool) (__tl_make-array bool caller-blocks)]
@@ -115190,7 +115061,8 @@
       [_instr-count : i64
         (opt-inline-caller-facts-instr-count (&mut facts) (& blocks))]
       [_cold : bool (opt-inline-current-site-cold? (&mut facts) (& blocks))]
-      [_literals : unit (opt-inline-checked-literal-table-ensure! (& blocks))]
+      [_literals : unit
+        (opt-inline-checked-literal-table-ensure! (&mut facts) (& blocks))]
       [_addr-taken : unit (opt-addr-taken-refresh! vars (& blocks))]
       [first-site : i64
         (match resume
@@ -115845,7 +115717,6 @@
               (opt-inline-callee-summary-refresh!
                 slot
                 (& (array-ref index.values slot))))])
-        (opt-inline-checked-literal-table-reset!)
         (arena.rewind-safe! phase)
         ;; The slot's caller phase is complete: its body is placed and
         ;; published, its spans escaped and its scratch rewound. Only now may
@@ -116358,7 +116229,6 @@
           (opt-inline-restore! index census slot true))
         (return out))
       (unless fits? (opt-inline-restore! index census slot false))
-      (opt-inline-checked-literal-table-reset!)
       (opt-inline-caller
         pools
         bases

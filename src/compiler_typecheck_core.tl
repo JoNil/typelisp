@@ -105065,6 +105065,8 @@
 
 (defstruct TcGlobalBorrowQuery
   (global i64)
+  ;; Whether the borrow is mutable: a read of the global conflicts too.
+  (exclusive? bool)
   (callee i64)
   (root i64)
   (primary TcMaybeAstSourceSpan)
@@ -111537,6 +111539,7 @@
 (define (tc-global-effect-defer-query!
   [state : (MutPtr TcGlobalCallEffects)]
   [global : i64]
+  [exclusive? : bool]
   [callee : i64]
   [root : i64]
   [primary : TcMaybeAstSourceSpan]
@@ -111561,6 +111564,7 @@
           (tc-global-effect-query-pending?
             state
             global
+            exclusive?
             callee
             root
             (& primary)
@@ -111580,6 +111584,7 @@
             (array-ref cell 0)
             (TcGlobalBorrowQuery
               global
+              exclusive?
               callee
               root
               primary
@@ -111602,6 +111607,7 @@
 (define (tc-global-effect-query-pending?
   [state : (MutPtr TcGlobalCallEffects)]
   [global : i64]
+  [exclusive? : bool]
   [callee : i64]
   [root : i64]
   [primary : (& primary TcMaybeAstSourceSpan)]
@@ -111619,6 +111625,7 @@
         (when
           (and
             (= query.global global)
+            (or query.exclusive? (not exclusive?))
             (= query.callee callee)
             (= query.root root)
             (tc-maybe-span-eq? (& query.primary) primary)
@@ -117286,11 +117293,21 @@
                     (when
                       (!= epoch query.epoch)
                       (let
-                        [path : effect_words.Vec
+                        [written : effect_words.Vec
                           (tc-global-effect-witness!
                             state
                             query.callee
                             query.global)]
+                        [key : i64
+                          (if (and
+                            query.exclusive?
+                            (= (effect_words.len (& written)) 0))
+                            (tc-global-effect-safe-read-key
+                              graph.indirect
+                              query.global)
+                            query.global)]
+                        [path : effect_words.Vec
+                          (tc-global-effect-witness! state query.callee key)]
                         (when
                           (> (effect_words.len (& path)) 0)
                           (let
@@ -117298,7 +117315,7 @@
                               (tc-global-effect-message
                                 ctx
                                 query.root
-                                query.global
+                                key
                                 (& path))]
                             [rich : String
                               (match query.primary
@@ -154222,9 +154239,9 @@
 
 ;; The entries keyed `key` (a call, class or owner) with effect-graph node
 ;; `callee` (none when negative): each global the callee may assign, or may
-;; still be found to while the graph grows (a probe), then each it may read
-;; outside `unsafe` (a safe-read key, #11464). Each lane takes one column: the
-;; key, global binder, callee, global node and pending flag.
+;; still be found to assign or read while the graph grows (a probe), then each it
+;; may read outside `unsafe` (a safe-read key, #11464). Each lane takes one
+;; column: the key, global binder, callee, global node and pending flag.
 (define (tc-selected-global-writes-add!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -154267,7 +154284,7 @@
                 (& (tc-global-effect-witness! state callee node)))
               0)]
           (when
-            (or known? open? (and growing? (< index count)))
+            (or known? (and (or open? growing?) (< index count)))
             (__tl_array-push! keys key)
             (__tl_array-push! entry-binders (array-ref binders global))
             (__tl_array-push! callees callee)
@@ -154568,6 +154585,7 @@
           (tc-global-effect-defer-query!
             state
             (array-ref deferred.globals index)
+            (array-ref deferred.exclusive? index)
             (array-ref deferred.callees index)
             name
             (Some
