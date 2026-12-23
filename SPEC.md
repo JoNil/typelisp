@@ -9110,7 +9110,11 @@ owned by a lexical region.
 
 Each binding has the form `[name init-expr cleanup-fn]`.
 
-- `init-expr` is evaluated and bound to `name`.
+- `init-expr` is evaluated and bound to `name`, as in `let`: `name` owns a copy
+  of a `Copy` value, or the value itself when it is moved. Writing `name` never
+  changes the place the value was read from, and writing that place never
+  changes `name`. The cleanup function receives the value `name` holds when the
+  scope ends.
 - `cleanup-fn` must name or evaluate to a function of type `(-> T unit)`, where
   `T` is the type of `name`. If it is an expression, it is evaluated after
   `init-expr` succeeds and before the next binding begins.

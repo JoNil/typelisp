@@ -14613,16 +14613,17 @@
 ;;     under the written-roots proof (`lower-bind-owned-pattern-name`) or get
 ;;     their own fresh root.
 ;;   * Moving a value hands its storage to a new owner, which may write it by
-;;     another name: a `let` that adopts it, the callee of a by-value argument,
-;;     a `for` over an owned array or a borrowed temporary. No written-name
-;;     proof sees that write. So a root is `lent` from the moment a Copy value
-;;     read out of it stays in place, as a binding or as an operand waiting for
-;;     later ones (`lower-state-storage-lend!`), and a move out of a lent root
-;;     takes a copy instead of the storage (`lower-storage-lent-move?`). A
-;;     value that shares storage is bound before the move is lowered: a name
-;;     that outlives one trip of a loop is bound outside the loop, and a value
-;;     moved inside a loop body belongs to that trip. A move itself never lends:
-;;     its source is dead, so the storage still has one reader.
+;;     another name: a `let` or `with` that adopts it, the callee of a by-value
+;;     argument, a `for` over an owned array or a borrowed temporary. No
+;;     written-name proof sees that write. So a root is `lent` from the moment
+;;     a Copy value read out of it stays in place, as a binding or as an operand
+;;     waiting for later ones (`lower-state-storage-lend!`), and a move out of a
+;;     lent root takes a copy instead of the storage
+;;     (`lower-storage-lent-move?`). A value that shares storage is bound before
+;;     the move is lowered: a name that outlives one trip of a loop is bound
+;;     outside the loop, and a value moved inside a loop body belongs to that
+;;     trip. A move itself never lends: its source is dead, so the storage still
+;;     has one reader.
 (define lower-storage-kind-fresh : i64
   1)
 (define lower-storage-kind-param : i64
@@ -14906,6 +14907,30 @@
         (when
           (>= min-r 0)
           (lower-state-storage-raw-view-note-kind! s var-id (- 0 (+ min-r 1))))))))
+
+;; Whether `root` is fresh storage made since `mark` that a new binding may take
+;; as its own: no binding in `env`, the names that outlive the expression that
+;; made it, holds it. An assignment inside that expression gives an outer local
+;; a new home too (`lower-local-assignment-rebind?`), and that home stays the
+;; outer local's whichever inner name its value was read through.
+;; The root's name answers this, not the roots `env`'s variables have now: an
+;; assignment in a branch moves its local's root on the other path too. A home
+;; given by an assignment keeps the local's name while that is bound: a binding
+;; names only an unshared root, or a moved value's whose owner is never written
+;; (`let`; a `with` checks only its own scope and leaves the name). Or its local
+;; has no root to read it through.
+(define (lower-fresh-root-unshared?
+  [s : LowerState]
+  [env : (& sym_i64_env.SymI64Env)]
+  [root : i64]
+  [mark : i64]) : bool
+  (if (or
+    (< root mark)
+    (!= (lower-state-storage-root-kind s root) lower-storage-kind-fresh))
+    false
+    (let
+      [owner : i64 (lower-state-storage-root-name s root)]
+      (or (< owner 0) (not (sym_i64_env.sym-i64-contains-id env owner))))))
 
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
@@ -18898,9 +18923,11 @@
       (lower-copy-bytes s dst 0 src 0 sz)
       (lower-emit-memcpy s (deref dst) 0 src 0 sz))))
 
-;; Rebind a non-loop local to fresh RHS storage when raw-address-free.
+;; Rebind a non-loop local to fresh RHS storage when raw-address-free, unless
+;; the RHS gave that storage to another local.
 (define (lower-local-assignment-rebind?
   [state : LowerState]
+  [env : (& sym_i64_env.SymI64Env)]
   [value-id : i64]
   [value : (& ir.CompilerIrValue)]
   [rhs-mark : i64]) : bool
@@ -18910,7 +18937,11 @@
     (and
       (compiler-lower-function-state-raw-address-free? function-state)
       (not (compiler-lower-function-state-set-in-loop? function-state value-id))
-      (>= (lower-fresh-root-min state value true) rhs-mark))))
+      (lower-fresh-root-unshared?
+        state
+        env
+        (lower-fresh-root-min state value true)
+        rhs-mark))))
 
 (define (lower-local-assignment-direct?
   [ctx : tc_core.TcContext]
@@ -24992,10 +25023,29 @@
                     allocated
                     scope.env
                     cleanup-name-id)]
-                (Ok
-                  (lower-state-emit
-                    allocated
-                    (ir.ir-call var-id call-name (One (Var resource-id)) (Unit)))))])))
+                [resource-ty : ast.AstType
+                  (match (tc_core.tc-lookup-id scope.type-env hidden-name-id)
+                    [(Ok ty) ty]
+                    [(Err message) (return (Err (lower-err message)))])]
+                (match (lower-internal-call-args
+                  scope.ctx
+                  (lower-state-mode allocated)
+                  allocated
+                  (ir.compiler-ir-value-seq1 (Var resource-id))
+                  (ast.ast-type-cons
+                    (& resource-ty)
+                    (& (ast.ast-type-list-new)))
+                  -1)
+                  [(Ok args-state args)
+                    (Ok
+                      (lower-state-emit
+                        args-state
+                        (ir.ir-call
+                          var-id
+                          call-name
+                          (ir.compiler-ir-call-args-from-seq (& args))
+                          (Unit))))]
+                  [(Err message) (Err message)]))])))
       (Err (lower-err "lower: missing resource cleanup binding")))))
 
 (define (lower-emit-cleanup-call-if-live
@@ -26915,12 +26965,16 @@
         capacity
         (and (>= root 0) (< root capacity))))))
 
+;; Whether evaluating `expr-id` may write the local `root`. `moved?` says its
+;; value has been moved out: a `with` inside then cannot take over the storage
+;; and write it by another name before a write of `root` refills it.
 (define (lower-snapshot-writes-root?
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
   [expr-id : i64]
   [root : i64]
-  [budget : (&mut budget i64)]) : bool
+  [budget : (&mut budget i64)]
+  [moved? : bool]) : bool
   (if (< expr-id 0)
     false
     (if (<= (deref budget) 0)
@@ -26935,7 +26989,13 @@
             [(ast.AstExpr.Set name value)
               (or
                 (lower-snapshot-name-may-denote-root? ctx type-env name root)
-                (lower-snapshot-writes-root? ctx type-env value root budget))]
+                (lower-snapshot-writes-root?
+                  ctx
+                  type-env
+                  value
+                  root
+                  budget
+                  moved?))]
             [(or (ast.AstExpr.Replace place-box _)
                  (ast.AstExpr.StructSet place-box _ _)
                  (ast.AstExpr.ArraySet place-box _ _)
@@ -26952,33 +27012,51 @@
                   (ast.ast-expr-ref-child-ids (& expr))
                   0
                   root
-                  budget))]
+                  budget
+                  moved?))]
             [(ast.AstExpr.PtrRead p)
               (lower-snapshot-writes-root?
                 ctx
                 type-env
                 (lower-ptr-read-target (& ctx) p)
                 root
-                budget)]
+                budget
+                moved?)]
             [(ast.AstExpr.ArrayData p)
               (or
                 (and
                   (not (lower-array-data-no-local-address? (& ctx) p))
                   (lower-snapshot-place-roots-at? ctx type-env p root))
-                (lower-snapshot-writes-root? ctx type-env p root budget))]
+                (lower-snapshot-writes-root? ctx type-env p root budget moved?))]
             [(ast.AstExpr.Borrow mutable? _ place-box)
               (or
                 (and
                   mutable?
                   (lower-snapshot-place-roots-at? ctx type-env place-box root))
-                (lower-snapshot-writes-root? ctx type-env place-box root budget))]
+                (lower-snapshot-writes-root?
+                  ctx
+                  type-env
+                  place-box
+                  root
+                  budget
+                  moved?))]
             ;; Forms that bind or update state through payload fields other
             ;; than expression children are not decomposed.
             [(ast.AstExpr.Foreach _) true]
             [(ast.AstExpr.SpmdReduce _) true]
             [(ast.AstExpr.SpmdScan _) true]
             [(ast.AstExpr.SpmdCompact _) true]
-            [(ast.AstExpr.WithResource _) true]
+            [(ast.AstExpr.WithResource _)
+              (or
+                (not moved?)
+                (lower-snapshot-writes-root-children?
+                  ctx
+                  type-env
+                  (ast.ast-expr-ref-child-ids (& expr))
+                  0
+                  root
+                  budget
+                  moved?))]
             ;; A `for` over an owned array (`ForOwnedState`, `ForOwnedStep`)
             ;; assigns only its hidden state.
             [_
@@ -26988,7 +27066,8 @@
                 (ast.ast-expr-child-ids expr)
                 0
                 root
-                budget)]))))))
+                budget
+                moved?)]))))))
 
 ;; Whether the place at `place-box` is storage of `root`: a name that may
 ;; denote it, through inline projections. A place reached through a
@@ -27017,7 +27096,8 @@
   [children : ast.AstExprList]
   [index : i64]
   [root : i64]
-  [budget : (&mut budget i64)]) : bool
+  [budget : (&mut budget i64)]
+  [moved? : bool]) : bool
   (if (>= index children.len)
     false
     (or
@@ -27026,14 +27106,16 @@
         type-env
         (ast.ast-expr-list-get (& children) index -1)
         root
-        budget)
+        budget
+        moved?)
       (lower-snapshot-writes-root-children?
         ctx
         type-env
         children
         (+ index 1)
         root
-        budget))))
+        budget
+        moved?))))
 
 ;; A by-value operand whose storage is its own binding's: a local variable, or
 ;; field / tuple-component / fixed-array-element projections of one. A dotted
@@ -27245,7 +27327,8 @@
   [args : (& args ast.AstExprList)]
   [index : i64]
   [root : i64]
-  [budget : (&mut budget i64)]) : bool
+  [budget : (&mut budget i64)]
+  [moved? : bool]) : bool
   (if (>= index args.len)
     false
     (or
@@ -27254,14 +27337,16 @@
         type-env
         (ast.ast-expr-list-get args index -1)
         root
-        budget)
+        budget
+        moved?)
       (lower-snapshot-later-write-root?
         ctx
         type-env
         args
         (+ index 1)
         root
-        budget))))
+        budget
+        moved?))))
 
 ;; --- Written roots (#8449) ------------------------------------------------
 ;; The set of names a function body may write through: every name mentioned in
@@ -27882,7 +27967,8 @@
             scope.type-env
             later
             root
-            (&mut mention-budget)))))))
+            (&mut mention-budget)
+            false))))))
 
 ;; True when operand `index` must be snapshotted before later operands run.
 (define (lower-argument-snapshot-needed?
@@ -27919,7 +28005,8 @@
               args
               (+ index 1)
               root
-              (&mut mention-budget))))))))
+              (&mut mention-budget)
+              false)))))))
 
 (define (lower-call-arg-normal-basic
   [scope : LowerExprScope]
@@ -28610,10 +28697,12 @@
 
 ;; What the operands are for. A tail call's callee runs after this frame is
 ;; gone, so a copy in the frame would be gone too. `lower-tail-call-unsafe-args?`
-;; has admitted a memory-class operand only as the bare name of an unwritten
-;; by-value parameter: its incoming storage is passed on, lent or not, because
-;; no read of this activation is left. This holds for the operands themselves;
-;; a call nested in one has a mode of its own.
+;; has admitted a memory-class operand only as the bare name of a by-value
+;; parameter: its incoming storage is passed on, lent or not, because no read of
+;; this activation is left. A move-only parameter may have been written; if that
+;; left an address into this frame in reach of the call, the backend's
+;; `compiler-ir-blocks-expose-frame-at?` makes it an ordinary call. This holds
+;; for the operands themselves; a call nested in one has a mode of its own.
 (defenum LowerSnapshotMode
   (Call)
   (TailCall)
@@ -31044,6 +31133,8 @@
       [(Expr source-state value ty)
         (let
           [owner : i64 (lower-value-storage-owner source-state (& value))]
+          [read-from : i64
+            (lower-snapshot-owned-local-root scope source-state source-id)]
           [budget : i64 lower-snapshot-scan-budget]
           (if (lower-hidden-owner-keeps-storage!
             scope.ctx
@@ -31053,12 +31144,19 @@
             mark
             (and
               (>= owner 0)
-              (lower-snapshot-writes-root?
-                scope.ctx
-                scope.type-env
-                body-id
-                owner
-                (&mut budget)))
+              ;; Read from another name (a view of the owner), the storage may
+              ;; be written by that name, which a scan for the owner misses.
+              (if (= read-from owner)
+                (lower-snapshot-writes-root?
+                  scope.ctx
+                  scope.type-env
+                  body-id
+                  owner
+                  (&mut budget)
+                  false)
+                (compiler-lower-function-state-name-written?
+                  (lower-state-function-state source-state)
+                  owner)))
             false)
             (Ok (Expr source-state value ty))
             (lower-local-storage-value scope.ctx source-state value (& ty))))])))
@@ -32905,6 +33003,7 @@
                                           id))
                                       (lower-local-assignment-rebind?
                                         assign-state
+                                        (& scope.env)
                                         value-box
                                         (& assign-ir)
                                         rhs-mark))
@@ -32915,16 +33014,25 @@
                                       ;; unless a pending store place
                                       ;; still points into the old home.
                                       (begin
-                                        (lower-state-storage-derive!
-                                          assign-state
-                                          id
-                                          (& assign-ir))
-                                        (lower-state-storage-root-name-note!
-                                          assign-state
-                                          (lower-state-storage-root
+                                        ;; A local in storage it does not
+                                        ;; own (a `with` over a moved value)
+                                        ;; gets no root: on a path without
+                                        ;; this assignment it is still there.
+                                        (when
+                                          (lower-state-storage-owned-by?
                                             assign-state
-                                            id)
-                                          name-id)
+                                            id
+                                            name-id)
+                                          (lower-state-storage-derive!
+                                            assign-state
+                                            id
+                                            (& assign-ir))
+                                          (lower-state-storage-root-name-note!
+                                            assign-state
+                                            (lower-state-storage-root
+                                              assign-state
+                                              id)
+                                            name-id))
                                         (lower-state-emit-at-id
                                           scope.ctx
                                           assign-state
@@ -45479,14 +45587,16 @@
                 type-env
                 first-later
                 name
-                (&mut budget)))
+                (&mut budget)
+                false))
             (not
               (lower-snapshot-writes-root?
                 ctx
                 type-env
                 second-later
                 name
-                (&mut budget)))))]
+                (&mut budget)
+                false))))]
       [_ false])))
 
 ;; The place of a stable local (`lower-struct-set-stable-local?`): its own
@@ -46268,7 +46378,8 @@
 ;; storage instead of copying it (move elision): the graph has checked that the
 ;; moved binding is never read again, and the written-roots scan shows it is
 ;; never reassigned, so no other name reaches that storage afterwards, unless an
-;; earlier Copy read still uses it (`lower-storage-lent-move?`). A raw
+;; earlier Copy read still uses it (`lower-storage-lent-move?`). A view's
+;; storage is another binding's, whose name must not be written either. A raw
 ;; address escaping the body could still reach it, so the body must have none.
 ;; A parameter's incoming storage (a `param` root) never qualifies: a by-value
 ;; aggregate arrives as the address of its caller's argument, which may be a
@@ -46287,14 +46398,70 @@
       (lower-state-function-state state)]
     [root : i64 (lower-state-storage-root state var-id)]
     (and
-      (>= root 0)
-      (!= (lower-state-storage-root-kind state root) lower-storage-kind-param)
-      (not (lower-storage-lent-move? ctx state root init-ty))
-      (not (lower-type-copyable-borrowed? ctx init-ty))
-      (compiler-lower-function-state-raw-address-free? function-state)
+      (lower-moved-storage-adoptable? ctx state init-ty root)
       (>= source 0)
       (not (tc_core.tc-dotted-place-name-id? ctx type-env source))
-      (not (compiler-lower-function-state-name-written? function-state source)))))
+      (not (compiler-lower-function-state-name-written? function-state source))
+      (let
+        [owner : i64 (lower-state-storage-root-name state root)]
+        (or
+          (< owner 0)
+          (not
+            (compiler-lower-function-state-name-written? function-state owner)))))))
+
+;; What `let` and `with` both ask of a moved value's storage `root` before the
+;; new binding takes it over. Each then shows that nothing writes it by the old
+;; name while the binding lives.
+(define (lower-moved-storage-adoptable?
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [ty : (& ast.AstType)]
+  [root : i64]) : bool
+  (and
+    (>= root 0)
+    (!= (lower-state-storage-root-kind state root) lower-storage-kind-param)
+    (not (lower-storage-lent-move? ctx state root ty))
+    (not (lower-type-copyable-borrowed? ctx ty))
+    (lower-state-raw-address-free? state)))
+
+;; Whether a `let` or `with` binding `name` holds its initializer's value where
+;; that value already is, whatever its type. Otherwise the binding needs storage
+;; of its own, unless it takes over a moved value's.
+(define (lower-binding-keeps-storage!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  ;; The bindings around the initializer.
+  [env : (& sym_i64_env.SymI64Env)]
+  [name : i64]
+  [init-id : i64]
+  ;; The first variable the initializer could have made.
+  [init-mark : i64]
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : bool
+  (or
+    ;; A mutable view is the viewed storage (SPEC: views read through a
+    ;; reference): its writes must land there, so the binding shares that
+    ;; storage and never owns it.
+    (lower-mutable-view-init? ctx init-id)
+    ;; An initializer whose value points into fresh storage reserved while
+    ;; lowering this very initializer cannot be reached by any other live
+    ;; binding, unless the initializer assigned that storage to one from around
+    ;; it: bindings made inside the initializer are out of scope, and borrows
+    ;; cannot outlive them. The new binding adopts that storage as its home. A
+    ;; named root additionally needs a body without escaping raw addresses, since
+    ;; a raw pointer taken from its (now dead) binding could otherwise still
+    ;; write it.
+    (let
+      [root : i64 (lower-state-storage-root state var-id)]
+      (and
+        (lower-fresh-root-unshared? state env root init-mark)
+        (or
+          (< (lower-state-storage-root-name state root) 0)
+          (lower-state-raw-address-free? state))))
+    ;; Existing storage no one writes: the binding may share it under the same
+    ;; proof as a pattern binding. It does not become the storage's owner, and
+    ;; a Copy value lends the storage.
+    (lower-binding-shares-storage! ctx state name var-id ty)))
 
 ;; --- binding alias proof (#7900) -----------------------------------------------
 ;; A let binding of a memory-class value read from existing storage may share
@@ -46907,44 +47074,20 @@
             [(No) (lower-expr-id expr-scope state init-id)])))]
     (match lowered
       [(LowerExpr.Expr init-state init-value init-ty)
-        ;; An initializer whose value points into fresh storage reserved
-        ;; while lowering this very initializer cannot be reached by any
-        ;; other live binding: bindings made inside the initializer are out
-        ;; of scope, and borrows cannot outlive them. The new binding adopts
-        ;; that storage as its home. A named root additionally needs a body
-        ;; without escaping raw addresses, since a raw pointer taken from its
-        ;; (now dead) binding could otherwise still write it. Any other value
+        ;; A value in storage the binding may keep stays there; any other
         ;; may name live storage and is copied.
         (match (& init-value)
           [(ir.CompilerIrValue.Var id)
             (cond
-              ;; A mutable view is the viewed storage (SPEC: views read
-              ;; through a reference): its writes must land there, so the
-              ;; binding shares that storage and never owns it.
-              [(lower-mutable-view-init? ctx init-id)
-                (ResultLowerExpr.Ok
-                  (LowerExpr.Expr init-state init-value init-ty))]
-              [(or
-                  (let
-                    [root : i64 (lower-state-storage-root init-state id)]
-                    (and
-                      (>= root init-mark)
-                      (=
-                        (lower-state-storage-root-kind init-state root)
-                        lower-storage-kind-fresh)
-                      (or
-                        (< (lower-state-storage-root-name init-state root) 0)
-                        (compiler-lower-function-state-raw-address-free?
-                          (lower-state-function-state init-state)))))
-                  ;; Existing storage no one writes: the binding may share it
-                  ;; under the same proof as a pattern binding. It does not
-                  ;; become the storage's owner.
-                  (lower-binding-shares-storage!
-                    ctx
-                    init-state
-                    name
-                    id
-                    (& init-ty)))
+              [(lower-binding-keeps-storage!
+                  ctx
+                  init-state
+                  (& env)
+                  name
+                  init-id
+                  init-mark
+                  id
+                  (& init-ty))
                 (ResultLowerExpr.Ok
                   (LowerExpr.Expr init-state init-value init-ty))]
               [(lower-let-may-adopt-moved-storage?
@@ -47281,11 +47424,11 @@
                               [(ir.CompilerIrValue.Var init-var)
                                 (lower-state-storage-root allocated init-var)]
                               [_ -1])]
-                          (if (and
-                            (>= root init-mark)
-                            (=
-                              (lower-state-storage-root-kind allocated root)
-                              lower-storage-kind-fresh))
+                          (if (lower-fresh-root-unshared?
+                            allocated
+                            (& scope.env)
+                            root
+                            init-mark)
                             (begin
                               (lower-state-storage-derive!
                                 allocated
@@ -47344,8 +47487,97 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [bindings : ast.AstResourceBindingList]
+  [body : (& ast.AstExprList)]
   [cleanups : LowerCleanupStack]) : ResultLowerResourceBindings
-  (lower-resource-bindings-at scope state (& bindings) cleanups 0))
+  (lower-resource-bindings-at scope state (& bindings) body cleanups 0))
+
+;; Whether a later binding of a `with` (from `index` on) or its body may write
+;; the storage the local `owner` names.
+(define (lower-resource-scope-writes?
+  [scope : LowerExprScope]
+  [bindings : (& ast.AstResourceBindingList)]
+  [index : i64]
+  [body : (& ast.AstExprList)]
+  [owner : i64]) : bool
+  (let
+    [budget : i64 lower-snapshot-scan-budget]
+    (for [at
+      (iterator.range index (ast.ast-resource-binding-list-len bindings))]
+      (match (ast.ast-resource-binding-list-get
+        bindings
+        at
+        (ast.ast-resource-binding-fallback))
+        [(Binding _ init _ _)
+          (when
+            (lower-snapshot-writes-root?
+              scope.ctx
+              scope.type-env
+              init
+              owner
+              (&mut budget)
+              true)
+            (return true))]))
+    (lower-snapshot-later-write-root?
+      scope.ctx
+      scope.type-env
+      body
+      0
+      owner
+      (&mut budget)
+      true)))
+
+;; The value of a `with` binding's initializer, in storage of its own as a `let`
+;; binding's is, so that writing the name never reaches the initializer's source
+;; and writing the source never reaches the owner that the cleanup reads. A
+;; moved value stays in the storage it was moved from unless the scope may give
+;; that storage a new value. (The written names cannot tell: they count every
+;; name a `with` mentions.)
+(define (lower-resource-init
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [init-id : i64]
+  [ty : (& ast.AstType)]
+  ;; The binding's scope: the later bindings from `next-index` on, then `body`.
+  [bindings : (& ast.AstResourceBindingList)]
+  [next-index : i64]
+  [body : (& ast.AstExprList)]) : ResultLowerExpr
+  (let
+    [init-mark : i64 (lower-state-next-var state)]
+    (match (try (lower-expr-expected-id scope state init-id ty init-id))
+      [(Expr init-state value init-ty)
+        (if (match (& value)
+          [(Var id)
+            (or
+              (lower-binding-keeps-storage!
+                scope.ctx
+                init-state
+                (& scope.env)
+                name
+                init-id
+                init-mark
+                id
+                (& init-ty))
+              ;; A branch whose arms each made a temporary.
+              (>= (lower-fresh-root-min init-state (& value) false) init-mark)
+              (let
+                [root : i64 (lower-state-storage-root init-state id)]
+                (and
+                  (lower-moved-storage-adoptable?
+                    scope.ctx
+                    init-state
+                    (& init-ty)
+                    root)
+                  (not
+                    (lower-resource-scope-writes?
+                      scope
+                      bindings
+                      next-index
+                      body
+                      (lower-state-storage-root-name init-state root))))))]
+          [_ false])
+          (Ok (Expr init-state value init-ty))
+          (lower-local-storage-value scope.ctx init-state value (& init-ty)))])))
 
 (define (lower-resource-cleanup-binding
   [scope : LowerExprScope]
@@ -47398,6 +47630,7 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [bindings : (& bindings ast.AstResourceBindingList)]
+  [body : (& ast.AstExprList)]
   [cleanups : LowerCleanupStack]
   [index : i64]) : ResultLowerResourceBindings
   (if (>= index (ast.ast-resource-binding-list-len bindings))
@@ -47416,12 +47649,15 @@
             (& cleanup))
             [(Ok expected-init-ty)
               (match (try
-                (lower-expr-expected-id
+                (lower-resource-init
                   scope
                   state
+                  name
                   init-box
                   (& (tc_core.tc-type-without-regions expected-init-ty))
-                  init-box))
+                  bindings
+                  (+ index 1)
+                  body))
                 [(Expr init-state init-value init-ty)
                   ;; A diverging initializer is an exit: its owner is never
                   ;; initialized, and what follows it is unreachable (as
@@ -47522,6 +47758,7 @@
                                                 (Bool true)
                                                 (Bool)))
                                             bindings
+                                            body
                                             (lower-cleanup-stack-push-move-aware
                                               cleanups
                                               hidden-name-id
@@ -47539,6 +47776,7 @@
                                           effective-cleanup-id))
                                       bound-state
                                       bindings
+                                      body
                                       (lower-cleanup-stack-push
                                         cleanups
                                         hidden-name-id
@@ -47571,7 +47809,12 @@
   [expected : ast.AstMaybeType]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match (try
-    (lower-resource-bindings scope state bindings (lower-cleanup-stack-empty)))
+    (lower-resource-bindings
+      scope
+      state
+      bindings
+      (& body)
+      (lower-cleanup-stack-empty)))
     [(LowerResourceBindings.Bindings
         binding-state
         body-env
@@ -53423,7 +53666,8 @@
                   (lower-spmd-scope-type-env s)
                   log.root
                   name
-                  (&mut budget)))
+                  (&mut budget)
+                  false))
                 lower-spmd-any
                 local))))]
       [(SpmdShuffle _ _) (set! log.gang 2)]
@@ -67494,7 +67738,13 @@
             (= (lower-state-pattern-place s id) 0)
             (not (lower-state-address-taken-var? s id))
             (not
-              (lower-snapshot-writes-root? ctx type-env site name (&mut budget))))))]
+              (lower-snapshot-writes-root?
+                ctx
+                type-env
+                site
+                name
+                (&mut budget)
+                false)))))]
     [(Let binding-box)
       (match binding-box
         [(Let bindings body)
