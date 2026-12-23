@@ -22924,10 +22924,14 @@
           [(Expr load-state loaded _) (Ok (Expr load-state loaded ty))])])
     (Ok (Expr state (Var local-id) ty))))
 
-(define (lower-disarm-move-aware-resource-name
+;; Set the liveness flag of move-aware owner `name-id`: clear where it moves
+;; out whole as a call argument, set where a new value is stored into it.
+;; Nothing for any other name.
+(define (lower-mark-move-aware-resource
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]) : LowerState
+  [name-id : i64]
+  [live? : bool]) : LowerState
   (let
     [local-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
@@ -22944,17 +22948,30 @@
               (lower-cleanup-live-name-id state local-id))
             (csym.compiler-symbols-missing-handle))]
         (if (csym.compiler-symbols-handle-found? live-id)
-          (lower-state-emit state (Mov live-id (Bool false) (Bool)))
+          (lower-state-emit state (Mov live-id (Bool live?) (Bool)))
           state)))))
 
+;; A call argument that names a move-aware owner moves it out whole. The
+;; checker must allow a whole move at just these arguments: keep this in step
+;; with `item-argument` in `normalize-argument!`
+;; (src/compiler_ownership_normalize.tl), where macro expansions and
+;; annotations of the name are the same read. That also counts the operand of
+;; `box` and of `array`, which clears no flag here: typing already rejects an
+;; owner there ("cannot store cleanup-required resource in ordinary
+;; aggregate").
 (define (lower-disarm-move-aware-resource-expr
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
   [expr : (& expr ast.AstExpr)]) : LowerState
   (let
     [uview (ast.ast-expr-unspan-view expr)]
     (match (ast.ast-expr-unspan-view-ref (& uview))
-      [(Var name) (lower-disarm-move-aware-resource-name state env name)]
+      [(Var name) (lower-mark-move-aware-resource state scope.env name false)]
+      [(Ann inner _)
+        (lower-disarm-move-aware-resource-expr
+          scope
+          state
+          (& (lower-context-expr-get scope.ctx inner)))]
       [_ state])))
 
 (define (lower-c-function-type? [ty : (& ast.AstType)]) : bool
@@ -27985,7 +28002,7 @@
   [arg-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [disarmed-state : LowerState
-      (lower-disarm-move-aware-resource-expr state scope.env effective-arg)]
+      (lower-disarm-move-aware-resource-expr scope state effective-arg)]
     (when
       (match arg-ty
         [(or (Ref _ inner) (MutRef _ inner))
@@ -32867,6 +32884,15 @@
                                   (lower-state-invalidate-tail-storage
                                     assign-value-state)
                                   assign-value-state)]
+                              ;; Whatever its type: a macro may give any type a scope
+                              ;; cleanup.
+                              (set!
+                                assign-state
+                                (lower-mark-move-aware-resource
+                                  assign-state
+                                  scope.env
+                                  name-id
+                                  true))
                               (ResultLowerExpr.Ok
                                 (LowerExpr.Expr
                                   (if (lower-inline-aggregate-abi-copy-needed?
