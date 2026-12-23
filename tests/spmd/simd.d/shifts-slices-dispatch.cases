@@ -126,65 +126,68 @@ match call (\.L_tl_abort_)?tl_shift_abort
 contains kortest
 match %zmm[0-9]+|%k[0-7]
 
-# Byte shifts widen to dwords, shift, and pack back inside the gang.
+# Byte and word shifts take the lanes of a dword (AVX2) or a word (AVX-512) one
+# position after the other, in place: no widening, packing or lane crossing. The
+# loop only branches to the trap, whose call is out of the way.
 case byte-shift
 source tests/spmd/byte_shift_value_types.tl
 mode avx2 avx512
 in fn _tl_byte_shift_value_types_run_direct_i8
 narrow ranges:foreach_avx2_body~foreach_tail_header
-contains vpmovsxbd
+match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shr)b[[:space:]]
+not-match vpackusdw|vperm|vpmov[sz]x
+if-mode avx2
 contains vpsllvd
 contains vpsravd
-contains vpackusdw
-contains vpackuswb
-contains vpermd
-match call (\.L_tl_abort_)?tl_shift_abort
-not-match ^[[:space:]]+(salb|sarb|shrb)[[:space:]]
+else
+contains vpsllvw
+contains vpsravw
+end-if
 in fn _tl_byte_shift_value_types_run_direct_u8
 narrow ranges:foreach_avx2_body~foreach_tail_header
-contains vpmovzxbd
+match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shr)b[[:space:]]
+not-match vpackusdw|vperm|vpmov[sz]x
+if-mode avx2
 contains vpsllvd
 contains vpsrlvd
-contains vpackusdw
-contains vpackuswb
-contains vpermd
+else
+contains vpsllvw
+contains vpsrlvw
+end-if
+in asm
 match call (\.L_tl_abort_)?tl_shift_abort
-not-match ^[[:space:]]+(salb|sarb|shrb)[[:space:]]
 
-# Word shifts widen on AVX2 and use native word shifts on AVX-512.
 case word-shift
 source tests/spmd/word_shift_value_types.tl
 mode avx2 avx512
 in fn _tl_word_shift_value_types_run_direct_i16
 narrow ranges:foreach_avx2_body~foreach_tail_header
-match call (\.L_tl_abort_)?tl_shift_abort
-not-match ^[[:space:]]+(salw|sarw|shrw)[[:space:]]
+match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shr)w[[:space:]]
+not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
-contains vpmovsxwd
 contains vpsllvd
 contains vpsravd
-contains vpackusdw
-contains vpermq
 else
 contains vpsllvw
 contains vpsravw
-not-match vpmov(sx|zx)wd|vpackusdw
 end-if
 in fn _tl_word_shift_value_types_run_direct_u16
 narrow ranges:foreach_avx2_body~foreach_tail_header
-match call (\.L_tl_abort_)?tl_shift_abort
-not-match ^[[:space:]]+(salw|sarw|shrw)[[:space:]]
+match ^[[:space:]]+jne [.]L[^ ]*_spmd_shift_abort[.][0-9]+$
+not-match ^[[:space:]]+(sal|sar|shr)w[[:space:]]
+not-match vpackusdw|vperm|vpmov[sz]x
 if-mode avx2
-contains vpmovzxwd
 contains vpsllvd
 contains vpsrlvd
-contains vpackusdw
-contains vpermq
 else
 contains vpsllvw
 contains vpsrlvw
-not-match vpmov(sx|zx)wd|vpackusdw
 end-if
+in asm
+match call (\.L_tl_abort_)?tl_shift_abort
 
 # Active invalid counts keep scalar trap semantics in masked control flow and
 # direct maps: signed negative counts, and unsigned counts equal to the byte,

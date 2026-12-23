@@ -149,28 +149,28 @@ case masked-bitwise-avx512
 source tests/spmd/masked_if_bitwise_value_types.tl
 mode avx512
 in fn _tl_masked_if_bitwise_value_types_case_i8
-contains vpord
-contains vpxord
+contains vporq
+contains vpxorq
 match %zmm[0-9]+.*\{%k[0-7]\}
 in fn _tl_masked_if_bitwise_value_types_case_u8
-contains vpord
-contains vpxord
+contains vporq
+contains vpxorq
 match %zmm[0-9]+.*\{%k[0-7]\}
 in fn _tl_masked_if_bitwise_value_types_case_i16
-contains vpord
-contains vpxord
+contains vporq
+contains vpxorq
 match %zmm[0-9]+.*\{%k[0-7]\}
 in fn _tl_masked_if_bitwise_value_types_case_u16
-contains vpord
-contains vpxord
+contains vporq
+contains vpxorq
 match %zmm[0-9]+.*\{%k[0-7]\}
 in fn _tl_masked_if_bitwise_value_types_case_i32
-contains vpord
-contains vpxord
+contains vporq
+contains vpxorq
 match %zmm[0-9]+.*\{%k[0-7]\}
 in fn _tl_masked_if_bitwise_value_types_case_u32
-contains vpord
-contains vpxord
+contains vporq
+contains vpxorq
 match %zmm[0-9]+.*\{%k[0-7]\}
 in fn _tl_masked_if_bitwise_value_types_case_i64
 contains vporq
@@ -187,12 +187,12 @@ case native-mask-avx2
 source tests/spmd/masked_if_value_types.tl
 mode avx2
 in fn _tl_masked_if_value_types_fill_u32_foreach
-contains vpmaskmovd
+contains vmaskmovps
 contains vpblendvb
 not-match _load_skip_|_store_skip_
 in fn _tl_masked_if_value_types_fill_u64_foreach
 contains vpmaskmovq
-contains vpblendvb
+contains vblendvpd
 not-match _load_skip_|_store_skip_
 in fn _tl_masked_if_value_types_fill_f32_foreach
 contains vmaskmovps
@@ -208,8 +208,8 @@ not-match vpmaskmov|vmaskmov
 case narrow-mask-fallback-avx2
 source tests/spmd/masked_if_i16_u16.tl
 mode avx2
-contains _load_skip_
-contains _store_skip_
+match ^[[:space:]]+je [.]Lmir_l[0-9]+$
+match ^[[:space:]]+movw %[a-z0-9]+, [0-9]*\(%r
 not-match vpmaskmov|vmaskmov
 
 # Masked casts that change lane representation have no vector conversion until

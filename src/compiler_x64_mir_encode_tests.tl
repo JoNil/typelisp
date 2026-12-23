@@ -722,6 +722,7 @@
         64
         "kmovq %k1, 448(%r13,%r14,8)"
         "c481f8918cf5c0010000")
+      (NamedRow forms.kmovq-gk 64 "kmovq %r10, %k1" "c4c1fb92ca")
       (NamedRow forms.kmovw-gk 64 "kmovw %r10d, %k1" "c4c17892ca")
       (NamedRow forms.knotb 64 "knotb %k2, %k1" "c5f944ca")
       (NamedRow forms.knotd 64 "knotd %k2, %k1" "c4e1f944ca")
@@ -732,23 +733,42 @@
       (NamedRow forms.kortestd 64 "kortestd %k2, %k1" "c4e1f998ca")
       (NamedRow forms.kortestq 64 "kortestq %k2, %k1" "c4e1f898ca")
       (NamedRow forms.kortestw 64 "kortestw %k2, %k1" "c5f898ca")
+      (NamedRow forms.kxorq 64 "kxorq %k3, %k2, %k1" "c4e1ec47cb")
       (NamedRow forms.mulpd 16 "mulpd %xmm10, %xmm9" "66450f59ca")
       (NamedRow forms.mulps 16 "mulps %xmm10, %xmm9" "450f59ca")
+      (NamedRow forms.packuswb 16 "packuswb %xmm10, %xmm9" "66450f67ca")
+      (NamedRow forms.paddb 16 "paddb %xmm10, %xmm9" "66450ffcca")
+      (NamedRow forms.paddd 16 "paddd %xmm10, %xmm9" "66450ffeca")
       (NamedRow forms.paddq 16 "paddq %xmm10, %xmm9" "66450fd4ca")
+      (NamedRow forms.paddw 16 "paddw %xmm10, %xmm9" "66450ffdca")
       (NamedRow forms.pand 16 "pand %xmm10, %xmm9" "66450fdbca")
       (NamedRow forms.pandn 16 "pandn %xmm10, %xmm9" "66450fdfca")
+      (NamedRow forms.pcmpeqb 16 "pcmpeqb %xmm10, %xmm9" "66450f74ca")
       (NamedRow forms.pcmpeqd 16 "pcmpeqd %xmm10, %xmm9" "66450f76ca")
+      (NamedRow forms.pcmpeqw 16 "pcmpeqw %xmm10, %xmm9" "66450f75ca")
+      (NamedRow forms.pcmpgtb 16 "pcmpgtb %xmm10, %xmm9" "66450f64ca")
       (NamedRow forms.pcmpgtd 16 "pcmpgtd %xmm10, %xmm9" "66450f66ca")
+      (NamedRow forms.pcmpgtw 16 "pcmpgtw %xmm10, %xmm9" "66450f65ca")
+      (NamedRow forms.pmullw 16 "pmullw %xmm10, %xmm9" "66450fd5ca")
       (NamedRow forms.pmuludq 16 "pmuludq %xmm10, %xmm9" "66450ff4ca")
       (NamedRow forms.por 16 "por %xmm10, %xmm9" "66450febca")
       (NamedRow forms.pshufd 16 "pshufd $156, %xmm10, %xmm9" "66450f70ca9c")
       (NamedRow forms.pslld-i 16 "pslld $156, %xmm9" "66410f72f19c")
       (NamedRow forms.psllq-i 16 "psllq $156, %xmm9" "66410f73f19c")
+      (NamedRow forms.psllw-i 16 "psllw $156, %xmm9" "66410f71f19c")
       (NamedRow forms.psrad-i 16 "psrad $156, %xmm9" "66410f72e19c")
+      (NamedRow forms.psrld-i 16 "psrld $156, %xmm9" "66410f72d19c")
       (NamedRow forms.psrldq-i 16 "psrldq $156, %xmm9" "66410f73d99c")
       (NamedRow forms.psrlq-i 16 "psrlq $156, %xmm9" "66410f73d19c")
+      (NamedRow forms.psrlw-i 16 "psrlw $156, %xmm9" "66410f71d19c")
+      (NamedRow forms.psubb 16 "psubb %xmm10, %xmm9" "66450ff8ca")
+      (NamedRow forms.psubd 16 "psubd %xmm10, %xmm9" "66450ffaca")
       (NamedRow forms.psubq 16 "psubq %xmm10, %xmm9" "66450ffbca")
+      (NamedRow forms.psubw 16 "psubw %xmm10, %xmm9" "66450ff9ca")
+      (NamedRow forms.punpcklbw 16 "punpcklbw %xmm10, %xmm9" "66450f60ca")
+      (NamedRow forms.punpckldq 16 "punpckldq %xmm10, %xmm9" "66450f62ca")
       (NamedRow forms.punpcklqdq 16 "punpcklqdq %xmm10, %xmm9" "66450f6cca")
+      (NamedRow forms.punpcklwd 16 "punpcklwd %xmm10, %xmm9" "66450f61ca")
       (NamedRow forms.pxor 16 "pxor %xmm10, %xmm9" "66450fefca")
       (NamedRow forms.shufps 16 "shufps $156, %xmm10, %xmm9" "450fc6ca9c")
       (NamedRow forms.sqrtpd 16 "sqrtpd %xmm10, %xmm9" "66450f51ca")
@@ -832,6 +852,16 @@
         "vmovdqu %ymm9, 448(%r13,%r14,8)"
         "c4017e7f8cf5c0010000")
       (NamedRow
+        forms.vmovdqu16-z-load
+        64
+        "vmovdqu16 448(%r13,%r14,8), %zmm9"
+        "6211ff486f4cf507")
+      (NamedRow
+        forms.vmovdqu16-z-store
+        64
+        "vmovdqu16 %zmm9, 448(%r13,%r14,8)"
+        "6211ff487f4cf507")
+      (NamedRow
         forms.vmovdqu64-z-load
         64
         "vmovdqu64 448(%r13,%r14,8), %zmm9"
@@ -841,6 +871,16 @@
         64
         "vmovdqu64 %zmm9, 448(%r13,%r14,8)"
         "6211fe487f4cf507")
+      (NamedRow
+        forms.vmovdqu8-z-load
+        64
+        "vmovdqu8 448(%r13,%r14,8), %zmm9"
+        "62117f486f4cf507")
+      (NamedRow
+        forms.vmovdqu8-z-store
+        64
+        "vmovdqu8 %zmm9, 448(%r13,%r14,8)"
+        "62117f487f4cf507")
       (NamedRow
         forms.vmovups-load
         32
@@ -865,8 +905,16 @@
       (NamedRow forms.vmulpd-z 64 "vmulpd %zmm3, %zmm10, %zmm9" "6271ad4859cb")
       (NamedRow forms.vmulps 32 "vmulps %ymm3, %ymm10, %ymm9" "c52c59cb")
       (NamedRow forms.vmulps-z 64 "vmulps %zmm3, %zmm10, %zmm9" "62712c4859cb")
+      (NamedRow forms.vpabsb-z 64 "vpabsb %zmm10, %zmm9" "62527d481cca")
+      (NamedRow forms.vpackuswb 32 "vpackuswb %ymm3, %ymm10, %ymm9" "c52d67cb")
+      (NamedRow forms.vpaddb 32 "vpaddb %ymm3, %ymm10, %ymm9" "c52dfccb")
+      (NamedRow forms.vpaddb-z 64 "vpaddb %zmm3, %zmm10, %zmm9" "62712d48fccb")
+      (NamedRow forms.vpaddd 32 "vpaddd %ymm3, %ymm10, %ymm9" "c52dfecb")
+      (NamedRow forms.vpaddd-z 64 "vpaddd %zmm3, %zmm10, %zmm9" "62712d48fecb")
       (NamedRow forms.vpaddq 32 "vpaddq %ymm3, %ymm10, %ymm9" "c52dd4cb")
       (NamedRow forms.vpaddq-z 64 "vpaddq %zmm3, %zmm10, %zmm9" "6271ad48d4cb")
+      (NamedRow forms.vpaddw 32 "vpaddw %ymm3, %ymm10, %ymm9" "c52dfdcb")
+      (NamedRow forms.vpaddw-z 64 "vpaddw %zmm3, %zmm10, %zmm9" "62712d48fdcb")
       (NamedRow forms.vpand 32 "vpand %ymm3, %ymm10, %ymm9" "c52ddbcb")
       (NamedRow forms.vpandq-z 64 "vpandq %zmm3, %zmm10, %zmm9" "6271ad48dbcb")
       (NamedRow
@@ -874,6 +922,28 @@
         32
         "vpblendvb %ymm11, %ymm3, %ymm10, %ymm9"
         "c4632d4ccbb0")
+      (NamedRow forms.vpbroadcastb 32 "vpbroadcastb %xmm10, %ymm9" "c4427d78ca")
+      (NamedRow
+        forms.vpbroadcastb-z
+        64
+        "vpbroadcastb %xmm10, %zmm9"
+        "62527d4878ca")
+      (NamedRow
+        forms.vpbroadcastb-z-g
+        64
+        "vpbroadcastb %r10d, %zmm9"
+        "62527d487aca")
+      (NamedRow forms.vpbroadcastd 32 "vpbroadcastd %xmm10, %ymm9" "c4427d58ca")
+      (NamedRow
+        forms.vpbroadcastd-z
+        64
+        "vpbroadcastd %xmm10, %zmm9"
+        "62527d4858ca")
+      (NamedRow
+        forms.vpbroadcastd-z-g
+        64
+        "vpbroadcastd %r10d, %zmm9"
+        "62527d487cca")
       (NamedRow forms.vpbroadcastq 32 "vpbroadcastq %xmm10, %ymm9" "c4427d59ca")
       (NamedRow
         forms.vpbroadcastq-z
@@ -885,9 +955,35 @@
         64
         "vpbroadcastq %r10, %zmm9"
         "6252fd487cca")
+      (NamedRow forms.vpbroadcastw 32 "vpbroadcastw %xmm10, %ymm9" "c4427d79ca")
+      (NamedRow
+        forms.vpbroadcastw-z
+        64
+        "vpbroadcastw %xmm10, %zmm9"
+        "62527d4879ca")
+      (NamedRow
+        forms.vpbroadcastw-z-g
+        64
+        "vpbroadcastw %r10d, %zmm9"
+        "62527d487bca")
+      (NamedRow
+        forms.vpcmpb-z
+        64
+        "vpcmpb $156, %zmm3, %zmm10, %k1"
+        "62f32d483fcb9c")
+      (NamedRow
+        forms.vpcmpd-z
+        64
+        "vpcmpd $156, %zmm3, %zmm10, %k1"
+        "62f32d481fcb9c")
+      (NamedRow forms.vpcmpeqb 32 "vpcmpeqb %ymm3, %ymm10, %ymm9" "c52d74cb")
       (NamedRow forms.vpcmpeqd 32 "vpcmpeqd %ymm3, %ymm10, %ymm9" "c52d76cb")
       (NamedRow forms.vpcmpeqq 32 "vpcmpeqq %ymm3, %ymm10, %ymm9" "c4622d29cb")
+      (NamedRow forms.vpcmpeqw 32 "vpcmpeqw %ymm3, %ymm10, %ymm9" "c52d75cb")
+      (NamedRow forms.vpcmpgtb 32 "vpcmpgtb %ymm3, %ymm10, %ymm9" "c52d64cb")
+      (NamedRow forms.vpcmpgtd 32 "vpcmpgtd %ymm3, %ymm10, %ymm9" "c52d66cb")
       (NamedRow forms.vpcmpgtq 32 "vpcmpgtq %ymm3, %ymm10, %ymm9" "c4622d37cb")
+      (NamedRow forms.vpcmpgtw 32 "vpcmpgtw %ymm3, %ymm10, %ymm9" "c52d65cb")
       (NamedRow
         forms.vpcmpq-z
         64
@@ -898,6 +994,26 @@
         64
         "vpcmpub $156, %zmm3, %zmm10, %k1"
         "62f32d483ecb9c")
+      (NamedRow
+        forms.vpcmpud-z
+        64
+        "vpcmpud $156, %zmm3, %zmm10, %k1"
+        "62f32d481ecb9c")
+      (NamedRow
+        forms.vpcmpuq-z
+        64
+        "vpcmpuq $156, %zmm3, %zmm10, %k1"
+        "62f3ad481ecb9c")
+      (NamedRow
+        forms.vpcmpuw-z
+        64
+        "vpcmpuw $156, %zmm3, %zmm10, %k1"
+        "62f3ad483ecb9c")
+      (NamedRow
+        forms.vpcmpw-z
+        64
+        "vpcmpw $156, %zmm3, %zmm10, %k1"
+        "62f3ad483fcb9c")
       (NamedRow
         forms.vperm2i128
         32
@@ -915,20 +1031,127 @@
         "vpmaskmovq %ymm9, %ymm10, 448(%r13,%r14,8)"
         "c402ad8e8cf5c0010000")
       (NamedRow forms.vpmovmskb 32 "vpmovmskb %ymm10, %r9d" "c4417dd7ca")
+      (NamedRow forms.vpmulld 32 "vpmulld %ymm3, %ymm10, %ymm9" "c4622d40cb")
+      (NamedRow
+        forms.vpmulld-z
+        64
+        "vpmulld %zmm3, %zmm10, %zmm9"
+        "62722d4840cb")
       (NamedRow
         forms.vpmullq-z
         64
         "vpmullq %zmm3, %zmm10, %zmm9"
         "6272ad4840cb")
+      (NamedRow forms.vpmullw 32 "vpmullw %ymm3, %ymm10, %ymm9" "c52dd5cb")
+      (NamedRow
+        forms.vpmullw-z
+        64
+        "vpmullw %zmm3, %zmm10, %zmm9"
+        "62712d48d5cb")
       (NamedRow forms.vpmuludq 32 "vpmuludq %ymm3, %ymm10, %ymm9" "c52df4cb")
       (NamedRow forms.vpor 32 "vpor %ymm3, %ymm10, %ymm9" "c52debcb")
       (NamedRow forms.vporq-z 64 "vporq %zmm3, %zmm10, %zmm9" "6271ad48ebcb")
+      (NamedRow forms.vpslld-i 32 "vpslld $156, %ymm10, %ymm9" "c4c13572f29c")
+      (NamedRow
+        forms.vpslld-z-i
+        64
+        "vpslld $156, %zmm10, %zmm9"
+        "62d1354872f29c")
       (NamedRow forms.vpslldq-i 32 "vpslldq $156, %ymm10, %ymm9" "c4c13573fa9c")
       (NamedRow forms.vpsllq-i 32 "vpsllq $156, %ymm10, %ymm9" "c4c13573f29c")
+      (NamedRow
+        forms.vpsllq-z-i
+        64
+        "vpsllq $156, %zmm10, %zmm9"
+        "62d1b54873f29c")
+      (NamedRow forms.vpsllvd 32 "vpsllvd %ymm3, %ymm10, %ymm9" "c4622d47cb")
+      (NamedRow
+        forms.vpsllvd-z
+        64
+        "vpsllvd %zmm3, %zmm10, %zmm9"
+        "62722d4847cb")
+      (NamedRow forms.vpsllvq 32 "vpsllvq %ymm3, %ymm10, %ymm9" "c462ad47cb")
+      (NamedRow
+        forms.vpsllvq-z
+        64
+        "vpsllvq %zmm3, %zmm10, %zmm9"
+        "6272ad4847cb")
+      (NamedRow
+        forms.vpsllvw-z
+        64
+        "vpsllvw %zmm3, %zmm10, %zmm9"
+        "6272ad4812cb")
+      (NamedRow forms.vpsllw-i 32 "vpsllw $156, %ymm10, %ymm9" "c4c13571f29c")
+      (NamedRow
+        forms.vpsllw-z-i
+        64
+        "vpsllw $156, %zmm10, %zmm9"
+        "62d1354871f29c")
+      (NamedRow forms.vpsravd 32 "vpsravd %ymm3, %ymm10, %ymm9" "c4622d46cb")
+      (NamedRow
+        forms.vpsravd-z
+        64
+        "vpsravd %zmm3, %zmm10, %zmm9"
+        "62722d4846cb")
+      (NamedRow
+        forms.vpsravq-z
+        64
+        "vpsravq %zmm3, %zmm10, %zmm9"
+        "6272ad4846cb")
+      (NamedRow
+        forms.vpsravw-z
+        64
+        "vpsravw %zmm3, %zmm10, %zmm9"
+        "6272ad4811cb")
+      (NamedRow forms.vpsrld-i 32 "vpsrld $156, %ymm10, %ymm9" "c4c13572d29c")
+      (NamedRow
+        forms.vpsrld-z-i
+        64
+        "vpsrld $156, %zmm10, %zmm9"
+        "62d1354872d29c")
       (NamedRow forms.vpsrldq-i 32 "vpsrldq $156, %ymm10, %ymm9" "c4c13573da9c")
       (NamedRow forms.vpsrlq-i 32 "vpsrlq $156, %ymm10, %ymm9" "c4c13573d29c")
+      (NamedRow
+        forms.vpsrlq-z-i
+        64
+        "vpsrlq $156, %zmm10, %zmm9"
+        "62d1b54873d29c")
+      (NamedRow forms.vpsrlvd 32 "vpsrlvd %ymm3, %ymm10, %ymm9" "c4622d45cb")
+      (NamedRow
+        forms.vpsrlvd-z
+        64
+        "vpsrlvd %zmm3, %zmm10, %zmm9"
+        "62722d4845cb")
+      (NamedRow forms.vpsrlvq 32 "vpsrlvq %ymm3, %ymm10, %ymm9" "c462ad45cb")
+      (NamedRow
+        forms.vpsrlvq-z
+        64
+        "vpsrlvq %zmm3, %zmm10, %zmm9"
+        "6272ad4845cb")
+      (NamedRow
+        forms.vpsrlvw-z
+        64
+        "vpsrlvw %zmm3, %zmm10, %zmm9"
+        "6272ad4810cb")
+      (NamedRow forms.vpsrlw-i 32 "vpsrlw $156, %ymm10, %ymm9" "c4c13571d29c")
+      (NamedRow
+        forms.vpsrlw-z-i
+        64
+        "vpsrlw $156, %zmm10, %zmm9"
+        "62d1354871d29c")
+      (NamedRow forms.vpsubb 32 "vpsubb %ymm3, %ymm10, %ymm9" "c52df8cb")
+      (NamedRow forms.vpsubb-z 64 "vpsubb %zmm3, %zmm10, %zmm9" "62712d48f8cb")
+      (NamedRow forms.vpsubd 32 "vpsubd %ymm3, %ymm10, %ymm9" "c52dfacb")
+      (NamedRow forms.vpsubd-z 64 "vpsubd %zmm3, %zmm10, %zmm9" "62712d48facb")
       (NamedRow forms.vpsubq 32 "vpsubq %ymm3, %ymm10, %ymm9" "c52dfbcb")
       (NamedRow forms.vpsubq-z 64 "vpsubq %zmm3, %zmm10, %zmm9" "6271ad48fbcb")
+      (NamedRow forms.vpsubw 32 "vpsubw %ymm3, %ymm10, %ymm9" "c52df9cb")
+      (NamedRow forms.vpsubw-z 64 "vpsubw %zmm3, %zmm10, %zmm9" "62712d48f9cb")
+      (NamedRow
+        forms.vpternlogd-z
+        64
+        "vpternlogd $156, %zmm3, %zmm10, %zmm9"
+        "62732d4825cb9c")
       (NamedRow
         forms.vpunpckhqdq
         32
@@ -968,7 +1191,14 @@
           (if k-dst?
             1
             9)
-          (cond [mem? 13] [(and k? (!= named.row forms.kmovw-gk)) 2] [else 10])
+          (cond
+            [mem? 13]
+            [(and
+                k?
+                (!= named.row forms.kmovw-gk)
+                (!= named.row forms.kmovq-gk))
+              2]
+            [else 10])
           (if mem?
             14
             3)
