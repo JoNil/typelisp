@@ -3,6 +3,5 @@
   (let
     [items : (__tl_dyn-array String) (__tl_make-array String 1)]
     [live : (__tl_dyn-array bool) (__tl_make-array bool 1)]
-    (unsafe
-      (__tl_array-take! items live 0))
+    (__tl_array-take! items live 0)
     0))

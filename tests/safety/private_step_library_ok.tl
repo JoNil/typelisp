@@ -1,6 +1,5 @@
 ;; User code still gets the steps through `for` and `vector`, also from its own
 ;; macro, a template function and a loop in a loop.
-(import stdlib.comptime)
 (import stdlib.vector)
 
 (define closed : i64
