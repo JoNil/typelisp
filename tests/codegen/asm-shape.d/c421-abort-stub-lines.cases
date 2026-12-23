@@ -1,0 +1,17 @@
+# C421: the abort stubs of an -O0 --debug function follow its body, and each
+# keeps the CodeView line of the check that failed. The Linux rows are checked
+# with gdb (verify-debugger-gdb.sh).
+case c421-abort-stub-lines-codeview
+source tests/fixtures/dwarf-parameters/frames.tl
+target windows-x86_64
+opt 0
+args --debug
+in asm
+capture file ^[[:space:]]+[.]cv_file ([0-9]+) ".*[/]dwarf-parameters[/]frames[.]tl"
+in fn _tl_frames_late
+after ^[.]Lf[0-9]+_bounds_ok.*[.]cold:$
+next-line ^[[:space:]]+[.]cv_loc [0-9]+ {{file}} 23 28$
+after ^[.]Lf[0-9]+_entry[.]cold:$
+next-line ^[[:space:]]+[.]cv_loc [0-9]+ {{file}} 24 14$
+after ^[.]Lf[0-9]+_entry[.]3[.]cold:$
+next-line ^[[:space:]]+[.]cv_loc [0-9]+ {{file}} 25 14$
