@@ -1813,7 +1813,7 @@ any instruction that may abort or not return. Otherwise an element read needs
 `i <u len` proven there, and any other read must be a fixed word of a trusted
 root, inside the root's extent. Roots are parameters, globals, call results,
 checked loads and string literals of checked pointer types, frame objects
-(their `alloc` run), and var homes (their value's representation, so a register
+(a whole object: `compiler-ir-object-words`), and var homes (their value's representation, so a register
 group's pair). Copies and phis pass roots through; phis are joined by an
 optimistic fixpoint. Raw pointers, integers, casts, pointer arithmetic and
 joins with a literal arm are never evidence. An enum pointer spans only its tag
@@ -2043,6 +2043,15 @@ analysis temporaries after copying their small result. The budget selects only
 allocation lifetime; it never reduces analysis precision or optimizer work.
 Avoid unconditional arenas for small analyses: an arena per analysis
 multiplies arena creation and regresses ordinary compile time.
+
+A frame object is one `alloc v` with its `addr_of p, v storage n` right behind
+it. The `addr_of` states the extent in 8-byte words, the vars below `v` are
+reserved ids that nothing defines or reads, and the verifier refuses any other
+shape. `compiler-ir-object-words` is the only reading of an extent: a pass that
+removes or moves an object asks it at the instruction it is about to take
+(`opt-object-start`) instead of trusting a count from an earlier proof. The
+inliner still prices an object by its words (`opt-inline-seq-size`).
+
 Stack coloring keeps physical frame slots separate from the final logical
 variable extent. Wide homes can move IDs above the original plan count, while
 register-only IDs can remain above the compacted frame. Final liveness, type and

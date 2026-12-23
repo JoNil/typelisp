@@ -18264,18 +18264,16 @@
     [(<= size 8) 1]
     [else (/ (+ size 7) 8)]))
 
+;; One var per word and one `Alloc`, of the last: `compiler-ir-object-words`.
 (define (lower-reserve-inline-slot-vars
   [state : LowerState]
   [slots : i64]
   [ty : (& ast.AstType)]) : LowerInlineStorage
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
-      (let
-        [next-state : LowerState
-          (lower-state-emit allocated (Alloc var-id (deref ty)))]
-        (if (<= slots 1)
-          (Storage next-state var-id)
-          (lower-reserve-inline-slot-vars next-state (- slots 1) ty)))]))
+      (if (<= slots 1)
+        (Storage (lower-state-emit allocated (Alloc var-id (deref ty))) var-id)
+        (lower-reserve-inline-slot-vars allocated (- slots 1) ty))]))
 
 (define (lower-reserve-inline-words
   [state : LowerState]
@@ -18294,7 +18292,7 @@
             (deref ty))])]))
 
 ;; The native frame rounds up to 16 bytes in signed i64 arithmetic. Check
-;; the object's necessary minimum before emitting an Alloc for each word.
+;; the object's necessary minimum before reserving a var for each word.
 (define (lower-reserve-inline-storage
   [state : LowerState]
   [size : i64]

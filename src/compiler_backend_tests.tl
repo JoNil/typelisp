@@ -9408,57 +9408,52 @@ entry:
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
           (compiler-backend-test-instr-seq-prepend
-            (Alloc 0 (U64))
+            (Alloc 1 (U64))
             (compiler-backend-test-instr-seq-prepend
-              (Alloc 1 (I64))
+              (AddrOf 2 1 2)
               (compiler-backend-test-instr-seq-prepend
-                (AddrOf 2 1 0)
+                (irt.instr "store_ptr %2, 123 : u64")
                 (compiler-backend-test-instr-seq-prepend
-                  (irt.instr "store_ptr %2, 123 : u64")
+                  (irt.instr "%3 = gep %2, 8 : u8")
                   (compiler-backend-test-instr-seq-prepend
-                    (irt.instr "%3 = gep %2, 8 : u8")
+                    (irt.instr "store_ptr %3, 42 : i64")
                     (compiler-backend-test-instr-seq-prepend
-                      (irt.instr "store_ptr %3, 42 : i64")
+                      (irt.instr "%4 = mov %2 : (Ptr u8)")
                       (compiler-backend-test-instr-seq-prepend
-                        (irt.instr "%4 = mov %2 : (Ptr u8)")
+                        (irt.instr "%5 = load %4 : u64")
                         (compiler-backend-test-instr-seq-prepend
-                          (irt.instr "%5 = load %4 : u64")
+                          (irt.instr "%6 = gep %4, 8 : u8")
                           (compiler-backend-test-instr-seq-prepend
-                            (irt.instr "%6 = gep %4, 8 : u8")
+                            (irt.instr "%7 = load %6 : i64")
                             (compiler-backend-test-instr-seq-prepend
-                              (irt.instr "%7 = load %6 : i64")
+                              (ir.ir-instr-descriptor-pair-pack
+                                8
+                                (& (Var 5))
+                                (& (Var 7))
+                                kind)
                               (compiler-backend-test-instr-seq-prepend
-                                (ir.ir-instr-descriptor-pair-pack
-                                  8
-                                  (& (Var 5))
-                                  (& (Var 7))
-                                  kind)
+                                (irt.instr "%9 = mov %8 : String")
                                 (compiler-backend-test-instr-seq-prepend
-                                  (irt.instr "%9 = mov %8 : String")
+                                  (ir.ir-instr-descriptor-pair-data 10 (Var 9))
                                   (compiler-backend-test-instr-seq-prepend
-                                    (ir.ir-instr-descriptor-pair-data
-                                      10
+                                    (ir.ir-instr-descriptor-pair-length
+                                      11
                                       (Var 9))
                                     (compiler-backend-test-instr-seq-prepend
-                                      (ir.ir-instr-descriptor-pair-length
-                                        11
-                                        (Var 9))
+                                      (ir.ir-instr-descriptor-pair-pack
+                                        12
+                                        (& (Var 10))
+                                        (& (Var 11))
+                                        kind)
                                       (compiler-backend-test-instr-seq-prepend
-                                        (ir.ir-instr-descriptor-pair-pack
-                                          12
-                                          (& (Var 10))
-                                          (& (Var 11))
-                                          kind)
+                                        (ir.ir-call
+                                          13
+                                          (ci.intern "descriptor_pair_consume")
+                                          (One (Var 12))
+                                          (I64))
                                         (compiler-backend-test-instr-seq-prepend
-                                          (ir.ir-call
-                                            13
-                                            (ci.intern
-                                              "descriptor_pair_consume")
-                                            (One (Var 12))
-                                            (I64))
-                                          (compiler-backend-test-instr-seq-prepend
-                                            (Return (Some (Var 13)))
-                                            (ir.compiler-ir-instr-seq-empty))))))))))))))))))))
+                                          (Return (Some (Var 13)))
+                                          (ir.compiler-ir-instr-seq-empty)))))))))))))))))))
       Ordinary
       false)))
 
@@ -46054,8 +46049,6 @@ entry:
       (compiler-backend-sret-reuse-test-text
         "function @proof() -> u64 vars 5 {
          entry:
-         %0 = alloc i64
-         %1 = alloc i64
          %2 = alloc i64
          %3 = addr_of %2 storage 3
          %4 = call make([sret arg 0] %3) : u64
@@ -46090,13 +46083,9 @@ entry:
     [body : String
       "function @proof() -> i64 vars 12 {
        entry:
-       %0 = alloc i64
-       %1 = alloc i64
        %2 = alloc i64
        %3 = addr_of %2 storage 3
        %4 = call make([sret arg 0] %3) : u64
-       %5 = alloc i64
-       %6 = alloc i64
        %7 = alloc i64
        %8 = addr_of %7 storage 3
        %9 = call make([sret arg 0] %8) : u64

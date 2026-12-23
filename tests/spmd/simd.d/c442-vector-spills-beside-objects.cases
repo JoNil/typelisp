@@ -1,0 +1,21 @@
+# C442: spilled vectors and lane masks do not overlap the frame objects of their
+# function.
+
+case c442-vector-spills-beside-objects-run
+source tests/spmd/c442_vector_spills_beside_objects.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+# The function spills an opmask, so the run covers one.
+case c442-vector-spills-beside-objects-shape
+source tests/spmd/c442_vector_spills_beside_objects.tl
+opt 0 1 2 s
+mode avx512
+in fn _tl_c442_vector_spills_beside_objects_fill
+match kmovw? %k[0-7], -?[0-9]+[(]%r[bs]p[)]
+match vmovdq[ua]64 %zmm[0-9]+, -?[0-9]+[(]%r[bs]p[)]
