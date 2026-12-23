@@ -26887,6 +26887,10 @@
 (define (opt-licm-global-header? [global : i64]) : bool
   (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 2))
 
+;; Is the storage of `global` the object itself, and not an array or a string?
+(define (opt-licm-global-inline? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 1))
+
 (define (opt-licm-global-object? [global : i64]) : bool
   (opt-sym-map-contains? (& opt-licm-global-headers) global))
 
@@ -132677,6 +132681,25 @@
 (define (opt-load-global-field-own? [global : i64] [value-base? : bool]) : bool
   (or (not value-base?) (opt-licm-global-object? global)))
 
+;; Is a `GlobalField` word outside every element buffer that holds no array
+;; headers? The header words of an array or string global and of an array inside
+;; a struct global are, and so is the cell of a one-word global. Any other word
+;; of an inline object can be an element: a slice can view an array in it
+;; (#12722). The word behind a pointer can be anything.
+(define (opt-load-global-field-outside-elements?
+  [global : i64]
+  [offset : i64]
+  [value-base? : bool]) : bool
+  (cond
+    [(opt-licm-global-header? global) (or (= offset 0) (= offset 8))]
+    [(not (opt-licm-global-inline? global)) (not value-base?)]
+    [else
+      (let
+        [mask : i64 (opt-licm-global-header-mask global)]
+        (or
+          (opt-licm-mask-has-byte-offset? mask offset)
+          (opt-licm-mask-has-byte-offset? mask (- offset 8))))]))
+
 ;; Neither the word of a `GlobalField` nor, when its address is read from the
 ;; global's cell, that cell can be what a store of `sty` writes.
 (define (opt-load-global-field-distinct?
@@ -132689,7 +132712,7 @@
     (opt-load-alias-classes-distinct? type-segment-bases sty ety)
     (or
       (not value-base?)
-      (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 1)
+      (opt-licm-global-inline? global)
       (opt-load-alias-classes-distinct?
         type-segment-bases
         sty
@@ -132710,9 +132733,14 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(GlobalField global _ ety value-base?)
+        [(GlobalField global offset ety value-base?)
           (or
-            (opt-load-global-field-own? global value-base?)
+            (and
+              header-free?
+              (opt-load-global-field-outside-elements?
+                global
+                offset
+                value-base?))
             (opt-load-global-field-distinct?
               type-segment-bases
               value-base?
@@ -132737,9 +132765,9 @@
               eoff
               (& sty)
               (& ety)))]
-        [(GlobalField global _ ety value-base?)
+        [(GlobalField global offset ety value-base?)
           (or
-            (opt-load-global-field-own? global value-base?)
+            (opt-load-global-field-outside-elements? global offset value-base?)
             (opt-load-global-field-distinct?
               type-segment-bases
               value-base?

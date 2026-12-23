@@ -62382,6 +62382,46 @@ done:
     1
     "a float changes neither the pointer nor the i32 behind it"))
 
+;; #12722: a slice can view an array in a global, so an element store through a
+;; slice can write the global's own words, but not the length of a global array.
+(define (opt-load-cse-global-slice-store-loads
+  [ty : ast.AstType]
+  [inline? : bool]
+  [word : (& str)]) : i64
+  (opt-test-declare-global! (opt-test-symbol "gvn_array") ty inline?)
+  (let
+    [left
+      (opt-load-cse-run-with-params
+        (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = gep @gvn_array, 1 : i64
+             %3 = load %2 : "
+            word
+            "
+             %4 = word %0, 0 : u64
+             %5 = gep %4, %1 : i64
+             store_ptr %5, 7 : i64
+             %6 = gep @gvn_array, 1 : i64
+             %7 = load %6 : "
+            word)))]
+    (opt-count-load-instr-seq left)))
+
+(test
+  opt-load-cse-global-seen-through-slice
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (Array 0 4) true "i64")
+    2
+    "the store can write a word of a global array of i64")
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (Array 0 4) true "f64")
+    1
+    "it writes no f64")
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (DynArray 0) false "i64")
+    1
+    "it leaves the length of a dynamic array alone"))
+
 ;; #12573: a pointer whose own address is taken can be made to point elsewhere,
 ;; so its definition gives no address for load CSE or dead-store removal.
 (test
