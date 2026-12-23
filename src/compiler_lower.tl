@@ -61886,14 +61886,7 @@
               (Unit))))])))
 
 (define (lower-ir-copy-value [value : (& value ir.CompilerIrValue)]) : ir.CompilerIrValue
-  (match value
-    [(Var id) (Var id)]
-    [(I64 n) (I64 n)]
-    [(F64 bits) (F64 bits)]
-    [(Bool b) (Bool b)]
-    [(Char c) (Char c)]
-    [(Unit) Unit]
-    [_ Unit]))
+  (deref value))
 
 (define (lower-avx512-masked-if
   [m : (& LowerMaskedEmitCtx)]
@@ -69160,6 +69153,55 @@
         body-id))
       [(Expr body-state _ _) (Ok (Expr body-state Unit (Unit)))])))
 
+;; A rank-1 bound is evaluated once, before the loop (SPEC 5.15), and the loop
+;; reads its value again on every iteration. The value of a variable's name is
+;; the variable itself, so copy a global, and a local that the later bound
+;; `later-id` (-1 for none) or the body may write.
+(define (lower-foreach-bound
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [bound-id : i64]
+  [ty : (& ast.AstType)]
+  [later-id : i64]
+  [body-id : i64]) : ResultLowerExpr
+  (let
+    [first-var : i64 (lower-state-next-var state)]
+    (match (try (lower-expr-expected-id scope state bound-id ty bound-id))
+      [(Expr s value value-ty)
+        (if (match (& value)
+          [(I64 _) true]
+          [(Var var)
+            (or
+              (>= var first-var)
+              (match (lower-context-expr-get
+                scope.ctx
+                (lower-context-semantic-id (& scope.ctx) bound-id))
+                [(Var name)
+                  (let
+                    [budget : i64 lower-snapshot-scan-budget]
+                    (not
+                      (or
+                        (lower-snapshot-writes-root?
+                          scope.ctx
+                          scope.type-env
+                          later-id
+                          name
+                          (&mut budget)
+                          false)
+                        (lower-snapshot-writes-root?
+                          scope.ctx
+                          scope.type-env
+                          body-id
+                          name
+                          (&mut budget)
+                          false))))]
+                [_ false]))]
+          [_ false])
+          (Ok (Expr s value value-ty))
+          (let
+            [held : i64 (lower-spmd-hold-value s value ty)]
+            (Ok (Expr s (Var held) (deref ty)))))])))
+
 (define (lower-foreach
   [scope : LowerExprScope]
   [state : LowerState]
@@ -69170,10 +69212,10 @@
   [end-id : i64]
   [body-id : i64]) : ResultLowerExpr
   (match (try
-    (lower-expr-expected-id scope state start-id (& index-ty) start-id))
+    (lower-foreach-bound scope state start-id (& index-ty) end-id body-id))
     [(Expr start-state start-value _)
       (match (try
-        (lower-expr-expected-id scope start-state end-id (& index-ty) end-id))
+        (lower-foreach-bound scope start-state end-id (& index-ty) -1 body-id))
         [(Expr end-state end-value _)
           (lower-foreach-lowered
             (LowerSpmdForeachBinding
