@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  15)
+  16)
 (define tli-header-size : i64
   144)
 
@@ -230,10 +230,14 @@
       (set! (array-ref out i) (string.copy (& (array-ref (deref items) i)))))
     out))
 
+;; `flags`: 1 the function writes the global, 2 a callee does, 3 either reads
+;; it; of a borrow (`borrowed-calls`), 1 a write conflicts, 3 a read does.
 (defstruct TliGlobalWrite
   (symbol String)
   (flags u8))
 
+(define tli-global-read-only : i64
+  3)
 (define tli-fn-has-indirect-effects : i64
   32)
 (define tli-fn-has-inline-ir : i64
@@ -326,7 +330,7 @@
   ;; buckets the function reaches, else -1.
   (arena-call-set i64)
   ;; The module record's `global-write-sets` row listing the globals the
-  ;; function writes, else -1.
+  ;; function writes or reads (`TliGlobalWrite`), else -1.
   (global-write-set i64)
   ;; The `global-write-sets` rows listing the globals the function writes and
   ;; reads as a spawned-task check sees it, `unsafe` code exempt, else -1
@@ -463,6 +467,10 @@
   ;; checks took to store nothing where it would outlive an arena of its own,
   ;; or -1 (#11694).
   (assumed-call-set i64)
+  ;; The borrows of globals the library holds across calls of function values,
+  ;; which may be the importing program's (#12551): of each, its
+  ;; `global-write-sets` row, then the `arena-call-sets` row called or -1: any.
+  (borrowed-calls (__tl_dyn-array i64))
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (templates TliTemplatePayload))

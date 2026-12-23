@@ -1826,7 +1826,7 @@
       false
       (match (& (array-ref slots index))
         [(Empty) true]
-        [(Full _ _) false]))))
+        [(Full _ _ _) false]))))
 
 (define (macro-prepare-test-ctx [pools : ast.AstNodePoolContext]) : tc_core.TcContext
   (tc_core.tc-context-new
@@ -10340,6 +10340,7 @@
         state
         (& xy)
         (& xy-paths)
+        cbi.compiler-builtin-id-fix-empty
         false)
       ;; Nested compiler work resets derived file state while a splice is
       ;; active; that boundary must not cancel the walk-owned cursor.
@@ -10371,6 +10372,7 @@
           state
           (& zs)
           (& z-paths)
+          cbi.compiler-builtin-id-fix-empty
           false)
         (let
           [flat : tc_core.MacroSegmentedProgramFlatView
@@ -10578,7 +10580,7 @@
       [complete : i64 (tc_core.tc-macro-import-index-control macro-state 6)]
       (tc_core.macro-alias-cache-build-segmented!
         state
-        tc_core.BindImportedMacros)
+        tc_core.BindImportedNames)
       (set!
         ok
         (and
@@ -10817,6 +10819,7 @@
             state
             (& delta)
             (& delta-paths)
+            cbi.compiler-builtin-id-fix-empty
             false))]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
       [split-alias-ok : bool
@@ -10835,6 +10838,7 @@
             state
             (& plain)
             (& plain-paths)
+            cbi.compiler-builtin-id-fix-empty
             false))]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
       [boundary-alias-ok : bool
@@ -11023,6 +11027,7 @@
             job
             (& delta)
             (& delta-paths)
+            cbi.compiler-builtin-id-fix-empty
             true)
           (test.assert-true
             (tc_core.macro-live-symbols-insert-decls!
@@ -11257,6 +11262,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (tc_core.macro-live-symbols-invalidate! state)
     (tc_core.macro-live-registries-invalidate! state)
@@ -11292,6 +11298,7 @@
       job
       (& import-delta)
       (& import-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11313,6 +11320,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11332,6 +11340,7 @@
       job
       (& module-delta)
       (& module-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11963,6 +11972,7 @@
           job
           (& marker-list)
           (& marker-paths)
+          cbi.compiler-builtin-id-fix-empty
           true))
       (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
       (tc_core.macro-alias-cache-marker-finish! job patch m)

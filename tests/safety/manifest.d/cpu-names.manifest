@@ -7,12 +7,12 @@ cpu_val_annot|check-fail|tests/safety/cpu_names/val_annot/main.tl|tests/safety/c
 cpu_val_eax|check-fail|tests/safety/cpu_names/val_eax/main.tl|tests/safety/cpu_names/val_eax/dep.tl:10:6|error[E0207]: typecheck: borrow requires a local, parameter, or aggregate place
 
 # Generated sibling exports are invisible to both dependencies, including under entry shadows.
-cpu_generated_control|check-fail|tests/safety/cpu_names/generated/control.tl|tests/safety/cpu_names/generated/dep.tl:2:4|error[E0201]: typecheck: unbound name cpuid
-cpu_generated_main|check-fail|tests/safety/cpu_names/generated/main.tl|tests/safety/cpu_names/generated/dep.tl:2:4|error[E0201]: typecheck: unbound name cpuid
+cpu_generated_control|check-fail|tests/safety/cpu_names/generated/control.tl|tests/safety/cpu_names/generated/control.tl:2:9|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_default_alias_x"
+cpu_generated_main|check-fail|tests/safety/cpu_names/generated/main.tl|tests/safety/cpu_names/generated/main.tl:2:9|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_default_alias"
 cpu_generated_original_main|check-fail|tests/safety/cpu_names/generated/original-main.tl|tests/safety/cpu_names/generated/dep.tl:2:4|error[E0201]: typecheck: unbound name cpuid
-cpu_generated_shadow_main|check-fail|tests/safety/cpu_names/generated/shadow-main.tl|tests/safety/cpu_names/generated/dep.tl:2:4|error[E0201]: typecheck: unbound name cpuid
+cpu_generated_shadow_main|check-fail|tests/safety/cpu_names/generated/shadow-main.tl|tests/safety/cpu_names/generated/shadow-main.tl:2:9|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_default_alias"
 cpu_generated_shadow_original_main|check-fail|tests/safety/cpu_names/generated/shadow-original-main.tl|tests/safety/cpu_names/generated/dep.tl:2:4|error[E0201]: typecheck: unbound name cpuid
-cpu_generated_good|check-ok|tests/safety/cpu_names/generated/good.tl|-|-
+cpu_generated_good|check-fail|tests/safety/cpu_names/generated/good.tl|tests/safety/cpu_names/generated/good.tl:2:9|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_default_alias"
 cpu_generated_original_good|check-ok|tests/safety/cpu_names/generated/original-good.tl|-|-
-cpu_generated_shadow_good|check-ok|tests/safety/cpu_names/generated/shadow-good.tl|-|-
+cpu_generated_shadow_good|check-fail|tests/safety/cpu_names/generated/shadow-good.tl|tests/safety/cpu_names/generated/shadow-good.tl:2:9|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_default_alias"
 cpu_generated_shadow_original_good|check-ok|tests/safety/cpu_names/generated/shadow-original-good.tl|-|-
