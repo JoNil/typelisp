@@ -977,7 +977,10 @@
               (unsafe
                 (platform-write fd (ptr-offset data offset) (- len offset)))]
             (if (< written 0)
-              (set! status (last-error-code))
+              (begin
+                (set! status (last-error-code))
+                ;; A signal may interrupt a write; go on at `offset`.
+                (when (cfg windows false (= status 4)) (set! status 0)))
               (if (= written 0)
                 (set! status 5)
                 (set! offset (+ offset written))))))
@@ -998,97 +1001,186 @@
         (byte_buf.bytes-data contents)
         (byte_buf.bytes-length contents)))))
 
+;: Print lock cells: a lock word per stream, then a Windows semaphore for each.
+;: The literal is static data, so a program that only prints runs no startup code.
+(define print-locks : (Array i64 4)
+  (array 0 0 0 0))
+
+;: Write the whole output of one print call. On an error exit with status 134 if
+;: `exit?`, else return the host status code.
+;:
+;: A lock per stream keeps the output of one call together between threads. Only
+;: the write loop holds it, so nothing under it can print. A write to a full pipe
+;: blocks with it held, so stderr must not wait for stdout. Literals call this
+;: function alone, so that they link no allocator and few helpers. The self call
+;: keeps it out of line in its callers.
+(define (write-print-text [fd : i64] [exit? : bool] [text : (& text str)]) : i64
+  (if exit?
+    (begin
+      (when (!= (write-print-text fd false text) 0) (platform-exit 134))
+      0)
+    (unsafe
+      (let
+        [word
+          : (MutPtr i64)
+          ;; In bounds for every `fd`; stdout is 1 and stderr 0.
+          (ptr-offset
+            (ptr-cast (ptr-addr-of print-locks) : (MutPtr i64))
+            (bit-and fd 1))]
+        (cfg
+          windows
+          (io-win-hold! word (ptr-offset word 2) true)
+          (io_core.io-word-lock! word))
+        (let
+          [status : i64 (write-string-fd-status fd text)]
+          (cfg
+            windows
+            (io-win-hold! word (ptr-offset word 2) false)
+            (io_core.io-word-unlock! word))
+          status)))))
+
 ;: Bounded Formatter adapter for stdout; the context is intentionally unused.
 (define (format-stdout-write-raw [_context : i64] [data : String]) : i64
-  (unsafe
-    (write-string-fd-status 1 (& data))))
+  (write-print-text 1 false (& data)))
 
 ;: Bounded Formatter adapter for stderr; the context is intentionally unused.
 (define (format-stderr-write-raw [_context : i64] [data : String]) : i64
-  (unsafe
-    (write-string-fd-status 2 (& data))))
+  (write-print-text 2 false (& data)))
 
-;: Consume a borrowed piece synchronously and preserve the first write error.
-;: The immediate plan uses this sink only before a renderer can mutate the
-;: Formatter. The caller supplies the descriptor independently of its context.
-(define (format-stdio-write-piece!
-  [fd : i64]
-  [formatter : (&mut format.Formatter)]
-  [text : (& str)]) : unit
-  (when
-    (if (= formatter.status 0)
-      (> (string-length text) 0)
-      false)
-    (set!
-      formatter.status
-      (unsafe
-        (write-string-fd-status
-          (if (= fd 2)
-            2
-            1)
-          text)))))
+;: Exit like every failed print call unless `status` is zero.
+(define (print-check [status : i64]) : unit
+  (when (!= status 0) (platform-exit 134)))
 
-;: Write one borrowed format piece to stdout through the Formatter status.
-(define (format-stdout-write-piece!
-  [formatter : (&mut sink format.Formatter)]
-  [text : (& piece str)]) : unit
-  (format-stdio-write-piece! 1 formatter text))
+;: Sum the lengths of `parts`. Slice patterns need no bounds-abort code.
+(define (parts-length [parts : (& parts (Slice String))]) : i64
+  (match parts
+    [(slice) 0]
+    [(slice part & rest) (+ (string-length part) (parts-length rest))]))
 
-;: Write one borrowed format piece to stderr through the Formatter status.
-(define (format-stderr-write-piece!
-  [formatter : (&mut sink format.Formatter)]
-  [text : (& piece str)]) : unit
-  (format-stdio-write-piece! 2 formatter text))
+;: Copy `parts` to `buffer` from `offset` on. The buffer must hold all of them.
+(unsafe
+  (define (copy-parts!
+    [parts : (& parts (Slice String))]
+    [buffer : (MutPtr u8)]
+    [offset : i64]) : unit
+    (match parts
+      [(slice) unit]
+      [(slice part & rest)
+        (unsafe
+          (string.str-copy-bytes-into
+            (string-const-ptr part)
+            buffer
+            offset
+            (string-length part))
+          (copy-parts! rest buffer (+ offset (string-length part))))])))
 
-;: Write one formatted piece, treating the optional LF as a second piece.
-(define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
+;: Print the concatenation of `parts` with one write and exit on an error.
+;:
+;: The joined bytes live on the stack, or for a long line in a private arena that
+;: ends with the call, so a loop that prints does not grow the caller's arena.
+(define (write-print-parts [fd : i64] [parts : (& parts (Slice String))]) : unit
   (let
-    [status : i64
-      (unsafe
-        (write-string-fd-status fd text))]
-    (if (= status 0)
-      (when
-        newline?
+    [inline : (Array u8 192) (make-array u8 192)]
+    [total : i64 (parts-length parts)]
+    (unsafe
+      (let
+        [buffer : (MutPtr u8) (ptr-cast (ptr-addr-of inline) : (MutPtr u8))]
+        [private : i64 0]
+        (when
+          (> total 192)
+          (let
+            [caller : i64 (format.format-arena-current)]
+            (set! private (format.format-arena-make))
+            (format.format-arena-set private)
+            (set! buffer (string.string-runtime-alloc total))
+            (format.format-arena-set caller)))
+        (copy-parts! parts buffer 0)
         (let
-          [line : String "\n"]
-          (write-print-piece fd false (& line))))
-      (platform-exit 134))))
+          [text : String (string-from-bytes (ptr-cast buffer : (Ptr u8)) total)]
+          [status : i64 (write-print-text fd false (& text))]
+          (when (!= private 0) (format.format-arena-destroy private))
+          (print-check status))))))
+
+;: Like `write-print-parts` for up to four pieces, which stay out of the frame of
+;: the caller.
+(define (write-print-few
+  [fd : i64]
+  [a : (& a str)]
+  [b : (& b str)]
+  [c : (& c str)]
+  [d : (& d str)]) : unit
+  (unsafe
+    (let
+      [parts : (Array String 4)
+        (array
+          (string-from-bytes (string-const-ptr a) (string-length a))
+          (string-from-bytes (string-const-ptr b) (string-length b))
+          (string-from-bytes (string-const-ptr c) (string-length c))
+          (string-from-bytes (string-const-ptr d) (string-length d)))]
+      (write-print-parts fd (& parts)))))
+
+;: Write one rendered piece and an optional LF with one write.
+(define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
+  (if newline?
+    (write-print-few fd text "\n" "" "")
+    (print-check (write-print-text fd false text))))
+
+;: Print one scalar's text and an optional LF with one write. Only an f64 can need
+;: more than the stack buffer; its line goes to the arena that holds its text.
+(define (write-print-scalar [fd : i64] [newline? : bool] [text : (& text str)]) : unit
+  (let
+    [line : (Array u8 64) (make-array u8 64)]
+    [count : i64 (string-length text)]
+    [index : i64 0]
+    (unsafe
+      (let
+        [output : (MutPtr u8)
+          (if (< count 64)
+            (ptr-cast (ptr-addr-of line) : (MutPtr u8))
+            (string.string-runtime-alloc (+ count 1)))]
+        (while (< index count)
+          (ptr-write!
+            (ptr-offset output index)
+            (ptr-read (ptr-offset (string-const-ptr text) index)))
+          (set! index (+ index 1)))
+        (when
+          newline?
+          (ptr-write! (ptr-offset output index) (cast 10 : u8))
+          (set! index (+ index 1)))
+        (let
+          [joined : String
+            (string-from-bytes (ptr-cast output : (Ptr u8)) index)]
+          (print-check (write-print-text fd false (& joined))))))))
 
 ;: Format one `i64` value with default Display options and write it.
 (define (write-print-signed [fd : i64] [newline? : bool] [value : i64]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `u64` value with default Display options and write it.
 (define (write-print-unsigned [fd : i64] [newline? : bool] [value : u64]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `f64` value with default Display options and write it.
 (define (write-print-f64 [fd : i64] [newline? : bool] [value : f64]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `f32` value with default Display options and write it.
 (define (write-print-f32 [fd : i64] [newline? : bool] [value : f32]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
-
-;: Format one `bool` value with default Display options and write it.
-(define (write-print-bool [fd : i64] [newline? : bool] [value : bool]) : unit
-  (let
-    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `char` value with default Display options and write it.
 (define (write-print-char [fd : i64] [newline? : bool] [value : char]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Write one default-formatted primitive through its typed sink.
 (defmacro (print-default-to-fd
@@ -1123,7 +1215,13 @@
       ["u8" `(stdlib.io.write-print-unsigned ,fd ,newline (cast ,value : u64))]
       ["f64" `(stdlib.io.write-print-f64 ,fd ,newline ,value)]
       ["f32" `(stdlib.io.write-print-f32 ,fd ,newline ,value)]
-      ["bool" `(stdlib.io.write-print-bool ,fd ,newline ,value)]
+      ["bool"
+        `(stdlib.io.write-print-scalar
+          ,fd
+          ,newline
+          (if ,value
+            "true"
+            "false"))]
       ["char" `(stdlib.io.write-print-char ,fd ,newline ,value)]
       ["str" `(stdlib.io.write-print-piece ,fd ,newline ,argument)]
       ["string"
@@ -1157,49 +1255,57 @@
           [_ specialized])]
       [_ specialized])))
 
+;: Expand the full format dispatch only when no direct stdio writer applies.
+;: `write-raw` is a callback that receives each piece, or, to print with one
+;: write, the literal line end.
+(defmacro (print-dispatch
+  [fd : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [newline : comptime.Expr]
+  [template : comptime.Expr]
+  [args : comptime.Expr ...]) : unit
+  (if (comptime.expr-string? write-raw)
+    (let
+      [descriptor : i64 1]
+      (match fd
+        [(comptime.Expr.Int found) (set! descriptor found)]
+        [_ unit])
+      (let
+        [callback : String
+          (if (= descriptor 2)
+            "stdlib.io.format-stderr-write-raw"
+            "stdlib.io.format-stdout-write-raw")]
+        `(stdlib.format.format-print-dispatch!
+          (__tl_format_print_target
+            ,fd
+            stdlib.io.write-print-parts
+            stdlib.io.write-print-few
+            ,(comptime.expr-var callback)
+            stdlib.io.print-check
+            ,write-raw)
+          ,template
+          ,@args)))
+    `(match (stdlib.format.format-write-callback-dispatch
+      ,template
+      (__tl_format_arguments ,@args)
+      0
+      ,write-raw
+      (if ,newline
+        1
+        0))
+      [(stdlib.format.FormatOk) unit]
+      [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])))
+
 ;: Select the shared stdio writer for a plain literal or default primitive.
+;: See `print-dispatch` for `write-raw`. A literal line end goes with `newline`.
 (defmacro (print-to-fd
   [fd : comptime.Expr]
   [newline : comptime.Expr]
   [write-raw : comptime.Expr]
   [template : comptime.Expr]
   [args : comptime.Expr ...]) : unit
-  `(stdlib.io.print-to-fd-resolved ,fd ,newline ,write-raw 0 0 ,template ,@args))
-
-;: Expand the full format dispatch only when no direct stdio writer applies.
-(defmacro (print-dispatch
-  [write-raw : comptime.Expr]
-  [writer : comptime.Expr]
-  [newline : comptime.Expr]
-  [template : comptime.Expr]
-  [args : comptime.Expr ...]) : unit
-  `(match (stdlib.format.format-dispatch-with-piece-writer
-    ,template
-    (__tl_format_arguments ,@args)
-    0
-    ,write-raw
-    (if ,newline
-      1
-      0)
-    ,writer)
-    [(stdlib.format.FormatOk) unit]
-    [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)]))
-
-;: Print like `print-to-fd` with an explicit piece writer and allocation witness.
-;: When the witness is active-arena text, pieces stream through `write-piece`;
-;: otherwise zero selects the owned path.
-(defmacro (print-to-fd-resolved
-  [fd : comptime.Expr]
-  [newline : comptime.Expr]
-  [raw : comptime.Expr]
-  [write-piece : comptime.Expr]
-  [allocation : comptime.Expr]
-  [template : comptime.Expr]
-  [args : comptime.Expr ...]) : unit
   (let
     [count : i64 (comptime.expr-list-length args)]
-    ;; Check the caller's allocation witness even when no formatting is needed.
-    [rendered-type : comptime.Expr (comptime.expr-type allocation)]
     [literal? : bool (comptime.expr-string? template)]
     [text : String
       (if literal?
@@ -1224,16 +1330,20 @@
             (!= byte 125)))
         (set! index (+ index 1))))
     (if plain?
-      `(let
-        [__tl_print_literal : String ,template]
-        (stdlib.io.write-print-piece ,fd ,newline (& __tl_print_literal)))
+      (if (comptime.expr-string? write-raw)
+        (let
+          [end : String (comptime.expr-string-value write-raw)]
+          [output : String (comptime.string-append text end)]
+          `(let
+            [__tl_print_literal : String ,(comptime.expr-string output)]
+            (stdlib.io.write-print-text ,fd true (& __tl_print_literal))
+            unit))
+        `(let
+          [__tl_print_literal : String ,template]
+          (stdlib.io.write-print-piece ,fd ,newline (& __tl_print_literal))))
       (let
-        [writer : comptime.Expr
-          (if (string.eq (type-kind rendered-type) "region")
-            write-piece
-            (comptime.expr-int 0))]
         [fallback : comptime.Expr
-          `(stdlib.io.print-dispatch ,raw ,writer ,newline ,template ,@args)]
+          `(stdlib.io.print-dispatch ,fd ,write-raw ,newline ,template ,@args)]
         (if (if (= count 1)
           (string.eq text "{}")
           false)
@@ -1244,52 +1354,23 @@
             ,fallback)
           fallback)))))
 
-;: Format a literal template directly to stdout without a combined String.
+;: Format a literal template to stdout with one write.
 (defmacro (print [template : comptime.Expr] [args : comptime.Expr ...]) : unit
-  `(stdlib.io.print-to-fd-resolved
-    1
-    false
-    stdlib.io.format-stdout-write-raw
-    stdlib.io.format-stdout-write-piece!
-    (stdlib.string.int->string 0)
-    ,template
-    ,@args))
+  `(stdlib.io.print-to-fd 1 false "" ,template ,@args))
 
-;: Format a literal template directly to stderr without a combined String.
+;: Format a literal template to stderr with one write.
 (defmacro (eprint [template : comptime.Expr] [args : comptime.Expr ...]) : unit
-  `(stdlib.io.print-to-fd-resolved
-    2
-    false
-    stdlib.io.format-stderr-write-raw
-    stdlib.io.format-stderr-write-piece!
-    (stdlib.string.int->string 0)
-    ,template
-    ,@args))
+  `(stdlib.io.print-to-fd 2 false "" ,template ,@args))
 
 ;: Format an optional template and its values, then append one LF.
 (defmacro (println-to-fd
   [fd : comptime.Expr]
   [write-raw : comptime.Expr]
   [operands : comptime.Expr ...]) : unit
-  `(stdlib.io.println-to-fd-resolved ,fd ,write-raw 0 0 ,@operands))
-
-;: Print like `println-to-fd` with an explicit piece writer and allocation witness.
-(defmacro (println-to-fd-resolved
-  [fd : comptime.Expr]
-  [write-raw : comptime.Expr]
-  [write-piece : comptime.Expr]
-  [allocation : comptime.Expr]
-  [operands : comptime.Expr ...]) : unit
   (let
     [count : i64 (comptime.expr-list-length operands)]
     (if (= count 0)
-      `(stdlib.io.print-to-fd-resolved
-        ,fd
-        true
-        ,write-raw
-        ,write-piece
-        ,allocation
-        "")
+      `(stdlib.io.print-to-fd ,fd true ,write-raw "")
       (let
         [template : comptime.Expr (comptime.expr-list-nth operands 0)]
         [index : i64 count]
@@ -1301,40 +1382,25 @@
             (comptime.expr-list-cons
               (comptime.expr-list-nth operands index)
               args)))
-        `(stdlib.io.print-to-fd-resolved
-          ,fd
-          true
-          ,write-raw
-          ,write-piece
-          ,allocation
-          ,template
-          ,@args)))))
+        `(stdlib.io.print-to-fd ,fd true ,write-raw ,template ,@args)))))
 
-;: Format a literal template directly to stdout and append exactly one newline.
+;: Format a literal template and exactly one newline to stdout with
+;: one write.
 ;:
 ;: The operands are an optional literal template followed by its values. With
-;: no operands, `(println)` writes exactly one LF byte through the same sink.
+;: no operands, `(println)` writes exactly one LF byte.
 (defmacro (println [operands : comptime.Expr ...]) : unit
-  `(stdlib.io.println-to-fd-resolved
-    1
-    stdlib.io.format-stdout-write-raw
-    stdlib.io.format-stdout-write-piece!
-    (stdlib.string.int->string 0)
-    ,@operands))
+  `(stdlib.io.println-to-fd 1 "\n" ,@operands))
 
-;: Format a literal template directly to stderr and append exactly one newline.
+;: Format a literal template and exactly one newline to stderr with
+;: one write.
 ;:
 ;: The operands are an optional literal template followed by its values. With
-;: no operands, `(eprintln)` writes exactly one LF byte through the same sink.
+;: no operands, `(eprintln)` writes exactly one LF byte.
 (defmacro (eprintln [operands : comptime.Expr ...]) : unit
-  `(stdlib.io.println-to-fd-resolved
-    2
-    stdlib.io.format-stderr-write-raw
-    stdlib.io.format-stderr-write-piece!
-    (stdlib.string.int->string 0)
-    ,@operands))
+  `(stdlib.io.println-to-fd 2 "\n" ,@operands))
 
-;: Migration alias for `print`; it does not materialize a combined String.
+;: Migration alias for `print`.
 (defmacro (print-format [template : comptime.Expr] [args : comptime.Expr ...]) : unit
   `(stdlib.io.print ,template ,@args))
 
@@ -3002,7 +3068,7 @@
 ;; Bytes leave the buffer only by copy, and `(:opaque)` keeps other modules out.
 ;: Stdin read-ahead state. All zero is an unused buffer.
 (defstruct StdinBuffer
-  ;; `stdin-hold!` word: on Windows it counts the holder and the waiters.
+  ;; Lock word: on Windows it counts the holder and the waiters.
   (lock i64 (:opaque))
   ;; Windows semaphore handle, or 0 until the lock is first contended.
   (semaphore i64 (:opaque))
@@ -3018,7 +3084,7 @@
 (define stdin-buffer : StdinBuffer
   (StdinBuffer 0 0 0 (cast 0 : u64) 0 0))
 
-;: Windows kernel32 semaphore bindings of the stdin lock.
+;: Windows kernel32 semaphore bindings of `io-win-hold!`.
 (cfg
   windows
   (unsafe
@@ -3041,14 +3107,49 @@
   (unsafe
     (extern (io-win-wait [handle : i64] [ms : u32]) : u32 (:symbol "WaitForSingleObject"))))
 
-;: Acquire (`held`) or release the stdin lock, sleeping while another thread
-;: holds it. On Windows the uncontended path is one atomic add. Under contention
-;: a waiter sleeps on a semaphore and the releaser posts it, which makes the
-;: waiter the holder. The semaphore counts, so a post that comes before the
-;: waiter sleeps is kept for it. Either side can need it first: one publishes
-;: its handle, which then lives as long as the process, and the other closes its
-;: own. A failure panics, because going on without the lock would be a data race.
-;: That covers a failed creation: no semaphore call accepts the 0 handle.
+;: Acquire (`held`) or release the Windows lock in `word`, sleeping while another
+;: thread holds it. The uncontended path is one atomic add. Under contention a
+;: waiter sleeps on a semaphore and the releaser posts it, which makes the waiter
+;: the holder. The semaphore counts, so a post that comes before the waiter sleeps
+;: is kept for it. Either side can need it first: one publishes its handle in
+;: `cell`, which then lives as long as the process, and the other closes its own.
+;: A failure panics, because going on without the lock would be a data race. That
+;: covers a failed creation: no semaphore call accepts the 0 handle. `panic`
+;: prints without a lock.
+;: Unsafe: both cells must be zero-initialized, outlive every user and serve only
+;: this lock, which has the rules of `io_core.io-word-lock!`.
+(cfg
+  windows
+  (unsafe
+    (define (io-win-hold!
+      [word : (MutPtr i64)]
+      [cell : (MutPtr i64)]
+      [held : bool]) : unit
+      (unsafe
+        (when
+          (if held
+            (> (atomic-fetch-add! word 1) 0)
+            (> (atomic-fetch-add! word -1) 1))
+          (when
+            (= (atomic-load cell) 0)
+            (let
+              [made : i64 (io-win-create-semaphore 0 0 2147483647 0)]
+              (when
+                (!= (atomic-cas! cell 0 made) 0)
+                (let
+                  [_closed : i32 (io-win-close-handle made)]
+                  unit))))
+          (unless
+            (if held
+              (=
+                (io-win-wait (atomic-load cell) (cast 4294967295 : u32))
+                (cast 0 : u32))
+              (!=
+                (io-win-release-semaphore (atomic-load cell) (cast 1 : i32) 0)
+                (cast 0 : i32)))
+            (panic "tl: stdio lock failed\n")))))))
+
+;: Acquire (`held`) or release the stdin lock.
 (unsafe
   (define (stdin-hold! [held : bool]) : unit
     (unsafe
@@ -3056,33 +3157,7 @@
         [word : (MutPtr i64) (ptr-addr-of stdin-buffer.lock)]
         (cfg
           windows
-          (when
-            (if held
-              (> (atomic-fetch-add! word 1) 0)
-              (> (atomic-fetch-add! word -1) 1))
-            (let
-              [cell : (MutPtr i64) (ptr-addr-of stdin-buffer.semaphore)]
-              (when
-                (= (atomic-load cell) 0)
-                (let
-                  [made : i64 (io-win-create-semaphore 0 0 2147483647 0)]
-                  (when
-                    (!= (atomic-cas! cell 0 made) 0)
-                    (let
-                      [_closed : i32 (io-win-close-handle made)]
-                      unit))))
-              (unless
-                (if held
-                  (=
-                    (io-win-wait (atomic-load cell) (cast 4294967295 : u32))
-                    (cast 0 : u32))
-                  (!=
-                    (io-win-release-semaphore
-                      (atomic-load cell)
-                      (cast 1 : i32)
-                      0)
-                    (cast 0 : i32)))
-                (panic "tl: stdin lock failed\n"))))
+          (io-win-hold! word (ptr-addr-of stdin-buffer.semaphore) held)
           (if held
             (io_core.io-word-lock! word)
             (io_core.io-word-unlock! word)))))))

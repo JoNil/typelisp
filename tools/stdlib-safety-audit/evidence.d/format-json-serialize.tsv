@@ -174,9 +174,13 @@ function:stdlib.format_writer_core/format-writer-register	aliasing	-	-
 function:stdlib.format_writer_core/format-writer-register	data-race-ordering	-	-
 function:stdlib.format_writer_core/format-writer-register	lifetime-ownership	-	-
 function:stdlib.format_writer_core/format-writer-register	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= current-valid 0)	-
-function:stdlib.format_writer_core/format-writer-registry-find-free-from	data-race-ordering	-	-
-function:stdlib.format_writer_core/format-writer-registry-find-free-from	memory-validity	-	-
-function:stdlib.format_writer_core/format-writer-registry-find-free-from	resource-state	-	-
+function:stdlib.format_writer_core/format-writer-registry-find-free	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-find-free	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-find-free	resource-state	-	-
+function:stdlib.format_writer_core/format-writer-try-register	aliasing	-	-
+function:stdlib.format_writer_core/format-writer-try-register	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-try-register	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-try-register	resource-state	-	-
 function:stdlib.format_writer_core/format-writer-registry-i64-ref	data-race-ordering	-	-
 function:stdlib.format_writer_core/format-writer-registry-i64-ref	lifetime-ownership	-	-
 function:stdlib.format_writer_core/format-writer-registry-i64-ref	memory-validity	-	-

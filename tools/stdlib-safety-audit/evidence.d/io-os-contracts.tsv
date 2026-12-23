@@ -714,7 +714,10 @@ function:stdlib.io/stderr-write	resource-state	-	-
 function:stdlib.io/stderr-write-line	lifetime-ownership	-	-
 function:stdlib.io/stderr-write-line	memory-validity	-	-
 function:stdlib.io/stderr-write-line	resource-state	-	-
-function:stdlib.io/stdin-hold!	abi-callback	-	-
+function:stdlib.io/io-win-hold!	abi-callback	-	-
+function:stdlib.io/io-win-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+function:stdlib.io/io-win-hold!	memory-validity	-	-
+function:stdlib.io/io-win-hold!	resource-state	-	-
 function:stdlib.io/stdin-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
 function:stdlib.io/stdin-hold!	memory-validity	-	-
 function:stdlib.io/stdin-hold!	resource-state	-	-
@@ -738,9 +741,6 @@ function:stdlib.io/try-append-file	resource-state	fixture|tests/integration/io_p
 function:stdlib.io/try-append-file	untrusted-input	fixture|tests/integration/io_path_publication.tl|          (unless (string.eq (byte_buf.to-string data) "abcde") (return 11))]	fixture|tests/integration/io_path_publication.tl|        (unless (= (string-length (& path)) 0) (return 3))]
 function:stdlib.io/write-file-failure-message	lifetime-ownership	-	-
 function:stdlib.io/write-file-failure-message	untrusted-input	-	-
-function:stdlib.io/write-print-bool	lifetime-ownership	-	-
-function:stdlib.io/write-print-bool	memory-validity	-	-
-function:stdlib.io/write-print-bool	resource-state	-	-
 function:stdlib.io/write-print-char	lifetime-ownership	-	-
 function:stdlib.io/write-print-char	memory-validity	-	-
 function:stdlib.io/write-print-char	resource-state	-	-

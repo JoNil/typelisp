@@ -2095,6 +2095,7 @@
   (opt.opt-inline-census-build
     index
     (__tl_make-array bool 0)
+    (opt.opt-sym-map-empty)
     (& (ir.compiler-ir-extern-seq-empty))))
 
 (define (opt-test-inline-policy [scale : i64]) : opt.OptInlineCensus
@@ -2128,6 +2129,7 @@
       (opt.opt-inline-census-build
         (& a)
         (__tl_make-array true)
+        (opt.opt-sym-map-empty)
         (& (ir.compiler-ir-extern-seq-empty)))]
     [inner (opt-test-inline-census (& b))]
     [scratch (arena.make)]
@@ -33151,13 +33153,15 @@ tailcall pos_other() : i64"))]
 ;; The error the address-taken rule gives a function of `body`, or "" when it
 ;; holds.
 (define (opt-verify-taken-test [body : (& str)]) : String
-  (match (opt.opt-verify-address-taken
-    (&
-      (irt.func
-        (str_cat.str-cat
-          "function @taken(x=%0:i64, p=%1:u64) -> i64 vars 8 {\nentry:\n"
-          body
-          "}"))))
+  (opt-verify-address-taken-reason
+    (irt.func
+      (str_cat.str-cat
+        "function @taken(x=%0:i64, p=%1:u64) -> i64 vars 8 {\nentry:\n"
+        body
+        "}"))))
+
+(define (opt-verify-address-taken-reason [func : ir.CompilerIrFunction]) : String
+  (match (opt.opt-verify-address-taken (& func))
     [(Ok) ""]
     [(Err reason) reason]))
 
@@ -37656,8 +37660,8 @@ tailcall pos_other() : i64"))]
         (irt.instr "branch %0, latch, exit")))))
 
 ;; `%1 = phi [%2, entry], [%1, latch]`, with FIRST as the entry's first
-;; instruction and a store through `%3` in the latch.
-(define (opt-uniform-phi-var-loop-blocks [first : (& str)]) : ir.CompilerIrBlockList
+;; instruction and LATCH as the latch's.
+(define (opt-uniform-phi-var-loop-blocks [first : (& str)] [latch : (& str)]) : ir.CompilerIrBlockList
   (irt.blocks
     (str_cat.str-cat
       "entry:
@@ -37669,7 +37673,9 @@ tailcall pos_other() : i64"))]
          %1 = phi [%2, entry], [%1, latch] : i64
          branch %0, latch, exit
        latch:
-         store_ptr %3, 7 : i64
+         "
+      latch
+      "
          jump header
        exit:
          return %1")))
@@ -44540,7 +44546,7 @@ tailcall pos_other() : i64"))]
       [(not (= (opt-pcf-count priced-blocks "pre") 1)) 10]
       [else 42])))
 
-;; --- the address-taken gate of both rewrites (#12454) -------------------------
+;; --- lent values and homes in both rewrites (#12454) --------------------------
 ;;
 ;; `func` with the address of `var` taken at its entry.
 (define (opt-test-take-address [func : ir.CompilerIrFunction] [var : i64]) : ir.CompilerIrFunction
@@ -44627,36 +44633,175 @@ exit:
   return %11
 }"))
 
-(define (opt-licm-unswitch-cloned? [func : ir.CompilerIrFunction]) : bool
+;; The same loop with `%3` in a home: the loop reads it with a `load` and writes
+;; it with a `store_ptr`, and never names the storage.
+(define (opt-licm-unswitch-home-test-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @unswitch_home(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64) -> i64 vars 14 {
+entry:
+  %4 = alloc i64
+  %5 = addr_of %4 storage 1
+  store_ptr %5, %3 : i64
+  %6 = lt 0, %0 : i64
+  branch %6, pre, exit
+
+pre:
+  jump head
+
+head:
+  %7 = phi [0, pre], [%11, latch] : i64
+  %8 = phi [0, pre], [%10, latch] : i64
+  jump a
+
+a:
+  branch %1, a_t, a_f
+
+a_t:
+  jump b
+
+a_f:
+  jump b
+
+b:
+  %9 = load %5 : i64
+  %10 = add %8, %9 : i64
+  store_ptr %5, %7 : i64
+  branch %1, b_t, b_f
+
+b_t:
+  jump latch
+
+b_f:
+  jump latch
+
+latch:
+  %11 = add %7, 1 : i64
+  %12 = lt %11, %0 : i64
+  branch %12, head, exit
+
+exit:
+  %13 = phi [0, entry], [%10, latch] : i64
+  return %13
+}"))
+
+;; FUNC after unswitching. Both the input and the result satisfy the verifier,
+;; its address-taken rule included.
+(define (opt-licm-unswitch-verified-run [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (test.assert-true
+    (opt.opt-verify-ok? (& (opt.opt-verify-address-taken (& func))))
+    "the input follows the address-taken rule")
   (let
     [next : ir.CompilerIrFunction (opt-licm-unswitch-test-run func)]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
       "the result verifies")
-    (opt-block-list-has-label?
-      (ir.compiler-ir-block-list-view (opt.opt-function-blocks next))
-      (ir.compiler-ir-label "head__licm_false"))))
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-address-taken (& next))))
+      "the result follows the address-taken rule")
+    next))
 
+(define (opt-licm-unswitch-cloned? [func : (& ir.CompilerIrFunction)]) : bool
+  (opt-block-list-has-label?
+    (ir.compiler-ir-block-list-view (opt.opt-function-blocks func))
+    (ir.compiler-ir-label "head__licm_false")))
+
+;; The right operand of the first `add` in block LABEL, or -1.
+(define (opt-licm-unswitch-added-var
+  [func : (& ir.CompilerIrFunction)]
+  [label : String]) : i64
+  (let
+    [block : ir.CompilerIrBlock
+      (opt-pcf-block-of (opt.opt-function-blocks func) label)]
+    (for [at (iterator.range 0 (opt-block-instr-count block))]
+      (match (opt-block-instr-at block at)
+        [(BinOp _ (Add) _ (Var var) _) (return var)]
+        [_ unit]))
+    -1))
+
+;; What `%3` is in the loop copy that reads VAR: `%3` itself or a copy of it
+;; made before the loop.
+(define (opt-licm-unswitch-copy-of
+  [func : (& ir.CompilerIrFunction)]
+  [var : i64]) : i64
+  (for [block (ir.compiler-ir-block-list-view (opt.opt-function-blocks func))]
+    (match block
+      [(Block _ instrs)
+        (for [at (iterator.range 0 instrs.len)]
+          (match (ir.compiler-ir-instr-seq-borrow instrs at)
+            [(Mov dst (Var src) _) (when (= dst var) (return src))]
+            [_ unit]))]))
+  var)
+
+;; The `load`s and `store_ptr`s through ADDRESS in block LABEL, as
+;; 10 * loads + stores.
+(define (opt-licm-unswitch-home-accesses
+  [func : (& ir.CompilerIrFunction)]
+  [label : String]
+  [address : i64]) : i64
+  (let
+    [block : ir.CompilerIrBlock
+      (opt-pcf-block-of (opt.opt-function-blocks func) label)]
+    [count : i64 0]
+    (for [at (iterator.range 0 (opt-block-instr-count block))]
+      (match (opt-block-instr-at block at)
+        [(Load _ (Var base) _) (when (= base address) (+= count 10))]
+        [(StorePtr (Var base) _ _) (when (= base address) (+= count 1))]
+        [_ unit]))
+    count))
+
+;; A lent value never changes, so a loop that reads one unswitches like any other
+;; and each copy adds the value of `%3`.
 (test
-  opt-licm-unswitch-refuses-an-address-taken-loop
+  opt-licm-unswitch-copies-a-loop-with-a-lent-value
   (test.assert-true
-    (opt-licm-unswitch-cloned? (opt-licm-unswitch-store-test-function))
+    (opt-licm-unswitch-cloned?
+      (&
+        (opt-licm-unswitch-verified-run (opt-licm-unswitch-store-test-function))))
     "no address-taken value: the loop unswitches")
   (test.assert-true
     (opt-licm-unswitch-cloned?
-      (opt-test-take-address (opt-licm-unswitch-store-test-function) 2))
-    "an address-taken value the loop never names does not stop it")
-  (test.assert-true
-    (not
-      (opt-licm-unswitch-cloned?
-        (opt-test-take-address (opt-licm-unswitch-store-test-function) 3)))
-    "the loop reads the address-taken parameter")
-  ;; The predicate hoist shares the gate: `pre` keeps its lone jump.
+      (&
+        (opt-licm-unswitch-verified-run
+          (opt-test-take-address (opt-licm-unswitch-store-test-function) 2))))
+    "a lent value the loop never names does not stop it")
+  (let
+    [lent : ir.CompilerIrFunction
+      (opt-licm-unswitch-verified-run
+        (opt-test-take-address (opt-licm-unswitch-store-test-function) 3))]
+    [exit : ir.CompilerIrBlock
+      (opt-pcf-block-of (opt.opt-function-blocks lent) "exit")]
+    (test.assert-true
+      (opt-licm-unswitch-cloned? lent)
+      "nor does a lent value the loop reads")
+    (test.assert-i64-eq
+      (opt-licm-unswitch-added-var lent "b")
+      3
+      "the loop adds the lent parameter")
+    (test.assert-i64-eq
+      (opt-licm-unswitch-copy-of
+        lent
+        (opt-licm-unswitch-added-var lent "b__licm_false"))
+      3
+      "its copy adds the same value")
+    (test.assert-i64-eq
+      (opt-test-phi-edge-var
+        (opt-block-instr-at exit 0)
+        (ir.compiler-ir-label "latch"))
+      8
+      "the exit takes the loop's sum")
+    (test.assert-true
+      (>
+        (opt-test-phi-edge-var
+          (opt-block-instr-at exit 0)
+          (ir.compiler-ir-label "latch__licm_false"))
+        12)
+      "and the copy's own sum on the copy's edge"))
+  ;; The predicate hoist: a chain whose loop branches on a lent value.
   (let
     [hoisted : ir.CompilerIrFunction
-      (opt-licm-unswitch-test-run (opt-ph1-test-function 70))]
+      (opt-licm-unswitch-verified-run (opt-ph1-test-function 70))]
     [taken : ir.CompilerIrFunction
-      (opt-licm-unswitch-test-run
+      (opt-licm-unswitch-verified-run
         (opt-test-take-address (opt-ph1-test-function 70) 0))]
     (test.assert-i64-eq
       (opt-pcf-count (opt.opt-function-blocks hoisted) "pre")
@@ -44664,19 +44809,35 @@ exit:
       "the guard chain is hoisted")
     (test.assert-i64-eq
       (opt-pcf-count (opt.opt-function-blocks taken) "pre")
-      1
-      "not in a loop that branches on an address-taken value")))
+      4
+      "in a loop that branches on a lent value too")))
 
-;; The loop stores to parameter `%3` through its address and never names it, so
-;; the gate admits it; the exit phi reads `%3` on the loop's edge. The clone's
-;; edge has to read it too, not a copy made before the loop.
+;; A home can change on every trip: each copy of the loop reads and writes it.
 (test
-  opt-licm-unswitch-exit-phi-reads-an-address-taken-parameter
+  opt-licm-unswitch-keeps-the-load-of-a-home
   (let
     [out : ir.CompilerIrFunction
-      (opt-licm-unswitch-test-run
-        (irt.func
-          "function @unswitch_exit_param(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64) -> i64 vars 12 {
+      (opt-licm-unswitch-verified-run (opt-licm-unswitch-home-test-function))]
+    (test.assert-true (opt-licm-unswitch-cloned? out) "the loop unswitches")
+    (test.assert-i64-eq
+      (opt-licm-unswitch-home-accesses out "b" 5)
+      11
+      "the loop keeps its load and its store")
+    (test.assert-i64-eq
+      (opt-licm-unswitch-home-accesses out "b__licm_false" 5)
+      11
+      "and so does the copy")
+    (test.assert-i64-eq
+      (opt-licm-unswitch-home-accesses out "entry" 5)
+      1
+      "nothing reads the home before the loop")))
+
+;; A loop whose exit phis read the parameters `%2` and `%3` on the loop's edge.
+;; `%4` is the address of `%3`, and block `b` holds ACCESS.
+(define (opt-licm-unswitch-exit-parameters-test-function [access : (& str)]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @unswitch_exit_param(n=%0:i64, sel=%1:bool, other=%2:i64, q=%3:i64) -> i64 vars 13 {
 entry:
   %4 = addr_of %3
   %5 = lt 0, %0 : i64
@@ -44699,7 +44860,9 @@ a_f:
   jump b
 
 b:
-  store_ptr %4, %6 : i64
+  "
+      access
+      "
   branch %1, b_t, b_f
 
 b_t:
@@ -44718,20 +44881,38 @@ exit:
   %10 = phi [0, entry], [%2, latch] : i64
   %11 = add %9, %10 : i64
   return %11
-}"))]
+}")))
+
+;; The false copy of the loop reads copies of the parameters made before the
+;; loop, a lent one's too, and so do the exit phis on its edge.
+(test
+  opt-licm-unswitch-exit-phi-reads-a-lent-parameter
+  (let
+    [out : ir.CompilerIrFunction
+      (opt-licm-unswitch-verified-run
+        (opt-licm-unswitch-exit-parameters-test-function "%12 = load %4 : i64"))]
     [exit : ir.CompilerIrBlock
       (opt-pcf-block-of (opt.opt-function-blocks out) "exit")]
     [clone-latch : i64 (ir.compiler-ir-label "latch__licm_false")]
-    (test.assert-true
-      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
-      "the result verifies")
-    (test.assert-i64-eq
-      (opt-test-phi-edge-var (opt-block-instr-at exit 0) clone-latch)
-      3
-      "the clone's edge reads the parameter's storage")
-    (test.assert-true
-      (> (opt-test-phi-edge-var (opt-block-instr-at exit 1) clone-latch) 11)
-      "a parameter whose address is not taken still gets the clone's copy")))
+    (for [at (iterator.range 0 2)]
+      (let
+        [var : i64
+          (opt-test-phi-edge-var (opt-block-instr-at exit at) clone-latch)]
+        (test.assert-true (> var 12) "the clone's edge gets the clone's copy")
+        (test.assert-i64-eq
+          (opt-licm-unswitch-copy-of out var)
+          (- 3 at)
+          "which is a copy of the parameter")))))
+
+;; With a store through that address the copy would be out of date. No such
+;; function exists: a parameter that may be written has a home.
+(test
+  opt-licm-unswitch-exit-phi-reads-an-address-taken-parameter
+  (test.assert-string-eq
+    (opt-verify-address-taken-reason
+      (opt-licm-unswitch-exit-parameters-test-function "store_ptr %4, %6 : i64"))
+    "optimizer verify: address-taken var %3 is lent, but written through its address"
+    "the verifier rejects a store through the parameter's address"))
 
 ;; The var a phi reads on the edge from `label`, or -1.
 (define (opt-test-phi-edge-var [instr : (& ir.CompilerIrInstr)] [label : i64]) : i64
@@ -60615,13 +60796,27 @@ done:
         (opt-uniform-phi-loop-from-blocks
           (Global (ir.compiler-ir-test-symbol "cell"))
           (Var 1)))]
-    ;; The same for a var whose address is taken; any other var still folds.
-    [taken-self : ir.CompilerIrBlockList
+    ;; A var folds, lent or not. One that a store reaches through its address
+    ;; would have to stay, but the verifier rejects it.
+    [taken-self : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "uniform_phi_taken")
+        (irt.params "again=%0:bool, kept=%2:i64")
+        (I64)
+        5
+        (opt-uniform-phi-var-loop-blocks
+          "%3 = addr_of %2"
+          "store_ptr %3, 7 : i64")
+        Ordinary
+        false)]
+    [lent-self : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (opt-uniform-phi-var-loop-blocks "%3 = addr_of %2"))]
+        (opt-uniform-phi-var-loop-blocks "%3 = addr_of %2" "%4 = load %3 : i64"))]
     [plain-self : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
-        (opt-uniform-phi-var-loop-blocks "%3 = mov %2 : i64"))]
+        (opt-uniform-phi-var-loop-blocks
+          "%3 = mov %2 : i64"
+          "store_ptr %3, 7 : i64"))]
     [taken-join : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks
         (irt.blocks
@@ -60790,8 +60985,17 @@ done:
             1
             (Global (ir.compiler-ir-test-symbol "cell"))))
         24]
-      [(!= (opt-count-phi-blocks (ir.compiler-ir-block-list-view taken-self)) 1)
+      [(not
+          (string.eq
+            (opt-verify-address-taken-reason taken-self)
+            "optimizer verify: address-taken var %2 is lent, but written through its address"))
         25]
+      [(not
+          (opt-uniform-phi-folded?
+            (ir.compiler-ir-block-list-view lent-self)
+            1
+            (Var 2)))
+        28]
       [(not
           (opt-uniform-phi-folded?
             (ir.compiler-ir-block-list-view plain-self)
@@ -64047,6 +64251,32 @@ done:
   [var : i64]) : i64
   (opt.opt-licm-root-encode (opt.opt-licm-root-env-lookup roots var)))
 
+;; One function outside every cycle, extracted against the given callee rows.
+(define (opt-call-memory-acyclic-verdict
+  [type-segment-bases : i64]
+  [descriptor-globals : (& descriptor-globals opt_i64_i64_map.Map)]
+  [summaries : (& summaries opt_i64_i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
+  (let
+    [unused (opt.opt-call-memory-scc-state-new 0)]
+    [scratch : i64 (arena.tl_arena_make)]
+    [verdict : i64
+      (opt.opt-call-memory-extract-function!
+        type-segment-bases
+        descriptor-globals
+        summaries
+        false
+        (&mut unused)
+        0
+        func
+        0
+        scratch
+        representations)]
+    (unsafe
+      (arena.tl_arena_destroy scratch))
+    verdict))
+
 (define (opt-call-block-scan-snapshot
   [blocks : ir.CompilerIrBlockList]
   [count : i64]
@@ -64088,7 +64318,7 @@ done:
           first-root
           last-root
           poison-root
-          (opt.opt-call-memory-acyclic-verdict
+          (opt-call-memory-acyclic-verdict
             type-segment-bases
             (& descriptor-globals)
             (& summaries)
@@ -64174,7 +64404,7 @@ done:
         blocks
         Ordinary
         false)]
-    (opt.opt-call-memory-acyclic-verdict
+    (opt-call-memory-acyclic-verdict
       type-segment-bases
       (& descriptor-globals)
       (& summaries)
@@ -74242,14 +74472,13 @@ done:
           (ir.clone-compiler-ir-function (& reader))
           (ir.compiler-ir-function-seq-empty)))]
     [out
-      (opt-pure-call-inline-memory-install!
+      (opt-inline-call-memory-normalize
         (ast.ast-node-pool-reader-context-current)
         bases
         functions)]
     [expected (opt-snapshot-test-function after)]
     [actual (ir.compiler-ir-function-seq-borrow (& out) 0)]
     [ok (opt.opt-function-eq bases (& actual) (& expected))]
-    (opt.opt-pure-call-inline-memory-reset!)
     ok))
 
 ;; The inline stage's normalization keeps each rewritten body as a deep copy of
@@ -74283,7 +74512,7 @@ done:
           (ir.clone-compiler-ir-function (& reader))
           (ir.compiler-ir-function-seq-empty)))]
     [out
-      (opt-pure-call-inline-memory-install!
+      (opt-inline-call-memory-normalize
         (ast.ast-node-pool-reader-context-current)
         bases
         (& functions))]
@@ -74297,7 +74526,6 @@ done:
     [kept (ir.compiler-ir-function-seq-borrow (& out) 1)]
     [normalized : bool (opt.opt-function-eq bases (& rewritten) (& expected))]
     [kept-reader : bool (opt.opt-function-eq bases (& kept) (& reader))]
-    (opt.opt-pure-call-inline-memory-reset!)
     (test.assert-true normalized "a candidate's rewritten body is normalized")
     (test.assert-true kept-reader "a candidate-free function is kept as is")))
 
@@ -74384,12 +74612,11 @@ done:
       (in-arena
         (unsafe
           (arena.from-raw-handle scratch))
-        (opt-pure-call-inline-memory-install!
+        (opt-inline-call-memory-normalize
           (ast.ast-node-pool-reader-context-current)
           bases
           (& functions))
         unit)]
-    [_reset : unit (opt.opt-pure-call-inline-memory-reset!)]
     [_destroy : unit
       (unsafe
         (arena.tl_arena_destroy scratch))]
@@ -74433,11 +74660,10 @@ done:
           (opt-test-closed-world-main)
           (opt-cl-test-functions symbols)))]
     [before-inline
-      (opt-pure-call-inline-memory-install!
+      (opt-inline-call-memory-normalize
         (ast.ast-node-pool-reader-context-current)
         bases
         functions)]
-    [_reset : unit (opt.opt-pure-call-inline-memory-reset!)]
     [summaries
       (opt.opt-build-program-summaries
         bases
@@ -75445,15 +75671,13 @@ return 0" true)
             (& globals)
             (& externs)
             (&mut inputs))
-          (opt.opt-pure-call-inline-memory-seed-from-program!
-            bases
-            (& index)
-            (& inputs))
           (test.assert-i64-eq
-            (opt.opt-sym-map-get-or (& opt.opt-pure-call-inline-memory) link -2)
+            (opt.opt-sym-map-get-or
+              (& (opt.opt-inline-call-memory-build bases (& index) (& inputs)))
+              link
+              -2)
             7
             "the inline table uses the first eligible memory seed")
-          (opt.opt-pure-call-inline-memory-reset!)
           (test.assert-true
             (match (opt.opt-external-direct-call-effect link)
               [(MemoryRead) true]
@@ -93367,6 +93591,86 @@ return
               18]
             [else 42]))])))
 
+;; `probe` recurses, so its calls stay out of line, and inlining `bump` puts
+;; the caller through the pure-call pass.
+(define (opt-inline-summary-program [write : String]) : ir.CompilerIrProgram
+  (irt.program
+    (str_cat.str-cat
+      "global @probe_cell : i64 = 0
+       function @main(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %1 = call probe(%0) : i64
+         %2 = call bump(%1) : i64
+         %3 = call probe(%0) : i64
+         %4 = add %2, %3 : i64
+         return %4
+       }
+       function @bump(v=%0:i64) -> i64 vars 2 {
+       entry:
+         %1 = add %0, 1 : i64
+         return %1
+       }
+       function @probe(n=%0:i64) -> i64 vars 4 {
+       entry:\n"
+      write
+      "  %1 = eq %0, 0 : bool
+         branch %1, done, more
+       done:
+         return 0
+       more:
+         %2 = sub %0, 1 : i64
+         %3 = call probe(%2) : i64
+         return %3
+       }")))
+
+(define (opt-inline-summary-probe-calls [write : String]) : i64
+  (match (opt-inline-summary-program write)
+    [(Program _ functions _ _)
+      (let
+        [out
+          (opt-test-inline-program-functions
+            true
+            (ast.ast-node-pool-reader-type-segment-bases)
+            functions
+            2)]
+        (opt-count-direct-call-name-function-seq (& out) "main" "probe"))]))
+
+(define (opt-inline-summary-probe-memory [write : String]) : opt.OptSymMap
+  (match (opt-inline-summary-program write)
+    [(Program _ functions _ _)
+      (let
+        [index (opt.opt-program-index-build (& functions))]
+        (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
+        (opt.opt-inline-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& index)
+          (& (opt.opt-call-inputs (& opt-test-representations)))))]))
+
+(test
+  inline-call-memory-belongs-to-one-program
+  (let
+    [write "store @probe_cell, 9 : i64\n"]
+    [probe : i64 (ir.compiler-ir-symbol-id (opt-test-symbol "probe"))]
+    [pure (opt-inline-summary-probe-memory "")]
+    [writer (opt-inline-summary-probe-memory (string.copy write))]
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& pure) probe -1)
+      0
+      "a later program's summaries leave the first program's row alone")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& writer) probe -1)
+      (opt.opt-call-memory-global-bit)
+      "the second program's callee writes a global")
+    (for [_round (iterator.range 0 2)]
+      (test.assert-i64-eq
+        (opt-inline-summary-probe-calls "")
+        1
+        "a repeated call of a pure callee is folded")
+      (test.assert-i64-eq
+        (opt-inline-summary-probe-calls (string.copy write))
+        2
+        "a callee of the same name that writes memory keeps both calls"))))
+
 ;; Inline a whole program and compare the body of `caller`.
 (define (opt-inline-program-case?
   [text : String]
@@ -93724,6 +94028,7 @@ i0.cont:
             (& params)
             (& (array-ref args index))
             (& blocks)
+            (& (opt.opt-sym-map-empty))
             false
             -1)]
         (test.assert-i64-eq
@@ -93856,6 +94161,7 @@ i0.cont:
                       (& params)
                       (& args)
                       (& blocks)
+                      (& (opt.opt-sym-map-empty))
                       false
                       -1)]
                   (test.assert-i64-eq
@@ -100359,14 +100665,39 @@ i0.cont:
     [blocks (irt.blocks "entry:\nreturn %0")]
     [args3 (opt-test-sret-args-3 (Var 3) (Var 0) (Var 1) 0)]
     [args1 : ir.CompilerIrCallArgs (One (Var 3))]
+    [no-calls (opt.opt-sym-map-empty)]
     [lead-plain
-      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) false 0)]
+      (opt.opt-inline-arg-staging
+        (& params3)
+        (& args3)
+        (& blocks)
+        (& no-calls)
+        false
+        0)]
     [lead-mut
-      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) true 0)]
+      (opt.opt-inline-arg-staging
+        (& params3)
+        (& args3)
+        (& blocks)
+        (& no-calls)
+        true
+        0)]
     [trail-mut
-      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) true 2)]
+      (opt.opt-inline-arg-staging
+        (& params3)
+        (& args3)
+        (& blocks)
+        (& no-calls)
+        true
+        2)]
     [only-sret
-      (opt.opt-inline-arg-staging (& params1) (& args1) (& blocks) false 0)]
+      (opt.opt-inline-arg-staging
+        (& params1)
+        (& args1)
+        (& blocks)
+        (& no-calls)
+        false
+        0)]
     (test.assert-i64-eq
       lead-plain.count
       2
@@ -103532,22 +103863,25 @@ i0.cont:
         instr)]
     unit))
 
-(define (opt-pure-call-inline-memory-install!
+(define (opt-inline-call-memory-normalize
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [functions : (& functions ir.CompilerIrFunctionSeq)]) : ir.CompilerIrFunctionSeq
   (let
     [program (opt.opt-program-index-build functions)]
-    (opt.opt-pure-call-inline-memory-seed-from-program!
-      type-segment-bases
-      (& program)
-      (& (opt.opt-call-inputs (& opt-test-representations))))
-    (let
-      [index : opt.OptFunctionIndex
-        (opt.opt-function-index-build
-          (ir.clone-compiler-ir-function-seq functions))]
-      (opt.opt-pure-call-inline-memory-normalize-index! pools (&mut index))
-      (opt.opt-function-index-to-seq index))))
+    [call-memory
+      (opt.opt-inline-call-memory-build
+        type-segment-bases
+        (& program)
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
+    [index : opt.OptFunctionIndex
+      (opt.opt-function-index-build
+        (ir.clone-compiler-ir-function-seq functions))]
+    (opt.opt-inline-call-memory-normalize-index!
+      pools
+      (& call-memory)
+      (&mut index))
+    (opt.opt-function-index-to-seq index)))
 
 (define (opt-pure-call-table-intersect
   [table : (& opt.OptPureCallTable)]
@@ -104466,6 +104800,102 @@ i0.cont:
     (test.assert-true
       (opt-call-memory-summary-is? (& summaries) f3 0)
       "passing fresh alloc to param-writing cycle must summarize as 0")))
+
+;; Cyclic components write through parameters into the edge arena while each
+;; extraction resets the builder's scratch, so every row here depends on both
+;; arenas. A second build repeats the table.
+(test
+  call-memory-cyclic-parameter-write-table
+  (match (irt.program
+    "global @cycle_cell : i64 = 0
+     function @cycle_r0(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = call cycle_r1(%0, %3) : unit
+       return
+     }
+     function @cycle_r1(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       store_ptr %1, 1 : i64
+       %4 = call cycle_r2(%0, %1) : unit
+       return
+     }
+     function @cycle_r2(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       store_ptr %0, 2 : i64
+       %4 = call cycle_r0(%1, %1) : unit
+       return
+     }
+     function @cycle_s0(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %4 = call cycle_s1(%1, %0) : unit
+       return
+     }
+     function @cycle_s1(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       store @cycle_cell, 3 : i64
+       %4 = call cycle_s0(%1, %0) : unit
+       %5 = call cycle_outer(%0, %1) : unit
+       return
+     }
+     function @cycle_self(a=%0:(&mut r i64), p=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       store_ptr %1, 4 : i64
+       %4 = call cycle_self(%0, %1) : unit
+       return
+     }
+     function @cycle_outer(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %4 = call cycle_r0(%1, %0) : unit
+       return
+     }
+     function @cycle_fresh() -> unit vars 8 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = call cycle_r2(%3, %3) : unit
+       return
+     }")
+    [(Program _ functions _ _)
+      (let
+        [names
+          (array
+            "cycle_r0"
+            "cycle_r1"
+            "cycle_r2"
+            "cycle_s0"
+            "cycle_s1"
+            "cycle_self"
+            "cycle_outer"
+            "cycle_fresh")]
+        [global : i64 (opt.opt-call-memory-global-bit)]
+        [expected : (Array i64 8)
+          (array
+            1
+            3
+            3
+            (bit-or global 1)
+            (bit-or global 2)
+            (opt.opt-call-memory-unknown-bit)
+            2
+            0)]
+        (for [_build (iterator.range 0 2)]
+          (let
+            [rows
+              (opt-call-memory-build
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (& functions)
+                16)]
+            (for [at (iterator.range 0 (array-length names))]
+              (test.assert-i64-eq
+                (opt_i64_i64_map.get-value-or
+                  (& rows)
+                  (ir.compiler-ir-symbol-id
+                    (opt-test-symbol (string.copy (array-ref names at))))
+                  -1)
+                (array-ref expected at)
+                "the least fixed point of each cycle, and of its callers")))))]))
 
 (test
   call-memory-cyclic-descriptor-global
@@ -110534,11 +110964,7 @@ other:
     [cleaned-join : ir.CompilerIrInstrSeq
       (match clean-join-input
         [(Block label instrs)
-          (opt.opt-cfg-clean-instr-seq
-            (& no-change-index)
-            label
-            instrs
-            (& (opt.opt-var-set-new 0)))])]
+          (opt.opt-cfg-clean-instr-seq (& no-change-index) label instrs)])]
     [used-no-change : (__tl_dyn-array i32) (opt.opt-used-array-new 8)]
     [in-place-no-change : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
