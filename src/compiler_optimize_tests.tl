@@ -108726,7 +108726,12 @@ i0.cont:
         Ordinary
         true)]
     [body (opt.opt-function-blocks (& func))]
-    [summary (opt.opt-inline-callee-summary-compute (& func) false 0)]
+    [summary
+      (opt.opt-inline-callee-summary-compute
+        (& (opt-test-inline-policy 0))
+        (& func)
+        false
+        0)]
     (test.assert-bool-eq summary.acyclic? forward? "summary forward edges")
     (test.assert-bool-eq
       (opt.opt-inline-tiny-predicate-acyclic-reclaiming? body)
