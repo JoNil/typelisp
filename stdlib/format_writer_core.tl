@@ -150,10 +150,23 @@
           (set! offset (+ offset 1))))
       found)))
 
-;: Register one caller-proven live writer-cell address and return an opaque
-;: generation token. The address must stay live until `unregister` returns.
+;: Like `format-writer-try-register`, but abort when no slot is free.
 (unsafe
   (define (format-writer-register [address : i64] [writer-key : String]) : i64
+    (let
+      [token : i64
+        (unsafe
+          (format-writer-try-register address writer-key))]
+      (if (= token 0)
+        (format-writer-registry-abort
+          "format: writer capability registry exhausted")
+        token))))
+
+;: Register one caller-proven live writer-cell address and return an opaque
+;: generation token, or zero when no slot is free. The address must stay live
+;: until `unregister` returns.
+(unsafe
+  (define (format-writer-try-register [address : i64] [writer-key : String]) : i64
     (unsafe
       (format-writer-registry-lock!))
     (let
@@ -164,8 +177,7 @@
         (begin
           (unsafe
             (format-writer-registry-unlock!))
-          (format-writer-registry-abort
-            "format: writer capability registry exhausted"))
+          0)
         (let
           [previous : i64
             (unsafe
@@ -184,7 +196,7 @@
               (unsafe
                 (format-writer-registry-unlock!))
               (unsafe
-                (format-writer-register address writer-key)))
+                (format-writer-try-register address writer-key)))
             (begin
               (unsafe
                 (format-writer-registry-i64-set!

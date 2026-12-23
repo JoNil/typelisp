@@ -4558,7 +4558,7 @@
               : i64))]
         [__tl_format_print_token : i64
           (unsafe
-            (stdlib.format_writer_core.format-writer-register
+            (stdlib.format_writer_core.format-writer-try-register
               __tl_format_print_address
               (stdlib.format_writer_core.format-writer-key
                 stdlib.format.PrintSink)))]
