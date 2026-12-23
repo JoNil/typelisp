@@ -2087,6 +2087,7 @@
     [symbols : ot.OptInlineMultiTestSymbols (ot.opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (smoke-inline-phi-functions symbols)
         2)]
@@ -2148,6 +2149,7 @@
     [repaired-exit : ir.CompilerIrInstr
       (smoke-inline-phi-exit (ir.compiler-ir-label "i0.cont"))]
     (match (ot.opt-test-inline-program-with-spans
+      false
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
       (smoke-inline-phi-functions symbols)
@@ -2192,6 +2194,7 @@
     [caller : ir.CompilerIrFunction (smoke-inline-phi-caller symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (ir.clone-compiler-ir-function (& caller))
@@ -2219,6 +2222,7 @@
         (ir.ir-call 0 symbols.inline-nonleaf Nil (I64)))]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           caller

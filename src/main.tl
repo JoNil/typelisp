@@ -234,23 +234,35 @@
         2
         count
         (build_identity.compiler-build-producer-identity))]
-    [(cli-eq? command "check") (check_cli_core.selfhost-check-run-from 2 count)]
+    [(cli-eq? command "check")
+      (check_cli_core.selfhost-check-run-from
+        2
+        count
+        (build_cli_core.build-package-builder))]
     [(cli-eq? command "fetch") (package_fetch_cli_core.fetch-run-from 2 count)]
     [(cli-eq? command "tree") (package_tree_cli_core.tree-run-from 2 count)]
     [(cli-eq? command "metadata")
       (package_metadata_cli_core.metadata-run-from 2 count)]
     [(cli-eq? command "fmt") (format_cli_core.fmt-run-from 2 count)]
-    [(cli-eq? command "lint") (lint_driver_core.selfhost-lint-run-from 2 count)]
+    [(cli-eq? command "lint")
+      (lint_driver_core.selfhost-lint-run-from
+        2
+        count
+        (build_cli_core.build-package-builder))]
     [(cli-eq? command "test")
       (test_cli_core.tltest-run-from
         2
         count
-        doc_cli_core.doc-test-package-link-inputs-for-test)]
+        doc_cli_core.doc-test-package-link-inputs-for-test
+        (build_cli_core.build-package-builder))]
     [(cli-eq? command "toolchain") (toolchain_cli.toolchain-run-from 2 count)]
     [(cli-eq? command "doc") (doc_cli_core.doc-run-from 2 count)]
     [(cli-eq? command "compile") (compile_cli_core.compile-cli-run count)]
     [(cli-eq? command "expand")
-      (expand_cli_core.selfhost-expand-run-from 2 count)]
+      (expand_cli_core.selfhost-expand-run-from
+        2
+        count
+        (build_cli_core.build-package-builder))]
     [(cli-eq? command "header") (header_cli_core.header-run-from 2 count)]
     [(cli-eq? command "explain")
       (explain_cli_core.diagnostic-explain-run-from 2 count)]

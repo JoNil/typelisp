@@ -262,7 +262,7 @@
 
 ;; The most bytes the memory operand of `ins`, one of `mir-instr-mem?`, can
 ;; touch: 8 for any fewer. A masked access counts whole, and so does every
-;; vector form but a broadcast of one element.
+;; vector form but a broadcast of one element and the move of an opmask.
 (define (mir-instr-mem-bytes [ins : (& mo.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
@@ -273,7 +273,7 @@
         (cond
           [(named?
               (& (array-ref forms.vector-forms (mo.mir-vec-row ins)))
-              "vpbroadcast vbroadcasts")
+              "vpbroadcast vbroadcasts kmov")
             8]
           [(< w mo.mir-fp-evex-width) w]
           [else mo.mir-fp-evex-width])]

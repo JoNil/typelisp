@@ -1,0 +1,326 @@
+# `check`, `test`, `lint` and `expand` find a git dependency where `build` and
+# `run` do (#12797). A local server stands in for GitHub.
+do none
+target -
+opt -
+
+case c415-git-dependency-commands
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib))
+end-file
+file lib/src/lib.tl
+(define (get) : i64 42)
+end-file
+sh git -C "{{dir}}/lib" init -q && git -C "{{dir}}/lib" add . && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
+sh CCV_rev=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (rev "{{rev}}")))))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.get))
+(test get (test.assert-i64-eq (lib.get) 42 "get"))
+end-file
+sh rm -rf "{{dir}}/app/target"
+step cold-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+step warm-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh rm -rf "{{dir}}/app/target"
+step cold-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh rm -rf "{{dir}}/app/target"
+step cold-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh rm -rf "{{dir}}/app/target"
+step cold-expand
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/app/src/main.tl" --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+step list
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg" --list
+exit 0
+stdout contains get
+step run
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 42
+step source-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step source-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step frozen-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg" --frozen
+exit 0
+step frozen-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg" --frozen
+exit 0
+file -x gone/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (rev "0123456789012345678901234567890123456789")))))
+end-file
+file gone/src/main.tl
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.get))
+(test get (test.assert-i64-eq (lib.get) 42 "get"))
+end-file
+step missing-revision-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/gone/typelisp.pkg"
+exit 1
+stderr contains GitHub dependency `lib` refused to serve the requested revision
+stderr not-contains cannot read package manifest
+step missing-revision-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/gone/typelisp.pkg"
+exit 1
+stderr contains GitHub dependency `lib` refused to serve the requested revision
+stderr not-contains cannot read package manifest
+step missing-revision-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/gone/typelisp.pkg"
+exit 1
+stderr contains GitHub dependency `lib` refused to serve the requested revision
+stderr not-contains cannot read package manifest
+step missing-revision-expand
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/gone/src/main.tl" --manifest-path "{{native-dir}}/gone/typelisp.pkg"
+exit 1
+stderr contains GitHub dependency `lib` refused to serve the requested revision
+stderr not-contains cannot read package manifest
+file -x nested/typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (dependencies (other (github "a/lib" (rev "{{rev}}")))))
+end-file
+file nested/src/lib.tl
+(define (get) : i64 42)
+end-file
+sh git -C "{{dir}}/nested" init -q && git -C "{{dir}}/nested" add . && git -C "{{dir}}/nested" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
+sh CCV_nested=$(git -C "{{dir}}/nested" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/nested" "$(cc_native_path "{{dir}}/nested")" >> "{{dir}}/routes"
+file -x outer/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/nested" (rev "{{nested}}")))))
+end-file
+file outer/src/main.tl
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.get))
+(test get (test.assert-i64-eq (lib.get) 42 "get"))
+end-file
+step nested-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/outer/typelisp.pkg"
+exit 1
+stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+step nested-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/outer/typelisp.pkg"
+exit 1
+stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+step nested-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/outer/typelisp.pkg"
+exit 1
+stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+step nested-expand
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/outer/src/main.tl" --manifest-path "{{native-dir}}/outer/typelisp.pkg"
+exit 1
+stderr contains error[E0404]: library package `lib` cannot declare normal dependency `other`
+
+# A command resolves a branch once: what its worker locked is what it loads,
+# also when the branch moved and `--update-lock` replaces the lock. The two
+# commits export different names, so each source needs its own commit.
+case c415-git-dependency-branch
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib))
+end-file
+file lib/src/lib.tl
+(define (get) : i64 42)
+end-file
+sh git -C "{{dir}}/lib" init -q -b main && git -C "{{dir}}/lib" add . && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m first
+sh CCV_first=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh echo '(define (moved) : i64 43)' > "{{dir}}/lib/src/lib.tl" && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -a -m moved
+sh CCV_moved=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (branch "main")))))
+end-file
+file first/main.tl
+;;; ```typelisp
+;;; (import lib.src.lib as lib)
+;;; (define (main) : i64 (- (lib.get) 42))
+;;; ```
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.get))
+(test get (test.assert-i64-eq (main) 42 "get"))
+end-file
+file moved/main.tl
+;;; ```typelisp
+;;; (import lib.src.lib as lib)
+;;; (define (main) : i64 (- (lib.moved) 43))
+;;; ```
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.moved))
+(test get (test.assert-i64-eq (main) 43 "get"))
+end-file
+sh mkdir -p "{{dir}}/app/src"
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh rm -rf "{{dir}}/app/target" "{{dir}}/app/typelisp.lock" && : > "{{dir}}/requests" && cp "{{dir}}/first/main.tl" "{{dir}}/app/src/main.tl"
+step branch-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh [ "$(grep -c info/refs "{{dir}}/requests")" -eq 1 ]
+sh grep -q {{first}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{moved}}
+sh cp "{{dir}}/moved/main.tl" "{{dir}}/app/src/main.tl"
+step moved-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
+exit 0
+sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+step moved-run
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 43
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh rm -rf "{{dir}}/app/target" "{{dir}}/app/typelisp.lock" && : > "{{dir}}/requests" && cp "{{dir}}/first/main.tl" "{{dir}}/app/src/main.tl"
+step branch-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh [ "$(grep -c info/refs "{{dir}}/requests")" -eq 1 ]
+sh grep -q {{first}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{moved}}
+sh cp "{{dir}}/moved/main.tl" "{{dir}}/app/src/main.tl"
+step moved-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
+exit 0
+sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh rm -rf "{{dir}}/app/target" "{{dir}}/app/typelisp.lock" && : > "{{dir}}/requests" && cp "{{dir}}/first/main.tl" "{{dir}}/app/src/main.tl"
+step branch-list
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg" --list
+exit 0
+sh [ "$(grep -c info/refs "{{dir}}/requests")" -eq 1 ]
+sh grep -q {{first}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{moved}}
+sh cp "{{dir}}/moved/main.tl" "{{dir}}/app/src/main.tl"
+step moved-list
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg" --list --update-lock
+exit 0
+sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh rm -rf "{{dir}}/app/target" "{{dir}}/app/typelisp.lock" && : > "{{dir}}/requests" && cp "{{dir}}/first/main.tl" "{{dir}}/app/src/main.tl"
+step branch-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh [ "$(grep -c info/refs "{{dir}}/requests")" -eq 1 ]
+sh grep -q {{first}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{moved}}
+sh cp "{{dir}}/moved/main.tl" "{{dir}}/app/src/main.tl"
+step moved-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
+exit 0
+sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh rm -rf "{{dir}}/app/target" "{{dir}}/app/typelisp.lock" && : > "{{dir}}/requests" && cp "{{dir}}/first/main.tl" "{{dir}}/app/src/main.tl"
+step branch-expand
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/app/src/main.tl" --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh [ "$(grep -c info/refs "{{dir}}/requests")" -eq 1 ]
+sh grep -q {{first}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh rm -rf "{{dir}}/app/target" "{{dir}}/app/typelisp.lock" && : > "{{dir}}/requests" && cp "{{dir}}/first/main.tl" "{{dir}}/app/src/main.tl"
+step branch-doc-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" doc --test --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh [ "$(grep -c info/refs "{{dir}}/requests")" -eq 1 ]
+sh grep -q {{first}} "{{dir}}/app/typelisp.lock"
+sh git -C "{{dir}}/lib" checkout -q -B main {{moved}}
+sh cp "{{dir}}/moved/main.tl" "{{dir}}/app/src/main.tl"
+step moved-doc-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" doc --test --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
+exit 0
+sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+
+case c415-git-dependency-configured-cache
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib))
+end-file
+file lib/src/lib.tl
+(define (get) : i64 42)
+end-file
+sh git -C "{{dir}}/lib" init -q && git -C "{{dir}}/lib" add . && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
+sh CCV_rev=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh printf '%s\n' '{"version":1,"cache-dir":"cache"}' > "{{dir}}/config/typelisp/config.json"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (rev "{{rev}}")))))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.get))
+(test get (test.assert-i64-eq (lib.get) 42 "get"))
+end-file
+step configured-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+step configured-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+step configured-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" lint --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+step configured-expand
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" expand "{{native-dir}}/app/src/main.tl" --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+step configured-run
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 42
+test ! -e "{{dir}}/app/target/typelisp/cache"
+
+# No server runs here. A git dependency that the command does not use is not
+# looked up, and no lock appears. A failure to find one keeps its code in JSON.
+case c415-git-dependency-inactive
+sh if [ -n "{{exe}}" ]; then CCV_other=linux-x86_64; else CCV_other=windows-x86_64; fi
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (branch "main")) (targets {{other}}))))
+end-file
+file app/src/main.tl
+(cfg test (import stdlib.test))
+(define (main) : i64 0)
+(test one (test.assert-true true "one"))
+end-file
+step inactive-check
+exec env XDG_CONFIG_HOME="{{native-dir}}" APPDATA="{{native-dir}}" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg" --offline
+exit 0
+test ! -e "{{dir}}/app/typelisp.lock"
+step inactive-lint
+exec env XDG_CONFIG_HOME="{{native-dir}}" APPDATA="{{native-dir}}" "{{compiler}}" lint --manifest-path "{{native-dir}}/app/typelisp.pkg" --offline
+exit 0
+test ! -e "{{dir}}/app/typelisp.lock"
+step inactive-list
+exec env XDG_CONFIG_HOME="{{native-dir}}" APPDATA="{{native-dir}}" "{{compiler}}" test --list --manifest-path "{{native-dir}}/app/typelisp.pkg" --offline
+exit 0
+test ! -e "{{dir}}/app/typelisp.lock"
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (branch "main")) (context test))))
+end-file
+step inactive-expand
+exec env XDG_CONFIG_HOME="{{native-dir}}" APPDATA="{{native-dir}}" "{{compiler}}" expand "{{native-dir}}/app/src/main.tl" --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+test ! -e "{{dir}}/app/typelisp.lock"
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (branch "main")))))
+end-file
+file app/typelisp.lock
+broken
+end-file
+step expand-failure-keeps-its-code
+exec env XDG_CONFIG_HOME="{{native-dir}}" APPDATA="{{native-dir}}" "{{compiler}}" expand "{{native-dir}}/app/src/main.tl" --manifest-path "{{native-dir}}/app/typelisp.pkg" --dependency-macros-from-source --message-format json
+exit 1
+stdout contains "code":"E0406"

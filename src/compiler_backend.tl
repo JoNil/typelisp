@@ -2957,7 +2957,6 @@
             (compiler-backend-emit-xgetbv assignments dst index backend-state)]
           [(Syscall dst args)
             (be_calls.compiler-backend-emit-syscall
-              target-policy
               assignments
               dst
               args
@@ -24784,6 +24783,16 @@
                     (bit-and (shr site-packed 16) 65535)
                     fparams.len))))])))))
 
+;; The raw `syscall` instruction and its register ABI are Linux x86-64 only.
+(define (compiler-backend-syscall-target-diagnostic)
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-emission
+      (SyscallTarget)
+      (compiler_diagnostic.compiler-diagnostic-at-start
+        ""
+        (be_state.compiler-backend-raw-syscall-diagnostic)))))
+
 (define (compiler-backend-emit-function-seq-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -25129,25 +25138,34 @@
                         compile-profile
                         (be_state.compiler-backend-profile-detail-start
                           program-index.profile-state))
-                      (compiler-backend-emit-function-escaping
-                        type-segment-bases
-                        target
-                        (be_simd.compiler-backend-effective-function-mode
-                          mode
-                          backend-state
-                          func)
-                        func
-                        body
-                        functions
-                        globals
-                        externs
-                        plan
-                        program-index
-                        spans
-                        span-index
-                        emit-entry
-                        crt-entry
-                        scratch))]
+                      ;; MIR refuses a raw syscall for another target.
+                      (if (and
+                        (not
+                          (be_state.compiler-backend-state-emission-target-policy
+                            backend-state).linux-syscall)
+                        (compiler_ir_types.compiler-ir-blocks-have-syscall?
+                          (& body)))
+                        (be_state.ResultCompilerBackend.Err
+                          (compiler-backend-syscall-target-diagnostic))
+                        (compiler-backend-emit-function-escaping
+                          type-segment-bases
+                          target
+                          (be_simd.compiler-backend-effective-function-mode
+                            mode
+                            backend-state
+                            func)
+                          func
+                          body
+                          functions
+                          globals
+                          externs
+                          plan
+                          program-index
+                          spans
+                          span-index
+                          emit-entry
+                          crt-entry
+                          scratch)))]
                   (cfg
                     compile-profile
                     (be_state.compiler-backend-profile-detail-finish
@@ -28512,58 +28530,6 @@ tl_shared_object_init:
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
-
-(define (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [type-segment-bases : i64]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendPic
-  (let
-    [buf
-      (try
-        (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          backend-state
-          type-segment-bases
-          program
-          target
-          mode
-          spans
-          emit-entry
-          crt-entry
-          true
-          (&mut (__tl_make-array i64 0))
-          profile-state))]
-    [final-text
-      (compiler-backend-whole-text-finish (text_buf.render buf) target)]
-    (compiler-backend-pic-asm (& final-text) target)))
-
-(define (compiler-backend-emit-source-pic-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendPic
-  (match (compiler-backend-lower-source-for-target src target)
-    [(Ok program spans lower-state)
-      (let
-        [result : be_state.ResultCompilerBackendPic
-          (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-            (be_state.compiler-backend-state-new
-              (ci.intern-compat-state-capture-active))
-            (compiler_ast_types.ast-node-pool-reader-type-segment-bases)
-            program
-            target
-            (Scalar)
-            spans
-            false
-            false
-            (profile_state.compiler-profile-state-new))]
-        (compiler_lower.compiler-lower-arena-state-release!
-          (compiler_lower.compiler-lower-state-arenas lower-state))
-        result)]
-    [(Err diag) (Err diag)]))
 
 (define (compiler-backend-runtime-helper-program) : compiler_ir_types.CompilerIrProgram
   (Program

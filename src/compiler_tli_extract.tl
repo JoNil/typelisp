@@ -4414,25 +4414,6 @@
   (:cold) : bool
   (i64_map.contains? (& mrefs.refs) (ir.compiler-ir-symbol-id symbol-id)))
 
-(define (tli-partition-function-has-syscall? [func : (& ir.CompilerIrFunction)])
-  (:cold) : bool
-  (match func
-    [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
-      (match blocks
-        [(ir.CompilerIrBlockList.Array block-seq)
-          (let
-            [found : bool false]
-            (for [bi (iterator.range 0 block-seq.len)]
-              (when
-                (not found)
-                (match (& (array-ref block-seq.slots bi))
-                  [(ir.CompilerIrBlock.Block _ instrs)
-                    (for [ii (iterator.range 0 instrs.len)]
-                      (match (& (array-ref instrs.slots ii))
-                        [(ir.CompilerIrInstr.Syscall _ _) (set! found true)]
-                        [_ unit]))])))
-            found)])]))
-
 (define (tli-partition-function-add-refs!
   [refs : (&mut i64_map.Map)]
   [func : (& ir.CompilerIrFunction)])
@@ -4550,7 +4531,7 @@
         (array-ref fn-refs i)
         (tli-partition-function-collect-refs (& (array-ref functions.slots i))))
       (when
-        (tli-partition-function-has-syscall? (& (array-ref functions.slots i)))
+        (ir.compiler-ir-function-has-syscall? (& (array-ref functions.slots i)))
         (set! (array-ref skip i) true)
         (set! changed true)))
     (while changed
@@ -4804,7 +4785,7 @@
                                       load-state
                                       prefix-cache
                                       job-state
-                                      (& specialized)
+                                      (&mut specialized)
                                       specialized-paths
                                       stdlib-roots
                                       cache-scope
@@ -5776,29 +5757,16 @@
                                 m
                                 (& mod-name)
                                 is-stdlib?)]
-                            (match (if (not
-                              (be_state.compiler-backend-state-shared-object-code-model?
-                                be-state-mod))
-                              (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
-                                be-state-mod
-                                pools
-                                opt-program
-                                backend-target
-                                backend-mode
-                                opt-spans
-                                false
-                                false
-                                prof)
-                              (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                                be-state-mod
-                                pools
-                                opt-program
-                                backend-target
-                                backend-mode
-                                opt-spans
-                                false
-                                false
-                                prof))
+                            (match (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
+                              be-state-mod
+                              pools
+                              opt-program
+                              backend-target
+                              backend-mode
+                              opt-spans
+                              false
+                              false
+                              prof)
                               [(Err diag-box)
                                 (backend.compiler-backend-state-release-final-arenas!
                                   be-state-mod)

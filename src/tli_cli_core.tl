@@ -1416,6 +1416,19 @@
 (define (tli-dep-cfgs-without-test [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (cfg_core.compiler-cfg-remove-id cfgs (hydrate.tli-hydrate-name "test")))
 
+;: The runtime inputs a library's archive at ARCHIVE-PATH was built from. An
+;: interface-only build writes none, which only a REQUIRED? archive forbids. They
+;: are the build's own file, which a fetched checkout does not track.
+(define (tli-package-runtime-inputs [archive-path : (& str)] [required? : bool]) : io.ResultIoString
+  (match (compiler_load.compiler-load-try-read-disk-text
+    (& (str_cat.str-cat-scoped archive-path ".runtime-inputs")))
+    [(ErrIoString (IoNotFound path))
+      (if required?
+        (ErrIoString (IoNotFound path))
+        (OkIoString ""))]
+    [(ErrIoString error) (ErrIoString error)]
+    [(OkIoString text) (OkIoString text)]))
+
 (define (tli-open-package-bundle-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [manifest-dir : (& str)]
@@ -1520,15 +1533,24 @@
                         (& cfg-digest)
                         view.cfgs)
                         [(Ok bundle)
-                          (compiler_load.compiler-load-session-state-tli-add-providers!
-                            load-state
-                            bundle
-                            (& view.stdlib-roots)
-                            (&
-                              (str_cat.str-cat-scoped
-                                (& archive-path)
-                                ".runtime-inputs")))
-                          ResultTliPackageCatalogOpen.Ok]
+                          (match (tli-package-runtime-inputs
+                            (& archive-path)
+                            require-archive)
+                            [(OkIoString inputs)
+                              (compiler_load.compiler-load-session-state-tli-add-providers!
+                                load-state
+                                bundle
+                                (& view.stdlib-roots)
+                                (& inputs))
+                              ResultTliPackageCatalogOpen.Ok]
+                            [(ErrIoString error)
+                              (ResultTliPackageCatalogOpen.Err
+                                (tli-package-diagnostic
+                                  CacheAdmission
+                                  (& archive-path)
+                                  (str_cat.str-cat
+                                    "package tli: cannot read the runtime inputs of a library archive: "
+                                    (io.error-message error))))])]
                         [(Err msg)
                           (ResultTliPackageCatalogOpen.Err
                             (tli-package-diagnostic
