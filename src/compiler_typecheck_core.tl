@@ -62016,16 +62016,7 @@
       ;; one that names a later declaration waits for that build.
       (let
         [inferred? : bool (tc-decl-inferred-global? ctx decl)]
-        (when
-          (and
-            inferred?
-            (!=
-              (bit-and
-                (tc-topenv-membership-mode
-                  (tc-job-state-topenv-membership (tc-context-job-state ctx)))
-                1)
-              0))
-          (return (Ok env)))
+        (when (and inferred? (tc-top-env-building? ctx)) (return (Ok env)))
         (match (tc-top-decl-type-with-env-ref
           (tc-context-with-module-id ctx module module-id)
           env
@@ -62160,6 +62151,16 @@
       (Ok current-env)
       (Err message))))
 
+;; Whether the whole-program environment is still being built, which types
+;; inferred globals last (`tc-bind-inferred-globals`).
+(define (tc-top-env-building? [ctx : TcContext]) : bool
+  (!=
+    (bit-and
+      (tc-topenv-membership-mode
+        (tc-job-state-topenv-membership (tc-context-job-state ctx)))
+      1)
+    0))
+
 ;; Whether DECL is a global typed by its initializer.
 (define (tc-decl-inferred-global?
   [ctx : TcContext]
@@ -62194,6 +62195,32 @@
       (csym.compiler-symbol-handle-index handle)
       -1)))
 
+;; MESSAGE about the initializer EXPR of the inferred global at INDEX, framed
+;; with its own file: no declaration walk is there to supply one.
+(define (tc-inferred-global-error
+  [ctx : TcContext]
+  [index : i64]
+  [expr : i64]
+  [message : String])
+  (:cold) : String
+  (let
+    [provenance : i64
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols (& ctx))
+        index
+        -1)]
+    [located : String
+      (tc-locate-error-at-expr-id (tc-context-pools-ref (& ctx)) expr message)]
+    (if (< provenance 0)
+      located
+      (tc-framed-error
+        (tc-macro-framed-error-prefix)
+        -1
+        (ast.ast-decl-span-fallback)
+        (ci.intern-borrowed (& (tc-provenance-display-path provenance)))
+        -1
+        located))))
+
 ;; Type and bind every inferred global: its initializer sees what an annotated
 ;; one does (SPEC 4.1). A depth-first walk types the globals an initializer
 ;; names before it, so each is typed once in any order, in a scope that adds
@@ -62211,6 +62238,8 @@
     ;; The first failure in declaration order is the one reported.
     [failed : i64 count]
     [failure : String ""]
+    ;; The spine the names of macro templates resolve against, -1 at first.
+    [active : i64 -1]
     [base : TcTypeEnv env]
     [out : TcTypeEnv env]
     (for [first (iterator.range 0 count)]
@@ -62230,6 +62259,7 @@
             (tc-context-with-module-id ctx (tc-env-key-name-text module) module)]
           [decl (csym.compiler-symbols-decl-ref-at-index symbols index)]
           [scope : TcTypeEnv base]
+          [hygienic? : bool false]
           (if (= state 0)
             (set! (array-ref states index) 1)
             (ast.ast-expr-list-truncate! (&mut stack) (- stack.len 1)))
@@ -62255,6 +62285,7 @@
                 (for [slot (iterator.range 0 names.len)]
                   (let
                     [raw : i64 (ast.ast-expr-list-get (& names) slot 0)]
+                    [global? : bool (macro-hygiene-global-id? session raw)]
                     [source : i64 (tc-dotted-name-source-id session raw)]
                     [direct : i64 (tc-named-inferred-global module-ctx raw)]
                     ;; `g.x` can also read a field of the global `g`. ROOT is
@@ -62270,12 +62301,13 @@
                         (tc-named-inferred-global
                           module-ctx
                           (tc-dotted-name-with-source-id session raw root)))]
+                    (when global? (set! hygienic? true))
                     (when
                       (>= named 0)
                       (let
                         [named-state : i64 (array-ref states named)]
                         [importer : i64
-                          (if (macro-hygiene-global-id? session raw)
+                          (if global?
                             (macro-hygiene-global-module-id session raw)
                             module)]
                         [owner : i64
@@ -62318,6 +62350,14 @@
                                   false)))))))))
                 (when
                   (= state 1)
+                  ;; A name from a macro's template resolves in the macro's own
+                  ;; module, against the active top environment.
+                  (when
+                    (and hygienic? (!= scope.head active))
+                    (tc-hygiene-reset-active-top-env!
+                      (tc-context-macro-state ctx)
+                      scope)
+                    (set! active scope.head))
                   (match (tc-top-decl-type-with-env-ref
                     module-ctx
                     (tc-hygiene-global-env scope)
@@ -62333,7 +62373,13 @@
                       (when
                         (< index failed)
                         (set! failed index)
-                        (set! failure message))
+                        (set!
+                          failure
+                          (tc-inferred-global-error
+                            module-ctx
+                            index
+                            expr
+                            message)))
                       (set! (array-ref states index) 2)])))]
             [_ unit]))))
     (if (< failed count)
@@ -63505,7 +63551,13 @@
                 (tc-module-name-id-by-id (tc-context-module-id ctx) name))
               (ResultTcType.Err ""))
               [(Ok typed) (tc-resolve-type ctx typed)]
-              [(Err _) (try (tc-top-decl-type-with-env-ref ctx env decl))])]
+              [(Err _)
+                (when
+                  (and
+                    (tc-decl-inferred-global? ctx decl)
+                    (tc-top-env-building? ctx))
+                  (return (Ok env)))
+                (try (tc-top-decl-type-with-env-ref ctx env decl))])]
           (Ok (tc-module-view-bind-id ctx env name ty)))
         (Ok env))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _) (Extern _ name _ _ _))
