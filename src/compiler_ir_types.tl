@@ -4696,6 +4696,25 @@
       (+= index 1))
     found))
 
+;; Whether a body contains a raw Linux `syscall`.
+(define (compiler-ir-blocks-have-syscall? [blocks : (& CompilerIrBlockList)])
+  (:cold) : bool
+  (match blocks
+    [(Array block-seq)
+      (for [bi (iterator.range 0 block-seq.len)]
+        (match (& (array-ref block-seq.slots bi))
+          [(Block _ instrs)
+            (for [ii (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots ii))
+                [(Syscall _ _) (return true)]
+                [_ unit]))]))
+      false]))
+
+(define (compiler-ir-function-has-syscall? [func : (& CompilerIrFunction)])
+  (:cold) : bool
+  (match func
+    [(Function _ _ _ _ blocks _ _) (compiler-ir-blocks-have-syscall? blocks)]))
+
 ;; The global cells this unit defines, by symbol id, except those it provides to
 ;; a linked archive and the literals it copied from the stdlib's interface, whose
 ;; cell is still the stdlib's (#12608). Only `compiler-ir-own-cells` may take that
