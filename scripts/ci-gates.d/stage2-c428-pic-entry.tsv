@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c428-pic-entry	4	all	stage2 PIC image entry	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c428-pic-entry.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that a --pic image has no entry symbol, keeps the functions of its own file and every exported one, drops unused imported functions, and names the external symbol that it rejects, at O0 to Os on both targets.

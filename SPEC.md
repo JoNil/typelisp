@@ -11939,6 +11939,12 @@ module without `main`), and `--batch <file>` reads `input|output` pairs and
 compiles them in one compiler process; with a batch, `--no-entry` applies to
 every entry.
 
+A `--pic` image keeps every function that the compiled file itself declares,
+used or not, every function with `:export-symbol` or `:c-export`, and what
+those and the kept globals reach. It drops an imported function that none of
+them uses. A kept function that needs an external symbol is an error, which
+names the symbol.
+
 With `--windows-coff-plan <result-plan>` and
 `--target windows-x86_64`, batch input rows use
 `input|object|assembly[|force-assembly]`. The compiler emits final Windows
