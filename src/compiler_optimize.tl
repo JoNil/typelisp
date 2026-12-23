@@ -44131,8 +44131,9 @@
               [next-context (opt-cfg-context-build-tail-only (& next))]
               (Result next next-context true))]))]))
 
-;; A short-circuit boolean lowered as `(if c1 c2 false)` has this late SSA
-;; shape after inlining and scalar cleanup:
+;; Lowering branches straight on the parts of an `if` condition, but a `while`
+;; condition, an inlined predicate and a bool that a loop or a match yields are
+;; still merged by a phi before they are tested:
 ;;
 ;;   left:  %cmp = compare ...; jump merge
 ;;   right: jump merge
@@ -44435,7 +44436,7 @@
   [root : i64]
   [yes : i64]
   [no : i64]) : OptBoolBranchChainRewrite
-  (when (or (= source yes) (= source no)) (return (No)))
+  (when (or (= source yes) (= source no) (= yes no)) (return (No)))
   (match (opt-bool-branch-def defs root)
     [(Some (BinOp _ (And) _ _ _) _) unit]
     [_ (return (No))])
@@ -44486,16 +44487,11 @@
       (let
         [conjs (ir.compiler-ir-instr-builder-to-seq leaves)]
         [preds (opt-bool-branch-chain-preds blocks source conjs.len)]
-        [trues
-          (if (= yes no)
-            preds
-            (opt-label-cons (opt-label-ref preds 0) (Nil)))]
+        [trues (opt-label-cons (opt-label-ref preds 0) (Nil))]
         (unless
           (and
             (opt-bool-branch-target-ok? blocks yes source trues true)
-            (or
-              (= yes no)
-              (opt-bool-branch-target-ok? blocks no source preds true)))
+            (opt-bool-branch-target-ok? blocks no source preds true))
           (return (No)))
         (match blocks
           [(Array seq)
@@ -44585,14 +44581,6 @@
             (- remaining 1)
             cache)
             [(Result final final-frame _) (Result final final-frame true)])]))))
-
-(define (opt-label-union [from : OptLabelSet] [into : OptLabelSet]) : OptLabelSet
-  (match from
-    [(Nil) into]
-    [(Dense _ _)
-      (opt-label-union
-        (opt-label-tail from)
-        (opt-label-add into (opt-label-ref from 0)))]))
 
 (define (opt-bool-branch-phi-input-has-label?
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
@@ -44695,7 +44683,7 @@
   [no : i64]
   [np : OptLabelSet]) : unit
   (opt-bool-branch-repair-target! slots len yes old yp)
-  (unless (= yes no) (opt-bool-branch-repair-target! slots len no old np)))
+  (opt-bool-branch-repair-target! slots len no old np))
 
 ;; A literal decides its jump. A variable must be the adjacent comparison
 ;; so moving the branch here exposes a compare/branch pair to the backend.
@@ -44727,7 +44715,7 @@
   [yes : i64]
   [no : i64]) : OptBoolBranchFuse
   (when
-    (or (= merge yes) (= merge no) (= (cast inputs.len : i64) 0))
+    (or (= merge yes) (= merge no) (= yes no) (= (cast inputs.len : i64) 0))
     (return (No)))
   (let
     [preds (opt-cfg-index-predecessors index merge)]
@@ -44769,23 +44757,17 @@
                     (set! falses (opt-label-cons pred falses))]
                   [_ (return (No))])])])))
     (let
-      [yes-preds : OptLabelSet
-        (if (= yes no)
-          (opt-label-union trues falses)
-          trues)]
       [allow-phis? : bool (or (not compare?) (= (cast inputs.len : i64) 1))]
       (unless
         (and
-          (opt-bool-branch-target-ok? blocks yes branch yes-preds allow-phis?)
-          (or
-            (= yes no)
-            (opt-bool-branch-target-ok? blocks no branch falses allow-phis?)))
+          (opt-bool-branch-target-ok? blocks yes branch trues allow-phis?)
+          (opt-bool-branch-target-ok? blocks no branch falses allow-phis?))
         (return (No)))
       (Some
         (ir.clone-compiler-ir-phi-input-seq inputs)
         branch
         yes
-        yes-preds
+        trues
         no
         falses
         allow-phis?))))
@@ -44830,13 +44812,22 @@
           (Array seq)])]))
 
 ;; A merge phi and the branch that consumes it do not have to share a block. The
-;; front end routinely emits the boolean merge and the `if` it feeds as two
-;; blocks -- the phi block falls through into a merge block that holds nothing
-;; but the branch -- and longer runs of fallthrough appear where nested merges
-;; land on the same join. In the emitted assembly that reads as two labels in a
-;; row followed by `test %r,%r; jcc`, with the phi's constants materialized by
-;; the predecessors: exactly the sequence this pass exists to delete, rejected
-;; only because the branch sat one block further on.
+;; inliner starts and ends an inlined body with a block of its own, so they are
+;; split wherever such a boundary falls between them:
+;;
+;;   if_merge:   %c = phi [%a, then], [%b, else]; jump entry     a predicate's
+;;   entry:      branch %c, yes, no                  value tested by a callee
+;;
+;;   while_exit: %c = phi [true, hit], [false, done]; jump cont  a loop's result
+;;   cont:       branch %c, yes, no                  tested by the caller
+;;
+;; No other pass takes these. `opt-cfg-merge-absorbable-head?` refuses a block
+;; that holds only a branch, because merging it brings no compare next to its
+;; reader. The jump threader follows literal inputs only from a phi in the
+;; block that branches, so it misses those of the `while` result, and it never
+;; takes a merge of two comparisons. What is left is a bool materialized by the
+;; predecessors and tested again, `setcc; movzbl; test; jcc` for the first form
+;; (tests/codegen/asm-shape.d/bool-branch-split.cases).
 ;;
 ;; Those sites are the same rewrite. What the fuser needs is the branch's
 ;; condition and successors, and that the whole run from the phi block to the
