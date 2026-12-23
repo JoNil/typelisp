@@ -1545,7 +1545,10 @@
   (alias-scope i64)
   ;; The address of the word that points to the `CompilerSymbols`, which knows
   ;; the type each module binds to a bare name; 0 without one (#12652).
-  (symbols u64))
+  (symbols u64)
+  ;; The `[comptime T : type]` parameters of the template whose body the macro
+  ;; walk is in. They are bound names that denote no type yet.
+  (type-params (__tl_dyn-array i64)))
 
 (define (clone-ctfe-reflect-field-list [items : (& CtfeReflectFieldList)]) : CtfeReflectFieldList
   (let
@@ -2119,7 +2122,8 @@
     (CtfeReflectAlignTable (__tl_make-array i64 0) 0)
     (ctfe_key_map.with-capacity 1)
     -1
-    (cast 0 : u64)))
+    (cast 0 : u64)
+    (__tl_make-array i64 0)))
 
 ;; Record a struct's declared alignments under its canonical key.
 (define (ctfe-reflect-info-list-add-aligns
@@ -2158,7 +2162,8 @@
       (CtfeReflectAlignTable words needed)
       items.aliases
       items.alias-scope
-      items.symbols)))
+      items.symbols
+      items.type-params)))
 
 ;; The declared alignment of the struct with canonical key `key-id`: its own
 ;; value for `field` -1, otherwise that field's. 0 when it declares none.
@@ -2230,7 +2235,8 @@
       aligns
       items.aliases
       items.alias-scope
-      items.symbols)))
+      items.symbols
+      items.type-params)))
 
 ;; Retained as a compatibility hook for callers that delimit metadata builds.
 ;; Each metadata list now owns its id index, so no shared String-derived set is
@@ -2454,14 +2460,17 @@
 
 ;; `env` evaluating as code of REPRESENTATION: outside an (:opaque)
 ;; aggregate's module family or provider, its layout and reflection queries
-;; fail (#8735, #8733). `symbols` resolves the names reflection reads.
+;; fail (#8735, #8733). `symbols` and `type-params` say what the names that
+;; reflection reads mean.
 (define (ctfe-env-with-representation
   [env : CtfeEnv]
   [representation : CtfeRepresentation]
-  [symbols : u64]) : CtfeEnv
+  [symbols : u64]
+  [type-params : (__tl_dyn-array i64)]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.reflections.symbols symbols)
+    (set! metadata.reflections.type-params type-params)
     (set! metadata.representation representation)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
@@ -2582,12 +2591,14 @@
   [env : CtfeEnv]
   [pools : ast.AstNodePoolContext]
   [representation : CtfeRepresentation]
-  [symbols : u64]) : CtfeEnv
+  [symbols : u64]
+  [type-params : (__tl_dyn-array i64)]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.pools pools)
     (set! metadata.representation representation)
     (set! metadata.reflections.symbols symbols)
+    (set! metadata.reflections.type-params type-params)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
@@ -3278,7 +3289,7 @@
       (match (ast.ast-decl-list-ref-borrowed decls index)
         [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
              (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
-          (+= capacity 2)]
+          (+= capacity 1)]
         [_ unit]))
     capacity))
 
@@ -5326,7 +5337,8 @@
       infos.aligns
       aliases
       infos.alias-scope
-      infos.symbols)))
+      infos.symbols
+      infos.type-params)))
 
 ;; `infos` resolving dotted names through `module-id`'s import aliases.
 (define (ctfe-reflect-info-list-in-scope
@@ -7268,14 +7280,19 @@
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
 ;; Whether TY names a type of an incomplete output scope that is not declared
-;; yet or, with `scoped?`, a name its module does not bind.
+;; yet or, when `infos` knows the modules, a name that nothing binds.
 (define (ctfe-type-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [scoped? : bool]
+  [infos : (& CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (Var _) (VarArgs _ _)) (when scoped? (return true))]
+    [(or (Var name) (VarArgs name _))
+      (when
+        (and
+          (!= infos.symbols (cast 0 : u64))
+          (not (ctfe-type-param? infos name)))
+        (return true))]
     [_ unit])
   (match ty
     [(or (Struct name) (Enum name) (Var name) (StructArgs name _)
@@ -7294,17 +7311,22 @@
         ctfe-type-id-unsettled?
         session
         pools
-        scoped?)]))
+        infos)]))
+
+(define (ctfe-type-param? [infos : (& CtfeReflectInfoList)] [name : i64]) : bool
+  (for [index (iterator.range 0 (array-length infos.type-params))]
+    (when (= (array-ref infos.type-params index) name) (return true)))
+  false)
 
 (define (ctfe-type-id-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [scoped? : bool]
+  [infos : (& CtfeReflectInfoList)]
   [id : i64]) : bool
   (ctfe-type-unsettled?
     session
     pools
-    scoped?
+    infos
     (& (ast.ast-node-pool-context-type-get pools id))))
 
 ;; One type reflection query, named by its builtin, over an evaluated type and
@@ -7319,7 +7341,7 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
-    [(ctfe-type-unsettled? session pools (!= infos.symbols (cast 0 : u64)) ty)
+    [(ctfe-type-unsettled? session pools infos ty)
       (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]

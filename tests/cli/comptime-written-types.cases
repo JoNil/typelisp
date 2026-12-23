@@ -56,6 +56,7 @@ end-file
 file other.tl
 (defstruct V (a i64))
 (defstruct K (a i64))
+(defstruct T (a i64))
 end-file
 file answers
 # (import NAMES)|the type names|query on lib|answer
@@ -130,6 +131,74 @@ EOF
 done < rejected.txt
 exit $failed
 end-file
+file kinds.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defstruct T (a i64) (b i64) (c i64))
+(defmacro (kind [e : Expr]) : String
+  (comptime.expr-string (type-kind (comptime.expr-type e))))
+(defmacro (key [e : Expr]) : String
+  (comptime.expr-string (type-key (comptime.expr-type e))))
+(defmacro (nested [e : Expr]) : String
+  `(kind ,e))
+(defmacro (referent [e : Expr]) : String
+  (comptime.expr-string
+    (type-kind (reference-element-type (comptime.expr-type e)))))
+(defmacro (owns [e : Expr]) : String
+  (comptime.expr-string
+    (if (type-cleanup-owning? (comptime.expr-type e)) "yes" "no")))
+;; `(type T)` is this module's `T`, whatever the calling template binds.
+(defmacro (own [e : Expr]) : String
+  (comptime.expr-string
+    (if (= (struct-field-count (type T)) 3)
+      (type-kind (comptime.expr-type e))
+      "another T")))
+end-file
+file lib-template.tl
+(import kinds as k)
+(define (kind [comptime T : type] [x : T]) : String (k.kind x))
+end-file
+file template-rows
+# declarations|query in a template with `[comptime T : type] [x : T]`|answer
+|(k.kind x)|type-var
+|(k.kind (& x))|ref
+|(k.nested x)|type-var
+|(k.referent (& x))|type-var
+|(k.owns x)|no
+|(k.own x)|type-var
+|(let [T : i64 3] (k.kind x))|type-var
+|(lt.kind (type i64) 3)|type-var
+(defstruct T (a i64))|(k.kind x)|struct
+(import dep.V as T)|(k.kind x)|struct
+end-file
+file templates
+# A template's type parameter is a bound name: it answers `type-var`, and no
+# other module's `T` answers for it. A `T` the template's own module binds does,
+# as in the annotation `[x : T]`.
+failed=0
+grep -v '^#' template-rows | while IFS='|' read -r decls query answer; do
+    for other in '' '(import other)'; do
+        cat > main.tl <<EOF
+(import stdlib.string)
+(import kinds as k)
+(import lib-template as lt)
+$other
+$decls
+(defstruct P (x i64) (y i64))
+(define (f [comptime T : type] [x : T]) : bool
+  (string.eq $query "$answer"))
+(define (main) : i64
+  (if (f (type P) (P 1 2)) 0 1))
+EOF
+        "$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1 || {
+            echo "$decls $query $other: not $answer" >&2
+            cat out.txt >&2
+            exit 1
+        }
+    done
+done || failed=1
+exit $failed
+end-file
 step fields
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh fields
 step fields-source-stdlib
@@ -138,3 +207,7 @@ step rejected
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected
 step rejected-source-stdlib
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected --no-prebuilt-stdlib
+step templates
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh templates
+step templates-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh templates --no-prebuilt-stdlib

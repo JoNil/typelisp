@@ -88672,12 +88672,14 @@
         (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx)
         representation
-        ctx.shared)
+        ctx.shared
+        (tc-macro-walk-field state macro-template-type-params))
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (ctfe_support.ctfe-env-with-representation
           (tc-ctfe-env-unbound ctx)
           representation
-          ctx.shared)
+          ctx.shared
+          (tc-macro-walk-field state macro-template-type-params))
         (ctfe_support.ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
           (tc-context-pools ctx)
           (tc-context-source-names ctx)
@@ -118199,6 +118201,8 @@
   (macro-expression-capture-roots MacroPendingOperands)
   ;; See `macro-bool-operand-deferred?`.
   (macro-bool-operands-main-checked bool)
+  ;; The `[comptime T : type]` parameters of the function whose body is walked.
+  (macro-template-type-params (__tl_dyn-array i64))
   (macro-deferred-bool-operands ast.AstExprList)
   ;; Count of scratch forms expanded with no expected type, so lazy
   ;; expected-type providers retry if a macro synthesized a scratch form.
@@ -118358,6 +118362,7 @@
     false
     (MacroPendingOperands.Unchecked)
     false
+    (__tl_make-array i64 0)
     (ast.ast-expr-list-with-capacity 0)
     0
     false
@@ -118660,9 +118665,8 @@
 ;; resolution. The isolated generated-module classifier already proves its
 ;; namespace and append-only registry effects, so it may preserve earlier
 ;; imports exactly as the established generated-module extension did. Paths and
-;; registry identity
-;; prove this classification is over the same post-splice ownership and symbol
-;; generation the layout extension will consume.
+;; registry identity prove this classification is over the same post-splice
+;; ownership and symbol generation the layout extension will consume.
 ;; Additively extend the cached CTFE metadata across any append-safe splice.
 ;; The caller supplies the declaration paths, active module ownership, and
 ;; post-splice registries used by the new context. A full build performed while
@@ -143123,6 +143127,21 @@
             (& call-expr)
             "typecheck: module-scope macro placeholder must be a call"))])))
 
+(define (macro-type-param-names [params : (& ast.AstParamList)]) : (__tl_dyn-array
+    i64)
+  (let
+    [count : i64 (ast.ast-param-list-len params)]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+        [(Param name ty comptime?)
+          (set!
+            (array-ref names index)
+            (if (and comptime? (tc-macro-type-param-kind? (& ty)))
+              name
+              -1))]))
+    names))
+
 (define (macro-expand-decl
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -143192,6 +143211,15 @@
                 (or
                   comptime-only?
                   (parser.ast-param-list-has-comptime? (& params)))))]
+          [saved-type-params : (__tl_dyn-array i64)
+            (tc-macro-walk-field macro-state macro-template-type-params)]
+          [_type-params : unit
+            (when
+              (parser.ast-param-list-has-comptime? (& params))
+              (tc-macro-walk-set!
+                macro-state
+                macro-template-type-params
+                (macro-type-param-names (& params))))]
           [params-env : TcTypeEnv (tc-bind-plain-params ctx global-env params)]
           [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
           [body-env : TcTypeEnv
@@ -143215,6 +143243,10 @@
                 macro-state
                 macro-bool-operands-main-checked
                 saved-main-checked)
+              (tc-macro-walk-set!
+                macro-state
+                macro-template-type-params
+                saved-type-params)
               (tc-macro-scratch-without-expected-restore!
                 macro-state
                 scratch-mark))]
