@@ -2515,6 +2515,7 @@
                 index
                 length
                 ok-label
+                (be_scalar.compiler-backend-bounds-rerun-asm ctx source-instr)
                 backend-state)
               ctx.spans
               ctx.source-function
@@ -6770,6 +6771,7 @@
             false
             function
             ok-label
+            (be_scalar.compiler-backend-bounds-rerun-asm ctx bounds-instr)
             backend-state)))]))
 
 ;; `cmp`/`test` with one memory operand, at an explicit width. `src` is the
