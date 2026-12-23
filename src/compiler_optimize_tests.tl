@@ -2095,6 +2095,7 @@
   (opt.opt-inline-census-build
     index
     (__tl_make-array bool 0)
+    (opt.opt-sym-map-empty)
     (& (ir.compiler-ir-extern-seq-empty))))
 
 (define (opt-test-inline-policy [scale : i64]) : opt.OptInlineCensus
@@ -2128,6 +2129,7 @@
       (opt.opt-inline-census-build
         (& a)
         (__tl_make-array true)
+        (opt.opt-sym-map-empty)
         (& (ir.compiler-ir-extern-seq-empty)))]
     [inner (opt-test-inline-census (& b))]
     [scratch (arena.make)]
@@ -64249,6 +64251,32 @@ done:
   [var : i64]) : i64
   (opt.opt-licm-root-encode (opt.opt-licm-root-env-lookup roots var)))
 
+;; One function outside every cycle, extracted against the given callee rows.
+(define (opt-call-memory-acyclic-verdict
+  [type-segment-bases : i64]
+  [descriptor-globals : (& descriptor-globals opt_i64_i64_map.Map)]
+  [summaries : (& summaries opt_i64_i64_map.Map)]
+  [func : (& ir.CompilerIrFunction)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
+  (let
+    [unused (opt.opt-call-memory-scc-state-new 0)]
+    [scratch : i64 (arena.tl_arena_make)]
+    [verdict : i64
+      (opt.opt-call-memory-extract-function!
+        type-segment-bases
+        descriptor-globals
+        summaries
+        false
+        (&mut unused)
+        0
+        func
+        0
+        scratch
+        representations)]
+    (unsafe
+      (arena.tl_arena_destroy scratch))
+    verdict))
+
 (define (opt-call-block-scan-snapshot
   [blocks : ir.CompilerIrBlockList]
   [count : i64]
@@ -64290,7 +64318,7 @@ done:
           first-root
           last-root
           poison-root
-          (opt.opt-call-memory-acyclic-verdict
+          (opt-call-memory-acyclic-verdict
             type-segment-bases
             (& descriptor-globals)
             (& summaries)
@@ -64376,7 +64404,7 @@ done:
         blocks
         Ordinary
         false)]
-    (opt.opt-call-memory-acyclic-verdict
+    (opt-call-memory-acyclic-verdict
       type-segment-bases
       (& descriptor-globals)
       (& summaries)
@@ -74444,14 +74472,13 @@ done:
           (ir.clone-compiler-ir-function (& reader))
           (ir.compiler-ir-function-seq-empty)))]
     [out
-      (opt-pure-call-inline-memory-install!
+      (opt-inline-call-memory-normalize
         (ast.ast-node-pool-reader-context-current)
         bases
         functions)]
     [expected (opt-snapshot-test-function after)]
     [actual (ir.compiler-ir-function-seq-borrow (& out) 0)]
     [ok (opt.opt-function-eq bases (& actual) (& expected))]
-    (opt.opt-pure-call-inline-memory-reset!)
     ok))
 
 ;; The inline stage's normalization keeps each rewritten body as a deep copy of
@@ -74485,7 +74512,7 @@ done:
           (ir.clone-compiler-ir-function (& reader))
           (ir.compiler-ir-function-seq-empty)))]
     [out
-      (opt-pure-call-inline-memory-install!
+      (opt-inline-call-memory-normalize
         (ast.ast-node-pool-reader-context-current)
         bases
         (& functions))]
@@ -74499,7 +74526,6 @@ done:
     [kept (ir.compiler-ir-function-seq-borrow (& out) 1)]
     [normalized : bool (opt.opt-function-eq bases (& rewritten) (& expected))]
     [kept-reader : bool (opt.opt-function-eq bases (& kept) (& reader))]
-    (opt.opt-pure-call-inline-memory-reset!)
     (test.assert-true normalized "a candidate's rewritten body is normalized")
     (test.assert-true kept-reader "a candidate-free function is kept as is")))
 
@@ -74586,12 +74612,11 @@ done:
       (in-arena
         (unsafe
           (arena.from-raw-handle scratch))
-        (opt-pure-call-inline-memory-install!
+        (opt-inline-call-memory-normalize
           (ast.ast-node-pool-reader-context-current)
           bases
           (& functions))
         unit)]
-    [_reset : unit (opt.opt-pure-call-inline-memory-reset!)]
     [_destroy : unit
       (unsafe
         (arena.tl_arena_destroy scratch))]
@@ -74635,11 +74660,10 @@ done:
           (opt-test-closed-world-main)
           (opt-cl-test-functions symbols)))]
     [before-inline
-      (opt-pure-call-inline-memory-install!
+      (opt-inline-call-memory-normalize
         (ast.ast-node-pool-reader-context-current)
         bases
         functions)]
-    [_reset : unit (opt.opt-pure-call-inline-memory-reset!)]
     [summaries
       (opt.opt-build-program-summaries
         bases
@@ -75647,15 +75671,13 @@ return 0" true)
             (& globals)
             (& externs)
             (&mut inputs))
-          (opt.opt-pure-call-inline-memory-seed-from-program!
-            bases
-            (& index)
-            (& inputs))
           (test.assert-i64-eq
-            (opt.opt-sym-map-get-or (& opt.opt-pure-call-inline-memory) link -2)
+            (opt.opt-sym-map-get-or
+              (& (opt.opt-inline-call-memory-build bases (& index) (& inputs)))
+              link
+              -2)
             7
             "the inline table uses the first eligible memory seed")
-          (opt.opt-pure-call-inline-memory-reset!)
           (test.assert-true
             (match (opt.opt-external-direct-call-effect link)
               [(MemoryRead) true]
@@ -93569,6 +93591,86 @@ return
               18]
             [else 42]))])))
 
+;; `probe` recurses, so its calls stay out of line, and inlining `bump` puts
+;; the caller through the pure-call pass.
+(define (opt-inline-summary-program [write : String]) : ir.CompilerIrProgram
+  (irt.program
+    (str_cat.str-cat
+      "global @probe_cell : i64 = 0
+       function @main(x=%0:i64) -> i64 vars 5 {
+       entry:
+         %1 = call probe(%0) : i64
+         %2 = call bump(%1) : i64
+         %3 = call probe(%0) : i64
+         %4 = add %2, %3 : i64
+         return %4
+       }
+       function @bump(v=%0:i64) -> i64 vars 2 {
+       entry:
+         %1 = add %0, 1 : i64
+         return %1
+       }
+       function @probe(n=%0:i64) -> i64 vars 4 {
+       entry:\n"
+      write
+      "  %1 = eq %0, 0 : bool
+         branch %1, done, more
+       done:
+         return 0
+       more:
+         %2 = sub %0, 1 : i64
+         %3 = call probe(%2) : i64
+         return %3
+       }")))
+
+(define (opt-inline-summary-probe-calls [write : String]) : i64
+  (match (opt-inline-summary-program write)
+    [(Program _ functions _ _)
+      (let
+        [out
+          (opt-test-inline-program-functions
+            true
+            (ast.ast-node-pool-reader-type-segment-bases)
+            functions
+            2)]
+        (opt-count-direct-call-name-function-seq (& out) "main" "probe"))]))
+
+(define (opt-inline-summary-probe-memory [write : String]) : opt.OptSymMap
+  (match (opt-inline-summary-program write)
+    [(Program _ functions _ _)
+      (let
+        [index (opt.opt-program-index-build (& functions))]
+        (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
+        (opt.opt-inline-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& index)
+          (& (opt.opt-call-inputs (& opt-test-representations)))))]))
+
+(test
+  inline-call-memory-belongs-to-one-program
+  (let
+    [write "store @probe_cell, 9 : i64\n"]
+    [probe : i64 (ir.compiler-ir-symbol-id (opt-test-symbol "probe"))]
+    [pure (opt-inline-summary-probe-memory "")]
+    [writer (opt-inline-summary-probe-memory (string.copy write))]
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& pure) probe -1)
+      0
+      "a later program's summaries leave the first program's row alone")
+    (test.assert-i64-eq
+      (opt.opt-sym-map-get-or (& writer) probe -1)
+      (opt.opt-call-memory-global-bit)
+      "the second program's callee writes a global")
+    (for [_round (iterator.range 0 2)]
+      (test.assert-i64-eq
+        (opt-inline-summary-probe-calls "")
+        1
+        "a repeated call of a pure callee is folded")
+      (test.assert-i64-eq
+        (opt-inline-summary-probe-calls (string.copy write))
+        2
+        "a callee of the same name that writes memory keeps both calls"))))
+
 ;; Inline a whole program and compare the body of `caller`.
 (define (opt-inline-program-case?
   [text : String]
@@ -93926,6 +94028,7 @@ i0.cont:
             (& params)
             (& (array-ref args index))
             (& blocks)
+            (& (opt.opt-sym-map-empty))
             false
             -1)]
         (test.assert-i64-eq
@@ -94058,6 +94161,7 @@ i0.cont:
                       (& params)
                       (& args)
                       (& blocks)
+                      (& (opt.opt-sym-map-empty))
                       false
                       -1)]
                   (test.assert-i64-eq
@@ -100561,14 +100665,39 @@ i0.cont:
     [blocks (irt.blocks "entry:\nreturn %0")]
     [args3 (opt-test-sret-args-3 (Var 3) (Var 0) (Var 1) 0)]
     [args1 : ir.CompilerIrCallArgs (One (Var 3))]
+    [no-calls (opt.opt-sym-map-empty)]
     [lead-plain
-      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) false 0)]
+      (opt.opt-inline-arg-staging
+        (& params3)
+        (& args3)
+        (& blocks)
+        (& no-calls)
+        false
+        0)]
     [lead-mut
-      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) true 0)]
+      (opt.opt-inline-arg-staging
+        (& params3)
+        (& args3)
+        (& blocks)
+        (& no-calls)
+        true
+        0)]
     [trail-mut
-      (opt.opt-inline-arg-staging (& params3) (& args3) (& blocks) true 2)]
+      (opt.opt-inline-arg-staging
+        (& params3)
+        (& args3)
+        (& blocks)
+        (& no-calls)
+        true
+        2)]
     [only-sret
-      (opt.opt-inline-arg-staging (& params1) (& args1) (& blocks) false 0)]
+      (opt.opt-inline-arg-staging
+        (& params1)
+        (& args1)
+        (& blocks)
+        (& no-calls)
+        false
+        0)]
     (test.assert-i64-eq
       lead-plain.count
       2
@@ -103734,22 +103863,25 @@ i0.cont:
         instr)]
     unit))
 
-(define (opt-pure-call-inline-memory-install!
+(define (opt-inline-call-memory-normalize
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [functions : (& functions ir.CompilerIrFunctionSeq)]) : ir.CompilerIrFunctionSeq
   (let
     [program (opt.opt-program-index-build functions)]
-    (opt.opt-pure-call-inline-memory-seed-from-program!
-      type-segment-bases
-      (& program)
-      (& (opt.opt-call-inputs (& opt-test-representations))))
-    (let
-      [index : opt.OptFunctionIndex
-        (opt.opt-function-index-build
-          (ir.clone-compiler-ir-function-seq functions))]
-      (opt.opt-pure-call-inline-memory-normalize-index! pools (&mut index))
-      (opt.opt-function-index-to-seq index))))
+    [call-memory
+      (opt.opt-inline-call-memory-build
+        type-segment-bases
+        (& program)
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
+    [index : opt.OptFunctionIndex
+      (opt.opt-function-index-build
+        (ir.clone-compiler-ir-function-seq functions))]
+    (opt.opt-inline-call-memory-normalize-index!
+      pools
+      (& call-memory)
+      (&mut index))
+    (opt.opt-function-index-to-seq index)))
 
 (define (opt-pure-call-table-intersect
   [table : (& opt.OptPureCallTable)]
@@ -104668,6 +104800,102 @@ i0.cont:
     (test.assert-true
       (opt-call-memory-summary-is? (& summaries) f3 0)
       "passing fresh alloc to param-writing cycle must summarize as 0")))
+
+;; Cyclic components write through parameters into the edge arena while each
+;; extraction resets the builder's scratch, so every row here depends on both
+;; arenas. A second build repeats the table.
+(test
+  call-memory-cyclic-parameter-write-table
+  (match (irt.program
+    "global @cycle_cell : i64 = 0
+     function @cycle_r0(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = call cycle_r1(%0, %3) : unit
+       return
+     }
+     function @cycle_r1(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       store_ptr %1, 1 : i64
+       %4 = call cycle_r2(%0, %1) : unit
+       return
+     }
+     function @cycle_r2(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       store_ptr %0, 2 : i64
+       %4 = call cycle_r0(%1, %1) : unit
+       return
+     }
+     function @cycle_s0(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %4 = call cycle_s1(%1, %0) : unit
+       return
+     }
+     function @cycle_s1(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       store @cycle_cell, 3 : i64
+       %4 = call cycle_s0(%1, %0) : unit
+       %5 = call cycle_outer(%0, %1) : unit
+       return
+     }
+     function @cycle_self(a=%0:(&mut r i64), p=%1:(MutPtr i64)) -> unit vars 8 {
+     entry:
+       store_ptr %1, 4 : i64
+       %4 = call cycle_self(%0, %1) : unit
+       return
+     }
+     function @cycle_outer(a=%0:(&mut r i64), b=%1:(&mut r i64)) -> unit vars 8 {
+     entry:
+       %4 = call cycle_r0(%1, %0) : unit
+       return
+     }
+     function @cycle_fresh() -> unit vars 8 {
+     entry:
+       %2 = alloc i64
+       %3 = addr_of %2 storage 1
+       %4 = call cycle_r2(%3, %3) : unit
+       return
+     }")
+    [(Program _ functions _ _)
+      (let
+        [names
+          (array
+            "cycle_r0"
+            "cycle_r1"
+            "cycle_r2"
+            "cycle_s0"
+            "cycle_s1"
+            "cycle_self"
+            "cycle_outer"
+            "cycle_fresh")]
+        [global : i64 (opt.opt-call-memory-global-bit)]
+        [expected : (Array i64 8)
+          (array
+            1
+            3
+            3
+            (bit-or global 1)
+            (bit-or global 2)
+            (opt.opt-call-memory-unknown-bit)
+            2
+            0)]
+        (for [_build (iterator.range 0 2)]
+          (let
+            [rows
+              (opt-call-memory-build
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (& functions)
+                16)]
+            (for [at (iterator.range 0 (array-length names))]
+              (test.assert-i64-eq
+                (opt_i64_i64_map.get-value-or
+                  (& rows)
+                  (ir.compiler-ir-symbol-id
+                    (opt-test-symbol (string.copy (array-ref names at))))
+                  -1)
+                (array-ref expected at)
+                "the least fixed point of each cycle, and of its callers")))))]))
 
 (test
   call-memory-cyclic-descriptor-global

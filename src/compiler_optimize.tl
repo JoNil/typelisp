@@ -103830,6 +103830,8 @@
   ;; Empty until the freeze. Refresh updates one slot in place.
   (summaries (__tl_dyn-array OptInlineCalleeSummary))
   (cold-callees opt_i64_i64_map.Map)
+  ;; Call-memory rows of the stage's input. Inlining never adds a write.
+  (call-memory OptSymMap)
   (icache-scale i64)
   (checked? bool)
   (library-mode? bool)
@@ -104568,6 +104570,7 @@
 (define (opt-inline-census-build
   [index : (& OptFunctionIndex)]
   [converted : (__tl_dyn-array bool)]
+  [call-memory : OptSymMap]
   [externs : (& ir.CompilerIrExternSeq)]) : OptInlineCensus
   (let
     [count : i64 (opt-function-index-count index)]
@@ -104582,6 +104585,7 @@
         converted
         (__tl_make-array OptInlineCalleeSummary 0)
         (opt-inline-cold-callees-build index externs)
+        call-memory
         0
         false
         false
@@ -107445,6 +107449,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrCallArgs)]
   [blocks : (& ir.CompilerIrBlockList)]
+  [call-memory : (& OptSymMap)]
   [index : i64]) : bool
   (let
     [value : ir.CompilerIrValue (opt-inline-clone-arg-at args index)]
@@ -107463,7 +107468,7 @@
       opt-global-snapshot-global-killed?
       (& opt-summary-addr-taken-none)
       (& compiler-opt-owned-state.inline-state.global-mod-ref)
-      (& opt-pure-call-inline-memory)
+      call-memory
       name
       (and
         cell?
@@ -107480,6 +107485,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrCallArgs)]
   [blocks : (& ir.CompilerIrBlockList)]
+  [call-memory : (& OptSymMap)]
   [all? : bool]
   [sret-index : i64]) : OptInlineArgStaging
   (let
@@ -107498,7 +107504,7 @@
         [first : i64 0]
         (while (and
           (< first np)
-          (not (opt-inline-arg-killed? params args blocks first)))
+          (not (opt-inline-arg-killed? params args blocks call-memory first)))
           (+= first 1))
         (if (= first np)
           (OptInlineArgStaging false -1 (__tl_make-array bool 0) 0)
@@ -107508,7 +107514,7 @@
             (set! (array-ref staged first) true)
             (for [index (iterator.range (+ first 1) np)]
               (when
-                (opt-inline-arg-killed? params args blocks index)
+                (opt-inline-arg-killed? params args blocks call-memory index)
                 (set! (array-ref staged index) true)
                 (+= count 1)))
             (OptInlineArgStaging false -1 staged count)))))))
@@ -113055,7 +113061,13 @@
               (opt-addr-taken-refresh! ctx.vars ctx.caller-body)
               (let
                 [staging : OptInlineArgStaging
-                  (opt-inline-arg-staging params args blocks false -1)]
+                  (opt-inline-arg-staging
+                    params
+                    args
+                    blocks
+                    (& inputs.census.call-memory)
+                    false
+                    -1)]
                 (unless
                   (opt-inline-single-block-site-admitted?
                     inputs
@@ -113510,6 +113522,7 @@
                 cparams
                 cargs
                 cblocks
+                (& census.call-memory)
                 summary.mutates-param?
                 sret-index)]
             [stage-args? : bool (> staging.count 0)]
@@ -115577,12 +115590,10 @@
           [(None) (opt-inline-seed-next-site (& blocks))])]
       [pure-sites : OptPureCallTable (opt-pure-call-table-empty)]
       [_collect-sites : unit
-        (when
-          opt-pure-call-inline-memory-on
-          (opt-pure-call-sites-collect!
-            opt-pure-call-inline-memory
-            (ir.compiler-ir-block-list-view (& blocks))
-            (&mut pure-sites)))]
+        (opt-pure-call-sites-collect!
+          (& inputs.census.call-memory)
+          (ir.compiler-ir-block-list-view (& blocks))
+          (&mut pure-sites))]
       (when
         (or (< selected 0) (and (> generation 1) (<= selected 0)))
         (return (Unchanged blocks vars out-spans)))
@@ -115725,14 +115736,12 @@
               (not inputs.census.optimize-for-size)
               (opt-unroll-simd-blocks-have-store?
                 (ir.compiler-ir-block-list-view (opt-function-blocks (& next))))
-              (or
-                (not opt-pure-call-inline-memory-on)
-                (=
-                  (opt-pure-call-count-blocks
-                    opt-pure-call-inline-memory
-                    (opt-function-blocks (& next))
-                    0)
-                  0)))
+              (=
+                (opt-pure-call-count-blocks
+                  (& inputs.census.call-memory)
+                  (opt-function-blocks (& next))
+                  0)
+                0))
             (return (OptInlineMaybeFunctionSpans.Rewritten next cur-spans)))
           (let
             [final-fn : ir.CompilerIrFunction
@@ -115740,11 +115749,9 @@
                 (opt-ssa-construct-function-owned type-segment-bases next)
                 next)]
             [done-fn : ir.CompilerIrFunction
-              (if opt-pure-call-inline-memory-on
-                (opt-pure-call-dedupe-function-sites
-                  opt-pure-call-inline-memory
-                  (& sites)
-                  final-fn)
+              (opt-pure-call-dedupe-function-sites
+                (& inputs.census.call-memory)
+                (& sites)
                 final-fn)]
             (OptInlineMaybeFunctionSpans.Rewritten done-fn cur-spans)))))))
 
@@ -115930,8 +115937,15 @@
                         (opt-exclusive-sret-index
                           (& (array-ref index.values slot))))))
                   (let
+                    ;; A tiny leaf has no calls, so no call-memory row is read.
                     [staging : OptInlineArgStaging
-                      (opt-inline-arg-staging cparams cargs cblocks false -1)]
+                      (opt-inline-arg-staging
+                        cparams
+                        cargs
+                        cblocks
+                        (& (opt-sym-map-empty))
+                        false
+                        -1)]
                     [prefix : String
                       (opt-inline-site-prefix (&mut site.next-site))]
                     [cret-ty : ast.AstType (ir-ty cret)]
@@ -116878,8 +116892,8 @@
                   bleaf)
                 direct-graph
                 direct-scc)]
-            [_pure-call-mem : unit
-              (opt-pure-call-inline-memory-seed-from-program!
+            [call-memory : OptSymMap
+              (opt-inline-call-memory-build
                 type-segment-bases
                 (& direct-program)
                 inputs)]
@@ -116892,12 +116906,14 @@
                   [index : OptFunctionIndex
                     (OptFunctionIndex bnames bvalues bleaf)]
                   [_normalize : unit
-                    (opt-pure-call-inline-memory-normalize-index!
+                    (opt-inline-call-memory-normalize-index!
                       pools
+                      (& call-memory)
                       (&mut index))]
                   [_input-chunks : bool
                     (opt-inline-input-chunks-begin! input (& index))]
-                  [_loop-calls : unit (opt-loop-call-cache-index! (&mut index))]
+                  [_loop-calls : unit
+                    (opt-loop-call-cache-index! (&mut index) (& call-memory))]
                   [graph : OptCallGraph
                     (if has-extra-edges?
                       (opt-callgraph-build (& index))
@@ -116914,7 +116930,12 @@
                         globals
                         externs)
                       (__tl_make-array bool 0))]
-                  [census (opt-inline-census-build (& index) converted externs)]
+                  [census
+                    (opt-inline-census-build
+                      (& index)
+                      converted
+                      call-memory
+                      externs)]
                   [_policy : unit
                     (begin
                       (set! census.checked? input.checked?)
@@ -116997,7 +117018,6 @@
                                   (opt-function-index-to-seq index)
                                   next-spans)]
                               (opt-inline-owned-state-reset! true)
-                              (opt-pure-call-inline-memory-reset!)
                               out)]))]))]))]))))
 
 (define (opt-function-seq-defines-from?
@@ -118733,14 +118753,6 @@
         [(or (MemoryRead) (ControlFlow)) summary]
         [_ (opt-call-memory-summary-add-unknown summary)])]))
 
-;; The working storage of one candidate -- its source map, root environment
-;; and element-pointer map -- is garbage the moment its extraction finishes.
-;; The builder owns a scratch arena for the duration of one build
-;; (`opt-call-memory-scratch`, 0 outside a build), each extraction runs in it
-;; and the scratch is reset once the extracted verdict or edges are out.
-(define opt-call-memory-scratch : i64
-  0)
-
 ;; Extracted intra-SCC call graph and direct effects for one cyclic component.
 ;; Every member's body is walked at most once for direct effects + intra-SCC
 ;; call edges (and at most once more for root provenance if deferred until an
@@ -118842,8 +118854,8 @@
 
 ;; Extract one function's call-memory summary with root provenance (and
 ;; intra-SCC resolved edges when `scc?` is true). Working maps (`sources`,
-;; `roots`, lazy `elements`) live in `opt-call-memory-scratch` and are reset on
-;; exit; when `scc?` is true, edge-vector growth stays in `work-arena`.
+;; `roots`, lazy `elements`) live in `scratch` and are reset on exit; when
+;; `scc?` is true, edge-vector growth stays in `work-arena`.
 (define (opt-call-memory-extract-with-roots!
   [type-segment-bases : i64]
   [descriptor-globals : (& descriptor-globals opt_i64_i64_map.Map)]
@@ -118853,24 +118865,20 @@
   [local : i64]
   [func : (& ir.CompilerIrFunction)]
   [work-arena : i64]
+  [scratch : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
   (match func
     [(Function _ params _ _ blocks _ _)
       (let
-        [use-scratch? : bool (!= opt-call-memory-scratch 0)]
         [enclosing : i64
-          (if use-scratch?
-            (if scc?
-              work-arena
-              (arena.tl_arena_current))
-            0)]
+          (if scc?
+            work-arena
+            (arena.tl_arena_current))]
         [s-mark : i64
-          (if use-scratch?
-            (begin
-              (unsafe
-                (arena.tl_arena_set opt-call-memory-scratch))
-              (arena.tl_region_mark))
-            0)]
+          (begin
+            (unsafe
+              (arena.tl_arena_set scratch))
+            (arena.tl_region_mark))]
         [sources : OptValueSources (opt-call-memory-sources params blocks)]
         [roots : OptLicmRootEnv
           (opt-call-memory-roots-with-sources
@@ -118882,11 +118890,10 @@
         [elements : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 0)]
         [elements-ready? : bool false]
         [summary : i64 0]
-        [switch-for-edges? : bool (and scc? use-scratch?)]
         ;; Switch back to `work-arena` before appending to `state`'s vectors so
-        ;; any vector growth lives in `edge-arena`, not `opt-call-memory-scratch`.
+        ;; any vector growth lives in `edge-arena`, not `scratch`.
         (when
-          switch-for-edges?
+          scc?
           (unsafe
             (arena.tl_arena_set work-arena)))
         (let
@@ -118915,10 +118922,9 @@
                                     (unless
                                       elements-ready?
                                       (when
-                                        switch-for-edges?
+                                        scc?
                                         (unsafe
-                                          (arena.tl_arena_set
-                                            opt-call-memory-scratch)))
+                                          (arena.tl_arena_set scratch)))
                                       (set!
                                         elements
                                         (opt-call-memory-element-ptrs
@@ -118929,7 +118935,7 @@
                                           blocks
                                           representations))
                                       (when
-                                        switch-for-edges?
+                                        scc?
                                         (unsafe
                                           (arena.tl_arena_set work-arena)))
                                       (set! elements-ready? true))
@@ -119011,15 +119017,10 @@
               start
               (opt_dense_i64_vec.len (& state.edge-callee))
               true)))
-        (when
-          use-scratch?
-          (when
-            switch-for-edges?
-            (unsafe
-              (arena.tl_arena_set opt-call-memory-scratch)))
-          (unsafe
-            (arena.tl_region_reset s-mark)
-            (arena.tl_arena_set enclosing)))
+        (unsafe
+          (arena.tl_arena_set scratch)
+          (arena.tl_region_reset s-mark)
+          (arena.tl_arena_set enclosing))
         summary)]))
 
 (define (opt-call-memory-scc-resolve-member-roots!
@@ -119027,18 +119028,16 @@
   [state : (&mut OptCallMemorySccState)]
   [local : i64]
   [func : (& ir.CompilerIrFunction)]
-  [edge-arena : i64]) : unit
+  [edge-arena : i64]
+  [scratch : i64]) : unit
   (match func
     [(Function _ params _ _ blocks _ _)
       (let
-        [use-scratch? : bool (!= opt-call-memory-scratch 0)]
         [s-mark : i64
-          (if use-scratch?
-            (begin
-              (unsafe
-                (arena.tl_arena_set opt-call-memory-scratch))
-              (arena.tl_region_mark))
-            0)]
+          (begin
+            (unsafe
+              (arena.tl_arena_set scratch))
+            (arena.tl_region_mark))]
         [sources : OptValueSources (opt-call-memory-sources params blocks)]
         [roots : OptLicmRootEnv
           (opt-call-memory-roots-with-sources
@@ -119048,10 +119047,8 @@
             params
             blocks)]
         [edge-idx : i64 (array-ref state.edge-start local)]
-        (when
-          use-scratch?
-          (unsafe
-            (arena.tl_arena_set edge-arena)))
+        (unsafe
+          (arena.tl_arena_set edge-arena))
         (match (& blocks)
           [(Array bseq)
             (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count bseq))]
@@ -119079,12 +119076,10 @@
                           (+= edge-idx 1))]
                       [_ unit]))]))])
         (set! (array-ref state.roots-ready local) true)
-        (when
-          use-scratch?
-          (unsafe
-            (arena.tl_arena_set opt-call-memory-scratch)
-            (arena.tl_region_reset s-mark)
-            (arena.tl_arena_set edge-arena))))]))
+        (unsafe
+          (arena.tl_arena_set scratch)
+          (arena.tl_region_reset s-mark)
+          (arena.tl_arena_set edge-arena)))]))
 
 ;; Single-pass call-memory extraction for one function: fast-scans without
 ;; roots first, falling back to `opt-call-memory-extract-with-roots!` only when
@@ -119099,6 +119094,7 @@
   [local : i64]
   [func : (& ir.CompilerIrFunction)]
   [work-arena : i64]
+  [scratch : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
   (match func
     [(Function _ _ ret-ty _ blocks _ _)
@@ -119198,33 +119194,16 @@
                   local
                   func
                   work-arena
+                  scratch
                   representations))))])]))
-
-(define (opt-call-memory-acyclic-verdict
-  [type-segment-bases : i64]
-  [descriptor-globals : (& descriptor-globals opt_i64_i64_map.Map)]
-  [summaries : (& summaries opt_i64_i64_map.Map)]
-  [func : (& ir.CompilerIrFunction)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
-  (let
-    [unused : OptCallMemorySccState (opt-call-memory-scc-state-new 0)]
-    (opt-call-memory-extract-function!
-      type-segment-bases
-      descriptor-globals
-      summaries
-      false
-      (&mut unused)
-      0
-      func
-      0
-      representations)))
 
 (define (opt-call-memory-scc-eval-member!
   [type-segment-bases : i64]
   [state : (&mut OptCallMemorySccState)]
   [local : i64]
   [func : (& ir.CompilerIrFunction)]
-  [edge-arena : i64]) : i64
+  [edge-arena : i64]
+  [scratch : i64]) : i64
   (let
     [row : i64 (array-ref state.direct-mask local)]
     [ei : i64 (array-ref state.edge-start local)]
@@ -119246,7 +119225,8 @@
               state
               local
               func
-              edge-arena))
+              edge-arena
+              scratch))
           (let
             [unk-mask : i64 (array-ref state.edge-unknown-mask.slots ei)]
             [mi : i64 (array-ref state.edge-map-start.slots ei)]
@@ -119398,6 +119378,11 @@
 (define (opt-call-memory-scc-round-limit) : i64
   64)
 
+;; The working storage of one candidate -- its source map, root environment
+;; and element-pointer map -- is garbage the moment its extraction finishes.
+;; The builder owns a `scratch` arena for the duration of one build, each
+;; extraction runs in it and the scratch is reset once the extracted verdict or
+;; edges are out.
 (define (opt-call-memory-build-with-descriptor-globals
   [type-segment-bases : i64]
   [descriptor-globals : (& opt_i64_i64_map.Map)]
@@ -119407,7 +119392,6 @@
   (let
     [scratch : i64 (arena.tl_arena_make)]
     [edge-arena : i64 (arena.tl_arena_make)]
-    [_own : unit (set! opt-call-memory-scratch scratch)]
     [table : opt_i64_i64_map.Map
       (opt-call-memory-build-with-descriptor-globals-in
         type-segment-bases
@@ -119415,8 +119399,8 @@
         index
         capacity
         edge-arena
+        scratch
         inputs)]
-    (set! opt-call-memory-scratch 0)
     (unsafe
       (arena.tl_arena_destroy edge-arena)
       (arena.tl_arena_destroy scratch))
@@ -119428,6 +119412,7 @@
   [index : (& index (OptProgramIndex funcs))]
   [capacity : i64]
   [edge-arena : i64]
+  [scratch : i64]
   [inputs : (& (OptCallInputs run))]) : opt_i64_i64_map.Map
   (let
     [rows : opt_i64_i64_map.Map
@@ -119494,6 +119479,7 @@
                     0
                     (& (array-ref index.functions.values first-slot))
                     0
+                    scratch
                     inputs.representations)]
                 (unless
                   (= row 0)
@@ -119536,6 +119522,7 @@
                           local
                           (& (array-ref index.functions.values slot))
                           edge-arena
+                          scratch
                           inputs.representations)]
                       unit))))
               (while (and moved? (< rounds (opt-call-memory-scc-round-limit)))
@@ -119560,7 +119547,8 @@
                             (&mut state)
                             local
                             (& (array-ref index.functions.values slot))
-                            edge-arena)]
+                            edge-arena
+                            scratch)]
                         (unless
                           (= row (array-ref state.cur-rows local))
                           (+= tick 1)
@@ -128907,8 +128895,8 @@
             ;; belong to compiler-opt-owned-state across this arena boundary.
             [_rebind-owned-state : unit (opt-inline-owned-state-reset! false)]
             ;; At levels 2 and s the walk has placed every surviving body in the
-            ;; optimizer-input arena and reset the pure-call tables on the way
-            ;; out. The prune and carry below read only placed bodies and the
+            ;; optimizer-input arena, and the census and its call-memory rows are
+            ;; dead. The prune and carry below read only placed bodies and the
             ;; driver's globals, externs and spans, which live outside the
             ;; lower-IR arena. So the source owner can retire here, before the
             ;; carry and the inline arena's release, instead of after them; a
@@ -134786,8 +134774,9 @@
 ;; (opt-inline-checked-span-generations), where a kept absorption has just
 ;; exposed the duplicate and the next generation would otherwise inline one
 ;; copy and refuse the other. The tier's summaries are built once at the inline
-;; stage's start (opt-pure-call-inline-memory-install-program!); inlining never turns a
-;; write-free callee into a writing one, so they stay valid across it.
+;; stage's start (opt-inline-call-memory-build) and the census owns them;
+;; inlining never turns a write-free callee into a writing one, so they stay
+;; valid across it.
 ;; opt0/opt1 carry no summaries and are untouched.
 (defstruct OptPureCallEntry
   (name i64)
@@ -134843,12 +134832,6 @@
 
 (defenum OptPureCallBlockOut
   (Out ir.CompilerIrInstrSeq OptPureCallTable))
-
-;; The inline stage's own summaries (see the header).
-(define opt-pure-call-inline-memory : OptSymMap
-  (opt-sym-map-empty))
-(define opt-pure-call-inline-memory-on : bool
-  false)
 
 (define (opt-global-snapshot-normalize-functions
   [summaries : (& summaries OptProgramSummaries)]
@@ -134942,25 +134925,24 @@
                           (set! (array-ref index.values slot) kept))
                         (set! (array-ref index.values slot) next)))])])))))))
 
-(define (opt-pure-call-inline-memory-seed-from-program!
+;; The inline stage's own summaries (see the header).
+(define (opt-inline-call-memory-build
   [type-segment-bases : i64]
   [program : (& (OptProgramIndex funcs))]
-  [inputs : (& (OptCallInputs run))]) : unit
-  (set!
-    opt-pure-call-inline-memory
-    (opt-sym-map-from-map
-      (&
-        (opt-call-memory-build-with-descriptor-globals
-          type-segment-bases
-          (& (opt_i64_i64_map.with-capacity 0))
-          program
-          (opt-function-index-capacity
-            (opt-function-index-ref-count (& program.functions)))
-          inputs))))
-  (set! opt-pure-call-inline-memory-on true))
+  [inputs : (& (OptCallInputs run))]) : OptSymMap
+  (opt-sym-map-from-map
+    (&
+      (opt-call-memory-build-with-descriptor-globals
+        type-segment-bases
+        (& (opt_i64_i64_map.with-capacity 0))
+        program
+        (opt-function-index-capacity
+          (opt-function-index-ref-count (& program.functions)))
+        inputs))))
 
-(define (opt-pure-call-inline-memory-normalize-index!
+(define (opt-inline-call-memory-normalize-index!
   [pools : ast.AstNodePoolContext]
+  [call-memory : (& OptSymMap)]
   [index : (&mut OptFunctionIndex)]) : unit
   ;; Preserve forwarding across a read-only call before inlining removes its
   ;; boundary. Cleanup removes only dead captures before the inline census.
@@ -134969,34 +134951,9 @@
     (opt-global-snapshot-normalize-index-retained!
       pools
       (& summaries)
-      (& opt-pure-call-inline-memory)
+      call-memory
       (OptGlobalSnapshotPolicy true false)
       index)))
-
-(define (opt-pure-call-inline-memory-reset!) : unit
-  (set! opt-pure-call-inline-memory-on false)
-  (set! opt-pure-call-inline-memory (opt-sym-map-empty)))
-
-;; The inline stage's two entry points. A caller's pure call SITES are collected
-;; before its walk: a site the tier inlines keeps its result var -- the inlined
-;; body's return lands in it (a Mov or a continuation phi) -- and, the body
-;; writing nothing, that var holds the callee's value of the arguments exactly
-;; as a surviving call would. Seeding the table with (callee, arguments, dst)
-;; at that definition lets a later surviving call to the same callee with the
-;; same arguments read it, which is the fold's shape: the first `refcount`
-;; inlined in generation 1, the second -- exposed by the absorb band in the
-;; same generation -- refused on the block ceiling and left as a call.
-(define (opt-pure-call-inline-sites [func : (& func ir.CompilerIrFunction)]) : OptPureCallTable
-  (if opt-pure-call-inline-memory-on
-    (let
-      [walked-blocks (opt-function-blocks func)]
-      [acc : OptPureCallTable (opt-pure-call-table-empty)]
-      (opt-pure-call-sites-collect!
-        opt-pure-call-inline-memory
-        (ir.compiler-ir-block-list-view walked-blocks)
-        (&mut acc))
-      acc)
-    (opt-pure-call-table-empty)))
 
 ;; Every pure, non-unit direct call site of a function, as (callee, args, dst).
 (define (opt-pure-call-sites-collect-instrs!
@@ -135015,6 +134972,15 @@
             (OptPureCallEntry name (ir.clone-compiler-ir-call-args args) dst)))]
       [_ unit])))
 
+;; A caller's pure call SITES are collected before its walk: a site the tier
+;; inlines keeps its result var -- the inlined body's return lands in it (a Mov
+;; or a continuation phi) -- and, the body writing nothing, that var holds the
+;; callee's value of the arguments exactly as a surviving call would. Seeding
+;; the table with (callee, arguments, dst) at that definition lets a later
+;; surviving call to the same callee with the same arguments read it, which is
+;; the fold's shape: the first `refcount` inlined in generation 1, the second --
+;; exposed by the absorb band in the same generation -- refused on the block
+;; ceiling and left as a call.
 (define (opt-pure-call-sites-collect!
   [call-memory : (& call-memory OptSymMap)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
@@ -136411,11 +136377,13 @@
                           [_ (opt-phi-pre-no-change frame)])])]
                   [_ (opt-phi-pre-no-change frame)])]))))]))
 
-(define (opt-loop-call-cache-index! [index : (&mut OptFunctionIndex)]) : unit
+(define (opt-loop-call-cache-index!
+  [index : (&mut OptFunctionIndex)]
+  [call-memory : (& OptSymMap)]) : unit
   (for [slot (iterator.range 0 (opt-function-index-count index))]
     (match (opt-loop-call-cache-rewrite
       index
-      opt-pure-call-inline-memory
+      call-memory
       (& (array-ref index.values slot)))
       [(Result next-blocks next-frame true)
         (match (replace!
