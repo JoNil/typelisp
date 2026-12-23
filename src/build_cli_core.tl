@@ -6332,7 +6332,7 @@
     [(Other)
       (let
         [rows : nlf.NativeLinkFacts
-          (try (build_run_core.source-tool-link-rows target inputs))]
+          (build_run_core.source-tool-link-rows inputs)]
         [dirs : cli_svec.Vec (nlf.native-link-search-paths (& rows))]
         [remaining : i64 pe_input.max-bytes]
         [out : text_buf.TextBuf (text_buf.empty)]
@@ -6427,9 +6427,7 @@
             [(build_run_core.source-tool-static-elf?
                 target
                 link-inputs
-                (&
-                  (try
-                    (build_run_core.source-tool-link-rows target link-inputs))))
+                (& (build_run_core.source-tool-link-rows link-inputs)))
               (str_cat.str-cat
                 (build-package-transcript-field
                   "runtime artifact tool"

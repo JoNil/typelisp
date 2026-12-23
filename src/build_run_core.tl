@@ -228,14 +228,10 @@
     (nlf.NativeLinkOrigin.Undeclared)
     ""))
 
-;; The declared inputs as the linker takes them (native_link_lower.link-rows).
-(define (source-tool-link-rows
-  [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolNativeLink)])
-  (:cold) : native_lower.ResultRows
-  (native_lower.link-rows
-    (& inputs.facts)
-    (be_facts.compiler-backend-target-windows? target)))
+;; The inputs `source-tool-check-link-inputs` admits, as the linker takes them.
+(define (source-tool-link-rows [inputs : (& SourceToolNativeLink)])
+  (:cold) : nlf.NativeLinkFacts
+  (native_lower.link-rows (& inputs.facts)))
 
 (define (source-tool-link-inputs-add
   [inputs : SourceToolNativeLink]
@@ -1507,7 +1503,7 @@
         obj-path
         bin-path
         link-inputs
-        (& (try (source-tool-link-rows (Windows) link-inputs)))
+        (& (source-tool-link-rows link-inputs))
         debug?
         pdb-name)]
     (match (& tools.selection)
@@ -1808,12 +1804,10 @@
   [inputs : (& SourceToolNativeLink)]) : bool
   (and
     (be_facts.compiler-backend-target-windows? target)
-    (match (source-tool-link-rows target inputs)
-      [(Ok rows)
-        (let
-          [native : SourceToolPeInputs (source-tool-pe-inputs (& rows))]
-          (string.eq (& native.reason) ""))]
-      [(Err _) false])))
+    (let
+      [native : SourceToolPeInputs
+        (source-tool-pe-inputs (& (source-tool-link-rows inputs)))]
+      (string.eq (& native.reason) ""))))
 
 ;; `--link-explain`: the internal link's explanation, or why the host linker
 ;; links instead. A host route overwrites what an abandoned internal link
@@ -1886,7 +1880,7 @@
   (:cold) : SourceToolCommandStatus
   (let
     [why : String
-      (native_lower.link-fault
+      (native_lower.link-problem
         (& inputs.facts)
         (be_facts.compiler-backend-target-windows? target))]
     (if (string.eq (& why) "")
@@ -1951,7 +1945,7 @@
       (match (native_dynamic.link-inputs
         (& sealed)
         debug?
-        (& (try (source-tool-link-rows target inputs)))
+        (& (source-tool-link-rows inputs))
         (&
           (match (native_tools.inherited-value
             (& tools.inherited-env)
@@ -2105,8 +2099,7 @@
         [(Other) unit])
       (let
         [capacity : String ""]
-        [archives : nlf.NativeLinkFacts
-          (try (source-tool-link-rows target (& link-inputs)))]
+        [archives : nlf.NativeLinkFacts (source-tool-link-rows (& link-inputs))]
         (when
           (source-tool-static-elf? target (& link-inputs) (& archives))
           (let
@@ -2180,8 +2173,7 @@
         [manifest-request : pe_manifest.Request
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
         [native : SourceToolPeInputs
-          (source-tool-pe-inputs
-            (& (try (source-tool-link-rows target (& link-inputs)))))]
+          (source-tool-pe-inputs (& (source-tool-link-rows (& link-inputs))))]
         [reason : String (string.copy (& native.reason))]
         (when
           (string.eq (& reason) "")
