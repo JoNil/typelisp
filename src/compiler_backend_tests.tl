@@ -34548,26 +34548,51 @@ entry:
             (asm-has? asm needle))))]
     [(Err _) false]))
 
+(define (compiler-backend-test-function-mode
+  [mode : be_state.CompilerBackendMode]
+  [body : (& str)]) : be_state.CompilerBackendMode
+  (match (irt.program
+    (str_cat.str-cat
+      "typelisp-ir v1
+function @f(p=%0:(Ptr i64), n=%1:i64) -> unit vars 4 {
+entry:
+"
+      body
+      "  return
+}"))
+    [(Program _ functions _ _)
+      (match (& (array-ref functions.slots 0))
+        [(Function _ _ _ _ blocks abi _)
+          (be_simd.compiler-backend-function-mode mode abi blocks)])]))
+
+;; Sized lanes tell a function's mode in any build. Masks keep the build's mode if
+;; it holds their lanes.
 (define (compiler-backend-dispatch-variant-mode-ok?) : bool
-  (and
-    (be_state.backend-and4
-      (compiler-backend-test-mode-avx2?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Scalar)
-          "__tl_dispatch_variant_avx2_dot__dot-avx2"))
-      (compiler-backend-test-mode-avx512?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Scalar)
-          "__tl_dispatch_variant_avx512_dot__dot-avx512"))
-      (compiler-backend-test-mode-scalar?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Scalar)
-          "__tl_dispatch_variant_scalar_dot__dot-scalar"))
-      (compiler-backend-test-mode-avx2?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Avx2)
-          "ordinary")))
-    (compiler-backend-defdispatch-thunk-ok?)))
+  (let
+    [ymm "  %2 = splat %1 lanes 4 : i64\n"]
+    [zmm "  %2 = tail_mask 0, %1 lanes 16\n  %3 = splat 1 lanes 16 : i32\n"]
+    [mask16 "  %2 = tail_mask 0, %1 lanes 16\n"]
+    [mask32 "  %2 = tail_mask 0, %1 lanes 32\n"]
+    (and
+      (be_state.backend-and4
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Scalar) ymm))
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Avx512) ymm))
+        (compiler-backend-test-mode-avx512?
+          (compiler-backend-test-function-mode (Sse2) zmm))
+        (compiler-backend-test-mode-scalar?
+          (compiler-backend-test-function-mode (Scalar) "")))
+      (be_state.backend-and4
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Avx2) mask16))
+        (compiler-backend-test-mode-avx512?
+          (compiler-backend-test-function-mode (Avx512) mask32))
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Sse2) mask32))
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Scalar) mask32)))
+      (compiler-backend-defdispatch-thunk-ok?))))
 
 (define (compiler-backend-signature-i64-to-i64?
   [sig : be_state.CompilerBackendMaybeSignature]) : bool
