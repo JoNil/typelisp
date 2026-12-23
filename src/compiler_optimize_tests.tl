@@ -20918,26 +20918,45 @@
   (literal i64)
   (value i64))
 
+;; Compare the indexed site lookup with a complete forward scan. The index
+;; only needs the kind for single definitions, not the last integer value.
 (define (opt-inline-literal-scan-snapshot
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& ir.CompilerIrBlockList)]
   [var : i64]) : OptInlineLiteralScanSnapshot
   (let
-    [saved-count : i64 (array-ref opt.opt-inline-checked-literal-scan 0)]
-    [saved-literal : i64 (array-ref opt.opt-inline-checked-literal-scan 1)]
-    [saved-value : i64 (array-ref opt.opt-inline-checked-literal-scan 2)]
-    (opt.opt-inline-checked-literal-scan-set! 0 0 0)
-    (opt.opt-inline-checked-literal-scan-blocks! (& blocks) var)
-    (let
-      [result : OptInlineLiteralScanSnapshot
-        (OptInlineLiteralScanSnapshot
-          (array-ref opt.opt-inline-checked-literal-scan 0)
-          (array-ref opt.opt-inline-checked-literal-scan 1)
-          (array-ref opt.opt-inline-checked-literal-scan 2))]
-      (opt.opt-inline-checked-literal-scan-set!
-        saved-count
-        saved-literal
-        saved-value)
-      result)))
+    [result (OptInlineLiteralScanSnapshot 0 0 0)]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (let
+                  [ins (ir.compiler-ir-instr-seq-borrow instrs i)]
+                  (unless (= (ir.compiler-ir-instr-dst ins) var) (continue))
+                  (+= result.definitions 1)
+                  (match ins
+                    [(Mov _ value _)
+                      (let
+                        [kind (opt.opt-inline-literal-kind value)]
+                        (when (> kind 0) (set! result.literal kind)))
+                      (match value
+                        [(I64 k) (set! result.value k)]
+                        [_ unit])]
+                    [(AddrOf _ storage words)
+                      (when
+                        (opt.opt-inline-checked-addr-of-string-literal-indexed?
+                          (&
+                            (opt.opt-inline-checked-literal-table-build
+                              blocks
+                              -1))
+                          blocks
+                          var
+                          storage
+                          words)
+                        (set! result.literal 2))]
+                    [_ unit])))]))])
+    result))
 
 (define (opt-inline-literal-scan-same?
   [a : OptInlineLiteralScanSnapshot]
@@ -20992,7 +21011,9 @@
     [seq : ir.CompilerIrBlockSeq (opt-inline-literal-scan-fixture count)]
     [expected : OptInlineLiteralScanSnapshot
       (opt-inline-literal-scan-snapshot
-        (Array (ir.clone-compiler-ir-block-seq (& seq)))
+        (&
+          (ir.CompilerIrBlockList.Array
+            (ir.clone-compiler-ir-block-seq (& seq))))
         var)]
     [wanted : OptInlineLiteralScanSnapshot
       (if (= var 0)
@@ -21010,11 +21031,28 @@
             0)
           0
           0))]
-    [again : OptInlineLiteralScanSnapshot
-      (opt-inline-literal-scan-snapshot (Array seq) var)]
+    [blocks : ir.CompilerIrBlockList (Array seq)]
+    [again (opt-inline-literal-scan-snapshot (& blocks) var)]
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
+    [recorded
+      (opt.opt-inline-checked-record-literals!
+        (&mut facts)
+        (& blocks)
+        (& (ir.CompilerIrCallArgs.One (Var var))))]
+    [kind
+      (if (= wanted.definitions 1)
+        wanted.literal
+        0)]
     (and
       (opt-inline-literal-scan-same? expected wanted)
-      (opt-inline-literal-scan-same? expected again))))
+      (opt-inline-literal-scan-same? expected again)
+      (=
+        recorded
+        (if (= kind 0)
+          0
+          1))
+      (= (opt.opt-inline-literal-at facts.literal-kinds 0) kind))))
 
 (define (compiler-optimize-inline-literal-dense-scan-self-test) : bool
   (let
@@ -21040,8 +21078,102 @@
     "dense literal scans preserve all definition/literal counters, order, and retained inputs across linked, dense, and mixed block storage"))
 
 (test
+  inline-literal-caller-isolation
+  (let
+    [ints (irt.blocks "entry:\n%0 = mov 7 : i64\n%1 = mov 8 : i64\nreturn %0")]
+    [texts
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs-with-tail
+            (irt.instrs
+              "%1 = addr_of %0
+               %2 = addr_of %4 storage 2
+               %3 = gep %2, 0 : i64
+               store_ptr %3, %0 : i64
+               %5 = addr_of %0
+               store_ptr %5, %0 : i64
+               return %1")
+            (ir.CompilerIrInstr.Mov
+              0
+              (StrDesc (ir.compiler-ir-payload "tag"))
+              (Str)))))]
+    [args (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
+    [budget (opt.opt-inline-budget)]
+    [other (opt.opt-inline-budget)]
+    [a (opt-inline-test-context (&mut budget) 1)]
+    [b (opt-inline-test-context (&mut other) 1)]
+    (set! a.literal-table (opt.OptMaybeInlineLiteralTable.Pending 0))
+    (opt.opt-inline-checked-record-literals!
+      (&mut a)
+      (& ints)
+      (& (ir.CompilerIrCallArgs.One (I64 2))))
+    (test.assert-true
+      (match (& a.literal-table)
+        [(Pending 0) true]
+        [_ false])
+      "direct literals leave the frame-bounded index lazy")
+    (opt.opt-inline-checked-literal-table-ensure! (&mut a) (& ints))
+    (test.assert-i64-eq
+      (opt.opt-inline-checked-record-literals! (&mut b) (& texts) (& args))
+      2
+      "an unknown frame grows to include the descriptor and its address")
+    (test.assert-i64-eq
+      (opt.opt-inline-checked-record-literals!
+        (&mut a)
+        (& (ir.compiler-ir-block-list-empty))
+        (& args))
+      1
+      "the forced table survives block replacement and retains its original frame bound")
+    (test.assert-true
+      (and
+        (= (opt.opt-inline-literal-at a.literal-kinds 0) 1)
+        (= (opt.opt-inline-literal-at a.literal-kinds 1) 0)
+        (= (opt.opt-inline-literal-at b.literal-kinds 0) 3)
+        (= (opt.opt-inline-literal-at b.literal-kinds 1) 2))
+      "interleaved callers keep their own site tags for the same variable numbers")
+    (let
+      [site (opt.OptInlineSpanSiteCtx (&mut a) 1 0 0 0 0 0 0 false (& ints))]
+      (test.assert-true
+        (not (opt.opt-inline-caller-all-const-args? (&mut site) (& args)))
+        "size-mode constness respects the same frame limit"))
+    (let
+      [next (opt-inline-test-context (&mut budget) 2)]
+      (test.assert-i64-eq
+        (opt.opt-inline-checked-record-literals! (&mut next) (& texts) (& args))
+        2
+        "a rescan sharing the budget rebuilds facts for the new body")
+      (let
+        [site
+          (opt.OptInlineSpanSiteCtx (&mut next) 1 0 0 0 0 0 0 false (& texts))]
+        (test.assert-true
+          (opt.opt-inline-caller-all-const-args?
+            (&mut site)
+            (& (ir.CompilerIrCallArgs.One (Var 0))))
+          "the new generation sees its own constant definition")))
+    (test.assert-i64-eq
+      (opt.opt-inline-checked-record-literals!
+        (&mut b)
+        (& texts)
+        (& (ir.compiler-ir-call-args-two (Var 2) (Var 5))))
+      1
+      "a sole word-zero store via gep qualifies but overwriting a direct address does not")
+    (let
+      [address (opt-inline-literal-scan-snapshot (& texts) 2)]
+      (test.assert-i64-eq
+        address.literal
+        2
+        "an address carries ordinary string credit")
+      (test.assert-i64-eq
+        (opt.opt-inline-literal-at b.literal-kinds 0)
+        address.literal
+        "the index agrees with the full scan on the word-zero store"))))
+
+(test
   inline-short-length-guard
   (let
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
     [base : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [params (irt.params "count=%0:i64, text=%1:(& a str)")]
     [guard
@@ -21055,14 +21187,20 @@
     [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂x"))]
     [long : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "🙂🙂"))]
     (opt.opt-inline-checked-record-literals!
+      (&mut facts)
       (& (ir.compiler-ir-block-list-empty))
       (& (ir.compiler-ir-call-args-two (I64 7) short)))
     (test.assert-true
-      (opt.opt-inline-short-length-guard? base (& params) (& guard))
+      (opt.opt-inline-short-length-guard?
+        facts.literal-kinds
+        base
+        (& params)
+        (& guard))
       "the copied length is tested through a negated comparison")
     (test.assert-true
       (not
         (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
           base
           (& params)
           (&
@@ -21076,6 +21214,7 @@
     (test.assert-true
       (not
         (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
           base
           (& params)
           (&
@@ -21094,28 +21233,38 @@
       (test.assert-true
         (not
           (opt.opt-inline-short-length-guard?
+            facts.literal-kinds
             base
             (& (irt.params signature))
             (& guard)))
         "only a resolved shared str parameter in the same slot qualifies"))
     (opt.opt-inline-checked-record-literals!
+      (&mut facts)
       (& (ir.compiler-ir-block-list-empty))
       (& (ir.compiler-ir-call-args-two short long)))
     (test.assert-true
-      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
+      (not
+        (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
+          base
+          (& params)
+          (& guard)))
       "an unrelated short literal cannot qualify a full word of UTF-8 bytes")
     (opt.opt-inline-checked-record-literals!
+      (&mut facts)
       (& (ir.compiler-ir-block-list-empty))
       (&
         (ir.compiler-ir-call-args-two
           (I64 7)
           (String (ir.compiler-ir-payload "x")))))
     (test.assert-true
-      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
-      "literal data alone provides no descriptor length")
-    (opt.opt-inline-checked-record-literals!
-      (& (ir.compiler-ir-block-list-empty))
-      (& (ir.CompilerIrCallArgs.Nil)))))
+      (not
+        (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
+          base
+          (& params)
+          (& guard)))
+      "literal data alone provides no descriptor length")))
 
 (test
   inline-short-predicate-copy-budget
@@ -21191,12 +21340,14 @@
         false
         (& small))]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
+    [args
+      (ir.compiler-ir-call-args-two
+        (StrDesc (ir.compiler-ir-payload "tag"))
+        (I64 3))]
     (opt.opt-inline-checked-record-literals!
+      (&mut small-facts)
       (& small)
-      (&
-        (ir.compiler-ir-call-args-two
-          (StrDesc (ir.compiler-ir-payload "tag"))
-          (I64 3))))
+      (& args))
     (test.assert-true
       (opt.opt-inline-short-predicate?
         (&mut small-facts)
@@ -21232,6 +21383,10 @@
           false
           false
           (& large))]
+      (opt.opt-inline-checked-record-literals!
+        (&mut large-facts)
+        (& large)
+        (& args))
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
@@ -21240,11 +21395,7 @@
             base
             (& callee)
             (& summary)))
-        "many small groups cannot flood candidate ranking")
-      (opt.opt-inline-checked-literal-table-reset!))
-    (opt.opt-inline-checked-record-literals!
-      (& small)
-      (& (ir.CompilerIrCallArgs.Nil)))))
+        "many small groups cannot flood candidate ranking"))))
 
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
@@ -21381,22 +21532,25 @@
         symbols.external-helper)]
     [summary : opt.OptInlineCalleeSummary
       (opt.opt-inline-callee-summary-compute (& forwarder) false 0)]
-    [_record : unit
-      (let
-        [args (ir.CompilerIrCallArgs.Array (opt-inline-specialization-args))]
-        (opt.opt-inline-checked-record-literals!
-          (& (ir.compiler-ir-block-list-empty))
-          args))]
-    [recorded : i64 (opt.opt-inline-checked-literal-count-now)]
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
+    [blocks (ir.compiler-ir-block-list-empty)]
+    [args (ir.CompilerIrCallArgs.Array (opt-inline-specialization-args))]
+    [recorded
+      (opt.opt-inline-checked-record-literals! (&mut facts) (& blocks) (& args))]
     [credit-with-lit : i64
-      (opt.opt-inline-static-literal-fold-credit (& summary))]
-    [no-args : ir.CompilerIrCallArgs Nil]
-    [_clear : unit
-      (opt.opt-inline-checked-record-literals!
-        (& (ir.compiler-ir-block-list-empty))
-        no-args)]
+      (opt.opt-inline-static-literal-fold-credit
+        (& summary)
+        facts.literal-kinds)]
     [credit-no-lit : i64
-      (opt.opt-inline-static-literal-fold-credit (& summary))]
+      (begin
+        (opt.opt-inline-checked-record-literals!
+          (&mut facts)
+          (& blocks)
+          (& (ir.CompilerIrCallArgs.Nil)))
+        (opt.opt-inline-static-literal-fold-credit
+          (& summary)
+          facts.literal-kinds))]
     (cond
       ;; a forwarder is tail-only; a body with a `Return` is not
       [(not
@@ -68618,29 +68772,35 @@ done:
   (let
     [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂"))]
     [slots : (__tl_dyn-array ir.CompilerIrValue)
-      (__tl_make-array ir.CompilerIrValue 32)]
-    (for [i (iterator.range 0 32)]
+      (__tl_make-array ir.CompilerIrValue 33)]
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
+    [blocks (opt-sl-test-blocks)]
+    (for [i (iterator.range 0 33)]
       (set! (array-ref slots i) short))
-    (opt.opt-inline-checked-record-literals!
-      (& (ir.compiler-ir-block-list-empty))
-      (& (ir.CompilerIrCallArgs.Array slots)))
     (unless
       (and
-        (= (opt.opt-inline-checked-literal-count-now) 32)
-        (= (array-ref opt.opt-inline-checked-current-literals 31) 3))
+        (=
+          (opt.opt-inline-checked-record-literals!
+            (&mut facts)
+            (& blocks)
+            (& (ir.CompilerIrCallArgs.Array slots)))
+          32)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 31) 3))
       (return 160))
-    (opt.opt-inline-checked-literal-scan-set! 0 0 0)
-    (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
-    (opt.opt-inline-checked-record-literals!
-      (& (ir.compiler-ir-block-list-empty))
-      (& (ir.compiler-ir-call-args-two (Bool true) (I64 7))))
-    (if (and
-      (= (array-ref opt.opt-inline-checked-literal-scan 1) 2)
-      (= (array-ref opt.opt-inline-checked-current-literals 0) 0)
-      (= (array-ref opt.opt-inline-checked-current-literals 1) 1)
-      (= (array-ref opt.opt-inline-checked-current-literals 31) 0))
-      42
-      161)))
+    (let
+      [lit (opt-inline-literal-scan-snapshot (& blocks) 23)]
+      (opt.opt-inline-checked-record-literals!
+        (&mut facts)
+        (& blocks)
+        (& (ir.compiler-ir-call-args-two (Bool true) (I64 7))))
+      (if (and
+        (= lit.literal 2)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 0) 0)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 1) 1)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 31) 0))
+        42
+        161))))
 
 (define (compiler-optimize-string-literal-length-self-test) : i64
   (let
@@ -99547,7 +99707,6 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99650,7 +99809,6 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99662,7 +99820,6 @@ i0.cont:
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
           [(None) (test.assert-true false "tiny_wrapper slot missing")])
-        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99835,7 +99992,6 @@ i0.cont:
                       0
                       false
                       cblocks)]
-                  (opt.opt-inline-checked-literal-table-reset!)
                   ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
                   (match (opt.opt-function-index-slot
                     (& index)
@@ -100043,7 +100199,6 @@ i0.cont:
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
           [(None) (test.assert-true false "caller slot missing")])
-        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -100109,7 +100264,6 @@ i0.cont:
                 (array-ref scc.scc-of 0)
                 (ir.compiler-source-spans-empty)
                 (& opt-test-representations))]
-            (opt.opt-inline-checked-literal-table-reset!)
             (opt.opt-inline-callee-summaries-reset!)
             (opt.opt-inline-checked-set-active! armed?)
             (match (match (& result)
