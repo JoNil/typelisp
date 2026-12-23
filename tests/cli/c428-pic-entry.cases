@@ -1,0 +1,136 @@
+# A `--pic` image has no entry symbol: the file's `main` is an ordinary
+# function (#12677). The image keeps the functions of the compiled file, every
+# exported one, and what those and the globals reach.
+do none
+target -
+opt 0 1 2 s
+
+case c428-pic-main
+each linux-x86_64 windows-x86_64
+file loose.tl
+(define (unused [x : i64]) (:cold) : i64 (+ x 2))
+(define (main) : i64 7)
+(define (run) (:export-symbol "c428_run") : i64 (main))
+end-file
+file named.tl
+(module main)
+(define (main) (:cold) : i64 7)
+end-file
+step loose
+run compile "{{dir}}/loose.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/loose.s"
+in file {{dir}}/loose.s
+match ^_tl_loose_main:$
+match ^_tl_loose_unused:$
+match ^c428_run:$
+not-match ^main:$
+not-match (globl|call|jmp) main$
+step named
+run compile "{{dir}}/named.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/named.s"
+in file {{dir}}/named.s
+match ^_tl_named_main_main:$
+not-match ^main:$
+
+# An imported function stays only when something kept uses it.
+case c428-pic-imports
+each linux-x86_64 windows-x86_64
+file dep.tl
+(extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "c428_foreign"))
+(define (needs [x : i64]) (:cold) : i64 (+ 1 (foreign-call x)))
+(define (triple [x : i64]) (:cold) : i64 (* x 3))
+(define (idle [x : i64]) (:cold) : i64 (* x 5))
+(define (exported) (:export-symbol "c428_exported") : i64 9)
+end-file
+file string.tl
+(import stdlib.string)
+(define (size [s : (& str)]) : i64 (string.string-length s))
+end-file
+file unused.tl
+(import dep as dep)
+(define (main) : i64 (dep.triple 4))
+end-file
+file global.tl
+(import dep as dep)
+(define callback : (-> i64 i64) dep.triple)
+end-file
+step string
+run compile "{{dir}}/string.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/string.s"
+in file {{dir}}/string.s
+match ^_tl_string_size:$
+not-match ^main:$
+step unused
+run compile "{{dir}}/unused.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/unused.s"
+in file {{dir}}/unused.s
+match ^_tl_unused_main:$
+match ^_tl_dep_dep_triple:$
+match ^c428_exported:$
+not-contains dep_needs
+not-contains dep_idle
+step global
+run compile "{{dir}}/global.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/global.s"
+in file {{dir}}/global.s
+match ^_tl_global_callback:$
+match ^_tl_dep_dep_triple:$
+not-contains dep_needs
+
+# A kept function that needs an external symbol is an error, which names the
+# symbol, however the function leads there.
+case c428-pic-external
+each linux-x86_64 windows-x86_64
+file dep.tl
+(extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "c428_foreign"))
+(define (even [x : i64]) (:cold) : i64 (if (= x 0) (foreign-call x) (odd (- x 1))))
+(define (odd [x : i64]) (:cold) : i64 (if (= x 0) 0 (even (- x 1))))
+end-file
+file own.tl
+(import dep as dep)
+(define (forgotten [x : i64]) : i64 (dep.even x))
+(define (main) : i64 1)
+end-file
+file value.tl
+(import dep as dep)
+(define (apply [f : (-> i64 i64)]) (:cold) : i64 (f 1))
+(define (forgotten) : i64 (apply dep.even))
+(define (main) : i64 1)
+end-file
+file global.tl
+(import dep as dep)
+(define callback : (-> i64 i64) dep.even)
+end-file
+step own
+run compile "{{dir}}/own.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/own.s"
+exit 1
+stderr contains error[E0725]: backend: --pic supports only internal references; extern symbols are not supported; the image needs `c428_foreign`
+step value
+run compile "{{dir}}/value.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/value.s"
+exit 1
+stderr contains the image needs `c428_foreign`
+step global
+run compile "{{dir}}/global.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/global.s"
+exit 1
+stderr contains the image needs `c428_foreign`
+
+# The optimizer inlines the import, so no user of it is left in its body.
+case c428-pic-external-inlined
+each linux-x86_64 windows-x86_64
+opt 2 s
+file sys.tl
+(extern (getpid) : i32 (:abi c))
+(define (pid) : i64 (cast (getpid) : i64))
+end-file
+file app.tl
+(import sys as sys)
+(define (forgotten) : i64 (+ 1 (sys.pid)))
+end-file
+run compile "{{dir}}/app.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/app.s"
+exit 1
+stderr contains the image needs `getpid`
+
+# Debug output for Windows also refers to the function from its unwind data.
+case c428-pic-external-debug
+file app.tl
+(extern (getpid) : i32 (:abi c))
+(define (pid) (:cold) : i64 (cast (getpid) : i64))
+end-file
+run compile "{{dir}}/app.tl" --pic --debug --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/app.s"
+exit 1
+stderr contains the image needs `getpid`

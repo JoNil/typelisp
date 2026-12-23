@@ -84,7 +84,7 @@ duplicate rows.
 | E0722 | backend | raw syscall requires Linux | target instruction emission | compiler-backend-emit-syscall | detailed |
 | E0723 | backend | raw thread creation in a shared object | Linux shared-object code model | compiler-backend-shared-object-thread-diagnostic for calls and symbol addresses | detailed |
 | E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |
-| E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-has-extern? and compiler-backend-pic-asm | detailed |
+| E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-extern and compiler-backend-pic-asm | detailed |
 | E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-lowered | detailed |
 | E0801 | link | undefined native symbol | static ELF symbol resolution | graph.check-defined! after static ELF boundary planning, reported by source-tool-static-link-error | detailed |
 | E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and COFF COMDAT/weak-alias selection in linker_coff_resolve_core, reported by source-tool-static-link-error | detailed |

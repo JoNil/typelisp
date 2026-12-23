@@ -1,5 +1,5 @@
 ;; Global arrays whose data holds several pointers each. verify-pic-relocations.sh
-;; compiles this with --pic, applies the fixup table and calls main, which
+;; compiles this with --pic, applies the fixup table and calls pic_run, which
 ;; returns 42, or the number of the first check that read a wrong value.
 (import stdlib.string)
 
@@ -60,7 +60,8 @@
   (:cold) : bool
   (string.eq (& (array-ref (array-ref nested i) j)) want))
 
-(define (main) : i64
+(define (run)
+  (:export-symbol "pic_run") : i64
   (cond
     [(not (and (text? (& pair) 0 "left") (text? (& pair) 1 "right"))) 1]
     [(not
