@@ -87988,71 +87988,30 @@
               (ctfe_support.ctfe-layout-field-list-empty))]))
       (Info type-name false -1 -1 (ctfe_support.ctfe-layout-field-list-empty)))))
 
-(define (tc-ctfe-layout-slot
-  [layouts : (& layouts ctfe_support.CtfeLayoutInfoList)]
-  [key-id : i64]) : i64
-  (match (tc_i64_i64_map.get (& layouts.index) key-id)
-    [(LookupFound slot) slot]
-    [(LookupMissing) -1]))
-
-(define (tc-ctfe-layout-add-names
+(define (tc-ctfe-layout-add
   [layouts : ctfe_support.CtfeLayoutInfoList]
   [key : String]
   [result : TcCtfeLayoutResult]
-  [key-id : i64]
-  [name : String]
-  [name-id : i64]
-  [root? : bool]) : ctfe_support.CtfeLayoutInfoList
-  (let
-    [records? : bool (or root? (< (tc-ctfe-layout-slot (& layouts) key-id) 0))]
-    [adds-alias? : bool
-      (and (not root?) (< (tc-ctfe-layout-slot (& layouts) name-id) 0))]
-    [alias : TcCtfePendingAlias result.alias]
-    [next : ctfe_support.CtfeLayoutInfoList
-      (tc-ctfe-layout-add-entries layouts result.info key-id name-id root?)]
-    ;; An entry this declaration recorded as waiting for an unpublished
-    ;; `alias.Name` is retried once that name resolves
-    ;; (tc-ctfe-layouts-retry-pending).
-    (if (and (tc-ctfe-pending-alias? (& alias)) records?)
-      (let
-        [slot : i64 (tc-ctfe-layout-slot (& next) key-id)]
-        [alias-slot : i64
-          (if adds-alias?
-            (tc-ctfe-layout-slot (& next) name-id)
-            -1)]
+  [key-id : i64]) : ctfe_support.CtfeLayoutInfoList
+  (if (ctfe_support.ctfe-layout-info-list-contains-key-id? layouts key-id)
+    layouts
+    (let
+      [slot : i64 layouts.len]
+      [next : ctfe_support.CtfeLayoutInfoList
+        (ctfe_support.ctfe-layout-info-list-push-id layouts result.info key-id)]
+      ;; An entry this declaration recorded as waiting for an unpublished
+      ;; `alias.Name` is retried once that name resolves
+      ;; (tc-ctfe-layouts-retry-pending).
+      (if (tc-ctfe-pending-alias? (& result.alias))
         (ctfe_support.ctfe-layout-info-list-add-pending
           next
           (ctfe_support.CtfeLayoutPending
             key
             key-id
             slot
-            name
-            alias-slot
-            alias.name
-            alias.module-id)))
-      next)))
-
-(define (tc-ctfe-layout-add-entries
-  [layouts : ctfe_support.CtfeLayoutInfoList]
-  [info : ctfe_support.CtfeLayoutInfo]
-  [key-id : i64]
-  [name-id : i64]
-  [root? : bool]) : ctfe_support.CtfeLayoutInfoList
-  (if root?
-    (match (tc_i64_i64_map.get (& layouts.index) key-id)
-      [(LookupFound slot)
-        (ctfe_support.ctfe-layout-info-list-release-alias-slot
-          (&mut layouts)
-          slot)
-        (set! (array-ref layouts.slots slot) info)
-        layouts]
-      [(LookupMissing)
-        (ctfe_support.ctfe-layout-info-list-push-id layouts info key-id)])
-    (ctfe_support.ctfe-layout-info-list-add-with-alias
-      layouts
-      info
-      key-id
-      name-id)))
+            result.alias.name
+            result.alias.module-id))
+        next))))
 
 ;; Recompute each pending entry of `layouts` whose `alias.Name` now resolves in
 ;; `ctx`. A declaration whose field names a generated module that macro
@@ -88087,15 +88046,10 @@
           (let
             [key-id : i64 (array-ref layouts.pending index).key-id]
             [slot : i64 (array-ref layouts.pending index).slot]
-            [alias-slot : i64 (array-ref layouts.pending index).alias-slot]
             [key : String
               (let
                 [entry (& (array-ref layouts.pending index))]
                 (string.copy entry.key))]
-            [name : String
-              (let
-                [entry (& (array-ref layouts.pending index))]
-                (string.copy entry.name))]
             [result : TcCtfeLayoutResult
               (tc-ctfe-type-layout-info ctx key key-id)]
             (set!
@@ -88104,11 +88058,6 @@
             (set!
               (array-ref layouts.pending index).alias-module-id
               result.alias.module-id)
-            (unless
-              (< alias-slot 0)
-              (set!
-                (array-ref layouts.slots alias-slot)
-                (tc-ctfe-type-layout-info ctx name key-id).info))
             (set! (array-ref layouts.slots slot) result.info))))))
   layouts)
 
@@ -88155,14 +88104,7 @@
                   (tc-module-name-id-by-id module-id name))]
               [result : TcCtfeLayoutResult
                 (tc-ctfe-type-layout-info ctx (string.copy key) key-id)]
-              (tc-ctfe-layout-add-names
-                layouts
-                key
-                result
-                key-id
-                (tc-env-key-name-text name)
-                name
-                root?)))]
+              (tc-ctfe-layout-add layouts key result key-id)))]
         [_ unit])
       (set! index (+ index 1)))
     current-layouts))
@@ -88676,11 +88618,13 @@
       (ctfe_support.ctfe-env-rebase-pools-and-representation
         (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx)
-        representation)
+        representation
+        ctx.shared)
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (ctfe_support.ctfe-env-with-representation
           (tc-ctfe-env-unbound ctx)
-          representation)
+          representation
+          ctx.shared)
         (ctfe_support.ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
           (tc-context-pools ctx)
           (tc-context-source-names ctx)
@@ -118658,11 +118602,11 @@
         true))))
 
 ;; A delta is append-safe when every canonical nominal identity is fresh. An
-;; arbitrary delta must also have fresh unqualified reflection aliases and no
-;; imports: either can reorder first-wins/layout resolution. The isolated
-;; generated-module classifier already proves its namespace and append-only
-;; registry effects, so it may preserve earlier aliases and imports exactly as
-;; the established generated-module extension did. Paths and registry identity
+;; arbitrary delta must also have no imports, which can reorder layout
+;; resolution. The isolated generated-module classifier already proves its
+;; namespace and append-only registry effects, so it may preserve earlier
+;; imports exactly as the established generated-module extension did. Paths and
+;; registry identity
 ;; prove this classification is over the same post-splice ownership and symbol
 ;; generation the layout extension will consume.
 ;; Additively extend the cached CTFE metadata across any append-safe splice.
@@ -118740,19 +118684,7 @@
                           name
                           (ctfe_support.ctfe-qualified-name-key-id
                             current-module-id
-                            name))))
-                    (if (and
-                      safe
-                      (not isolated-generated-module?)
-                      (!= current-module-id cbi.compiler-builtin-id-fix-empty))
-                      (set!
-                        safe
-                        (compiler-typecheck-ctfe-splice-key-fresh?
-                          layouts
-                          reflections
-                          (&mut seen)
-                          name))
-                      unit)]
+                            name))))]
                   [(Unsafe inner-box)
                     (if (macro-decl-reflection-relevant? inner-box)
                       (set! safe false)
