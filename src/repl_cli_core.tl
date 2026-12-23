@@ -83,7 +83,7 @@
 
 (define (repl-help-text)
   (:cold) : String
-  "TypeLisp REPL commands:\n  .help         Show this help\n  .type <expr>  Print the inferred type without running code\n  .load <file>  Load declarations from a source file\n  .exit         Exit the REPL\n")
+  "TypeLisp REPL commands:\n  .help         Show this help\n  .type <expr>  Print the inferred type without running code\n  .load <file>  Load declarations from a source file\n  .exit         Exit the REPL\nWith piped input the REPL reads ahead, so entered code that reads stdin misses it.\n")
 
 (define (repl-stdout-write [text : String])
   (:cold) : unit

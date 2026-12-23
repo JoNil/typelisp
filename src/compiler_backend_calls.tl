@@ -11409,9 +11409,8 @@
 ;; `syscall` clobbers %rcx/%r11 and uses Linux syscall arg registers. The primary
 ;; integer pool is callee-saved, and the scalar caller-saved extension rejects
 ;; intervals spanning syscall points, so no live register home can be lost; the
-;; raw kernel result lands in %rax -> dst. The raw `syscall` instruction and its
-;; register ABI are Linux x86_64 only; emitting it for any other target would
-;; silently miscompile, so reject it instead.
+;; raw kernel result lands in %rax -> dst. Only Linux functions get here: the
+;; function dispatch rejects a raw `syscall` for any other target.
 ;;
 ;; The operand -> kernel-register setup goes through the SAME parallel-move solver
 ;; the call path uses. Now that the kernel arg registers are pooled, an operand can
@@ -11421,38 +11420,29 @@
 ;; emits the moves in a safe order and breaks true cycles
 ;; with a scavenged temp. Conflict-free sites stay byte-identical (see the builder).
 (define (compiler-backend-emit-syscall
-  [target-policy : be_state.CompilerBackendTargetPolicy]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (not target-policy.linux-syscall)
-    (Err
-      (box
-        (compiler_diagnostic.compiler-diagnostic-emission
-          (SyscallTarget)
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            (be_state.compiler-backend-raw-syscall-diagnostic)))))
-    (let
-      [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
-      [setup-asm
-        (try
-          (compiler-backend-emit-arg-move-list
-            assignments
-            (compiler-backend-syscall-arg-moves-build args count)
-            backend-state))]
-      (be_state.compiler-backend-direct-rsp-taint! backend-state)
-      (Ok
-        (str_cat.str-cat
-          setup-asm
-          "    syscall\n"
-          (compiler-backend-emit-call-result-store-reg
-            assignments
-            dst
-            "%rax"
-            (I64)
-            backend-state))))))
+  (let
+    [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
+    [setup-asm
+      (try
+        (compiler-backend-emit-arg-move-list
+          assignments
+          (compiler-backend-syscall-arg-moves-build args count)
+          backend-state))]
+    (be_state.compiler-backend-direct-rsp-taint! backend-state)
+    (Ok
+      (str_cat.str-cat
+        setup-asm
+        "    syscall\n"
+        (compiler-backend-emit-call-result-store-reg
+          assignments
+          dst
+          "%rax"
+          (I64)
+          backend-state)))))
 
 (define (compiler-backend-total-switch-trap-instrs?
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]

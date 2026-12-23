@@ -150,7 +150,7 @@
   (let
     [one : u64 (cast 1 : u64)]
     [two : u64 (cast 2 : u64)]
-    [span : n.SourceSpan (n.SourceSpan (cast 1 : u64) (cast 2 : u64))]
+    [span : n.SourceSpan (n.SourceSpan one one two two)]
     (test.assert-true
       (origin? (n.CommandLineOrigin one) (n.CommandLineOrigin two))
       "CLI ordinal")
@@ -163,13 +163,23 @@
     (test.assert-true
       (origin?
         (n.SourceOrigin "a" "d" span)
-        (n.SourceOrigin "a" "d" (n.SourceSpan two two)))
-      "span start")
+        (n.SourceOrigin "a" "d" (n.SourceSpan two one two two)))
+      "span start line")
     (test.assert-true
       (origin?
         (n.SourceOrigin "a" "d" span)
-        (n.SourceOrigin "a" "d" (n.SourceSpan one one)))
-      "span length")
+        (n.SourceOrigin "a" "d" (n.SourceSpan one two two two)))
+      "span start column")
+    (test.assert-true
+      (origin?
+        (n.SourceOrigin "a" "d" span)
+        (n.SourceOrigin "a" "d" (n.SourceSpan one one one two)))
+      "span end line")
+    (test.assert-true
+      (origin?
+        (n.SourceOrigin "a" "d" span)
+        (n.SourceOrigin "a" "d" (n.SourceSpan one one two one)))
+      "span end column")
     (test.assert-true
       (origin?
         (n.PackageOrigin (path "a") "p" "f" one)

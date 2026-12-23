@@ -1,0 +1,4 @@
+# Safety corpus cases: the size of an expansion whose macros use an operand several times is bounded (#12788).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_operand_uses_nested_reject|check-fail|tests/safety/macro_operand_uses_nested_reject.tl|tests/safety/macro_operand_uses_nested_reject.tl:5:4|error[E0504]: macro expansion exceeded the node limit

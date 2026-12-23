@@ -1113,6 +1113,8 @@
   (spawn-reads (__tl_dyn-array TliHydratedGlobalWrite))
   ;; The facts' `arena-call-sets` slot of the summary's spawn call set, else -1.
   (spawn-call-set i64)
+  ;; The slot of every call through a function value (`TliFnSummary.call-set`).
+  (call-set i64)
   (call-flow (Array i64 4))
   (link-symbol-id i64)
   (call-memory i64)
@@ -1500,10 +1502,10 @@
         [row (& (array-ref items index))]
         (set!
           (array-ref slots index)
-          (match row.kind
-            [0 (ast.AstExternLinkInput.Lib (string.copy (& row.name)))]
-            [1 (ast.AstExternLinkInput.Search (string.copy (& row.name)))]
-            [_ (ast.AstExternLinkInput.Arg (string.copy (& row.name)))]))))
+          (ast.AstExternLinkInput
+            (ast.ast-extern-link-kind-from-tag row.kind)
+            (string.copy (& row.name))
+            (ast.ast-source-span 0 0 0 0)))))
     (ast.AstExternLinkInputList slots count)))
 
 (define (tli-hydrate-const-expr
@@ -2562,6 +2564,9 @@
       (if (< summary.spawn-call-set 0)
         -1
         (+ call-set-base summary.spawn-call-set))
+      (if (< summary.call-set 0)
+        -1
+        (+ call-set-base summary.call-set))
       summary.call-flow
       link-symbol-id
       summary.call-memory

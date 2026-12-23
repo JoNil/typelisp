@@ -196,7 +196,8 @@
     item.id
     item.path-id
     (compiler_ast_types.clone-ast-source-span (& item.span))
-    item.kind))
+    item.kind
+    item.offset))
 
 (define (clone-compiler-source-spans
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : compiler_ir_types.CompilerSourceSpans

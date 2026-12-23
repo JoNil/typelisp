@@ -1,0 +1,299 @@
+# Where the read of a global sits. A load whose uses can read the cell themselves
+# takes no register. It may not be repeated when anything can write the cell, nor
+# behind a check that saw the value. Each `gap` keeps the load away from its use,
+# because the instruction selector joins neighbours on its own.
+opt 2 s
+
+file cell_fold.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define scale : i64 0)
+(define moving : i64 0)
+(define dscale : f64 0.0)
+(define sscale : f32 0.0)
+(define flag : i64 0)
+(define table : (Array i64 256) (make-array i64 256))
+;; Set at startup, written by nothing after that.
+(define seed : i64 (* (io.arg-count) 3))
+
+(define (setup [n : i64]) (:cold) : unit
+  (set! scale (+ n 1))
+  (set! moving (+ n 2))
+  (set! dscale (cast n : f64))
+  (set! sscale (cast n : f32)))
+
+(define (right [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd scale)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (- gap x)))
+
+(define (left [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd scale)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (+ x gap)))
+
+(define (product [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd scale)] [gap : i64 (+ (bit-xor (* n 7) m) n)]
+    (* gap x)))
+
+(define (compare [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd scale)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (if (< gap x) m n)))
+
+(define (double [n : f64] [m : f64]) (:cold) : f64
+  (let [x : f64 (rd dscale)] [gap : f64 (+ (* n m) (- n m))]
+    (- gap x)))
+
+(define (single [n : f32] [m : f32]) (:cold) : f32
+  (let [x : f32 (rd sscale)] [gap : f32 (+ (* n m) (- n m))]
+    (* gap x)))
+
+;; An argument is loaded into its own register (#11767).
+(define (take-double [x : f64] [k : i64]) (:cold) : i64
+  (if (> k 0) (take-double (* x 2.0) (- k 1)) (cast x : i64)))
+
+(define (argument [n : i64]) (:cold) : i64
+  (let [x : f64 (rd dscale)] [gap : i64 (* (bit-xor (* n 7) 5) n)]
+    (+ (take-double x gap) gap)))
+
+;; Read, changed and stored back in one instruction.
+(define (update [n : i64] [m : i64]) (:cold) : unit
+  (let [x : i64 (rd moving)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (set! moving (+ x gap))))
+
+(define (element [i : i64]) (:cold) : i64
+  (unsafe (ptr-read (ptr-offset (ptr-cast (ptr-addr-of table) : (Ptr i64)) i))))
+
+;; No writer in the program: both uses may read the cell.
+(define (kept-twice [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd seed)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (bit-xor (+ gap x) (* m x))))
+
+;; Another function writes it: one read for both uses.
+(define (written-twice [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd moving)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (bit-xor (+ gap x) (* m x))))
+
+;; One instruction that names the value twice.
+(define (square [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd moving)] [gap : i64 (* (bit-xor (* n 7) m) n)] [y : i64 (* x x)]
+    (- y gap)))
+
+(define (pair-call [a : i64] [b : i64] [k : i64]) (:cold) : i64
+  (if (> k 0) (pair-call b a (- k 1)) (- a (* b 3))))
+
+(define (same-argument [n : i64]) (:cold) : i64
+  (let [x : i64 (rd moving)] (+ (pair-call x x n) n)))
+
+;; The division checks its divisor, then divides by it.
+(define (divide [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd moving)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (/ gap x)))
+
+;; A volatile load is not passed.
+(define (ordered [n : i64]) (:cold) : i64
+  (let [x : i64 (rd moving)]
+    [f : i64 (unsafe (volatile-load (ptr-addr-of flag)))]
+    (- (* f n) x)))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (setup n)
+    (update n 5)
+    (io.println "{} {} {} {} {} {}" (right n 5) (left n 5) (product n 5)
+      (compare n 5) (double 2.0 (cast n : f64)) (single (ann 2.0 : f32) (cast n : f32)))
+    (io.println "{} {} {} {} {} {} {} {}" (argument n) (element n) (kept-twice n 5) (written-twice n 5)
+      (square n 5) (same-argument n) (divide n 5) (ordered n))
+    0))
+end-file
+
+# A C call that takes a struct in memory and a float from a global.
+file cell_c_argument.tl
+(defstruct Words
+  (:repr c)
+  (a i64) (b i64) (c i64))
+(extern (take [w : Words] [x : f64]) : i64 (:symbol "take_words"))
+(define ratio : f64 9.0)
+(define (pass) (:cold) : i64
+  (take (Words 1 2 3) (unsafe (ptr-read (ptr-addr-of ratio)))))
+(define (main) : i64
+  (set! ratio 8.0)
+  (pass))
+end-file
+
+# More live values than registers, and a cell of the program that `bump` writes.
+file cell_crowded.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define count : i64 5)
+(define other : i64 6)
+
+(define (bump [by : i64] [k : i64]) (:cold) : unit
+  (if (> k 0) (bump by (- k 1)) (set! count (+ count by))))
+
+;; Writes nothing: each use may read the cell again.
+(define (clean [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+
+;; The call may write the cell.
+(define (called [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (bump n 2)
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+
+;; A store of any cell.
+(define (stores [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (set! other n)
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+
+(define (main) : i64
+  (let [n : i64 (io.arg-count)]
+    (io.println "{} {} {} {}" (clean n) (called n) (stores n) other)
+    0))
+end-file
+
+# A library: a program compiled later may write each of its globals.
+file cell_library.tl
+(import stdlib.comptime)
+
+(defmacro (rd [g : comptime.Expr]) : i64
+  `(unsafe (ptr-read (ptr-addr-of ,g))))
+
+(define count : i64 5)
+
+(define (twice [n : i64] [m : i64]) (:cold) : i64
+  (let [x : i64 (rd count)] [gap : i64 (* (bit-xor (* n 7) m) n)]
+    (bit-xor (+ gap x) (* m x))))
+
+;; More live values than registers, and no write in the function.
+(define (crowded [n : i64]) (:cold) : i64
+  (let
+    [x : i64 (rd count)]
+    [a : i64 (+ (* n n) 1)] [b : i64 (+ (* a 3) (bit-xor n a))]
+    [c : i64 (+ (* b 5) (bit-xor n b))] [d : i64 (+ (* c 7) (bit-xor n c))]
+    [e : i64 (+ (* d 9) (bit-xor n d))] [f : i64 (+ (* e 11) (bit-xor n e))]
+    [g : i64 (+ (* f 13) (bit-xor n f))] [h : i64 (+ (* g 15) (bit-xor n g))]
+    [i : i64 (+ (* h 17) (bit-xor n h))] [j : i64 (+ (* i 19) (bit-xor n i))]
+    [k : i64 (+ (* j 21) (bit-xor n j))] [l : i64 (+ (* k 23) (bit-xor n k))]
+    [m : i64 (+ (* l 25) (bit-xor n l))] [o : i64 (+ (* m 27) (bit-xor n m))]
+    (bit-xor (- a x) (bit-xor (+ b c) (bit-xor (- d e) (bit-xor (+ f g)
+      (bit-xor (- h i) (bit-xor (+ j k) (bit-xor (- l m) (* o x))))))))))
+end-file
+
+case cell-fold-uses
+source {{work}}/cell_fold.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_cell_fold_right
+count-fixed = 1 _tl_cell_fold_scale(%rip)
+match ^[[:space:]]+subq _tl_cell_fold_scale\(%rip\), %r[a-z0-9]+$
+in fn _tl_cell_fold_left
+count-fixed = 1 _tl_cell_fold_scale(%rip)
+match ^[[:space:]]+addq _tl_cell_fold_scale\(%rip\), %r[a-z0-9]+$
+in fn _tl_cell_fold_product
+count-fixed = 1 _tl_cell_fold_scale(%rip)
+match ^[[:space:]]+imulq _tl_cell_fold_scale\(%rip\), %r[a-z0-9]+$
+in fn _tl_cell_fold_compare
+count-fixed = 1 _tl_cell_fold_scale(%rip)
+match ^[[:space:]]+cmpq (%r[a-z0-9]+, _tl_cell_fold_scale\(%rip\)|_tl_cell_fold_scale\(%rip\), %r[a-z0-9]+)$
+in fn _tl_cell_fold_double
+count-fixed = 1 _tl_cell_fold_dscale(%rip)
+match ^[[:space:]]+v?subsd _tl_cell_fold_dscale\(%rip\), 
+in fn _tl_cell_fold_single
+count-fixed = 1 _tl_cell_fold_sscale(%rip)
+match ^[[:space:]]+v?mulss _tl_cell_fold_sscale\(%rip\), 
+in fn _tl_cell_fold_argument
+count-fixed = 1 _tl_cell_fold_dscale(%rip)
+match ^[[:space:]]+v?movsd _tl_cell_fold_dscale\(%rip\), (%xmm0, )?%xmm0$
+in fn _tl_cell_fold_update
+count-fixed = 1 _tl_cell_fold_moving(%rip)
+match ^[[:space:]]+addq %r[a-z0-9]+, _tl_cell_fold_moving\(%rip\)$
+
+# One `lea` of the global, then the element.
+case cell-fold-element
+source {{work}}/cell_fold.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_cell_fold_element
+count = 1 ^[[:space:]]+lea
+match ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
+
+case cell-fold-once
+source {{work}}/cell_fold.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_cell_fold_kept_twice
+count-fixed = 2 _tl_cell_fold_seed(%rip)
+in fn _tl_cell_fold_written_twice
+count-fixed = 1 _tl_cell_fold_moving(%rip)
+in fn _tl_cell_fold_square
+count-fixed = 1 _tl_cell_fold_moving(%rip)
+in fn _tl_cell_fold_same_argument
+count-fixed = 1 _tl_cell_fold_moving(%rip)
+in fn _tl_cell_fold_divide
+count-fixed = 1 _tl_cell_fold_moving(%rip)
+in fn _tl_cell_fold_ordered
+count-fixed = 1 _tl_cell_fold_moving(%rip)
+order _tl_cell_fold_moving(%rip) || _tl_cell_fold_flag(%rip)
+
+# A spilled value: the cell is read again only where nothing can have written it.
+case cell-fold-crowded
+source {{work}}/cell_crowded.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_cell_crowded_clean
+count-fixed = 2 _tl_cell_crowded_count(%rip)
+in fn _tl_cell_crowded_called
+count-fixed = 1 _tl_cell_crowded_count(%rip)
+in fn _tl_cell_crowded_stores
+count-fixed = 1 _tl_cell_crowded_count(%rip)
+
+case cell-fold-library
+source {{work}}/cell_library.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+in fn _tl_cell_library_twice
+count-fixed = 1 _tl_cell_library_count(%rip)
+in fn _tl_cell_library_crowded
+count-fixed = 1 _tl_cell_library_count(%rip)
+
+# The float is read from its cell, not through a register that holds its address.
+case cell-fold-c-argument
+source {{work}}/cell_c_argument.tl
+target linux-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_cell_c_argument_pass
+count-fixed = 1 _tl_cell_c_argument_ratio(%rip)
+match ^[[:space:]]+v?movsd _tl_cell_c_argument_ratio\(%rip\), %xmm[0-9]+$

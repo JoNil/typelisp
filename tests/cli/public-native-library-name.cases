@@ -43,6 +43,7 @@ step extern-slash
 run build "{{dir}}/extern.tl" -o "{{dir}}/extern" --target linux-x86_64
 exit nonzero
 stderr contains library declared by extern `abs`
+stderr contains extern.tl:1:31) names a path
 test ! -e "{{dir}}/extern"
 step package-slash
 run build --manifest-path "{{dir}}/package/typelisp.pkg" --target linux-x86_64

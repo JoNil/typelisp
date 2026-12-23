@@ -151,6 +151,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
+                tests/cli/public-stdin.cases \
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-extra-tli-qualified-enum.cases \

@@ -80,7 +80,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `16` and there is no compatibility reader, so a newer
+  `schema_version` is `17` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -101,7 +101,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `16` |
+| `[4..8]` | `schema_version: u32` | `17` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -304,6 +304,13 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    spawned-task check routes the function to its own buckets of those
    signatures, so a consumer callback reaches it as from source
    ([#11168](https://github.com/JoNil-Botta/typelisp/issues/11168))),
+   `u32 call_set` (present only under `HAS_INDIRECT_EFFECTS`: `k > 0` names
+   row `k - 1` of `arena_call_sets`, the signature of every call through a
+   function value that the function reaches, `unsafe` code and `in-arena`
+   included; `0` means any. An E0222 check of a consumer routes the function
+   to its own functions and lambdas of those types, as from source, and to
+   every function value for `0`
+   ([#12633](https://github.com/JoNil/typelisp/issues/12633))),
    `u64 call_flow[4]` (whose content the function may store into a global,
    store through an argument and return, and which parameters it calls: bit
    `i` below 59 is parameter `i`, bit 60 what it allocates where its caller

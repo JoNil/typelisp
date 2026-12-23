@@ -107,6 +107,26 @@ SRC
     execute "$RUN/hydrated.exe"
 }
 
+# Reading stdin takes the stdin lock, whose imports the internal linker has to
+# know: with every host linker denied there is no fallback.
+check_stdin() {
+    cat > "$RUN/stdin.tl" <<'SRC'
+(import stdlib.byte_buf)
+(import stdlib.io)
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (while (not (io.stdin-at-eof?))
+      (let
+        [line : byte_buf.ByteBuf (io.read-stdin-line)]
+        (set! total (+ (* total 10) (byte_buf.len (& line))))))
+    total))
+SRC
+    build stdin "$RUN/stdin.tl" --no-prebuilt-stdlib -o "$RUN/stdin.exe"
+    printf 'four\nto' > "$RUN/stdin.in"
+    execute "$RUN/stdin.exe" < "$RUN/stdin.in"
+}
+
 # Keep both generations ordered while overlapping them with the independent
 # jobs. Each package, binary and event stream has one writer.
 check_generations() (
@@ -137,6 +157,7 @@ bounded_pool_run_job() {
         case "$1" in
             main | again) build "$1" tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/$1.exe" ;;
             package) check_package ;;
+            stdin) check_stdin ;;
             debug-a | debug-b) check_debug "$1" ;;
             debug-o2) check_debug "$1" --opt-level 2 ;;
             debug-package)
@@ -162,7 +183,7 @@ if [ "$build_sysroot" = 1 ]; then
 elif [ -n "$sysroot" ]; then
     printf '%s\n' 'hydrated|512' >> "$PE_QUEUE"
 fi
-printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' \
+printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' 'stdin|256' \
     'debug-a|256' 'debug-b|256' 'debug-o2|256' 'debug-package|512' >> "$PE_QUEUE"
 bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
 bounded_pool_start "$RUN/pool" 4

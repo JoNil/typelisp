@@ -46,17 +46,14 @@
 (define (main) : i64
   (let
     [status : i64 -1]
-    (while (not (io.stdin-eof?))
+    (while (not (io.stdin-at-eof?))
       (let
         [next : i64
           (with-scratch
             (let
               [line : io.StdinRead (io.stdin-read-line)]
               (cond
-                [line.eof
-                  (if (= (byte_buf.len line.bytes) 0)
-                    status
-                    -2)]
+                [line.eof -2]
                 [(>= status 0) -2]
                 [else
                   (match (json.parse (& (byte_buf.to-string line.bytes)))

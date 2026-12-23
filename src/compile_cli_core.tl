@@ -773,7 +773,11 @@
               (lower.compiler-lower-state-set-no-entry!
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
                   state)
-                request.no-entry)
+                (or request.no-entry pic))
+              (lower.compiler-lower-state-set-pic-image!
+                (compiler_driver_core.compiler-driver-state-owned-lower-state
+                  state)
+                pic)
               (let
                 [previous-debug : opt.CompilerOptDebugScope
                   (opt.compiler-opt-debug-enter!
