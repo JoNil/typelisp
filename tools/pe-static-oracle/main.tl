@@ -381,7 +381,7 @@
       (& libs)
       (& (process.args-empty))
       (& manifest)
-      0
+      false
       false
       (& (fs.basename (io.arg (+ first 1))))).result
       [(Failed e) (graph.Status.Err e.message)]
@@ -414,7 +414,7 @@
           (& libs)
           (& (process.args-empty))
           (& (mf.default))
-          0
+          false
           false
           (reloc.Dynamic)
           (policy.sources (fs.basename (io.arg 3)))

@@ -17,12 +17,10 @@ call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.f
 call	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-set!
-call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-key-set!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-lock!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-unlock!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-set!
-call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-key-set!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-lock!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-unlock!
 call	macro:stdlib.format_writer_core/format-writer-key	function:stdlib.comptime/expr-string
@@ -44,7 +42,7 @@ decl	function:stdlib.format_writer_core/format-writer-registry-make-i64-table	fu
 decl	function:stdlib.format_writer_core/format-writer-registry-make-key-table	function	stdlib/format_writer_core.tl	46	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-unlock!	function	stdlib/format_writer_core.tl	129	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	269	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	317	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	315	3	unsafe	-	-	-
 decl	macro:stdlib.format_writer_core/format-writer-key	macro	stdlib/format_writer_core.tl	27	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-addresses	value	stdlib/format_writer_core.tl	66	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-capacity	value	stdlib/format_writer_core.tl	19	1	ordinary	-	-	-
@@ -322,12 +320,10 @@ call	function:stdlib.format_writer_core/format-writer-register	function:stdlib.f
 call	function:stdlib.format_writer_core/format-writer-registry-find-free-from	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-i64-set!
-call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-key-set!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-lock!
 call	function:stdlib.format_writer_core/format-writer-release	function:stdlib.format_writer_core/format-writer-registry-unlock!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-ref
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-i64-set!
-call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-key-set!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-lock!
 call	function:stdlib.format_writer_core/format-writer-unregister	function:stdlib.format_writer_core/format-writer-registry-unlock!
 call	macro:stdlib.format_writer_core/format-writer-key	function:stdlib.comptime/expr-string
@@ -349,7 +345,7 @@ decl	function:stdlib.format_writer_core/format-writer-registry-make-i64-table	fu
 decl	function:stdlib.format_writer_core/format-writer-registry-make-key-table	function	stdlib/format_writer_core.tl	46	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-registry-unlock!	function	stdlib/format_writer_core.tl	129	3	unsafe	-	-	-
 decl	function:stdlib.format_writer_core/format-writer-release	function	stdlib/format_writer_core.tl	269	3	unsafe	-	-	-
-decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	317	3	unsafe	-	-	-
+decl	function:stdlib.format_writer_core/format-writer-unregister	function	stdlib/format_writer_core.tl	315	3	unsafe	-	-	-
 decl	macro:stdlib.format_writer_core/format-writer-key	macro	stdlib/format_writer_core.tl	27	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-addresses	value	stdlib/format_writer_core.tl	66	1	ordinary	-	-	-
 decl	value:stdlib.format_writer_core/format-writer-registry-capacity	value	stdlib/format_writer_core.tl	19	1	ordinary	-	-	-

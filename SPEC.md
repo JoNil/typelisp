@@ -41,8 +41,8 @@ records the implemented subset.
   complexity.
 - **`clang -O2`-class generated-code performance with fast compilation.**
   Generated code quality is a measured target, approaching `clang -O2` on the
-  benchmark corpus and tracked deterministically through paired C baselines
-  and instruction-count CI gates. It is not a claim that every current
+  benchmark corpus. CI gates the TypeLisp instruction counts and compares
+  outputs with paired C programs. It is not a claim that every current
   program already meets it. Compilation itself stays fast as an independent
   guarded target, and optimization work accounts for both.
 - **Lisp simplicity and minimal magic.** The language keeps a small core of
@@ -983,9 +983,10 @@ not change layout or ABI. It keeps the type's representation inside its
 module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
-stdlib, for the embedded stdlib, a `--stdlib-root`, the working directory's
-`stdlib/` once stdlib resolution has read a module from it, and a prebuilt
-stdlib `.tli`; else the package of the nearest `typelisp.pkg` at or above the file
+stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
+a package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+a `stdlib/` directory that is only found beside the program, unless the file is
+the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -993,6 +994,11 @@ family, and so is a file that declares itself a stdlib module. Code from a
 compiler-generated source, such as the inline test harness, has no provider and
 is in no family. Files without a `(module ...)` declaration share the entry
 module, which is one family.
+
+Arena ownership, thread and synchronization checks, and the calls the compiler
+replaces with its own code ask for this provider too: a module that only has a
+stdlib module's name is an ordinary module. A `(stdlib-root ...)` or
+`--stdlib-root` therefore grants trust, as `unsafe` does.
 
 Outside the family the type's name stays visible but is usable only as the
 immediate referent of `Ptr`, `MutPtr`, `&` or `&mut`, including inside
@@ -3892,7 +3898,8 @@ Defines a named function.
   built as a library: a `staticlib` package, or `typelisp compile --no-entry`.
   Library, check, documentation, lint, format and no-entry (`--no-entry`,
   `--pic`) paths accept it and emit no entry symbol, and `typelisp test`
-  supplies its own private harness entry.
+  supplies its own private harness entry. A file's `main` is an ordinary
+  function there.
   An executable's `main` takes no parameters: those same commands reject one
   that declares any, at the first parameter, and a program reads its arguments
   with `arg-count` and `arg` from `stdlib.io`. They reject any other return
@@ -3983,8 +3990,8 @@ For bare-name external data declarations, metadata appears before the `:`:
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
 Source `build`/`run` collects extern-owned link inputs from the source and its
 imports, then merges explicit CLI `--link-lib`, `--link-search`, and
-`--link-arg` inputs after metadata inputs. Exact duplicate values within each
-input class are removed while preserving stable first-seen order.
+`--link-arg` inputs after metadata inputs. They link in that order, as written;
+§4.6 states the order and which repeated values link once.
 
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic
@@ -5176,7 +5183,7 @@ Example:
 
   - `libraries`, `search-paths`, and `args` apply to every target. `libraries`
     are native library names (`-l<name>` on Linux, `<name>.lib` on Windows)
-    without a path separator (`/`, and `\` for a Windows target),
+    without a path separator (`/`, and `\` and `:` for a Windows target),
     `search-paths` are library search directories (`-L<dir>` / `/LIBPATH:<dir>`),
     and `args` are raw linker arguments passed through verbatim.
   - `linux-libraries`, `linux-search-paths`, `linux-args` and
@@ -5213,14 +5220,35 @@ Example:
     the manifest directory before the linker runs, so builds are independent of
     the caller's working directory. Absolute search paths, library names, and
     raw arguments are used as written.
-  - Effective link inputs for a `bin` build are assembled in first-seen order
-    with exact duplicates removed within each class (libraries, search paths,
-    raw args): all-target manifest inputs, then the selected target's inputs,
-    then source `extern` link metadata from the package entry/import graph,
-    then each direct dependency's static archive and the inputs its own `link`
-    section declares for the target. On Linux, any non-empty link input
-    switches the package link from the freestanding `ld` path to the `cc` path
-    so the program links against the C runtime and the requested libraries.
+  - Every native link takes its inputs in one order, on each target and route:
+    the program's object; the root manifest's `link` inputs; source `extern`
+    link metadata, in module and declaration order; each direct dependency's
+    static archive followed by the inputs its own `link` section declares for
+    the target; and the command line's `--link-lib`, `--link-search` and
+    `--link-arg` options (source builds) as written. A `link` section has no
+    order between its fields: its search paths come first, then its libraries,
+    then its raw arguments, and in each class the all-target values precede the
+    selected target's. Inputs are never regrouped by class.
+  - A repeated library, search path or archive links once, at its first place,
+    and so does a raw argument repeated within one package. On Linux
+    `-Wl,--as-needed` holds for the inputs after it, libraries included, until
+    `-Wl,--no-as-needed`; an argument that switches between them always stays,
+    and a library, or the path of a shared object (`*.so` or `*.so.*`), that
+    linked only as needed links again where it is requested without it. A
+    search path serves every library, wherever it is written.
+  - When two archives define a symbol that the program's object needs, the
+    first of them in this order supplies it. On Linux a symbol that only an
+    archive member, or an object named after an archive, needs is looked up
+    from that place on, then from the first archive again, as GNU ld does in a
+    group; the internal Windows linker always starts at the first archive. A
+    member is loaded only for a symbol that nothing loaded so far defines, so
+    the other archive's member stays out, unless it is needed for another
+    symbol: then the link fails with `duplicate symbol`, but the internal
+    Windows linker can take the later definition instead (#12742). An object
+    file is always part of the program, wherever it is named.
+  - On Linux, any non-empty link input switches the package link from the
+    freestanding `ld` path to the `cc` path so the program links against the C
+    runtime and the requested libraries.
   - `link` is native metadata, not a TypeLisp package edge, so a dependency-free
     `staticlib` may declare it without violating the library dependency rule.
     A `staticlib`'s `link` section states what its consumers need: an
@@ -5232,13 +5260,12 @@ Example:
     and cache bookkeeping. In a fetched manifest, each structured library name
     begins with an ASCII letter, digit or underscore. Subsequent characters may
     also include hyphens, periods and plus signs. Local packages can also declare absolute paths.
-  - Libraries and search paths that several packages request link once, which
-    never changes what the linker resolves. Raw arguments are kept per package,
-    since one may be half of a positional pair such as `--whole-archive`. On
-    Linux the dependency archives, the libraries and the raw arguments form one
-    linker group (`--start-group` ... `--end-group`), so an archive may use a
-    library named before it and archives and libraries may reference each
-    other; `link.exe` resolves across its inputs without a group.
+  - Raw arguments are kept per package, since one may be half of a positional
+    pair such as `--whole-archive`. On Linux the dependency archives, the
+    libraries and the raw arguments form one linker group (`--start-group` ...
+    `--end-group`), so an archive may use a library named before it and
+    archives and libraries may reference each other; `link.exe` resolves
+    across its inputs without a group.
   - When the linker reports a library it cannot find, the build names every
     manifest field that requested it and the quoted search paths. The
     `<runtime-artifact>.runtime-inputs` sidecar records each link input's kind,
@@ -7163,6 +7190,13 @@ Lane identity forms:
   backend-mode-observable; the compiler need not preserve scalar-equivalent
   exit status, output, or memory contents for them. Safe SPMD programs that
   do not evaluate these forms retain scalar equivalence.
+- A SIMD mode without a native plan for a rank-1 `foreach` or a `spmd-reduce`
+  runs its lanes one at a time, in increasing index order. The lanes keep their
+  gangs: `(program-count)` is the native lane count of the element type the loop
+  stores, or of the reduction type, and of `i64` when neither has lanes. A
+  `foreach` without a native plan that evaluates a lane identity or cross-lane
+  form is rejected when it stores elements of two lane counts, or through a
+  helper or a place whose element type its header does not show.
 - Ordinary float bit conversions and square root reached through a `foreach`
   body or its source helpers can use scalar-reference lowering. In SIMD
   modes this route requires a body independent of gang identity, `foreach-active`,
@@ -7591,7 +7625,33 @@ Cross-lane operations:
   computed lane before the loop. A `spmd-scan` body runs in scalar order instead.
 - `spmd-shuffle`: `lane` has type `i64` and may be uniform or varying. The
   result SPMD class follows `value`; a varying selector does not make a
-  uniform `value` varying.
+  uniform `value` varying. Only the element that the selected lane reads is
+  bounds-checked.
+- A loop that runs its lanes one at a time evaluates `value` again for the selected
+  lane, so a varying `value` may not call a function or read a varying local. A
+  gang evaluates `value` once, before any lane's next statement. SIMD modes
+  therefore also reject, in such a loop, a form whose `value` or `lane` has an
+  effect or may read what the body changes, a form in an arm of a varying `match`,
+  and any lane identity or cross-lane form beside an atomic operation, a call whose
+  body is not visible or any store but `set!` of a name or an array element. For
+  reads, the check tells globals, array elements, and fields, boxes and tuples
+  apart, but not one from another of its kind, and a read through a reference
+  counts as reading all of them. A `set!` of a global counts as changing every
+  global. Any other change but `set!` of a local or an array element counts as
+  changing all of them: a store to a field or tuple or through a reference,
+  `replace!`, a form the check does not know, such as `with` or a lambda, and a
+  call whose body is not visible, such as an atomic operation or that of a function
+  parameter. Such a form or call in a `value` or `lane` also counts as reading all
+  of them. A `value` or `lane` is also rejected if it has an `unsafe` block,
+  compares arrays or matches one with an array pattern, because each may read the
+  array that the loop stores. The check is known to miss two changes, after which a
+  broadcast may differ between lanes: a write through a raw pointer to a name bound
+  outside the loop, and a push to a compiler-private growable array whose length is
+  broadcast. Two forms need no gang: a shuffle by `(program-index)` gives the
+  lane's own value and has none of these limits, and a broadcast of a uniform
+  `value` from literal lane `0` is only rejected if it has an effect, may read what
+  the body changes or is in such an arm. AVX2 and AVX-512 also reject a
+  `spmd-shuffle` in a `foreach` without a native plan.
 - In scalar backend modes the current gang has one active lane: source lane
   `0` returns `value`, and any other source lane traps through the standard
   out-of-bounds abort path.
@@ -9110,7 +9170,11 @@ owned by a lexical region.
 
 Each binding has the form `[name init-expr cleanup-fn]`.
 
-- `init-expr` is evaluated and bound to `name`.
+- `init-expr` is evaluated and bound to `name`, as in `let`: `name` owns a copy
+  of a `Copy` value, or the value itself when it is moved. Writing `name` never
+  changes the place the value was read from, and writing that place never
+  changes `name`. The cleanup function receives the value `name` holds when the
+  scope ends.
 - `cleanup-fn` must name or evaluate to a function of type `(-> T unit)`, where
   `T` is the type of `name`. If it is an expression, it is evaluated after
   `init-expr` succeeds and before the next binding begins.
@@ -9956,9 +10020,10 @@ nonzero value is a destination failure.
 first failure and skips every later plan piece and newline. `FormatResult` is
 `(:must-use)`: a caller that relies on the retained status binds the result to
 an underscore-prefixed name. `ByteBuf`, `TextBuf`,
-and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
-while a borrowed `FileHandle` registers its token with the formatter writer
-registry for one `format.write!` call and is unregistered before it returns. Internal
+`FileHandle` and `BufWriter` (section 6.4) provide canonical adapters;
+`ByteBuf` and `TextBuf` use cells, while a borrowed `FileHandle` or `BufWriter`
+registers with the formatter writer registry for one `format.write!` call and
+is unregistered before it returns. Internal
 retained-Arguments String sinks use the same checked cell capability protocol.
 Debug entry points take an exclusive Formatter reference, and child dispatch
 evaluates it once before testing status or depth. A retained Arguments tuple
@@ -10270,6 +10335,44 @@ therefore remain ordinary payload bytes.
   at the current end of file. The whole-file `try-append-file` helper uses the
   recoverable `append-file-status` runtime primitive instead of
   read-modify-write.
+
+**Buffered streams.** `stdlib.io.buffered` adds two move-only cleanup owners,
+`BufWriter` and `BufReader`. Each holds one fixed-size buffer in an arena of its
+own, so the arena active at a call never owns the buffer. A capacity below 1
+selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
+
+| Helper | Signature | Behavior |
+|--------|-----------|----------|
+| `stdout-writer`, `stderr-writer` | `i64 → BufWriter` | Buffer a standard stream with the given capacity. |
+| `file-writer`, `file-reader` | `FileHandle i64 → BufWriter` / `BufReader` | Consume the handle; the buffer owner closes the file. |
+| `write` | `(&mut BufWriter) (& r bytes) → ResultIoUnit` | Append the bytes. |
+| `flush` | `(&mut BufWriter) → ResultIoUnit` | Write out the buffered bytes. It performs no `fsync`. |
+| `finish` | `BufWriter → ResultIoUnit` | Consume the writer: flush, close an owned file, and return the first error. |
+| `read-line` | `(&mut BufReader) → ResultIoRead` | Read the next line without its LF. |
+| `read-bytes` | `(&mut BufReader) i64 → ResultIoRead` | Read exactly `count` bytes, or fewer when the input ends first. |
+
+- A `BufWriter` writes to the host only when its buffer fills and at `flush`,
+  `finish` and cleanup. A stream of `n` bytes without a `flush` takes `n`
+  divided by the capacity, rounded up, host writes unless the host accepts
+  fewer bytes than asked. `format.write!` and `format.writeln!` accept a
+  `BufWriter`.
+- After a host error nothing more is written. That call, every later `write`,
+  `flush` and `finish`, and every later `format.write!` that has a byte to
+  write return the first error. Cleanup after such an error only closes and
+  frees.
+  Cleanup without one flushes; if the flush or the file's close then fails, it
+  prints the error to stderr and exits with status 134.
+- A process exit, a panic or an abort does not flush. `io.print` and
+  `io.println` do not flush either, so the order of their output against a
+  `BufWriter` on the same stream follows its flushes.
+- An operand or hook of `format.write!` that writes to, finishes or cleans up
+  the same `BufWriter` ends the outer call's registration: the outer call
+  writes no further piece, and returns a `FormatErr` if one was left.
+- `eof` is true only when a positive request found nothing left. An
+  unterminated last line therefore has `eof` false, unlike the one from
+  `stdin-read-line`. A line may exceed the buffer. After a read error, every
+  later `read-line` and every later `read-bytes` with a positive count return
+  that first error. On Linux a read that a signal interrupts is issued again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host
@@ -11171,6 +11274,12 @@ mutable, or valid for the requested type.
 - A raw pointer into memory reclaimed by `with-arena`/`tl_region_reset`
   becomes invalid when that region is reset. The typechecker does not track
   this for raw pointers.
+- A raw pointer obtained from a shared reference, directly or through casts,
+  offsets or copies, must never be used to write the borrowed value, including
+  its inline fields and elements, by any means: pointer writes, field places,
+  atomics, volatile writes or foreign code. The behavior is otherwise undefined,
+  also after the borrow has ended. To write, take the pointer with `ptr-addr-of`
+  or from `&mut`. Memory the value only points to is not covered.
 - Extern functions may return or accept raw pointers. The ABI contract is
   explicit in the signature but still unsafe: a `(Ptr T)` return may be null,
   dangling, misaligned, or point to fewer than `sizeof(T)` bytes unless the
@@ -11922,7 +12031,8 @@ default (release `2`, dev `0`).
 Source-file `build` and `run` accept `--link-lib <name>` (link a named
 native library), `--link-search <dir>` (linker search directory), and
 `--link-arg <arg>` (raw linker argument). A library name has no path separator
-(`/`, and `\` for a Windows target); its directory goes in `--link-search`.
+(`/`, and `\` and `:` for a Windows target); its directory goes in
+`--link-search`. These options link in the order they are written (§4.6).
 Every library name, search path and raw argument, from the command line, an
 `extern` or a package, is at most 16,384 bytes without a NUL byte. One link
 takes at most 2,048 link inputs and 1 MiB in all, where each input counts its

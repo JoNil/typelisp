@@ -518,7 +518,7 @@
        left:
          jump join
        right:
-         switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3
+         switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3 : i64
        s0:
          jump join
        s1:
@@ -3691,9 +3691,9 @@
       [blocks : ir.CompilerIrBlockList
         (irt.blocks
           "sw:
-           switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3
+           switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3 : i64
          shared:
-           switch %0 base 2 [0:s0, 1:s3] default s3
+           switch %0 base 2 [0:s0, 1:s3] default s3 : i64
          br:
            branch %0, s0, s1")]
       [seq (live.compiler-live-ir-block-list-to-seq (& blocks))]
@@ -5468,7 +5468,7 @@
              %3 = phi [0, pre], [%6, latch] : i64
              %4 = add %2, %2 : i64
              %5 = add %4, %2 : i64
-             switch %3 base 2 [0:exit, 1:latch] default latch
+             switch %3 base 2 [0:exit, 1:latch] default latch : i64
            latch:
              %6 = add %3, %5 : i64
              jump header
@@ -10468,7 +10468,7 @@
   (irt.blocks
     "entry:
        bounds_check %0, 8 message \"ok\"
-       switch %0 base 1 [] default other
+       switch %0 base 1 [] default other : i64
        %1 = safe_mod %0, %1 : i64
        %1 = mod %0, 7 : i64"))
 
@@ -24414,13 +24414,13 @@
         (irt.func
           "function @wide_switch(x=%0:i64) -> i64 vars 2 {
            s0:
-             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:s3, 4:b0, 5:b1, 6:b2, 7:b3, 8:b4] default b5
+             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:s3, 4:b0, 5:b1, 6:b2, 7:b3, 8:b4] default b5 : i64
            s1:
-             switch %0 base 0 [0:s0, 1:s2, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b6
+             switch %0 base 0 [0:s0, 1:s2, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b6 : i64
            s2:
-             switch %0 base 0 [0:s0, 1:s1, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b7
+             switch %0 base 0 [0:s0, 1:s1, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b7 : i64
            s3:
-             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b8
+             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b8 : i64
            b0:
              return 0
            b1:

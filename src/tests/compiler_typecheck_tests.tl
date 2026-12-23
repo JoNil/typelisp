@@ -3931,7 +3931,8 @@
       "typecheck: cannot store region-tagged value into assignment; region value would escape")
     ;; in-arena inside the body keeps the body region unless its arena names an
     ;; owner region, as inside with-arena.
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
@@ -3947,7 +3948,8 @@
   (with-scratch (size (__tl_make-array i64 4))))")
     ;; The body region, not the enclosing with-arena's, tags a scratch
     ;; allocation, so it may still be passed to an ordinary function.
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (size [items : (__tl_dyn-array i64)]) : i64
   (array-length items))
@@ -4011,20 +4013,23 @@
 
 (define (compiler-typecheck-in-arena-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
     [scratch : Arena (arena-make)]
     (in-arena scratch (length (string.int->string 42)))))"))
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : (__tl_dyn-array i64)
   (let
     [scratch : Arena (arena-make)]
     (in-arena scratch (__tl_make-array i64 4))))")
       "typecheck: reference value would escape lexical scope")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : (Box String)
   (let
@@ -4035,7 +4040,8 @@
       "(define (main) : i64
   (in-arena true 1))"
       "typecheck: in-arena arena must be Arena")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : String
   (let
@@ -7432,7 +7438,8 @@
       [g : (-> unit) (lambda () : unit (set! n 1))]
       (begin (g) n))))"
       "typecheck: lambda cannot assign or mutably borrow captured binding `n`")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
@@ -8504,7 +8511,8 @@
 
 (define (compiler-typecheck-arena-unsafe-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
@@ -8520,22 +8528,26 @@
   (with-arena r
     (let [s : String (string.int->string 41)]
       (length s))))"))
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (arena-set! (arena-current)))")
       "typecheck: arena-set! requires unsafe context")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (arena-destroy (arena-current)))")
       "typecheck: arena-destroy requires unsafe context")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (arena-rewind (arena-mark)))")
       "typecheck: arena-rewind requires unsafe context")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -8554,7 +8566,8 @@
     (arena-rewind 1)
     (arena-set! 2)
     (arena-destroy 3)))")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -8594,7 +8607,8 @@
     [owner : arena.Arena (arena.make)]
     (in-arena owner 42)))"
       "typecheck: in-arena arena must be Arena")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -8604,7 +8618,8 @@
       (arena-rewind mark)
       (arena-set! arena)
       (arena-destroy arena))))"))
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let

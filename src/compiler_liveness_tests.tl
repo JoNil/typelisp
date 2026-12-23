@@ -715,7 +715,7 @@
 (define (compiler-live-switch-ok?) : bool
   (let
     [instr : ir.CompilerIrInstr
-      (irt.instr "switch %9 base 4 [4:four, 5:five] default other")]
+      (irt.instr "switch %9 base 4 [4:four, 5:five] default other : i64")]
     [block : ir.CompilerIrBlock
       (Block (ir.compiler-ir-label "entry") (ir.compiler-ir-instr-seq1 instr))]
     [successors : live.CompilerLiveLabelSet

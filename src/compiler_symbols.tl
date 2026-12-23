@@ -2522,6 +2522,21 @@
       fallback
       (array-ref owner-module-ids target))))
 
+;; The first declaration of module MODULE-ID at or after index FROM, or the
+;; declaration count.
+(define (compiler-symbols-module-index-from
+  [symbols : (& symbols CompilerSymbols)]
+  [module-id : i64]
+  [from : i64]) : i64
+  (let
+    [owners : (& symbols (__tl_dyn-array i64))
+      (compiler-symbols-owner-module-ids symbols)]
+    [count : i64 (compiler-symbols-decl-count symbols)]
+    [i : i64 from]
+    (while (and (< i count) (!= (array-ref owners i) module-id))
+      (+= i 1))
+    i))
+
 (define (compiler-symbols-provenance-id-at-index-or
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]

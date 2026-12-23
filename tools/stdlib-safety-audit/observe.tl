@@ -82,10 +82,9 @@
             (> info.arm 0)
             (!= info.name-id info.lookup-id)
             (tc.tc-stdlib-string-qualified-helper-id?
-              (tc.tc-context-structural-session ctx)
+              ctx
               info.lookup-id
-              (tc.tc-qualified-name-base-id info.lookup-id)
-              ""))]
+              (tc.tc-qualified-name-base-id info.lookup-id)))]
         ;; Bare string helpers can select a primitive in expression lowering
         ;; or a declaration in direct tail-call lowering. A checked signature
         ;; alone cannot choose between them.

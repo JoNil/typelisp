@@ -1,0 +1,857 @@
+# The compiler knows a stdlib module by where it was loaded from, not by its
+# name (#12654). A file found as `stdlib/arena.tl` beside the program is not the
+# stdlib, and the error names `--stdlib-root`. The embedded and the prebuilt
+# stdlib, a `--stdlib-root` and a package's `(stdlib-root ...)` are.
+do none
+target -
+opt 0 2
+
+case c431-origin-real-stdlib
+file main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step embedded
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+step root
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --opt-level {{opt}}
+exit 42
+stderr empty
+
+case c431-origin-file-beside-program
+file stdlib/arena.tl
+(defstruct Arena (handle i64))
+(define (make) : Arena (Arena 12345678))
+end-file
+file main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+step source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains main.tl:3:3
+stderr contains name it with --stdlib-root
+step prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+
+# An edited copy of the stdlib is the stdlib only when it is named.
+case c431-origin-edited-copy
+file main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+file bits.tl
+(import stdlib.math)
+(define (main) : i64 (math.f64-to-bits 1.0))
+end-file
+sh cp -R "{{root}}/stdlib" "{{dir}}/stdlib" && echo ";; edited" >> "{{dir}}/stdlib/arena.tl" && echo ";; edited" >> "{{dir}}/stdlib/math.tl"
+step unnamed
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains name it with --stdlib-root
+step unnamed-private-name
+run check "{{dir}}/bits.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name __tl_float_to_bits
+stderr contains name it with --stdlib-root
+step named
+run run "{{dir}}/main.tl" --no-prebuilt-stdlib --stdlib-root "{{dir}}/stdlib" --opt-level {{opt}}
+exit 42
+stderr empty
+
+# A package's manifest names its root.
+case c431-origin-package-root
+cwd {{dir}}
+file own/typelisp.pkg
+(package (name "own") (version "1") (kind bin) (stdlib-root "src"))
+end-file
+file own/src/main.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (main) : i64 (work 42))
+end-file
+sh sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/own/src/arena.tl"
+step own-root
+run run --manifest-path "{{dir}}/own/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+
+# The files of this stdlib itself, opened as the root.
+case c431-origin-stdlib-root-file
+cwd {{root}}
+opt 0
+step arena-check
+run check stdlib/arena.tl
+exit 0
+stderr not-contains error[
+step arena-check-source
+run check stdlib/arena.tl --no-prebuilt-stdlib
+exit 0
+stderr not-contains error[
+step arena-lint
+run lint stdlib/arena.tl
+exit 0
+stderr not-contains error[
+step thread-check
+run check stdlib/thread.tl
+exit 0
+stderr not-contains error[
+step thread-check-source
+run check stdlib/thread.tl --no-prebuilt-stdlib
+exit 0
+stderr not-contains error[
+step thread-lint
+run lint stdlib/thread.tl
+exit 0
+stderr not-contains error[
+step sync-check
+run check stdlib/sync.tl
+exit 0
+stderr not-contains error[
+step sync-check-source
+run check stdlib/sync.tl --no-prebuilt-stdlib
+exit 0
+stderr not-contains error[
+step sync-lint
+run lint stdlib/sync.tl
+exit 0
+stderr not-contains error[
+step arena-test
+run test stdlib/arena.tl
+exit 0
+
+# #12662: a user module imported `as string` keeps its own functions inside the
+# stdlib's concat, on both routes; so do modules that only have a stdlib name.
+case c431-origin-own-functions
+file math_lib.tl
+(module stdlib.math)
+
+(define (f64-from-bits [_x : i64]) : f64
+  5.0)
+
+(define (f32-to-bits [_x : f32]) : i32
+  (cast 6 : i32))
+
+(define (f64-mul-add [_a : f64] [_b : f64] [_c : f64]) : f64
+  7.0)
+
+(define (f64-to-bits [_x : f64]) : i64
+  24)
+end-file
+file math_ok.tl
+;; #12654: the functions of a user module named `stdlib.math` are its own.
+(import math_lib as m)
+
+(define (main) : i64
+  (+
+    (cast (m.f64-from-bits 0) : i64)
+    (cast (m.f32-to-bits (cast 1.0 : f32)) : i64)
+    (cast (m.f64-mul-add 1.0 1.0 1.0) : i64)
+    (cast (m.f64-to-bits 1.0) : i64)))
+end-file
+file string_lib.tl
+(module stdlib.string)
+
+(define (append [a : String] [_b : String]) : String
+  a)
+
+(define (concat [_a : String] [b : String]) : String
+  b)
+end-file
+file string_name_ok.tl
+;; #12654: nor are nested appends of a fake `stdlib.string` the stdlib ones.
+(import string_lib as st)
+
+(define (main) : i64
+  (* 21 (string-length (st.append (st.append "ab" "cdefg") "z"))))
+end-file
+step string-alias-prebuilt
+run run "{{root}}/tests/safety/stdlib_origin/string_alias_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step string-alias-source
+run run "{{root}}/tests/safety/stdlib_origin/string_alias_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+step string-name-prebuilt
+run run "{{dir}}/string_name_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step string-name-source
+run run "{{dir}}/string_name_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+step math-prebuilt
+run run "{{dir}}/math_ok.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step math-source
+run run "{{dir}}/math_ok.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+
+# Only the real arena type may be written without its lifetime.
+case c431-origin-bare-lifetime
+opt 0
+file arena_lifetime_lib.tl
+(module stdlib.arena)
+
+(defstruct Arena
+  (:lifetimes r)
+  (value (& r i64)))
+end-file
+file main.tl
+;; #12654: a borrowed value of a fake `Arena` keeps its lifetime: only the real
+;; type may be written without one.
+(import arena_lifetime_lib as arena)
+
+(define (leak) : arena.Arena
+  (let
+    [n : i64 5]
+    (arena.Arena (& n))))
+
+(define (main) : i64
+  (deref (leak).value))
+end-file
+step check
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: missing nominal lifetime arguments
+stderr contains main.tl:5:18
+
+# A module named `stdlib.string` gets no builtin treatment either: its functions
+# are typed and called as its own, exactly like the renamed twin (`*c`). Typing
+# the call as the builtin ran the function on a value of the wrong type.
+case c431-origin-string-helpers
+file conf.tl
+(import conf_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file confc.tl
+(import confc_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file conf2.tl
+(import conf2_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file conf2c.tl
+(import conf2c_lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file bare1.tl
+(import bare_lib as q)
+(define (main) : i64 (+ (* 10 (q.inner)) (q.inner-eq)))
+end-file
+file bare1c.tl
+(import barec_lib as q)
+(define (main) : i64 (+ (* 10 (q.inner)) (q.inner-eq)))
+end-file
+file bare2.tl
+(import bare_lib.string-append)
+(import bare_lib.string-eq)
+(import bare_lib.string-concat)
+(define (main) : i64 (+ (* 10 (string-length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (string-length (string-concat (string-concat "ab" "cd") "ef")))))
+end-file
+file bare2c.tl
+(import barec_lib.string-append)
+(import barec_lib.string-eq)
+(import barec_lib.string-concat)
+(define (main) : i64 (+ (* 10 (string-length (string-append (string-append "ab" "cd") "ef"))) (if (string-eq "ab" "ab") 1 2) (* 100 (string-length (string-concat (string-concat "ab" "cd") "ef")))))
+end-file
+file mac1.tl
+(import mac_lib as q)
+(define (main) : i64 (+ (q.len1 40) (q.string-length (q.string-length 0))))
+end-file
+file mac1c.tl
+(import macc_lib as q)
+(define (main) : i64 (+ (q.len1 40) (q.string-length (q.string-length 0))))
+end-file
+file mac2.tl
+(import mac_lib as q)
+(define (len [s : String]) : i64 (string-length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file mac2c.tl
+(import stdlib.string.string-length)
+(import macc_lib as q)
+(define (len [s : String]) : i64 (string-length s))
+(define (main) : i64 (len (q.app "ab")))
+end-file
+file bare_lib.tl
+(module stdlib.string)
+(define (string-append [a : String] [_b : String]) : String a)
+(define (string-concat [a : String] [_b : String]) : String a)
+(define (string-eq [_a : String] [_b : String]) : bool false)
+(define (string=? [_a : String] [_b : String]) : bool false)
+(define (inner) : i64 (string-length (string-append (string-append "ab" "cd") "ef")))
+(define (inner-eq) : i64 (if (string-eq "ab" "ab") 1 2))
+end-file
+file barec_lib.tl
+(module mystr)
+(define (string-append [a : String] [_b : String]) : String a)
+(define (string-concat [a : String] [_b : String]) : String a)
+(define (string-eq [_a : String] [_b : String]) : bool false)
+(define (string=? [_a : String] [_b : String]) : bool false)
+(define (inner) : i64 (string-length (string-append (string-append "ab" "cd") "ef")))
+(define (inner-eq) : i64 (if (string-eq "ab" "ab") 1 2))
+end-file
+file conf2_lib.tl
+(module stdlib.string)
+(define (string-length [p : (Box i64)]) : i64 (begin (set! (deref p) 7) 5))
+end-file
+file conf2c_lib.tl
+(module mystr)
+(define (string-length [p : (Box i64)]) : i64 (begin (set! (deref p) 7) 5))
+end-file
+file conf_lib.tl
+(module stdlib.string)
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file confc_lib.tl
+(module mystr)
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file mac_lib.tl
+(module stdlib.string)
+(define (string-length [p : i64]) : i64 (+ p 1))
+(define (string-append [a : String] [_b : String]) : String a)
+(defmacro (len1 [e : Expr]) : Expr `(string-length ,e))
+(defmacro (app [e : Expr]) : Expr `(string-append (string-append ,e "cd") "ef"))
+end-file
+file macc_lib.tl
+(module plainmod)
+(define (string-length [p : i64]) : i64 (+ p 1))
+(define (string-append [a : String] [_b : String]) : String a)
+(defmacro (len1 [e : Expr]) : Expr `(string-length ,e))
+(defmacro (app [e : Expr]) : Expr `(string-append (string-append ,e "cd") "ef"))
+end-file
+file hs2/main.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+file hs2/stdlib/string.tl
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file pk/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file pk/dep/src/lib.tl
+(module stdlib.string)
+(defstruct P (tag i64) (inner (Box i64)))
+(define (string-length [p : (Box P)]) : i64 (deref (deref p).inner))
+end-file
+file pk/app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file pk/app/src/main.tl
+(import dep.src.lib as q)
+(define (main) : i64 (q.string-length "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh"))
+end-file
+step conf-prebuilt
+run check "{{dir}}/conf.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf.tl:2:
+step confc-prebuilt
+run check "{{dir}}/confc.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains confc.tl:2:
+step conf2-prebuilt
+run check "{{dir}}/conf2.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2.tl:2:
+step conf2c-prebuilt
+run check "{{dir}}/conf2c.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2c.tl:2:
+step bare1-prebuilt
+run run "{{dir}}/bare1.tl" --opt-level {{opt}}
+exit 22
+stderr empty
+step bare1c-prebuilt
+run run "{{dir}}/bare1c.tl" --opt-level {{opt}}
+exit 22
+stderr empty
+step bare2-prebuilt
+run run "{{dir}}/bare2.tl" --opt-level {{opt}}
+exit 222
+stderr empty
+step bare2c-prebuilt
+run run "{{dir}}/bare2c.tl" --opt-level {{opt}}
+exit 222
+stderr empty
+step mac1-prebuilt
+run run "{{dir}}/mac1.tl" --opt-level {{opt}}
+exit 43
+stderr empty
+step mac1c-prebuilt
+run run "{{dir}}/mac1c.tl" --opt-level {{opt}}
+exit 43
+stderr empty
+step mac2-prebuilt
+run run "{{dir}}/mac2.tl" --opt-level {{opt}}
+exit 2
+stderr empty
+step mac2c-prebuilt
+run run "{{dir}}/mac2c.tl" --opt-level {{opt}}
+exit 2
+stderr empty
+step package-prebuilt
+run check --manifest-path "{{dir}}/pk/app/typelisp.pkg"
+exit 1
+stderr contains error[E0410]: 
+stderr contains duplicate TLI module name: stdlib.string
+step conf-source
+run check "{{dir}}/conf.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf.tl:2:
+step confc-source
+run check "{{dir}}/confc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains confc.tl:2:
+step conf2-source
+run check "{{dir}}/conf2.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2.tl:2:
+step conf2c-source
+run check "{{dir}}/conf2c.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains conf2c.tl:2:
+step bare1-source
+run run "{{dir}}/bare1.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 22
+stderr empty
+step bare1c-source
+run run "{{dir}}/bare1c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 22
+stderr empty
+step bare2-source
+run run "{{dir}}/bare2.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 222
+stderr empty
+step bare2c-source
+run run "{{dir}}/bare2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 222
+stderr empty
+step mac1-source
+run run "{{dir}}/mac1.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 43
+stderr empty
+step mac1c-source
+run run "{{dir}}/mac1c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 43
+stderr empty
+step mac2-source
+run run "{{dir}}/mac2.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 2
+stderr empty
+step mac2c-source
+run run "{{dir}}/mac2c.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 2
+stderr empty
+step package-source
+run check --manifest-path "{{dir}}/pk/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains src/main.tl:2:
+step headerless-source
+run check "{{dir}}/hs2/main.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0206]: typecheck: call `
+stderr contains argument 1 type mismatch
+stderr contains main.tl:2:
+
+# The bare string helpers of a program that uses nothing else of the real
+# stdlib.string. A prebuilt interface loads only the rows a program uses, so its
+# module's origin decides, not one of its functions.
+case c431-origin-bare-helpers
+file eq.tl
+(import stdlib.string)
+(define (main) : i64 (if (string-eq "ab" "ab") 42 2))
+end-file
+file append.tl
+(import stdlib.string)
+(define (main) : i64 (* 6 (length (string-append "abc" "defg"))))
+end-file
+file concat.tl
+(import stdlib.string)
+(define (main) : i64 (* 6 (length (string-concat "abc" "defg"))))
+end-file
+file eq-alias.tl
+(import stdlib.string as s)
+(define (main) : i64 (if (string-eq "ab" "ab") 42 2))
+end-file
+file eq-lambda.tl
+(import stdlib.string)
+(define (main) : i64
+  (let [same (lambda ([a : String]) : i64 (if (string-eq a "ab") 42 2))] (same "ab")))
+end-file
+file eq-selected.tl
+(import stdlib.string.int->string)
+(define (main) : i64 (if (string-eq "7" (int->string 7)) 42 2))
+end-file
+step eq-prebuilt
+run run "{{dir}}/eq.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-source
+run run "{{dir}}/eq.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step append-prebuilt
+run run "{{dir}}/append.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step append-source
+run run "{{dir}}/append.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step concat-prebuilt
+run run "{{dir}}/concat.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step concat-source
+run run "{{dir}}/concat.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step eq-alias-prebuilt
+run run "{{dir}}/eq-alias.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-alias-source
+run run "{{dir}}/eq-alias.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step eq-lambda-prebuilt
+run run "{{dir}}/eq-lambda.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-lambda-source
+run run "{{dir}}/eq-lambda.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step eq-selected-prebuilt
+run run "{{dir}}/eq-selected.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step eq-selected-source
+run run "{{dir}}/eq-selected.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+# A macro of a user's `stdlib.string` or `stdlib.runtime` names the module's own
+# function, also one that is no value (it has a comptime parameter): the same as
+# the renamed twin, never the builtin.
+case c431-origin-macro-comptime-name
+opt 0
+file len_lib.tl
+(module stdlib.string)
+(define (string-length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (string-length "abc")))
+end-file
+file len.tl
+(import len_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file lenc_lib.tl
+(module plainmod)
+(define (string-length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (string-length "abc")))
+end-file
+file lenc.tl
+(import lenc_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file length_lib.tl
+(module stdlib.string)
+(define (length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (length "abc")))
+end-file
+file length.tl
+(import length_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file lengthc_lib.tl
+(module plainmod)
+(define (length [comptime s : String]) : i64 99)
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (length "abc")))
+end-file
+file lengthc.tl
+(import lengthc_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file atomic_lib.tl
+(module stdlib.string)
+(define (atomic-load [comptime p : i64]) : i64 (+ p 1))
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (atomic-load 4)))
+end-file
+file atomic.tl
+(import atomic_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+file atomicc_lib.tl
+(module plainmod)
+(define (atomic-load [comptime p : i64]) : i64 (+ p 1))
+(defmacro (mk [e : Expr]) : Expr `(+ ,e (atomic-load 4)))
+end-file
+file atomicc.tl
+(import atomicc_lib as q)
+(define (main) : i64 (q.mk 5))
+end-file
+step len-prebuilt
+run check "{{dir}}/len.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/string-length
+stderr contains len_lib.tl:3:42
+step len-source
+run check "{{dir}}/len.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/string-length
+stderr contains len_lib.tl:3:42
+step lenc-prebuilt
+run check "{{dir}}/lenc.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/string-length
+stderr contains lenc_lib.tl:3:42
+step lenc-source
+run check "{{dir}}/lenc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/string-length
+stderr contains lenc_lib.tl:3:42
+step length-prebuilt
+run check "{{dir}}/length.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/length
+stderr contains length_lib.tl:3:42
+step length-source
+run check "{{dir}}/length.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/length
+stderr contains length_lib.tl:3:42
+step lengthc-prebuilt
+run check "{{dir}}/lengthc.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/length
+stderr contains lengthc_lib.tl:3:42
+step lengthc-source
+run check "{{dir}}/lengthc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/length
+stderr contains lengthc_lib.tl:3:42
+step atomic-prebuilt
+run check "{{dir}}/atomic.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/atomic-load
+stderr contains atomic_lib.tl:3:42
+step atomic-source
+run check "{{dir}}/atomic.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name stdlib.string/atomic-load
+stderr contains atomic_lib.tl:3:42
+step atomicc-prebuilt
+run check "{{dir}}/atomicc.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/atomic-load
+stderr contains atomicc_lib.tl:3:42
+step atomicc-source
+run check "{{dir}}/atomicc.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]: typecheck: unbound name plainmod/atomic-load
+stderr contains atomicc_lib.tl:3:42
+
+# A user macro that adds functions to the real stdlib.string, one of them under a
+# helper's name: another module's helpers stay the stdlib's.
+case c431-origin-macro-adds-to-string
+file emit.tl
+(module emit)
+(defmacro (add [T : type]) : Module
+  `(begin
+    (module stdlib.string)
+    (define (string-eq [_a : String] [_b : String]) : bool false)
+    (define (mine) : i64 40)))
+end-file
+file emit2.tl
+(module emit2)
+(defmacro (add [T : type]) : Module
+  `(begin
+    (module stdlib.string)
+    (define (mine) : i64 40)))
+end-file
+file other.tl
+(module other)
+(import stdlib.string)
+(define (go) : i64 (if (string-eq "ab" "ab") (+ (string.string-length "ab") (length (string-append "a" "b"))) 99))
+end-file
+file emit_first.tl
+(import other)
+(import emit)
+(import (emit.add i64) as x)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+file emit_last.tl
+(import emit)
+(import (emit.add i64) as x)
+(import other)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+file emit2_first.tl
+(import other)
+(import emit2)
+(import (emit2.add i64) as x)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+file emit2_last.tl
+(import emit2)
+(import (emit2.add i64) as x)
+(import other)
+(define (main) : i64 (+ (x.mine) (- (other.go) 2)))
+end-file
+step emit-first-prebuilt
+run run "{{dir}}/emit_first.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit-first-source
+run run "{{dir}}/emit_first.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step emit-last-prebuilt
+run run "{{dir}}/emit_last.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit-last-source
+run run "{{dir}}/emit_last.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step emit2-first-prebuilt
+run run "{{dir}}/emit2_first.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit2-first-source
+run run "{{dir}}/emit2_first.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step emit2-last-prebuilt
+run run "{{dir}}/emit2_last.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step emit2-last-source
+run run "{{dir}}/emit2_last.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+case c431-origin-macro-adds-later
+file first.tl
+(module first)
+(import stdlib.string)
+(define (n) : i64 (if (string-eq "ab" "ab") 20 90))
+end-file
+file late.tl
+(module late)
+(defmacro (ask [T : type]) : Module
+  `(begin
+    (module asked)
+    (import stdlib.string)
+    (define (n) : i64 (if (string-eq "ab" "ab") 10 90))))
+(defmacro (add [T : type]) : Module
+  `(begin
+    (module stdlib.string)
+    (define (string-eq [_a : String] [_b : String]) : bool false)
+    (define (mine) : i64 (if (string-eq "ab" "ab") 90 4))))
+end-file
+file main.tl
+(import stdlib.string)
+(import first)
+(import late)
+(import (late.ask i64) as q)
+(import (late.add i64) as x)
+(define (main) : i64
+  (+ (q.n) (first.n) (x.mine) (if (x.string-eq "ab" "ab") 90 8)))
+end-file
+file late_twin.tl
+(module late_twin)
+(defmacro (ask [T : type]) : Module
+  `(begin
+    (module asked)
+    (import stdlib.string)
+    (define (n) : i64 (if (string-eq "ab" "ab") 10 90))))
+(defmacro (add [T : type]) : Module
+  `(begin
+    (module plainmod)
+    (define (string-eq [_a : String] [_b : String]) : bool false)
+    (define (mine) : i64 (if (string-eq "ab" "ab") 90 4))))
+end-file
+file main_twin.tl
+(import stdlib.string)
+(import first)
+(import late_twin)
+(import (late_twin.ask i64) as q)
+(import (late_twin.add i64) as x)
+(define (main) : i64
+  (+ (q.n) (first.n) (x.mine) (if (x.string-eq "ab" "ab") 90 8)))
+end-file
+step later-prebuilt
+run run "{{dir}}/main.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step later-source
+run run "{{dir}}/main.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step later-twin-prebuilt
+run run "{{dir}}/main_twin.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step later-twin-source
+run run "{{dir}}/main_twin.tl" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty

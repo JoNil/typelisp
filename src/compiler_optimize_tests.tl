@@ -11292,7 +11292,7 @@
        %4 = gep %3, 8 : u8
        %5 = load %4 : i64
        %6 = load %3 : i64
-       switch %6 base 0 [0:other] default use
+       switch %6 base 0 [0:other] default use : i64
      use:
        return %5
      other:
@@ -11362,7 +11362,7 @@
        %7 = gep %6, 0 : u8
        %8 = load %7 : i64
        %9 = add %6, 1 : i64
-       switch %9 base 0 [0:other] default use
+       switch %9 base 0 [0:other] default use : i64
      use:
        return %8
      other:
@@ -11386,7 +11386,7 @@
            %6 = load %5 : i64
            %7 = gep %12, 0 : u8
            %8 = load %7 : i64
-           switch %8 base 0 [0:other] default use")
+           switch %8 base 0 [0:other] default use : i64")
     (irt.block "use:
              return %6")
     (irt.block "other:
@@ -12301,7 +12301,7 @@
         "base=%0:u64, a=%1:i64, b=%2:i64, d=%3:i64, tag=%4:i64"
         20
         "entry:
-           switch %4 base 0 [0:e0, 1:e1] default e2
+           switch %4 base 0 [0:e0, 1:e1] default e2 : i64
          e0:
            %5 = mul %1, 56 : i64
            %6 = gep %0, %5 : u8
@@ -12829,7 +12829,7 @@
              %4 = gep %0, 8 : u8
              store_ptr %4, %2 : i64
              bounds_check %2, %1 message \"bc_ok\"
-             switch %2 base 0 [0:fast] default cold
+             switch %2 base 0 [0:fast] default cold : i64
            fast:
              jump merge
            cold:
@@ -19719,7 +19719,7 @@
       (irt.block
         "loop:
              bounds_check %1, %2 message \"switch_bounds_ok\"
-             switch %0 base 0 [0:zero, 1:one] default loop")
+             switch %0 base 0 [0:zero, 1:one] default loop : i64")
       (irt.block "zero:
                jump join")
       (irt.block "one:
@@ -19746,7 +19746,7 @@
     (irt.blocks
       "entry:
          bounds_check %1, %2 message \"switch_bounds_ok\"
-         switch %0 base 0 [0:zero, 1:one] default other
+         switch %0 base 0 [0:zero, 1:one] default other : i64
        zero:
          jump join
        one:
@@ -19803,7 +19803,7 @@
                 (and
                   (= ok-label (ir.compiler-ir-label "i0.switch_bounds_ok"))
                   (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                    [(Switch value tag-base cases default-label)
+                    [(Switch value tag-base cases default-label _)
                       (let
                         [case-labels : opt.OptLabelSet
                           (opt.opt-cfg-switch-case-successors Nil (& cases))]
@@ -20211,7 +20211,7 @@
       (irt.block
         "loop:
              bounds_check %1, %2 message \"switch_bounds_ok\"
-             switch %0 base 0 [0:zero, 1:one] default loop")
+             switch %0 base 0 [0:zero, 1:one] default loop : i64")
       (ir.CompilerIrBlock.Block (ir.compiler-ir-label "zero") zero-instrs)
       (irt.block "one:
                  jump join")
@@ -20634,7 +20634,7 @@
         (irt.block
           "loop:
                  bounds_check %1, %2 message \"switch_bounds_ok\"
-                 switch %0 base 0 [0:zero, 1:one] default loop")
+                 switch %0 base 0 [0:zero, 1:one] default loop : i64")
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "zero")
           (opt-test-instrs
@@ -20918,26 +20918,45 @@
   (literal i64)
   (value i64))
 
+;; Compare the indexed site lookup with a complete forward scan. The index
+;; only needs the kind for single definitions, not the last integer value.
 (define (opt-inline-literal-scan-snapshot
-  [blocks : ir.CompilerIrBlockList]
+  [blocks : (& ir.CompilerIrBlockList)]
   [var : i64]) : OptInlineLiteralScanSnapshot
   (let
-    [saved-count : i64 (array-ref opt.opt-inline-checked-literal-scan 0)]
-    [saved-literal : i64 (array-ref opt.opt-inline-checked-literal-scan 1)]
-    [saved-value : i64 (array-ref opt.opt-inline-checked-literal-scan 2)]
-    (opt.opt-inline-checked-literal-scan-set! 0 0 0)
-    (opt.opt-inline-checked-literal-scan-blocks! (& blocks) var)
-    (let
-      [result : OptInlineLiteralScanSnapshot
-        (OptInlineLiteralScanSnapshot
-          (array-ref opt.opt-inline-checked-literal-scan 0)
-          (array-ref opt.opt-inline-checked-literal-scan 1)
-          (array-ref opt.opt-inline-checked-literal-scan 2))]
-      (opt.opt-inline-checked-literal-scan-set!
-        saved-count
-        saved-literal
-        saved-value)
-      result)))
+    [result (OptInlineLiteralScanSnapshot 0 0 0)]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (let
+                  [ins (ir.compiler-ir-instr-seq-borrow instrs i)]
+                  (unless (= (ir.compiler-ir-instr-dst ins) var) (continue))
+                  (+= result.definitions 1)
+                  (match ins
+                    [(Mov _ value _)
+                      (let
+                        [kind (opt.opt-inline-literal-kind value)]
+                        (when (> kind 0) (set! result.literal kind)))
+                      (match value
+                        [(I64 k) (set! result.value k)]
+                        [_ unit])]
+                    [(AddrOf _ storage words)
+                      (when
+                        (opt.opt-inline-checked-addr-of-string-literal-indexed?
+                          (&
+                            (opt.opt-inline-checked-literal-table-build
+                              blocks
+                              -1))
+                          blocks
+                          var
+                          storage
+                          words)
+                        (set! result.literal 2))]
+                    [_ unit])))]))])
+    result))
 
 (define (opt-inline-literal-scan-same?
   [a : OptInlineLiteralScanSnapshot]
@@ -20992,7 +21011,9 @@
     [seq : ir.CompilerIrBlockSeq (opt-inline-literal-scan-fixture count)]
     [expected : OptInlineLiteralScanSnapshot
       (opt-inline-literal-scan-snapshot
-        (Array (ir.clone-compiler-ir-block-seq (& seq)))
+        (&
+          (ir.CompilerIrBlockList.Array
+            (ir.clone-compiler-ir-block-seq (& seq))))
         var)]
     [wanted : OptInlineLiteralScanSnapshot
       (if (= var 0)
@@ -21010,11 +21031,28 @@
             0)
           0
           0))]
-    [again : OptInlineLiteralScanSnapshot
-      (opt-inline-literal-scan-snapshot (Array seq) var)]
+    [blocks : ir.CompilerIrBlockList (Array seq)]
+    [again (opt-inline-literal-scan-snapshot (& blocks) var)]
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
+    [recorded
+      (opt.opt-inline-checked-record-literals!
+        (&mut facts)
+        (& blocks)
+        (& (ir.CompilerIrCallArgs.One (Var var))))]
+    [kind
+      (if (= wanted.definitions 1)
+        wanted.literal
+        0)]
     (and
       (opt-inline-literal-scan-same? expected wanted)
-      (opt-inline-literal-scan-same? expected again))))
+      (opt-inline-literal-scan-same? expected again)
+      (=
+        recorded
+        (if (= kind 0)
+          0
+          1))
+      (= (opt.opt-inline-literal-at facts.literal-kinds 0) kind))))
 
 (define (compiler-optimize-inline-literal-dense-scan-self-test) : bool
   (let
@@ -21040,8 +21078,102 @@
     "dense literal scans preserve all definition/literal counters, order, and retained inputs across linked, dense, and mixed block storage"))
 
 (test
+  inline-literal-caller-isolation
+  (let
+    [ints (irt.blocks "entry:\n%0 = mov 7 : i64\n%1 = mov 8 : i64\nreturn %0")]
+    [texts
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs-with-tail
+            (irt.instrs
+              "%1 = addr_of %0
+               %2 = addr_of %4 storage 2
+               %3 = gep %2, 0 : i64
+               store_ptr %3, %0 : i64
+               %5 = addr_of %0
+               store_ptr %5, %0 : i64
+               return %1")
+            (ir.CompilerIrInstr.Mov
+              0
+              (StrDesc (ir.compiler-ir-payload "tag"))
+              (Str)))))]
+    [args (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
+    [budget (opt.opt-inline-budget)]
+    [other (opt.opt-inline-budget)]
+    [a (opt-inline-test-context (&mut budget) 1)]
+    [b (opt-inline-test-context (&mut other) 1)]
+    (set! a.literal-table (opt.OptMaybeInlineLiteralTable.Pending 0))
+    (opt.opt-inline-checked-record-literals!
+      (&mut a)
+      (& ints)
+      (& (ir.CompilerIrCallArgs.One (I64 2))))
+    (test.assert-true
+      (match (& a.literal-table)
+        [(Pending 0) true]
+        [_ false])
+      "direct literals leave the frame-bounded index lazy")
+    (opt.opt-inline-checked-literal-table-ensure! (&mut a) (& ints))
+    (test.assert-i64-eq
+      (opt.opt-inline-checked-record-literals! (&mut b) (& texts) (& args))
+      2
+      "an unknown frame grows to include the descriptor and its address")
+    (test.assert-i64-eq
+      (opt.opt-inline-checked-record-literals!
+        (&mut a)
+        (& (ir.compiler-ir-block-list-empty))
+        (& args))
+      1
+      "the forced table survives block replacement and retains its original frame bound")
+    (test.assert-true
+      (and
+        (= (opt.opt-inline-literal-at a.literal-kinds 0) 1)
+        (= (opt.opt-inline-literal-at a.literal-kinds 1) 0)
+        (= (opt.opt-inline-literal-at b.literal-kinds 0) 3)
+        (= (opt.opt-inline-literal-at b.literal-kinds 1) 2))
+      "interleaved callers keep their own site tags for the same variable numbers")
+    (let
+      [site (opt.OptInlineSpanSiteCtx (&mut a) 1 0 0 0 0 0 0 false (& ints))]
+      (test.assert-true
+        (not (opt.opt-inline-caller-all-const-args? (&mut site) (& args)))
+        "size-mode constness respects the same frame limit"))
+    (let
+      [next (opt-inline-test-context (&mut budget) 2)]
+      (test.assert-i64-eq
+        (opt.opt-inline-checked-record-literals! (&mut next) (& texts) (& args))
+        2
+        "a rescan sharing the budget rebuilds facts for the new body")
+      (let
+        [site
+          (opt.OptInlineSpanSiteCtx (&mut next) 1 0 0 0 0 0 0 false (& texts))]
+        (test.assert-true
+          (opt.opt-inline-caller-all-const-args?
+            (&mut site)
+            (& (ir.CompilerIrCallArgs.One (Var 0))))
+          "the new generation sees its own constant definition")))
+    (test.assert-i64-eq
+      (opt.opt-inline-checked-record-literals!
+        (&mut b)
+        (& texts)
+        (& (ir.compiler-ir-call-args-two (Var 2) (Var 5))))
+      1
+      "a sole word-zero store via gep qualifies but overwriting a direct address does not")
+    (let
+      [address (opt-inline-literal-scan-snapshot (& texts) 2)]
+      (test.assert-i64-eq
+        address.literal
+        2
+        "an address carries ordinary string credit")
+      (test.assert-i64-eq
+        (opt.opt-inline-literal-at b.literal-kinds 0)
+        address.literal
+        "the index agrees with the full scan on the word-zero store"))))
+
+(test
   inline-short-length-guard
   (let
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
     [base : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [params (irt.params "count=%0:i64, text=%1:(& a str)")]
     [guard
@@ -21055,14 +21187,20 @@
     [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂x"))]
     [long : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "🙂🙂"))]
     (opt.opt-inline-checked-record-literals!
+      (&mut facts)
       (& (ir.compiler-ir-block-list-empty))
       (& (ir.compiler-ir-call-args-two (I64 7) short)))
     (test.assert-true
-      (opt.opt-inline-short-length-guard? base (& params) (& guard))
+      (opt.opt-inline-short-length-guard?
+        facts.literal-kinds
+        base
+        (& params)
+        (& guard))
       "the copied length is tested through a negated comparison")
     (test.assert-true
       (not
         (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
           base
           (& params)
           (&
@@ -21076,6 +21214,7 @@
     (test.assert-true
       (not
         (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
           base
           (& params)
           (&
@@ -21094,28 +21233,38 @@
       (test.assert-true
         (not
           (opt.opt-inline-short-length-guard?
+            facts.literal-kinds
             base
             (& (irt.params signature))
             (& guard)))
         "only a resolved shared str parameter in the same slot qualifies"))
     (opt.opt-inline-checked-record-literals!
+      (&mut facts)
       (& (ir.compiler-ir-block-list-empty))
       (& (ir.compiler-ir-call-args-two short long)))
     (test.assert-true
-      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
+      (not
+        (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
+          base
+          (& params)
+          (& guard)))
       "an unrelated short literal cannot qualify a full word of UTF-8 bytes")
     (opt.opt-inline-checked-record-literals!
+      (&mut facts)
       (& (ir.compiler-ir-block-list-empty))
       (&
         (ir.compiler-ir-call-args-two
           (I64 7)
           (String (ir.compiler-ir-payload "x")))))
     (test.assert-true
-      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
-      "literal data alone provides no descriptor length")
-    (opt.opt-inline-checked-record-literals!
-      (& (ir.compiler-ir-block-list-empty))
-      (& (ir.CompilerIrCallArgs.Nil)))))
+      (not
+        (opt.opt-inline-short-length-guard?
+          facts.literal-kinds
+          base
+          (& params)
+          (& guard)))
+      "literal data alone provides no descriptor length")))
 
 (test
   inline-short-predicate-copy-budget
@@ -21151,8 +21300,7 @@
             (opt.opt-inline-static-site-budget-ok?
               (& summary)
               copies
-              0
-              64
+              (& (opt.OptInlineSiteProfile 1 0 0 64))
               credit
               (- instrs credit)))
           "a high-fanout predicate must fail the copy budget before ranking")
@@ -21182,19 +21330,24 @@
          }")]
     [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
     [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
+    [small-budget (opt.opt-inline-budget)]
     [small-facts
       (opt.opt-inline-context
+        (&mut small-budget)
+        1
         (opt-inline-pos-caller-name)
         false
         false
         (& small))]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
+    [args
+      (ir.compiler-ir-call-args-two
+        (StrDesc (ir.compiler-ir-payload "tag"))
+        (I64 3))]
     (opt.opt-inline-checked-record-literals!
+      (&mut small-facts)
       (& small)
-      (&
-        (ir.compiler-ir-call-args-two
-          (StrDesc (ir.compiler-ir-payload "tag"))
-          (I64 3))))
+      (& args))
     (test.assert-true
       (opt.opt-inline-short-predicate?
         (&mut small-facts)
@@ -21221,12 +21374,19 @@
       [large
         (irt.blocks
           (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
+      [large-budget (opt.opt-inline-budget)]
       [large-facts
         (opt.opt-inline-context
+          (&mut large-budget)
+          1
           (opt-inline-pos-caller-name)
           false
           false
           (& large))]
+      (opt.opt-inline-checked-record-literals!
+        (&mut large-facts)
+        (& large)
+        (& args))
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
@@ -21235,11 +21395,7 @@
             base
             (& callee)
             (& summary)))
-        "many small groups cannot flood candidate ranking")
-      (opt.opt-inline-checked-literal-table-reset!))
-    (opt.opt-inline-checked-record-literals!
-      (& small)
-      (& (ir.CompilerIrCallArgs.Nil)))))
+        "many small groups cannot flood candidate ranking"))))
 
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
@@ -21376,22 +21532,25 @@
         symbols.external-helper)]
     [summary : opt.OptInlineCalleeSummary
       (opt.opt-inline-callee-summary-compute (& forwarder) false 0)]
-    [_record : unit
-      (let
-        [args (ir.CompilerIrCallArgs.Array (opt-inline-specialization-args))]
-        (opt.opt-inline-checked-record-literals!
-          (& (ir.compiler-ir-block-list-empty))
-          args))]
-    [recorded : i64 (opt.opt-inline-checked-literal-count-now)]
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
+    [blocks (ir.compiler-ir-block-list-empty)]
+    [args (ir.CompilerIrCallArgs.Array (opt-inline-specialization-args))]
+    [recorded
+      (opt.opt-inline-checked-record-literals! (&mut facts) (& blocks) (& args))]
     [credit-with-lit : i64
-      (opt.opt-inline-static-literal-fold-credit (& summary))]
-    [no-args : ir.CompilerIrCallArgs Nil]
-    [_clear : unit
-      (opt.opt-inline-checked-record-literals!
-        (& (ir.compiler-ir-block-list-empty))
-        no-args)]
+      (opt.opt-inline-static-literal-fold-credit
+        (& summary)
+        facts.literal-kinds)]
     [credit-no-lit : i64
-      (opt.opt-inline-static-literal-fold-credit (& summary))]
+      (begin
+        (opt.opt-inline-checked-record-literals!
+          (&mut facts)
+          (& blocks)
+          (& (ir.CompilerIrCallArgs.Nil)))
+        (opt.opt-inline-static-literal-fold-credit
+          (& summary)
+          facts.literal-kinds))]
     (cond
       ;; a forwarder is tail-only; a body with a `Return` is not
       [(not
@@ -21631,7 +21790,7 @@
             (opt-inline-wide-pad-instrs
               (opt-inline-wide-pad-count)
               params
-              (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop"))
+              (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop : i64"))
             (irt.instr "bounds_check %1, %2 message \"switch_bounds_ok\"")))
         (ir.CompilerIrBlock.Block (ir.compiler-ir-label "zero") zero-instrs)
         (irt.block "one:
@@ -21778,13 +21937,15 @@
 (define (compiler-optimize-inline-rescan-loop-nest-ok?) : bool
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
+    [budget (opt.opt-inline-budget)]
     [facts
       (opt.opt-inline-context
+        (&mut budget)
+        1
         symbols.main
         false
         false
         (& (ir.compiler-ir-block-list-empty)))]
-    [_reset : unit (opt.opt-inline-static-caller-begin!)]
     [cyclic : ir.CompilerIrBlockList
       (let
         [func (opt-inline-switch-callee-named symbols.inline-switch)]
@@ -21796,7 +21957,7 @@
     (and
       ;; generation one: the tier has reshaped nothing, so the clause is inert
       ;; for either body and answers without asking the caller anything.
-      (= opt.opt-inline-checked-generation 1)
+      (= facts.site.generation 1)
       (not
         (opt.opt-inline-checked-rescan-loop-import?
           (&mut facts)
@@ -21882,6 +22043,45 @@
     false
     false))
 
+;; Isolate the copy budget for sites without literal credit.
+(define (opt-test-inline-budget?
+  [summary : (& opt.OptInlineCalleeSummary)]
+  [refs : i64]
+  [generation : i64]
+  [depth : i64]
+  [frequency : i64]
+  [added-instrs : i64]) : bool
+  (opt.opt-inline-static-site-budget-ok?
+    summary
+    refs
+    (& (opt.OptInlineSiteProfile generation 0 depth frequency))
+    0
+    added-instrs))
+
+(define (opt-inline-test-context
+  [budget : (&mut budget opt.OptInlineBudget)]
+  [generation : i64]) : (opt.OptInlineContext budget)
+  (opt.opt-inline-context
+    budget
+    generation
+    0
+    false
+    false
+    (& (ir.compiler-ir-block-list-empty))))
+
+(define (opt-inline-test-select!
+  [generation : i64]
+  [cands : (&mut (__tl_dyn-array opt.OptInlineStaticCandidate))]) : i64
+  (let
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) generation)]
+    (opt.opt-inline-static-select-candidates!
+      (&mut facts)
+      cands
+      (array-length cands)
+      10
+      0)))
+
 ;; A loop-free callee at a loop site is charged against the larger per-caller
 ;; block cap: two 100-block copies at depth 1 both fit, where the ordinary cap
 ;; would refuse the second. A loop-bearing callee and a depth-0 site keep the
@@ -21906,15 +22106,20 @@
     (set!
       (array-ref cands 3)
       (opt-inline-static-test-shaped-candidate d 3 600 true 0 30))
-    (opt.opt-inline-static-caller-begin!)
     (let
+      [budget (opt.opt-inline-budget)]
+      [facts (opt-inline-test-context (&mut budget) 1)]
       [selected : i64
-        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 4 10 0)]
-      [sel-a? : bool (opt.opt-inline-static-selected? a 100 0)]
-      [sel-b? : bool (opt.opt-inline-static-selected? b 101 0)]
-      [sel-c? : bool (opt.opt-inline-static-selected? c 102 0)]
-      [sel-d? : bool (opt.opt-inline-static-selected? d 103 0)]
-      (opt.opt-inline-static-caller-begin!)
+        (opt.opt-inline-static-select-candidates!
+          (&mut facts)
+          (&mut cands)
+          4
+          10
+          0)]
+      [sel-a? : bool (opt.opt-inline-static-selected? (& facts) a 100 0)]
+      [sel-b? : bool (opt.opt-inline-static-selected? (& facts) b 101 0)]
+      [sel-c? : bool (opt.opt-inline-static-selected? (& facts) c 102 0)]
+      [sel-d? : bool (opt.opt-inline-static-selected? (& facts) d 103 0)]
       (and
         (< (opt.opt-inline-static-icache-scale) 4)
         (= selected 2)
@@ -21950,16 +22155,30 @@
     (set! (array-ref cands 2) c-over-blocks)
     (set! (array-ref cands 3) c-tie-b)
     (set! (array-ref cands 4) c-hi)
-    (opt.opt-inline-static-caller-begin!)
     (let
+      [budget (opt.opt-inline-budget)]
+      [facts (opt-inline-test-context (&mut budget) 1)]
       [selected : i64
-        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 5 10 0)]
-      [sel-hi? : bool (opt.opt-inline-static-selected? b 102 5)]
-      [sel-tie? : bool (opt.opt-inline-static-selected? b 101 3)]
-      [sel-lo? : bool (opt.opt-inline-static-selected? a 100 0)]
-      [sel-live? : bool (opt.opt-inline-static-selected? a 103 1)]
-      [sel-blocks? : bool (opt.opt-inline-static-selected? b 104 1)]
-      (opt.opt-inline-static-caller-begin!)
+        (opt.opt-inline-static-select-candidates!
+          (&mut facts)
+          (&mut cands)
+          5
+          10
+          0)]
+      [sel-hi? : bool (opt.opt-inline-static-selected? (& facts) b 102 5)]
+      [sel-tie? : bool (opt.opt-inline-static-selected? (& facts) b 101 3)]
+      [sel-lo? : bool (opt.opt-inline-static-selected? (& facts) a 100 0)]
+      [sel-live? : bool (opt.opt-inline-static-selected? (& facts) a 103 1)]
+      [sel-blocks? : bool (opt.opt-inline-static-selected? (& facts) b 104 1)]
+      (unless
+        (and
+          (= selected 3)
+          sel-hi?
+          sel-tie?
+          sel-lo?
+          (not sel-live?)
+          (not sel-blocks?))
+        (return false))
       (let
         [s-leaf : opt.OptInlineCalleeSummary
           (opt.OptInlineCalleeSummary
@@ -21991,13 +22210,13 @@
             false
             false)]
         [budget-copy-ok? : bool
-          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 4 1 64 0 32)]
+          (opt-test-inline-budget? (& s-leaf) 4 1 1 64 32)]
         [budget-copy-over? : bool
-          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 100 1 64 0 32)]
+          (opt-test-inline-budget? (& s-leaf) 100 1 1 64 32)]
         [budget-cold-d0-ok? : bool
-          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 5 0 9 0 22)]
+          (opt-test-inline-budget? (& s-leaf) 5 1 0 9 22)]
         [budget-cold-d0-reject? : bool
-          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 10 0 8 0 10)]
+          (opt-test-inline-budget? (& s-leaf) 10 1 0 8 10)]
         (and
           (opt.opt-inline-static-candidate-better? (& c-hi) (& c-lo))
           (not (opt.opt-inline-static-candidate-better? (& c-lo) (& c-hi)))
@@ -22008,20 +22227,13 @@
           (< (opt.opt-inline-symbol-text-cmp a b) 0)
           (> (opt.opt-inline-symbol-text-cmp b a) 0)
           (= (opt.opt-inline-symbol-text-cmp a a) 0)
-          (= selected 3)
-          sel-hi?
-          sel-tie?
-          sel-lo?
-          (not sel-live?)
-          (not sel-blocks?)
           budget-copy-ok?
           (not budget-copy-over?)
           budget-cold-d0-ok?
           (not budget-cold-d0-reject?))))))
 
-;; Item 1: `opt-inline-static-selected` must hold all `max-caller-sites` (24)
-;; entries without silently dropping sites #22-#24, and dynamically grow past
-;; its initial capacity if more rows are added.
+;; Both the ordinary 24-site limit and the 36-site hot-leaf extension
+;; must keep every selected row through growth.
 (define (compiler-optimize-inline-static-selected-capacity-ok?) : bool
   (let
     [a : i64 (opt-inline-checked-seq-callee-a)]
@@ -22032,35 +22244,51 @@
         (array-ref cands i)
         (opt-inline-static-test-candidate a i i (- 1000 i) 2 8 6)))
     (opt.opt-inline-callee-summaries-reset!)
-    (opt.opt-inline-static-caller-begin!)
     (let
+      [budget (opt.opt-inline-budget)]
+      [facts (opt-inline-test-context (&mut budget) 1)]
       [selected : i64
-        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 25 10 0)]
+        (opt.opt-inline-static-select-candidates!
+          (&mut facts)
+          (&mut cands)
+          25
+          10
+          0)]
       [all-24-recorded? : bool true]
       (for [i (iterator.range 0 24)]
         (unless
-          (opt.opt-inline-static-selected? a (+ 100 i) i)
+          (opt.opt-inline-static-selected? (& facts) a (+ 100 i) i)
           (set! all-24-recorded? false)))
       (let
-        [site25-absent? : bool (not (opt.opt-inline-static-selected? a 124 24))]
-        ;; Also verify dynamic growth beyond the initial 96-i64 (32-row) buffer.
-        (opt.opt-inline-static-caller-begin!)
+        [site25-absent? : bool
+          (not (opt.opt-inline-static-selected? (& facts) a 124 24))]
+        [hot : (__tl_dyn-array opt.OptInlineStaticCandidate)
+          (__tl_make-array opt.OptInlineStaticCandidate 36)]
+        [hot-budget (opt.opt-inline-budget)]
+        [hot-facts (opt-inline-test-context (&mut hot-budget) 1)]
         (for [i (iterator.range 0 36)]
-          (opt.opt-inline-static-selected-add! a (+ 200 i) i))
-        (let
-          [row0? : bool (opt.opt-inline-static-selected? a 200 0)]
-          [row23? : bool (opt.opt-inline-static-selected? a 223 23)]
-          [row35? : bool (opt.opt-inline-static-selected? a 235 35)]
-          (opt.opt-inline-static-caller-begin!)
-          (and
-            (= selected 24)
-            all-24-recorded?
-            site25-absent?
-            row0?
-            row23?
-            row35?))))))
+          (set!
+            (array-ref hot i)
+            (opt-inline-static-budget-cand a i 200 true 0 4096 0 8 2 6 false)))
+        (and
+          (= selected 24)
+          all-24-recorded?
+          site25-absent?
+          (=
+            (opt.opt-inline-static-select-candidates!
+              (&mut hot-facts)
+              (&mut hot)
+              36
+              10
+              0)
+            36)
+          (opt.opt-inline-static-selected? (& hot-facts) a 200 0)
+          (opt.opt-inline-static-selected? (& hot-facts) a 223 23)
+          (opt.opt-inline-static-selected? (& hot-facts) a 235 35)
+          (opt.opt-inline-static-selected? (& facts) a 100 0)
+          (not (opt.opt-inline-static-selected? (& facts) a 200 0)))))))
 
-;; Item 2: cold-block sites inside warm callers must not burn residual caller
+;; Cold-block sites inside warm callers must not burn residual caller
 ;; budgets or evict warm-block sites. Places 24 residual calls inside a cold
 ;; block (at lower block index than the warm block so canonical tie-breaking
 ;; visits them first) and 1 residual call in a warm block; only the warm site
@@ -22289,16 +22517,11 @@
     (set! (array-ref arr24 0) c24-0)
     (set! (array-ref arr24 1) c24-1)
     (opt.opt-inline-callee-summaries-reset!)
-    (opt.opt-inline-static-caller-begin!)
-    (opt.opt-inline-static-generation-begin!)
     (let
-      [sel23 : i64
-        (opt.opt-inline-static-select-candidates! 0 (&mut arr23) 2 10 0)]
-      (opt.opt-inline-static-caller-begin!)
-      (opt.opt-inline-static-generation-begin!)
+      [sel23 : i64 (opt-inline-test-select! 2 (&mut arr23))]
+      [sel24 : i64 (opt-inline-test-select! 2 (&mut arr24))]
+      (unless (and (= sel23 1) (= sel24 1)) (return false))
       (let
-        [sel24 : i64
-          (opt.opt-inline-static-select-candidates! 0 (&mut arr24) 2 10 0)]
         ;; 3(b): bounds-checked loop-nest penalty is monotonic across 60 -> 61.
         [s-b60 : opt.OptInlineCalleeSummary
           (opt.OptInlineCalleeSummary
@@ -22394,8 +22617,7 @@
             80
             false
             6
-            1
-            512
+            (& (opt.OptInlineSiteProfile 2 0 1 512))
             0
             false
             2)]
@@ -22406,8 +22628,7 @@
             80
             false
             6
-            1
-            512
+            (& (opt.OptInlineSiteProfile 2 0 1 512))
             0
             false
             2)]
@@ -22418,8 +22639,7 @@
             80
             false
             6
-            1
-            512
+            (& (opt.OptInlineSiteProfile 2 0 1 512))
             0
             false
             2)]
@@ -22519,8 +22739,7 @@
             40
             false
             2
-            1
-            8
+            (& (opt.OptInlineSiteProfile 2 0 1 8))
             0
             false
             2)]
@@ -22531,8 +22750,7 @@
             40
             false
             2
-            1
-            8
+            (& (opt.OptInlineSiteProfile 2 0 1 8))
             0
             false
             2)]
@@ -22543,8 +22761,7 @@
             40
             false
             7
-            1
-            8
+            (& (opt.OptInlineSiteProfile 2 0 1 8))
             0
             false
             2)]
@@ -22555,8 +22772,7 @@
             40
             false
             2
-            1
-            8
+            (& (opt.OptInlineSiteProfile 2 0 1 8))
             0
             false
             2)]
@@ -22577,10 +22793,7 @@
             symbols.inline-switch
             (& leaf))]
         [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
-        (opt.opt-inline-static-caller-begin!)
         (and
-          (= sel23 1)
-          (= sel24 1)
           (> pen60 0)
           (>= pen61 pen60)
           (>= pen100 pen61)
@@ -22814,8 +23027,7 @@
           200
           false
           30
-          3
-          64
+          (& (opt.OptInlineSiteProfile 1 0 3 64))
           0
           false
           4)
@@ -22829,8 +23041,7 @@
           200
           false
           30
-          1
-          8
+          (& (opt.OptInlineSiteProfile 1 0 1 8))
           0
           false
           4)
@@ -22844,8 +23055,7 @@
           100
           false
           4
-          1
-          512
+          (& (opt.OptInlineSiteProfile 1 0 1 512))
           0
           false
           1)
@@ -22859,13 +23069,64 @@
           100
           false
           4
-          1
-          512
+          (& (opt.OptInlineSiteProfile 1 0 1 512))
           0
           false
           2)
         10)
       "shared multi-ref bounds-checked scan loop retains loop-nest penalty")))
+
+(test
+  inline-static-rescan-keeps-only-caller-charges
+  (let
+    [a (opt-inline-checked-seq-callee-a)]
+    [cands (__tl_make-array opt.OptInlineStaticCandidate 2)]
+    [budget (opt.opt-inline-budget)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (for [i (iterator.range 0 2)]
+      (set!
+        (array-ref cands i)
+        (opt-inline-static-budget-cand a i 100 false 1 512 2 80 20 7 false)))
+    (set! (array-ref cands 0).call-carrying? true)
+    (let
+      [first (opt-inline-test-context (&mut budget) 1)]
+      (test.assert-true
+        (and
+          (= (array-length first.budget.callees) 0)
+          (= (array-length first.selected.slots) 0))
+        "an unused budget allocates neither table")
+      (test.assert-i64-eq
+        (opt.opt-inline-static-select-candidates!
+          (&mut first)
+          (&mut cands)
+          2
+          10
+          0)
+        2
+        "first generation spends both copies")
+      (test.assert-true first.rescan? "a call-bearing copy requests a rescan"))
+    (let
+      [second (opt-inline-test-context (&mut budget) 2)]
+      (test.assert-true
+        (and
+          (not second.rescan?)
+          (not (opt.opt-inline-static-selected? (& second) a 100 0))
+          (= second.budget.blocks 40)
+          (= second.budget.instrs 160))
+        "rescan retains charges but no earlier decisions")
+      (test.assert-i64-eq
+        (opt.opt-inline-static-select-candidates!
+          (&mut second)
+          (&mut cands)
+          2
+          10
+          0)
+        0
+        "rescan cannot spend either copy again"))
+    (test.assert-i64-eq
+      (opt-inline-test-select! 1 (&mut cands))
+      2
+      "a retry of the same caller has a fresh budget")))
 
 (test
   inline-static-hot-loop-and-site-budgets
@@ -22908,38 +23169,30 @@
       (opt.opt-inline-static-max-caller-instrs false)
       960
       "compact non-specializing max-caller-instrs remains 960")
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! 0 (&mut dup0) 3 10 0)
+      (opt-inline-test-select! 1 (&mut dup0))
       3
       "gen-1 penalty-0 freq>=512 loop callee <=80 instrs admits 3 copies")
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! 0 (&mut dup-pen) 3 10 0)
+      (opt-inline-test-select! 1 (&mut dup-pen))
       2
       "penalty>0 loop callee stays capped at 2 copies")
-    (opt.opt-inline-static-caller-begin!)
-    (opt.opt-inline-static-generation-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! 0 (&mut dup0) 3 10 0)
+      (opt-inline-test-select! 2 (&mut dup0))
       2
       "gen-2 loop callee stays capped at 2 copies even with penalty 0")
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! 0 (&mut heavy-hot) 2 10 0)
+      (opt-inline-test-select! 1 (&mut heavy-hot))
       2
       "freq>=512 heavy/has-alloc loop callee admits 2 copies")
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! 0 (&mut heavy-warm) 2 10 0)
+      (opt-inline-test-select! 1 (&mut heavy-warm))
       1
       "freq<512 heavy/has-alloc loop callee stays capped at 1 copy")
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-select-candidates! 0 (&mut hot-leaves) 30 10 0)
+      (opt-inline-test-select! 1 (&mut hot-leaves))
       30
-      "hot tiny call-free acyclic leaves use extended 36-site caller cap")
-    (opt.opt-inline-static-caller-begin!)))
+      "hot tiny call-free acyclic leaves use extended 36-site caller cap")))
 
 ;; The summary and the library duplication walk must agree even when the
 ;; source name, compact-body name and runtime link have different IDs.
@@ -23235,7 +23488,6 @@
     [s-big-leaf : opt.OptInlineCalleeSummary
       (opt-inline-large-test-summary a 25 5 0 true)]
     (opt.opt-inline-callee-summaries-reset!)
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-true
       (opt.opt-inline-cap-exempt-leaf-summary? (& s-cap-leaf))
       "<=24i/<=5b/0-non-trap-call acyclic leaf is cap-exempt")
@@ -23243,10 +23495,10 @@
       (not (opt.opt-inline-cap-exempt-leaf-summary? (& s-big-leaf)))
       "25i acyclic leaf is not cap-exempt")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-cap-leaf) 200 1 64 0 22)
+      (opt-test-inline-budget? (& s-cap-leaf) 200 1 1 64 22)
       "compact scale<4 exempts a cap-exempt leaf from copy-cap at depth>=1")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-big-leaf) 200 1 64 0 25))
+      (not (opt-test-inline-budget? (& s-big-leaf) 200 1 1 64 25))
       "compact scale<4 copy-cap still bounds a 25i leaf at depth>=1")
     (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-i64-eq
@@ -23291,7 +23543,7 @@
       768
       "large-scale (>=8) max-caller-vars is 768")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-leaf56) 2 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-leaf56) 2 1 1 64 56))
       "large-scale (>=8) refuses a 56i 1-block leaf at depth>=1")
     (test.assert-true
       (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-tiny5))
@@ -23309,60 +23561,58 @@
       (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-wrap))
       "scale>=4 admits tiny 3b/<=14i 1-call wrapper at depth-0 freq>=1024")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 200 0 1024 0 16)
+      (opt-test-inline-budget? (& s-tiny5) 200 1 0 1024 16)
       "scale>=4 budget admits high-ref <=5b/<=16i leaf at hot depth 0")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-med6) 8 0 8192 0 20))
+      (not (opt-test-inline-budget? (& s-med6) 8 1 0 8192 20))
       "scale>=4 budget refuses 6b leaf at depth 0")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-med6) 8 1 64 0 20)
+      (opt-test-inline-budget? (& s-med6) 8 1 1 64 20)
       "scale>=4 budget admits <=7b/<=24i leaf at depth>=1 with <=16 refs")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-guard) 64 1 128 0 20)
+      (opt-test-inline-budget? (& s-guard) 64 1 1 128 20)
       "scale>=4 budget admits cold-tail grow-guard at depth>=1 freq>=128")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-guard) 256 1 128 0 20)
+      (opt-test-inline-budget? (& s-guard) 256 1 1 128 20)
       "scale>=4 budget admits cold-tail grow-guard at refs<=256 depth>=1 freq>=128")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 1 128 0 20))
+      (not (opt-test-inline-budget? (& s-guard) 300 1 1 128 20))
       "scale>=4 budget refuses warm cold-tail grow-guard when refs>256")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 1 2048 0 20)
+      (opt-test-inline-budget? (& s-guard) 300 1 1 2048 20)
       "scale>=4 budget admits hot cold-tail grow-guard even when refs>256")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 0 8192 0 20))
+      (not (opt-test-inline-budget? (& s-guard) 300 1 0 8192 20))
       "scale>=4 budget refuses refs>256 grow-guard at depth-0 freq<65536")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-guard) 300 0 65536 0 20)
+      (opt-test-inline-budget? (& s-guard) 300 1 0 65536 20)
       "scale>=4 budget admits refs>256 grow-guard at depth-0 freq>=65536")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 64 1 8 0 13)
+      (opt-test-inline-budget? (& s-wrap) 64 1 1 8 13)
       "scale>=4 budget admits tiny 1-call wrapper at refs<=80 depth>=1")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 1 8 0 13))
+      (not (opt-test-inline-budget? (& s-wrap) 85 1 1 8 13))
       "scale>=4 budget refuses cold tiny 1-call wrapper when refs>80")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 1 1024 0 13)
+      (opt-test-inline-budget? (& s-wrap) 85 1 1 1024 13)
       "scale>=4 budget admits hot tiny 1-call wrapper even when refs>80 (order-independent)")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 0 1024 0 13))
+      (not (opt-test-inline-budget? (& s-wrap) 85 1 0 1024 13))
       "scale>=4 budget refuses refs>80 tiny 1-call wrapper at depth-0 freq<8192")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-wrap) 85 0 8192 0 13)
+      (opt-test-inline-budget? (& s-wrap) 85 1 0 8192 13)
       "scale>=4 budget admits refs>80 tiny 1-call wrapper at depth-0 freq>=8192")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-loop) 10 1 64 0 24))
+      (not (opt-test-inline-budget? (& s-loop) 10 1 1 64 24))
       "scale>=4 budget refuses multi-ref loop leaf at depth 1")
-    (opt.opt-inline-static-generation-begin!)
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 2 1 1024 0 16))
+      (not (opt-test-inline-budget? (& s-tiny5) 2 2 1 1024 16))
       "scale>=8 budget stays capped at generation 1")
     (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 2 1 1024 0 16)
+      (opt-test-inline-budget? (& s-tiny5) 2 2 1 1024 16)
       "mid-scale (4..7) budget allows generation 2")
     (opt.opt-inline-callee-summaries-reset!)
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
       (opt.opt-inline-static-max-caller-instrs false)
       960
@@ -23499,7 +23749,6 @@
         false
         false)]
     (opt.opt-inline-callee-summaries-reset!)
-    (opt.opt-inline-static-caller-begin!)
     (test.assert-true
       (opt.opt-inline-loop-pure-leaf-summary? (& s-pure56))
       "56i single-block call-free pure leaf qualifies")
@@ -23529,54 +23778,53 @@
       "sret body is rejected")
     ;; Compact scale<4: admits high-ref in-loop pure leaf, refuses depth-0 cold & non-pure bodies
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 400 1 64 0 56)
+      (opt-test-inline-budget? (& s-pure56) 400 1 1 64 56)
       "compact scale admits high-ref in-loop single-block pure leaf")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 400 0 8 0 56))
+      (not (opt-test-inline-budget? (& s-pure56) 400 1 0 8 56))
       "compact scale refuses depth-0 cold multi-ref pure leaf")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-multiblk) 400 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-multiblk) 400 1 1 64 56))
       "compact scale refuses high-ref multi-block body in-loop")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-call) 400 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-call) 400 1 1 64 56))
       "compact scale refuses high-ref call-carrying body in-loop")
     ;; Mid scale (4..7): admits gen-1 in-loop pure leaf with high refs, refuses depth-0, non-pure, gen-2
     (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56)
+      (opt-test-inline-budget? (& s-pure56) 500 1 1 64 56)
       "mid-scale admits 56i pure leaf in-loop with 500 refs in gen 1")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-pure77) 692 1 64 0 77)
+      (opt-test-inline-budget? (& s-pure77) 692 1 1 64 77)
       "mid-scale admits 77i pure leaf in-loop with 692 refs in gen 1")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 0 8 0 56))
+      (not (opt-test-inline-budget? (& s-pure56) 500 1 0 8 56))
       "mid-scale refuses depth-0 cold multi-ref pure leaf")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 0 1024 0 56))
+      (not (opt-test-inline-budget? (& s-pure56) 500 1 0 1024 56))
       "mid-scale refuses depth-0 multi-ref 56i pure leaf even at freq=1024")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-multiblk) 500 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-multiblk) 500 1 1 64 56))
       "mid-scale refuses multi-block 56i body in-loop")
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-call) 500 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-call) 500 1 1 64 56))
       "mid-scale refuses call-carrying 56i body in-loop")
-    (opt.opt-inline-static-generation-begin!)
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-pure56) 500 2 1 64 56))
       "mid-scale refuses high-ref 56i pure leaf in rescan gen 2")
     ;; Large scale (>=8): refuses modest freq=64, admits hot inner loop freq>=512 in gen 1
-    (opt.opt-inline-static-caller-begin!)
     (opt.opt-inline-static-set-program-instrs! 524288)
     (test.assert-true
-      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56))
+      (not (opt-test-inline-budget? (& s-pure56) 500 1 1 64 56))
       "large-scale refuses 56i pure leaf at freq=64")
     (test.assert-true
-      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 512 0 56)
+      (opt-test-inline-budget? (& s-pure56) 500 1 1 512 56)
       "large-scale admits 56i pure leaf at hot inner loop freq>=512 in gen 1")
     ;; Live-pressure cap in selection refuses high-pressure callers (>24) while admitting low-pressure ones
     (opt.opt-inline-static-set-program-instrs! 262144)
-    (opt.opt-inline-static-caller-begin!)
     (let
+      [budget (opt.opt-inline-budget)]
+      [facts (opt-inline-test-context (&mut budget) 1)]
       [c-ok : opt.OptInlineStaticCandidate
         (opt-inline-static-test-candidate a 0 1 500 2 56 15)]
       [c-hi : opt.OptInlineStaticCandidate
@@ -23586,14 +23834,19 @@
       (set! (array-ref cands 0) c-ok)
       (set! (array-ref cands 1) c-hi)
       (test.assert-i64-eq
-        (opt.opt-inline-static-select-candidates! 0 (&mut cands) 2 10 0)
+        (opt.opt-inline-static-select-candidates!
+          (&mut facts)
+          (&mut cands)
+          2
+          10
+          0)
         1
         "only the low-pressure pure-leaf site is selected")
       (test.assert-true
-        (opt.opt-inline-static-selected? a 100 1)
+        (opt.opt-inline-static-selected? (& facts) a 100 1)
         "low-pressure site (live=15<=24) is admitted")
       (test.assert-true
-        (not (opt.opt-inline-static-selected? a 101 2))
+        (not (opt.opt-inline-static-selected? (& facts) a 101 2))
         "high-pressure site (live=25>24) is refused"))
     ;; Pressure penalty prices combined-live=24 negative for a 1-param pure leaf (boundary=7, pen=8)
     (let
@@ -23604,16 +23857,14 @@
           120
           false
           20
-          1
-          64
+          (& (opt.OptInlineSiteProfile 1 0 1 64))
           0
           false
           2)]
       (test.assert-true
         (>= pen 8)
         "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))
-    (opt.opt-inline-callee-summaries-reset!)
-    (opt.opt-inline-static-caller-begin!)))
+    (opt.opt-inline-callee-summaries-reset!)))
 
 (define (opt-test-pure-leaf-chain-ir [name : (& str)] [steps : i64]) : ir.CompilerIrFunction
   (let
@@ -24737,7 +24988,7 @@
     [(= mode 14)
       (irt.blocks
         "entry:
-           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3
+           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3 : i64
          s_arm1:
            %1 = call pos_leaf() : i64
            return %1
@@ -24751,7 +25002,7 @@
       (irt.blocks
         "entry:
            %4 = call pos_other() : i64
-           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3
+           switch %0 base 0 [0:s_arm1, 1:s_arm2] default s_arm3 : i64
          s_arm1:
            %1 = call pos_leaf() : i64
            return %1
@@ -24761,6 +25012,19 @@
          s_arm3:
            %3 = call pos_leaf() : i64
            return %3")]
+    [(= mode 17)
+      (opt-inline-pos-arm-blocks
+        (opt-inline-pos-arm-work-instrs)
+        (ir.compiler-ir-label "arm_jump")
+        (irt.instrs "jump tail")
+        (irt.blocks "tail:
+tailcall pos_other() : i64"))]
+    [(= mode 18)
+      (opt-inline-pos-arm-blocks
+        (opt-inline-pos-arm-work-instrs)
+        (ir.compiler-ir-label "arm_indirect")
+        (irt.instrs "tailcall* %2() : i64")
+        (ir.compiler-ir-block-list-empty))]
     ;; 8: NEITHER. One arm returns, so the merge below the other does not
     ;; post-dominate the entry, and the merge is no arm of the entry branch.
     [else
@@ -24784,8 +25048,11 @@
 (define (opt-inline-pos-site [mode : i64] [position : i64] [name : String]) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-inline-pos-blocks mode)]
+    [budget (opt.opt-inline-budget)]
     [facts
       (opt.opt-inline-context
+        (&mut budget)
+        1
         (opt-inline-pos-caller-name)
         false
         false
@@ -24801,6 +25068,18 @@
     (opt.opt-inline-checked-entry-equivalent? pos)
     true))
 
+(define (opt-inline-pos-arm-and-dispatch?
+  [site : (& opt.OptInlineLocation)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [entry : i64]) : bool
+  (let
+    [terms (opt.opt-inline-checked-terms blocks)]
+    (and
+      (match (opt.opt-inline-checked-arm-site (& terms) entry site.label)
+        [(Arm tail?) tail?]
+        [_ false])
+      (opt.opt-inline-checked-dispatch-arm-site? site blocks (& terms)))))
+
 (define (compiler-optimize-inline-checked-entry-equivalent-ok?) : bool
   (and
     ;; POST: a merge block every path out of the entry runs, in a caller whose
@@ -24815,7 +25094,7 @@
     (not
       (opt.opt-inline-checked-wrapper-shaped?
         (& (opt-inline-pos-blocks 1))
-        (opt.opt-inline-checked-pos-post)))
+        false))
     (= (opt-inline-pos-site 1 3 "pos_merge") (opt.opt-inline-checked-pos-post))
     ;; ...and the same caller given a loop of its own is refused again: the
     ;; plan charges its loop body eight times per invocation, so the boundary
@@ -24844,17 +25123,12 @@
     ;; then arm, then dispatch, and a block the ARM reading classifies never
     ;; reaches the dispatch one. The two facts, stated separately, are the whole
     ;; separation between `ls-number-float?` and a dispatch caller.
-    (let
-      [blocks (opt-inline-pos-blocks 4)]
-      (opt.opt-inline-checked-arm-site?
-        blocks
-        (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-label "arm_work")))
-    (opt.opt-inline-checked-dispatch-arm-site?
+    (opt-inline-pos-arm-and-dispatch?
       (&
         (opt.OptInlineLocation
           (opt-inline-pos-caller-name)
-          (ir.compiler-ir-label "arm_work")))
+          (ir.compiler-ir-label "arm_work")
+          1))
       (& (opt-inline-pos-blocks 4))
       (ir.compiler-ir-label "entry"))
     ;; ...the second call is the TAIL CALL's allowance alone: the same two calls
@@ -24881,10 +25155,15 @@
     ;; arm reading stated off that branch. The count clause still holds: the
     ;; caller's one call is the site's.
     (= (opt-inline-pos-site 12 4 "arm_work") (opt.opt-inline-checked-pos-arm))
-    (opt.opt-inline-checked-post-arm-site?
-      (& (opt-inline-pos-blocks 12))
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-label "arm_work"))
+    (let
+      [blocks (opt-inline-pos-blocks 12)]
+      (match (opt.opt-inline-checked-post-arm-site
+        (& blocks)
+        (& (opt.opt-inline-checked-terms (& blocks)))
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-label "arm_work"))
+        [(Arm tail?) (not tail?)]
+        [_ false]))
     ;; ...and the branch itself, or a block with a second way in, is no arm:
     ;; pm_check post-dominates the entry (it reads POST), and arm_work with a
     ;; jump from pm_a into it is a merge the post-arm reading refuses. SW-SPINE:
@@ -24893,11 +25172,15 @@
     ;; call-free and only routes, and arm_work runs at most once per
     ;; invocation -- so the site reads DISPATCH, and the verdict prices it.
     (= (opt-inline-pos-site 12 3 "pm_check") (opt.opt-inline-checked-pos-post))
-    (not
-      (opt.opt-inline-checked-post-arm-site?
-        (& (opt-inline-pos-blocks 13))
+    (let
+      [blocks (opt-inline-pos-blocks 13)]
+      (match (opt.opt-inline-checked-post-arm-site
+        (& blocks)
+        (& (opt.opt-inline-checked-terms (& blocks)))
         (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-label "arm_work")))
+        (ir.compiler-ir-label "arm_work"))
+        [(None) true]
+        [_ false]))
     (=
       (opt-inline-pos-site 13 4 "arm_work")
       (opt.opt-inline-checked-pos-dispatch))
@@ -24928,7 +25211,7 @@
     (not
       (opt.opt-inline-checked-wrapper-shaped?
         (& (opt-inline-pos-blocks 10))
-        (opt.opt-inline-checked-pos-dispatch)))
+        false))
     ;; ...and a spine block that CALLS is still spine: the arm below it runs at
     ;; most once per invocation whatever the routing calls, and the verdict
     ;; prices the merged path (`jp-skip-ws` ahead of `jp-parse-value`'s cond).
@@ -24960,13 +25243,12 @@
     (=
       (opt-inline-pos-site 14 3 "s_arm3")
       (opt.opt-inline-checked-pos-dispatch))
-    (not
-      (let
-        [blocks (opt-inline-pos-blocks 14)]
-        (opt.opt-inline-checked-arm-site?
-          blocks
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-label "s_arm1"))))
+    (match (opt.opt-inline-checked-arm-site
+      (& (opt.opt-inline-checked-terms (& (opt-inline-pos-blocks 14))))
+      (ir.compiler-ir-label "entry")
+      (ir.compiler-ir-label "s_arm1"))
+      [(None) true]
+      [_ false])
     (=
       (opt-inline-pos-site 15 1 "s_arm1")
       (opt.opt-inline-checked-pos-dispatch))
@@ -25000,6 +25282,126 @@
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
     (= (opt-inline-pos-floor (opt.opt-inline-checked-pos-entry)) 0)))
+
+;; The entry and the last jump expand in round one. Each remaining jump
+;; points back one block, so the final unchanged sweep is round `rounds`.
+(define (opt-inline-pos-reverse-walk? [rounds : i64] [dispatch? : bool]) : bool
+  (let
+    [out (ir.compiler-ir-block-builder-new)]
+    (ir.compiler-ir-block-builder-push!
+      (&mut out)
+      (irt.block
+        (str_cat.str-cat "entry:\njump back_" (string.int->string (- rounds 1)))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut out)
+      (irt.block "back_0:\nreturn 0"))
+    (for [i (iterator.range 1 rounds)]
+      (ir.compiler-ir-block-builder-push!
+        (&mut out)
+        (irt.block
+          (str_cat.str-cat
+            "back_"
+            (string.int->string i)
+            ":\njump back_"
+            (string.int->string (- i 1))))))
+    (let
+      [blocks (ir.compiler-ir-block-builder-to-list out)]
+      (opt.opt-inline-checked-reachable?
+        (& blocks)
+        (& (opt.opt-inline-checked-terms (& blocks)))
+        (ir.compiler-ir-label "back_0")
+        dispatch?
+        false))))
+
+(test
+  inline-checked-position-rounds
+  (test.assert-true (opt-inline-pos-reverse-walk? 256 false) "last post round")
+  (test.assert-false
+    (opt-inline-pos-reverse-walk? 257 false)
+    "post still changing")
+  (test.assert-true
+    (opt-inline-pos-reverse-walk? 128 true)
+    "last dispatch round")
+  (test.assert-false
+    (opt-inline-pos-reverse-walk? 129 true)
+    "dispatch still changing"))
+
+(test
+  inline-checked-position-labels
+  (let
+    [missing
+      (irt.blocks
+        "entry:
+        switch %0 base 0 [0:absent] default bail : i64
+      bail:
+        return 0")]
+    [missing-terms (opt.opt-inline-checked-terms (& missing))]
+    [invalid
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs (opt-inline-pos-branch-at -1 9223372036854775807))))]
+    [invalid-terms (opt.opt-inline-checked-terms (& invalid))]
+    (test.assert-true
+      (opt.opt-inline-checked-reachable?
+        (& missing)
+        (& missing-terms)
+        (ir.compiler-ir-label "absent")
+        true
+        false)
+      "an interned switch target needs no block to be marked")
+    (test.assert-false
+      (opt.opt-inline-checked-reachable?
+        (& invalid)
+        (& invalid-terms)
+        -1
+        true
+        false)
+      "negative labels are unmarked")
+    (test.assert-false
+      (opt.opt-inline-checked-reachable?
+        (& invalid)
+        (& invalid-terms)
+        9223372036854775807
+        true
+        false)
+      "labels outside the reachability domain are unmarked")))
+
+(test
+  inline-checked-position-isolation
+  (let
+    [entry (ir.compiler-ir-label "entry")]
+    [label (ir.compiler-ir-label "arm_work")]
+    [direct
+      (opt.opt-inline-checked-arm-site
+        (& (opt.opt-inline-checked-terms (& (opt-inline-pos-blocks 3))))
+        entry
+        label)]
+    [via-jump
+      (opt.opt-inline-checked-arm-site
+        (& (opt.opt-inline-checked-terms (& (opt-inline-pos-blocks 6))))
+        entry
+        label)]
+    (test.assert-true
+      (=
+        (opt-inline-pos-site 17 1 "arm_work")
+        (opt.opt-inline-checked-pos-dispatch))
+      "a jump to a tail call is not a literal exit")
+    (test.assert-true
+      (=
+        (opt-inline-pos-site 18 1 "arm_work")
+        (opt.opt-inline-checked-pos-dispatch))
+      "an indirect tail call is an exit but earns no sibling allowance")
+    (test.assert-true
+      (match via-jump
+        [(Arm tail?) (not tail?)]
+        [_ false])
+      "a jump to a literal return earns one call")
+    (test.assert-true
+      (match direct
+        [(Arm tail?) tail?]
+        [_ false])
+      "the first caller retains its direct tail-call evidence")))
 
 ;; The recorded loser's own shape: a SEVEN-parameter builder with a loop of its
 ;; own, call-free and bounds-free, at a straight-line site. Seven parameters is
@@ -25742,8 +26144,7 @@
         40
         false
         4
-        1
-        64
+        (& (opt.OptInlineSiteProfile 1 0 1 64))
         0
         false
         2)]
@@ -25754,8 +26155,7 @@
         40
         false
         20
-        1
-        64
+        (& (opt.OptInlineSiteProfile 1 0 1 64))
         0
         false
         2)]
@@ -25865,65 +26265,60 @@
           (opt-inline-synth-leaf-function (opt-test-symbol "synth_taken"))
           (ir.compiler-ir-function-seq-empty))))))
 
-;; Build the counts for one program and report the count of one function by
-;; name. `mode` selects which reading is wanted: the synthetic count, or the
-;; census's one-level hot reference count over the same program.
-(define (opt-inline-synth-count-of
-  [functions : ir.CompilerIrFunctionSeq]
-  [name : i64]
-  [hot? : bool]) : i64
+(define (opt-test-inline-synth-build!
+  [index : (& opt.OptFunctionIndex)]
+  [census : (&mut opt.OptInlineCensus)]) : unit
   (let
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [graph : opt.OptCallGraph (opt.opt-callgraph-build index)]
-    [scc-result : opt.OptSccResult (opt.opt-scc-compute graph)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
+    [graph (opt.opt-callgraph-build index)]
+    [scc-result (opt.opt-scc-compute (& graph))]
     [order
       (opt.opt-inline-slot-order-canonical
         index
-        scc-result
+        (& scc-result)
         (&mut census.pinned))]
-    [_build : unit
-      (opt.opt-inline-synth-build! index census graph scc-result (& order))]
-    [out : i64
-      (if hot?
-        (opt.opt-inline-census-hot-refcount index census name)
-        (opt.opt-inline-synth-for-name index name))]
-    [_reset : unit (opt.opt-inline-synth-reset!)]
-    out))
+    (opt.opt-inline-synth-build!
+      index
+      census
+      (& graph)
+      (& scc-result)
+      (& order))))
+
+(define (opt-inline-synth-count-of
+  [functions : ir.CompilerIrFunctionSeq]
+  [name : i64]) : i64
+  (let
+    [index (opt.opt-function-index-build functions)]
+    [census (opt.opt-inline-census-build (& index))]
+    (opt-test-inline-synth-build! (& index) (&mut census))
+    (opt.opt-inline-synth-for-name (& index) (& census) name)))
 
 ;; THE CHAIN. One census weight is what the tier's frequency floor asks for, and
 ;; the wrapper two levels below the loop delivers it on the propagated count
 ;; while the census's own count for the same function is one.
 (define (compiler-optimize-inline-synth-chain-ok?) : bool
   (let
-    [weight : i64 (opt.opt-inline-census-depth-weight 1)]
-    [wrap-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_wrap")
-        false)]
-    [wrap-hot : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_wrap")
-        true)]
-    [mid-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_mid")
-        false)]
-    [leaf-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_leaf")
-        false)]
-    [outer-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_outer")
-        false)]
-    ;; and the counts are gone once the pass that built them is over
-    [after-reset : i64 (opt.opt-inline-synth-at 0)]
+    [index (opt.opt-function-index-build (opt-inline-synth-chain-program))]
+    [census (opt.opt-inline-census-build (& index))]
+    [_build (opt-test-inline-synth-build! (& index) (&mut census))]
+    [weight (opt.opt-inline-census-depth-weight 1)]
+    [wrap (opt-test-symbol "synth_wrap")]
+    [wrap-synth (opt.opt-inline-synth-for-name (& index) (& census) wrap)]
+    [wrap-hot (opt.opt-inline-census-hot-refcount (& index) (& census) wrap)]
+    [mid-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_mid"))]
+    [leaf-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_leaf"))]
+    [outer-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_outer"))]
     (and
       (> weight 1)
       ;; the entry is reached once; the loop holder is reached once from it
@@ -25936,9 +26331,103 @@
       ;; count calls cold
       (>= wrap-synth (opt.opt-inline-checked-min-frequency))
       (= wrap-hot 1)
-      (< wrap-hot (opt.opt-inline-checked-min-frequency))
-      (= after-reset 0)
-      (not (opt.opt-inline-synth-ready?)))))
+      (< wrap-hot (opt.opt-inline-checked-min-frequency)))))
+
+(test
+  inline-synth-census-isolation
+  (let
+    [outer (opt.opt-function-index-build (opt-inline-synth-chain-program))]
+    [live (opt.opt-inline-census-build (& outer))]
+    [wrap (opt-test-symbol "synth_wrap")]
+    [count (opt.opt-function-index-count (& outer))]
+    [scratch (arena.make)]
+    [phase (arena.phase scratch)]
+    [leaf (opt-test-symbol "synth_leaf")]
+    (opt-test-inline-synth-build! (& outer) (&mut live))
+    (match (irt.program
+      "function @synth_b() -> i64 vars 2 {
+         entry:
+           %0 = call synth_a() : i64
+           %1 = call synth_leaf() : i64
+           return %1
+         }
+         function @synth_a() -> i64 vars 1 {
+         entry:
+           %0 = call synth_b() : i64
+           return %0
+         }
+         function @main() -> i64 vars 1 {
+         entry:
+           %0 = call synth_a() : i64
+           return %0
+         }
+         function @synth_leaf() -> i64 vars 0 {
+         entry:
+           return 0
+         }
+         function @synth_wrap() -> i64 vars 1 {
+         entry:
+           %0 = call synth_dead() : i64
+           return %0
+         }
+         function @synth_dead() -> i64 vars 1 {
+         entry:
+           %0 = call synth_wrap() : i64
+           return %0
+         }")
+      [(Program _ functions _ _)
+        (in-arena
+          scratch
+          (let
+            [index (opt.opt-function-index-build functions)]
+            [census (opt.opt-inline-census-build (& index))]
+            (test.assert-true
+              (not (opt.opt-inline-synth-ready? (& census)))
+              "another program's counts do not arm this census")
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& index) (& census))
+              1
+              "before propagation the caller uses its own weighted references")
+            (opt-test-inline-synth-build! (& index) (&mut census))
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& index) (& census))
+              0
+              "a closed unseeded component has a real zero count")
+            ;; Canonical a,b rounds take (1,0) to (2,1) and then (5,3).
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-at (& census) 0)
+              3
+              "the first slot is b even though a propagates first")
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-at (& census) 1)
+              5
+              "a receives both recursive rounds")
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-for-name (& index) (& census) leaf)
+              3
+              "b pushes outside its component only once")
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& outer) (& live))
+              8
+              "two live censuses resolve the same name independently")))])
+    (arena.rewind-safe! phase)
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-at (& live) (- count 1))
+      8
+      "the final slot survives the other walk's rewind")
+    (test.assert-i64-eq (opt.opt-inline-synth-at (& live) -1) 0 "negative slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-at (& live) count)
+      0
+      "past the last slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-for-name
+        (& outer)
+        (& live)
+        (opt-test-symbol "synth_dead"))
+      0
+      "absent names have no count")))
 
 ;; THE RECURSIVE COMPONENT. Its members push to each other for a bounded number
 ;; of rounds, so a self-recursive loop holder reads hotter than the one call
@@ -25949,17 +26438,15 @@
     [rec-first : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-recursive-program)
-        (opt-test-symbol "synth_rec")
-        false)]
+        (opt-test-symbol "synth_rec"))]
     [rec-again : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-recursive-program)
-        (opt-test-symbol "synth_rec")
-        false)]
+        (opt-test-symbol "synth_rec"))]
     [cap : i64 (opt.opt-inline-synth-cap)]
     (and
       ;; one entry call, plus its own loop's repetition
-      (> rec-first weight)
+      (= rec-first (* (+ 1 weight) (+ 1 weight)))
       (<= rec-first cap)
       ;; deterministic: the same program gives the same counts
       (= rec-first rec-again)
@@ -25983,13 +26470,11 @@
     [plain : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-address-program)
-        (opt-test-symbol "synth_plain")
-        false)]
+        (opt-test-symbol "synth_plain"))]
     [taken : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-address-program)
-        (opt-test-symbol "synth_taken")
-        false)]
+        (opt-test-symbol "synth_taken"))]
     (and
       (= plain weight)
       ;; the same site weight, one call level further down, plus the base
@@ -26258,7 +26743,7 @@
           params
           (opt-test-instr-seq-append
             extra-loop-instrs
-            (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop")))
+            (irt.instrs "switch %0 base 0 [0:zero, 1:one] default loop : i64")))
         (irt.instr "bounds_check %1, %2 message \"switch_bounds_ok\"")))
     (irt.block "zero:
              jump join")
@@ -27556,7 +28041,7 @@
       (irt.block
         "entry:
            bounds_check %1, %2 message \"switch_bounds_ok\"
-           switch %0 base 0 [0:zero, 1:one] default other")
+           switch %0 base 0 [0:zero, 1:one] default other : i64")
       (ir.CompilerIrBlock.Block (ir.compiler-ir-label "zero") zero-instrs))
     Ordinary
     false))
@@ -27590,7 +28075,7 @@
            jump loop")
       (irt.block
         "loop:
-             switch %0 base 0 [0:zero, 1:one] default loop")
+             switch %0 base 0 [0:zero, 1:one] default loop : i64")
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "zero")
         (opt-inline-dup-leaf-call-zero-instrs helper-name))
@@ -27974,7 +28459,7 @@
     false))
 
 (define (opt-inline-depth-leaf-switch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "switch %0 base 0 [0:zero, 1:one] default other"))
+  (irt.instrs "switch %0 base 0 [0:zero, 1:one] default other : i64"))
 
 (define (opt-inline-depth-leaf [callee-name : i64]) : ir.CompilerIrFunction
   (opt-inline-depth-leaf-named
@@ -28169,15 +28654,67 @@
        return"))
 
 (define (compiler-optimize-inline-depth-multiple-latches-ok?) : bool
-  (opt.opt-inline-census-depths-build!
-    (& (opt-inline-depth-multi-latch-blocks)))
-  (and
-    (= (opt.opt-inline-census-depth-at 0) 0)
-    (= (opt.opt-inline-census-depth-at 1) 1)
-    (= (opt.opt-inline-census-depth-at 2) 1)
-    (= (opt.opt-inline-census-depth-at 3) 1)
-    (= (opt.opt-inline-census-depth-at 4) 1)
-    (= (opt.opt-inline-census-depth-at 5) 0)))
+  (let
+    [blocks (opt-inline-depth-multi-latch-blocks)]
+    [depths (opt.opt-inline-census-depths (& blocks) false)]
+    (and
+      (= (opt.opt-inline-census-depth-at (& depths) 0) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) 1) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 2) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 3) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 4) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 5) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) 6) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) -1) 0))))
+
+(test
+  inline-census-depth-isolation
+  (let
+    [nested
+      (opt-inline-depth-nested-caller-blocks (opt-test-symbol "depth_leaf"))]
+    [depths : opt.OptInlineDepths (Pending)]
+    [blocks (irt.blocks "entry:
+       jump exit
+     exit:
+       return")]
+    [scratch (arena.make)]
+    (test.assert-i64-eq
+      (opt.opt-inline-census-site-depth! (&mut depths) (& nested) 4)
+      2
+      "inner body has two natural loops")
+    (in-arena
+      scratch
+      (let
+        [flat : opt.OptInlineDepths (Pending)]
+        (test.assert-i64-eq
+          (opt.opt-inline-census-site-depth! (&mut flat) (& blocks) 1)
+          0
+          "acyclic sites use unit weight")
+        (test.assert-true
+          (match (& flat)
+            [(Flat) true]
+            [_ false])
+          "the walk remembers the acyclic fast path")
+        (test.assert-i64-eq
+          (opt.opt-inline-census-depth-at (& depths) 4)
+          2
+          "the acyclic walk leaves nested depths intact")))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq
+      (opt.opt-inline-census-site-depth! (&mut depths) (& nested) 1)
+      1
+      "outer header survives scratch release")
+    (test.assert-true
+      (match (opt.opt-inline-census-depths
+        (& (irt.blocks "entry:\n  jump entry"))
+        true)
+        [(Flat) true]
+        [_ false])
+      "single-block bodies skip depth analysis even with a known cycle")
+    (test.assert-i64-eq
+      (opt.opt-inline-census-depth-weight 3)
+      64
+      "weight saturates at depth two")))
 
 ;; --- branch-chain classifiers ------------------------------------------------
 ;;
@@ -28753,10 +29290,33 @@
         callee-name
         (opt-inline-loop-site-entry-instrs))]
     ;; Interleave three walks with the same symbol but different bodies.
-    [flat (opt.opt-inline-context symbols.main false false (& flat-blocks))]
+    [flat-budget (opt.opt-inline-budget)]
+    [flat
+      (opt.opt-inline-context
+        (&mut flat-budget)
+        1
+        symbols.main
+        false
+        false
+        (& flat-blocks))]
+    [recursive-budget (opt.opt-inline-budget)]
     [recursive
-      (opt.opt-inline-context symbols.main false false (& recursive-blocks))]
-    [loop (opt.opt-inline-context symbols.main false false (& loop-blocks))]
+      (opt.opt-inline-context
+        (&mut recursive-budget)
+        1
+        symbols.main
+        false
+        false
+        (& recursive-blocks))]
+    [loop-budget (opt.opt-inline-budget)]
+    [loop
+      (opt.opt-inline-context
+        (&mut loop-budget)
+        1
+        symbols.main
+        false
+        false
+        (& loop-blocks))]
     (set! loop.site.label (ir.compiler-ir-label "body"))
     (and
       (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
@@ -29149,7 +29709,7 @@
     2
     (irt.blocks
       "entry:
-         switch %0 base 0 [0:zero, 1:one] default other
+         switch %0 base 0 [0:zero, 1:one] default other : i64
        zero:
          jump join
        one:
@@ -32046,7 +32606,8 @@
     (str_cat.str-cat
       "function @array_tail(output=%0:u64, depth=%1:i64, seed=%2:u64) -> u64 vars 12 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64 u64) source (-> i64 u64 (Array i64 3)) {\nentry:\n"
       (cond
-        [(= mode 2) "%10 = addr_of %2\n"]
+        [(= mode 2)
+          "%9 = alloc u64\n%10 = addr_of %9 storage 1\nstore_ptr %10, %2 : u64\n"]
         [(= mode 8) "%10 = gep %0, 0 : u8\n"]
         [(= mode 9) "store_ptr %2, %0 : u64\n"]
         [else ""])
@@ -32101,6 +32662,127 @@
             (& interns)
             -1
             (& claims))))]))
+
+;; The error the address-taken rule gives a function of `body`, or "" when it
+;; holds.
+(define (opt-verify-taken-test [body : (& str)]) : String
+  (match (opt.opt-verify-address-taken
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @taken(x=%0:i64, p=%1:u64) -> i64 vars 8 {\nentry:\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-address-taken-storage
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\nstore_ptr %3, %0 : i64\n%4 = load %3 : i64\nreturn %4\n")
+    ""
+    "storage reached through its address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\n%4 = add %2, 1 : i64\nreturn %4\n")
+    "optimizer verify: address-taken var %2 is read as a value"
+    "a direct read")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov %0 : i64\n%3 = addr_of %2 storage 1\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined as a value"
+    "storage no alloc defines")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%2 = alloc i64\n%3 = addr_of %2 storage 1\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined twice"
+    "a second definition"))
+
+(test
+  opt-verify-address-taken-lent
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov %0 : i64\n%3 = addr_of %2\n%4 = load %3 : i64\n%5 = add %2, %4 : i64\nreturn %5\n")
+    ""
+    "a lent value is an ordinary operand")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\n%4 = load %3 : i64\nreturn %4\n")
+    ""
+    "a parameter has one definition")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov 1 : i64\n%3 = addr_of %2\n%2 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined twice"
+    "a redefined value")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\n%0 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is defined twice"
+    "a redefined parameter")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\nstore_ptr %3, 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    "a store through the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = addr_of %0\n%4 = gep %3, 0 : u8\n%5 = mov %4 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    "a store through a copy of a gep of the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %2\n%2 = mov 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
+    "an address above the definition in one block")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = addr_of %2\njump loop\nloop:\n%2 = mov %0 : i64\n%4 = load %3 : i64\n%5 = lt %4, 9 : i64\nbranch %5, loop, done\ndone:\nreturn %4\n")
+    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
+    "an address hoisted out of the loop that defines the value"))
+
+;; `last` borrows its parameter on the way out only, and its self tail call
+;; gives the parameter a new value: the loop joins both in one phi, and the
+;; address names it. `same` passes the parameter on, so nothing is joined.
+(define (opt-tailrec-lent-test [argument : (& str)]) : ir.CompilerIrFunction
+  (opt.opt-tailrec-function
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (irt.func
+      (str_cat.str-cat
+        "function @last(x=%0:i64, n=%1:i64) -> i64 vars 8 {\nentry:\n%2 = gt %1, 0 : i64\nbranch %2, more, done\nmore:\n%3 = sub %1, 1 : i64\n%4 = add %0, %1 : i64\ntailcall last("
+        argument
+        ", %3) : i64\ndone:\n%5 = addr_of %0\n%6 = load %5 : i64\nreturn %6\n}"))))
+
+(define (opt-tailrec-lent-phis [func : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [count : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (for [block (ir.compiler-ir-block-list-view blocks)]
+          (match block
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                  [(Phi _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+;; The phis `tailrec` gives the function whose call passes `argument`, once
+;; what it made keeps the address-taken rule.
+(define (opt-tailrec-lent-joined [argument : (& str)]) : i64
+  (let
+    [func : ir.CompilerIrFunction (opt-tailrec-lent-test argument)]
+    (match (opt.opt-verify-address-taken (& func))
+      [(Ok) unit]
+      [(Err reason) (io.panic reason)])
+    (opt-tailrec-lent-phis (& func))))
+
+(test
+  tailrec-keeps-one-definition-of-a-lent-parameter
+  (test.assert-i64-eq (opt-tailrec-lent-joined "%4") 1 "a new value")
+  (test.assert-i64-eq (opt-tailrec-lent-joined "%1") 1 "another parameter")
+  (test.assert-i64-eq (opt-tailrec-lent-joined "7") 1 "a constant")
+  (test.assert-i64-eq
+    (opt-tailrec-lent-joined "%0")
+    0
+    "every site passes the parameter on"))
 
 (test
   tailrec-fixed-array-result
@@ -32657,7 +33339,7 @@
              %11 = add %3, 1 : i64
              %12 = add %4, 1 : i64
              %13 = add %5, 1 : i64
-             switch %6 base 0 [0:pre] default hdr
+             switch %6 base 0 [0:pre] default hdr : i64
            pre:
              jump hdr
            hdr:
@@ -37879,7 +38561,7 @@
 (define (opt-cfg-straighten-switch-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       switch %0 base 1 [1:ss-a, 2:ss-b] default ss-d
+       switch %0 base 1 [1:ss-a, 2:ss-b] default ss-d : i64
      ss-a:
        jump ss-x
      ss-b:
@@ -37942,7 +38624,7 @@
 (define (opt-cfg-switch-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       switch %0 base 1 [1:one, 2:two] default other
+       switch %0 base 1 [1:one, 2:two] default other : i64
      one:
        return 1
      two:
@@ -50267,7 +50949,7 @@ exit:
 
 (define (opt-dead-phi-test-run [variant : i64]) : ir.CompilerIrBlockList
   (let
-    [func (opt.opt-dead-phi-function (opt-dead-phi-test-function variant))]
+    [func (opt.opt-dead-phi-function true (opt-dead-phi-test-function variant))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-dead-phi-test-phi-count-instrs
@@ -50328,11 +51010,12 @@ exit:
       (let
         [func
           (opt.opt-dead-phi-function
+            true
             (opt-dead-phi-test-wrap (ir.clone-compiler-ir-block-list (& swept))))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [dense-swept : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-dead-phi-function (opt-dead-phi-test-function 0))]
+        [func (opt.opt-dead-phi-function true (opt-dead-phi-test-function 0))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; the fixture the negative variants rely on is well formed to start with
@@ -50961,32 +51644,34 @@ exit:
                 [_ unit]))]))])
   false)
 
+(define (opt-cast-hoist-multi-function) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "cast_hoist_multi")
+    (irt.params "ptr=%0:u64")
+    (U64)
+    11
+    (irt.blocks
+      "entry:
+         %1 = load %0 : u32
+         %2 = shr %1, 24 : u32
+         %3 = cast %2 : u32 to i64
+         %4 = shr %1, 16 : u32
+         %5 = bit_and %4, 15 : u32
+         %6 = cast %5 : u32 to i64
+         %7 = bit_and %1, 4095 : u32
+         %8 = cast %7 : u32 to u64
+         %9 = cast %3 : i64 to u64
+         %10 = add %9, %8 : u64
+         return %10")
+    Ordinary
+    false))
+
 (test
   cast-hoist-unsigned-bit-extracts
   (let
     ;; Multiple u32 shr/bit_and extracts zero-extended to i64 and u64 collapse
     ;; to one hoisted `cast %1 : u32 to u64` with extracts running at u64.
-    [multi-func : ir.CompilerIrFunction
-      (Function
-        (opt-test-symbol "cast_hoist_multi")
-        (irt.params "ptr=%0:u64")
-        (U64)
-        11
-        (irt.blocks
-          "entry:
-             %1 = load %0 : u32
-             %2 = shr %1, 24 : u32
-             %3 = cast %2 : u32 to i64
-             %4 = shr %1, 16 : u32
-             %5 = bit_and %4, 15 : u32
-             %6 = cast %5 : u32 to i64
-             %7 = bit_and %1, 4095 : u32
-             %8 = cast %7 : u32 to u64
-             %9 = cast %3 : i64 to u64
-             %10 = add %9, %8 : u64
-             return %10")
-        Ordinary
-        false)]
+    [multi-func : ir.CompilerIrFunction (opt-cast-hoist-multi-function)]
     [multi-out : ir.CompilerIrFunction (opt-cast-hoist-function multi-func)]
     [multi-blocks (opt.opt-function-blocks multi-out)]
     ;; Signed i32 shift must NOT be hoisted.
@@ -62060,6 +62745,33 @@ done:
     (ir.ir-gep 5 (GlobalAddr global) (Var 4) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))))
 
+;; Makes the program's global tables know one global, `name`, of type `ty`. An
+;; `inline?` one is the object itself.
+(define (opt-test-declare-global!
+  [name : i64]
+  [ty : ast.AstType]
+  [inline? : bool]) : unit
+  (let
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 1)]
+    (ir.compiler-ir-global-builder-push!
+      (&mut builder)
+      (ir.CompilerIrGlobal.Global
+        name
+        ty
+        (I64 0)
+        (if inline?
+          (ir.CompilerIrGlobalStorage.Inline 32 8)
+          (ir.CompilerIrGlobalStorage.Word))))
+    (let
+      [globals : ir.CompilerIrGlobalSeq
+        (ir.compiler-ir-global-builder-to-seq builder)]
+      (opt.opt-licm-global-header-tables-fill!
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& globals)
+        2
+        (& opt-test-representations)))))
+
 ;; The shape every access to a global array emits: the gep base is the POINTER
 ;; STORED IN the global (`Global`, a fresh `movq g(%rip)` per copy), not the
 ;; global's address. Distinct temps of one slot must fold across a BoundsCheck.
@@ -62098,9 +62810,9 @@ done:
     (irt.instr "%4 = gep %0, 1 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))))
 
-;; An ELEMENT store writes data-buffer payload, which no named cell overlaps, so
-;; the cell word survives it. Var 0 is a header-typed param whose data pointer
-;; roots the element address; the cell entry belongs to an unrelated global.
+;; An ELEMENT store writes data-buffer payload, never the header of a global
+;; array, so the length survives it. Var 0 is a header-typed param whose data
+;; pointer roots the element address.
 (define (opt-load-cse-global-cell-element-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (ir.ir-gep 2 (Global global) (I64 1) (I64))
@@ -62323,6 +63035,174 @@ done:
               (+= shape (opt-count-storeptr-instrs instrs))]))])
     shape))
 
+;; The loads that load CSE leaves of `instrs`, for a program whose global `name`
+;; has type `ty`.
+(define (opt-load-cse-global-loads
+  [name : i64]
+  [ty : ast.AstType]
+  [instrs : ir.CompilerIrInstrSeq]) : i64
+  (opt-test-declare-global! name ty false)
+  (let
+    [left (opt-load-cse-run-with-array-param instrs)]
+    (opt-count-load-instr-seq left)))
+
+;; #12611: a word behind a global that holds a raw pointer can be an element or
+;; another global. It keeps its value only while nothing is written.
+(test
+  opt-load-cse-raw-pointer-global
+  (let
+    [name : i64 (opt-test-symbol "gvn_pointer")]
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (opt-load-cse-global-value-base-instrs name))
+      1
+      "without a write the second load reuses the first")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (opt-load-cse-global-cell-element-store-instrs name))
+      3
+      "an element store can change the word")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (irt.instrs
+          "%2 = gep @gvn_pointer, 1 : i64
+           %3 = load %2 : i64
+           store @gvn_other, 9 : i64
+           %4 = gep @gvn_pointer, 1 : i64
+           %5 = load %4 : i64"))
+      2
+      "a store in another global can change the word")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (DynArray 0)
+        (opt-load-cse-global-cell-element-store-instrs name))
+      2
+      "an element store leaves the length of a global array alone")))
+
+;; #12611: the pointer itself sits in a cell, and a store through another pointer
+;; can write that. `store` writes at %1, whose origin is unknown.
+(define (opt-load-cse-global-cell-store-loads [store : String]) : i64
+  (let
+    [name : i64 (opt-test-symbol "gvn_pointer")]
+    (opt-test-declare-global! name (MutPtr 0) false)
+    (let
+      [left
+        (opt-load-cse-run-with-params
+          (irt.params "p=%0:(MutPtr u8), i=%1:i64, q=%9:(MutPtr i32), x=%8:f64")
+          (irt.instrs
+            (str_cat.str-cat
+              "%2 = gep @gvn_pointer, 0 : i32
+               %3 = load %2 : i32
+               "
+              store
+              "
+               %6 = gep @gvn_pointer, 0 : i32
+               %7 = load %6 : i32")))]
+      (opt-count-load-instr-seq left))))
+
+(test
+  opt-load-cse-global-pointer-own-cell
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, 0 : i64
+       store_ptr %4, %9 : (MutPtr i32)")
+    2
+    "a field store can change the pointer")
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, %1 : i64
+       store_ptr %4, %9 : (MutPtr i32)")
+    2
+    "so can a store at an unknown offset")
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, 0 : i64
+       store_ptr %4, %8 : f64")
+    1
+    "a float changes neither the pointer nor the i32 behind it"))
+
+;; #12722: a slice can view an array in a global, so an element store through a
+;; slice can write the global's own words, but not the length of a global array.
+(define (opt-load-cse-global-slice-store-loads
+  [ty : ast.AstType]
+  [inline? : bool]
+  [word : (& str)]) : i64
+  (opt-test-declare-global! (opt-test-symbol "gvn_array") ty inline?)
+  (let
+    [left
+      (opt-load-cse-run-with-params
+        (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = gep @gvn_array, 1 : i64
+             %3 = load %2 : "
+            word
+            "
+             %4 = word %0, 0 : u64
+             %5 = gep %4, %1 : i64
+             store_ptr %5, 7 : i64
+             %6 = gep @gvn_array, 1 : i64
+             %7 = load %6 : "
+            word)))]
+    (opt-count-load-instr-seq left)))
+
+(test
+  opt-load-cse-global-seen-through-slice
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (Array 0 4) true "i64")
+    2
+    "the store can write a word of a global array of i64")
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (Array 0 4) true "f64")
+    1
+    "it writes no f64")
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (DynArray 0) false "i64")
+    1
+    "it leaves the length of a dynamic array alone"))
+
+;; The same with the words read at the global's own address. `listed?` is false
+;; for a global of another object, which this program's table does not hold.
+(define (opt-load-cse-global-own-address-loads [listed? : bool]) : i64
+  (opt-test-declare-global!
+    (opt-test-symbol
+      (if listed?
+        "gvn_array"
+        "gvn_unrelated"))
+    (Array 0 4)
+    true)
+  (let
+    [left
+      (opt-load-cse-run-with-params
+        (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
+        (irt.instrs
+          "%2 = gep &@gvn_array, 1 : i64
+           %3 = load %2 : i64
+           %4 = word %0, 0 : u64
+           %5 = gep %4, %1 : i64
+           store_ptr %5, 7 : i64
+           %6 = gep &@gvn_array, 1 : i64
+           %7 = load %6 : i64"))]
+    (opt-count-load-instr-seq left)))
+
+(test
+  opt-load-cse-global-own-address
+  (test.assert-i64-eq
+    (opt-load-cse-global-own-address-loads true)
+    2
+    "the store can write a word of an inline global")
+  (test.assert-i64-eq
+    (opt-load-cse-global-own-address-loads false)
+    2
+    "and one of a global that another object defines"))
+
 ;; #12573: a pointer whose own address is taken can be made to point elsewhere,
 ;; so its definition gives no address for load CSE or dead-store removal.
 (test
@@ -62403,6 +63283,33 @@ done:
        return %7")
     11
     "an ordinary parameter cannot point at such an allocation")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = load %1 : f64
+       %3 = addr_of %2
+       %4 = gep %3, 0 : u8
+       store_ptr %4, 5 : i64
+       %5 = load %1 : f64
+       %6 = cast %2 : f64 to i64
+       %7 = cast %5 : f64 to i64
+       %8 = add %6, %7 : i64
+       return %8")
+    21
+    "a loaded value whose own address is taken is not reused")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %9 = gep %4, 0 : u8
+       %2 = load %1 : f64
+       store_ptr %9, 5 : i64
+       %5 = load %1 : f64
+       %6 = cast %2 : f64 to i64
+       %7 = cast %5 : f64 to i64
+       %8 = add %6, %7 : i64
+       return %8")
+    11
+    "an ordinary loaded value is, past the same kind of store")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
@@ -63715,6 +64622,7 @@ done:
       (opt-load-cse-run-with-array-param
         (opt-load-cse-element-gep-chain-store-instrs))]
     [global-tokens : i64 (opt-test-symbol "gvn_tokens")]
+    [_tokens : unit (opt-test-declare-global! global-tokens (DynArray 0) false)]
     [global-canonical-gep : ir.CompilerIrInstrSeq
       (opt-load-cse-run
         (opt-load-cse-global-canonical-gep-instrs global-tokens))]
@@ -68496,29 +69404,35 @@ done:
   (let
     [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂"))]
     [slots : (__tl_dyn-array ir.CompilerIrValue)
-      (__tl_make-array ir.CompilerIrValue 32)]
-    (for [i (iterator.range 0 32)]
+      (__tl_make-array ir.CompilerIrValue 33)]
+    [budget (opt.opt-inline-budget)]
+    [facts (opt-inline-test-context (&mut budget) 1)]
+    [blocks (opt-sl-test-blocks)]
+    (for [i (iterator.range 0 33)]
       (set! (array-ref slots i) short))
-    (opt.opt-inline-checked-record-literals!
-      (& (ir.compiler-ir-block-list-empty))
-      (& (ir.CompilerIrCallArgs.Array slots)))
     (unless
       (and
-        (= (opt.opt-inline-checked-literal-count-now) 32)
-        (= (array-ref opt.opt-inline-checked-current-literals 31) 3))
+        (=
+          (opt.opt-inline-checked-record-literals!
+            (&mut facts)
+            (& blocks)
+            (& (ir.CompilerIrCallArgs.Array slots)))
+          32)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 31) 3))
       (return 160))
-    (opt.opt-inline-checked-literal-scan-set! 0 0 0)
-    (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
-    (opt.opt-inline-checked-record-literals!
-      (& (ir.compiler-ir-block-list-empty))
-      (& (ir.compiler-ir-call-args-two (Bool true) (I64 7))))
-    (if (and
-      (= (array-ref opt.opt-inline-checked-literal-scan 1) 2)
-      (= (array-ref opt.opt-inline-checked-current-literals 0) 0)
-      (= (array-ref opt.opt-inline-checked-current-literals 1) 1)
-      (= (array-ref opt.opt-inline-checked-current-literals 31) 0))
-      42
-      161)))
+    (let
+      [lit (opt-inline-literal-scan-snapshot (& blocks) 23)]
+      (opt.opt-inline-checked-record-literals!
+        (&mut facts)
+        (& blocks)
+        (& (ir.compiler-ir-call-args-two (Bool true) (I64 7))))
+      (if (and
+        (= lit.literal 2)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 0) 0)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 1) 1)
+        (= (opt.opt-inline-literal-at facts.literal-kinds 31) 0))
+        42
+        161))))
 
 (define (compiler-optimize-string-literal-length-self-test) : i64
   (let
@@ -85590,12 +86504,8 @@ exit:
         (test.assert-true
           (string.eq
             report
-            (if (and
-              bad-input?
-              (match (& (array-ref paths (/ i 2)))
-                [(Instruction) false]
-                [_ true]))
-              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition"
+            (if bad-input?
+              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
               "optimizer: internal error: pass `commit_test` rewrote verified function `commit_input` into IR the verifier rejects: optimizer verify: use before definition"))
           (str_cat.str-cat
             "report of commit path "
@@ -85609,11 +86519,16 @@ exit:
                 (and changed? (opt-commit-test-kept? (& next)))
                 "the rewrite is kept with and without the check")]))))))
 
-;; A pass the check does not cover loses a definition that is still read. The
-;; next checked pass makes a sound rewrite of its own, and `--verify-ir` stops
-;; there without blaming it.
-(test
-  unchecked-pass-break-stops-the-next-checked-pass
+;; `load_combine` has no assert. It loses a definition that is still read, and
+;; `successor_sink` then makes a sound rewrite of its own. Plain `--verify-ir`
+;; stops there and says how to name the stage; with a dump pass it stops at
+;; `load_combine`.
+(define (opt-unasserted-break-report [dump-pass : String]) : String
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    dump-pass
+    true)
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [state
@@ -85623,7 +86538,7 @@ exit:
           (profile_state.compiler-profile-state-new)
           false
           (opt-successor-sink-test-function
-            "unchecked_break"
+            "unasserted_break"
             (irt.blocks
               "entry:
                  %2 = load %1 : i64
@@ -85637,40 +86552,256 @@ exit:
           false))]
     [entry? : bool (opt.opt-pass-verify-entry! "loop_cluster" (&mut state))]
     [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; The application `dead_phi` and `store_owned_erase` commit through.
     [broken
-      (opt.opt-pass-apply-func
-        2
-        state
-        (opt-successor-sink-test-function
-          "unchecked_break"
-          (irt.blocks
-            "entry:
-               %2 = load %1 : i64
-               branch %0, use, other
-             use:
-               %4 = add %2, 1 : i64
-               return %4
-             other:
-               return %5")))]
-    [silent : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-stage
+        "load_combine"
+        (opt.opt-pass-apply-func
+          2
+          state
+          (opt-successor-sink-test-function
+            "unasserted_break"
+            (irt.blocks
+              "entry:
+                 %2 = load %1 : i64
+                 branch %0, use, other
+               use:
+                 %4 = add %2, 1 : i64
+                 return %4
+               other:
+                 return %5"))))]
+    [stage-report : String (opt.opt-rewrite-ice-last)]
     [broken-gen : i64 broken.body-gen]
     [next (opt.opt-pass-successor-sink bases broken)]
-    [report : String (opt.opt-rewrite-ice-last)]
-    [_release : unit (opt.opt-rewrite-ice-capture! false)]
+    [report : String
+      (if (string.eq stage-report "")
+        (opt.opt-rewrite-ice-last)
+        stage-report)]
+    (opt.opt-rewrite-ice-capture! false)
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      ""
+      false)
     (test.assert-true
-      (and entry? (string.eq silent ""))
-      "the cluster's entry verifies and nothing checks the breaking pass")
-    (test.assert-true
-      (!= next.body-gen broken-gen)
-      "the next checked pass rewrites the broken function")
-    (test.assert-true
-      (string.eq
+      (and entry? (!= next.body-gen broken-gen))
+      "the cluster's entry verifies and the next asserted pass rewrites")
+    report))
+
+(test
+  a-stage-without-an-assert-is-named-on-a-rerun
+  (test.assert-string-eq
+    (opt-unasserted-break-report "")
+    "optimizer: internal error: pass `successor_sink` rewrote function `unasserted_break`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
+    "plain --verify-ir")
+  (test.assert-string-eq
+    (opt-unasserted-break-report "fold")
+    "optimizer: internal error: stage `load_combine` left function `unasserted_break` invalid: block other instruction 0: optimizer verify: use before definition"
+    "the rerun"))
+
+;; A break the inliner's own cleanup meets: its SSA construction gets a use of the
+;; undefined `%2`. The cleanup's callers suppress the stage check, so the report
+;; must not send anyone to a rerun that would say the same.
+(define (opt-inline-cleanup-break-report [dump-pass : String]) : String
+  (let
+    [session (cis.InternStructuralSessionHandle 0)]
+    [outer
+      (opt.compiler-opt-debug-enter!
+        session
+        false
+        (string.copy (& dump-pass))
+        true)]
+    [suppressed (opt.compiler-opt-debug-enter! session false dump-pass true)]
+    (set! suppressed.suppressed true)
+    (opt.compiler-opt-debug-leave! suppressed)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-inline-pre-cleanup-function
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      true
+      true
+      (&
+        (irt.func
+          "function @cleanup_break() -> i64 vars 3 {
+           entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             jump out
+           out:
+             %1 = add %0, %2 : i64
+             return %1
+           }")))
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (opt.compiler-opt-debug-leave! outer)
+      report)))
+
+(test
+  a-break-in-the-inliner-cleanup-gives-no-rerun-hint
+  (for [stage-check? (array false true)]
+    (test.assert-string-eq
+      (opt-inline-cleanup-break-report
+        (if stage-check?
+          "fold"
+          ""))
+      "optimizer: internal error: pass `ssa` rewrote function `cleanup_break`, which was already invalid when it reached the pass, so an earlier change is at fault (during the inliner's own cleanup, which the stage check does not see): optimizer verify: use before definition"
+      "plain and with a dump pass")))
+
+;; Outside the inliner the hint is for plain `--verify-ir` only: with the stage
+;; check on, a rerun would say the same.
+(test
+  the-rerun-hint-is-left-out-when-the-stage-check-is-on
+  (for [stage-check? (array false true)]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      (if stage-check?
+        "fold"
+        "")
+      true)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-verify-report!
+      false
+      "licm"
+      (& (opt-commit-test-function true))
+      "reason")
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq
         report
-        "optimizer: internal error: pass `successor_sink` rewrote function `unchecked_break`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition")
-      (str_cat.str-cat
-        "and its report stops the compile: "
-        (string.copy (& report))))))
+        (if (not stage-check?)
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): reason"
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: reason")
+        "hint")))
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    ""
+    false))
+
+(define (opt-stage-check-report [pass : String] [text : String]) : String
+  (opt.opt-rewrite-ice-capture! true)
+  (opt.compiler-opt-debug-observe-function!
+    (ast.ast-node-pool-reader-type-segment-bases)
+    pass
+    (& (irt.func text)))
+  (let
+    [report : String (opt.opt-rewrite-ice-last)]
+    (opt.opt-rewrite-ice-capture! false)
+    report))
+
+;; A second definition is fine before `ssa` and an error after it, until the
+;; next round starts.
+(test
+  the-stage-check-follows-ssa-form
+  (let
+    [once
+      "function @form() -> i64 vars 1 {\nentry:\n%0 = mov 1 : i64\nreturn %0\n}"]
+    [twice
+      "function @form() -> i64 vars 1 {\nentry:\n%0 = mov 1 : i64\n%0 = mov 2 : i64\nreturn %0\n}"]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      "none"
+      true)
+    (test.assert-string-eq
+      (opt-stage-check-report "rotation" (string.copy (& twice)))
+      ""
+      "before ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "ssa" (string.copy (& once)))
+      ""
+      "ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "gvn" (string.copy (& twice)))
+      "optimizer: internal error: stage `gvn` left function `form` invalid: optimizer verify: duplicate var definition"
+      "after ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "round_input" (string.copy (& twice)))
+      ""
+      "the next round")
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      ""
+      false)))
+
+(define (opt-store-owned-test-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @store_owned_erase(ptr=%0:u64, value=%1:(__tl_dyn-array i64)) -> i64 vars 2 {
+     entry:
+       store_owned %1 -> %0 : (__tl_dyn-array i64)
+       return 0
+     }"))
+
+(define (opt-counted-version-test-loop) : unit
+  (let
+    [func
+      (irt.func
+        "function @counted(n=%0:i64, len=%1:i64) -> i64 vars 12 {
+         entry:
+           jump loop
+         loop:
+           %6 = phi [0, entry], [%7, loop] : i64
+           bounds_check %6, %1 message \"counted_ok\"
+           %7 = add %6, 1 : i64
+           %8 = lt %7, %0 : i64
+           branch %8, loop, exit
+         exit:
+           return 0
+         }")]
+    (match (& func)
+      [(Function _ _ _ frame blocks _ _)
+        (opt.opt-function-addr-taken-install! frame blocks)])
+    (match (opt.opt-counted-version-function
+      (&mut (opt.opt-clone-spans-empty))
+      0
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
+      true
+      (&mut (opt.opt-use-cache-new))
+      func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-cfg-block-exists?
+            (opt.opt-function-blocks (& next))
+            (ir.compiler-ir-label "loop__bce_fast"))
+          "the counted loop gets its copy")])))
+
+;; `dead_phi` and `store_owned_erase` also run on a function SSA construction
+;; gave up on, which the full verifier always rejects. They must not report it.
+(test
+  passes-outside-ssa-do-not-assert
+  (let
+    [func
+      (irt.func
+        "function @multi_def(ptr=%0:u64, c=%1:bool) -> i64 vars 6 {
+         entry:
+           %2 = mov 1 : i64
+           branch %1, left, right
+         left:
+           %2 = mov 2 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %3 = phi [1, left], [2, right] : i64
+           store_owned %2 -> %0 : i64
+           return %2
+         }")]
+    (opt.opt-rewrite-ice-capture! true)
+    (let
+      [next
+        (opt.opt-store-owned-erase-function
+          false
+          (opt.opt-dead-phi-function false func))]
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq report "" "no report")
+      (test.assert-i64-eq
+        (opt.opt-blocks-instr-count (opt.opt-function-blocks (& next)))
+        7
+        "the dead phi is gone"))))
 
 ;; Production itself refuses a bad rewrite of a function with an unreachable
 ;; block. The check must not change that fallback, only report it.
@@ -90512,6 +91643,9 @@ return
       "generic loop-call driver actually rewrote"))
   (opt-c179-test-phi-pre-join-loop)
   (opt-identical-block-merge-test-jmp-blocks)
+  (opt-cast-hoist-function (opt-cast-hoist-multi-function))
+  (opt.opt-store-owned-erase-function true (opt-store-owned-test-function))
+  (opt-counted-version-test-loop)
   (opt.opt-verify-test-stop!)
   (let
     [expected : (Array String 54)
@@ -90579,7 +91713,7 @@ return
   ;; Every `opt-verify-assert!` label: a planted bad rewrite must raise an
   ;; internal error that blames the pass itself.
   (let
-    [reports : (Array String 30)
+    [reports : (Array String 34)
       (array
         "ice.ssa"
         "ice.bounds_narrow"
@@ -90608,6 +91742,10 @@ return
         "ice.loop_call"
         "ice.bounds_group"
         "ice.uniform_phi"
+        "ice.cast_hoist"
+        "ice.dead_phi"
+        "ice.store_owned_erase"
+        "ice.counted_version"
         "ice.phi_pre"
         "ice.bit_test"
         "ice.switch")]
@@ -92813,7 +93951,7 @@ i0.cont:
       (opt-cvp-range-test-render
         "function @switch_shared_def(tag=%0:i64) -> i64 vars 6 {
          entry:
-           switch %0 base 0 [0:c0, 1:c1, 2:def] default def
+           switch %0 base 0 [0:c0, 1:c1, 2:def] default def : i64
          c0:
            return 10
          c1:
@@ -94472,7 +95610,7 @@ i0.cont:
      extern @other/tl_oob_abort symbol \"unrelated\" : (-> never) abi c
      function @caller(x=%0:i64) -> i64 vars 4 {
      entry:
-       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok
+       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok : i64
      bounds:
        %1 = call left/tl_oob_abort() : never
      divide:
@@ -95984,7 +97122,8 @@ i0.cont:
                 (ir.compiler-ir-switch-case-seq-of
                   (__tl_make-array ir.CompilerIrSwitchCase 0)
                   0)
-                (ir.compiler-ir-label "def"))))
+                (ir.compiler-ir-label "def")
+                (ir.ir-type-pack (I64)))))
           (Block
             (ir.compiler-ir-label "def")
             (ir.compiler-ir-instr-seq1 (Return (Some (I64 0))))))
@@ -95994,7 +97133,7 @@ i0.cont:
       (irt.func
         "function @sw_gap(x=%0:i64) -> i64 vars 1 {
          entry:
-           switch %0 base 0 [0:a, 2:b] default d
+           switch %0 base 0 [0:a, 2:b] default d : i64
          a:
            return 1
          b:
@@ -96006,7 +97145,7 @@ i0.cont:
       (irt.func
         "function @sw_order(x=%0:i64) -> i64 vars 1 {
          entry:
-           switch %0 base 0 [1:a, 0:b] default d
+           switch %0 base 0 [1:a, 0:b] default d : i64
          a:
            return 1
          b:
@@ -96852,8 +97991,10 @@ i0.cont:
             (string.contains (& stripped-ir) "cast %1 : i32 to i64")
             "post-fixpoint pass removes redundant cast on surviving i32 load")
           (test.assert-true
-            (string.contains (& stripped-ir) "switch %1 base 0")
-            "surviving i32 load switches directly after post-fixpoint strip"))]))
+            (string.contains
+              (& stripped-ir)
+              "switch %1 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def : i32")
+            "surviving i32 load switches directly, as an i32, after post-fixpoint strip"))]))
   ;; 3. 64-bit u64 wrap-around chain [-2, -1, 0, 1] still forms a valid switch.
   (let
     [u64-fn : ir.CompilerIrFunction
@@ -97489,7 +98630,7 @@ i0.cont:
       (irt.func
         "function @merge_jmp(tag=%0:i64, x=%1:i64) -> i64 vars 12 {
          entry:
-           switch %0 base 0 [0:arm0, 1:arm1] default other
+           switch %0 base 0 [0:arm0, 1:arm1] default other : i64
          arm0:
            %2 = add %1, 7 : i64
            %3 = call @sink(%2) : i64
@@ -97531,7 +98672,7 @@ i0.cont:
       (irt.func
         "function @merge_ret(tag=%0:i64, x=%1:i64) -> i64 vars 12 {
          entry:
-           switch %0 base 0 [0:r0, 1:r1] default r2
+           switch %0 base 0 [0:r0, 1:r1] default r2 : i64
          r0:
            %2 = mul %1, 3 : i64
            %3 = add %2, 1 : i64
@@ -97662,7 +98803,7 @@ i0.cont:
       (irt.func
         "function @merge_fixpoint(tag=%0:i64, cond=%1:bool, x=%2:i64) -> i64 vars 16 {
          entry:
-           switch %0 base 0 [0:p0, 1:p1] default other
+           switch %0 base 0 [0:p0, 1:p1] default other : i64
          p0:
            %3 = call @touch(%2) : i64
            branch %1, t0, t1
@@ -99399,8 +100540,11 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [budget (opt.opt-inline-budget)]
                           [facts
                             (opt.opt-inline-context
+                              (&mut budget)
+                              1
                               big-caller-id
                               false
                               false
@@ -99422,7 +100566,6 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 0)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99450,8 +100593,11 @@ i0.cont:
                         (let
                           [sl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs sl-blocks)]
+                          [budget (opt.opt-inline-budget)]
                           [facts
                             (opt.opt-inline-context
+                              (&mut budget)
+                              1
                               big-caller-id
                               false
                               false
@@ -99496,8 +100642,11 @@ i0.cont:
                         (let
                           [bl-instrs : i64
                             (opt.opt-inline-multiblock-cost-instrs bl-blocks)]
+                          [budget (opt.opt-inline-budget)]
                           [facts
                             (opt.opt-inline-context
+                              (&mut budget)
+                              1
                               tiny-wrapper-id
                               false
                               false
@@ -99519,7 +100668,6 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-checked-literal-table-reset!)
                           (opt.opt-inline-static-set-program-instrs! 262144)
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
@@ -99531,7 +100679,6 @@ i0.cont:
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
           [(None) (test.assert-true false "tiny_wrapper slot missing")])
-        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99683,7 +100830,15 @@ i0.cont:
             (match (& (array-ref index.values cslot))
               [(Function _ _ _ _ cblocks _ _)
                 (let
-                  [facts (opt.opt-inline-context caller-id false false cblocks)]
+                  [budget (opt.opt-inline-budget)]
+                  [facts
+                    (opt.opt-inline-context
+                      (&mut budget)
+                      1
+                      caller-id
+                      false
+                      false
+                      cblocks)]
                   [site-ctx
                     (opt.OptInlineSpanSiteCtx
                       (&mut facts)
@@ -99696,7 +100851,6 @@ i0.cont:
                       0
                       false
                       cblocks)]
-                  (opt.opt-inline-checked-literal-table-reset!)
                   ;; 1) const_heavy (30 instrs, 8 const args): admitted at scale=0, refused at scale=4
                   (match (opt.opt-function-index-slot
                     (& index)
@@ -99904,7 +101058,6 @@ i0.cont:
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
           [(None) (test.assert-true false "caller slot missing")])
-        (opt.opt-inline-checked-literal-table-reset!)
         (opt.opt-inline-callee-summaries-reset!))]))
 
 (test
@@ -99970,7 +101123,6 @@ i0.cont:
                 (array-ref scc.scc-of 0)
                 (ir.compiler-source-spans-empty)
                 (& opt-test-representations))]
-            (opt.opt-inline-checked-literal-table-reset!)
             (opt.opt-inline-callee-summaries-reset!)
             (opt.opt-inline-checked-set-active! armed?)
             (match (match (& result)
@@ -102025,7 +103177,7 @@ i0.cont:
     [(Branch _ _ _) 12]
     [(TotalEnumBranch _ _ _) 13]
     [(Return _) 14]
-    [(Switch _ _ _ _) 15]
+    [(Switch _ _ _ _ _) 15]
     [(TotalEnumSwitch _ _ _ _ _) 16]
     [(Gep _ _ _ _) 17]
     [(BinOp _ _ _ _ _) 18]
@@ -102202,7 +103354,8 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 1
                 (ir.compiler-ir-switch-case-seq1 (Case 0 1))
-                2)
+                2
+                (ir.ir-type-pack (I64)))
               (ir.CompilerIrInstr.TotalEnumSwitch
                 (opt-reach-test-value only 0)
                 1
@@ -108792,7 +109945,12 @@ other:
         (__tl_make-array ir.CompilerIrInstr 1)]
       (set!
         (array-ref sw-slots 0)
-        (ir.CompilerIrInstr.Switch (ir.CompilerIrValue.Var 0) 0 cases 102))
+        (ir.CompilerIrInstr.Switch
+          (ir.CompilerIrValue.Var 0)
+          0
+          cases
+          102
+          (ir.ir-type-pack (I64))))
       (ir.compiler-ir-block-builder-push!
         (&mut blk-builder)
         (ir.CompilerIrBlock.Block 10 (ir.CompilerIrInstrSeq sw-slots 1)))
@@ -109290,7 +110448,8 @@ other:
          exit:
            return %13
          }")]
-    [chain-out : ir.CompilerIrFunction (opt.opt-dead-phi-function chain-fn)]
+    [chain-out : ir.CompilerIrFunction
+      (opt.opt-dead-phi-function true chain-fn)]
     [chain-blocks (opt.opt-function-blocks (& chain-out))]
     ;; 2) Non-prefix phis placed after non-phi instructions: dead phi %4 must be
     ;;    removed while live phi %5 and surrounding non-phi ops stay intact.
@@ -109308,7 +110467,19 @@ other:
             (irt.instr "%5 = phi [%3, entry] : i64")
             (irt.instr "return %5"))))]
     [non-prefix-out : ir.CompilerIrBlockList
-      (opt.opt-dead-phi-blocks non-prefix 8)]
+      (let
+        [func
+          (opt.opt-dead-phi-function
+            false
+            (Function
+              (opt-test-symbol "dead_phi_non_prefix")
+              (irt.params "x=%0:i64")
+              (I64)
+              8
+              non-prefix
+              Ordinary
+              false))]
+        (opt.opt-function-take-blocks! (&mut func)))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-out))))
       "multi-round dead-phi output must pass IR verification")
