@@ -5,7 +5,9 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import compiler_ast_types as ast)
 (import compiler_intern as ci)
+(import compiler_intern_state as cis)
 (import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
 (import compiler_optimize as opt)
@@ -169,3 +171,72 @@
     (test.assert-i64-eq seq-scale 4 "the summaries' own scan")
     (test.assert-i64-eq facts.icache-scale 4 "the program facts")
     (test.assert-i64-eq census.icache-scale 4 "the inliner's census")))
+
+;; What the pre-cleanup at -O2 leaves of a called helper in a program that also
+;; holds an object of `words` words. The program's size is `words` + 7.
+(define (frame-object-pre-cleaned-helper [words : i64]) : String
+  (let
+    [large : String
+      (str_cat.str-cat
+        "function @large(x=%0:i64) -> i64 vars "
+        (string.int->string (+ words 3))
+        " {
+         entry:
+           %"
+        (string.int->string (+ words 1))
+        " = alloc (Array i64 "
+        (string.int->string words)
+        ")
+           %"
+        (string.int->string (+ words 2))
+        " = addr_of %"
+        (string.int->string (+ words 1))
+        " storage "
+        (string.int->string words)
+        "
+           store_ptr %"
+        (string.int->string (+ words 2))
+        ", %0 : i64
+           return %0
+         }")]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (irt.func
+          "function @helper(x=%0:i64) -> i64 vars 4 {
+           entry:
+             %1 = alloc i64
+             %2 = addr_of %1 storage 1
+             store_ptr %2, %0 : i64
+             %3 = load %2 : i64
+             return %3
+           }")
+        (ir.compiler-ir-function-seq-prepend
+          (irt.func
+            "function @caller(x=%0:i64) -> i64 vars 2 {
+             entry:
+               %1 = call helper(%0) : i64
+               return %1
+             }")
+          (ir.compiler-ir-function-seq1 (irt.func large))))]
+    [cleaned : ir.CompilerIrFunctionSeq
+      (opt.opt-inline-pre-cleanup-program!
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        functions
+        2
+        (&mut (__tl_make-array bool 0)))]
+    (ir.compiler-ir-function-render
+      (cis.InternStructuralSessionHandle 0)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& (array-ref cleaned.slots 0)))))
+
+;; The pre-cleanup runs from 262144 instructions, each word of an object one.
+(test
+  frame-object-words-reach-the-pre-cleanup-floor
+  (ci.intern-reset!)
+  (test.assert-true
+    (string.contains (& (frame-object-pre-cleaned-helper 262136)) "alloc ")
+    "one word below the floor the helper keeps its object")
+  (test.assert-false
+    (string.contains (& (frame-object-pre-cleaned-helper 262137)) "alloc ")
+    "at the floor the helper loses it"))
