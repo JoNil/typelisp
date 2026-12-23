@@ -110907,14 +110907,14 @@
           (array-ref census.summaries slot)
           (opt-inline-callee-summary-compute census func converted? version))))))
 
-;; Borrow the frozen row. A lookup without a frozen slot computes into
-;; caller storage and still resolves the prepass refusal by symbol.
+;; Borrow the frozen row. Only a miss populates the caller's empty buffer,
+;; resolving the prepass refusal by symbol.
 (define (opt-inline-callee-summary-at
   [inputs : (& (OptInlineSpanInputs index row scc spans))]
   [slot : i64]
   [callee-name : i64]
   [callee : (& ir.CompilerIrFunction)]
-  [fallback : (&mut row OptInlineCalleeSummary)]) : (&
+  [fallback : (&mut row (__tl_dyn-array OptInlineCalleeSummary))]) : (&
     row
     OptInlineCalleeSummary)
   (if (opt-inline-callee-summary-slot-live? inputs.census slot)
@@ -110922,15 +110922,16 @@
     (begin
       (set!
         (deref fallback)
-        (opt-inline-callee-summary-compute
-          inputs.census
-          callee
-          (opt-inline-tailrec-converted-slot?
-            (& inputs.census.converted)
-            inputs.index
-            callee-name)
-          0))
-      (& (deref fallback)))))
+        (__tl_make-array
+          (opt-inline-callee-summary-compute
+            inputs.census
+            callee
+            (opt-inline-tailrec-converted-slot?
+              (& inputs.census.converted)
+              inputs.index
+              callee-name)
+            0)))
+      (& (array-ref fallback 0)))))
 
 (defstruct OptInlineCalleeCopies
   (name i64)
@@ -112226,14 +112227,14 @@
   [callee-ret : (& ast.AstType)]
   [ctx : (&mut (OptInlineSpanSiteCtx caller walk budget))]) : bool
   (let
-    [fallback (make-array OptInlineCalleeSummary 1)]
+    [fallback (__tl_make-array OptInlineCalleeSummary 0)]
     [summary
       (opt-inline-callee-summary-at
         (& inputs)
         slot
         callee-name
         callee
-        (&mut (array-ref fallback 0)))]
+        (&mut fallback))]
     [body-cost : i64 (opt-inline-single-block-cost-instrs cblocks)]
     (when
       (or
@@ -112824,14 +112825,14 @@
                 callee-name
                 refs
                 addr-taken?)]
-            [fallback (make-array OptInlineCalleeSummary 1)]
+            [fallback (__tl_make-array OptInlineCalleeSummary 0)]
             [summary
               (opt-inline-callee-summary-at
                 inputs
                 callee-slot
                 callee-name
                 callee
-                (&mut (array-ref fallback 0)))]
+                (&mut fallback))]
             [added-blocks : i64
               (+
                 summary.block-count
@@ -113538,14 +113539,14 @@
                   (unless
                     (opt-inline-current-site-cold? inputs.census facts blocks)
                     (let
-                      [fallback (make-array OptInlineCalleeSummary 1)]
+                      [fallback (__tl_make-array OptInlineCalleeSummary 0)]
                       [summary
                         (opt-inline-callee-summary-at
                           (& inputs)
                           slot
                           cname
                           callee
-                          (&mut (array-ref fallback 0)))]
+                          (&mut fallback))]
                       [np : i64 summary.param-count]
                       [refs : i64
                         (opt-inline-census-refcount-slot inputs.census slot)]

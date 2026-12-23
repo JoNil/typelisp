@@ -2145,17 +2145,38 @@
       [scc (opt.opt-scc-compute (& graph))]
       [spans (ir.compiler-source-spans-empty)]
       [inputs (opt.OptInlineSpanInputs (& a) (& outer) (& scc) (& spans))]
-      [fallback (make-array opt.OptInlineCalleeSummary 1)]
-      [row
-        (opt.opt-inline-callee-summary-at
-          (& inputs)
-          -1
-          left
-          (& (array-ref a.values 0))
-          (&mut (array-ref fallback 0)))]
-      (test.assert-true
-        (and row.tailrec-converted? (= row.name-id left) (= row.version 0))
-        "a missing slot recovers the original refusal by name"))
+      [callee (& (array-ref a.values 0))]
+      [fallback (__tl_make-array opt.OptInlineCalleeSummary 0)]
+      (let
+        [hit
+          (opt.opt-inline-callee-summary-at
+            (& inputs)
+            0
+            left
+            callee
+            (&mut fallback))]
+        (test.assert-true
+          (and hit.tailrec-converted? (= hit.name-id left))
+          "a frozen slot supplies the callee summary"))
+      (test.assert-i64-eq
+        (array-length fallback)
+        0
+        "a frozen hit needs no fallback")
+      (let
+        [miss
+          (opt.opt-inline-callee-summary-at
+            (& inputs)
+            -1
+            left
+            callee
+            (&mut fallback))]
+        (test.assert-true
+          (and miss.tailrec-converted? (= miss.name-id left) (= miss.version 0))
+          "a missing slot recovers the original refusal by name"))
+      (test.assert-i64-eq
+        (array-length fallback)
+        1
+        "a miss builds one fallback row"))
     (opt.opt-inline-callee-summaries-freeze! (&mut inner) (& b))
     (opt.opt-inline-callee-summary-refresh!
       scratch
