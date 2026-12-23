@@ -102598,6 +102598,8 @@
   (pinned (__tl_dyn-array bool))
   (refs (__tl_dyn-array OptInlineRefs))
   (addrtaken (__tl_dyn-array bool))
+  ;; Empty until propagation. A computed count of zero is meaningful.
+  (synth (__tl_dyn-array i64))
   (optimize-for-size bool))
 
 (defstruct OptSccResult
@@ -103251,108 +103253,60 @@
       (set! weight (* weight (opt-inline-census-depth-base))))
     weight))
 
-;; Per-block loop depth of the function currently being censused, indexed by
-;; block position: the natural-loop nesting the register allocator reads (see
-;; opt-inline-census-depths-build!). The estimate is only a weight: a wrong
-;; answer misprices a candidate, it cannot make an inline unsound.
-(define opt-inline-census-depth-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 64))
-(define opt-inline-census-depth-count : i64
-  0)
-(define opt-inline-census-depth-active? : bool
-  false)
+;; Each walk keeps its own depths until its blocks change or its scratch
+;; phase ends. Cache the acyclic fast path too, even for many sites.
+(defenum OptInlineDepths
+  (Pending)
+  (Flat)
+  (ByBlock (__tl_dyn-array i64)))
 
-;; The scratch outlives optimizer arena rewinds for the same reason the CFG
-;; label table does, so it grows in the IR label arena.
-(define (opt-inline-census-depth-reserve! [count : i64]) : unit
-  (if (<= count (array-length opt-inline-census-depth-slots))
-    unit
-    (let
-      [size : i64 (array-length opt-inline-census-depth-slots)]
-      (while (< size count)
-        (set! size (* size 2)))
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle (ir.compiler-ir-label-arena)))
-        (set! opt-inline-census-depth-slots (__tl_make-array i64 size))))))
-
-(define (opt-inline-census-depth-clear! [count : i64]) : unit
-  (for [i (iterator.range 0 count)]
-    (set! (array-ref opt-inline-census-depth-slots i) 0)))
-
-(define (opt-inline-census-depths-build-mode!
+(define (opt-inline-census-depths
   [blocks : (& ir.CompilerIrBlockList)]
-  [cyclic? : bool]) : unit
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    (set! opt-inline-census-depth-active? false)
-    (set! opt-inline-census-depth-count 0)
-    (unless
-      (or
-        (< count 2)
-        (and (not cyclic?) (opt-inline-tiny-predicate-acyclic? blocks)))
-      (opt-inline-census-depth-reserve! (+ count 1))
-      (opt-inline-census-depth-clear! (+ count 1))
-      ;; INL-16: the depths are the natural-loop nesting the allocator's
-      ;; own rounds read (compiler-reg-function-loop-depths: dominators
-      ;; and back edges), not a scan of back edges in BLOCK ORDER. Such a
-      ;; scan mis-nests a body whenever a rewrite reorders its blocks,
-      ;; which an inline does to every caller it lands in, and the
-      ;; measured tier's two sides would then be priced in different
-      ;; currencies exactly when the merged body's shape changed most.
-      (let
-        [depths : (__tl_dyn-array i64)
-          (reg.compiler-reg-function-loop-depths blocks)]
-        [limit : i64
-          (if (< (array-length depths) count)
-            (array-length depths)
-            count)]
-        [found : bool false]
-        (for [i (iterator.range 0 limit)]
-          (if (> (array-ref depths i) 0)
-            (set! found true)
-            unit)
-          (set!
-            (array-ref opt-inline-census-depth-slots i)
-            (array-ref depths i)))
-        (when
-          found
-          (set! opt-inline-census-depth-count count)
-          (set! opt-inline-census-depth-active? true))))))
+  [cyclic? : bool]) : OptInlineDepths
+  (if (or
+    (< (ir.compiler-ir-block-list-count blocks) 2)
+    (and (not cyclic?) (opt-inline-tiny-predicate-acyclic? blocks)))
+    (Flat)
+    ;; Rewrites reorder blocks. Use the allocator's natural loops, with
+    ;; exactly one depth per block in the same dense sequence.
+    (ByBlock (reg.compiler-reg-function-loop-depths blocks))))
 
-;; Install per-block depths for one function. A body with no loop at all -- the
-;; common case -- leaves the estimate inactive and every site weighs 1, so the
-;; walk never reads the array.
-(define (opt-inline-census-depths-build! [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (opt-inline-census-depths-build-mode! blocks false))
+(define (opt-inline-census-depth-at
+  [depths : (& OptInlineDepths)]
+  [position : i64]) : i64
+  (match depths
+    [(ByBlock slots)
+      (if (< (cast position : u64) (cast (array-length slots) : u64))
+        (array-ref slots position)
+        0)]
+    [_ 0]))
 
-(define (opt-inline-census-depth-at [position : i64]) : i64
-  (if (and
-    opt-inline-census-depth-active?
-    (< position opt-inline-census-depth-count))
-    (array-ref opt-inline-census-depth-slots position)
-    0))
+(define (opt-inline-census-site-depth!
+  [depths : (&mut OptInlineDepths)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [position : i64]) : i64
+  (match (& (deref depths))
+    [(Pending) (set! (deref depths) (opt-inline-census-depths blocks false))]
+    [_ unit])
+  (opt-inline-census-depth-at depths position))
 
 (define (opt-inline-census-note-ref!
   [row : (&mut OptInlineRefs)]
   [caller : i64]
-  [block-index : i64]) : unit
+  [depth : i64]) : unit
   (unless (= row.caller caller) (set! row.caller caller) (set! row.here 0))
   (+= row.here 1)
   (when (> row.here row.peak) (set! row.peak row.here))
   (+= row.total 1)
-  (+=
-    row.weighted
-    (opt-inline-census-depth-weight (opt-inline-census-depth-at block-index))))
+  (+= row.weighted (opt-inline-census-depth-weight depth)))
 
 (define (opt-inline-census-note-instr!
   [index : (& OptFunctionIndex)]
   [blocks : (& ir.CompilerIrBlockList)]
   [block-index : i64]
-  [depths-built? : (&mut bool)]
+  [depths : (&mut OptInlineDepths)]
   [caller : i64]
-  [refs : (&mut (__tl_dyn-array OptInlineRefs))]
-  [addrtakens : (&mut (__tl_dyn-array bool))]
+  [census : (&mut OptInlineCensus)]
   [uses : (&mut ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (set! uses.len 0)
@@ -103363,7 +103317,7 @@
         (match (opt-function-index-slot
           index
           (array-ref uses.slots position).id)
-          [(Some slot) (set! (array-ref addrtakens slot) true)]
+          [(Some slot) (set! (array-ref census.addrtaken slot) true)]
           [(None) unit])]
       [_ unit]))
   (let
@@ -103372,19 +103326,12 @@
       (>= callee 0)
       (match (opt-function-index-slot index callee)
         [(Some slot)
-          (unless
-            (deref depths-built?)
-            (opt-inline-census-depths-build! blocks)
-            (set! (deref depths-built?) true))
           (opt-inline-census-note-ref!
-            (&mut (array-ref refs slot))
+            (&mut (array-ref census.refs slot))
             caller
-            block-index)]
+            (opt-inline-census-site-depth! depths blocks block-index))]
         [(None) unit]))))
 
-;; `position` is the block's index in this function's block order, the same
-;; order opt-inline-census-depths-build! numbered. Each block installs its own
-;; site weight before its instructions are walked.
 (define (opt-inline-census-build [index : (& index OptFunctionIndex)]) : OptInlineCensus
   (let
     [count : i64 (opt-function-index-count index)]
@@ -103395,13 +103342,14 @@
         (__tl_make-array bool 0)
         (__tl_make-array OptInlineRefs count)
         (__tl_make-array bool count)
+        (__tl_make-array i64 0)
         false)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [i (iterator.range 0 count)]
       (match (opt-function-index-at-slot index i)
         [(Function _ _ _ _ blocks _ _)
           (let
-            [depths-built? : bool false]
+            [depths : OptInlineDepths (Pending)]
             (match blocks
               [(Array seq)
                 (for [b (iterator.range 0 seq.len)]
@@ -103412,10 +103360,9 @@
                           index
                           blocks
                           b
-                          (&mut depths-built?)
+                          (&mut depths)
                           i
-                          (&mut census.refs)
-                          (&mut census.addrtaken)
+                          (&mut census)
                           (&mut uses)
                           (ir.compiler-ir-instr-seq-borrow instrs ii)))]))]))]))
     census))
@@ -103728,10 +103675,8 @@
 ;; -- the entry, an address-taken function, a function nothing else calls -- and
 ;; 0 everywhere else, so an ordinary function's whole count is what reaches it.
 ;;
-;; The recurrence is the census's own count with the caller's count folded in,
-;; so it is never smaller than the census's: with every count at least one,
-;; `sum w(s) * synth(G) >= sum w(s)`, and that sum IS hotcount(F). No site that
-;; clears a frequency floor on the census reading fails to clear it on this one.
+;; Unseeded components with no incoming count stay at zero. That is a
+;; computed result, distinct from a walk using only the one-level census.
 ;;
 ;; THE ORDER IS THE CALL GRAPH'S OWN. opt-scc-compute condenses the graph into
 ;; SCCs bottom-up (Tarjan pops a callee's component first), so walking that
@@ -103771,51 +103716,21 @@
       (opt-inline-synth-cap)
       (* left right))))
 
-;; The counts, keyed by OptFunctionIndex dense slot. The scratch outlives
-;; optimizer arena rewinds for the same reason the census depth table does, so
-;; it grows in the IR label arena.
-(define opt-inline-synth-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 64))
-(define opt-inline-synth-count : i64
-  0)
-(define opt-inline-synth-active? : bool
-  false)
+(define (opt-inline-synth-ready? [census : (& OptInlineCensus)]) : bool
+  (> (array-length census.synth) 0))
 
-(define (opt-inline-synth-reserve! [count : i64]) : unit
-  (if (<= count (array-length opt-inline-synth-slots))
-    unit
-    (let
-      [size : i64 (array-length opt-inline-synth-slots)]
-      (while (< size count)
-        (set! size (* size 2)))
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle (ir.compiler-ir-label-arena)))
-        (set! opt-inline-synth-slots (__tl_make-array i64 size))))))
-
-(define (opt-inline-synth-at [slot : i64]) : i64
-  (if (and opt-inline-synth-active? (>= slot 0) (< slot opt-inline-synth-count))
-    (array-ref opt-inline-synth-slots slot)
+(define (opt-inline-synth-at [census : (& OptInlineCensus)] [slot : i64]) : i64
+  (if (< (cast slot : u64) (cast (array-length census.synth) : u64))
+    (array-ref census.synth slot)
     0))
 
 (define (opt-inline-synth-for-name
-  [index : (& index OptFunctionIndex)]
+  [index : (& OptFunctionIndex)]
+  [census : (& OptInlineCensus)]
   [name : i64]) : i64
-  (if (not opt-inline-synth-active?)
-    0
-    (match (opt-function-index-slot index name)
-      [(Some slot) (opt-inline-synth-at slot)]
-      [(None) 0])))
-
-;; Are the counts built? A walk entry that never built them -- a unit fixture
-;; driving one caller by hand -- reads the census's one-level count instead, so
-;; every such fixture keeps asserting what it asserted.
-(define (opt-inline-synth-ready?) : bool
-  opt-inline-synth-active?)
-
-(define (opt-inline-synth-reset!) : unit
-  (set! opt-inline-synth-active? false)
-  (set! opt-inline-synth-count 0))
+  (match (opt-function-index-slot index name)
+    [(Some slot) (opt-inline-synth-at census slot)]
+    [(None) 0]))
 
 ;; The callee of a direct call, or -1. Deliberately the same four instruction
 ;; forms opt-callgraph-instr reads, so a weighted edge exists exactly where the
@@ -103828,104 +103743,70 @@
     [(SpmdCall payload-box) (deref payload-box).callee]
     [_ (- 0 1)]))
 
-;; Credit one call site. `inside?` selects which half of the caller's edges this
-;; pass is for: the ones that stay inside its own SCC, or the ones that leave
-;; it.
+(defstruct OptInlineSynth
+  (:lifetimes index graph scc)
+  (index (& index OptFunctionIndex))
+  (graph (& graph OptCallGraph))
+  (scc-of (& scc (__tl_dyn-array i64)))
+  (counts (__tl_dyn-array i64)))
+
+;; Credit only edges within the component during its recursive rounds,
+;; then only edges leaving it on the final pass.
 (define (opt-inline-synth-push-site!
-  [index : (& index OptFunctionIndex)]
-  [scc-of : (& scc-of (__tl_dyn-array i64))]
+  [state : (&mut (OptInlineSynth index graph scc))]
   [caller-scc : i64]
   [inside? : bool]
   [amount : i64]
   [name : i64]) : unit
-  (if (< name 0)
-    unit
-    (match (opt-function-index-slot index name)
+  (when
+    (>= name 0)
+    (match (opt-function-index-slot state.index name)
       [(None) unit]
       [(Some slot)
-        (if (if inside?
-          (= (array-ref scc-of slot) caller-scc)
-          (not (= (array-ref scc-of slot) caller-scc)))
+        (when
+          (= inside? (= (array-ref state.scc-of slot) caller-scc))
           (set!
-            (array-ref opt-inline-synth-slots slot)
-            (opt-inline-synth-add
-              (array-ref opt-inline-synth-slots slot)
-              amount))
-          unit)])))
-
-(define (opt-inline-synth-push-instrs!
-  [index : (& index OptFunctionIndex)]
-  [scc-of : (& scc-of (__tl_dyn-array i64))]
-  [caller-scc : i64]
-  [inside? : bool]
-  [amount : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : unit
-  (let
-    [count : i64 instrs.len]
-    (for [i (iterator.range 0 count)]
-      (opt-inline-synth-push-site!
-        index
-        scc-of
-        caller-scc
-        inside?
-        amount
-        (opt-inline-synth-call-callee (& (array-ref instrs.slots i)))))))
-
-;; `position` is the block's index in the caller's block order, the same order
-;; opt-inline-census-depths-build! numbered, so each block credits its sites
-;; with the caller's count times its own depth weight.
-(define (opt-inline-synth-push-blocks!
-  [index : (& index OptFunctionIndex)]
-  [scc-of : (& scc-of (__tl_dyn-array i64))]
-  [caller-scc : i64]
-  [inside? : bool]
-  [synth : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [position : i64]) : unit
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block _ instrs)
-              (opt-inline-synth-push-instrs!
-                index
-                scc-of
-                caller-scc
-                inside?
-                (opt-inline-synth-mul
-                  synth
-                  (opt-inline-census-depth-weight
-                    (opt-inline-census-depth-at (+ position i))))
-                (& instrs))])))]))
+            (array-ref state.counts slot)
+            (opt-inline-synth-add (array-ref state.counts slot) amount)))])))
 
 (define (opt-inline-synth-push-function!
-  [index : (& index OptFunctionIndex)]
-  [graph : (& graph OptCallGraph)]
-  [scc-of : (& scc-of (__tl_dyn-array i64))]
+  [state : (&mut (OptInlineSynth index graph scc))]
   [slot : i64]
   [inside? : bool]) : unit
   (let
-    [synth : i64 (array-ref opt-inline-synth-slots slot)]
-    [caller-scc : i64 (array-ref scc-of slot)]
-    (if (or
-      (< synth 1)
-      (=
-        (opt-callgraph-row-start graph slot)
-        (opt-callgraph-row-end graph slot)))
-      unit
-      (match (& (array-ref index.values slot))
-        [(Function _ _ _ _ blocks _ _)
-          (opt-inline-census-depths-build! blocks)
-          (opt-inline-synth-push-blocks!
-            index
-            scc-of
-            caller-scc
-            inside?
-            synth
-            blocks
-            0)]))))
+    ;; All sites in a recursive caller use its count at the start of this visit.
+    [synth : i64 (array-ref state.counts slot)]
+    [caller-scc : i64 (array-ref state.scc-of slot)]
+    (when
+      (or
+        (< synth 1)
+        (=
+          (opt-callgraph-row-start state.graph slot)
+          (opt-callgraph-row-end state.graph slot)))
+      (return unit))
+    (let
+      [blocks
+        (opt-function-blocks (opt-function-index-at-slot state.index slot))]
+      [depths (opt-inline-census-depths blocks false)]
+      (match blocks
+        [(Array seq)
+          (for [bi (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block _ instrs)
+                (let
+                  [depth (opt-inline-census-depth-at (& depths) bi)]
+                  [amount
+                    (opt-inline-synth-mul
+                      synth
+                      (opt-inline-census-depth-weight depth))]
+                  (for [i (iterator.range 0 instrs.len)]
+                    (opt-inline-synth-push-site!
+                      state
+                      caller-scc
+                      inside?
+                      amount
+                      (opt-inline-synth-call-callee
+                        (ir.compiler-ir-instr-seq-borrow instrs i)))))]))]))))
 
 ;; Which functions some OTHER function calls. A self-edge does not count: a
 ;; recursive function whose only caller is itself has no entry the program can
@@ -103949,60 +103830,42 @@
   [index : (& index OptFunctionIndex)]
   [census : (& census OptInlineCensus)]
   [called? : bool]
-  [slot : i64]
-  [root-weight : i64]) : i64
+  [slot : i64]) : i64
   (match (& (array-ref index.values slot))
     [(Function name _ _ _ _ _ _)
       (if (or
         (not called?)
         (string.eq (ir.compiler-ir-symbol-text name) "main")
         (opt-inline-census-address-taken-slot? census slot))
-        root-weight
+        1
         0)]))
 
 (define opt-inline-library-mode? : bool
   false)
 
-(define (opt-inline-synth-seed!
-  [index : (& index OptFunctionIndex)]
-  [census : (& census OptInlineCensus)]
-  [graph : (& graph OptCallGraph)]
-  [count : i64]) : unit
-  (let
-    [called : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    (opt-inline-synth-mark-called! graph (&mut called))
-    (for [slot (iterator.range 0 count)]
-      (set!
-        (array-ref opt-inline-synth-slots slot)
-        (opt-inline-synth-base index census (array-ref called slot) slot 1)))))
-
 ;; One SCC, top-down.
 (define (opt-inline-synth-group!
-  [index : (& index OptFunctionIndex)]
-  [graph : (& graph OptCallGraph)]
-  [scc-of : (& scc-of (__tl_dyn-array i64))]
-  [slot-order : (& slot-order (__tl_dyn-array i64))]
+  [state : (&mut (OptInlineSynth index graph scc))]
+  [slot-order : (& (__tl_dyn-array i64))]
   [start : i64]
-  [end : i64]
-  [recursive? : bool]) : unit
+  [end : i64]) : unit
   (let
-    [rounds : i64
+    [first (array-ref slot-order start)]
+    [recursive?
+      (or (> (- end start) 1) (opt-callgraph-has-edge? state.graph first first))]
+    [rounds
       (if recursive?
         (opt-inline-synth-rounds)
         0)]
     (for [round (iterator.range 0 rounds)]
       (for [position (iterator.range start end)]
         (opt-inline-synth-push-function!
-          index
-          graph
-          scc-of
+          state
           (array-ref slot-order position)
           true)))
     (for [position (iterator.range start end)]
       (opt-inline-synth-push-function!
-        index
-        graph
-        scc-of
+        state
         (array-ref slot-order position)
         false))))
 
@@ -104011,45 +103874,34 @@
 ;; the groups are contiguous and walking them from the last one back is the
 ;; top-down order the propagation needs.
 (define (opt-inline-synth-build!
-  [index : (& index OptFunctionIndex)]
-  [census : (& census OptInlineCensus)]
-  [graph : (& graph OptCallGraph)]
-  [scc-result : (& scc-result OptSccResult)]
+  [index : (& OptFunctionIndex)]
+  [census : (&mut OptInlineCensus)]
+  [graph : (& OptCallGraph)]
+  [scc-result : (& OptSccResult)]
   [slot-order : (& (__tl_dyn-array i64))]) : unit
   (let
-    [count : i64 (opt-function-index-count index)]
+    [count (opt-function-index-count index)]
     [scc-of (& scc-result.scc-of)]
-    [end : i64 count]
-    [start : i64 0]
-    [group-scc : i64 0]
-    (opt-inline-synth-reset!)
-    (unless
-      (< count 1)
-      (opt-inline-synth-reserve! count)
-      (opt-inline-synth-seed! index census graph count)
-      (set! opt-inline-synth-count count)
-      (set! opt-inline-synth-active? true)
-      (while (> end 0)
-        (set! start (- end 1))
-        (set! group-scc (array-ref scc-of (array-ref slot-order start)))
+    [state (OptInlineSynth index graph scc-of (__tl_make-array i64 count))]
+    [called (__tl_make-array bool count)]
+    [end count]
+    (opt-inline-synth-mark-called! graph (&mut called))
+    (for [slot (iterator.range 0 count)]
+      (set!
+        (array-ref state.counts slot)
+        (opt-inline-synth-base index census (array-ref called slot) slot)))
+    (while (> end 0)
+      (let
+        [start (- end 1)]
+        [group-scc (array-ref scc-of (array-ref slot-order start))]
         (while (and
           (> start 0)
           (= (array-ref scc-of (array-ref slot-order (- start 1))) group-scc))
           (-= start 1))
-        (opt-inline-synth-group!
-          index
-          graph
-          scc-of
-          slot-order
-          start
-          end
-          (or
-            (> (- end start) 1)
-            (opt-callgraph-has-edge?
-              graph
-              (array-ref slot-order start)
-              (array-ref slot-order start))))
-        (set! end start)))))
+        (opt-inline-synth-group! (&mut state) slot-order start end)
+        (set! end start)))
+    ;; Built in the inline stage arena, before per-caller scratch rewinds.
+    (set! census.synth state.counts)))
 
 ;; Devirtualize syntactically known function values before program-level
 ;; inlining, so the existing direct-call inliner can see them. A typed local
@@ -108292,7 +108144,7 @@
 ;;     a hot fast-path prologue for a cold conditional helper like `grow!`), or
 ;;   - the caller is cold (synthetic entry count <= 1, never reached from a loop).
 (define (opt-inline-sole-call-cyclic-absorb-ok?
-  [index : (& OptFunctionIndex)]
+  [inputs : (& (OptInlineSpanInputs index census scc-result source-spans))]
   [facts : (&mut (OptInlineContext budget))]
   [ctx : (& (OptInlineAdmitCtx caller))]
   [staging : (& staging OptInlineArgStaging)]
@@ -108314,8 +108166,10 @@
     (or
       (= facts.site.label facts.entry-label)
       (and
-        (opt-inline-synth-ready?)
-        (<= (opt-inline-synth-for-name index facts.site.name) 1)))
+        (opt-inline-synth-ready? inputs.census)
+        (<=
+          (opt-inline-synth-for-name inputs.index inputs.census facts.site.name)
+          1)))
     (opt-inline-blocks-call-free? blocks)
     (not (opt-inline-bounds-loop-site-in-loop? facts ctx.caller-body))
     (opt-inline-caller-loop-free? facts ctx.caller-body)
@@ -108332,7 +108186,7 @@
 ;; `opt-inline-checked-fixed-work-caller?`) keep their `sret` call boundaries
 ;; so fixed-work/stack-scrub contracts remain intact.
 (define (opt-inline-single-site-absorb-ok?
-  [index : (& OptFunctionIndex)]
+  [inputs : (& (OptInlineSpanInputs index census scc-result source-spans))]
   [facts : (&mut (OptInlineContext budget))]
   [ctx : (& (OptInlineAdmitCtx caller))]
   [staging : (& staging OptInlineArgStaging)]
@@ -108356,7 +108210,7 @@
           ctx.caller-body
           ctx.shallow-loop-ok?
           blocks))
-      (opt-inline-sole-call-cyclic-absorb-ok? index facts ctx staging blocks)
+      (opt-inline-sole-call-cyclic-absorb-ok? inputs facts ctx staging blocks)
       (and
         (opt-inline-single-site-arity-ok?
           facts
@@ -110368,8 +110222,8 @@
             [loop-instrs : i64
               (if (or acyclic? (not static-eligible-size?))
                 0
-                (begin
-                  (opt-inline-census-depths-build-mode! blocks true)
+                (let
+                  [depths (opt-inline-census-depths blocks true)]
                   (match blocks
                     [(Array seq)
                       (let
@@ -110377,7 +110231,7 @@
                         [prev-d : i64 0]
                         (for [bi (iterator.range 0 block-count)]
                           (let
-                            [d : i64 (opt-inline-census-depth-at bi)]
+                            [d : i64 (opt-inline-census-depth-at (& depths) bi)]
                             (when (> d max-loop-depth) (set! max-loop-depth d))
                             (when (and (> d prev-d) (> d 0)) (+= loop-count 1))
                             (set! prev-d d)
@@ -110385,7 +110239,7 @@
                               (> d 0)
                               (match (ir.compiler-ir-block-seq-borrow seq bi)
                                 [(Block _ iseq)
-                                  (+= lacc (opt-inline-cost-instrs (& iseq)))]))))
+                                  (+= lacc (opt-inline-cost-instrs iseq))]))))
                         lacc)])))]
             [live : OptInlineCallerLivePressure
               (if static-eligible-size?
@@ -111189,8 +111043,8 @@
   [caller-name : i64]
   [index : (& index OptFunctionIndex)]
   [census : (& census OptInlineCensus)]) : i64
-  (if (opt-inline-synth-ready?)
-    (opt-inline-synth-for-name index caller-name)
+  (if (opt-inline-synth-ready? census)
+    (opt-inline-synth-for-name index census caller-name)
     (opt-inline-census-hot-refcount index census caller-name)))
 
 ;; The COMPOSITE frequency of a site: how often the caller runs, times the depth
@@ -112504,7 +112358,7 @@
   (if (or
     (<= ctx.refs (opt-inline-dup-max-refcount))
     (not facts.ready?)
-    (not (opt-inline-synth-ready?)))
+    (not (opt-inline-synth-ready? census)))
     true
     (let
       [growth : i64
@@ -112541,14 +112395,15 @@
   [tail-site? : bool]
   [site-ctx : (&mut (OptInlineSpanSiteCtx caller walk budget))]
   [site-pos : i64]
-  [census : (& census OptInlineCensus)]
-  [index : (& index OptFunctionIndex)]) : OptInlineMaybeSitePlan
+  [inputs : (& (OptInlineSpanInputs index census scc-result source-spans))]) : OptInlineMaybeSitePlan
   (match callee
     [(Function callee-name cparams _ cvars cblocks _ _)
       (let
         [np : i64 (opt-inline-param-count cparams)]
         (if (opt-inline-arity-ok? cargs np)
           (let
+            [index inputs.index]
+            [census inputs.census]
             [caller-name site-ctx.facts.site.name]
             [refs : i64 (opt-inline-census-refcount-slot census callee-slot)]
             [addr-taken? : bool
@@ -112741,7 +112596,7 @@
               (or
                 hot?
                 (opt-inline-single-site-absorb-ok?
-                  index
+                  inputs
                   site-ctx.facts
                   (& admit)
                   (& staging)
@@ -112984,7 +112839,7 @@
   (caller-instrs i64)
   (caller-scc i64)
   (caller-tailrec? bool)
-  (depths-ready? bool)
+  (depths OptInlineDepths)
   (live OptInlineCallerLivePressure)
   (cands (__tl_dyn-array OptInlineStaticCandidate))
   (cand-cap i64)
@@ -113235,8 +113090,7 @@
                 tail-site?
                 (&mut site-ctx)
                 pos
-                inputs.census
-                inputs.index)
+                (& inputs))
                 [(SitePlan plan)
                   ;; Band claims this site: mirror band fuel, skip residual pool.
                   (set! (array-ref block-mb bi) true)
@@ -113320,12 +113174,12 @@
                                 summary.acyclic?
                                 (<= summary.non-trap-call-count 1)
                                 (<= summary.instr-count 64)))
-                            (unless
-                              st.depths-ready?
-                              (opt-inline-census-depths-build! blocks)
-                              (set! st.depths-ready? true))
                             (let
-                              [site-depth : i64 (opt-inline-census-depth-at bi)]
+                              [site-depth : i64
+                                (opt-inline-census-site-depth!
+                                  (&mut st.depths)
+                                  blocks
+                                  bi)]
                               [site-weight : i64
                                 (opt-inline-census-depth-weight site-depth)]
                               [frequency : i64
@@ -113726,7 +113580,7 @@
         (- 0 1)
         caller-scc
         (opt-inline-tailrec-converted-slot? inputs.index facts.site.name)
-        false
+        (Pending)
         (opt-inline-caller-live-pressure-empty)
         (__tl_make-array OptInlineStaticCandidate 0)
         0
@@ -114016,8 +113870,7 @@
           tail-site?
           ctx
           call-pos
-          inputs.census
-          inputs.index)
+          (& inputs))
           [(NoSitePlan) (NoSpanBlockRewrite out-spans)]
           [(SitePlan plan)
             (match (opt-inline-walk-instr-seq-with-spans-from
@@ -115637,7 +115490,9 @@
         (<= r.total (opt-inline-dup-max-refcount))
         (= r.here r.total)
         (>= r.weighted (* r.total (opt-inline-census-depth-base)))
-        (>= (opt-inline-synth-at r.caller) (opt-inline-census-depth-base))
+        (>=
+          (opt-inline-synth-at census r.caller)
+          (opt-inline-census-depth-base))
         (or
           (>= sret 0)
           (and
@@ -116075,7 +115930,7 @@
                                   (opt_level.opt-level-speed? level)
                                   (opt-inline-synth-build!
                                     index
-                                    census
+                                    (&mut census)
                                     graph
                                     scc-result
                                     (& slot-order)))]
@@ -116104,7 +115959,6 @@
                                 (set!
                                   (array-ref opt-inline-program-cold-callees 0)
                                   (opt_i64_i64_map.with-capacity 0)))
-                              (opt-inline-synth-reset!)
                               (opt-inline-owned-state-reset! true)
                               (opt-pure-call-inline-memory-reset!)
                               (opt-inline-callee-summaries-reset!)
@@ -127999,7 +127853,7 @@
             [_rebind-inline-globals : unit
               (opt-inline-owned-state-reset! false)]
             ;; At levels 2 and s the walk has placed every surviving body in the
-            ;; optimizer-input arena and reset its callee summaries, synth,
+            ;; optimizer-input arena and reset its callee summaries,
             ;; owned-state and pure-call tables on the way out. The prune
             ;; and the carry below read only those placed bodies and the
             ;; driver's globals, externs and spans, which live outside the

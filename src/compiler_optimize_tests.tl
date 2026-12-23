@@ -26111,65 +26111,60 @@ tailcall pos_other() : i64"))]
           (opt-inline-synth-leaf-function (opt-test-symbol "synth_taken"))
           (ir.compiler-ir-function-seq-empty))))))
 
-;; Build the counts for one program and report the count of one function by
-;; name. `mode` selects which reading is wanted: the synthetic count, or the
-;; census's one-level hot reference count over the same program.
-(define (opt-inline-synth-count-of
-  [functions : ir.CompilerIrFunctionSeq]
-  [name : i64]
-  [hot? : bool]) : i64
+(define (opt-test-inline-synth-build!
+  [index : (& opt.OptFunctionIndex)]
+  [census : (&mut opt.OptInlineCensus)]) : unit
   (let
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [graph : opt.OptCallGraph (opt.opt-callgraph-build index)]
-    [scc-result : opt.OptSccResult (opt.opt-scc-compute graph)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
+    [graph (opt.opt-callgraph-build index)]
+    [scc-result (opt.opt-scc-compute (& graph))]
     [order
       (opt.opt-inline-slot-order-canonical
         index
-        scc-result
+        (& scc-result)
         (&mut census.pinned))]
-    [_build : unit
-      (opt.opt-inline-synth-build! index census graph scc-result (& order))]
-    [out : i64
-      (if hot?
-        (opt.opt-inline-census-hot-refcount index census name)
-        (opt.opt-inline-synth-for-name index name))]
-    [_reset : unit (opt.opt-inline-synth-reset!)]
-    out))
+    (opt.opt-inline-synth-build!
+      index
+      census
+      (& graph)
+      (& scc-result)
+      (& order))))
+
+(define (opt-inline-synth-count-of
+  [functions : ir.CompilerIrFunctionSeq]
+  [name : i64]) : i64
+  (let
+    [index (opt.opt-function-index-build functions)]
+    [census (opt.opt-inline-census-build (& index))]
+    (opt-test-inline-synth-build! (& index) (&mut census))
+    (opt.opt-inline-synth-for-name (& index) (& census) name)))
 
 ;; THE CHAIN. One census weight is what the tier's frequency floor asks for, and
 ;; the wrapper two levels below the loop delivers it on the propagated count
 ;; while the census's own count for the same function is one.
 (define (compiler-optimize-inline-synth-chain-ok?) : bool
   (let
-    [weight : i64 (opt.opt-inline-census-depth-weight 1)]
-    [wrap-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_wrap")
-        false)]
-    [wrap-hot : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_wrap")
-        true)]
-    [mid-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_mid")
-        false)]
-    [leaf-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_leaf")
-        false)]
-    [outer-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_outer")
-        false)]
-    ;; and the counts are gone once the pass that built them is over
-    [after-reset : i64 (opt.opt-inline-synth-at 0)]
+    [index (opt.opt-function-index-build (opt-inline-synth-chain-program))]
+    [census (opt.opt-inline-census-build (& index))]
+    [_build (opt-test-inline-synth-build! (& index) (&mut census))]
+    [weight (opt.opt-inline-census-depth-weight 1)]
+    [wrap (opt-test-symbol "synth_wrap")]
+    [wrap-synth (opt.opt-inline-synth-for-name (& index) (& census) wrap)]
+    [wrap-hot (opt.opt-inline-census-hot-refcount (& index) (& census) wrap)]
+    [mid-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_mid"))]
+    [leaf-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_leaf"))]
+    [outer-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_outer"))]
     (and
       (> weight 1)
       ;; the entry is reached once; the loop holder is reached once from it
@@ -26182,9 +26177,103 @@ tailcall pos_other() : i64"))]
       ;; count calls cold
       (>= wrap-synth (opt.opt-inline-checked-min-frequency))
       (= wrap-hot 1)
-      (< wrap-hot (opt.opt-inline-checked-min-frequency))
-      (= after-reset 0)
-      (not (opt.opt-inline-synth-ready?)))))
+      (< wrap-hot (opt.opt-inline-checked-min-frequency)))))
+
+(test
+  inline-synth-census-isolation
+  (let
+    [outer (opt.opt-function-index-build (opt-inline-synth-chain-program))]
+    [live (opt.opt-inline-census-build (& outer))]
+    [wrap (opt-test-symbol "synth_wrap")]
+    [count (opt.opt-function-index-count (& outer))]
+    [scratch (arena.make)]
+    [phase (arena.phase scratch)]
+    [leaf (opt-test-symbol "synth_leaf")]
+    (opt-test-inline-synth-build! (& outer) (&mut live))
+    (match (irt.program
+      "function @synth_b() -> i64 vars 2 {
+         entry:
+           %0 = call synth_a() : i64
+           %1 = call synth_leaf() : i64
+           return %1
+         }
+         function @synth_a() -> i64 vars 1 {
+         entry:
+           %0 = call synth_b() : i64
+           return %0
+         }
+         function @main() -> i64 vars 1 {
+         entry:
+           %0 = call synth_a() : i64
+           return %0
+         }
+         function @synth_leaf() -> i64 vars 0 {
+         entry:
+           return 0
+         }
+         function @synth_wrap() -> i64 vars 1 {
+         entry:
+           %0 = call synth_dead() : i64
+           return %0
+         }
+         function @synth_dead() -> i64 vars 1 {
+         entry:
+           %0 = call synth_wrap() : i64
+           return %0
+         }")
+      [(Program _ functions _ _)
+        (in-arena
+          scratch
+          (let
+            [index (opt.opt-function-index-build functions)]
+            [census (opt.opt-inline-census-build (& index))]
+            (test.assert-true
+              (not (opt.opt-inline-synth-ready? (& census)))
+              "another program's counts do not arm this census")
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& index) (& census))
+              1
+              "before propagation the caller uses its own weighted references")
+            (opt-test-inline-synth-build! (& index) (&mut census))
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& index) (& census))
+              0
+              "a closed unseeded component has a real zero count")
+            ;; Canonical a,b rounds take (1,0) to (2,1) and then (5,3).
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-at (& census) 0)
+              3
+              "the first slot is b even though a propagates first")
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-at (& census) 1)
+              5
+              "a receives both recursive rounds")
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-for-name (& index) (& census) leaf)
+              3
+              "b pushes outside its component only once")
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& outer) (& live))
+              8
+              "two live censuses resolve the same name independently")))])
+    (arena.rewind-safe! phase)
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-at (& live) (- count 1))
+      8
+      "the final slot survives the other walk's rewind")
+    (test.assert-i64-eq (opt.opt-inline-synth-at (& live) -1) 0 "negative slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-at (& live) count)
+      0
+      "past the last slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-for-name
+        (& outer)
+        (& live)
+        (opt-test-symbol "synth_dead"))
+      0
+      "absent names have no count")))
 
 ;; THE RECURSIVE COMPONENT. Its members push to each other for a bounded number
 ;; of rounds, so a self-recursive loop holder reads hotter than the one call
@@ -26195,17 +26284,15 @@ tailcall pos_other() : i64"))]
     [rec-first : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-recursive-program)
-        (opt-test-symbol "synth_rec")
-        false)]
+        (opt-test-symbol "synth_rec"))]
     [rec-again : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-recursive-program)
-        (opt-test-symbol "synth_rec")
-        false)]
+        (opt-test-symbol "synth_rec"))]
     [cap : i64 (opt.opt-inline-synth-cap)]
     (and
       ;; one entry call, plus its own loop's repetition
-      (> rec-first weight)
+      (= rec-first (* (+ 1 weight) (+ 1 weight)))
       (<= rec-first cap)
       ;; deterministic: the same program gives the same counts
       (= rec-first rec-again)
@@ -26229,13 +26316,11 @@ tailcall pos_other() : i64"))]
     [plain : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-address-program)
-        (opt-test-symbol "synth_plain")
-        false)]
+        (opt-test-symbol "synth_plain"))]
     [taken : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-address-program)
-        (opt-test-symbol "synth_taken")
-        false)]
+        (opt-test-symbol "synth_taken"))]
     (and
       (= plain weight)
       ;; the same site weight, one call level further down, plus the base
@@ -28415,15 +28500,67 @@ tailcall pos_other() : i64"))]
        return"))
 
 (define (compiler-optimize-inline-depth-multiple-latches-ok?) : bool
-  (opt.opt-inline-census-depths-build!
-    (& (opt-inline-depth-multi-latch-blocks)))
-  (and
-    (= (opt.opt-inline-census-depth-at 0) 0)
-    (= (opt.opt-inline-census-depth-at 1) 1)
-    (= (opt.opt-inline-census-depth-at 2) 1)
-    (= (opt.opt-inline-census-depth-at 3) 1)
-    (= (opt.opt-inline-census-depth-at 4) 1)
-    (= (opt.opt-inline-census-depth-at 5) 0)))
+  (let
+    [blocks (opt-inline-depth-multi-latch-blocks)]
+    [depths (opt.opt-inline-census-depths (& blocks) false)]
+    (and
+      (= (opt.opt-inline-census-depth-at (& depths) 0) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) 1) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 2) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 3) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 4) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 5) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) 6) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) -1) 0))))
+
+(test
+  inline-census-depth-isolation
+  (let
+    [nested
+      (opt-inline-depth-nested-caller-blocks (opt-test-symbol "depth_leaf"))]
+    [depths : opt.OptInlineDepths (Pending)]
+    [blocks (irt.blocks "entry:
+       jump exit
+     exit:
+       return")]
+    [scratch (arena.make)]
+    (test.assert-i64-eq
+      (opt.opt-inline-census-site-depth! (&mut depths) (& nested) 4)
+      2
+      "inner body has two natural loops")
+    (in-arena
+      scratch
+      (let
+        [flat : opt.OptInlineDepths (Pending)]
+        (test.assert-i64-eq
+          (opt.opt-inline-census-site-depth! (&mut flat) (& blocks) 1)
+          0
+          "acyclic sites use unit weight")
+        (test.assert-true
+          (match (& flat)
+            [(Flat) true]
+            [_ false])
+          "the walk remembers the acyclic fast path")
+        (test.assert-i64-eq
+          (opt.opt-inline-census-depth-at (& depths) 4)
+          2
+          "the acyclic walk leaves nested depths intact")))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq
+      (opt.opt-inline-census-site-depth! (&mut depths) (& nested) 1)
+      1
+      "outer header survives scratch release")
+    (test.assert-true
+      (match (opt.opt-inline-census-depths
+        (& (irt.blocks "entry:\n  jump entry"))
+        true)
+        [(Flat) true]
+        [_ false])
+      "single-block bodies skip depth analysis even with a known cycle")
+    (test.assert-i64-eq
+      (opt.opt-inline-census-depth-weight 3)
+      64
+      "weight saturates at depth two")))
 
 ;; --- branch-chain classifiers ------------------------------------------------
 ;;
