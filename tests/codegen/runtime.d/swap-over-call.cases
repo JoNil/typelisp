@@ -1,0 +1,305 @@
+# A loop variable that only another variable's swap reads on the next trip must
+# survive a call in between (#12675). The register allocator parks such a value
+# in a caller-saved register and saves it around the call. It dropped the reload
+# when a phi above the reading one defines the same value, as the phis of a swap
+# do, and safe code then read or followed whatever the call left behind.
+target -
+opt 0 1 2 s
+
+file values.tl
+(import stdlib.io)
+
+(define (g [x : i64])
+  (:cold) : i64
+  (+ x 1))
+
+(define (h [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64])
+  (:cold) : i64
+  (% (+ (* a b) (+ (* c d) (+ (* e f) (* (+ a c) (+ b (* d e)))))) 101))
+
+(defmacro (swap! [a : Expr] [b : Expr]) : Expr
+  `(let
+    [z ,a]
+    (set! ,a ,b)
+    (set! ,b z)))
+
+(define (swap-arm-call [a : i64]) : i64
+  (let
+    [x0 : i64 (g 96)]
+    [x1 : i64 (+ a 34)]
+    [x3 : i64 (+ a 56)]
+    [x4 : i64 (g 85)]
+    [x5 : i64 (g 34)]
+    [x7 : i64 (+ a 3)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i 5)
+      (swap! x3 x0)
+      (swap! x7 x1)
+      (when (= (% i 2) 1) (set! s (+ s (h i i i i i i))))
+      (swap! x5 x0)
+      (set! s (+ (* s 7) x1))
+      (set! i (+ i 1)))
+    (* 3 x3)))
+
+(define (swap-self-call [a : i64] [k : i64] [d : i64]) : i64
+  (let
+    [x0 : i64 (+ a 85)]
+    [x1 : i64 (+ a 13)]
+    [x2 : i64 (+ a 77)]
+    [x3 : i64 (g 2)]
+    [x4 : i64 (g 86)]
+    [x5 : i64 (g 93)]
+    [x7 : i64 (+ a 37)]
+    [x8 : i64 (g 14)]
+    [x9 : i64 (g 50)]
+    [x10 : i64 (+ a 77)]
+    [x11 : i64 (+ a 28)]
+    [x12 : i64 (+ a 99)]
+    [x13 : i64 (+ a 91)]
+    [x14 : i64 (+ a 15)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i 4)
+      (when (> d 0) (set! s (+ s (swap-self-call x7 k (- d 1)))))
+      (swap! x8 x13)
+      (swap! x5 x10)
+      (set! i (+ i 1)))
+    (+
+      (+ x2 (+ (* 3 x9) (+ (* 5 x12) (+ (* 7 x5) (* 11 x4)))))
+      (+
+        (+ (* 13 x8) (+ (* 17 x11) (+ (* 19 x14) (* 23 x1))))
+        (+ (* 29 x0) (+ (* 31 x13) (% s 1009)))))))
+
+;; Three values move around in a cycle.
+(define (rotate-three [a : i64]) : i64
+  (let
+    [x0 : i64 (+ a 1)]
+    [x1 : i64 (+ a 34)]
+    [x2 : i64 (+ a 77)]
+    [x3 : i64 (+ a 56)]
+    [x4 : i64 (g 85)]
+    [x5 : i64 (g 34)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i 7)
+      (let
+        [z x0]
+        (set! x0 x1)
+        (set! x1 x2)
+        (set! x2 z))
+      (let
+        [z x3]
+        (set! x3 x4)
+        (set! x4 x5)
+        (set! x5 z))
+      (when (= (% i 2) 1) (set! s (+ s (h i i i i i i))))
+      (set! i (+ i 1)))
+    (+
+      s
+      (+
+        (* 3 x0)
+        (+ (* 5 x1) (+ (* 7 x2) (+ (* 11 x3) (+ (* 13 x4) (* 17 x5)))))))))
+
+;; Only one arm swaps, and the other one calls.
+(define (swap-one-arm [a : i64]) : i64
+  (let
+    [x0 : i64 (g 96)]
+    [x1 : i64 (+ a 34)]
+    [x2 : i64 (+ a 77)]
+    [x3 : i64 (+ a 56)]
+    [x4 : i64 (g 85)]
+    [x5 : i64 (g 34)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i 9)
+      (if (= (% i 3) 1)
+        (set! s (+ s (h i i i i i i)))
+        (begin
+          (swap! x0 x1)
+          (swap! x2 x3)
+          (swap! x4 x5)))
+      (set! i (+ i 1)))
+    (+
+      s
+      (+
+        (* 3 x0)
+        (+ (* 5 x1) (+ (* 7 x2) (+ (* 11 x3) (+ (* 13 x4) (* 17 x5)))))))))
+
+(define (swap-indirect-call [a : i64] [f : (-> i64 i64)]) : i64
+  (let
+    [x0 : i64 (g 96)]
+    [x1 : i64 (+ a 34)]
+    [x2 : i64 (+ a 77)]
+    [x3 : i64 (+ a 56)]
+    [x4 : i64 (g 85)]
+    [x5 : i64 (g 34)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i 9)
+      (when (= (% i 3) 1) (set! s (+ s (f i))))
+      (swap! x0 x1)
+      (swap! x2 x3)
+      (swap! x4 x5)
+      (set! i (+ i 1)))
+    (+
+      s
+      (+
+        (* 3 x0)
+        (+ (* 5 x1) (+ (* 7 x2) (+ (* 11 x3) (+ (* 13 x4) (* 17 x5)))))))))
+
+(define (swap-floats [a : f64] [b : f64]) : i64
+  (let
+    [x0 : f64 (+ a 1.0)]
+    [x1 : f64 (+ b 34.0)]
+    [x2 : f64 (* a 2.0)]
+    [x3 : f64 (* b 3.0)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i 7)
+      (when (= (% i 2) 1) (set! s (+ s (h i i i i i i))))
+      (swap! x0 x1)
+      (swap! x2 x3)
+      (set! i (+ i 1)))
+    (+ s (cast (+ x0 (+ (* 3.0 x1) (+ (* 5.0 x2) (* 7.0 x3)))) : i64))))
+
+(define (main) : i64
+  (io.println "arm-call {}" (swap-arm-call 52))
+  (io.println "self-call {}" (swap-self-call 36 5 1))
+  (io.println "rotate-three {}" (rotate-three 9))
+  (io.println "one-arm {}" (swap-one-arm 9))
+  (io.println "indirect-call {}" (swap-indirect-call 9 g))
+  (io.println "floats {}" (swap-floats 3.0 5.0))
+  0)
+end-file
+
+file memory.tl
+(import stdlib.io)
+
+(defstruct P
+  (v i64)
+  (w i64))
+
+(define (g [x : i64])
+  (:cold) : i64
+  (+ x 1))
+
+(define (h [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64])
+  (:cold) : i64
+  (% (+ (* a b) (+ (* c d) (+ (* e f) (* (+ a c) (+ b (* d e)))))) 101))
+
+(defmacro (swap! [a : Expr] [b : Expr]) : Expr
+  `(let
+    [z ,a]
+    (set! ,a ,b)
+    (set! ,b z)))
+
+;; The lost value is an address: the loop read through what the call left.
+(define (swap-references
+  [a : (& r P)]
+  [b : (& r P)]
+  [c : (& r P)]
+  [d : (& r P)]
+  [e : (& r P)]
+  [n : i64]) : i64
+  (let
+    [x0 : (& r P) a]
+    [x1 : (& r P) b]
+    [x3 : (& r P) c]
+    [x5 : (& r P) d]
+    [x7 : (& r P) e]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i n)
+      (swap! x3 x0)
+      (swap! x7 x1)
+      (when (= (% i 2) 1) (set! s (+ s (h i i i i i i))))
+      (swap! x5 x0)
+      (set! s (+ (* s 7) x1.v))
+      (set! i (+ i 1)))
+    (+ s (* 3 x3.v))))
+
+;; Every index is in range, so its check can go.
+(define (swap-indices [xs : (& (Array i64 8))] [a : i64] [n : i64]) : i64
+  (let
+    [x0 : i64 (bit-and a 7)]
+    [x1 : i64 (bit-and (+ a 1) 7)]
+    [x3 : i64 (bit-and (+ a 2) 7)]
+    [x5 : i64 (bit-and (+ a 3) 7)]
+    [x7 : i64 (bit-and (+ a 4) 7)]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i n)
+      (swap! x3 x0)
+      (swap! x7 x1)
+      (when
+        (= (% i 2) 1)
+        (set! s (+ s (h 1000000 1000000 1000000 1000000 1000000 1000000))))
+      (swap! x5 x0)
+      (set! s (+ (* s 7) (array-ref xs x1)))
+      (set! i (+ i 1)))
+    (+ s (* 3 (array-ref xs x3)))))
+
+;; The same with a store through the swapped references.
+(define (swap-stores
+  [a : (&mut r P)]
+  [b : (&mut r P)]
+  [c : (&mut r P)]
+  [d : (&mut r P)]
+  [e : (&mut r P)]
+  [n : i64]) : i64
+  (let
+    [x0 a]
+    [x1 b]
+    [x3 c]
+    [x5 d]
+    [x7 e]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i n)
+      (swap! x3 x0)
+      (swap! x7 x1)
+      (when (= (% i 2) 1) (set! s (+ s (h i i i i i i))))
+      (swap! x5 x0)
+      (set! x1.v (+ x1.v i))
+      (set! i (+ i 1)))
+    (set! x3.v (+ x3.v 100))
+    s))
+
+(define (main) : i64
+  (let
+    [p0 : P (P (g 96) 0)]
+    [p1 : P (P (g 86) 0)]
+    [p2 : P (P (g 107) 0)]
+    [p3 : P (P (g 34) 0)]
+    [p4 : P (P (g 54) 0)]
+    [xs : (Array i64 8) (array 11 22 33 44 55 66 77 88)]
+    (io.println
+      "references {}"
+      (swap-references (& p0) (& p1) (& p2) (& p3) (& p4) 5))
+    (io.println "indices {}" (swap-indices (& xs) (g 0) 5))
+    (let
+      [s : i64
+        (swap-stores (&mut p0) (&mut p1) (&mut p2) (&mut p3) (&mut p4) 5)]
+      (io.println "stores {} {} {} {} {} {}" s p0.v p1.v p2.v p3.v p4.v))
+    0))
+end-file
+
+case swap-over-call-values
+source {{work}}/values.tl
+do build-run
+exit 0
+stdout contains arm-call 105
+stdout contains self-call 13766
+stdout contains rotate-three 3313
+stdout contains one-arm 3571
+stdout contains indirect-call 3947
+stdout contains floats 346
+
+case swap-over-call-memory
+source {{work}}/memory.tl
+do build-run
+exit 0
+stdout contains references 187018
+stdout contains indices 180831
+stdout contains stores 106 97 91 108 135 61

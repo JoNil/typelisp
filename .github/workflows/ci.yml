@@ -252,21 +252,6 @@ jobs:
           sde_bin=$(sh scripts/fetch-sde.sh)
           printf 'TYPELISP_SDE_BIN=%s\n' "$sde_bin" >> "$GITHUB_ENV"
 
-      # TEMPORARY: samples the machine beside the gates, because a windows-2
-      # runner that dies takes its log along. It only informs: errors are
-      # ignored and its check run is completed/neutral from the start. Remove
-      # this step, "Stop windows-2 heartbeat" and the script once the cause is
-      # fixed, or on 5 January 2027 at the latest.
-      - name: Start windows-2 heartbeat
-        if: matrix.lane == 'windows-2' && github.event.pull_request.head.repo.full_name == github.repository
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci-windows-2-heartbeat.ps1 -Mode start
-
       # Checkout depth 2 includes the tested merge's base parent for lane
       # scope, immutable stage0 selection and the cached self_compile check.
       - name: CI verification
@@ -281,16 +266,6 @@ jobs:
           TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
           TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci-verify.sh --gates "$LANE_GATES" --jobs 4 --memory-mib 14336
-
-      # Only asks it to stop: it publishes its last samples beside the steps below.
-      - name: Stop windows-2 heartbeat
-        if: always() && matrix.lane == 'windows-2'
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          cat "$RUNNER_TEMP/ci-heartbeat/status.txt" || true
-          touch "$RUNNER_TEMP/ci-heartbeat/stop" || true
 
       - name: Measure git checkout costs
         if: matrix.host_checks && contains(github.event.pull_request.body, '[measure-git-checkout]')
@@ -341,23 +316,6 @@ jobs:
 
       # Evidence uploads run in every lane; each uploads only what the gates
       # scripts/ci-gates.d/*.tsv gave that lane produced.
-      - name: Upload C comparison provenance
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: c-comparison-provenance-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
-          path: |
-            target/instruction-count-check/measure/c-provenance.json
-            target/instruction-count-check/measure/summary.tsv
-            target/instruction-count-check/current.tsv
-            target/instruction-count-check/diff.txt
-            target/instruction-count-heavy/measure/c-provenance.json
-            target/instruction-count-heavy/measure/summary.tsv
-            target/instruction-count-heavy/current.tsv
-            target/instruction-count-heavy/diff.txt
-          if-no-files-found: ignore
-          retention-days: 90
-
       - name: Upload root build memory evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -499,9 +457,11 @@ jobs:
             target/instruction-count-check/result.tsv
             target/instruction-count-check/current.tsv
             target/instruction-count-check/diff.txt
+            target/instruction-count-check/measure/summary.tsv
             target/instruction-count-heavy/result.tsv
             target/instruction-count-heavy/current.tsv
             target/instruction-count-heavy/diff.txt
+            target/instruction-count-heavy/measure/summary.tsv
           if-no-files-found: ignore
           retention-days: 90
           overwrite: true

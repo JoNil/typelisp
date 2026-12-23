@@ -94,10 +94,14 @@ cli_transcripts_files() {
                 tests/cli/public-package-tree.cases \
                 tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
+                tests/cli/public-native-library-name.cases \
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
+                tests/cli/public-macro-made-names.cases \
+                tests/cli/public-macro-fresh-names.cases \
                 tests/cli/public-macro-names.cases \
                 tests/cli/public-macro-output-paths.cases \
+                tests/cli/public-generated-decl-context.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-constructor-function-value.cases
@@ -105,6 +109,8 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-emission-diagnostic-codes.cases \
+                tests/cli/public-entry-parameters.cases \
+                tests/cli/public-entry-result.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-manual-result-fix.cases \
@@ -132,6 +138,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-lazy-roots.cases \
                 tests/cli/public-prebuilt-lazy-rows.cases \
                 tests/cli/public-prebuilt-module-calls.cases \
+                tests/cli/public-c415-lent-globals.cases \
                 tests/cli/public-prebuilt-runtime-ownership.cases \
                 tests/cli/public-prebuilt-runtime-call-identity.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
@@ -144,6 +151,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
+                tests/cli/public-stdin.cases \
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-extra-tli-qualified-enum.cases \
@@ -170,6 +178,7 @@ cli_transcripts_files() {
                 tests/cli/public-flat-import-overlaps.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
+                tests/cli/public-extra-tli-macro-operands.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \

@@ -214,7 +214,8 @@
           (set! start (+ i 1)))))
     true))
 
-(define (leaf-name? [text : (& s str)]) : bool
+;; On Linux only `/` separates names.
+(define (leaf-name? [text : (& s str)] [windows? : bool]) : bool
   (and
     (name? text)
     (let
@@ -223,7 +224,9 @@
       (while (< i n)
         (let
           [c : i64 (cast (string.string-ref text i) : i64)]
-          (when (or (= c 47) (= c 92) (= c 58)) (return false)))
+          (when
+            (or (= c 47) (and windows? (or (= c 92) (= c 58))))
+            (return false)))
         (set! i (+ i 1)))
       true)))
 
@@ -503,13 +506,17 @@
       (check-id! v (& module) "provenance.source.module" event)
       (check-name! v (& declaration) "provenance.source.declaration" event)
       (when
-        (> span.length (- (cast -1 : u64) span.start))
+        (or
+          (> span.start-line span.end-line)
+          (and
+            (= span.start-line span.end-line)
+            (> span.start-col span.end-col)))
         (diagnose!
           v
           (InvalidControl)
           "provenance.source.span"
           event
-          "span end overflows u64"))]
+          "span ends before it starts"))]
     [(n.PackageOrigin manifest package field _)
       (path! v m p (& manifest) "provenance.package.manifest" event)
       (when
@@ -1294,7 +1301,7 @@
         "profile.imports.symbol"
         -1)
       (when
-        (not (leaf-name? (& (array-ref p.imports i).dll)))
+        (not (leaf-name? (& (array-ref p.imports i).dll) true))
         (diagnose!
           v
           (InvalidName)
@@ -2003,7 +2010,7 @@
     [(n.FileInput path) (input-file! v m p (& path) "event.input" ordinal)]
     [(n.LibraryLookup name)
       (when
-        (not (leaf-name? (& name)))
+        (not (leaf-name? (& name) (= (target-index (& p.target)) 1)))
         (diagnose!
           v
           (InvalidName)

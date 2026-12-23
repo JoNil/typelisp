@@ -1,0 +1,8 @@
+# Safety corpus cases: a view of arena storage joined with an arena value of the same type is a move out of the view (#12717). Lowering relies on it (`lower-view?`).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_value_join_if_reject|check-fail|tests/safety/view_value_join_if_reject.tl|tests/safety/view_value_join_if_reject.tl:26:9|error[E0208]: typecheck: cannot move a `M` out of
+view_value_join_let_reject|check-fail|tests/safety/view_value_join_let_reject.tl|tests/safety/view_value_join_let_reject.tl:26:9|error[E0208]: typecheck: cannot move a `M` out of
+view_value_join_match_reject|check-fail|tests/safety/view_value_join_match_reject.tl|tests/safety/view_value_join_match_reject.tl:26:12|error[E0208]: typecheck: cannot move a `M` out of
+view_value_join_scrutinee_reject|check-fail|tests/safety/view_value_join_scrutinee_reject.tl|tests/safety/view_value_join_scrutinee_reject.tl:29:7|error[E0208]: typecheck: cannot move a `E` out of
+view_value_join_with_reject|check-fail|tests/safety/view_value_join_with_reject.tl|tests/safety/view_value_join_with_reject.tl:29:9|error[E0208]: typecheck: cannot move a `M` out of

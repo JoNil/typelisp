@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/safety/macro_typed_operand/*	stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora,stage2-safety-corpus,ci-affected-selector-self-test	@corpus	The .tli transcript compiles the safety fixtures of typed macro operands against a prebuilt interface.

@@ -1,7 +1,10 @@
-# #12454: loop unswitching refuses a loop that touches an address-taken value,
-# and only such a loop. `clean` and `taken` are the same loop; `taken` also
-# takes the address of the parameter it adds. The results at -O0, -O1, -O2 and
-# -Os are pinned by tests/addr-taken-matrix/12454-*.tl.
+# #12454: an unswitched loop keeps every write to an address-taken value in both
+# of its copies. `clean` and `taken` are the same loop; `taken` also takes the
+# address of the parameter it adds, and writes it through the pointer. Lowering
+# reads and writes such a value with `load` and `store_ptr`, so each copy holds
+# the write and both loops may unswitch. The refusal that hand-written IR still
+# reaches is pinned by opt-licm-unswitch-refuses-an-address-taken-loop, and the
+# results at -O0, -O1, -O2 and -Os by tests/addr-taken-matrix/12454-*.tl.
 
 args --stdlib-root {{root}}/stdlib
 
@@ -49,5 +52,7 @@ opt 2
 in fn _tl_unswitch_addr_taken_clean
 match __licm_false:$
 in fn _tl_unswitch_addr_taken_taken
-not-match __licm_false
+match __licm_false:$
+# The value written through the pointer, once in each copy of the loop.
+count = 2 ^[[:space:]]+leaq 10\(%r[a-z0-9]+\), %r[a-z0-9]+$
 match ^[[:space:]]+ret$

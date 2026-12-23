@@ -604,9 +604,6 @@
   [libs : (&mut Libraries)]
   [s : (&mut imp.State)]
   [inspect : (&mut Inspection)]) : graph.Status
-  ;; Ledger files follow `libs.files`, so a member names its archive.
-  (for [i (iterator.range 0 libs.files.len)]
-    (explain.file! (&mut g.explain) (& (array-ref libs.files.slots i).path)))
   (try (graph.flush-roots! g))
   (let
     [start (graph.global g (& runtime.windows-process-entry))]

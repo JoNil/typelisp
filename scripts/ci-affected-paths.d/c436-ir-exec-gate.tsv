@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-ir-exec.sh	stage2-ir-exec	-	The IR execution gate.
+tests/fixtures/ir-exec/*	stage2-ir-exec	-	Its program list and the planted fault that must raise an alarm.

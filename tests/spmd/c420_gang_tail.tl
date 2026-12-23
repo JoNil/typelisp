@@ -28,7 +28,6 @@
   [broadcast-short : Expr]
   [shuffle-short : Expr]
   [broadcast-self : Expr]
-  [shuffle-self : Expr]
   [with-shuffle : Expr]
   [with-gather : Expr]
   [with-lane-offset : Expr]
@@ -68,15 +67,6 @@
         (set!
           (array-ref out i)
           (+ (spmd-broadcast (array-ref out i) 0) (cast 1 : ,ty)))))
-    (define (,shuffle-self [out : (&mut (Slice ,ty))] [start : i64] [end : i64])
-      (:cold) : unit
-      (foreach
-        ([i : i64 start end])
-        (set!
-          (array-ref out i)
-          (+
-            (spmd-shuffle (array-ref out i) (bit-and (program-index) -2))
-            (cast 1 : ,ty)))))
     (define (,with-shuffle
       [short : (& (Slice ,ty))]
       [source : (& (Slice ,ty))]
@@ -181,7 +171,7 @@
               (set! ok false)))
           (set! j (+ j 1)))
         ok))
-    (define (,suite [width : i64] [permute-width : i64]) : i64
+    (define (,suite [width : i64]) : i64
       (let
         [source (make-array ,ty 64)]
         [first (make-array ,ty 64)]
@@ -210,41 +200,34 @@
                 (while (<= limit end)
                   (let
                     [short (slice-view source 0 limit)]
-                    [wide-short
-                      (slice-view
-                        source
-                        0
-                        (if (= permute-width width)
-                          limit
-                          end))]
                     (,reset (&mut first))
                     (,broadcast-short short (&mut first) start end)
                     (unless
                       (,matches (& first) 0 0 start end width)
                       (set! failed 1))
                     (,reset (&mut first))
-                    (,shuffle-short wide-short (& zeros) (&mut first) start end)
+                    (,shuffle-short short (& zeros) (&mut first) start end)
                     (unless
-                      (,matches (& first) 0 0 start end permute-width)
+                      (,matches (& first) 0 0 start end width)
                       (set! failed 2))
                     (,reset (&mut first))
                     (,reset (&mut second))
                     (,with-shuffle
-                      wide-short
+                      short
                       (& source)
                       (&mut first)
                       (&mut second)
                       start
                       end)
                     (unless
-                      (,matches (& first) 0 0 start end permute-width)
+                      (,matches (& first) 0 0 start end width)
                       (set! failed 3))
                     (unless
-                      (,matches (& second) 1 0 start end permute-width)
+                      (,matches (& second) 1 0 start end width)
                       (set! failed 4))
                     (,reset (&mut second))
                     (,with-gather
-                      wide-short
+                      short
                       (& source)
                       (& indexes)
                       (&mut first)
@@ -252,11 +235,11 @@
                       start
                       end)
                     (unless
-                      (,matches (& second) 2 0 start end permute-width)
+                      (,matches (& second) 2 0 start end width)
                       (set! failed 5))
                     (,reset (&mut second))
                     (,with-lane-offset
-                      wide-short
+                      short
                       (& source)
                       (& offsets)
                       (&mut first)
@@ -264,7 +247,7 @@
                       start
                       end)
                     (unless
-                      (,matches (& second) 3 0 start end permute-width)
+                      (,matches (& second) 3 0 start end width)
                       (set! failed 6))
                     (,reset (&mut second))
                     (,with-lane-array
@@ -282,12 +265,7 @@
                 (,broadcast-self (&mut first) start end)
                 (unless
                   (,matches (& first) 0 1 start end width)
-                  (set! failed 8))
-                (,reset (&mut first))
-                (,shuffle-self (&mut first) start end)
-                (unless
-                  (,matches (& first) 1 1 start end permute-width)
-                  (set! failed 9)))
+                  (set! failed 8)))
               (set! trip (+ trip 1))))
           (set! start (+ start 5)))
         failed))))
@@ -297,7 +275,6 @@
   broadcast-short-i64
   shuffle-short-i64
   broadcast-self-i64
-  shuffle-self-i64
   with-shuffle-i64
   with-gather-i64
   with-lane-offset-i64
@@ -311,7 +288,6 @@
   broadcast-short-i32
   shuffle-short-i32
   broadcast-self-i32
-  shuffle-self-i32
   with-shuffle-i32
   with-gather-i32
   with-lane-offset-i32
@@ -325,7 +301,6 @@
   broadcast-short-f32
   shuffle-short-f32
   broadcast-self-f32
-  shuffle-self-f32
   with-shuffle-f32
   with-gather-f32
   with-lane-offset-f32
@@ -371,12 +346,6 @@
       (set! j (+ j 1)))
     ok))
 
-;; SSE2 has no native shuffle or gather: a loop using one has one-lane gangs.
-(define (permute-width [width : i64]) : i64
-  (if (= (gang-width) 2)
-    1
-    width))
-
 (define (main) : i64
   (let
     [width : i64 (gang-width)]
@@ -384,9 +353,9 @@
       (if (= width 1)
         1
         (* width 2))]
-    [wide : i64 (suite-i64 width (permute-width width))]
-    [narrow : i64 (suite-i32 narrow-width (permute-width narrow-width))]
-    [float : i64 (suite-f32 narrow-width (permute-width narrow-width))]
+    [wide : i64 (suite-i64 width)]
+    [narrow : i64 (suite-i32 narrow-width)]
+    [float : i64 (suite-f32 narrow-width)]
     (cond
       [(!= wide 0) wide]
       [(!= narrow 0) (+ 10 narrow)]

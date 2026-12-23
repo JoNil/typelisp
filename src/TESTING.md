@@ -241,23 +241,20 @@ with a store through its address between the checks, and
 `bce_addr_taken_tighten.tl` lowers its own loop bound through its address on
 every trip, so it must run four times (exit 4) rather than the initial eight;
 `_tighten_raise` raises the bound until the checked access aborts at index 8,
-and `_tighten_lower` lowers it to two trips (exit 4). These pin both BCE's
-bound tightening and bounds_narrow, which rewrites the same loops when
-tightening refuses them. All run at opt0/1/2 on Linux and Windows. The BCE rows
+and `_tighten_lower` lowers it to two trips (exit 4). These pin bounds_narrow.
+All run at opt0/1/2 on Linux and Windows. The BCE rows
 must keep their checked bounds diagnostic, the unroll row must return 42, the
 tightening row 4, and `lftr_addr_taken_bound.tl` (a store-bearing diamond) must
 return 56.
-The IR tests in `tests/loop_addr_taken_value.tl` drive each transform behind
-the address-taken gate (BCE versioning and its clone-free hoist and bound
-tightening, bounds_narrow, unrolling, fill/copy-call recognition and LFTR). They
-refuse loops on a mutable bound, length, index, seed, counter, snapshot,
+The IR tests in `tests/loop_addr_taken_value.tl` drive the transforms behind
+the address-taken gate (bounds_narrow, unrolling, fill/copy-call recognition
+and LFTR) and ask the gate itself about checked loops. They refuse loops on a mutable bound, length, index, seed, counter, snapshot,
 length-slot pointer or pointer induction, and on a value computed from one.
 Controls must still be optimized: an unrelated store, an ordinary index or
 seed, an ordinary length slot, a load through an `addr_of` result, and a loop
 that stores through a local's address without reading the local. A function
 whose entry branch tests a tainted value (the overwritten condition itself, or
-a compare with an overwritten copy of the bound) has no loop versioned or
-recognized as a fill/copy call. A constant-trip loop on a mutable length is not
+a compare with an overwritten copy of the bound) has every loop refused. A constant-trip loop on a mutable length is not
 unrolled, and a loop that only writes an address-taken local counts as touching
 it. Separate tests pin each driver's own set installation.
 
@@ -1122,13 +1119,12 @@ wildcard, string-path diagnostics, and editor integration coverage.
 
 ## Optimizer dense block scans
 
-Whole-program optimizer fixtures use `with-test-inline-mode` around the
-production entry. That entry arms the checked inliner, while direct band tests
-deliberately start disarmed and checked-tier tests may start armed. Restoring
-the caller's mode prevents declaration-order dependencies without changing
-production behavior. The owning inline regression covers both initial modes;
-run the optimizer smoke in declaration order and shuffle seeds 1 and 17 at
-opt0/1/2 when changing this boundary.
+Whole-program optimization enables the checked inliner in its own
+`OptInlineInput`. Direct fixtures select the checked tier explicitly and leave
+it off for band-only tests. The isolation regression keeps two program censuses
+live across a whole-program run and checks their policies and versioned
+summaries independently. Run the optimizer smoke in declaration order and
+shuffle seeds 1 and 17 at opt0/1/2 when changing this boundary.
 
 The `call-memory-dense-scan` inline test in `compiler_optimize_tests.tl`
 compares linked, dense and mixed blocks across growth, empty inputs and
@@ -2832,7 +2828,8 @@ standalone replay and Windows COFF/forced-assembly checks apply to every group.
 Linux compares a batch output with a standalone compile in each nonempty group.
 `--self-test-batch-observability` also checks mixed levels, empty groups, chunk
 boundaries, exact target/stdlib flags and invalid level metadata. Setting
-`TYPELISP_INTEGRATION_BATCH_SIZE=0` retains standalone compilation for all rows.
+`TYPELISP_INTEGRATION_BATCH_SIZE=0` retains standalone compilation for all rows
+and turns off the comparison with and without `--verify-ir`.
 
 The `c_function_pointer_flow` row uses a native C provider from
 `benchmarks/c_function_pointer_flow/baseline.c` to exercise typed code addresses
@@ -3467,6 +3464,26 @@ native integration corpus runs all optimization levels on both hosts, and
 the target-parity corpus compares IR at opt0/1/2 for Linux and Windows. Wide
 constants must use register materialization, while representable constants
 may use the x86 signed-32-bit displacement field.
+
+`src/tests/compiler_counted_version_tests.tl` covers the counted-loop
+versioner. Each refusal row is an admitted IR loop with one change: another
+step or compare, an operand that is loaded in the loop, read from a global,
+undefined, defined twice, address-taken or defined on one path only, a cursor
+that moves by anything but 0 or 1 on some path, literals whose sum or span
+overflows, a call, an escaping value, or an exit to the preheader. Read the
+pass's own answer there: with `--verify-ir` or later passes a wrong copy can
+disappear. `tests/codegen/runtime.d/counted-version.cases` checks the traps end to
+end at every level.
+
+`tests/codegen/runtime.d/first-trap.cases` holds the rule that a bounds abort
+names the first failing access in program order. Each row compares the whole
+message (file, line, column, index and length) at every level with `-O0`'s. A
+pass that moves a bounds check needs a row there: the exit code and the output
+are right even when the message names another access. The record that a moved
+check carries is covered by `bounds-record-survives-every-span-step` and its
+neighbours in `src/compiler_optimize_tests.tl`. Typed MIR and the text emitter
+each render the rerun, so `tests/codegen/asm-shape.d/first-trap-cold-path.cases`
+reads one function of each on both targets.
 
 `src/tests/value_addr_taken.tl` covers #9420 sections 2-6 with direct pass
 fixtures: div/rem branch facts, wide global multiply copies, pure-call copy

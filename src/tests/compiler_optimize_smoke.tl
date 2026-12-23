@@ -89,7 +89,7 @@
       (+
         acc
         (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(Switch _ _ _ _) 1]
+          [(Switch _ _ _ _ _) 1]
           [(TotalEnumSwitch _ _ _ _ _) 1]
           [_ 0]))))
   acc)
@@ -117,7 +117,7 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Switch _ base _ _) base]
+              [(Switch _ base _ _ _) base]
               [(TotalEnumSwitch _ base _ _ _) base]
               [_ (- 0 1)])
             (- 0 1))])]))
@@ -131,7 +131,7 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
+              [(Switch _ _ cases _ _) (opt-switch-case-seq-count cases)]
               [(TotalEnumSwitch _ _ cases _ _)
                 (opt-switch-case-seq-count cases)]
               [_ 0])
@@ -146,7 +146,7 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Switch _ _ _ default-label) default-label]
+              [(Switch _ _ _ default-label _) default-label]
               [(TotalEnumSwitch _ _ _ default-label _) default-label]
               [_ (ir.compiler-ir-label-none)])
             (ir.compiler-ir-label-none))])]))
@@ -227,7 +227,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ base _ _) base]
+        [(Switch _ base _ _ _) base]
         [(TotalEnumSwitch _ base _ _ _) base]
         [_ (- 0 1)])]))
 
@@ -238,7 +238,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
+        [(Switch _ _ cases _ _) (opt-switch-case-seq-count cases)]
         [(TotalEnumSwitch _ _ cases _ _) (opt-switch-case-seq-count cases)]
         [_ 0])]))
 
@@ -249,7 +249,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ _ default-label) default-label]
+        [(Switch _ _ _ default-label _) default-label]
         [(TotalEnumSwitch _ _ _ default-label _) default-label]
         [_ (ir.compiler-ir-label-none)])]))
 
@@ -288,7 +288,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ cases _) (opt-switch-test-cases-have? cases tag label)]
+        [(Switch _ _ cases _ _) (opt-switch-test-cases-have? cases tag label)]
         [(TotalEnumSwitch _ _ cases _ _)
           (opt-switch-test-cases-have? cases tag label)]
         [_ false])]))
@@ -2087,6 +2087,7 @@
     [symbols : ot.OptInlineMultiTestSymbols (ot.opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (smoke-inline-phi-functions symbols)
         2)]
@@ -2148,6 +2149,7 @@
     [repaired-exit : ir.CompilerIrInstr
       (smoke-inline-phi-exit (ir.compiler-ir-label "i0.cont"))]
     (match (ot.opt-test-inline-program-with-spans
+      false
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
       (smoke-inline-phi-functions symbols)
@@ -2192,6 +2194,7 @@
     [caller : ir.CompilerIrFunction (smoke-inline-phi-caller symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (ir.clone-compiler-ir-function (& caller))
@@ -2219,6 +2222,7 @@
         (ir.ir-call 0 symbols.inline-nonleaf Nil (I64)))]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           caller
@@ -2617,10 +2621,10 @@
     "a one-reference cyclic bounds+switch callee is taken in a loop-free caller, bounds check and cloned CFG intact"))
 
 (test
-  inline-vm-run-bounds-loop-exception
+  inline-bounds-loop-any-name
   (test.assert-true
-    (ot.compiler-optimize-inline-vm-run-bounds-loop-ok?)
-    "vm-run and the same-shaped qs-partition both inline at opt2 on shape, not on name; opt1 still refuses both"))
+    (ot.compiler-optimize-inline-bounds-loop-any-name-ok?)
+    "vm-run and the same-shaped qs-partition both inline at opt2 on shape, not on name; opt1 refuses both"))
 
 (test
   inline-bounds-loop-in-loop-site
@@ -3249,7 +3253,7 @@
   (test.assert-i64-eq
     (ot.opt-inline-switch-span-case-code "bench.tl::vm-run" true 2)
     15
-    "span-aware inliner admits exact vm-run and preserves cloned spans"))
+    "span-aware inliner admits the shape under the name vm-run and preserves cloned spans"))
 
 (test
   inline-qs-partition-bounds-loop-span-positive
@@ -3287,554 +3291,13 @@
     42
     "dead-store overwrite"))
 
-(test
-  bce-version-multiblock-quicksort-shape
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-self-test)
-    42
-    "multi-block counted-loop bounds-check versioning"))
-
-(test
-  bce-version-multiblock-switch-cloning
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-switch-self-test)
-    42
-    "multi-block versioning remaps total-switch case and trap edges"))
-
-(test
-  bce-version-multiblock-second-exit
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-second-exit-self-test)
-    42
-    "multi-block versioning admits a second exiting branch on the guard chain"))
-
-(test
-  bce-version-multiblock-second-exit-boundaries
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-second-exit-refusal-self-test)
-    42
-    "guard-chain admission keeps chain checks and refuses diamonds and unproven far uses"))
-
-(test
-  bce-version-multiblock-far-phi-input
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-far-phi-input-self-test)
-    42
-    "a phi input out of a block the wire point dominates reads the merge phi"))
-
 (define (smoke-assert-verified [func : (& ir.CompilerIrFunction)]) : unit
   (match (opt.opt-verify-function func)
     [(Err msg) (test.assert-true false msg)]
     [(Ok) unit]))
 
-(define (smoke-bce-checked-version [func : ir.CompilerIrFunction]) : ir.CompilerIrBlockList
-  (smoke-assert-verified (& func))
-  (let
-    [out
-      (opt.opt-bce-version-function (& func) (& ot.opt-test-representations))]
-    (smoke-assert-verified (& out))
-    (opt.opt-function-take-blocks! (&mut out))))
-
 (test
-  bce-guard-entry-edges
-  ;; All explicit switch edges (including default) and a falling preheader
-  ;; must reach the guard. The body still falls into the latch in each copy.
-  (let
-    [entries
-      (array
-        "entry:
-         switch %0 base 0 [0:header, 1:header] default header"
-        "entry:
-         %10 = mov 0 : i64")]
-    (for [entry (& entries)]
-      (let
-        [blocks
-          (smoke-bce-checked-version
-            (ot.opt-bce-mb2-test-function
-              (ir.compiler-ir-blocks-with-tail
-                (irt.blocks
-                  "header:
-                   %3 = phi [0, entry], [%8, latch] : i64
-                   %4 = lt %3, %0 : i64
-                   branch %4, body, exit
-                 body:
-                   bounds_check %3, %1 message \"guard_ok\"
-                 latch:
-                   %8 = add %3, 1 : i64
-                   %9 = lt %8, %2 : i64
-                   branch %9, header, exit
-                 exit:
-                   return %3")
-                (irt.block (string.copy entry)))))]
-        (test.assert-i64-eq
-          (ot.opt-bce-mask-block-checks (& blocks) "body__bce_fast")
-          0
-          "a dedicated preheader reaches a check-free fast copy")))))
-
-;; At n = len = 1 the second visit to entry sets %10 to one and the
-;; latch exits. Redirecting the fast exit to the guard would spin forever.
-(test
-  bce-guard-return-to-preheader
-  (for [variant (iterator.range 0 3)]
-    (let
-      [stub? (= variant 2)]
-      [original
-        (ot.opt-bce-mb2-test-function
-          (irt.blocks
-            (str_cat.str-cat
-              "start:
-                 jump entry
-               entry:
-                 %10 = phi [0, start], "
-              (if stub?
-                "[%3, stub]"
-                "[1, header]")
-              " : i64
-                 switch %0 base 0 [0:header, 1:header] default header
-               header:
-                 %3 = phi [0, entry], [%8, latch] : i64
-                 %4 = lt %3, %0 : i64
-                 branch %4, body, "
-              (if stub?
-                "stub"
-                "entry")
-              "
-               body:
-                 bounds_check %3, %1 message \"guard_ok\"
-               latch:
-                 %8 = add %3, 1 : i64
-                 %9 = eq %10, 0 : i64
-                 branch %9, header, exit
-               "
-              (if stub?
-                "stub:\n                 jump entry\n"
-                "")
-              "exit:\n"
-              ;; Returning %3 needs exit wiring. %10 is already available.
-              (if (= variant 0)
-                "return %10"
-                "return %3"))))]
-      (smoke-assert-verified (& original))
-      (let
-        [out
-          (opt.opt-bce-version-function
-            (& original)
-            (& ot.opt-test-representations))]
-        (smoke-assert-verified (& out))
-        (test.assert-true
-          (opt.opt-function-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (& original)
-            (& out))
-          "refusal restores the original exits, phi inputs and frame")))))
-
-;; The empty preheader has nothing to lose, so the fast copy may return to the
-;; guard. Memory counts the body visits and ends the walk: the second visit
-;; goes back through entry, the fourth leaves with 4 visits and %3 = 2.
-(define (smoke-bce-return-eval [func : ir.CompilerIrFunction] [len : i64]) : i64
-  (let
-    [frame (opt.opt-function-frame (& func))]
-    [blocks
-      (ir.compiler-ir-blocks-with-tail
-        (opt.opt-function-take-blocks! (&mut func))
-        (Block
-          (ir.compiler-ir-label "start")
-          (ot.opt-test-instrs
-            (Mov 0 (I64 2) (I64))
-            (Mov 1 (I64 len) (I64))
-            (Mov 2 (I64 4096) (I64))
-            (Jump (ir.compiler-ir-label "entry")))))]
-    (ot.opt-promote-eval
-      (& (opt.opt-function-replace-frame-blocks func frame blocks))
-      0)))
-
-(test
-  bce-guard-return-to-empty-preheader
-  (let
-    [func
-      (irt.func
-        "function @again(n=%0:i64, len=%1:i64, visits=%2:i64) -> i64 vars 12 {
-         entry:
-           jump header
-         header:
-           %3 = phi [0, entry], [%8, latch] : i64
-           %4 = lt %3, %0 : i64
-           branch %4, body, exit
-         body:
-           bounds_check %3, %1 message \"guard_ok\"
-           %5 = load %2 : i64
-           %6 = add %5, 1 : i64
-           store_ptr %2, %6 : i64
-           %7 = eq %6, 2 : i64
-           branch %7, entry, latch
-         latch:
-           %8 = add %3, 1 : i64
-           jump header
-         exit:
-           %9 = load %2 : i64
-           %10 = mul %9, 10 : i64
-           %11 = add %10, %3 : i64
-           return %11
-       }")]
-    (smoke-assert-verified (& func))
-    (let
-      [out
-        (opt.opt-bce-version-function (& func) (& ot.opt-test-representations))]
-      (smoke-assert-verified (& out))
-      (test.assert-i64-eq
-        (ot.opt-bce-mask-block-checks
-          (opt.opt-function-blocks (& out))
-          "body__bce_fast")
-        0
-        "the loop is versioned")
-      (for [len (iterator.range 1 3)]
-        (let
-          [expected : i64
-            (if (= len 2)
-              42
-              -1)]
-          (test.assert-i64-eq
-            (smoke-bce-return-eval (ir.clone-compiler-ir-function (& func)) len)
-            expected
-            "original result")
-          (test.assert-i64-eq
-            (smoke-bce-return-eval (ir.clone-compiler-ir-function (& out)) len)
-            expected
-            "versioned result"))))))
-
-;; The latch leaves to pre, which is also the preheader: its phi must take the
-;; latch value from both blocks that replace the latch edge.
-(test
-  bce-tighten-exit-is-preheader
-  (let
-    [blocks
-      (smoke-bce-checked-version
-        (irt.func
-          "function @again(n=%0:i64, len=%1:i64) -> i64 vars 11 {
-           start:
-             jump pre
-           pre:
-             %2 = phi [0, start], [%8, latch] : i64
-             jump header
-           header:
-             %3 = phi [0, pre], [%9, latch] : i64
-             bounds_check %3, %1 message \"index\"
-             jump inner
-           inner:
-             %4 = phi [0, header], [%5, inner] : i64
-             %5 = add %4, 1 : i64
-             %6 = lt %5, 2 : i64
-             branch %6, inner, after
-           after:
-             %7 = call next(%2) : i64
-             jump latch
-           latch:
-             %8 = add %2, 1 : i64
-             %9 = add %3, 1 : i64
-             %10 = lt %9, %0 : i64
-             branch %10, header, pre
-         }"))]
-    (test.assert-true
-      (ot.opt-bce-mask-has-block? (& blocks) "header__pred_abort")
-      "the trip range is tightened")))
-
-;; Merging the guard's two lengths puts the min in pre, which falls into outer.
-;; Empty, pre has no last instruction; otherwise the last one defines %3.
-(test
-  bce-guard-min-falling-preheader
-  (for [variant (iterator.range 0 2)]
-    (let
-      [empty? (= variant 0)]
-      [blocks
-        (smoke-bce-checked-version
-          (irt.func
-            (str_cat.str-cat
-              "function @min(n=%0:i64, len=%1:i64, cap=%2:i64) -> i64 vars 11 {
-               start:
-                 jump pre
-               pre:
-               "
-              (if empty?
-                ""
-                "%3 = call next() : i64\n")
-              "outer:
-                 %4 = phi [0, pre], [%9, next] : i64
-                 jump entry
-               entry:
-                 jump header
-               header:
-                 %5 = phi [0, entry], [%7, body] : i64
-                 %6 = lt %5, %0 : i64
-                 branch %6, body, next
-               body:
-                 bounds_check %5, %1 message \"len\"
-                 bounds_check %5, "
-              (if empty?
-                "%2"
-                "%3")
-              " message \"cap\"
-                 %7 = add %5, 1 : i64
-                 jump header
-               next:
-                 %8 = call next() : bool
-                 %9 = add %4, 1 : i64
-                 branch %8, outer, done
-               done:
-                 return %9
-             }")))]
-      (match (opt.opt-cfg-find-block-ref
-        (& blocks)
-        (ir.compiler-ir-label "pre"))
-        [(Some block)
-          (match block
-            [(Block _ instrs)
-              (test.assert-i64-eq
-                instrs.len
-                (if empty?
-                  2
-                  3)
-                "the compare and the select end the preheader")])]
-        [(No) (test.assert-true false "preheader survives")]))))
-
-(test
-  bce-guard-falling-latch
-  (let
-    [blocks
-      (smoke-bce-checked-version
-        (ot.opt-bce-mb2-test-function
-          (irt.blocks
-            "entry:
-               %4 = bit_and %0, %2 : i64
-               jump header
-             latch:
-               %6 = add %5, 1 : i64
-               %7 = bit_and %6, %2 : i64
-             header:
-               %5 = phi [%4, entry], [%7, latch] : i64
-               bounds_check %5, %1 message \"mask_ok\"
-               %9 = eq %5, 7 : i64
-               branch %9, test2, exit
-             test2:
-               %11 = lt %5, %0 : i64
-               branch %11, latch, exit
-             exit:
-               return %5")))]
-    (test.assert-true
-      (not (ot.opt-bce-mb2-test-versioned? (& blocks)))
-      "inserting a guard would intercept the latch fallthrough")))
-
-;; Six non-phi loop instructions plus four stub jumps, 111 moves and pad.
-;; Exercise both direct-use wiring and forwarding an existing phi input.
-(define (smoke-bce-guard-stubs [first : String] [pad : i64] [tail : String]) : ir.CompilerIrBlockList
-  (let
-    [exit (ir.compiler-ir-label "exit")]
-    [blocks
-      (ir.compiler-ir-blocks-with-tail
-        (irt.blocks tail)
-        (ot.opt-bce-mb2-test-entry-block)
-        (irt.block
-          "header:
-             %3 = phi [0, entry], [%8, latch] : i64
-             %4 = lt %3, %0 : i64
-             branch %4, body, arm0")
-        (irt.block
-          "body:
-             bounds_check %3, %1 message \"arms_ok\"
-             switch %3 base 1 [1:arm1, 2:arm2, 3:arm3] default latch")
-        (irt.block
-          "latch:
-             %8 = add %3, 1 : i64
-             jump header")
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "arm0")
-          (ot.opt-test-instrs-with-tail
-            (ot.opt-bce-mb-test-pad-instrs 36 11 (irt.instrs "jump exit"))
-            (irt.instr first)))
-        (ot.opt-bce-mb-test-chain-block
-          (ir.compiler-ir-label "arm1")
-          exit
-          37
-          47)
-        (ot.opt-bce-mb-test-chain-block
-          (ir.compiler-ir-label "arm2")
-          exit
-          37
-          84)
-        (ot.opt-bce-mb-test-chain-block
-          (ir.compiler-ir-label "arm3")
-          exit
-          pad
-          121))]
-    (smoke-bce-checked-version
-      (ir.CompilerIrFunction.Function
-        (ot.opt-test-symbol "stub_budget")
-        (ot.opt-bce-version-test-params)
-        (I64)
-        (+ 121 pad)
-        blocks
-        Ordinary
-        false))))
-
-(test
-  bce-guard-stub-budget
-  (let
-    [exits
-      (array
-        "exit:
-         return %3"
-        "exit:
-         %5 = phi [%3, arm0], [%3, arm1], [%3, arm2], [%3, arm3] : i64
-         return %5")]
-    (for [tail (& exits)]
-      (let
-        [fits (smoke-bce-guard-stubs "%10 = mov 0 : i64" 39 (string.copy tail))]
-        [large
-          (smoke-bce-guard-stubs "%10 = mov 0 : i64" 40 (string.copy tail))]
-        (test.assert-true
-          (ot.opt-bce-mask-has-block? (& fits) "arm3__bce_fast")
-          "160 instructions including the last forwarder fit")
-        (test.assert-i64-eq
-          (ir.compiler-ir-block-list-count (& large))
-          9
-          "161 instructions exceed the budget and add no blocks")))))
-
-;; arm0 reads %3 itself, so wiring gives it a phi whose id lies past the
-;; function's original frame. Cloning arm0 must rename that definition too.
-(test
-  bce-guard-wired-stub-remap
-  (test.assert-true
-    (ot.opt-bce-mask-has-block?
-      (&
-        (smoke-bce-guard-stubs
-          "%10 = mov %3 : i64"
-          39
-          "exit:
-             return %3"))
-      "arm0__bce_fast")
-    "the wired forwarder joins the clone"))
-
-;; The same wired forwarder in both clones of a two-tier guard.
-(test
-  bce-guard-wired-stub-remap-split
-  (let
-    [blocks
-      (smoke-bce-checked-version
-        (irt.func
-          "function @split(src=%0:(__tl_dyn-array i64), dst=%1:(__tl_dyn-array i64), n=%2:i64) -> i64 vars 23 {
-             entry:
-               %3 = gep %0, 1 : i64
-               %4 = load %3 : i64
-               %5 = gep %0, 0 : i64
-               %6 = load %5 : u64
-               %7 = gep %1, 1 : i64
-               %8 = load %7 : i64
-               %9 = gep %1, 0 : i64
-               %10 = load %9 : u64
-               %11 = lt 0, %2 : i64
-               branch %11, pre, zero
-             zero:
-               return 0
-             pre:
-               jump loop
-             loop:
-               %12 = phi [0, pre], [%20, merge] : i64
-               %13 = phi [0, pre], [%19, merge] : i64
-               bounds_check %12, %4 message \"bc_src\"
-               %14 = gep %6, %12 : i64
-               %15 = load %14 : i64
-               %16 = eq %15, 1 : i64
-               branch %16, hit, miss
-             hit:
-               bounds_check %13, %8 message \"bc_dst\"
-               %17 = gep %10, %13 : i64
-               store_ptr %17, %12 : i64
-               %18 = add %13, 1 : i64
-               jump merge
-             miss:
-               jump merge
-             merge:
-               %19 = phi [%13, miss], [%18, hit] : i64
-               %20 = add %12, 1 : i64
-               %21 = lt %20, %2 : i64
-               branch %21, loop, arm
-             arm:
-               %22 = mov %19 : i64
-               jump exit
-             exit:
-               return %19
-           }"))]
-    (test.assert-true
-      (and
-        (ot.opt-bce-mask-has-block? (& blocks) "arm__bce_fast")
-        (ot.opt-bce-mask-has-block? (& blocks) "arm__bce_fast_part"))
-      "the wired forwarder joins both clones")))
-
-(test
-  bce-guard-first-entry
-  ;; The reentry edge proves 0 < n only on later visits. The first check
-  ;; precedes the latch test, including when both n and len are zero.
-  (let
-    [blocks
-      (smoke-bce-checked-version
-        (ot.opt-bce-mb2-test-function
-          (irt.blocks
-            "entry:
-               jump header
-             header:
-               %3 = phi [0, entry], [%8, latch] : i64
-               bounds_check %3, %1 message \"initial\"
-               jump latch
-             latch:
-               %8 = add %3, 1 : i64
-               %9 = lt %8, %0 : i64
-               branch %9, header, again
-             again:
-               %10 = lt 0, %0 : i64
-               branch %10, entry, done
-             done:
-               return 0")))]
-    (test.assert-i64-eq
-      (ot.opt-bce-mask-block-checks (& blocks) "header")
-      1
-      "checked first access")
-    (test.assert-i64-eq
-      (ot.opt-bce-mask-block-checks (& blocks) "header__bce_fast")
-      0
-      "versioning fired")
-    ;; Bind the parameters after versioning and ask SCCP which copy executes.
-    (let
-      [bound
-        (ir.compiler-ir-blocks-with-tail
-          blocks
-          (irt.block
-            "start:
-            %0 = mov 0 : i64
-            %1 = mov 0 : i64
-            jump entry"))]
-      [ctx (opt.opt-cfg-context-build-borrowed (& bound))]
-      (match (opt.opt-sccp-analyze
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& ctx)
-        (& (ir.compiler-ir-param-seq-empty))
-        (& bound))
-        [(State _ live _ _ _)
-          (test.assert-true
-            (and
-              (array-ref
-                live
-                (ot.opt-promote-block-index
-                  (& bound)
-                  (ir.compiler-ir-label "header")))
-              (not
-                (array-ref
-                  live
-                  (ot.opt-promote-block-index
-                    (& bound)
-                    (ir.compiler-ir-label "header__bce_fast")))))
-            "n = len = 0 reaches only the checked copy")]))))
-
-(test
-  bce-guard-local-entry-facts
+  entry-branch-decides-its-exit-edge
   (let
     [func
       (irt.func
@@ -3851,18 +3314,7 @@
            return %2
        }")]
     [blocks (opt.opt-function-blocks (& func))]
-    [facts (opt.opt-bce-dom-facts-empty)]
     (smoke-assert-verified (& func))
-    (opt.opt-bce-dom-chain-facts!
-      blocks
-      (& (opt.opt-packed-defs-build 4 blocks true))
-      (ir.compiler-ir-label "pre")
-      6
-      (&mut facts))
-    (test.assert-i64-eq
-      facts.len
-      3
-      "only the local bounds check establishes facts")
     (test.assert-true
       (opt.opt-bce-mb-entry-decides?
         blocks
@@ -3872,51 +3324,6 @@
         (& (Var 0))
         6)
       "the branch still decides its ordinary exit edge")))
-
-(define (smoke-bce-late-phi-skips? [tail : String]) : bool
-  (let
-    [blocks
-      (smoke-bce-checked-version
-        (ot.opt-bce-mb2-test-function
-          (ir.compiler-ir-blocks-with-tail
-            (irt.blocks tail)
-            (ot.opt-bce-mb2-test-entry-block)
-            (irt.block
-              "header:
-                   %3 = phi [0, entry], [%8, body] : i64
-                   %4 = lt %3, %0 : i64
-                   branch %4, body, exit")
-            (irt.block
-              "body:
-                   bounds_check %3, %1 message \"index\"
-                   %8 = add %3, 1 : i64
-                   jump header"))))]
-    (test.assert-true
-      (ot.opt-bce-mb2-test-versioned? (& blocks))
-      "versioning fired")
-    (ot.opt-bce-mask-has-block? (& blocks) "header__bce_zero")))
-
-(test
-  bce-guard-late-exit-phi
-  (test.assert-true
-    (not
-      (smoke-bce-late-phi-skips?
-        "exit:
-         %5 = mov 1 : i64
-         %6 = phi [%4, header] : bool
-         branch %6, yes, no
-       yes:
-         return 0
-       no:
-         return %5"))
-    "the header comparison does not dominate the skip edge")
-  (test.assert-true
-    (smoke-bce-late-phi-skips?
-      "exit:
-         %5 = mov 1 : i64
-         %6 = phi [%3, header] : i64
-         return %6")
-    "the skip edge can supply the counter seed"))
 
 (define (smoke-join-select-refused [text : String]) : unit
   (let
@@ -4046,62 +3453,6 @@
     "a repeated write-free direct call along single-predecessor blocks is a copy"))
 
 (test
-  bce-version-multiblock-merged-body
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-merged-body-self-test)
-    42
-    "multi-block versioning admits an absorbed body's exit join and clones it"))
-
-(test
-  bce-version-multiblock-merged-body-boundaries
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-merged-body-refusal-self-test)
-    42
-    "exit-join admission refuses loop-edge joins, checked joins and outside arms"))
-
-(test
-  bce-version-cross-array-fusion
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-fuse-self-test)
-    42
-    "cross-array fusion removes dominated checks, covered stores included"))
-
-(test
-  bce-version-multiblock-rejections
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-negative-self-test)
-    42
-    "multi-block versioning rejections"))
-
-(test
-  bce-version-guard-dominated-fold
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-fold-self-test)
-    42
-    "the fast clone keeps every guard-dominated branch, with both arms, for the range passes to decide"))
-
-(test
-  bce-version-multiblock-loop-nest
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-nest-self-test)
-    42
-    "multi-block versioning admits loop nests under the nest budget"))
-
-(test
-  bce-version-rejection-retires-one-loop
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-reject-skip-self-test)
-    42
-    "a refused versioning retires that loop, not the function's other loops"))
-
-(test
-  bce-version-multiblock-pipeline
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-pipeline-self-test)
-    42
-    "multi-block versioning full pipeline"))
-
-(test
   unroll-store-free-simd-body
   (test.assert-i64-eq
     (ot.compiler-optimize-unroll-self-test)
@@ -4135,20 +3486,6 @@
     (ot.compiler-optimize-unroll-mb-self-test)
     42
     "2x unrolling of the check-free versioned conditional diamond"))
-
-(test
-  bce-version-multiblock-partial
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-mb-partial-self-test)
-    42
-    "multi-block versioning keeps underivable checks in the fast clone"))
-
-(test
-  bce-version-p5a-shifted-limits
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-p5a-self-test)
-    42
-    "shifted-limit compares, counter+K indices and the minimized guard version"))
 
 (test
   optimizer-debug-verifier-identity
@@ -4466,16 +3803,8 @@
   (smoke-require-42 (ot.compiler-optimize-preheader-synthesis-self-test)))
 
 (test
-  bce-shape-clause-order
-  (smoke-require-42 (ot.compiler-optimize-bce-shape-clause-order-self-test)))
-
-(test
   bce-masked-capacity
   (smoke-require-42 (ot.compiler-optimize-bce-masked-capacity-self-test)))
-
-(test
-  bce-guard-price
-  (smoke-require-42 (ot.compiler-optimize-bce-guard-price-self-test)))
 
 (test
   loop-rotation
@@ -4580,14 +3909,6 @@
 (test
   licm-payload
   (smoke-require-42 (ot.compiler-optimize-licm-payload-self-test)))
-
-(test
-  bce-version
-  (smoke-require-42 (ot.compiler-optimize-bce-version-self-test)))
-
-(test
-  bce-version-pipeline
-  (smoke-require-42 (ot.compiler-optimize-bce-version-pipeline-self-test)))
 
 (test ssa (smoke-require-42 (ot.compiler-optimize-ssa-self-test)))
 
@@ -4805,69 +4126,6 @@
 (test
   ir-type-hash-matches-opt-type-hash
   (smoke-require-42 (smoke-ir-type-hash-self-test)))
-
-;; Tightening replaces the latch's limit compare %11. A loop that reads %11
-;; anywhere else must keep it: in the next trip (through a phi of the
-;; preheader), after the loop, or later in the latch.
-(test
-  bce-tighten-limit-compare-uses
-  (for [use (iterator.range 0 4)]
-    (let
-      [blocks
-        (smoke-bce-checked-version
-          (irt.func
-            (str_cat.str-cat
-              "function @f(n=%0:i64, len=%1:i64) -> i64 vars 13 {
-               start:
-                 jump pre
-               pre:
-               "
-              (if (= use 1)
-                "%3 = phi [false, start], [%11, latch] : bool\n"
-                "")
-              "  jump header
-               header:
-                 %4 = phi [0, pre], [%10, latch] : i64
-                 bounds_check %4, %1 message \"ok\"
-                 jump inner
-               inner:
-                 %5 = phi [0, header], [%6, inner] : i64
-                 %6 = add %5, 1 : i64
-                 %7 = lt %6, 2 : i64
-                 branch %7, inner, after
-               after:
-                 %8 = call next("
-              (if (= use 1)
-                "%3"
-                "%4")
-              ") : i64
-                 jump latch
-               latch:
-                 %10 = add %4, 1 : i64
-                 %11 = lt %10, %0 : i64
-               "
-              (if (= use 3)
-                "%12 = call sink(%11) : i64\n"
-                "")
-              "  branch %11, header, "
-              (if (= use 1)
-                "pre"
-                "done")
-              "\n"
-              (cond
-                [(= use 0) "done:\n return %0"]
-                [(= use 1) ""]
-                [(= use 2) "done:\n %12 = call sink(%11) : i64\n return %12"]
-                [else "done:\n return %12"])
-              "
-             }")))]
-      (test.assert-true
-        (=
-          (opt.opt-cfg-block-exists?
-            (& blocks)
-            (ir.compiler-ir-label "header__pred_exit"))
-          (= use 0))
-        "only a limit compare the latch branch alone reads is replaced"))))
 
 ;; The rewritten body runs once, so its cast %8 is the first index's. The loop
 ;; may become a call only when nothing outside reads that cast.

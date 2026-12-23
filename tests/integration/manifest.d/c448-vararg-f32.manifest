@@ -1,0 +1,4 @@
+# A C call promotes a variadic f32 argument to f64 (#12653).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_vararg_f32|all|0,1,2|tests/integration/c_abi_vararg_f32.tl|42|-|-|benchmarks/c_abi_vararg_f32/baseline.c|-

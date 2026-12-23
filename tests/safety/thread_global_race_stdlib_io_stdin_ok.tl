@@ -1,5 +1,5 @@
-;; `stdlib.io/io-stdin-eof-state` is atomic, so safe spawned tasks may read
-;; stdin chunks in both source and prebuilt `.tlci` modes. With stdin at EOF,
+;; The shared stdin buffer is only used under its lock, so safe spawned tasks may
+;; read stdin chunks in both source and prebuilt `.tlci` modes. With stdin at EOF,
 ;; eight workers that start together must each see the sticky EOF state.
 (import stdlib.atomic)
 (import stdlib.byte_buf)
@@ -16,7 +16,7 @@
     unit)
   (let
     [chunk : byte_buf.ByteBuf (io.read-stdin-bytes 16)]
-    (if (and (= (byte_buf.length (& chunk)) 0) (io.stdin-eof?))
+    (if (and (= (byte_buf.length (& chunk)) 0) (io.stdin-at-eof?))
       1
       0)))
 

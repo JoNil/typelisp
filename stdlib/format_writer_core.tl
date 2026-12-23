@@ -299,8 +299,6 @@
                     slot
                     0))
                 (unsafe
-                  (format-writer-registry-key-set! slot ""))
-                (unsafe
                   (format-writer-registry-i64-set!
                     format-writer-registry-states
                     slot
@@ -352,8 +350,6 @@
                         format-writer-registry-addresses
                         slot
                         0))
-                    (unsafe
-                      (format-writer-registry-key-set! slot ""))
                     (unsafe
                       (format-writer-registry-i64-set!
                         format-writer-registry-states

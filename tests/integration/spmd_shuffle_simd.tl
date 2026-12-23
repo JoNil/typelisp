@@ -81,6 +81,21 @@
       (array-ref dst i)
       (spmd-shuffle (array-ref src i) (array-ref selectors i)))))
 
+;; The gang width of an i64 loop, as a native loop sees it.
+(define (gang-width) : i64
+  (let
+    [count (make-array i64 1)]
+    (foreach ([i : i64 0 1]) (set! (array-ref count i) (program-count)))
+    (array-ref count 0)))
+
+;; Every lane selects slot 0, so element i is 3 * base + 1 for the base of its gang.
+(define (unrolled-dynamic-total) : i64
+  (match (gang-width)
+    [1 6305]
+    [2 6209]
+    [4 6017]
+    [_ 5633]))
+
 (define (unrolled-shuffles-ok?) : bool
   (let
     [n : i64 65]
@@ -95,11 +110,9 @@
       (i64v.view (& selectors))
       (i64v.view-mut (&mut dynamic))
       n)
-    (let
-      [total (sum (& dynamic) n)]
-      (and
-        (= (sum (& identity) n) 6500)
-        (or (= total 6305) (= total 6017) (= total 5633))))))
+    (and
+      (= (sum (& identity) n) 6500)
+      (= (sum (& dynamic) n) (unrolled-dynamic-total)))))
 
 (define (main) : i64
   (let

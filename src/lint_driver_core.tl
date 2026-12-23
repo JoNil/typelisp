@@ -2529,18 +2529,6 @@
             selfhost-lint-cfg-shift-production-only))])
     shift))
 
-(define (selfhost-lint-program-has-main? [program : (& program ast.AstProgram)]) : bool
-  (match program
-    [(Program decls-box)
-      (let
-        [decls : (& program ast.AstDeclList) (& (deref decls-box))]
-        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-          (when
-            (tltest.tltest-main-decl?
-              (ast.ast-decl-list-ref-borrowed decls index))
-            (return true)))
-        false)]))
-
 ;: Whether the package has a test-only dependency active for this target, so
 ;: its normal view resolves fewer imports than the test view.
 (define (selfhost-lint-context-test-only-deps?
@@ -2869,14 +2857,13 @@
                 propagation
                 coverage
                 reborrow)]
-            ;; The test phase sees every declaration but `main` and code that
-            ;; `test` deselects; with neither and one dependency view, or for
-            ;; test material, it is the only check.
+            ;; The test phase sees every declaration but code that `test`
+            ;; deselects; without any and with one dependency view, or for test
+            ;; material, it is the only check.
             [(not
                 (and
                   production-source?
                   (or
-                    (selfhost-lint-program-has-main? (& program))
                     (selfhost-lint-context-test-only-deps? context)
                     (!=
                       (bit-and
@@ -2908,8 +2895,8 @@
                   propagation
                   coverage
                   reborrow))]
-            ;; `main`, `test`-deselected code or a production import the test
-            ;; view would hide: the production check, then the test phase. The source-position
+            ;; `test`-deselected code or a production import the test view
+            ;; would hide: the production check, then the test phase. The source-position
             ;; collectors and unused-unsafe run in the test phase, as before.
             [else
               (selfhost-lint-with-test-phase
@@ -5496,7 +5483,8 @@
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
   [fix : SelfhostLintFix]
-  [baseline-options : baseline.Options]) : i64
+  [baseline-options : baseline.Options]
+  [builder : build_run_core.SourceToolPackageBuilder]) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
     "lint"
     manifest-path
@@ -5517,7 +5505,8 @@
           flags
           flat-output
           fix
-          baseline-options))]))
+          baseline-options
+          builder))]))
 
 (define (selfhost-lint-package-sources
   [source-set : package_source_core.PackageSourceSet]
@@ -5525,7 +5514,8 @@
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
   [fix : SelfhostLintFix]
-  [baseline-options : baseline.Options])
+  [baseline-options : baseline.Options]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (let
     [compiler : compiler_load.ResolvedCompilerConfig
@@ -5565,32 +5555,19 @@
         flat-output
         address
         resolved.policy)]
-    ;; Production checks resolve package imports in the normal view; inline
-    ;; tests and the dead-code scan, which models `cfg test` and repository
-    ;; test roots, in the test-validation view.
-    [normal-deps : compiler_load.CompilerPkgDeps
-      (build_run_core.source-tool-package-deps-view
-        (& source-set.manifest.deps)
-        (package_dep_core.PackageDepContext.NormalContext)
-        (target_cfg.clone-compiler-target-cfg (& options.target)))]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
         (& options))
       (return 1))
-    (set!
-      source-set.manifest.deps
-      (build_run_core.source-tool-package-deps-view
-        (& source-set.manifest.deps)
-        (package_dep_core.PackageDepContext.TestContext)
-        (target_cfg.clone-compiler-target-cfg (& options.target))))
-    (match (build_run_core.source-tool-build-package-deps-only!
+    (match (build_run_core.source-tool-build-package-deps!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.target))
       (package_dep_core.PackageDepContext.TestContext)
       (& cli-options)
-      (& source-set.manifest))
-      [(Ok) unit]
+      (& source-set.manifest)
+      (& builder))
+      [(Ok deps) (set! source-set.manifest.deps deps)]
       [(Err failure)
         (return
           (build_run_core.source-tool-report-dependency-worker-failure failure))])
@@ -5598,6 +5575,14 @@
       (compiler_load.compiler-load-serial-test-session-state)
       options.profile)
     (let
+      ;; Production checks resolve package imports in the normal view; inline
+      ;; tests and the dead-code scan, which models `cfg test` and repository
+      ;; test roots, in the test-validation view.
+      [normal-deps : compiler_load.CompilerPkgDeps
+        (build_run_core.source-tool-package-deps-view
+          (& source-set.manifest.deps)
+          (package_dep_core.PackageDepContext.NormalContext)
+          (target_cfg.clone-compiler-target-cfg (& options.target)))]
       [stdlib-roots : lint_svec.Vec resolved.compiler.stdlib-bindings]
       [package-roots : lint_svec.Vec
         (selfhost-lint-package-import-roots
@@ -6620,13 +6605,19 @@
 ;; Run the `lint` command over arguments starting at `start`. The staged
 ;; manual-result-propagation inventory summary goes to stderr only when that
 ;; rule ran.
-(define (selfhost-lint-run-from [start : i64] [count : i64]) : i64
+(define (selfhost-lint-run-from
+  [start : i64]
+  [count : i64]
+  [builder : build_run_core.SourceToolPackageBuilder]) : i64
   (let
-    [status : i64 (selfhost-lint-run-config-from start count)]
+    [status : i64 (selfhost-lint-run-config-from start count builder)]
     (lint_manual_result.manual-result-finish-summary!)
     status))
 
-(define (selfhost-lint-run-config-from [start : i64] [count : i64])
+(define (selfhost-lint-run-config-from
+  [start : i64]
+  [count : i64]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (match (selfhost-lint-config-from start count)
     [(Ok config baseline-options)
@@ -6714,7 +6705,8 @@
             flags
             flat-output
             fix
-            baseline-options)])]
+            baseline-options
+            builder)])]
     [(Err message)
       (if (events.machine?)
         (events.report-error (& message))

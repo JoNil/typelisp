@@ -1,0 +1,184 @@
+# Only the selected entry of an executable gets the host symbol `main`
+# (SPEC 4.4.5). A library's own `main` is an ordinary declaration: it used to
+# bind to the `main` of the program that links the library (#12632).
+do none
+target -
+opt 0 2
+
+# The issue's program.
+case c428-dependency-main
+file one/typelisp.pkg
+(package (name "c428one") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file one/src/lib.tl
+(define (main [x : i64]) : i64 (+ x 1))
+(define (twice [x : i64]) : i64 (* 2 (main x)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib "../one")))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib)
+(define (main) : i64 (lib.twice 5))
+end-file
+step prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 12
+step source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 12
+
+# Two libraries with a `main` each, one in a named module with another type, and
+# a bin that calls its own and both.
+case c428-every-main
+file one/typelisp.pkg
+(package (name "c428one") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file one/src/lib.tl
+(define (main [x : i64]) : i64 (+ x 1))
+(define (twice [x : i64]) : i64 (* 2 (main x)))
+end-file
+file two/typelisp.pkg
+(package (name "c428two") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file two/src/lib.tl
+(module two_lib)
+(define (main [x : i64] [y : i64]) : i64 (- x y))
+(define (thrice [x : i64]) : i64 (* 3 (main x 1)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies (one "../one") (two "../two")))
+end-file
+file app/src/main.tl
+(import one.src.lib as one)
+(import two.src.lib as two)
+(define depth : i64 0)
+(define (main) : i64
+  (if (= depth 0)
+    (begin
+      (set! depth 1)
+      (+ (main) (+ (one.main 1) (+ (one.twice 5) (+ (two.main 9 4) (two.thrice 5))))))
+    40))
+end-file
+step prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 71
+step source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 71
+
+# A library defines and calls its `main` under its module's symbol, for both
+# targets on either host. Nothing is pruned for not being reached from `main`.
+case c428-library-symbols
+each linux-x86_64 windows-x86_64
+file one/typelisp.pkg
+(package (name "c428one") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file one/src/lib.tl
+(define (main [x : i64]) : i64 (+ x 1))
+(define (twice [x : i64]) : i64 (* 2 (main x)))
+end-file
+file loose.tl
+(define (main [x : i64]) : i64 (+ x 1))
+(define (twice [x : i64]) (:export-symbol "c428_twice") : i64 (* 2 (main x)))
+(define (thrice [x : i64]) : i64 (* 3 (main x)))
+end-file
+file named.tl
+(module main)
+(define (main [x : i64]) : i64 (+ x 1))
+(define (twice [x : i64]) (:export-symbol "c428_twice") : i64 (* 2 (main x)))
+end-file
+step build
+run build --manifest-path "{{dir}}/one/typelisp.pkg" --target {{each}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+in file {{dir}}/one/target/dev/c428one.s
+match ^_tl___tl_package_c428one_2fsrc_2flib_2etl_3a_3amain:$
+not-match ^main:$
+not-match (call|jmp) main$
+step no-entry
+run compile "{{dir}}/loose.tl" --target {{each}} --no-entry --opt-level {{opt}} -o "{{dir}}/loose.s"
+in file {{dir}}/loose.s
+match ^_tl_loose_main:$
+match ^_tl_loose_thrice:$
+not-match ^main:$
+not-match (call|jmp) main$
+step no-entry-module-main
+run compile "{{dir}}/named.tl" --target {{each}} --no-entry --opt-level {{opt}} -o "{{dir}}/named.s"
+in file {{dir}}/named.s
+match ^_tl_named_main_main:$
+not-match ^main:$
+not-match (call|jmp) (main|_tl_main_main)$
+
+# A C program with its own `main` links a library that has a private one, as a
+# package archive and as a `--no-entry` object.
+case c428-c-program
+hosts linux
+file lib/typelisp.pkg
+(package (name "c428c") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (main [x : i64]) : i64 (+ x 1))
+(define (answer [x : i64]) (:export-symbol "c428_answer") : i64 (* 2 (main x)))
+end-file
+file main.c
+extern long long c428_answer(long long);
+int main(void) { return (int)c428_answer(5); }
+end-file
+step prebuilt
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Built
+step prebuilt-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc428c.a" -o "{{dir}}/prebuilt"
+step prebuilt-run
+exec "{{dir}}/prebuilt"
+exit 12
+step source
+run build --manifest-path "{{dir}}/lib/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step source-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib/target/dev/libc428c.a" -o "{{dir}}/source"
+step source-run
+exec "{{dir}}/source"
+exit 12
+step no-entry
+run compile "{{dir}}/lib/src/lib.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/lib.s"
+run assemble "{{dir}}/lib.s" -o "{{dir}}/lib.o"
+step no-entry-link
+exec cc "{{dir}}/main.c" "{{dir}}/lib.o" -o "{{dir}}/loose"
+step no-entry-run
+exec "{{dir}}/loose"
+exit 12
+
+# The names a C runtime or the system linker looks for are not special either.
+case c428-runtime-names
+file lib/typelisp.pkg
+(package (name "c428names") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (_start [x : i64]) : i64 (+ x 1))
+(define (mainCRTStartup [x : i64]) : i64 (+ x 2))
+(define (malloc [x : i64]) : i64 (+ x 3))
+(define (memcpy [x : i64]) : i64 (+ x 4))
+(define (total [x : i64]) : i64
+  (+ (_start x) (+ (mainCRTStartup x) (+ (malloc x) (memcpy x)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib "../lib")))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib)
+(define (_start [x : i64]) : i64 (* x 2))
+(define (mainCRTStartup [x : i64]) : i64 (* x 3))
+(define (malloc [x : i64]) : i64 (* x 4))
+(define (memcpy [x : i64]) : i64 (* x 5))
+(define (main) : i64
+  (+ (lib.total 1)
+    (+ (_start 1) (+ (mainCRTStartup 1) (+ (malloc 1) (memcpy 1))))))
+end-file
+step prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 28
+step source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 28

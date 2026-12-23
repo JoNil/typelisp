@@ -1,0 +1,67 @@
+# stage2-regalloc-backend-asm-shape-gates
+# E0722: a raw `syscall` in any function that is emitted for a target other
+# than Linux, and in no other function. The location is the compiled file's start.
+do none
+target -
+opt 0 1 2 s
+
+case c449-syscall-emitted
+each cold inlined closure generic
+file cold.tl
+;; Not on the first line.
+(define (pid [n : i64]) (:cold) : i64 (unsafe (syscall n)))
+(define (main) : i64 (+ (pid 39) (pid 40)))
+end-file
+file inlined.tl
+(define (tiny [n : i64]) : i64 (unsafe (syscall n)))
+(define (main) : i64 (tiny 39))
+end-file
+file closure.tl
+(define (apply [f : (-> i64 i64)]) (:cold) : i64 (f 39))
+(define (main) : i64 (apply (lambda ([n : i64]) : i64 (unsafe (syscall n)))))
+end-file
+file generic.tl
+(define (call [comptime n : i64] [x : i64]) (:cold) : i64 (unsafe (syscall n x)))
+(define (main) : i64 (call 39 0))
+end-file
+step windows
+run compile "{{dir}}/{{each}}.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/windows.s"
+exit 1
+stderr contains error[E0722]: backend: syscall is only supported on the linux-x86_64 target
+stderr contains {{each}}.tl:1:1
+test ! -e "{{dir}}/windows.s"
+step linux
+run compile "{{dir}}/{{each}}.tl" --target linux-x86_64 --opt-level {{opt}} -o "{{dir}}/linux.s"
+in file {{dir}}/linux.s
+match ^[[:space:]]+syscall$
+
+# An executable drops the functions that nothing calls; a library or a `--pic`
+# image keeps them. An instance that nobody asks for never exists.
+case c449-syscall-unused
+file unused.tl
+(define (never [n : i64]) : i64 (unsafe (syscall n)))
+(define (main) : i64 7)
+end-file
+file generic.tl
+(define (never [comptime n : i64] [x : i64]) : i64 (unsafe (syscall n x)))
+(define (main) : i64 7)
+end-file
+run compile "{{dir}}/unused.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/unused.s"
+run compile "{{dir}}/generic.tl" --no-entry --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/generic.s"
+run compile "{{dir}}/unused.tl" --no-entry --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/library.s"
+exit 1
+stderr contains error[E0722]
+run compile "{{dir}}/unused.tl" --pic --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/pic.s"
+exit 1
+stderr contains error[E0722]
+
+# Dead code is an error at -O0 only: above it, the optimizer removes the branch.
+case c449-syscall-dead
+opt 1
+file dead.tl
+(define (main) : i64 (if false (unsafe (syscall 39)) 7))
+end-file
+run compile "{{dir}}/dead.tl" --target windows-x86_64 --opt-level 1 -o "{{dir}}/dead.s"
+run compile "{{dir}}/dead.tl" --target windows-x86_64 --opt-level 0 -o "{{dir}}/kept.s"
+exit 1
+stderr contains error[E0722]

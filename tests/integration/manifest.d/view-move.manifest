@@ -1,0 +1,3 @@
+# Integration cases: what stays legal through a pattern's view of a part that holds references, which can't move out (#12716).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+view_move_holder_values|all|0,1,2|tests/integration/view_move_holder_values.tl|42|37\n22\n31\n19\n10\n41\n18\n18\n19\n|-|-|-

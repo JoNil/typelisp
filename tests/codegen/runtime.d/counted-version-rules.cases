@@ -1,0 +1,518 @@
+# One row for each rule of the counted-loop versioner whose loss lets safe code read out
+# of bounds, crash or run on: each loop breaks that rule, or needs that part of the guard.
+# A mutant of the pass without the rule fails its row at -O2.
+do none
+target -
+opt 0 1 2 s
+
+file rules.tl
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(define (num [at : i64]) : i64
+  (string.>int (io.arg at)))
+
+;; The loop goes round while the test is false.
+(define (inverted
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    (while true
+      (+= acc (array-ref xs (+ x i)))
+      (+= i 1)
+      (when (< i n) (break)))
+    acc))
+
+;; The counter does not always take the value that was tested, so the limit bounds nothing.
+(define (other-back-value
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    [go : bool true]
+    (while go
+      (+= acc (array-ref xs p))
+      (+= p 1)
+      (let
+        [t : i64 (+ i 1)]
+        (set! go (< t n))
+        (when (> y 3) (set! i t))))
+    acc))
+
+;; A step of two jumps over the limit at the i64 maximum and the loop goes on.
+(define (step-two
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref xs p))
+      (+= p 1)
+      (+= i 2))
+    acc))
+
+;; The counter runs away from the limit.
+(define (step-down
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref xs p))
+      (+= p 1)
+      (+= i -1))
+    acc))
+
+;; More paths than the cursor walk follows. The last one moves it by two.
+(define (many-arms
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    (while (< i n)
+      (set! acc (bit-xor acc (array-ref xs p)))
+      (cond
+        [(> acc 9000) (+= p 1)]
+        [(> acc 8963) (+= p 1)]
+        [(> acc 8926) (+= p 1)]
+        [(> acc 8889) (+= p 1)]
+        [(> acc 8852) (+= p 1)]
+        [(> acc 8815) (+= p 1)]
+        [(> acc 8778) (+= p 1)]
+        [(> acc 8741) (+= p 1)]
+        [(> acc 8704) (+= p 1)]
+        [(> acc 8667) (+= p 1)]
+        [(> acc 8630) (+= p 1)]
+        [(> acc 8593) (+= p 1)]
+        [(> acc 8556) (+= p 1)]
+        [(> acc 8519) (+= p 1)]
+        [(> acc 8482) (+= p 1)]
+        [(> acc 8445) (+= p 1)]
+        [(> acc 8408) (+= p 1)]
+        [(> acc 8371) (+= p 1)]
+        [(> acc 8334) (+= p 1)]
+        [(> acc 8297) (+= p 1)]
+        [(> acc 8260) (+= p 1)]
+        [(> acc 8223) (+= p 1)]
+        [(> acc 8186) (+= p 1)]
+        [(> acc 8149) (+= p 1)]
+        [(> acc 8112) (+= p 1)]
+        [(> acc 8075) (+= p 1)]
+        [(> acc 8038) (+= p 1)]
+        [(> acc 8001) (+= p 1)]
+        [(> acc 7964) (+= p 1)]
+        [(> acc 7927) (+= p 1)]
+        [(> acc 7890) (+= p 1)]
+        [(> acc 7853) (+= p 1)]
+        [(> acc 7816) (+= p 1)]
+        [(> acc 7779) (+= p 1)]
+        [(> acc 7742) (+= p 1)]
+        [(> acc 7705) (+= p 1)]
+        [else (+= p 2)])
+      (+= i 1))
+    acc))
+
+;; The index is the sum of two phis.
+(define (two-cursors
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref xs (+ i p)))
+      (when (> acc y) (+= p 1))
+      (+= i 1))
+    acc))
+
+;; The index is read after the cursor moved on some paths of the trip.
+(define (merged-cursor
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    (while (< i n)
+      (when (> i y) (+= p 1))
+      (+= acc (array-ref xs p))
+      (+= i 1))
+    acc))
+
+;; The limit and the length are literals and do not fit.
+(define (limit-past-literal
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 y]
+    [fx : (Array i64 20) (make-array i64 20)]
+    (set! (array-ref fx (bit-and y 7)) 3)
+    (while (< i 100)
+      (+= acc (* acc (array-ref fx i)))
+      (+= i 1))
+    acc))
+
+;; Two bases of one array need a test each.
+(define (two-bases
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (- (array-ref xs (+ x i)) (array-ref xs (+ y i))))
+      (+= i 1))
+    acc))
+
+;; Two cursors of one array start apart and need a test each.
+(define (two-entries
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [p : i64 x]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (- (array-ref xs i) (array-ref xs p)))
+      (+= p 1)
+      (+= i 1))
+    acc))
+
+;; One index into two arrays needs a test for each length.
+(define (two-lengths
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (- (array-ref xs i) (array-ref ys i)))
+      (+= i 1))
+    acc))
+
+;; The lowest offset is read after a higher one.
+(define (low-offset-last
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (- (array-ref xs (+ i 1)) (array-ref xs (- i 1))))
+      (+= i 1))
+    acc))
+
+;; More groups than the guard has room for. The ninth keeps its check.
+(define (nine-groups
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    [a (slice-view xs 0 8)]
+    [b (slice-view xs 1 (+ 6 (bit-and y 1)))]
+    (while (< i n)
+      (+=
+        acc
+        (+
+          (array-ref xs i)
+          (+
+            (array-ref xs (+ x i))
+            (+
+              (array-ref xs (+ y i))
+              (+
+                (array-ref ys i)
+                (+
+                  (array-ref ys (+ x i))
+                  (+
+                    (array-ref ys (+ y i))
+                    (+
+                      (array-ref b i)
+                      (+ (array-ref b (+ x i)) (array-ref b (+ y i)))))))))))
+      (+= i 1))
+    acc))
+
+;; The highest offset is out of range on the only trip.
+(define (wide-span
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (- (array-ref xs i) (array-ref xs (+ i 3))))
+      (+= i 1))
+    acc))
+
+;; A trip count over the i64 maximum is a negative i64.
+(define (huge-trips
+  [xs : (& (Slice i64))]
+  [ys : (& (Slice i64))]
+  [sd : i64]
+  [n : i64]
+  [x : i64]
+  [y : i64]) : i64
+  (let
+    [i : i64 sd]
+    [acc : i64 0]
+    (while (< i n)
+      (+= acc (array-ref xs (+ x i)))
+      (+= i 1))
+    acc))
+
+(define (main) : i64
+  (let
+    [k : String (io.arg 1)]
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [sd : i64 (num 2)]
+    [n : i64 (num 3)]
+    [x : i64 (num 4)]
+    [y : i64 (num 5)]
+    (for [j (iterator.range 0 64)]
+      (set! (array-ref a j) (* j (+ j 3))))
+    (io.println "start")
+    (let
+      [xs (slice-view a 16 (num 6))]
+      [ys (slice-view a 16 (num 7))]
+      (io.println
+        "sum={};"
+        (cond
+          [(string.eq k "inverted") (inverted xs ys sd n x y)]
+          [(string.eq k "other-back-value") (other-back-value xs ys sd n x y)]
+          [(string.eq k "step-two") (step-two xs ys sd n x y)]
+          [(string.eq k "step-down") (step-down xs ys sd n x y)]
+          [(string.eq k "many-arms") (many-arms xs ys sd n x y)]
+          [(string.eq k "two-cursors") (two-cursors xs ys sd n x y)]
+          [(string.eq k "merged-cursor") (merged-cursor xs ys sd n x y)]
+          [(string.eq k "limit-past-literal")
+            (limit-past-literal xs ys sd n x y)]
+          [(string.eq k "two-bases") (two-bases xs ys sd n x y)]
+          [(string.eq k "two-entries") (two-entries xs ys sd n x y)]
+          [(string.eq k "two-lengths") (two-lengths xs ys sd n x y)]
+          [(string.eq k "low-offset-last") (low-offset-last xs ys sd n x y)]
+          [(string.eq k "nine-groups") (nine-groups xs ys sd n x y)]
+          [(string.eq k "wide-span") (wide-span xs ys sd n x y)]
+          [(string.eq k "huge-trips") (huge-trips xs ys sd n x y)]
+          [else 0])))
+    0))
+end-file
+
+case counted-version-rules
+run build "{{work}}/rules.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/rules{{exe}}"
+exit 0
+step inverted-1
+exec "{{dir}}/rules{{exe}}" inverted 0 -5 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step inverted-2
+exec "{{dir}}/rules{{exe}}" inverted 0 9 0 0 8 8
+exit 0
+stdout contains sum=304;
+step other-back-value-1
+exec "{{dir}}/rules{{exe}}" other-back-value 0 6 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step other-back-value-2
+exec "{{dir}}/rules{{exe}}" other-back-value 0 6 0 5 8 8
+exit 0
+stdout contains sum=2404;
+step step-two-1
+exec "{{dir}}/rules{{exe}}" step-two 9223372036854775806 9223372036854775807 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step step-two-2
+exec "{{dir}}/rules{{exe}}" step-two 0 8 0 0 8 8
+exit 0
+stdout contains sum=1440;
+step step-down-1
+exec "{{dir}}/rules{{exe}}" step-down 0 8 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step many-arms-1
+exec "{{dir}}/rules{{exe}}" many-arms 0 4 0 0 8 8
+exit 0
+stdout contains sum=928;
+step many-arms-2
+exec "{{dir}}/rules{{exe}}" many-arms 0 6 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step two-cursors-1
+exec "{{dir}}/rules{{exe}}" two-cursors 0 6 0 1000000000 8 8
+exit 0
+stdout contains sum=2404;
+step two-cursors-2
+exec "{{dir}}/rules{{exe}}" two-cursors 0 6 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step merged-cursor-1
+exec "{{dir}}/rules{{exe}}" merged-cursor 0 8 0 7 8 8
+exit 0
+stdout contains sum=2432;
+step merged-cursor-2
+exec "{{dir}}/rules{{exe}}" merged-cursor 0 8 0 -1 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step limit-past-literal-1
+exec "{{dir}}/rules{{exe}}" limit-past-literal 0 0 0 1 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=20 length=20
+step two-bases-1
+exec "{{dir}}/rules{{exe}}" two-bases 0 4 0 4 8 8
+exit 0
+stdout contains sum=-672;
+step two-bases-2
+exec "{{dir}}/rules{{exe}}" two-bases 0 4 0 6 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step two-bases-3
+exec "{{dir}}/rules{{exe}}" two-bases 0 4 6 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step two-entries-1
+exec "{{dir}}/rules{{exe}}" two-entries 0 4 4 0 8 8
+exit 0
+stdout contains sum=-672;
+step two-entries-2
+exec "{{dir}}/rules{{exe}}" two-entries 0 4 6 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step two-lengths-1
+exec "{{dir}}/rules{{exe}}" two-lengths 0 4 0 0 8 4
+exit 0
+stdout contains sum=0;
+step two-lengths-2
+exec "{{dir}}/rules{{exe}}" two-lengths 0 8 0 0 8 4
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=4 length=4
+step two-lengths-3
+exec "{{dir}}/rules{{exe}}" two-lengths 0 8 0 0 4 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=4 length=4
+step low-offset-last-1
+exec "{{dir}}/rules{{exe}}" low-offset-last 1 4 0 0 8 8
+exit 0
+stdout contains sum=234;
+step low-offset-last-2
+exec "{{dir}}/rules{{exe}}" low-offset-last 0 4 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=-1 length=8
+step nine-groups-1
+exec "{{dir}}/rules{{exe}}" nine-groups 0 4 0 1 8 8
+exit 0
+stdout contains sum=13904;
+step nine-groups-2
+exec "{{dir}}/rules{{exe}}" nine-groups 0 8 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=6 length=6
+step nine-groups-3
+exec "{{dir}}/rules{{exe}}" nine-groups 0 5 0 2 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=6 length=6
+step wide-span-1
+exec "{{dir}}/rules{{exe}}" wide-span 0 5 0 0 8 8
+exit 0
+stdout contains sum=-630;
+step wide-span-2
+exec "{{dir}}/rules{{exe}}" wide-span 7 8 0 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=10 length=8
+step huge-trips-1
+exec "{{dir}}/rules{{exe}}" huge-trips -5 3 5 0 8 8
+exit 0
+stdout contains sum=3552;
+step huge-trips-2
+exec "{{dir}}/rules{{exe}}" huge-trips -9223372036854775800 100 9223372036854775800 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8
+step huge-trips-3
+exec "{{dir}}/rules{{exe}}" huge-trips -9223372036854775807 9223372036854775807 9223372036854775807 0 8 8
+exit nonzero
+stdout contains start
+stderr contains array index out of bounds: index=8 length=8

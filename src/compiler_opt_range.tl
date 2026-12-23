@@ -2056,7 +2056,7 @@
                     [(= succ-label f-lbl)
                       (opt-range-refine-cond! st cfg (& cond-v) false 4)]
                     [else unit]))]
-              [(or (Switch discr _ cases def-lbl)
+              [(or (Switch discr _ cases def-lbl _)
                    (TotalEnumSwitch discr _ cases def-lbl _))
                 (match (& discr)
                   [(Var dv)
@@ -2439,8 +2439,8 @@
   [len-r : (& OptRangeVal)]) : bool
   (cond
     ;; 1. Interval proof: 0 <= idx.lo <= idx.hi < len.lo (covers (x&0xFFFFFFFF)>>27 < 32).
-    ;;    Defer counted-loop header Phi indices so bce_version/fill_call/copy_call
-    ;;    keep seeing their guarded loop check.
+    ;;    Defer counted-loop header Phi indices so the versioner, fill_call and
+    ;;    copy_call keep seeing their guarded loop check.
     [(and
         (= idx-r.kind opt-range-kind-known)
         (= len-r.kind opt-range-kind-known)
@@ -2452,7 +2452,8 @@
     [(opt-range-mask-len-minus-one? st nonneg-globals block-dense idx len len-r)
       true]
     ;; 3. Dominating relational `idx < len` with `idx >= 0` (defer counted-loop
-    ;;    header Phi indices so bce_version/fill_call/copy_call see the check first).
+    ;;    header Phi indices so the versioner, fill_call and copy_call see the
+    ;;    check first).
     [(and
         (>= idx-r.lo 0)
         (not (opt-range-is-loop-header-phi? st idx))

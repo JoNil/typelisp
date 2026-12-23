@@ -1,17 +1,17 @@
 ;; native_link_facts.tl - one ordered list of every native link input and who
-;; declared it. Producers append each declaration and never drop one; the
-;; libraries, search paths, raw arguments, archives and resources the linker
-;; sees are views of the list.
+;; declared it. Producers append each declaration and never drop one;
+;; `native_link_lower` puts them in link order.
 (import cli_event_core as events)
+(import native_link_manifest_types as n)
 (import stdlib.clone as clone_gen)
 (import stdlib.iterator)
-(import stdlib.process)
 (import stdlib.set)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.vector)
 (import (set.set String) as value_set)
 (import (vector.vector String) as cli_svec)
+(import (vector.vector i64 core) as ints)
 
 (defenum NativeLinkKind
   (Library)
@@ -30,8 +30,9 @@
 (defenum NativeLinkOrigin
   ;; Option name and its argv index.
   (Cli String i64)
-  ;; `extern` symbol and module path.
-  (Extern String String)
+  ;; `extern` symbol, its file, the module's name ("" for the entry file) and
+  ;; the row's place in the file.
+  (Extern String String String n.SourceSpan)
   ;; Package name, manifest path, the field's scope and the element's index.
   (Package String String NativeLinkPlatform i64)
   ;; Package name and manifest path of a dependency's static archive.
@@ -58,11 +59,16 @@
 (import (vector.vector NativeLinkFact core) as fact_vec)
 
 (defstruct NativeLinkFacts
-  (rows fact_vec.Vec))
+  (rows fact_vec.Vec)
+  ;; The root package, or "" for a source build.
+  (root-package String)
+  ;; The root package's manifest, which tells its rows from a dependency's, or
+  ;; a source build's entry file.
+  (root-path String))
 
 (define (native-link-facts-empty)
   (:cold) : NativeLinkFacts
-  (NativeLinkFacts (fact_vec.new)))
+  (NativeLinkFacts (fact_vec.new) "" ""))
 
 (define (native-link-facts-len [facts : (& NativeLinkFacts)]) : i64
   (fact_vec.len (& facts.rows)))
@@ -103,12 +109,13 @@
     [(WindowsResource) "windows-resource"]
     [(WindowsManifest) "windows-manifest"]))
 
+;; Also the order in which a package's fields link.
 (define (native-link-kind-tag [kind : (& NativeLinkKind)]) : i64
   (match kind
-    [(Library) 0]
+    [(Archive) 0]
     [(SearchPath) 1]
-    [(RawArg) 2]
-    [(Archive) 3]
+    [(Library) 2]
+    [(RawArg) 3]
     [(WindowsResource) 4]
     [(WindowsManifest) 5]))
 
@@ -117,38 +124,83 @@
   [kind : (& NativeLinkKind)]) : bool
   (= (native-link-kind-tag (& fact.kind)) (native-link-kind-tag kind)))
 
-;; The first-seen values of `kind`, exact duplicates removed, which never
-;; changes what the linker resolves: a search directory applies to every
-;; library, and libraries and archives form one group or are searched
-;; repeatedly. A raw argument may be one half of a positional pair such as
-;; `--whole-archive`, so another scope's copy stays.
-(define (native-link-values
+;; Whether `value` names a shared object, as `libx.so` and `libx.so.1` do.
+(define (native-link-shared-object? [value : (& str)]) : bool
+  (string.contains (str_cat.str-cat value ".") ".so."))
+
+;; The rows of `facts` in `order` that link. A repeated library, search path or
+;; archive links once, at its first place, as does a raw argument repeated in
+;; its scope: another scope's copy may be half of a pair. `--as-needed` holds
+;; for the inputs after it, so a switch of it always stays, and a library or
+;; shared object so far linked only as needed links again where it is not.
+(define (native-link-linked
   [facts : (& NativeLinkFacts)]
-  [kind : NativeLinkKind]) : process.ProcessStringList
+  [order : (& ints.Vec)]) : NativeLinkFacts
+  (let
+    [out : NativeLinkFacts (native-link-facts-empty)]
+    [seen : value_set.Set (value_set.new)]
+    [optional : value_set.Set (value_set.new)]
+    [as-needed : bool false]
+    (for [i (iterator.range 0 order.len)]
+      (let
+        [fact (native-link-facts-ref facts (array-ref order.slots i))]
+        [value (& fact.value)]
+        [scope : String
+          (match (& fact.kind)
+            [(RawArg) (string.copy (& fact.scope))]
+            [_ (string.copy "")])]
+        ;; The length says where the scope ends and the value starts.
+        [key : String
+          (str_cat.str-cat
+            (string.int->string (native-link-kind-tag (& fact.kind)))
+            ":"
+            (string.int->string (string.string-length (& scope)))
+            ":"
+            scope
+            value)]
+        [new? : bool (not (value_set.contains-borrowed? (& seen) (& key)))]
+        [raw? : bool (native-link-kind? fact (& (RawArg)))]
+        [switch? : bool
+          (and
+            raw?
+            (string.eq
+              value
+              (if as-needed
+                "-Wl,--no-as-needed"
+                "-Wl,--as-needed")))]
+        [again? : bool
+          (or
+            switch?
+            (and
+              (not as-needed)
+              (value_set.contains-borrowed? (& optional) (& key))))]
+        (when switch? (set! as-needed (not as-needed)))
+        (when again? (value_set.remove-borrowed! optional (& key)))
+        (when
+          (and
+            as-needed
+            new?
+            (or
+              (native-link-kind? fact (& (Library)))
+              (and raw? (native-link-shared-object? value))))
+          (value_set.insert! optional (string.copy (& key))))
+        (when
+          (or again? new?)
+          (value_set.insert! seen key)
+          (fact_vec.push-ref! (&mut out.rows) (clone-native-link-fact fact)))))
+    out))
+
+;; The search paths of `facts`, each once, in order.
+(define (native-link-search-paths [facts : (& NativeLinkFacts)]) : cli_svec.Vec
   (let
     [out : cli_svec.Vec (cli_svec.new)]
-    [seen : value_set.Set (value_set.new)]
-    (for [i (iterator.range 0 (fact_vec.len (& facts.rows)))]
-      (let
-        [fact (& (array-ref facts.rows.slots i))]
-        (when
-          (native-link-kind? fact (& kind))
-          (let
-            [key : String
-              (match (& kind)
-                ;; The length says where the scope ends and the value starts.
-                [(RawArg)
-                  (str_cat.str-cat
-                    (string.int->string (string.string-length (& fact.scope)))
-                    ":"
-                    (& fact.scope)
-                    (& fact.value))]
-                [_ (string.copy (& fact.value))])]
-            (unless
-              (value_set.contains-borrowed? (& seen) (& key))
-              (value_set.insert! seen key)
-              (cli_svec.push-ref! (&mut out) (string.copy (& fact.value))))))))
-    (process.args-from-string-vec (& out))))
+    (for [fact (& facts.rows)]
+      (when
+        (and
+          (native-link-kind? fact (& (SearchPath)))
+          (not (cli_svec.contains? (& out) (& fact.value))))
+        (cli_svec.push-ref! (&mut out) (string.copy (& fact.value)))))
+    out))
 
 (define (native-link-has? [facts : (& NativeLinkFacts)] [kind : NativeLinkKind]) : bool
   (for [i (iterator.range 0 (fact_vec.len (& facts.rows)))]
@@ -172,34 +224,66 @@
 (define (native-link-package [name : (& str)] [manifest-path : (& str)]) : String
   (str_cat.str-cat "package `" name "` (" manifest-path ")"))
 
+;; The manifest `(link ...)` field that holds `fact`, such as
+;; `linux-libraries`.
+(define (native-link-field [fact : (& NativeLinkFact)]) : String
+  (str_cat.str-cat
+    (match (& fact.origin)
+      [(Package _ _ (LinuxOnly) _) "linux-"]
+      [(Package _ _ (WindowsOnly) _) "windows-"]
+      [_ ""])
+    (match (& fact.kind)
+      [(Library) "libraries"]
+      [(SearchPath) "search-paths"]
+      [(RawArg) "args"]
+      [(Archive) "archives"]
+      [(WindowsResource) "resources"]
+      [(WindowsManifest) "manifest"])))
+
+;; The value of `fact` for a report. A directory can be in the package cache,
+;; as can the file that declares it.
+(define (native-link-shown-value [fact : (& NativeLinkFact)]) : String
+  (if (native-link-kind? fact (& (SearchPath)))
+    (events.redacted-cache-path (& fact.value))
+    (string.copy (& fact.value))))
+
 ;; Who declared `fact`, such as "package `w` (w/typelisp.pkg) field
 ;; `linux-libraries`".
 (define (native-link-declared-by [fact : (& NativeLinkFact)]) : String
   (match (& fact.origin)
     [(Cli option _) (string.copy option)]
-    [(Extern symbol path)
+    [(Extern symbol path _ _)
       (str_cat.str-cat
         "extern `"
         (string.copy symbol)
         "` ("
         (events.redacted-cache-path path)
         ")")]
-    [(Package name manifest-path platform _)
+    [(Package name manifest-path _ _)
       (str_cat.str-cat
         (native-link-package name manifest-path)
         " field `"
-        (match platform
-          [(AllTargets) ""]
-          [(LinuxOnly) "linux-"]
-          [(WindowsOnly) "windows-"])
-        (match (& fact.kind)
-          [(Library) "libraries"]
-          [(SearchPath) "search-paths"]
-          [(RawArg) "args"]
-          [(Archive) "archives"]
-          [(WindowsResource) "resources"]
-          [(WindowsManifest) "manifest"])
+        (native-link-field fact)
         "`")]
     [(DependencyArchive name manifest-path)
       (native-link-package name manifest-path)]
     [(Undeclared) ""]))
+
+;; Who declared `fact`, with the line and column of an `extern` row, for an
+;; error about it.
+(define (native-link-declared-at [fact : (& NativeLinkFact)]) : String
+  (let
+    [by : String (native-link-declared-by fact)]
+    (match (& fact.origin)
+      [(Extern _ _ _ span)
+        (if (= span.start-line (cast 0 : u64))
+          by
+          ;; Inside the closing parenthesis.
+          (str_cat.str-cat
+            (string.substring (& by) 0 (- (string.string-length (& by)) 1))
+            ":"
+            (string.int->string (cast span.start-line : i64))
+            ":"
+            (string.int->string (cast span.start-col : i64))
+            ")"))]
+      [_ by])))

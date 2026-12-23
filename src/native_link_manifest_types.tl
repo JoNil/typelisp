@@ -66,9 +66,13 @@
   (version u32)
   (content ContentIdentity))
 
+;; The line and byte column, from 1, of a row's opening and closing parenthesis;
+;; all 0 where the source is unknown.
 (defstruct SourceSpan
-  (start u64)
-  (length u64))
+  (start-line u64)
+  (start-col u64)
+  (end-line u64)
+  (end-col u64))
 
 (defenum NativeLinkProvenance
   (CommandLineOrigin u64)

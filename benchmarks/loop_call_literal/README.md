@@ -12,4 +12,4 @@ both compilers to eliminate redundant helper work. The C implementation uses
 
 Default arguments: `13 1000000`. Zero and negative round counts perform no call.
 The case is registered once in `instruction-main`, which checks opt2 output
-parity and exact TypeLisp/scalar-C instruction counts.
+parity with C and gates the TypeLisp instruction count.

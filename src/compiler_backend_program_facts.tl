@@ -2093,9 +2093,11 @@
 ;; Program admission before any emission: every same-program private SPMD
 ;; helper and call must satisfy its explicit ABI descriptor (#7405), then the
 ;; symbol tables must be consistent. Both the assembly and object paths admit a
-;; program only through here. An executable (`emit-entry`) must define `main`:
-;; nothing synthesizes one, so a program without it is rejected before any
-;; code is emitted rather than linked against a missing symbol.
+;; program only through here. An executable (`emit-entry`) must define `main`
+;; without parameters and with an `i64` or `unit` result: nothing synthesizes a
+;; `main`, and no entry code passes it arguments or a place for its result. Any
+;; other program is rejected before any code is emitted, rather than linked
+;; against a missing symbol or run with leftover registers.
 (define (compiler-backend-extern-symbol-referenced?
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
   [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
@@ -2109,6 +2111,30 @@
     (backend_i64_i64_map.contains? referenced-functions extern-name-id)
     (backend_i64_i64_map.contains? referenced-functions source-name-id)
     (backend_i64_i64_map.contains? referenced-functions link-symbol-id)))
+
+;; What is wrong with the program's `main` as an executable entry, or "".
+(define (compiler-backend-entry-problem
+  [index : be_state.CompilerBackendProgramIndex]) : String
+  (match (compiler-backend-index-function-signature
+    index
+    cbi.compiler-builtin-id-fix-main)
+    [(No)
+      "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)"]
+    [(Some params ret)
+      (cond
+        ;; A result returned through memory adds a leading physical parameter
+        ;; that is not one of the source parameters.
+        [(>
+            (compiler_ast_types.ast-type-list-len (& params))
+            (+
+              (be_operand.compiler-backend-index-function-leading-sret
+                index
+                cbi.compiler-builtin-id-fix-main)
+              1))
+          "executable `main` takes no parameters: read the program arguments with `io.arg-count` and `io.arg` from `stdlib.io`"]
+        [(not (compiler_ast_types.ast-type-entry-result? (& ret)))
+          "executable `main` must return `i64` or `unit`: an `i64` result is the exit code, and `unit` exits with 0"]
+        [else ""])]))
 
 (define (compiler-backend-validate-program
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
@@ -2147,25 +2173,28 @@
       (if (or collections.has-spmd-private collections.has-spmd-call)
         (compiler_ir_types.compiler-ir-spmd-private-abi-program-error functions)
         "")]
+    [entry-problem : String
+      (if emit-entry
+        (compiler-backend-entry-problem index)
+        "")]
     (cond
       [(> (string.string-length spmd-abi-error) 0)
         (Err
           (box
             (compiler_diagnostic.compiler-diagnostic-internal-at-start
               spmd-abi-error)))]
-      [(and
-          emit-entry
-          (not
-            (backend_i64_i64_map.contains?
-              (& runtime-index.defines)
-              cbi.compiler-builtin-id-fix-main)))
+      [(> (string.string-length entry-problem) 0)
         (Err
           (box
             (compiler_diagnostic.compiler-diagnostic-emission
               (MissingEntry)
-              (compiler_diagnostic.compiler-diagnostic-at-start
+              (compiler_diagnostic.compiler-diagnostic-from-ast-span
                 ""
-                "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)"))))]
+                (match (be_state.compiler-backend-state-entry-span
+                  index.backend-state)
+                  [(Some span) span]
+                  [(No) (compiler_ast_types.ast-source-span 1 1 1 1)])
+                entry-problem))))]
       [else
         (compiler-backend-validate-function-symbols
           globals
@@ -2610,7 +2639,7 @@
         [(>= size 8000) (+ compiler-backend-compact-switch-max-bytes 1)]
         [(> size 0) (+ (* size 3) 96)]
         [else 48])]
-    [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
+    [(or (Switch _ _ cases _ _) (TotalEnumSwitch _ _ cases _ _))
       (let
         [case-count : i64 cases.len]
         (if (or (> case-count 1000) (> max-phi-count 1000))
@@ -2762,7 +2791,7 @@
                     instrs
                     j)
                     [(Phi _ _ _) (+= block-phis 1)]
-                    [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                    [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                       (set! has-switch? true)]
                     [(or (CallIndirect _) (TailCallIndirect _ _ _))
                       (set! has-indirect? true)]
@@ -2938,7 +2967,7 @@
               0
               (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
             (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs ii)
-              [(or (Switch _ _ cases default-label)
+              [(or (Switch _ _ cases default-label _)
                    (TotalEnumSwitch _ _ cases default-label _))
                 (set!
                   out
@@ -3363,6 +3392,13 @@
                   (set! (array-ref pending-copy-buckets len) bucket)
                   (__tl_array-push! pending-copy-buckets bucket))
                 (set! (deref pending-copy-len) (+ len 1)))))))]
+    ;; A direct load is no writer. An aggregate is one through its elements, so the
+    ;; allocator keeps no aggregate among its cells (compiler-reg-own-globals).
+    [(Load _ (GlobalAddr name) _)
+      (be_state.compiler-backend-program-collections-add-reference!
+        collections
+        name
+        be_state.compiler-backend-reference-address)]
     [(or (BinOp _ _ lhs rhs _) (Gep _ lhs rhs _) (StorePtr lhs rhs _)
          (StoreOwned lhs rhs _) (BoundsCheck lhs rhs _)
          (MaskBinOp _ _ lhs rhs _) (VectorLoad _ lhs rhs _ _)
@@ -3549,7 +3585,7 @@
       unit]
     [(LaneId _ lanes elem-ty)
       (compiler-backend-collect-lane-id-collections! collections lanes elem-ty)]
-    [(or (Switch index _ _ _) (TotalEnumSwitch index _ _ _ _))
+    [(or (Switch index _ _ _ _) (TotalEnumSwitch index _ _ _ _))
       (set! (deref has-switch) true)
       (compiler-backend-collect-value-collections! collections index)]
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)

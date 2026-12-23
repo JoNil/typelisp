@@ -1,30 +1,30 @@
-;; bce_call_carrying_versioned_loop.tl - runtime parity for the multi-block
-;; bounds check versioner's CALL-CARRYING clone.
+;; bce_call_carrying_versioned_loop.tl - runtime parity for a counted loop with
+;; bounds checks and a CALL, should a pass copy it without the checks.
 ;;
 ;; `walk` is a counted do-while loop whose body branches, indexes three
 ;; descriptor-backed arrays, and CALLS a helper on one of its arms. Two things
-;; had to be true for it to version at all:
+;; have to be true for a copy to be right:
 ;;
-;;   * the clone whitelist has to admit a direct call, and the clone has to
-;;     rebase that call's dst and substitute its arguments like any other
-;;     instruction (opt-bce-mb-body-instr-ok?, opt-bce-mb-clone-instrs) -- so
-;;     the fast clone holds its OWN copy of the call;
-;;   * the guard has to be allowed to read the descriptor LENGTHS once, which
+;;   * the copy has to hold its OWN call, with a dst of its own and its
+;;     arguments substituted like any other instruction's (the counted-loop
+;;     versioner refuses a call, so today the loop runs with its checks);
+;;
+;;   * a guard has to be allowed to read the descriptor LENGTHS once, which
 ;;     needs a per-callee proof that nothing the call does can move a
 ;;     descriptor word. `bump` writes only the element storage of the array it
 ;;     is handed -- a different allocation from the descriptor naming it -- so
 ;;     its call-memory summary carries the element bit alone and it earns
 ;;     opt-direct-call-clean-unconditional-global-bit.
 ;;
-;; The guard decides at run time and both windows below satisfy it, so the
-;; fast clone runs at two different trip counts. Each result is checked twice:
+;; Such a guard decides at run time. Both windows below satisfy it, at two
+;; different trip counts. Each result is checked twice:
 ;; against a hand-fused `twin` that inlines the helper's effect by hand, and
 ;; against the closed form the arithmetic has -- `items` and `other` are
 ;; constant, every `marks` slot is bumped exactly once, and `extra` selects the
 ;; arm.
 ;;
-;; `len` comes from the process argument count so no size folds and the guard
-;; is a real run-time decision.
+;; `len` comes from the process argument count so no size folds and a guard
+;; would be a real run-time decision.
 (import stdlib.io)
 
 ;; Element-clean: every write lands in the element storage the parameter's

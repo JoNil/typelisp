@@ -28,15 +28,13 @@
 (defmacro (span-len-through-field-of [span : Expr]) : i64
   `(field-of ,span len))
 
-(define (main) : i32
+(define (main) : i64
   (let
     [span : Span (Span 1 3)]
     (span-set-len! span 10)
     ;; 10 + (2 + 10) + 10 + 10 = 42
-    (cast
-      (+
-        (span-len span)
-        (span-len-with-local span)
-        (span-len-through-field-of span)
-        span.len)
-      : i32)))
+    (+
+      (span-len span)
+      (span-len-with-local span)
+      (span-len-through-field-of span)
+      span.len)))

@@ -78,9 +78,9 @@ scalar, frame-slot and cast, and `compiler_backend_calls`
 call and switch emission; all four use operands and program facts, scalar
 adds division planning, calls adds the phi helpers, SIMD and scalar.
 
-Legacy-emitted text (-O0 SPMD vector functions,
-other functions the typed-MIR precheck rejects as `precheck:instr-shape` or
-`precheck:instr-ok` in `TYPELISP_MIR_ROUTE_REPORT`, closure entry adapters,
+Legacy-emitted text (functions typed MIR rejects, listed with the reason in
+`TYPELISP_MIR_ROUTE_REPORT`: today mostly private SPMD helpers, their callers
+and vector operations it does not lower yet; closure entry adapters,
 runtime templates, copy thunks and the entry tail) is final as emitted: no
 text optimizer rewrites it. Function batches stream to the output with only
 their stack probes expanded and, on Win64, their unwind directives lowered
@@ -162,11 +162,13 @@ track broader producers and adapters. Operational bindings remain separate.
 | Source/import identity | [loader](../src/compiler_load.tl) | Reuse its resolver and parsed surface facts; a surface is not a complete expanded or checked program. |
 | Checked expressions and ownership | [typechecker](../src/compiler_typecheck_core.tl), [public entry points](../src/compiler_typecheck_api.tl) | Use context-owned facts; invalidate them when their semantic inputs or owners change. |
 | Lowering storage exposure | [lowering](../src/compiler_lower.tl) | Census the expanded function before emitting its body; seed the existing address map by lexical binding, including addresses later in source order. Each lambda owns its census. Reuse the required loop traversal for the exact quick summary, with the standalone fallback on incomplete analysis. Missing or invalidated facts remain conservative. |
+| Homes of address-taken locals | [lowering](../src/compiler_lower.tl) | Take a local's address with `lower-home-address`. `lower-state-store-homes` gives each such local frame storage once the body is complete, so the set is exact. A shared borrow alone uses `lower-lent-address`: a local with one definition and no other address stays a value. The exposure census above only orders operand evaluation; it does not decide storage. |
 | Tail-call argument storage | [lowering](../src/compiler_lower.tl) | Inspect effective arguments against formal types and prove storage survives frame release; preserve the [lowering invariants](compiler-invariants.md). |
 | Native Git checkout collisions | [index](../src/git_checkout_collision_core.tl) and [fixture](../src/git_checkout_collision_tests.tl) | Pass admitted components with their portable key lengths and use the returned parent handles to descend. Freeze the builder after the complete walk succeeds. |
 | Git checkout inventory v1 | [codec](../src/git_checkout_inventory_core.tl) and [shared goldens](../src/git_checkout_inventory_tests.tl) | Use the single Git-tree preorder encoding for both host Git and native checkout. Keep materialization authority and planner metadata in the native plan. |
 | Shared IR and operands | [IR model](../src/compiler_ir_types.tl) | Extend `compiler-ir-instr-uses-into!`, `compiler-ir-instr-map` and related operand helpers instead of copying full-variant walkers. |
 | SSA rename state | [optimizer](../src/compiler_optimize.tl) | Index block/phi lookup, restore per-variable definitions along the dominator path, and capture only requested predecessor-edge values under the [SSA contract](compiler-invariants.md#ssa-renaming). |
+| Counted loops | [description](../src/compiler_opt_counted_loop.tl) | Ask `counted-loop` for counter, seed, limit and step, and read them through its accessors instead of matching a loop again. It says what the instructions do; the pass proves that the operands are fixed (`opt-loop-value-fixed?`), that the loop is entered and that the counter does not wrap. The bounds-check versioner reads it; the other loop passes still match their own. |
 | Target predicates | [target cfg builder](../src/compiler_target_cfg_core.tl) | Use the shared target presets and [target dispatch guard](../scripts/check-codegen-target-dispatch.sh). |
 | Immutable literal storage | [backend literal records](../src/compiler_backend.tl) | Final assembly consumes the owned payload/label/header plan; preserve the [emission lifetime contract](compiler-invariants.md#architecture). |
 | Calling conventions and C entries | [ABI facts](../src/compiler_abi.tl), [backend](../src/compiler_backend.tl) | Preserve the distinction between Internal bodies and Platform entries; both output routes share the lowered-signature forwarding plan and the [ABI invariants](compiler-invariants.md#architecture). |
@@ -205,7 +207,8 @@ assemble the target object in-process and publish through the normal build
 artifact transaction.
 
 For a freestanding Linux executable using the prebuilt stdlib, the default
-runtime comes from `tl_runtime.o` in `libstdlib.a`. The sysroot builder
+runtime comes from `tl_runtime.o` in `libstdlib.a`, or in `libstdlib-s.a` for
+`-Os`, whose runtime holds the compact zeroed allocator. The sysroot builder
 finishes the runtime text as the executable emitter does and gives each
 helper its own section for linker garbage collection. The entry object keeps argc, argv, envp and the
 program's local abort sites. It references the runtime's TLS and public
@@ -223,16 +226,22 @@ module (or, for one whole `--no-entry` program, its initializers). On Linux the
 same object defines `__tl_argc`, `__tl_argv` and `__tl_envp`, and the
 constructor fills them from the arguments glibc passes to it. The definitions
 are weak, so a TypeLisp executable's own cells win and are filled before its
-`main`. `libstdlib.a` never defines them: a library without a constructor that
-reads them must fail to link. `tl_runtime.o` defines `tl_host_arena_init`, which
-gives the loading thread the null arena `_tl_start` would have installed. The
-constructor refers to it weakly: a library that allocates already links the
-runtime member through `tl_alloc`, and one that does not still links without
-`libstdlib.a`. The object also refers to `gnu_get_libc_version` and `_init`,
-which only glibc and the C startup files define, as a COFF object refers to
-`__xc_a`: where nothing would run the constructor, the program does not link.
-Windows has no runtime member, so there a C program cannot link an allocating
-library yet.
+`main`. Neither stdlib archive defines them: a library without a constructor that
+reads them must fail to link. The object also refers to `gnu_get_libc_version`
+and `_init`, which only glibc and the C startup files define, as a COFF object
+refers to `__xc_a`: where nothing would run the constructor, the program does
+not link.
+
+Allocation needs no constructor. `tl_runtime.o` holds a weak current-arena slot
+in `.tdata`, whose initial value is the shared null arena, a weak copy of which
+is complete and read-only in `.rodata`. The C library or its loader copies that
+value into every thread, so a thread that C created starts as one that
+`_tl_start` or a TypeLisp clone worker prepared, and its first allocation maps
+an arena of its own. A TypeLisp executable defines both symbols strongly, as
+zeroed memory that `_tl_start` fills, and the linker drops the weak sections.
+The slot uses the local-exec TLS model, so a C shared library cannot hold an
+allocating library. Windows has no runtime member, so there a C program cannot
+link an allocating library yet (#12599).
 
 The [sysroot resolver](../src/tli_cli_core.tl) resolves the requested target
 before opening a TLI catalog. In automatic mode an absent foreign target

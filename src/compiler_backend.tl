@@ -2515,6 +2515,7 @@
                 index
                 length
                 ok-label
+                (be_scalar.compiler-backend-bounds-rerun-asm ctx source-instr)
                 backend-state)
               ctx.spans
               ctx.source-function
@@ -2956,7 +2957,6 @@
             (compiler-backend-emit-xgetbv assignments dst index backend-state)]
           [(Syscall dst args)
             (be_calls.compiler-backend-emit-syscall
-              target-policy
               assignments
               dst
               args
@@ -3353,7 +3353,7 @@
                 program-index
                 ctx.func-diag
                 backend-state))]
-          [(Switch index base cases default-label)
+          [(Switch index base cases default-label _)
             (compiler-backend-with-instr-diagnostic
               (be_calls.compiler-backend-emit-switch
                 ctx.type-segment-bases
@@ -6770,6 +6770,7 @@
             false
             function
             ok-label
+            (be_scalar.compiler-backend-bounds-rerun-asm ctx bounds-instr)
             backend-state)))]))
 
 ;; `cmp`/`test` with one memory operand, at an explicit width. `src` is the
@@ -18597,7 +18598,7 @@
     [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (Syscall _ _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Jump _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
          (TailCall _ _ _) (TailCallIndirect _ _ _))
       true]
     [_ false]))
@@ -19287,7 +19288,7 @@
               5
               1)]
           [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
-          [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
+          [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
           [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 4]
           [_
             (if (compiler_ir_types.compiler-ir-instr-terminator? last)
@@ -19325,7 +19326,7 @@
               (- instrs.len 1))
               [(Jump _) (+= total 1)]
               [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) (+= total 2)]
-              [(Switch _ _ cases _) (+= total (+ cases.len 2))]
+              [(Switch _ _ cases _ _) (+= total (+ cases.len 2))]
               [(TotalEnumSwitch _ _ cases _ _) (+= total (+ cases.len 3))]
               [_ unit]))]))
     (+ total 1)))
@@ -19409,7 +19410,7 @@
                       succ-buf
                       write
                       (compiler-backend-placement-index-of ids false-label)))]
-                [(Switch _ _ cases default-label)
+                [(Switch _ _ cases default-label _)
                   (set!
                     write
                     (compiler-backend-placement-push-succ!
@@ -24782,6 +24783,16 @@
                     (bit-and (shr site-packed 16) 65535)
                     fparams.len))))])))))
 
+;; The raw `syscall` instruction and its register ABI are Linux x86-64 only.
+(define (compiler-backend-syscall-target-diagnostic)
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-emission
+      (SyscallTarget)
+      (compiler_diagnostic.compiler-diagnostic-at-start
+        ""
+        (be_state.compiler-backend-raw-syscall-diagnostic)))))
+
 (define (compiler-backend-emit-function-seq-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -25127,25 +25138,34 @@
                         compile-profile
                         (be_state.compiler-backend-profile-detail-start
                           program-index.profile-state))
-                      (compiler-backend-emit-function-escaping
-                        type-segment-bases
-                        target
-                        (be_simd.compiler-backend-effective-function-mode
-                          mode
-                          backend-state
-                          func)
-                        func
-                        body
-                        functions
-                        globals
-                        externs
-                        plan
-                        program-index
-                        spans
-                        span-index
-                        emit-entry
-                        crt-entry
-                        scratch))]
+                      ;; MIR refuses a raw syscall for another target.
+                      (if (and
+                        (not
+                          (be_state.compiler-backend-state-emission-target-policy
+                            backend-state).linux-syscall)
+                        (compiler_ir_types.compiler-ir-blocks-have-syscall?
+                          (& body)))
+                        (be_state.ResultCompilerBackend.Err
+                          (compiler-backend-syscall-target-diagnostic))
+                        (compiler-backend-emit-function-escaping
+                          type-segment-bases
+                          target
+                          (be_simd.compiler-backend-effective-function-mode
+                            mode
+                            backend-state
+                            func)
+                          func
+                          body
+                          functions
+                          globals
+                          externs
+                          plan
+                          program-index
+                          spans
+                          span-index
+                          emit-entry
+                          crt-entry
+                          scratch)))]
                   (cfg
                     compile-profile
                     (be_state.compiler-backend-profile-detail-finish
@@ -26220,12 +26240,10 @@ tl_shared_object_init:
 ;; call an export. `_tl_start` never ran, so the constructor saves `main`'s
 ;; arguments, which glibc passes to it, in cells that yield to an executable's own.
 ;; Only this object defines them: a library without a constructor that reads them
-;; fails to link instead of finding none. The thread has no current arena either:
-;; the runtime member installs one if some reference already linked it. That
-;; reference is weak, so the initializer itself never needs `libstdlib.a`. Nothing
-;; reads the last two slots: only glibc defines the first and only the startup files
-;; the second, so an ELF object does not link where the constructor would not run.
-;; The loader always runs a shared object's, so that model omits the second.
+;; fails to link instead of finding none. Nothing reads the last two slots: only
+;; glibc defines the first and only the startup files the second, so an ELF object
+;; does not link where the constructor would not run. The loader always runs a
+;; shared object's, so that model omits the second.
 ;; Windows has no runtime member, so no C program links an allocating library
 ;; there. `__xc_a` keeps a COFF object from linking without the CRT that walks
 ;; the table.
@@ -26239,11 +26257,11 @@ tl_shared_object_init:
     [(or (string.eq calls "") (not (compiler-backend-c-export? externs))) ""]
     [(be_state.compiler-backend-target-elf? target)
       (str_cat.str-cat
-        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .weak tl_host_arena_init\n    .quad tl_host_arena_init, __tl_argc, __tl_argv, __tl_envp, gnu_get_libc_version"
+        "    .section .init_array.00101,\"aw\",@init_array\n    .balign 8\n    .quad tl_library_init\n    .section .bss.tl_host_args,\"aw\",@nobits\n    .balign 8\n    .weak __tl_argc\n__tl_argc:\n    .zero 8\n    .weak __tl_argv\n__tl_argv:\n    .zero 8\n    .weak __tl_envp\n__tl_envp:\n    .zero 8\n    .data\n    .balign 8\n.L_tl_library_init_host:\n    .quad __tl_argc, __tl_argv, __tl_envp, gnu_get_libc_version"
         (if shared-object?
           ""
           ", _init")
-        "\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+24(%rip), %rax\n    movq %rdx, (%rax)\n    movq .L_tl_library_init_host(%rip), %rax\n    testq %rax, %rax\n    je .L_tl_library_init_calls\n    call *%rax\n.L_tl_library_init_calls:\n"
+        "\n    .text\ntl_library_init:\n    subq $8, %rsp\n    movslq %edi, %rdi\n    movq .L_tl_library_init_host(%rip), %rax\n    movq %rdi, (%rax)\n    movq .L_tl_library_init_host+8(%rip), %rax\n    movq %rsi, (%rax)\n    movq .L_tl_library_init_host+16(%rip), %rax\n    movq %rdx, (%rax)\n"
         calls
         "    addq $8, %rsp\n    ret\n")]
     [else
@@ -28282,10 +28300,11 @@ tl_shared_object_init:
                   (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
     (Ok count)))
 
-(define (compiler-backend-pic-has-extern?
+;; An extern that the program refers to, or "".
+(define (compiler-backend-pic-extern
   [text : (& str)]
   [table : (& asm_sym.Table)]
-  [values : (& asm_resolve.Values)]) : bool
+  [values : (& asm_resolve.Values)]) : String
   ;; The emitter declares the program's referenced externs explicitly.
   ;; Implicit references to runtime helpers and linker-defined symbols can
   ;; remain in runtime-free PIC assembly.
@@ -28302,24 +28321,23 @@ tl_shared_object_init:
         (when
           (string.is-string-prefix-at text ".extern " start)
           (let
-            [symbol
-              (asm_sym.lookup
-                table
-                (string.substring-view text (+ start 8) (- end (+ start 8))))]
+            [name : String
+              (string.substring text (+ start 8) (- end (+ start 8)))]
+            [symbol (asm_sym.lookup table (& name))]
             (when
               (and
                 (>= symbol 0)
                 (=
                   (array-ref values.items symbol).section
                   asm_resolve.undefined))
-              (return true))))
+              (return name))))
         (set! start (+ end 1))))
-    false))
+    ""))
 
 (defenum ResultCompilerBackendPicPatches
   (:must-use)
   (Ok (__tl_dyn-array i64) String)
-  (ExternalSymbol)
+  (ExternalSymbol String)
   (Err String))
 
 (clone.gen-clone ResultCompilerBackendPicPatches)
@@ -28451,12 +28469,9 @@ tl_shared_object_init:
           (match (asm_resolve.resolve-all image)
             [(Ok resolved) resolved]
             [(Err reason) (return (Err reason))])]
-        (when
-          (compiler-backend-pic-has-extern?
-            final-text
-            (& image.table)
-            (& values))
-          (return (ExternalSymbol)))
+        [symbol : String
+          (compiler-backend-pic-extern final-text (& image.table) (& values))]
+        (unless (string.eq symbol "") (return (ExternalSymbol symbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
           [(Ok count)
             (compiler-backend-pic-patches final-text image (& values) count)]
@@ -28503,66 +28518,18 @@ tl_shared_object_init:
         (be_state.CompilerBackendPicOutput
           (compiler-backend-pic-render final-text (& patches))
           rows))]
-    [(ExternalSymbol)
+    [(ExternalSymbol symbol)
       (Err
         (compiler-backend-pic-error
-          (string.copy (& compiler-backend-pic-extern-message))))]
+          (str_cat.str-cat
+            compiler-backend-pic-extern-message
+            "; the image needs `"
+            symbol
+            "`")))]
     [(Err message)
       (Err
         (box
           (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
-
-(define (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [type-segment-bases : i64]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendPic
-  (let
-    [buf
-      (try
-        (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          backend-state
-          type-segment-bases
-          program
-          target
-          mode
-          spans
-          emit-entry
-          crt-entry
-          true
-          (&mut (__tl_make-array i64 0))
-          profile-state))]
-    [final-text
-      (compiler-backend-whole-text-finish (text_buf.render buf) target)]
-    (compiler-backend-pic-asm (& final-text) target)))
-
-(define (compiler-backend-emit-source-pic-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendPic
-  (match (compiler-backend-lower-source-for-target src target)
-    [(Ok program spans lower-state)
-      (let
-        [result : be_state.ResultCompilerBackendPic
-          (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-            (be_state.compiler-backend-state-new
-              (ci.intern-compat-state-capture-active))
-            (compiler_ast_types.ast-node-pool-reader-type-segment-bases)
-            program
-            target
-            (Scalar)
-            spans
-            false
-            false
-            (profile_state.compiler-profile-state-new))]
-        (compiler_lower.compiler-lower-arena-state-release!
-          (compiler_lower.compiler-lower-state-arenas lower-state))
-        result)]
-    [(Err diag) (Err diag)]))
 
 (define (compiler-backend-runtime-helper-program) : compiler_ir_types.CompilerIrProgram
   (Program

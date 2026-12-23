@@ -75,7 +75,7 @@
   (report-env "LC_ALL")
   (report-env (& fixture-name))
   (out "stdin=")
-  (while (not (io.stdin-eof?))
+  (while (not (io.stdin-at-eof?))
     (let
       [chunk : byte_buf.ByteBuf (io.read-stdin-bytes 4096)]
       (io.stdout-write (byte_buf.as-bytes (& chunk)))))

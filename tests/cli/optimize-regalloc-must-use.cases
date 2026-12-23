@@ -50,7 +50,7 @@ file handled.tl
   [product : (-> opt.OptGlobalCopyPassResult)]
   [no-change : (-> opt.OptInlinePassResult)]
   [refusal : (-> opt.OptMaybeLicmUnswitchResult)]
-  [bce-refusal : (-> opt.OptBceMbFarResult)]
+  [plan-refusal : (-> opt.OptBgPlanResult)]
   [scc : (-> opt.OptSccResult)]
   [reg-product : (-> reg.CompilerRegGreedyResult)]
   [reg-split : (-> reg.CompilerRegPlanAndSplitResult)]
@@ -60,7 +60,7 @@ file handled.tl
   (product)
   (no-change)
   (refusal)
-  (bce-refusal)
+  (plan-refusal)
   (scc)
   (reg-product)
   (reg-split)

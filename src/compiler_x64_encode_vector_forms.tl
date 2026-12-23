@@ -2518,8 +2518,14 @@
   40)
 (define kmovw-kk : i64
   53)
+(define kmovw-store : i64
+  54)
 (define kmovw-gk : i64
   55)
+(define knotb : i64
+  57)
+(define knotw : i64
+  60)
 (define mulps : i64
   122)
 (define paddq : i64

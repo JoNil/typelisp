@@ -6,6 +6,7 @@
 (import cli_option_core as cli)
 (import compiler_build_identity as identity)
 (import compiler_load)
+(import compiler_opt_level as opt_level)
 (import compiler_embedded_stdlib as embedded)
 (import compiler_tli_codec as tli_codec)
 (import compiler_tli_hydrate as hydrate)
@@ -61,15 +62,19 @@
 (define (tli-sysroot-bundle-path [dir : (& str)]) : String
   (fs.path-join dir "stdlib.tli"))
 
-(define (tli-sysroot-archive-path [dir : (& str)]) : String
-  (fs.path-join dir "libstdlib.a"))
+;; One sysroot build compiles both archives from the program that `stdlib.tli`
+;; describes, so the interface fits either. `-Os` links the size-optimized one.
+(define (tli-sysroot-archive-path [dir : (& str)] [opt-level : i64]) : String
+  (fs.path-join
+    dir
+    (if (opt_level.opt-level-size? opt-level)
+      "libstdlib-s.a"
+      "libstdlib.a")))
 
-(define (tli-sysroot-archive-exists? [dir : (& str)]) : bool
-  (let
-    [path : String (tli-sysroot-archive-path dir)]
-    (match (fs.try-file-kind (& path))
-      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-      [_ false])))
+(define (tli-sysroot-file-exists? [path : (& str)]) : bool
+  (match (fs.try-file-kind path)
+    [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+    [_ false]))
 
 (define (tli-sysroot-options-explicit? [options : (& cli.TliSysrootOptions)]) : bool
   (> (string.string-length (& options.explicit-root)) 0))
@@ -459,6 +464,7 @@
   [roots-len : i64]
   [env-stdlib-root : (& str)]
   [cfg-digest : (& (Array u8 32))]
+  [opt-level : i64]
   [require-archive : bool]
   [override-checked : bool]
   [strict : bool]
@@ -484,12 +490,14 @@
       (let
         [explicit? : bool (tli-sysroot-options-explicit? options)]
         [bundle-path : String (tli-sysroot-bundle-path (& dir))]
-        [archive-path : String (tli-sysroot-archive-path (& dir))]
+        [archive-path : String (tli-sysroot-archive-path (& dir) opt-level)]
         [triple : String (tli-sysroot-target-triple target)]
         (unless
           strict
           (when
-            (and require-archive (not (tli-sysroot-archive-exists? (& dir))))
+            (and
+              require-archive
+              (not (tli-sysroot-file-exists? (& archive-path))))
             (if explicit?
               (return
                 (Error
@@ -541,7 +549,7 @@
                     (when
                       (and
                         require-archive
-                        (not (tli-sysroot-archive-exists? (& dir))))
+                        (not (tli-sysroot-file-exists? (& archive-path))))
                       (if explicit?
                         (return
                           (Error
@@ -574,7 +582,7 @@
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
-  [_opt-level : i64]
+  [opt-level : i64]
   [require-archive : bool]
   [strict : bool]) : TliSysrootOpenCatalog
   (let
@@ -587,6 +595,7 @@
       (svec.len stdlib-roots)
       (& env-stdlib-root)
       (& cfg-digest)
+      opt-level
       require-archive
       false
       strict
@@ -690,6 +699,7 @@
               roots-len
               (& env-stdlib-root)
               cfg-digest
+              opt-level
               require-archive
               true
               false
@@ -1406,6 +1416,19 @@
 (define (tli-dep-cfgs-without-test [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (cfg_core.compiler-cfg-remove-id cfgs (hydrate.tli-hydrate-name "test")))
 
+;: The runtime inputs a library's archive at ARCHIVE-PATH was built from. An
+;: interface-only build writes none, which only a REQUIRED? archive forbids. They
+;: are the build's own file, which a fetched checkout does not track.
+(define (tli-package-runtime-inputs [archive-path : (& str)] [required? : bool]) : io.ResultIoString
+  (match (compiler_load.compiler-load-try-read-disk-text
+    (& (str_cat.str-cat-scoped archive-path ".runtime-inputs")))
+    [(ErrIoString (IoNotFound path))
+      (if required?
+        (ErrIoString (IoNotFound path))
+        (OkIoString ""))]
+    [(ErrIoString error) (ErrIoString error)]
+    [(OkIoString text) (OkIoString text)]))
+
 (define (tli-open-package-bundle-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [manifest-dir : (& str)]
@@ -1509,15 +1532,25 @@
                         directory
                         (& cfg-digest)
                         view.cfgs)
-                        [(Ok _)
-                          (compiler_load.compiler-load-session-state-tli-add-providers!
-                            load-state
-                            (&
-                              (str_cat.str-cat-scoped
-                                (& archive-path)
-                                ".runtime-inputs"))
-                            view)
-                          ResultTliPackageCatalogOpen.Ok]
+                        [(Ok bundle)
+                          (match (tli-package-runtime-inputs
+                            (& archive-path)
+                            require-archive)
+                            [(OkIoString inputs)
+                              (compiler_load.compiler-load-session-state-tli-add-providers!
+                                load-state
+                                bundle
+                                (& view.stdlib-roots)
+                                (& inputs))
+                              ResultTliPackageCatalogOpen.Ok]
+                            [(ErrIoString error)
+                              (ResultTliPackageCatalogOpen.Err
+                                (tli-package-diagnostic
+                                  CacheAdmission
+                                  (& archive-path)
+                                  (str_cat.str-cat
+                                    "package tli: cannot read the runtime inputs of a library archive: "
+                                    (io.error-message error))))])]
                         [(Err msg)
                           (ResultTliPackageCatalogOpen.Err
                             (tli-package-diagnostic
@@ -1600,7 +1633,6 @@
                       (compiler_load.compiler-load-package-dependency-source-options
                         load-state
                         (& manifest.settings)
-                        (& dep-dir)
                         (& (svec.new))
                         cfgs)
                       require-archive)
@@ -1796,6 +1828,29 @@
         (tli-sysroot-target-eq?
           (& target)
           (target_cfg.compiler-target-cfg-host))))))
+
+;; Disable an automatic sysroot that has the interface but not the archive of
+;; the root's level. A command that links a package graph settles this before
+;; its dependencies: a library needs no archive to compile, and would call into
+;; one that the program does not link.
+(define (tli-sysroot-settle-archive!
+  [options : (&mut cli.TliSysrootOptions)]
+  [root : (& compiler_load.ResolvedCompilerValues)])
+  (:cold) : unit
+  (unless
+    (tli-sysroot-options-explicit? options)
+    (match (tli-sysroot-discover
+      options
+      (target_cfg.clone-compiler-target-cfg (& root.target)))
+      [(Found dir)
+        (when
+          (and
+            (tli-sysroot-file-exists? (& (tli-sysroot-bundle-path (& dir))))
+            (not
+              (tli-sysroot-file-exists?
+                (& (tli-sysroot-archive-path (& dir) root.opt-level)))))
+          (set! options.disabled true))]
+      [(or (Disabled) (Missing)) unit])))
 
 (defenum TliInspectSysroot
   (:must-use)
@@ -2020,6 +2075,7 @@
     0
     ""
     (& (make-array u8 32))
+    0
     false
     true
     true

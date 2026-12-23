@@ -5,9 +5,9 @@
 (import package_dep_core)
 (import build_cli_core)
 (import test_cli_core)
+(import tli_cli_core as tli_cli)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
-(import package_policy_core as pkg_policy)
 
 ;; doc_cli_core.tl - Selfhost doc command logic.
 ;;
@@ -1368,18 +1368,12 @@
         (package_dep_core.PackageDepContext.TestContext)
         (build_run_core.source-tool-backend-target-cfg
           (be_state.clone-compiler-backend-target (& target))))]
-    ;; The dependency worker already resolved and maintained the lock under
-    ;; the requested policy; this pass reads that lock.
-    [_policy : unit
-      (set!
-        paths.package-policy
-        (pkg_policy.package-policy-after-worker (& paths.package-policy)))]
     [resolved
       (try
-        (build_cli_core.build-package-resolve-manifest-deps
+        (build_cli_core.build-package-resolve-after-worker
           paths
           (string.copy (& path))
-          manifest
+          (compiler_load.clone-compiler-pkg-manifest (& manifest))
           (package_dep_core.PackageDepContext.TestContext)
           (build_run_core.source-tool-backend-target-cfg
             (be_state.clone-compiler-backend-target (& target)))))]
@@ -1452,6 +1446,9 @@
             (& source-set.manifest-path)
             (& resolved.values))
           (return 1))
+        (tli_cli.tli-sysroot-settle-archive!
+          (&mut cli-options.paths.sysroot)
+          (& resolved.values))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (build_run_core.source-tool-enter-package-session!

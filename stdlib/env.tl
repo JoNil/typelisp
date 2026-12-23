@@ -14,6 +14,7 @@
 ;# (define fallback : env.EnvMaybeString
 ;#   (let [name : String "TYPELISP_DOC_TEST_MISSING_ENV"] (env.get (& name))))
 ;# ```
+(import stdlib.io_core)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.vector)
@@ -57,8 +58,8 @@
 (define env-linux-persistent-arena : i64
   (cfg windows 0 (env-arena-make)))
 
-;: Slot of the Linux mutation lock word in the control block: 0 free, 1 held,
-;: 2 held with at least one waiter parked on the futex.
+;: Slot of the Linux mutation lock word (`io_core.io-word-lock!`) in the control
+;: block.
 (define env-linux-control-lock-slot : i64
   0)
 
@@ -115,78 +116,22 @@
         (int->ptr (cast env-linux-control-addr : u64) : (MutPtr i64))
         slot))))
 
-;: Block in the kernel while the 32-bit word at `addr` still equals `expected`.
-;: Spurious returns are fine: every caller rechecks its condition.
-(unsafe
-  (define (linux-futex-wait [addr : i64] [expected : i64]) : unit
-    (unsafe
-      (syscall 202 addr 0 expected 0 0 0))
-    unit))
-
-;: Wake every thread parked on the word at `addr`.
-(unsafe
-  (define (linux-futex-wake-all [addr : i64]) : unit
-    (unsafe
-      (syscall 202 addr 1 2147483647 0 0 0))
-    unit))
-
-;: Acquire the Linux mutation lock, parking on the lock word under contention.
-;: The critical section never blocks, so waiters are released promptly. Lock
-;: values stay below 2^31, so the futex's 32-bit comparison sees the whole state
-;: in the little-endian low half of the i64 word. Unsafe: the caller must release
-;: it with `linux-unlock!` on the same thread without blocking or relocking in
-;: between; the lock is what keeps a second mutator out of the persistent arena.
+;: Acquire the Linux mutation lock, sleeping under contention. Unsafe: the caller
+;: must release it with `linux-unlock!` on the same thread without blocking or
+;: relocking in between; the lock is what keeps a second mutator out of the
+;: persistent arena.
 (unsafe
   (define (linux-lock!) : unit
-    (let
-      [word : (MutPtr i64)
-        (unsafe
-          (linux-control-slot env-linux-control-lock-slot))]
-      [seen : i64
-        (unsafe
-          (atomic-cas! word 0 1))]
-      (while (not (= seen 0))
-        ;; Mark the lock contended before parking so the holder knows to wake.
-        (if (or
-          (= seen 2)
-          (not
-            (=
-              (unsafe
-                (atomic-cas! word 1 2))
-              0)))
-          (unsafe
-            (linux-futex-wait
-              (unsafe
-                (cast (ptr->int word) : i64))
-              2))
-          unit)
-        (set!
-          seen
-          (unsafe
-            (atomic-cas! word 0 2)))))))
+    (unsafe
+      (io_core.io-word-lock! (linux-control-slot env-linux-control-lock-slot)))))
 
-;: Release the Linux mutation lock and wake parked waiters when there are any.
-;: Unsafe: the calling thread must hold the lock from `linux-lock!`; releasing a
-;: lock another mutator holds lets two of them allocate in the persistent arena
-;: at once.
+;: Release the Linux mutation lock. Unsafe: the calling thread must hold the lock
+;: from `linux-lock!`; releasing a lock another mutator holds lets two of them
+;: allocate in the persistent arena at once.
 (unsafe
   (define (linux-unlock!) : unit
-    (let
-      [word : (MutPtr i64)
-        (unsafe
-          (linux-control-slot env-linux-control-lock-slot))]
-      (if (=
-        (unsafe
-          (atomic-fetch-add! word -1))
-        1)
-        unit
-        (begin
-          (unsafe
-            (atomic-store! word 0))
-          (unsafe
-            (linux-futex-wake-all
-              (unsafe
-                (cast (ptr->int word) : i64)))))))))
+    (unsafe
+      (io_core.io-word-unlock! (linux-control-slot env-linux-control-lock-slot)))))
 
 ;: Install (`gate-addr` nonzero) or remove (zero) a publication gate: two live
 ;: `i64` cells that outlive every mutation performed while installed. With a gate
@@ -219,13 +164,13 @@
         (unsafe
           (atomic-store! reached 1))
         (unsafe
-          (linux-futex-wake-all gate-addr))
+          (io_core.io-linux-futex gate-addr 1 2147483647))
         (while (=
           (unsafe
             (atomic-load open))
           0)
           (unsafe
-            (linux-futex-wait (+ gate-addr 8) 0)))))))
+            (io_core.io-linux-futex (+ gate-addr 8) 0 0)))))))
 
 ;: Length of the NUL-terminated C string at `ptr` (a freestanding `strlen`).
 (unsafe
