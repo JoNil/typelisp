@@ -82018,7 +82018,7 @@
           driver.load-state
           driver.prefix-cache
           driver.job-state
-          (& program)
+          (&mut program)
           paths
           stdlib-roots
           cache-scope
@@ -82099,7 +82099,11 @@
           (cfg
             compile-profile
             (compiler-lower-profile-finish driver.lower-state "typecheck"))
-          (Err (box (cdiag.compiler-diagnostic-list-first (deref diag))))])]
+          (Err
+            (box
+              (lower-diagnostic-with-fallback-path
+                (cdiag.compiler-diagnostic-list-first (deref diag))
+                entry-path)))])]
     (ast.ast-node-pool-context-capture-active! driver.pools)
     (ci.intern-compat-state-capture-from-globals!
       (&mut (__tl-box-place intern-box)))

@@ -4785,7 +4785,7 @@
                                       load-state
                                       prefix-cache
                                       job-state
-                                      (& specialized)
+                                      (&mut specialized)
                                       specialized-paths
                                       stdlib-roots
                                       cache-scope
