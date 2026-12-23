@@ -444,11 +444,13 @@
     0))
 
 ;; The probed calls (`OwnershipNormalizeGlobalWrites`) at which a loan of the
-;; global is live: callee and global nodes, the global binder's name, the
+;; global is live, an exclusive one if any is: callee and global nodes, whether
+;; the loan is exclusive (a read conflicts too), the global binder's name, the
 ;; call's source and the live loan's.
 (defstruct OwnershipNormalizeDeferred
   (callees (__tl_dyn-array i64))
   (globals (__tl_dyn-array i64))
+  (exclusive? (__tl_dyn-array bool))
   (names (__tl_dyn-array i64))
   (calls (__tl_dyn-array own.OwnershipSource))
   (borrows (__tl_dyn-array own.OwnershipSource)))
@@ -10105,6 +10107,7 @@
       (OwnershipNormalizeDeferred
         (normalize-no-i64s)
         (normalize-no-i64s)
+        (normalize-no-bools)
         (normalize-no-i64s)
         (normalize-no-sources)
         (normalize-no-sources))]
@@ -10205,7 +10208,11 @@
                     (+
                       (array-ref liveness.offsets probe-block)
                       (array-ref probe-indices index))]
-                  (while (and (< found 0) (< loan loans))
+                  (while (and
+                    (< loan loans)
+                    (or
+                      (< found 0)
+                      (not (array-ref state.body.loans found).exclusive?)))
                     (when
                       (and
                         (=
@@ -10213,11 +10220,8 @@
                             state
                             (array-ref state.body.loans loan).place)
                           (array-ref state.probe-targets index))
-                        ;; Only an exclusive loan excludes a read.
                         (or
-                          (<
-                            (array-ref state.probe-globals index)
-                            state.global-writes.read-base)
+                          (< found 0)
                           (array-ref state.body.loans loan).exclusive?)
                         (own.ownership-loan-live? (& liveness) point loan))
                       ;; The borrow reaches the probe: earlier in its block,
@@ -10251,6 +10255,9 @@
                   (normalize-push!
                     out.globals
                     (array-ref state.probe-globals index))
+                  (__tl_array-push!
+                    out.exclusive?
+                    (array-ref state.body.loans found).exclusive?)
                   (normalize-push!
                     out.names
                     (normalize-binder-name
