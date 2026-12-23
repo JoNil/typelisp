@@ -255,7 +255,13 @@
           (reported (& message)))])))
 
 (define (buffered-case [form : (& form str)] [mode : (& mode str)]) : i64
-  (when (string.eq form "limit") (return (buffered-limit)))
+  (when
+    (string.eq form "limit")
+    (return
+      (cfg
+        windows
+        (io.panic "io_std_write_fail: limit is Linux only\n")
+        (buffered-limit))))
   (let
     [stderr? : bool (string.eq form "stderr")]
     [out

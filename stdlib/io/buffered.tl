@@ -2,9 +2,8 @@
 ;#
 ;# `BufWriter` collects writes to stdout, stderr or a write-mode file and hands
 ;# them to the host one full buffer at a time. `BufReader` reads a file by
-;# lines or byte counts, one host read per buffer. Both are move-only and must
-;# be discharged: `finish` a writer to see its last error, or pass either type
-;# to its cleanup function.
+;# lines or byte counts, one host read per buffer. `finish` a writer to see its
+;# last error; otherwise pass either to its cleanup function.
 ;#
 ;# ```typelisp
 ;# ;; doctest-stdout: literal:item 0 of 2\nitem 1 of 2\n
@@ -33,8 +32,7 @@
 ;#
 ;# Only a full buffer, `flush`, `finish` and cleanup write to the host. A plain
 ;# process exit, a panic or an abort drops what a `BufWriter` still holds.
-;# `io.print` and `io.println` neither flush it nor wait for it, so their
-;# output lands between its flushes: `flush` first to keep the order.
+;# `io.println` does not flush it either: `flush` first to keep the order.
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.format_writer_core)
@@ -145,10 +143,18 @@
                     0)))
               (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) slot)]
             [else -1])]
-        [count : i64
-          (if (and reading? (>= fd 0))
-            (io.platform-read fd (deref buffer).data (deref buffer).capacity)
-            0)]
+        [count : i64 0]
+        ;; Read again while a signal interrupts the call before any byte arrives.
+        (while (and
+          reading?
+          (>= fd 0)
+          (begin
+            (set!
+              count
+              (io.platform-read fd (deref buffer).data (deref buffer).capacity))
+            (< count 0))
+          (cfg windows false (= (io.last-error-code) io.io-status-interrupted)))
+          unit)
         (set!
           (deref buffer).status
           (cond
@@ -162,11 +168,8 @@
                 (deref buffer).end)]))
         (when pinned? (io_core.io-file-set-state! slot io_core.io-file-open))
         (set! (deref buffer).start 0)
-        (set!
-          (deref buffer).end
-          (if (< count 0)
-            0
-            count))))))
+        (when (< count 0) (set! count 0))
+        (set! (deref buffer).end count)))))
 
 ;: Write out the buffered bytes and return the writer's first error, or 0.
 (unsafe
@@ -199,11 +202,7 @@
               size)
             (set! (deref buffer).end (+ end size))
             (set! offset (+ offset size))
-            (when
-              (= size room)
-              (let
-                [_status : i64 (drain! buffer)]
-                unit))))
+            (when (= size room) (host-io! buffer false))))
         (deref buffer).status))))
 
 ;: Map a writer status to the public result.
@@ -271,7 +270,7 @@
   (unsafe
     (BufWriter (buffer-new 1 0 capacity))))
 
-;: Buffer writes to stderr. A capacity below 1 selects `default-capacity`.
+;: Buffer writes to stderr, as `stdout-writer` does.
 (define (stderr-writer [capacity : i64]) : BufWriter
   (unsafe
     (BufWriter (buffer-new 2 0 capacity))))

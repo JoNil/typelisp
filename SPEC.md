@@ -10250,7 +10250,8 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
 - `eof` is true only when a positive request found nothing left. An
   unterminated last line therefore has `eof` false, unlike the one from
   `stdin-read-line`. A line may exceed the buffer. The first read error is
-  returned by every later read.
+  returned by every later read. On Linux a read that a signal interrupts is
+  issued again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host
