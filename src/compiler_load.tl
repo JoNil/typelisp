@@ -7038,7 +7038,14 @@
   (let
     [_persist-path-id : unit
       (compiler-load-session-state-note-persistent-interns! state)]
-    (CompilerLoadProgramCacheKey kind path-id cfgs)))
+    ;; Who may write what changes during a session, with a manifest below a root.
+    (CompilerLoadProgramCacheKey
+      kind
+      path-id
+      (compiler-load-source-parse-cfgs
+        (& (deref state))
+        (& (ci.intern-str path-id))
+        cfgs))))
 
 (define (compiler-load-program-cache-key-id
   [kind : CompilerLoadProgramSourceKind]
