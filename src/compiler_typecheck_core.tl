@@ -110566,38 +110566,36 @@
             found)]
         [_ false]))))
 
-;; The arena-store node that a call of interface call type `type-index`
-;; reaches, resolved once per state.
+;; The arena-store or plain graph's node that a call of interface call type
+;; `type-index` reaches, resolved once per state.
 (define (tc-tli-arena-call-node
   [owner : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
   [facts : (& facts tli_hydrate.TliHydratedFacts)]
-  [type-index : i64]) : i64
+  [type-index : i64]
+  [arena? : bool]) : i64
   (let
+    [key : i64
+      (if arena?
+        type-index
+        (- -1 type-index))]
     [cached : tc_i64_i64_map.Map
       (unsafe
         (deref state).arena-call-nodes)]
-    [node : i64 (tc_i64_i64_map.get-value-or (& cached) type-index -1)]
+    [node : i64 (tc_i64_i64_map.get-value-or (& cached) key -1)]
     (when (>= node 0) (return node))
-    (set!
-      node
-      (match (tc-type-strip-region
-        (tc-resolve-type
-          owner
-          (tli_hydrate.tli-hydrate-type
-            (tli_hydrate.tli-hydrated-facts-arena-call-type facts type-index))))
-        [(Func args ret)
-          (tc-arena-store-call-node-with-ret
-            owner
-            (unsafe
-              (deref state).count)
-            (& (ast.ty-node-type-list args))
-            (& (ast.ty-node-get ret))
-            true
-            true)]
-        [_
-          (unsafe
-            (deref state).count)]))
+    (let
+      [type
+        (tli_hydrate.tli-hydrate-type
+          (tli_hydrate.tli-hydrated-facts-arena-call-type facts type-index))]
+      [union
+        (unsafe
+          (deref state).count)]
+      (set!
+        node
+        (if arena?
+          (tc-arena-store-func-node! owner union (& type) true true)
+          (tc-plain-effect-func-node! owner (& type) true union))))
     (let
       [nodes : tc_i64_i64_map.Map
         (unsafe
@@ -110605,7 +110603,7 @@
       [enclosing : i64 (arena.tl_arena_current)]
       (unsafe
         (arena.tl_arena_set (deref state).arena))
-      (tc_i64_i64_map.insert-ref! (&mut nodes) type-index node)
+      (tc_i64_i64_map.insert-ref! (&mut nodes) key node)
       (unsafe
         (set! (deref state).arena-call-nodes nodes)
         (arena.tl_arena_set enclosing)))
@@ -110649,39 +110647,46 @@
                       (tc-global-effect-records-reads? (& owner) collector)
                       (tc-spawn-global-value-symbol? owner handle))
                     (tc-global-effect-read! collector index handle false)))))
-            ;; The arena graph reaches the union only through what the
-            ;; interface names: all of it, or the call buckets by type.
-            (when
-              (!=
-                (bit-and
-                  row.effect-flags
-                  (if collector.arena
-                    tli.tli-fn-arena-calls-any
-                    tli.tli-fn-has-indirect-effects))
-                0)
-              (tc-global-effect-add-call!
-                collector
-                index
-                collector.graph.indirect))
-            ;; Each interface call type resolves to its bucket once per state.
-            (when
-              (and collector.arena (>= row.arena-call-set 0))
-              (let
-                [state : (MutPtr TcGlobalCallEffects)
-                  (tc-global-call-effects-ensure! owner)]
-                [calls : (& facts (__tl_dyn-array i64))
-                  (tli_hydrate.tli-hydrated-facts-arena-call-set
-                    (& facts)
-                    row.arena-call-set)]
-                (for [entry (iterator.range 0 (array-length (deref calls)))]
+            ;; A row reaches the union only where its interface names no
+            ;; signatures. Each named one resolves to its bucket once per state.
+            (let
+              [set
+                (if collector.arena
+                  row.arena-call-set
+                  row.call-set)]
+              (when
+                (!=
+                  (bit-and
+                    row.effect-flags
+                    (if collector.arena
+                      tli.tli-fn-arena-calls-any
+                      tli.tli-fn-has-indirect-effects))
+                  0)
+                (when
+                  (or collector.arena (< set 0))
                   (tc-global-effect-add-call!
                     collector
                     index
-                    (tc-tli-arena-call-node
-                      owner
-                      state
+                    collector.graph.indirect)))
+              (when
+                (>= set 0)
+                (let
+                  [state : (MutPtr TcGlobalCallEffects)
+                    (tc-global-call-effects-ensure! owner)]
+                  [calls : (& facts (__tl_dyn-array i64))
+                    (tli_hydrate.tli-hydrated-facts-arena-call-set
                       (& facts)
-                      (array-ref (deref calls) entry))))))
+                      set)]
+                  (for [entry (iterator.range 0 (array-length (deref calls)))]
+                    (tc-global-effect-add-call!
+                      collector
+                      index
+                      (tc-tli-arena-call-node
+                        owner
+                        state
+                        (& facts)
+                        (array-ref (deref calls) entry)
+                        collector.arena))))))
             ;; A function whose value escapes in its module is a callback
             ;; of its parameter types' bucket, or of the plain union, as its
             ;; source references make it (#11063).
@@ -115726,7 +115731,8 @@
                 ctx
                 state
                 (& facts)
-                (array-ref (deref calls) entry))))))
+                (array-ref (deref calls) entry)
+                true)))))
       (when (= (effect_words.len (& buckets)) 0) (return unit))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (tc-global-call-effects-collect!

@@ -20492,6 +20492,7 @@
       -1
       -1
       -1
+      -1
       (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
@@ -23831,6 +23832,7 @@
       0
       0
       (__tl_make-array i64 0)
+      -1
       -1
       -1
       -1

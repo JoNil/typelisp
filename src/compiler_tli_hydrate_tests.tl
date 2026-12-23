@@ -538,6 +538,7 @@
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         -1
+        -1
         (tli.tli-call-flow-opaque)
         0
         -1
@@ -691,6 +692,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           -1
           -1
           -1
@@ -1514,6 +1516,7 @@
           -1
           -1
           -1
+          -1
           (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
@@ -1729,6 +1732,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           -1
           -1
           -1
@@ -1985,6 +1989,7 @@
             -1
             -1
             -1
+            -1
             (tli.tli-call-flow-opaque)
             -1
             (cast 0 : u8)
@@ -2015,6 +2020,7 @@
             0
             0
             (__tl_make-array i64 0)
+            -1
             -1
             -1
             -1
@@ -2712,6 +2718,7 @@
           tli.tli-fn-has-inline-ir)
         0
         (__tl_make-array i64 0)
+        -1
         -1
         -1
         -1
