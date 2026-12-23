@@ -23784,8 +23784,14 @@
     [recs : OptRotateSsaPhiRecs (Nil)]
     [index : i64 (- (ir.compiler-ir-instr-seq-count phis) 1)]
     (while (>= index 0)
-      ;; Rotation moves reads of the phi after the loop to an exit phi, but a
-      ;; pointer to an address-taken one would still name this phi.
+      ;; Rotation gives the exit its own phis and renames the reads after the
+      ;; loop, but not the source of an `addr_of`: the address would still be
+      ;; that of the header phi, which holds another trip's value there. Safe
+      ;; code gets here: `tailrec` joins a lent parameter's values in a header
+      ;; phi. c442-lent-per-trip, c442-tail-call-unswitched and
+      ;; c442-tail-call-lent-after in tests/addr-taken-matrix give wrong results
+      ;; at -O2 without this check. The `lend` instruction of C442 stage 3 makes
+      ;; the source an operand that rotation renames, and then this check goes.
       (when
         (opt-addr-taken-write? (ir.compiler-ir-instr-seq-borrow phis index))
         (return (No)))
@@ -25743,7 +25749,7 @@
       [(string.eq pass "load_combine") (Shared)]
       [(string.eq pass "lftr") (Taint)]
       [(string.eq pass "post_lftr_licm") (Shared)]
-      [(string.eq pass "licm_unswitch") (Taint)]
+      [(string.eq pass "licm_unswitch") (Effect)]
       [(string.eq pass "licm") (Shared)]
       [(string.eq pass "pre_induction_sink") (Shared)]
       [(string.eq pass "bounds_dom_le") (Shared)]
@@ -34916,9 +34922,9 @@
                 remap
                 all-labels)))]))))
 
-;; The false clone's copies of the parameters. An address-taken parameter
-;; keeps its own var: the loop may store to it through a pointer without naming
-;; it, which the taint gate admits, and an exit phi may still read it.
+;; The false clone's copies of the parameters. A parameter whose address is taken
+;; is lent, so no store changes it and the copy stays equal to it
+;; (`opt-verify-address-taken`).
 (define (opt-licm-unswitch-clone-param-moves!
   [params : (& ir.CompilerIrParamSeq)]
   [remap : (&mut remap (__tl_dyn-array ir.CompilerIrValue))]
@@ -34928,15 +34934,13 @@
     (for [position (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params position)
         [(Param _ ty var)
-          (unless
-            (opt-addr-taken-var? (& opt-function-addr-taken.marks) var)
-            (let
-              [fresh : i64 (array-ref cell 0)]
-              (set! (array-ref cell 0) (+ fresh 1))
-              (set! (array-ref remap var) (ir.CompilerIrValue.Var fresh))
-              (ir.compiler-ir-instr-builder-push!
-                (&mut builder)
-                (ir.CompilerIrInstr.Mov fresh (Var var) ty))))]))
+          (let
+            [fresh : i64 (array-ref cell 0)]
+            (set! (array-ref cell 0) (+ fresh 1))
+            (set! (array-ref remap var) (ir.CompilerIrValue.Var fresh))
+            (ir.compiler-ir-instr-builder-push!
+              (&mut builder)
+              (ir.CompilerIrInstr.Mov fresh (Var var) ty)))]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-licm-unswitch-instrs-onto
@@ -35583,15 +35587,6 @@
         all-loops
         (& (array-ref remaining i)))
         [(Some shape)
-          ;; The address-taken gate refuses a tainted loop (#9420): the clone
-          ;; renames parameters and loop definitions, and a pointer to one
-          ;; still names the original (#12454).
-          (when
-            (opt-loop-tainted-with-index?
-              context.doms.index
-              (& current)
-              (opt-label-add shape.body-labels shape.header))
-            (continue))
           (match (if (>
             (opt-label-count shape.body-labels)
             (opt-licm-unswitch-clone-max-blocks))
@@ -35690,10 +35685,9 @@
     [ctx : OptCfgContext
       (match (& func)
         [(Function _ _ _ frame blocks _ _)
-          ;; Every entry, the pipeline's included: install the set and its
-          ;; taint closure for the function it rewrites.
+          ;; Every entry, the pipeline's included: install the set for the
+          ;; function it rewrites.
           (opt-function-addr-taken-install! frame blocks)
-          (opt-loop-taint-install! frame blocks)
           (opt-cfg-context-build-with-mode blocks tail-only?)])]
     [mark edits.rows.len]
     (match (opt-licm-unswitch-function-rewrite-result edits ctx false func)
@@ -36143,9 +36137,10 @@
 ;; that the loop writes no global. Every other variant is a literal or a link-time
 ;; address.
 ;;
-;; The caller must first refuse a loop where `opt-loop-tainted?` holds: a var
-;; whose address is taken can change although the loop does not define it. And
-;; `GlobalAddr` fixes the address only, not what the memory there holds.
+;; The caller must first refuse a loop where `opt-loop-tainted?` holds, or rely on
+;; `opt-verify-address-taken`: a var whose address is taken is then lent, and no
+;; store changes it. And `GlobalAddr` fixes the address only, not what the memory
+;; there holds.
 (define (opt-loop-value-fixed?
   [value : (& value ir.CompilerIrValue)]
   [defined? : bool]) : bool
@@ -42856,12 +42851,12 @@
 ;; through one of them, so it dominates this block too -- which is why LLVM
 ;; consults `valueDominatesPHI` only for the undef/poison arm.
 ;;
-;; A `Global` is neither: it reads a cell when the phi does, and so does a var
-;; whose address is taken. Without a self input the fold reads the cell at the
-;; same moment as the edges did: the phis head their block, so no store runs in
-;; between. With one, the phi keeps the value of an earlier trip, which the loop
-;; may have overwritten in the cell since, so the phi stays (#12510). TAKEN holds
-;; the address-taken vars (`opt-kept-phi-taken-vars`).
+;; A `Global` is neither: it reads a cell when the phi does. Without a self input
+;; the fold reads the cell at the same moment as the edges did: the phis head
+;; their block, so no store runs in between. With one, the phi keeps the value of
+;; an earlier trip, which the loop may have overwritten in the cell since, so the
+;; phi stays (#12510). A var whose address is taken needs no such rule: it is
+;; lent, so no store changes it (`opt-verify-address-taken`).
 ;;
 ;; `found` doubles as "nothing seen yet" (`No` before the first non-self input)
 ;; and as the answer; a disagreement returns `No` immediately, so the two never
@@ -42876,7 +42871,6 @@
 (define (opt-phi-uniform-value-from
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [dst : i64]
-  [taken : (& taken OptVarSet)]
   [found : ir.CompilerIrMaybeValue]) : ir.CompilerIrMaybeValue
   (let
     [agreed : ir.CompilerIrMaybeValue found]
@@ -42891,76 +42885,26 @@
             (return (No))))))
     (match (& agreed)
       [(Some value)
-        (if (and
-          self?
-          (not
-            (opt-loop-value-fixed?
-              value
-              (opt-var-set-contains? taken (opt-loop-call-value-var value)))))
+        (if (and self? (not (opt-loop-value-fixed? value false)))
           (No)
           agreed)]
       [(No) (No)])))
 
 (define (opt-phi-uniform-value
   [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [dst : i64]
-  [taken : (& OptVarSet)]) : ir.CompilerIrMaybeValue
-  (opt-phi-uniform-value-from inputs dst taken (No)))
-
-(define (opt-phi-names-self?
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [dst : i64]) : bool
-  (for [index (iterator.range 0 (cast inputs.len : i64))]
-    (let
-      [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
-      (when (opt-value-is-var? (& input.value) dst) (return true))))
-  false)
-
-;; The vars whose address BLOCKS take, for `opt-phi-uniform-value`. Only a phi
-;; that names itself asks, so without one the set stays empty and the blocks are
-;; not walked past their phis. It is read from the blocks themselves because
-;; this cleanup also runs outside a pipeline, where the installed set
-;; (`opt-function-addr-taken`) may belong to another function.
-(define (opt-kept-phi-taken-vars
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : OptVarSet
-  (let
-    [kept? : bool false]
-    (for [block blocks]
-      (match block
-        [(Block _ instrs)
-          (for [at (iterator.range 0 instrs.len)]
-            (match (ir.compiler-ir-instr-seq-borrow instrs at)
-              [(Phi dst inputs _)
-                (when
-                  (opt-phi-names-self? inputs dst)
-                  (set! kept? true)
-                  (break))]
-              [_ (break)]))])
-      (when kept? (break)))
-    (if (not kept?)
-      (opt-var-set-new 0)
-      (let
-        [taken : OptVarSet (opt-var-set-new 64)]
-        (for [block blocks]
-          (match block
-            [(Block _ instrs)
-              (for [at (iterator.range 0 instrs.len)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs at)
-                  [(AddrOf _ src _) (opt-var-set-add! (&mut taken) src)]
-                  [_ unit]))]))
-        taken))))
+  [dst : i64]) : ir.CompilerIrMaybeValue
+  (opt-phi-uniform-value-from inputs dst (No)))
 
 (define (opt-cfg-clean-phi
   [index : (& index OptCfgIndex)]
   [block-id : i64]
   [dst : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [ty : ast.AstType]
-  [taken : (& taken OptVarSet)]) : ir.CompilerIrInstr
+  [ty : ast.AstType]) : ir.CompilerIrInstr
   (let
     [kept : ir.CompilerIrPhiInputSeq
       (opt-cfg-filter-phi-inputs index block-id inputs)]
-    (match (opt-phi-uniform-value (& kept) dst taken)
+    (match (opt-phi-uniform-value (& kept) dst)
       [(Some value) (Mov dst value ty)]
       [(No) (Phi dst kept ty)])))
 
@@ -43029,8 +42973,7 @@
 (define (opt-cfg-clean-instr-seq
   [index : (& index OptCfgIndex)]
   [block-label : i64]
-  [instrs : ir.CompilerIrInstrSeq]
-  [taken : (& taken OptVarSet)]) : ir.CompilerIrInstrSeq
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
     [block-id : i64
       (match (opt-cfg-index-id index block-label)
@@ -43041,16 +42984,10 @@
     (for [pos (iterator.range 0 instrs.len)]
       (match (ir.compiler-ir-instr-seq-borrow instrs pos)
         [(Phi dst inputs ty)
-          (if (opt-cfg-phi-needs-clean? index block-id dst inputs taken)
+          (if (opt-cfg-phi-needs-clean? index block-id dst inputs)
             (let
               [cleaned : ir.CompilerIrInstr
-                (opt-cfg-clean-phi
-                  index
-                  block-id
-                  dst
-                  inputs
-                  (deref (& ty))
-                  taken)]
+                (opt-cfg-clean-phi index block-id dst inputs (deref (& ty)))]
               (when
                 (= prefix pos)
                 (+= prefix 1)
@@ -43070,8 +43007,6 @@
   (match blocks
     [(Array seq)
       (let
-        [taken : OptVarSet
-          (opt-kept-phi-taken-vars (slice-view seq.slots 0 seq.len))]
         [out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity seq.len)]
         (for [bi (iterator.range 0 seq.len)]
@@ -43085,9 +43020,7 @@
                 [(Block bl instrs)
                   (ir.compiler-ir-block-builder-push!
                     (&mut out)
-                    (Block
-                      bl
-                      (opt-cfg-clean-instr-seq index bl instrs (& taken))))]))))
+                    (Block bl (opt-cfg-clean-instr-seq index bl instrs)))]))))
         (ir.compiler-ir-block-builder-to-list out))]))
 
 (define (opt-cfg-simplify-blocks-with-mode
@@ -43161,11 +43094,8 @@
               (Array (ir.CompilerIrBlockSeq folded-slots input.len))
               (Array input))]
           [index : OptCfgIndex (opt-cfg-index-build (& folded))]
-          [taken : OptVarSet
-            (opt-kept-phi-taken-vars
-              (ir.compiler-ir-block-list-view (& folded)))]
           [needs-clean? : bool
-            (opt-cfg-blocks-need-phi-clean? (& index) (& folded) (& taken))]
+            (opt-cfg-blocks-need-phi-clean? (& index) (& folded))]
           (match folded
             [(Array seq)
               (if (and (not needs-clean?) (= index.reach-count seq.len))
@@ -43190,11 +43120,7 @@
                           (let
                             [next : ir.CompilerIrInstrSeq
                               (if needs-clean?
-                                (opt-cfg-clean-instr-seq
-                                  (& index)
-                                  label
-                                  instrs
-                                  (& taken))
+                                (opt-cfg-clean-instr-seq (& index) label instrs)
                                 instrs)]
                             (opt-count-instr-seq-uses! used (& next))
                             (set!
@@ -43207,8 +43133,7 @@
   [index : (& index OptCfgIndex)]
   [block-id : i64]
   [dst : i64]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [taken : (& taken OptVarSet)]) : bool
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : bool
   (for [slot (iterator.range 0 (cast inputs.len : i64))]
     (let
       [input : (& inputs ir.CompilerIrPhiInput)
@@ -43216,14 +43141,13 @@
       (unless
         (opt-cfg-index-reachable-predecessor? index block-id input.label)
         (return true))))
-  (match (opt-phi-uniform-value inputs dst taken)
+  (match (opt-phi-uniform-value inputs dst)
     [(Some _) true]
     [(No) false]))
 
 (define (opt-cfg-blocks-need-phi-clean?
   [index : (& index OptCfgIndex)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [taken : (& taken OptVarSet)]) : bool
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
   (match blocks
     [(Array seq)
       (for [bi (iterator.range 0 seq.len)]
@@ -43242,12 +43166,7 @@
                   (match (ir.compiler-ir-instr-seq-borrow instrs pos)
                     [(Phi dst inputs _)
                       (when
-                        (opt-cfg-phi-needs-clean?
-                          index
-                          block-id
-                          dst
-                          inputs
-                          taken)
+                        (opt-cfg-phi-needs-clean? index block-id dst inputs)
                         (return true))]
                     [_ unit])))])))])
   false)
@@ -43255,10 +43174,7 @@
 (define (opt-cfg-clean-reachable
   [blocks : ir.CompilerIrBlockList]
   [index : (&mut OptCfgIndex)]) : ir.CompilerIrBlockList
-  (if (opt-cfg-blocks-need-phi-clean?
-    index
-    (& blocks)
-    (& (opt-kept-phi-taken-vars (ir.compiler-ir-block-list-view (& blocks)))))
+  (if (opt-cfg-blocks-need-phi-clean? index (& blocks))
     (let
       [out (opt-cfg-filter-clean-block-list index blocks)]
       (opt-cfg-index-force-refresh-blocks! index (& out))
@@ -89545,20 +89461,17 @@
     [(or (I64 _) (Bool _) (Char _) (F64 _) (Unit)) true]
     [_ false]))
 
-;; Only a literal is kept below, so no address-taken var matters and TAKEN is
-;; empty.
 (define (opt-uniform-phi-collect-seq
   [env : OptCopyEnv]
   [outside : (& outside OptVarSet)]
-  [taken : (& OptVarSet)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [at : i64]) : OptCopyEnv
   (if (>= at (ir.compiler-ir-instr-seq-count instrs))
     env
     (match (ir.compiler-ir-instr-seq-borrow instrs at)
       [(Phi dst inputs _)
-        (match (opt-phi-uniform-value (& inputs) dst taken)
-          [(No) (opt-uniform-phi-collect-seq env outside taken instrs (+ at 1))]
+        (match (opt-phi-uniform-value (& inputs) dst)
+          [(No) (opt-uniform-phi-collect-seq env outside instrs (+ at 1))]
           [(Some value)
             (if (and
               (opt-uniform-phi-literal? value)
@@ -89566,10 +89479,9 @@
               (opt-uniform-phi-collect-seq
                 (opt-copy-env-push env (OptCopyEntry.Copy dst value))
                 outside
-                taken
                 instrs
                 (+ at 1))
-              (opt-uniform-phi-collect-seq env outside taken instrs (+ at 1)))])]
+              (opt-uniform-phi-collect-seq env outside instrs (+ at 1)))])]
       [_ env])))
 
 ;; IN SERVICE OF SINKING, and the phrase is the admission rule rather than a
@@ -89656,12 +89568,7 @@
                 (opt-rotate-ssa-uses-outside-body
                   (ir.compiler-ir-block-list-view blocks)
                   (opt-natural-loop-body loop))]
-              (opt-uniform-phi-collect-seq
-                env
-                (& outside)
-                (& (opt-var-set-new 0))
-                instrs
-                0))])])))
+              (opt-uniform-phi-collect-seq env (& outside) instrs 0))])])))
 
 (define (opt-uniform-phi-collect-loops
   [env : OptCopyEnv]
@@ -101685,8 +101592,6 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
   (let
     [flags : i64 0]
-    [taken : OptVarSet
-      (opt-kept-phi-taken-vars (ir.compiler-ir-block-list-view blocks))]
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 seq.len)]
@@ -101698,7 +101603,7 @@
                     (when
                       (or
                         (<= (cast inputs.len : i64) 1)
-                        (match (opt-phi-uniform-value inputs dst (& taken))
+                        (match (opt-phi-uniform-value inputs dst)
                           [(Some _) true]
                           [(No) false]))
                       (return 3))

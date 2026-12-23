@@ -2179,10 +2179,12 @@ complete (`lower-state-store-homes`):
   operand (LICM: `opt-bce-mb-loop-defines?`). `tailrec` joins a lent parameter's
   values in a header phi instead of assigning it (`opt-tailrec-join-lent`).
   Unswitching refuses a body with an `addr_of` and a loop value that an outside
-  `addr_of` names. Unrolling, rotation and bounds versioning have no such rule: they are safe for
+  `addr_of` names; any other loop may read a lent value and still unswitch.
+  Rotation refuses a header phi that is lent (`opt-rotate-ssa-phi-recs`).
+  Unrolling and bounds versioning have no such rule: they are safe for
   this form only because of the taint gate below, which clones no loop that
   reads or writes `v`. Region cloning renames values, not `addr_of` sources, so
-  removing the gate needs that first.
+  removing the gate or rotation's check needs that first.
 - Home. Every other one, and any whose address, or that of a field or element,
   `ptr-addr-of` gave out, also when it leaves as an integer. One `alloc` defines
   the storage and only `addr_of` names it. Reads are `load`, writes `store_ptr`.

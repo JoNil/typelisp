@@ -2,9 +2,9 @@
 # of its copies. `clean` and `taken` are the same loop; `taken` also takes the
 # address of the parameter it adds, and writes it through the pointer. Lowering
 # reads and writes such a value with `load` and `store_ptr`, so each copy holds
-# the write and both loops may unswitch. The refusal that hand-written IR still
-# reaches is pinned by opt-licm-unswitch-refuses-an-address-taken-loop, and the
-# results at -O0, -O1, -O2 and -Os by tests/addr-taken-matrix/12454-*.tl.
+# the write and both loops may unswitch. The same IR is pinned by
+# opt-licm-unswitch-keeps-the-load-of-a-home, and the results at -O0, -O1, -O2
+# and -Os by tests/addr-taken-matrix/12454-*.tl.
 
 args --stdlib-root {{root}}/stdlib
 
