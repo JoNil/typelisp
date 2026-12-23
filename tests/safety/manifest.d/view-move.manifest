@@ -5,8 +5,11 @@ view_move_argument_reject|check-fail|tests/safety/view_move_argument_reject.tl|t
 view_move_array_part_reject|check-fail|tests/safety/view_move_array_part_reject.tl|tests/safety/view_move_array_part_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(Array (K x) 2)` out of
 view_move_array_reject|check-fail|tests/safety/view_move_array_reject.tl|tests/safety/view_move_array_reject.tl:23:19|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_array_store_reject|check-fail|tests/safety/view_move_array_store_reject.tl|tests/safety/view_move_array_store_reject.tl:24:31|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_box_argument_reject|check-fail|tests/safety/view_move_box_argument_reject.tl|tests/safety/view_move_box_argument_reject.tl:26:16|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
+view_move_box_contents_reject|check-fail|tests/safety/view_move_box_contents_reject.tl|tests/safety/view_move_box_contents_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_box_part_reject|check-fail|tests/safety/view_move_box_part_reject.tl|tests/safety/view_move_box_part_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
 view_move_box_reject|check-fail|tests/safety/view_move_box_reject.tl|tests/safety/view_move_box_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_box_replace_reject|check-fail|tests/safety/view_move_box_replace_reject.tl|tests/safety/view_move_box_replace_reject.tl:27:24|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
 view_move_box_shared_reject|check-fail|tests/safety/view_move_box_shared_reject.tl|tests/safety/view_move_box_shared_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_capture_reject|check-fail|tests/safety/view_move_capture_reject.tl|tests/safety/view_move_capture_reject.tl:24:11|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_constructor_reject|check-fail|tests/safety/view_move_constructor_reject.tl|tests/safety/view_move_constructor_reject.tl:28:15|error[E0208]: typecheck: cannot move a `(K x)` out of

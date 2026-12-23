@@ -10329,8 +10329,39 @@
       (set! index (+ index 1)))
     -1))
 
-;; Whether occurrence `id` gives a view reached as its part. A read asks the
-;; binder, whatever type it was published with.
+;; The type record of the binder that place `index` is an owned part of, or -1
+;; when its path goes through a reference: what that one refers to is not the
+;; binder's.
+(define (normalize-place-root-type
+  [store : (& store typed.TypedStore)]
+  [index : i64]) : i64
+  (match (& (array-ref store.places index).kind)
+    [(typed.TypedPlaceKind.Root binder)
+      (cast
+        (array-ref store.binders binder.handle.index).type.handle.index
+        : i64)]
+    [(typed.TypedPlaceKind.Projection parent step)
+      (let
+        [container : i64
+          (cast
+            (array-ref store.projections step.handle.index).container-type.handle.index
+            : i64)]
+        (if (normalize-reference-ast-type?
+          (& (array-ref store.types container).value))
+          -1
+          (normalize-place-root-type store (cast parent.handle.index : i64))))]))
+
+(define (normalize-reference-ast-type? [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
+    [(ast.AstType.Region _ inner)
+      (normalize-reference-ast-type? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
+;; Whether occurrence `id` gives a view reached as its part, or moves an owned
+;; part out of one. A read asks the binder, whatever type it was published
+;; with. A `&mut` taken out of a view keeps the view's route
+;; (`normalize-carry-route!`).
 (define (normalize-part-view?
   [store : (& store typed.TypedStore)]
   [id : (& id typed.TypedOccurrenceId)]) : bool
@@ -10345,9 +10376,10 @@
             (array-ref store.binders binder.handle.index).type.handle.index
             : i64)]
         [(typed.TypedOperation.MovePlace place)
-          (cast
-            (array-ref store.places place.handle.index).type.handle.index
-            : i64)]
+          (if (normalize-reference-ast-type?
+            (& (array-ref store.types occurrence.type.handle.index).value))
+            -1
+            (normalize-place-root-type store (cast place.handle.index : i64)))]
         [_ (cast occurrence.type.handle.index : i64)])]
     (and (>= type 0) (= (array-ref store.types type).view 2))))
 
