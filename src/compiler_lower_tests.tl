@@ -7898,28 +7898,23 @@
         (>= (lower-test-count functions "main" (Bitcast)) 2))]
     [_ false]))
 
+(define (compiler-lower-extern-link-row-ok?
+  [inputs : (& ast.AstExternLinkInputList)]
+  [tag : i64]
+  [text : (& str)]) : bool
+  (let
+    [row (& (array-ref inputs.slots tag))]
+    (and
+      (= (ast.ast-extern-link-kind-tag (& row.kind)) tag)
+      (string.eq (& row.text) text))))
+
 (define (compiler-lower-extern-link-inputs-ok?
   [inputs : (& ast.AstExternLinkInputList)]) : bool
   (and
     (= (ast.ast-extern-link-input-list-len inputs) 3)
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      0
-      (ast.ast-extern-link-input-fallback))
-      [(Lib lib) (string.eq lib "ffi")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      1
-      (ast.ast-extern-link-input-fallback))
-      [(Search dir) (string.eq dir "native")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      2
-      (ast.ast-extern-link-input-fallback))
-      [(Arg arg-value) (string.eq arg-value "-Wl,--as-needed")]
-      [_ false])))
+    (compiler-lower-extern-link-row-ok? inputs 0 "ffi")
+    (compiler-lower-extern-link-row-ok? inputs 1 "native")
+    (compiler-lower-extern-link-row-ok? inputs 2 "-Wl,--as-needed")))
 
 (define (compiler-lower-extern-link-metadata-ok?) : bool
   (match (lower.lower-compiler-source
@@ -20492,6 +20487,7 @@
       -1
       -1
       -1
+      -1
       (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
@@ -23831,6 +23827,7 @@
       0
       0
       (__tl_make-array i64 0)
+      -1
       -1
       -1
       -1

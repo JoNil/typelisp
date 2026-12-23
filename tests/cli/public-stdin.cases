@@ -1,0 +1,358 @@
+# Stdin that arrives in pieces: programs and the REPL answer what is there.
+do none
+target -
+opt -
+
+case stdin-pieces
+file echo.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+;; Echo each line as soon as it is complete.
+(define (main) : i64
+  (while (not (io.stdin-at-eof?))
+    (let
+      [line : byte_buf.ByteBuf (io.read-stdin-line)]
+      (io.print "got:")
+      (io.stdout-write-line (byte_buf.as-bytes (& line)))))
+  42)
+end-file
+file sticky.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+;; End of input is permanent, also when the file behind stdin grows later.
+(define (main) : i64
+  (let
+    [first : i64 (byte_buf.len (& (io.read-stdin-bytes 100)))]
+    (io.append-file (& (io.arg 1)) (byte_buf.str-as-bytes "more\n"))
+    (let
+      [ended : bool (io.stdin-at-eof?)]
+      [line : i64 (byte_buf.len (& (io.read-stdin-line)))]
+      [bytes : i64 (byte_buf.len (& (io.read-stdin-bytes 100000)))]
+      (if (and (= first 4) ended (= line 0) (= bytes 0))
+        42
+        1))))
+end-file
+file readers.tl
+(import stdlib.atomic)
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.thread)
+(import stdlib.time)
+(import (thread.handle i64) as ti)
+
+;; `readers write` prints numbered records. `readers read COUNT` reads them back
+;; with eight threads that share stdin, and exits 42 when each of the COUNT
+;; records arrived exactly once and unbroken. A failure prints how many readers
+;; finished, how many records arrived, and the first broken read.
+;: A record is `IIIIIIII:CCCCCC\n`, where C is `I * 7919 % 1000000`.
+(define record-size : i64
+  16)
+(define readers : i64
+  8)
+(define piece-records : i64
+  800)
+(define flood-records : i64
+  1000000)
+(define started : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
+(define finished : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
+
+;: How often each record arrived.
+(define seen : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1001600))
+
+;: Broken, unknown and repeated records.
+(define bad : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
+
+(define (push-digits [out : byte_buf.ByteBuf] [value : i64] [unit-place : i64]) : byte_buf.ByteBuf
+  (let
+    [place : i64 unit-place]
+    (while (> place 0)
+      (set! out (byte_buf.push out (cast (+ 48 (% (/ value place) 10)) : u8)))
+      (set! place (/ place 10)))
+    out))
+
+(define (records [first : i64] [count : i64]) : byte_buf.ByteBuf
+  (let
+    [out : byte_buf.ByteBuf (byte_buf.with-capacity (* count record-size))]
+    (for [i (iterator.range first (+ first count))]
+      (set! out (push-digits out i 10000000))
+      (set! out (byte_buf.push out (cast ':' : u8)))
+      (set! out (push-digits out (% (* i 7919) 1000000) 100000))
+      (set! out (byte_buf.push out (cast 10 : u8))))
+    out))
+
+;; 101 bytes at a time cuts records at every offset, and the pauses leave the
+;; thread that holds the stdin lock blocked in the host read.
+(define (write-pieces [first : i64]) : unit
+  (let
+    [text : byte_buf.ByteBuf (records first piece-records)]
+    [at : i64 0]
+    (while (< at text.len)
+      (let
+        [size : i64
+          (if (< (- text.len at) 101)
+            (- text.len at)
+            101)]
+        (io.stdout-write
+          (byte_buf.bytes-slice-view (byte_buf.as-bytes (& text)) at size))
+        (set! at (+ at size))
+        (match (time.sleep-ms 5)
+          [_ unit])))))
+
+(define (write) : i64
+  (write-pieces 0)
+  (let
+    [flood : byte_buf.ByteBuf (records piece-records flood-records)]
+    (io.stdout-write (byte_buf.as-bytes (& flood))))
+  (write-pieces (+ piece-records flood-records))
+  0)
+
+;: Decimal value of `count` bytes, or -1 if one is not a digit.
+(define (digits [text : (& text bytes)] [start : i64] [count : i64]) : i64
+  (let
+    [value : i64 0]
+    (for [i (iterator.range start (+ start count))]
+      (let
+        [digit : i64 (- (cast (byte_buf.bytes-ref text i) : i64) 48)]
+        (when (or (< digit 0) (> digit 9)) (return -1))
+        (set! value (+ (* value 10) digit))))
+    value))
+
+;: Record the arrival of the record at `start`, whose newline is not checked.
+(define (arrived [text : (& text bytes)] [start : i64]) : bool
+  (let
+    [index : i64 (digits text start 8)]
+    (and
+      (>= index 0)
+      (< index (atomic.i64-buffer-length (& seen)))
+      (= (byte_buf.bytes-ref text (+ start 8)) (cast ':' : u8))
+      (= (digits text (+ start 9) 6) (% (* index 7919) 1000000))
+      (= (atomic.atomic-i64-fetch-add! (& seen) index 1) 0))))
+
+;: Count a bad record. The first one is printed with the read it came from.
+(define (broken! [text : (& text bytes)] [at : i64] [by-line : bool]) : unit
+  (when
+    (= (atomic.atomic-i64-fetch-add! (& bad) 0 1) 0)
+    (let
+      [size : i64 (byte_buf.bytes-length text)]
+      [shown : String
+        (byte_buf.bytes-to-string
+          (byte_buf.bytes-slice-view
+            text
+            0
+            (if (< size 96)
+              size
+              96)))]
+      (io.eprintln
+        "first bad record at byte {} of a {} byte read (by line: {}): {:?}"
+        at
+        size
+        by-line
+        shown))))
+
+;; Every read takes whole records, so each one starts at a record boundary
+;; unless the lock let two readers in.
+(define (worker) : i64
+  (atomic.atomic-i64-add! (& started) 0 1)
+  (let
+    [turn : i64 0]
+    [done : bool false]
+    (while (not done)
+      (set! turn (+ turn 1))
+      (let
+        [by-line : bool (!= (% turn 3) 0)]
+        [read : io.StdinRead
+          (if by-line
+            (io.stdin-read-line)
+            (io.stdin-read-bytes (* 3 record-size)))]
+        (set! done (io.stdin-read-eof? (& read)))
+        (let
+          [text : byte_buf.ByteBuf (io.stdin-read-buffer read)]
+          [size : i64
+            (if by-line
+              (- record-size 1)
+              record-size)]
+          [at : i64 0]
+          (while (< at text.len)
+            (unless
+              (and
+                (<= (+ at size) text.len)
+                (or
+                  by-line
+                  (= (byte_buf.ref (& text) (+ at 15)) (cast 10 : u8)))
+                (arrived (byte_buf.as-bytes (& text)) at))
+              (broken! (byte_buf.as-bytes (& text)) at by-line))
+            (set! at (+ at size)))
+          ;; Only the end of input may cut a read short.
+          (when
+            (and (not done) (= text.len 0))
+            (broken! (byte_buf.as-bytes (& text)) 0 by-line)))))
+    (atomic.atomic-i64-add! (& finished) 0 1)
+    0))
+
+;: Print what arrived. True when it was each of `want` records exactly once.
+(define (report [want : i64]) : bool
+  (let
+    [count : i64 0]
+    [missing : i64 -1]
+    [broken : i64 (atomic.atomic-i64-load (& bad) 0)]
+    (for [i (iterator.range 0 want)]
+      (if (> (atomic.atomic-i64-load (& seen) i) 0)
+        (set! count (+ count 1))
+        (when (< missing 0) (set! missing i))))
+    (io.eprintln
+      "readers finished {} of {}, records {} of {}, first missing {}, bad {}"
+      (atomic.atomic-i64-load (& finished) 0)
+      readers
+      count
+      want
+      missing
+      broken)
+    (and (= count want) (= broken 0))))
+
+;: Start the readers and wait for each. A reader that is not done after two
+;: minutes sleeps for good, and the panic ends the process with it.
+(define (fan [n : i64] [want : i64]) : unit
+  (if (= n 0)
+    (begin
+      (while (< (atomic.atomic-i64-load (& started) 0) readers)
+        (match (time.sleep-ms 10)
+          [_ unit]))
+      (io.println "started"))
+    (match (ti.spawn
+      (lambda () : i64
+        (worker)))
+      [(ti.I64SpawnOk h)
+        (fan (- n 1) want)
+        (match (ti.wait-for (& h) 120000)
+          [(thread.ThreadWaitReady)
+            (when
+              (!= (ti.join-value-or (ti.join h) -1) 0)
+              (io.panic "joining a stdin reader failed"))]
+          [_
+            (report want)
+            (io.panic "a stdin reader is stuck")])]
+      [(ti.I64SpawnErr message) (io.panic message)])))
+
+(define (main) : i64
+  (let
+    [mode : String (io.arg 1)]
+    (if (string.eq (& mode) "write")
+      (write)
+      (let
+        [want : i64 (string.>int (& (io.arg 2)))]
+        (fan readers want)
+        (if (report want)
+          42
+          1)))))
+end-file
+file converse.sh
+# converse.sh OUTPUT SCRIPT COMMAND... - run COMMAND with its stdin on a pipe.
+# SCRIPT lines are `send TEXT` (a printf format), `pause`, or `expect COUNT
+# TEXT`, which holds back the rest of the input until OUTPUT has COUNT lines or
+# prompts with TEXT.
+set -u
+out=$1
+script=$2
+shift 2
+: > "$out"
+rm -f "$out.timeout"
+feed() {
+    while read -r verb rest; do
+        case "$verb" in
+            send) printf "$rest" ;;
+            pause) sleep 0.3 ;;
+            expect)
+                want=${rest%% *}
+                text=${rest#* }
+                attempt=0
+                while [ "$(grep -o -a -F -e "$text" "$out" | wc -l)" -lt "$want" ]; do
+                    attempt=$((attempt + 1))
+                    if [ "$attempt" -ge 600 ]; then
+                        echo "no answer: $rest" > "$out.timeout"
+                        return
+                    fi
+                    sleep 0.1
+                done
+                ;;
+        esac
+    done < "$script"
+}
+status=0
+feed | "$@" >> "$out" || status=$?
+if [ -f "$out.timeout" ]; then
+    cat "$out.timeout" "$out" >&2
+    exit 99
+fi
+exit "$status"
+end-file
+file pieces.txt
+send one\n
+expect 1 got:one
+send tw
+pause
+send o\nthr
+expect 1 got:two
+pause
+send ee\n\n
+expect 2 got:t
+send last
+end-file
+file pieces.expected
+got:one
+got:two
+got:three
+got:
+got:last
+end-file
+file waiters.txt
+expect 1 started
+pause
+pause
+pause
+send 00000000:000000\n
+pause
+send 00000001:007919\n00000002:015838\n00000003:023757\n
+pause
+send 00000004:031676\n00000005:039595\n
+pause
+end-file
+file repl.txt
+expect 1 tl>
+send (+ 40 2)\n
+expect 2 tl>
+send (+ 1\n
+expect 1 ...
+send 2)\n
+expect 3 tl>
+send .exit\n
+end-file
+cwd .
+step line-returned-without-more-input
+exec bash "{{dir}}/converse.sh" "{{dir}}/pieces.out" "{{dir}}/pieces.txt" "{{compiler}}" run "{{dir}}/echo.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
+sh cd "{{dir}}" && tr -d '\r' < pieces.out | cmp - pieces.expected
+step build-readers
+run build "{{dir}}/readers.tl" --target {{host-target}} --opt-level 2 --stdlib-root "{{root}}/stdlib" -o "{{dir}}/readers{{exe}}"
+step waiting-readers-all-finish
+exec bash "{{dir}}/converse.sh" "{{dir}}/waiters.out" "{{dir}}/waiters.txt" "{{dir}}/readers{{exe}}" read 6
+exit 42
+step contended-readers-lose-nothing
+exec sh -c '"$1" write | "$1" read 1001600' sh "{{dir}}/readers{{exe}}"
+exit 42
+step end-of-input-is-permanent
+sh printf 'abc\n' > "{{dir}}/grow.txt"
+exec "{{compiler}}" run "{{dir}}/sticky.tl" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/grow.txt" < "{{dir}}/grow.txt"
+exit 42
+step repl-prompts-before-reading
+exec bash "{{dir}}/converse.sh" "{{dir}}/repl.out" "{{dir}}/repl.txt" "{{compiler}}" repl
+exit 0
+sh grep -F 'tl> 42' "{{dir}}/repl.out"
+sh grep -F '... 3' "{{dir}}/repl.out"

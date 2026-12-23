@@ -73,6 +73,8 @@
 (define surface-ast-magic : i64
   3544386045472754772)
 (define surface-ast-schema-version : i64
+  ;; 25: an extern link row ends with its source span.
+  ;;
   ;; 24: AstExpr tag 91 adds private MakeArrayUninit (`__tl_make-array-uninit`).
   ;;
   ;; 23: identity references use surface-identity schema 3, which adds
@@ -144,7 +146,7 @@
   ;; requires TlciProducerIdentityAdmission.ExactMatch and degrades to re-parse),
   ;; so this is a deployment invariant rather than a format-compatibility one --
   ;; but the version still moves whenever the encoding shape does.
-  24)
+  25)
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -437,16 +439,15 @@
       [count : i64 links.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (& (array-ref links.slots index))
-          [(Lib text)
-            (codec.surface-ast-write-i64! out 0)
-            (codec.surface-ast-write-string! out text)]
-          [(Search text)
-            (codec.surface-ast-write-i64! out 1)
-            (codec.surface-ast-write-string! out text)]
-          [(Arg text)
-            (codec.surface-ast-write-i64! out 2)
-            (codec.surface-ast-write-string! out text)])))))
+        (let
+          [link (& (array-ref links.slots index))]
+          (codec.surface-ast-write-i64!
+            out
+            (ast.ast-extern-link-kind-tag (& link.kind)))
+          (codec.surface-ast-write-string! out (& link.text))
+          (codec.surface-ast-write-span!
+            out
+            (ast.clone-ast-source-span (& link.span))))))))
 
 (define (surface-ast-read-extern-link-list!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -458,18 +459,17 @@
     (for [index (iterator.range 0 count)]
       (let
         [tag : i64 (codec.surface-ast-read-i64! reader)]
-        [text : String (codec.surface-ast-read-string! reader)]
+        (when
+          (or (< tag 0) (> tag 2))
+          (codec.surface-ast-reader-fail!
+            reader
+            "surface ast: invalid extern link input"))
         (set!
           (array-ref slots index)
-          (cond
-            [(= tag 0) (ast.AstExternLinkInput.Lib text)]
-            [(= tag 1) (ast.AstExternLinkInput.Search text)]
-            [(= tag 2) (ast.AstExternLinkInput.Arg text)]
-            [else
-              (codec.surface-ast-reader-fail!
-                reader
-                "surface ast: invalid extern link input")
-              (ast.AstExternLinkInput.Arg text)]))))
+          (ast.AstExternLinkInput
+            (ast.ast-extern-link-kind-from-tag tag)
+            (codec.surface-ast-read-string! reader)
+            (codec.surface-ast-read-span! reader)))))
     (ast.AstExternLinkInputList slots count)))
 
 (cfg

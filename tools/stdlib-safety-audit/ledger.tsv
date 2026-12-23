@@ -311,9 +311,12 @@ coverage	enum:stdlib.time/TimeError	unreviewed
 coverage	extern:stdlib.checked_size/size-abort	unreviewed
 coverage	extern:stdlib.fs/fs-win-wide-char-to-multi-byte	unreviewed
 coverage	extern:stdlib.io/io-win-are-file-apis-ansi	unreviewed
+coverage	extern:stdlib.io/io-win-create-semaphore	unreviewed
 coverage	extern:stdlib.io/io-win-get-file-attributes-wide	unreviewed
 coverage	extern:stdlib.io/io-win-get-full-path-name	unreviewed
 coverage	extern:stdlib.io/io-win-multi-byte-to-wide-char	unreviewed
+coverage	extern:stdlib.io/io-win-release-semaphore	unreviewed
+coverage	extern:stdlib.io/io-win-wait	unreviewed
 coverage	extern:stdlib.process_harness/close-handle	unreviewed
 coverage	extern:stdlib.process_harness/create-mapping	unreviewed
 coverage	extern:stdlib.process_harness/map-section-view	unreviewed
@@ -762,9 +765,11 @@ coverage	function:stdlib.io/result-unit-error-or	unreviewed
 coverage	function:stdlib.io/result-unit-ok?	unreviewed
 coverage	function:stdlib.io/status-expected-absence?	unreviewed
 coverage	function:stdlib.io/stdin-at-eof?	unreviewed
-coverage	function:stdlib.io/stdin-eof?	unreviewed
+coverage	function:stdlib.io/stdin-fill-locked!	unreviewed
 coverage	function:stdlib.io/stdin-read-buffer	unreviewed
 coverage	function:stdlib.io/stdin-read-eof?	unreviewed
+coverage	function:stdlib.io/stdin-read-locked!	unreviewed
+coverage	function:stdlib.io/stdin-take-locked!	unreviewed
 coverage	function:stdlib.io/stdout-flush	unreviewed
 coverage	function:stdlib.io/windows-create-file	unreviewed
 coverage	function:stdlib.io/windows-device-path?	unreviewed
@@ -1623,6 +1628,7 @@ coverage	struct:stdlib.fs_rooted_windows/Status	unreviewed
 coverage	struct:stdlib.io/BigNum	unreviewed
 coverage	struct:stdlib.io/FileHandle	unreviewed
 coverage	struct:stdlib.io/FileRead	unreviewed
+coverage	struct:stdlib.io/StdinBuffer	unreviewed
 coverage	struct:stdlib.io/StdinRead	unreviewed
 coverage	struct:stdlib.io_caller_result/ReadFileOrResult	unreviewed
 coverage	struct:stdlib.iterator/I64Range	unreviewed
@@ -1887,8 +1893,8 @@ coverage	value:stdlib.io/io-status-not-found	unreviewed
 coverage	value:stdlib.io/io-status-ok	unreviewed
 coverage	value:stdlib.io/io-status-permission-denied	unreviewed
 coverage	value:stdlib.io/io-status-unsupported	unreviewed
-coverage	value:stdlib.io/io-stdin-eof-state	unreviewed
 coverage	value:stdlib.io/io-windows-error-index	unreviewed
+coverage	value:stdlib.io/stdin-buffer	unreviewed
 coverage	value:stdlib.io/windows-extended-path-max-units	unreviewed
 coverage	value:stdlib.io_core/io-file-busy	unreviewed
 coverage	value:stdlib.io_core/io-file-eofs-addr	unreviewed
@@ -3071,12 +3077,6 @@ evidence	function:stdlib.env/linux-entry-addr	untrusted-input	-	-
 evidence	function:stdlib.env/linux-environ	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
 evidence	function:stdlib.env/linux-environ	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
 evidence	function:stdlib.env/linux-environ	memory-validity	-	-
-evidence	function:stdlib.env/linux-futex-wait	abi-callback	-	-
-evidence	function:stdlib.env/linux-futex-wait	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
-evidence	function:stdlib.env/linux-futex-wait	memory-validity	-	-
-evidence	function:stdlib.env/linux-futex-wake-all	abi-callback	-	-
-evidence	function:stdlib.env/linux-futex-wake-all	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
-evidence	function:stdlib.env/linux-futex-wake-all	memory-validity	-	-
 evidence	function:stdlib.env/linux-lock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
 evidence	function:stdlib.env/linux-lock!	resource-state	-	-
 evidence	function:stdlib.env/linux-mutate!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
@@ -4672,6 +4672,10 @@ evidence	function:stdlib.io/stderr-write	resource-state	-	-
 evidence	function:stdlib.io/stderr-write-line	lifetime-ownership	-	-
 evidence	function:stdlib.io/stderr-write-line	memory-validity	-	-
 evidence	function:stdlib.io/stderr-write-line	resource-state	-	-
+evidence	function:stdlib.io/stdin-hold!	abi-callback	-	-
+evidence	function:stdlib.io/stdin-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+evidence	function:stdlib.io/stdin-hold!	memory-validity	-	-
+evidence	function:stdlib.io/stdin-hold!	resource-state	-	-
 evidence	function:stdlib.io/stdin-read-bytes	data-race-ordering	-	-
 evidence	function:stdlib.io/stdin-read-bytes	memory-validity	-	-
 evidence	function:stdlib.io/stdin-read-bytes	resource-state	-	-
@@ -4797,6 +4801,17 @@ evidence	function:stdlib.io_core/io-file-states-ptr	memory-validity	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 evidence	function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
+evidence	function:stdlib.io_core/io-linux-futex	abi-callback	-	-
+evidence	function:stdlib.io_core/io-linux-futex	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
+evidence	function:stdlib.io_core/io-linux-futex	memory-validity	-	-
+evidence	function:stdlib.io_core/io-word-lock!	abi-callback	-	-
+evidence	function:stdlib.io_core/io-word-lock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+evidence	function:stdlib.io_core/io-word-lock!	memory-validity	-	-
+evidence	function:stdlib.io_core/io-word-lock!	resource-state	-	-
+evidence	function:stdlib.io_core/io-word-unlock!	abi-callback	-	-
+evidence	function:stdlib.io_core/io-word-unlock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+evidence	function:stdlib.io_core/io-word-unlock!	memory-validity	-	-
+evidence	function:stdlib.io_core/io-word-unlock!	resource-state	-	-
 evidence	function:stdlib.json/char-code	untrusted-input	fixture|tests/integration/format_json_scalar_contract.tl|        (unless (= (json.char-code c) code) (return 1))	fixture|tests/integration/format_json_scalar_contract.tl|    (unless (= (json.char-code (cast 255 : char)) 255) (return 9))
 evidence	function:stdlib.json/char-code-at	memory-validity	-	-
 evidence	function:stdlib.json/char-code-at	untrusted-input	-	-
@@ -8442,8 +8457,6 @@ proof	function:stdlib.env/linux-control-create	unsafe-public-api	blocked	A proce
 proof	function:stdlib.env/linux-control-slot	unsafe-public-api	blocked	Initialization has published the address of three contiguous i64 words.	Compute the address of the requested control word without checking its index.	Choose one of the defined lock, environment or gate slots and use the synchronization protocol for that word.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-entry-addr	unsafe-public-api	blocked	Name and value are representable as one NAME=value entry with terminator.	Construct the combined bytes in the active arena and return the entry address for a new immutable table.	Allocate in process-lifetime storage, validate both fields and keep the entry immutable after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-environ	unsafe-public-api	blocked	Linux runtime environment has been initialized.	Return one null-terminated table from initial storage or an atomically published replacement.	Treat the complete table and entries as immutable process-lifetime storage. Use one snapshot per traversal.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.env/linux-futex-wait	unsafe-public-api	blocked	The publication lock has process-lifetime storage.	Syscall 202 parks or wakes waiters. The lock loop must recheck the atomic word after any wake or interruption.	Retain an aligned process-live lock word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.env/linux-futex-wake-all	unsafe-public-api	blocked	The publication lock has process-lifetime storage.	Syscall 202 parks or wakes waiters. The lock loop must recheck the atomic word after any wake or interruption.	Retain an aligned process-live lock word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-lock!	unsafe-public-api	blocked	Linux control block is initialized.	Acquire exclusive mutation authority and wait on contention.	Acquire once per critical section. Release on the same thread, without intervening blocking or recursive acquisition.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-mutate!	safe-wrapper	blocked	Borrow name and value for a Linux mutation.	Validate inputs before locking, rebuild in the persistent arena, restore the active arena, then release the lock.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-nonmatching-count	unsafe-public-api	blocked	A live terminated environment table and a borrowed name.	Count entries with other names for sizing the replacement table.	Ensure the table ends with a null pointer and all entries remain readable through their terminators.	JoNil-Botta/typelisp#7468
@@ -9020,13 +9033,14 @@ proof	function:stdlib.io/read-fd-to-byte-buf	unsafe-public-api	blocked	Caller ha
 proof	function:stdlib.io/read-file	safe-wrapper	blocked	Supply an owned path.	Return the owned byte payload on success and panic on read failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/read-file-or	safe-wrapper	blocked	Provide a live path view and an owned fallback.	Return the contents on success or the fallback on a read error.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/read-file-status	safe-wrapper	blocked	Path bytes survive open of the read-only descriptor.	Probe one byte, close an acquired descriptor and return open or read status. A successful probe does not establish close success.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/read-stdin-bytes	safe-wrapper	blocked	Supply a nonnegative byte count representable by the underlying read interface.	Collect only the initialized prefix across short reads, mark EOF on a positive request returning zero, preserve EOF on a zero request and panic on error.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/read-stdin-line	safe-wrapper	blocked	The caller must coordinate stdin consumption and observation of the shared EOF flag.	The owned prefix and post-read EOF are separate. A short read and EOF are distinct events.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/read-stdin-bytes	safe-wrapper	blocked	Supply a nonnegative byte count.	Return the owned prefix of one locked stdin-read-bytes call without its EOF flag.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/read-stdin-line	safe-wrapper	blocked	Nothing buffered means the call blocks until input or its end arrives.	Return the owned line of one locked stdin-read-line call without its EOF flag.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/set-error-code	safe-wrapper	blocked	Supply a signed error value.	Publish it for the calling thread independently of the current allocation arena.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stderr-write	safe-wrapper	blocked	The borrowed byte view is live throughout the write.	Write to the designated standard stream and exit 134 on nonzero status.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stderr-write-line	safe-wrapper	blocked	The borrowed data must remain valid through the stderr payload write.	After payload completion, write a separate LF to fd 2. Terminating on a later failure cannot undo the payload.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/stdin-read-bytes	safe-wrapper	blocked	Serialize use of the shared stdin cursor and EOF flag.	Pair the owned read prefix with the post-read EOF flag.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/stdin-read-line	safe-wrapper	blocked	Serialize use of the shared stdin cursor and EOF flag.	Pair the owned read prefix with the post-read EOF flag.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-hold!	unsafe-public-api	blocked	The lock and semaphore fields are changed only by this function.	Acquire or release exclusive use of the stdin buffer. Linux uses the futex word lock. Windows counts holder and waiters in the lock word, and under contention waits on or posts one counting semaphore that is published by compare-and-swap and never closed. A failed semaphore call panics.	Acquire once, never recursively, and release once on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-read-bytes	safe-wrapper	blocked	Supply a nonnegative byte count. The call blocks until that many bytes or the end of input arrive.	Hold the stdin lock for the whole read. Collect only the initialized prefix, from the shared buffer or straight from the host, and pair it with EOF for a short read or, on a zero request, the sticky state. Release the lock before a panic on a host error.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-read-line	safe-wrapper	blocked	Nothing buffered means the call blocks until input or its end arrives.	Hold the stdin lock for the whole line. Return an owned copy of the bytes before the newline, paired with EOF only when no newline ended the line. Release the lock before a panic on a host error.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdout-write	safe-wrapper	blocked	The borrowed byte view is live throughout the write.	Write to the designated standard stream and exit 134 on nonzero status.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdout-write-line	safe-wrapper	blocked	The borrowed data must remain valid through the stdout payload write.	After payload completion, write a separate LF to fd 1. Terminating on a later failure cannot undo the payload.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/string-const-ptr	safe-wrapper	blocked	Borrowed string storage is live for this call.	Return the byte address with no new allocation or terminator guarantee. Any later raw read needs the original storage and view length.	-	JoNil-Botta/typelisp#7468
@@ -9069,6 +9083,9 @@ proof	function:stdlib.io_core/io-file-modes-ptr	unsafe-public-api	blocked	Initia
 proof	function:stdlib.io_core/io-file-ptr-addr	unsafe-public-api	blocked	The byte pointer identifies the table allocation that will be retained.	Convert its address to u64 for storage in the global table registry. The integer does not keep the backing allocation alive.	Retain the table allocation independently and reconstruct only a correctly aligned pointer to the original live storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-states-ptr	unsafe-public-api	blocked	Initialization published the persistent slot-state table address.	Reconstitute the i64 pointer to the slot-state words.	Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-table-init!	safe-wrapper	blocked	First use, initialization in progress, or already published tables.	One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-linux-futex	unsafe-public-api	blocked	The word has process-lifetime storage.	Syscall 202 parks on or wakes the word, selected by op. The caller must recheck the atomic word after any wake or interruption.	Retain an aligned process-live word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-word-lock!	unsafe-public-api	blocked	Aligned zero-initialized i64 word used only by io-word-lock! and io-word-unlock!, on Linux.	Acquire the word exclusively. A waiter sleeps on the futex for as long as the holder keeps it.	Keep the word live for every user, never lock recursively and release on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-word-unlock!	unsafe-public-api	blocked	Current thread holds the word from io-word-lock!.	Release the word and wake one parked waiter when there may be any.	Finish every access to the protected state first and release once.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.json/char-code	safe-wrapper	submitted	A char value.	Widen the char to i64 without reading storage.	-	-
 proof	function:stdlib.json/char-code-at	safe-wrapper	blocked	Readable byte at the specified index.	Return the indexed byte as a character code.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.json/char-code-eq-at	safe-wrapper	blocked	Nonnegative cursor in a readable string or at end.	Test the indexed byte when present, returning false at end.	-	JoNil-Botta/typelisp#7467

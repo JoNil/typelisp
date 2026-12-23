@@ -264,7 +264,11 @@
       (n.SourceOrigin
         "src.main"
         "foreign"
-        (n.SourceSpan (cast 1 : u64) (cast 2 : u64))))
+        (n.SourceSpan
+          (cast 1 : u64)
+          (cast 2 : u64)
+          (cast 1 : u64)
+          (cast 9 : u64))))
     (set!
       (array-ref origins 2)
       (n.PackageOrigin

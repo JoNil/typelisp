@@ -136,7 +136,7 @@ this table.
 | Integer shift counts | Deterministic runtime trap | `shl`/`shr` trap when the count is negative or not less than the left operand's bit width. See section 5.4. |
 | Scalar numeric casts | Defined result | Integer/integer, integer/`char`, `f64` ↔ `f32`, and integer/`char` ↔ float casts use defined truncation, sign/zero-extension, and round-to-nearest/truncate-toward-zero rules. See section 3.8. |
 | Non-numeric casts | Static reject | Casts touching non-numeric types are rejected before lowering. See section 3.8. |
-| Array, string, slice, and generated collection bounds | Deterministic runtime trap | Out-of-bounds indexing, invalid slice ranges, invalid buffer lengths, and allocation byte-count overflow trap through the bounds-check abort path. SPMD inactive tail lanes perform no bounds checks or memory accesses. See sections 5.15 and 6.1. |
+| Array, string, slice, and generated collection bounds | Deterministic runtime trap | Out-of-bounds indexing, invalid slice ranges, invalid buffer lengths, and allocation byte-count overflow trap through the bounds-check abort path. A bounds abort names the first failing access in program order, at every optimization level. SPMD inactive tail lanes perform no bounds checks or memory accesses. See sections 5.15 and 6.1. |
 | Initialized-before-use and no use-after-move | Static reject | Safe code cannot read an uninitialized place or a place whose move-only value has been moved. Move-only aggregate semantics are specified in section 4.7.2. |
 | Borrow/reference validity and arena escape | Static reject | References and region-tagged values cannot outlive their lifetime/arena, be returned or stored into a longer-lived slot, or be captured by an escaping closure. Non-lexical last-use shortening applies to straight-line sequences, path-sensitive `if`/`match` joins, and bounded scalar-loop exit/backedge summaries. See sections 3.9, 3.10, 4.7.2, 5.16, and 7.3. |
 | Mutation through shared references | Static reject | Safe code cannot write through an immutable/shared reference; mutable-reference writes require exclusive access. Aggregate-handle mutation is governed by the move and aliasing rules in sections 4.7.2 and 7.6. |
@@ -984,7 +984,7 @@ module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
-a package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
 a `stdlib/` directory that is only found beside the program, unless the file is
 the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
@@ -4274,7 +4274,8 @@ appears.
 Identity resolution maps a dotted identity to a source file:
 
 - Identities under `stdlib.` resolve through the configured stdlib roots.
-  Explicit `--stdlib-root <dir>` entries are searched first, then the optional
+  Explicit `--stdlib-root <dir>` entries are searched first, then in a package
+  build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
   A module reachable from the importing module's own source tree takes
   precedence over configured stdlib roots and embedded modules. Stdlib roots
@@ -9670,7 +9671,9 @@ while allocating operations return owned `String`.
 `replace!`, the imported
 `string-ref`, and `substring` / `string-slice` / `substring-view` perform
 runtime bounds checks. An out-of-bounds access calls the `tl_oob_abort`
-runtime trap, which writes to stderr and exits with code 134. Slice views also
+runtime trap, which writes to stderr and exits with code 134. A bounds abort
+names the first failing access in program order, at every optimization level:
+its index, length, file, line and column are that access's. Slice views also
 reject a negative `start` or `len`, `start` greater than the source length, and
 `len` greater than the remaining range; the checks are ordered to avoid signed
 overflow. Slice splits reject a negative midpoint or one past the input length,
@@ -10389,6 +10392,28 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
 including append and exclusive creation. Windows captures the failed host
 operation's `GetLastError` before cleanup. Common errors use the stdlib
 status mapping, and synchronous reads still treat a broken pipe as EOF.
+
+**Standard input.** `stdin-read-line`, `stdin-read-bytes`, their
+`read-stdin-line` / `read-stdin-bytes` forms and `stdin-at-eof?` share one
+process-wide, locked buffer:
+
+- Each call is atomic with respect to other threads: no line or byte range is
+  split between readers. A thread waits while another is blocked in a read.
+- A refill is one host read and takes whatever is available. A complete line is
+  returned as soon as it has arrived. `stdin-read-bytes` waits for all `count`
+  bytes or the end of input.
+- `stdin-at-eof?` is true exactly when no byte is left, so it is already true
+  after the last line, terminated or not. With nothing buffered it reads ahead
+  and can block; an interactive program prints its prompt first.
+- `stdin-read-eof?` never blocks. It reports whether that read ran into the end
+  of input: true for an unterminated last line, a short byte read or a read at
+  the end, and false for a line that had its newline. A zero-length read reports
+  whether the end has been seen.
+- End of input is permanent for the process, also on a terminal or a file that
+  grows later. A host read error panics; an interrupted read is retried.
+- Reading ahead takes bytes from the descriptor before the program asks for
+  them. A child process that inherits stdin, or code that reads descriptor 0
+  directly, misses the bytes already buffered. Pass such input on explicitly.
 
 ### 6.5 Task threading and structural thread safety
 
@@ -11938,6 +11963,12 @@ emits ordinary library assembly with no program entry point (the form for a
 module without `main`), and `--batch <file>` reads `input|output` pairs and
 compiles them in one compiler process; with a batch, `--no-entry` applies to
 every entry.
+
+A `--pic` image keeps every function that the compiled file itself declares,
+used or not, every function with `:export-symbol` or `:c-export`, and what
+those and the kept globals reach. It drops an imported function that none of
+them uses. A kept function that needs an external symbol is an error, which
+names the symbol.
 
 With `--windows-coff-plan <result-plan>` and
 `--target windows-x86_64`, batch input rows use

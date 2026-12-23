@@ -43,7 +43,6 @@
 ;#       (io.stdout-write bytes))
 ;#     0))
 ;# ```
-(import stdlib.atomic)
 (import stdlib.byte_buf)
 (import stdlib.comptime)
 (import stdlib.format)
@@ -528,10 +527,6 @@
   windows
   (define (io-windows-exit [code : i32]) : never
     (io-win-exit-process code)))
-
-;: Sticky EOF state for stdin chunk reads: 1 at EOF, else 0.
-(define io-stdin-eof-state : atomic.AtomicI64Buffer
-  (atomic.i64-buffer 1))
 
 ;: Copy `text` into NUL-terminated private storage for C library calls.
 (define (c-string [text : (& text str)]) : (__tl_dyn-array u8)
@@ -2370,69 +2365,6 @@
         (io_core.io-file-set-state! raw io_core.io-file-open)
         eof))))
 
-;: Read up to `count` stdin bytes into an active-arena buffer.
-(define (read-stdin-bytes [count : i64]) : byte_buf.ByteBuf
-  (if (< count 0)
-    (panic "tl: stdin failed\n")
-    (if (= count 0)
-      (byte_buf.new)
-      (let
-        [buf : (__tl_dyn-array u8) (__tl_make-array u8 count)]
-        [offset : i64 0]
-        [done : bool false]
-        (begin
-          (while (not done)
-            (if (>= offset count)
-              (begin
-                (atomic.atomic-i64-store! (& io-stdin-eof-state) 0 0)
-                (set! done true))
-              (let
-                [read-count : i64
-                  (unsafe
-                    (platform-read
-                      0
-                      (ptr-offset (array-ptr buf) offset)
-                      (- count offset)))]
-                (if (< read-count 0)
-                  (panic "tl: stdin failed\n")
-                  (if (= read-count 0)
-                    (begin
-                      (atomic.atomic-i64-store! (& io-stdin-eof-state) 0 1)
-                      (set! done true))
-                    (set! offset (+ offset read-count)))))))
-          (byte_buf.from-array-prefix buf offset))))))
-
-;: Read one stdin line as bytes without the trailing newline.
-(define (read-stdin-line) : byte_buf.ByteBuf
-  (let
-    [out : byte_buf.ByteBuf (byte_buf.new)]
-    [one : (__tl_dyn-array u8) (__tl_make-array u8 1)]
-    [done : bool false]
-    (begin
-      (while (not done)
-        (let
-          [read-count : i64
-            (unsafe
-              (platform-read 0 (array-ptr one) 1))]
-          (if (< read-count 0)
-            (panic "tl: stdin failed\n")
-            (if (= read-count 0)
-              (begin
-                (atomic.atomic-i64-store! (& io-stdin-eof-state) 0 1)
-                (set! done true))
-              (let
-                [byte : u8 (array-ref one 0)]
-                (if (= (cast byte : i64) 10)
-                  (set! done true)
-                  (begin
-                    (set! out (byte_buf.push out byte))
-                    (set! done false))))))))
-      out)))
-
-;: Return the sticky stdin EOF state.
-(define (stdin-eof?) : bool
-  (= (atomic.atomic-i64-load (& io-stdin-eof-state) 0) 1))
-
 ;: Flush stdout. The freestanding runtime writes stdout through direct,
 ;: unbuffered OS calls (the Linux `write` syscall, Windows `WriteFile`), so there
 ;: is no userspace buffer to flush — this is a genuine no-op. (Replaces the former
@@ -3062,9 +2994,178 @@
 (define (stdin-read-eof? [read : (& read StdinRead)]) : bool
   read.eof)
 
-;: Return the current sticky stdin EOF state without performing a read.
+;; One process-wide buffer, because all threads share descriptor 0 and what was
+;; read ahead from it. Soundness: every access to the fields and to the buffered
+;; bytes happens while `lock` is held, so there is one accessor at a time and it
+;; sees the previous holder's writes. The exception is `eof`, which is stored
+;; atomically so a zero-length read can load it without waiting for the lock.
+;; Bytes leave the buffer only by copy, and `(:opaque)` keeps other modules out.
+;: Stdin read-ahead state. All zero is an unused buffer.
+(defstruct StdinBuffer
+  ;; `stdin-hold!` word: on Windows it counts the holder and the waiters.
+  (lock i64 (:opaque))
+  ;; Windows semaphore handle, or 0 until the lock is first contended.
+  (semaphore i64 (:opaque))
+  ;; 1 once a read reported end of input. Never cleared. The buffer is empty.
+  (eof i64 (:opaque))
+  ;; Address of 65536 bytes, a full default Linux pipe, or 0 before first use.
+  (data u64 (:opaque))
+  ;; Unread bytes are `[start, end)`.
+  (start i64 (:opaque))
+  (end i64 (:opaque)))
+
+;: The shared stdin buffer.
+(define stdin-buffer : StdinBuffer
+  (StdinBuffer 0 0 0 (cast 0 : u64) 0 0))
+
+;: Windows kernel32 semaphore bindings of the stdin lock.
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-create-semaphore
+      [security : i64]
+      [initial : i32]
+      [maximum : i32]
+      [name : i64]) : i64 (:symbol "CreateSemaphoreA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-release-semaphore
+      [handle : i64]
+      [count : i32]
+      [previous : i64]) : i32 (:symbol "ReleaseSemaphore"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-wait [handle : i64] [ms : u32]) : u32 (:symbol "WaitForSingleObject"))))
+
+;: Acquire (`held`) or release the stdin lock, sleeping while another thread
+;: holds it. On Windows the uncontended path is one atomic add. Under contention
+;: a waiter sleeps on a semaphore and the releaser posts it, which makes the
+;: waiter the holder. The semaphore counts, so a post that comes before the
+;: waiter sleeps is kept for it. Either side can need it first: one publishes
+;: its handle, which then lives as long as the process, and the other closes its
+;: own. A failure panics, because going on without the lock would be a data race.
+;: That covers a failed creation: no semaphore call accepts the 0 handle.
+(unsafe
+  (define (stdin-hold! [held : bool]) : unit
+    (unsafe
+      (let
+        [word : (MutPtr i64) (ptr-addr-of stdin-buffer.lock)]
+        (cfg
+          windows
+          (when
+            (if held
+              (> (atomic-fetch-add! word 1) 0)
+              (> (atomic-fetch-add! word -1) 1))
+            (let
+              [cell : (MutPtr i64) (ptr-addr-of stdin-buffer.semaphore)]
+              (when
+                (= (atomic-load cell) 0)
+                (let
+                  [made : i64 (io-win-create-semaphore 0 0 2147483647 0)]
+                  (when
+                    (!= (atomic-cas! cell 0 made) 0)
+                    (let
+                      [_closed : i32 (io-win-close-handle made)]
+                      unit))))
+              (unless
+                (if held
+                  (=
+                    (io-win-wait (atomic-load cell) (cast 4294967295 : u32))
+                    (cast 0 : u32))
+                  (!=
+                    (io-win-release-semaphore
+                      (atomic-load cell)
+                      (cast 1 : i32)
+                      0)
+                    (cast 0 : i32)))
+                (panic "tl: stdin lock failed\n"))))
+          (if held
+            (io_core.io-word-lock! word)
+            (io_core.io-word-unlock! word)))))))
+
+;; The helpers below require the stdin lock, which every safe reader takes for
+;; its whole operation: that is what keeps a line whole when threads read
+;; together. They report a failed read as a status, so the reader can release
+;; the lock before it panics.
+;: Issue one stdin read, retrying only when a signal interrupted it (EINTR), and
+;: record end of input. Returns the byte count, 0 at the end, or -1. The buffer
+;: must be empty and `dst` must hold `count` writable bytes.
+(unsafe
+  (define (stdin-read-locked! [dst : (MutPtr u8)] [count : i64]) : i64
+    (unsafe
+      (let
+        [got : i64 (platform-read 0 dst count)]
+        (while (and (< got 0) (cfg windows false (= (last-error-code) 4)))
+          (set! got (platform-read 0 dst count)))
+        (when (= got 0) (atomic-store! (ptr-addr-of stdin-buffer.eof) 1))
+        got))))
+
+;: Return the unread byte count, refilling an empty buffer with one read. That
+;: read returns what is there, so a short line from a pipe or terminal is never
+;: held back. Returns 0 at the end of input and -1 after a failed read.
+(unsafe
+  (define (stdin-fill-locked!) : i64
+    (when
+      (and (= stdin-buffer.start stdin-buffer.end) (= stdin-buffer.eof 0))
+      ;; The first reader may run inside a `with-arena`, whose reset must not
+      ;; reclaim the buffer, so it gets an arena of its own.
+      (when
+        (= stdin-buffer.data (cast 0 : u64))
+        (let
+          [previous : i64 (io_core.io-arena-current)]
+          (io_core.io-arena-set (io_core.io-arena-make))
+          (set!
+            stdin-buffer.data
+            (unsafe
+              (io_core.io-file-ptr-addr (io_core.io-runtime-alloc 65536))))
+          (io_core.io-arena-set previous)))
+      (let
+        [got : i64
+          (unsafe
+            (stdin-read-locked!
+              (int->ptr stdin-buffer.data : (MutPtr u8))
+              65536))]
+        (when (< got 0) (return got))
+        (set! stdin-buffer.start 0)
+        (set! stdin-buffer.end got)))
+    (- stdin-buffer.end stdin-buffer.start)))
+
+;: Move `count` unread bytes to the end of `out`. The copy is what keeps results
+;: from aliasing the buffer. At least `count` bytes must be unread.
+(unsafe
+  (define (stdin-take-locked! [out : byte_buf.ByteBuf] [count : i64]) : byte_buf.ByteBuf
+    (let
+      [ready : byte_buf.ByteBuf (byte_buf.reserve out count)]
+      (unsafe
+        (string.str-copy-bytes-into
+          (ptr-offset
+            (int->ptr stdin-buffer.data : (Ptr u8))
+            stdin-buffer.start)
+          (array-ptr ready.slots)
+          ready.len
+          count))
+      (set! stdin-buffer.start (+ stdin-buffer.start count))
+      (set! ready.len (+ ready.len count))
+      ready)))
+
+;: Return true when no stdin byte is left to read. With nothing buffered this
+;: has to read ahead, so it blocks until input or its end arrives: print any
+;: prompt first. End of input is permanent for the process.
 (define (stdin-at-eof?) : bool
-  (stdin-eof?))
+  (let
+    [available : i64
+      (unsafe
+        (stdin-hold! true)
+        (let
+          [count : i64 (stdin-fill-locked!)]
+          (stdin-hold! false)
+          count))]
+    (when (< available 0) (panic "tl: stdin failed\n"))
+    (= available 0)))
 
 ;: Read one stdin line without the trailing newline and report post-read EOF.
 ;:
@@ -3073,14 +3174,94 @@
 ;: returns that line's bytes with `eof` true.
 (define (stdin-read-line) : StdinRead
   (let
-    [bytes : byte_buf.ByteBuf (read-stdin-line)]
-    (StdinRead bytes (stdin-eof?))))
+    [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+    [status : i64 1]
+    [done : bool false]
+    (unsafe
+      (stdin-hold! true)
+      (while (not done)
+        (set! status (stdin-fill-locked!))
+        (if (<= status 0)
+          (set! done true)
+          (let
+            [newline : i64
+              (string.string-runtime-index-of-byte
+                (ptr-offset
+                  (int->ptr stdin-buffer.data : (Ptr u8))
+                  stdin-buffer.start)
+                status
+                (cast 10 : u8))]
+            (set! done (>= newline 0))
+            (set!
+              out
+              (stdin-take-locked!
+                out
+                (if done
+                  newline
+                  status)))
+            (when done (set! stdin-buffer.start (+ stdin-buffer.start 1))))))
+      (stdin-hold! false))
+    (when (< status 0) (panic "tl: stdin failed\n"))
+    (StdinRead out (= status 0))))
 
-;: Read up to `count` bytes from stdin and report post-read EOF.
+;: Read up to `count` bytes from stdin and report post-read EOF. Blocks until
+;: `count` bytes or the end of input arrive.
 (define (stdin-read-bytes [count : i64]) : StdinRead
+  (when (< count 0) (panic "tl: stdin failed\n"))
+  (when
+    (= count 0)
+    (return
+      (StdinRead
+        (byte_buf.new)
+        (=
+          (unsafe
+            (atomic-load (ptr-addr-of stdin-buffer.eof)))
+          1))))
   (let
-    [bytes : byte_buf.ByteBuf (read-stdin-bytes count)]
-    (StdinRead bytes (stdin-eof?))))
+    [out : byte_buf.ByteBuf (byte_buf.with-capacity count)]
+    [status : i64 1]
+    (unsafe
+      (stdin-hold! true)
+      (while (and (> status 0) (< out.len count))
+        (let
+          [wanted : i64 (- count out.len)]
+          (if (and
+            (>= wanted 65536)
+            (= stdin-buffer.start stdin-buffer.end)
+            (= stdin-buffer.eof 0))
+            ;; `out` has room for `wanted` more bytes, so skip the buffer. A
+            ;; Windows count is 32 bits: 2^32 would read 0 bytes, a false end.
+            (begin
+              (set!
+                status
+                (stdin-read-locked!
+                  (ptr-offset (array-ptr out.slots) out.len)
+                  (if (< wanted 1073741824)
+                    wanted
+                    1073741824)))
+              (when (> status 0) (set! out.len (+ out.len status))))
+            (begin
+              (set! status (stdin-fill-locked!))
+              (when
+                (> status 0)
+                (set!
+                  out
+                  (stdin-take-locked!
+                    out
+                    (if (< status wanted)
+                      status
+                      wanted))))))))
+      (stdin-hold! false))
+    (when (< status 0) (panic "tl: stdin failed\n"))
+    (StdinRead out (= status 0))))
+
+;: Read one stdin line as bytes without the trailing newline.
+(define (read-stdin-line) : byte_buf.ByteBuf
+  (stdin-read-buffer (stdin-read-line)))
+
+;: Read up to `count` stdin bytes into an active-arena buffer.
+(define (read-stdin-bytes [count : i64]) : byte_buf.ByteBuf
+  (stdin-read-buffer (stdin-read-bytes count)))
 
 ;: Write borrowed bytes to stdout without adding a newline.
 (define (stdout-write [contents : (& contents bytes)]) : unit

@@ -65,8 +65,8 @@
 (define (source-tool-link-test-linked
   [target : be_state.CompilerBackendTarget]
   [inputs : (& build_run.SourceToolNativeLink)]) : nlf.NativeLinkFacts
-  (match (build_run.source-tool-link-rows target inputs)
-    [(Ok rows) rows]
+  (match (build_run.source-tool-check-link-inputs target inputs)
+    [(Ok) (build_run.source-tool-link-rows inputs)]
     [(Err why) (io.panic why)]))
 
 ;; The values of `kind` a link takes, in link order.
@@ -1233,6 +1233,35 @@
           (nlf.NativeLinkKind.RawArg))
         (source-tool-test-strings2 "0b" "b"))
       "raw argument scope boundary")))
+
+;; An error about an `extern` row names its place; reports name its file.
+(test
+  source-tool-link-extern-rows-keep-their-place
+  (let
+    [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+    (ast.ast-decl-path-list-push-with-owner-id (&mut paths) "a.tl" 0)
+    (match (parser.parse-ast-source
+      "(extern (first) : i64
+  (:link-search \"native\")
+  (:link-lib \"m\"))")
+      [(Ok (Program decls))
+        (let
+          [inputs : build_run.SourceToolNativeLink
+            (build_run.source-tool-link-inputs-from-decls
+              (& (deref decls))
+              (& paths))]
+          (test.assert-string-eq
+            (& (source-tool-link-test-rows (& inputs)))
+            "search-path native <- extern `first` (a.tl)\nlibrary m <- extern `first` (a.tl)\n"
+            "declared by")
+          (test.assert-string-eq
+            (&
+              (build_run.source-tool-link-failure-notes
+                "/usr/bin/ld: cannot find -lm: No such file or directory\n"
+                (& inputs)))
+            "\nnote: native library `m` is required by extern `first` (a.tl:3:3)\nnote: search paths: 'native' and the linker's defaults"
+            "failure note"))]
+      [_ (test.assert-true false "extern source")])))
 
 ;; A hydrated archive links but is nobody's declaration.
 (test
