@@ -20,7 +20,7 @@
   (:lifetimes p)
   (W (E p)))
 
-(define (f [a : (& (arena.Arena x))] [b : (&mut x (H x))]) : (in x (E x))
+(define (f [_a : (& (arena.Arena x))] [b : (&mut x (H x))]) : (in x (E x))
   (match b.e
     [(W i) i]))
 
