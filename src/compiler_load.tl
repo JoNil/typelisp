@@ -18614,7 +18614,6 @@
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
   [settings : (& CompilerPkgSettings)]
-  [directory : (& str)]
   [fallback-roots : (& svec.Vec)]
   [fallback-cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPackageSourceOptions
   (match (&
@@ -18631,12 +18630,7 @@
           (compiler-load-session-package-profile state)
           (cfg_core.compiler-cfg-snapshot-to-env base)
           disable-debug)
-        (compiler-pkg-merge-stdlib-roots
-          settings
-          directory
-          (target_cfg.clone-compiler-target-cfg target)
-          roots
-          (& (compiler-load-session-invocation-paths-ref state))))]))
+        (svec.clone-vec roots))]))
 
 (define (compiler-load-package-force-source-import
   [resolved : String]
@@ -18656,13 +18650,19 @@
       (match (compiler-load-read-manifest (& manifest-path))
         [(Err diag) (Err diag)]
         [(Ok manifest)
+          (when
+            (compiler-pkg-settings-stdlib-root? (& manifest.settings))
+            (return
+              (Err
+                (compiler-pkg-dependency-stdlib-root-diagnostic
+                  (& manifest-path)
+                  (& manifest)))))
           (let
             [dep-dir : String (compiler-load-dirname manifest-path)]
             [effective : CompilerLoadPackageSourceOptions
               (compiler-load-package-dependency-source-options
                 (& compiler-load-active-session-state)
                 (& manifest.settings)
-                (& dep-dir)
                 stdlib-roots
                 cfgs)]
             (match (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
@@ -20899,6 +20899,34 @@
           dep.activation.test-only
           (set! out (compiler-pkg-dep-list-push (& out) dep)))))
     (CompilerPkgDeps out)))
+
+;: Whether a manifest sets a stdlib root, for any target.
+(define (compiler-pkg-settings-stdlib-root?
+  [settings : (& CompilerPkgSettings)]) : bool
+  (>
+    (+
+      (svec.len (& settings.project.stdlib-roots))
+      (+
+        (svec.len (& settings.linux.stdlib-roots))
+        (svec.len (& settings.windows.stdlib-roots))))
+    0))
+
+;: Only the root package chooses the stdlib of a graph: the diagnostic for a
+;: dependency manifest that sets a stdlib root.
+(define (compiler-pkg-dependency-stdlib-root-diagnostic
+  [manifest-path : (& str)]
+  [manifest : (& CompilerPkgManifest)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-package-at-start
+      DependencyPolicy
+      (string.copy manifest-path)
+      (str_cat.str-cat
+        "dependency `"
+        (string.copy (& manifest.name))
+        "` at "
+        (string.copy manifest-path)
+        " sets `stdlib-root`; only the root package chooses the stdlib. Remove it, and set `stdlib-root` in the application's manifest or use `--stdlib-root`"))))
 
 ;: Explain the dependency-free library invariant and its supported
 ;: composition/native-link alternatives.

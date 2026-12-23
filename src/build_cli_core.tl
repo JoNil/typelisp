@@ -4363,9 +4363,10 @@
           production)])))
 
 ;; The graph node of a dependency manifest that was read: its fetched checkout
-;; must pass the audit and it must be a static library. Do not resolve or read
-;; the acquired library's lock; its dependency-free invariant is checked when
-;; the node enters the graph (build-package-graph-add-node).
+;; must pass the audit, it must leave the stdlib to the root package, and it
+;; must be a static library. Do not resolve or read the acquired library's
+;; lock; its dependency-free invariant is checked when the node enters the
+;; graph (build-package-graph-add-node).
 (define (build-package-admitted-dep-node
   [dep-manifest-path : String]
   [dep-manifest : load.CompilerPkgManifest]
@@ -4379,6 +4380,14 @@
         (build-package-validate-fetched-checkout
           (& provenance)
           (& dep-manifest)))]
+    (when
+      (load.compiler-pkg-settings-stdlib-root? (& dep-manifest.settings))
+      (return
+        (Err
+          (PackageFailure
+            (load.compiler-pkg-dependency-stdlib-root-diagnostic
+              (& dep-manifest-path)
+              (& dep-manifest))))))
     (if (not (build-package-kind-lib? dep-manifest.kind))
       (Err
         (build-package-failure
