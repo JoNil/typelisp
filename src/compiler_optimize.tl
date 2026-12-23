@@ -586,7 +586,9 @@
   (structural-session cis.InternStructuralSessionHandle)
   (dump-pass String)
   (dump-buf OptDebugTextBufCell)
-  (verify-error String))
+  (verify-error String)
+  ;; The function whose IR the stage check knows to be SSA (`opt-verify-stage!`).
+  (ssa-function i64))
 
 (defstruct OptInlineOwnedState
   (verify-scratch arena.Arena)
@@ -641,7 +643,8 @@
       (cis.InternStructuralSessionHandle 0)
       ""
       (compiler-opt-debug-text-buf-cell-empty)
-      "")))
+      ""
+      -1)))
 
 ;; Developer-only optimizer observability. The CLI resets this state before
 ;; every command, so normal compilation remains silent and allocation-free at
@@ -696,7 +699,8 @@
             structural-session
             dump-pass
             (compiler-opt-debug-text-buf-cell-empty)
-            "")))]
+            ""
+            -1)))]
     [previous : CompilerOptDebugScope
       (CompilerOptDebugScope
         owned
@@ -789,6 +793,9 @@
             (& compiler-opt-owned-state.debug-state.dump-pass))
           0)))
     (return unit))
+  (when
+    compiler-opt-debug-verify-ir
+    (opt-verify-stage! type-segment-bases (& pass) func))
   (match func
     [(Function name _ _ _ blocks _ _)
       (if (and
@@ -2956,10 +2963,15 @@
 (define (opt-cast-hoist-function-cached
   [cache : (&mut cache OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match func
-    [(Function name params ret-ty frame blocks function-abi cold?)
-      (if (or (< frame 1) (not (opt-cast-hoist-blocks-have-cast? (& blocks))))
-        (Function name params ret-ty frame blocks function-abi cold?)
+  (when
+    (or
+      (< (opt-function-frame (& func)) 1)
+      (not (opt-cast-hoist-blocks-have-cast? (opt-function-blocks (& func)))))
+    (return func))
+  (let
+    [input-ok? : bool (opt-verify-input-ok? "cast_hoist" (& func))]
+    (match func
+      [(Function name params ret-ty frame blocks function-abi cold?)
         (let
           [uses (opt-use-cache-counts cache frame (& blocks))]
           [defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
@@ -2988,23 +3000,26 @@
             (&mut work)
             (&mut cursor))
             [(Result next-blocks changed?)
-              (if changed?
-                (Function
-                  name
-                  params
-                  ret-ty
-                  (array-ref cursor 0)
-                  next-blocks
-                  function-abi
-                  cold?)
-                (Function
-                  name
-                  params
-                  ret-ty
-                  frame
-                  next-blocks
-                  function-abi
-                  cold?))])))]))
+              (let
+                [next : ir.CompilerIrFunction
+                  (Function
+                    name
+                    params
+                    ret-ty
+                    (if changed?
+                      (array-ref cursor 0)
+                      frame)
+                    next-blocks
+                    function-abi
+                    cold?)]
+                (when
+                  changed?
+                  (opt-verify-assert!
+                    "cast_hoist"
+                    input-ok?
+                    (& next)
+                    (opt-verify-function (& next))))
+                next)]))])))
 
 ;; Enum tags, pointers and function values: 8-byte words the backend orders
 ;; signed, exactly like I64.
@@ -12213,7 +12228,7 @@
 
 ;; The verifier rejected the rewrite `pass` made of `func`, so the compile stops
 ;; (#9013): the pass's own bug when its input verified, else that of an earlier
-;; change, such as an in-place pass nothing checks.
+;; change by a stage without an assert (listed at `opt-verify-stage!`).
 (define (opt-verify-report!
   [input-ok? : bool]
   [pass : String]
@@ -12229,8 +12244,53 @@
       (ir.compiler-ir-symbol-text (opt-function-name func))
       (if input-ok?
         "` into IR the verifier rejects: "
-        "`, which was already invalid when it reached the pass, so an earlier change is at fault: ")
+        "`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile to name it): ")
       reason)))
+
+;; The stage check: `--verify-ir` with `--dump-ir after-<pass>` or
+;; `--trace-passes` verifies the function after every observed stage and names
+;; the first that leaves it invalid. An unobserved step, such as cmp_sink or
+;; inlining, is charged to the next observed one. IR not in SSA form gets the final
+;; verifier, which misses dominance and second definitions. Without an assert:
+;; - rounds, on SSA: global_snapshot, gvn, bounds_dom, cvp_range, sccp, cfg,
+;;   bounds_dom_le, load_combine, affine, global_gvn, bit_length, cmp_sink,
+;;   bitfold, dce;
+;; - after them: commute_order, load_sink, arg_global_sweep, cvp_range_final,
+;;   mul_shift, thread_branch_late's and dce_late's folds, the cleanup after
+;;   cmp_dup, the switch cast strip;
+;; - module: tailrec, inlining, argument-global specialization, argument packing,
+;;   dead_global_store, total_switch, gep_fields, identical-function merging;
+;; - before SSA: const_global to group_split but unroll_simd; -O1 but cmp_dup.
+;; Plain `--verify-ir` reports their break at the next assert, as an earlier
+;; change, or in the check of the finished program, which names no pass.
+(define (opt-verify-stage!
+  [type-segment-bases : i64]
+  [pass : (& str)]
+  [func : (& ir.CompilerIrFunction)])
+  (:cold) : unit
+  (let
+    [name : i64 (opt-function-name func)]
+    [starts? : bool (string.eq pass "ssa")]
+    (when
+      (or starts? (string.eq pass "round_input"))
+      (set!
+        compiler-opt-owned-state.debug-state.ssa-function
+        (if (and starts? (opt-verify-ok? (& (opt-verify-function func))))
+          name
+          -1)))
+    (match (if (= compiler-opt-owned-state.debug-state.ssa-function name)
+      (opt-verify-function func)
+      (opt-verify-final-function-allowing-dead-phis type-segment-bases func))
+      [(Ok) unit]
+      [(Err reason)
+        (opt-rewrite-ice!
+          (str_cat.str-cat
+            "optimizer: internal error: stage `"
+            (string.copy pass)
+            "` left function `"
+            (ir.compiler-ir-symbol-text name)
+            "` invalid: "
+            reason))])))
 
 ;; The commit of a pass that rebuilds the context. `input-ok?` is
 ;; `opt-verify-input-ok?`'s answer for the pass's input.
@@ -12253,6 +12313,29 @@
             (& next)
             (opt-verify-function (& next)))
           (Result next next-context true)))]))
+
+;; Replace `func`'s blocks with `blocks`, which may consume them. Only a function
+;; the loop cluster's entry `verified?` is known to be SSA and gets the assert.
+(defmacro (opt-verified-blocks-rewrite
+  [pass : Expr]
+  [verified? : Expr]
+  [func : Expr]
+  [blocks : Expr]) : Expr
+  `(let
+    [input-ok? : bool
+      (or (not ,verified?) (opt-verify-input-ok? ,pass (& ,func)))]
+    [frame : i64 (opt-function-frame (& ,func))]
+    [rewritten : ir.CompilerIrBlockList ,blocks]
+    [next : ir.CompilerIrFunction
+      (opt-function-replace-frame-blocks ,func frame rewritten)]
+    (when
+      ,verified?
+      (opt-verify-assert!
+        ,pass
+        input-ok?
+        (& next)
+        (opt-verify-function (& next))))
+    next))
 
 ;; Static specialization keeps candidate and clone/fuel policy at each pass,
 ;; without closures or indirect calls. The rewrite runs only after admission
@@ -12387,8 +12470,9 @@
 
 ;; Callers preserve labels, their order and all control-flow edges. Restore
 ;; the index's instruction view whenever the commit check rejects a candidate.
-;; The one production caller is SSA construction, whose input is never SSA, so a
-;; kept rewrite the verifier rejects is always blamed on `pass`.
+;; The one production caller is SSA construction, whose input is never SSA: the
+;; blame for a rejected rewrite asks the final verifier about `fallback`, which
+;; cannot see an input whose definitions do not dominate their uses.
 (define (opt-function-instruction-commit
   [pass : String]
   [fallback : ir.CompilerIrFunction]
@@ -12420,7 +12504,15 @@
       context
       verify-return-storage?)
       [(Ok)
-        (opt-verify-assert! pass true (& next) (opt-verify-function (& next)))
+        (opt-verify-assert!
+          pass
+          (opt-verify-ok?
+            (&
+              (opt-verify-final-function-allowing-dead-phis
+                (ast.ast-node-pool-reader-type-segment-bases)
+                (& fallback))))
+          (& next)
+          (opt-verify-function (& next)))
         (Result next true)]
       [(Err _)
         (opt-cfg-index-force-refresh-blocks!
@@ -14798,11 +14890,10 @@
 ;; Pipeline-level verification consolidation: the opt2 pipeline verifies the
 ;; SSA function once per iteration before the loop-pass cluster and threads
 ;; the result through `verified?`. Passes in the cluster then skip their own
-;; entry verify -- each pass in the cluster preserves IR validity for valid
-;; input, and `--verify-ir` checks every rewrite a pass keeps, so the per-pass
-;; entry verify only repeated the upstream result. Callers outside the pipeline (tests, standalone drivers) pass
-;; `false` and keep the entry gate: single definitions, and the full verifier
-;; only for a function with unreachable blocks.
+;; entry verify: each pass in the cluster preserves IR validity for valid input,
+;; so it only repeated the upstream result. Callers outside the pipeline (tests,
+;; standalone drivers) pass `false` and keep the entry gate: single definitions,
+;; and the full verifier only for a function with unreachable blocks.
 (define (opt-verify-gate
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]
@@ -16837,7 +16928,7 @@
 ;; an SSA rename candidate. When any multi-def var is non-candidate (e.g. an
 ;; aggregate, address-taken, or SPMD vector var), partial SSA would leave that
 ;; var multi-def and always fail verification; rejecting upfront avoids wasted
-;; renaming and ensures prod -O2 matches --verify-ir rollback exactly (#11270).
+;; renaming (#11270).
 (define (opt-ssa-all-multi-defs-candidates?
   [facts : (& facts OptSsaFacts)]
   [frame : i64]) : bool
@@ -28606,22 +28697,19 @@
     [_ false]))
 
 ;; Scan-first so functions with 0 StoreOwned instructions return untouched.
-(define (opt-store-owned-erase-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+(define (opt-store-owned-erase-function
+  [verified? : bool]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (unless
     (match (& func)
       [(Function _ _ _ _ blocks _ _)
         (opt-blocks-any-borrowed? blocks opt-store-owned-instr?)])
     (return func))
-  (match func
-    [(Function name params ret frame blocks function-abi cold?)
-      (Function
-        name
-        params
-        ret
-        frame
-        (opt-store-owned-erase-blocks blocks)
-        function-abi
-        cold?)]))
+  (opt-verified-blocks-rewrite
+    "store_owned_erase"
+    verified?
+    func
+    (opt-store-owned-erase-blocks (opt-function-take-blocks! (&mut func)))))
 
 (define (opt-licm-memory-safe?
   [root-summary : OptLicmStoreSummary]
@@ -34745,7 +34833,7 @@
     [(Dense handle len) (Dense handle len)]))
 
 ;; Per-function edits live beside the body in tile scratch. Record the keys
-;; at the rename, roll back to the scan's mark on verifier refusal, and
+;; at the rename, roll back to the scan's mark when the rewrite is not kept, and
 ;; resolve them in order in the enclosing arena just before the tile retires.
 (defenum OptCloneSpan
   (Value i64 i64)
@@ -37463,53 +37551,51 @@
 ;; loop passes must see their loop-defined inputs without dead outside readers.
 ;; DCE at the tail of the same round retires chains the removed phis were the
 ;; last readers of.
-(define (opt-dead-phi-blocks [blocks : ir.CompilerIrBlockList] [frame : i64]) : ir.CompilerIrBlockList
-  (if (not (opt-ssa-blocks-have-phi? (& blocks)))
-    blocks
-    (let
-      [live : (__tl_dyn-array i32) (__tl_make-array i32 frame)]
-      [rewrite? : bool
-        (let
-          [done : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-          [phi-sites : opt_dense_i64_vec.Vec
-            (opt_dense_i64_vec.with-capacity 16)]
-          [view (ir.compiler-ir-block-list-view (& blocks))]
-          (for [bi (iterator.range 0 (array-length view))]
-            (match (& (array-ref view bi))
-              [(Block _ instrs)
-                (let
-                  [bhi : i64 (shl bi 32)]
-                  (for [ii (iterator.range 0 instrs.len)]
-                    (let
-                      [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
-                      (if (opt-dead-phi-instr-phi? instr)
-                        (opt_dense_i64_vec.push-ref!
-                          (&mut phi-sites)
-                          (bit-or bhi ii))
-                        (opt-add-instr-uses! (&mut live) instr)))))]))
-          (opt-dead-phi-expand-rounds!
-            view
-            (& phi-sites.slots)
-            phi-sites.len
-            (&mut live)
-            (&mut done)
-            (opt-dead-phi-round-max)))]
-      (if rewrite?
-        (opt-dead-phi-rewrite-blocks blocks (& live))
-        blocks))))
+(define (opt-dead-phi-mark!
+  [live : (&mut live (__tl_dyn-array i32))]
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (let
+    [done : (__tl_dyn-array bool) (__tl_make-array bool (array-length live))]
+    [phi-sites : opt_dense_i64_vec.Vec (opt_dense_i64_vec.with-capacity 16)]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    (for [bi (iterator.range 0 (array-length view))]
+      (match (& (array-ref view bi))
+        [(Block _ instrs)
+          (let
+            [bhi : i64 (shl bi 32)]
+            (for [ii (iterator.range 0 instrs.len)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                (if (opt-dead-phi-instr-phi? instr)
+                  (opt_dense_i64_vec.push-ref! (&mut phi-sites) (bit-or bhi ii))
+                  (opt-add-instr-uses! live instr)))))]))
+    (opt-dead-phi-expand-rounds!
+      view
+      (& phi-sites.slots)
+      phi-sites.len
+      live
+      (&mut done)
+      (opt-dead-phi-round-max))))
 
-;; Standalone driver for tests and ad-hoc runs.
-(define (opt-dead-phi-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match func
-    [(Function name params ret-ty frame blocks function-abi cold?)
-      (Function
-        name
-        params
-        ret-ty
-        frame
-        (opt-dead-phi-blocks blocks frame)
-        function-abi
-        cold?)]))
+(define (opt-dead-phi-function
+  [verified? : bool]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (unless
+    (opt-ssa-blocks-have-phi? (opt-function-blocks (& func)))
+    (return func))
+  (let
+    [live : (__tl_dyn-array i32)
+      (__tl_make-array i32 (opt-function-frame (& func)))]
+    (unless
+      (opt-dead-phi-mark! (&mut live) (opt-function-blocks (& func)))
+      (return func))
+    (opt-verified-blocks-rewrite
+      "dead_phi"
+      verified?
+      func
+      (opt-dead-phi-rewrite-blocks
+        (opt-function-take-blocks! (&mut func))
+        (& live)))))
 
 ;; --- monotone-flag loop-exit conversion (flag_exit) ---------------------------
 ;;
@@ -72108,7 +72194,7 @@
 
 ;; Shared transaction for counted-loop call rewrites. The callback owns only
 ;; pass-specific recognition/emission. It is a noncapturing function value;
-;; traversal, frame tracking and verified commit/rollback have one authority.
+;; traversal and frame tracking have one authority.
 (define (opt-loop-call-rewrite-blocks
   [try-rewrite
     : (->
@@ -79230,6 +79316,7 @@
         (when (= (array-ref cell 1) 0) (return (Result func context)))
         (let
           [name : i64 (opt-function-name (& func))]
+          [input-ok? : bool (opt-verify-input-ok? "counted_version" (& func))]
           [current : ir.CompilerIrBlockList
             (opt-function-take-blocks! (&mut func))]
           ;; A loop names only blocks of the function as it was, so one set serves
@@ -79255,12 +79342,17 @@
           (let
             [next-context : OptCfgContext
               (opt-cfg-context-build-tail-only (& current))]
-            (Result
+            [next : ir.CompilerIrFunction
               (opt-function-replace-frame-blocks
                 func
                 (array-ref cell 0)
-                current)
-              next-context))))]))
+                current)]
+            (opt-verify-assert!
+              "counted_version"
+              input-ok?
+              (& next)
+              (opt-verify-function (& next)))
+            (Result next next-context))))]))
 
 (define (opt-counted-trace! [function : i64] [plan : (& OptCountedPlan)]) : unit
   (when
@@ -100329,19 +100421,15 @@
     ;; Thread one OptCfgContext per block-state through the preheaders ->
     ;; rotate_ssa -> licm -> induction -> unroll -> global_gvn
     ;; chain. Each pass's output blocks are fed verbatim to the next, so the
-    ;; context the pass builds for its post-pass verify is exactly what the
-    ;; next pass needs for its entry verify and dominance queries -- no rebuild
-    ;; between passes. Each pass that rewrites the CFG builds one fresh context
-    ;; for its output; the no-op majority reuses its input context.
+    ;; context the pass builds for its output is exactly what the next pass needs
+    ;; for its entry verify and dominance queries -- no rebuild between passes.
+    ;; Each pass that rewrites the CFG builds one fresh context for its output;
+    ;; the no-op majority reuses its input context.
     ;;
     ;; Verification is consolidated at the cluster head: one full verify of the
     ;; switch-form output, threaded through `verified?`, replaces each cluster
-    ;; pass's entry verify. Each pass must hand on a function that verifies.
-    ;; `--verify-ir` checks every rewrite the cluster passes keep, and a
-    ;; rejection is an internal error naming the pass (#9013). The in-place
-    ;; passes it does not check (cast_hoist, dead_phi, store_owned_erase,
-    ;; bounds_dom_le, load_combine, the affine fold) break the next checked
-    ;; rewrite instead, whose internal error blames an earlier change.
+    ;; pass's entry verify. Each pass must hand on a function that verifies;
+    ;; `opt-verify-stage!` lists the ones `--verify-ir` does not assert.
     [_sccp-sw-cvp : unit
       (when (!= s.body-gen sccp-sw-gen) (set! s.cvp-final-needed? true))]
     s))
@@ -100393,7 +100481,7 @@
     [s
       (opt-stage
         "dead_phi"
-        (opt-pass-apply-func 2 s (opt-dead-phi-function func)))]
+        (opt-pass-apply-func 2 s (opt-dead-phi-function verified? func)))]
     [licm-start-ms : i64 (cfg compile-profile (profile.now-ms) 0)]
     [licm-gen : i64 s.body-gen]
     [s
@@ -100428,7 +100516,10 @@
     ;; everything below LICM reads them as the ordinary `store_ptr` they are.
     [s
       (opt-pass-noted
-        (opt-pass-apply-func 2 s (opt-store-owned-erase-function func))
+        (opt-pass-apply-func
+          2
+          s
+          (opt-store-owned-erase-function verified? func))
         "licm"
         licm-start-ms)]
     ;; Run successor sinking while block-local address recipes are still
@@ -100740,9 +100831,9 @@
     ;; slots stay consistent with the promoted blocks. It reuses the context
     ;; the post-LFTR LICM handed back: affine folding only rewrites
     ;; instructions, so that pass's output blocks preserve the same CFG. Its
-    ;; entry verify rides the loop-cluster verification: every rewriting pass
-    ;; in between post-verifies its own rewrite (see the cluster head), so a
-    ;; verified cluster input arrives here still verified.
+    ;; entry verify rides the loop-cluster verification: every pass in between
+    ;; hands on a function that verifies, so a verified cluster input arrives
+    ;; here still verified.
     [s
       (opt-stage
         "global_gvn"
@@ -100879,8 +100970,7 @@
     ;; BCE versioning runs after the early bool-branch pass and may be the
     ;; final CFG rewrite at the two-iteration fixpoint cap. Lower its
     ;; materialized And guards here, after the passes that consume a single
-    ;; condition value and before DCE/regalloc. The shared helper retains its
-    ;; clone + verify rollback boundary.
+    ;; condition value and before DCE/regalloc.
     [bbl-gen : i64 s.body-gen]
     [s
       (opt-stage
