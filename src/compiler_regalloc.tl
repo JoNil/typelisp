@@ -14110,8 +14110,9 @@
 ;; allocation-layer rule the optimizer's load-CSE alias model already trusts
 ;; (`opt-load-entry-survives-store-location?`): an ELEMENT store -- a store
 ;; through an address derived from a data pointer that was itself LOADED out of
-;; a descriptor word -- writes array/string payload, and an element store can
-;; never name a global cell (the `GlobalField` arm of the same optimizer rule).
+;; a descriptor word -- writes array/string payload, and that is never the cell
+;; of a one-word global. A slice does not count: it can view an array in an
+;; inline global (#12722).
 ;;
 ;; Anything else that may write memory -- a field/unclassified `StorePtr`, a
 ;; `Store g`, `CopyBytes`, an `Alloc`, a call whose summary is not pure or
@@ -14130,29 +14131,10 @@
   (cast 2 : u8))
 
 (defstruct CompilerRegInvariantFacts
-  ;; A var whose VALUE is fixed for the whole activation: exactly one
-  ;; definition, and that definition is not a `Phi` (a phi is written once but
-  ;; holds a different value per iteration). Only such a var may be re-read as
-  ;; the base of a recomputed address.
-  (stable (__tl_dyn-array bool))
   ;; No instruction of this function can write a named global CELL, so a read of
   ;; one is invariant across the whole body (the per-function version of
   ;; `compiler-reg-global-frozen?`).
   (cells-clean bool))
-
-;; May a recomputed `gep BASE, K` re-read BASE here? A static address always
-;; may; a var only when its value cannot have changed since the original
-;; address was formed.
-(define (compiler-reg-invariant-stable-base?
-  [facts : (& CompilerRegInvariantFacts)]
-  [base : (& ir.CompilerIrValue)]) : bool
-  (match base
-    [(Var var)
-      (and
-        (>= var 0)
-        (< var (array-length facts.stable))
-        (array-ref facts.stable var))]
-    [_ true]))
 
 ;; A descriptor HANDLE: the pointer word a `(__tl_dyn-array T)` value is,
 ;; whose target is the {data, len} pair. `OptLoadLocField`'s `header?`.
@@ -14254,7 +14236,6 @@
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [addr-kinds : (&mut addr-kinds (__tl_dyn-array u8))]
   [addr-headers : (&mut addr-headers (__tl_dyn-array bool))]
-  [phi-defs : (&mut phi-defs (__tl_dyn-array bool))]
   [writes : (&mut writes (__tl_dyn-array i64))]) : unit
   (match instr
     [(Gep dst base offset _)
@@ -14320,10 +14301,6 @@
           [(Var b)
             (compiler-reg-invariant-copy-addr! addr-kinds addr-headers dst b)]
           [_ unit]))]
-    [(Phi dst _ _)
-      (when
-        (and (>= dst 0) (< dst (array-length phi-defs)))
-        (set! (array-ref phi-defs dst) true))]
     [(or (StorePtr addr _ ty) (StoreOwned addr _ ty))
       (let
         [element? : bool
@@ -14352,10 +14329,6 @@
             vars)]
         [addr-kinds : (__tl_dyn-array u8) (__tl_make-array u8 n)]
         [addr-headers : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [phi-defs : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [stable : (__tl_dyn-array bool)
-          (unsafe
-            (__tl_make-array-uninit bool n))]
         [writes : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [def-counts : (__tl_dyn-array i64)
           (compiler-reg-function-def-counts func)]
@@ -14374,15 +14347,8 @@
                     def-counts
                     (&mut addr-kinds)
                     (&mut addr-headers)
-                    (&mut phi-defs)
                     (&mut writes))))]))
-        (for [v (iterator.range 0 n)]
-          (set!
-            (array-ref stable v)
-            (and
-              (= (compiler-reg-invariant-array-at def-counts v) 1)
-              (not (array-ref phi-defs v)))))
-        (CompilerRegInvariantFacts stable (= (array-ref writes 0) 0)))]))
+        (CompilerRegInvariantFacts (= (array-ref writes 0) 0)))]))
 
 (define (compiler-reg-remat-status-candidate-add-instr!
   [def-status : (&mut def-status (__tl_dyn-array i64))]
@@ -25380,8 +25346,8 @@
 ;; walk (compiler-backend-collect-program-collections-with-iag, a TOTAL match
 ;; over the IR that already visits every operand of every instruction of every
 ;; function AND every global initializer, so a new IR shape cannot silently
-;; escape it), and `known?` gates every answer: any path that reaches the
-;; allocator without that walk having run gets `false` (no cell is frozen).
+;; escape it), and the own cells are published only after that walk: any path
+;; that reaches the allocator without it finds no own cell, so none is frozen.
 ;;
 ;; That argument needs every writer to be in this program, so only a cell that no
 ;; other object can name qualifies: a package can change its own global in any
@@ -25392,11 +25358,8 @@
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
-(define compiler-reg-frozen-globals-known? : bool
-  false)
 
 (define (compiler-reg-frozen-globals-begin!) : unit
-  (set! compiler-reg-frozen-globals-known? false)
   (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity 8))
   (set! compiler-reg-nonfrozen-globals (reg_i64_i64_map.with-capacity 8)))
 
@@ -25409,12 +25372,10 @@
   [externs : (& ir.CompilerIrExternSeq)]) : unit
   (set!
     compiler-reg-own-globals
-    (ir.compiler-ir-own-cells globals functions externs))
-  (set! compiler-reg-frozen-globals-known? true))
+    (ir.compiler-ir-own-cells globals functions externs)))
 
 (define (compiler-reg-global-frozen? [name : i64]) : bool
   (and
-    compiler-reg-frozen-globals-known?
     (not compiler-reg-program-maps-suppressed?)
     (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
@@ -41887,7 +41848,8 @@
           (< dst (array-length candidates))
           (not (= (array-ref candidates dst) 2))
           (compiler-reg-remat-gep? base offset)
-          (compiler-reg-invariant-stable-base? facts (& base))
+          ;; A static base is a link-time address, which no store or loop trip
+          ;; can change, so recomputing it needs no further check.
           (compiler-reg-remat-gep-static? base offset))
           (set! (array-ref candidates dst) 1)
           unit)]

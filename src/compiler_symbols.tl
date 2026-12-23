@@ -2196,39 +2196,6 @@
     importer-module
     alias))
 
-;; Bind the macros a wildcard import of `target-module-id` brings into the
-;; importer, over just the handles appended from `first` on.
-(define (compiler-symbols-replay-module-macro-import
-  [symbols : CompilerSymbols]
-  [first : i64]
-  [target-module-id : i64]
-  [importer-module-id : i64]) : CompilerSymbols
-  (match symbols
-    [(CompilerSymbols values types macros decls owners count)
-      (for [index
-        (iterator.range
-          (if (< first 0)
-            0
-            first)
-          count)]
-        (when
-          (= (array-ref owners index) target-module-id)
-          (match (ast.ast-decl-unwrapped-ref (& (array-ref decls index)))
-            [(DefMacro _ name _ _ _)
-              (let
-                [_ : bool
-                  (compiler-symbol-map-put-if-absent!
-                    (&mut macros)
-                    (compiler-symbol-module-key-id-by-id
-                      importer-module-id
-                      name)
-                    (compiler-symbol-make-handle
-                      (compiler-symbol-kind-defmacro)
-                      index))]
-                unit)]
-            [_ unit])))
-      (CompilerSymbols values types macros decls owners count)]))
-
 (define (compiler-symbols-add-selected-item-alias
   [symbols : CompilerSymbols]
   [target-module-id : i64]

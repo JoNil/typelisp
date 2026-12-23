@@ -1,2 +1,1 @@
 suites	benchmark,instruction-main
-benchmark/c-scalar/fp_taylor_exp	94005450

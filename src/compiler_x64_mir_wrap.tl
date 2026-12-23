@@ -95,7 +95,10 @@
     [used : i64 0]
     [at : i64 0]
     [framed? : bool false]
+    ;; The `args` bits of the results of a block's phis.
+    [phis : i64 0]
     (for [b (it.range 0 n)]
+      (set! phis 0)
       (match (& (array-ref seq.slots b))
         [(Block _ ins)
           (for [i (it.range 0 ins.len)]
@@ -103,7 +106,13 @@
               [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
               [uses : i64
                 (live.compiler-live-instr-use-ids! (& (array-ref ins.slots i)))]
+              [phi? : bool
+                (match (& (array-ref ins.slots i))
+                  [(Phi _ _ _) true]
+                  [_ false])]
               (when (< uses 0) (return unit))
+              ;; The phis of a block all read before the first of them writes.
+              (unless phi? (merge! (&mut written) b phis))
               (for [u (it.range 0 uses)]
                 (merge!
                   (&mut ahead)
@@ -113,7 +122,11 @@
                       w.args
                       (array-ref (live.compiler-live-instr-ids) u))
                     (bit-not (array-ref written b)))))
-              (when (>= d 0) (merge! (&mut written) b (array-ref w.args d)))))
+              (when
+                (>= d 0)
+                (if phi?
+                  (set! phis (bit-or phis (array-ref w.args d)))
+                  (merge! (&mut written) b (array-ref w.args d))))))
           (set!
             (array-ref phis? b)
             (match (& (array-ref ins.slots 0))

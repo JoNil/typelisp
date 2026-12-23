@@ -1211,9 +1211,16 @@
     [(Name text name-id) (Some text (ctfe_support.ctfe-public-name-id name-id))]
     [_ (None)]))
 
+;; The source-name id of a literal String a compiled macro makes a name of.
+(define (host-made-name-id [name : String]) : i64
+  (ctfe_support.ctfe-note-made-name!
+    (host-session-macro-state-value)
+    (& name)
+    (ci.intern-source-slice name 0 (string.string-length name))))
+
 (define (host-value-name-id [value : (& value ctfe_support.CompilerCtfeValue)]) : ctfe_support.CtfeMaybeNameId
   (ctfe_support.ctfe-value-syntax-name-id
-    (compiler-comptime-host-session-source-names-value)
+    (host-session-macro-state-value)
     value))
 
 ;; The pools that own an operand's expression nodes: a captured operand keeps
@@ -1781,7 +1788,7 @@
               (if (= arg-c 1)
                 (ctfe_support.ctfe-computed-reference-id
                   (compiler-comptime-host-session-source-names-value)
-                  (ci.intern-source-slice name 0 (string.string-length name)))
+                  (host-made-name-id name))
                 (compiler-comptime-host-template-source-id
                   (ci.intern-source-slice name 0 (string.string-length name))))))]
         (host-push-expr! node)))))
@@ -2508,7 +2515,9 @@
       [(Some text _)
         (host-replace!
           1
-          (ctfe_support.ctfe-syntax-name-fresh (string.copy text)))]
+          (ctfe_support.ctfe-syntax-name-fresh
+            (host-session-macro-state-value)
+            (string.copy text)))]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
 ;; expr-begin-unit: replace an expression-list value with a begin node whose
@@ -2798,7 +2807,7 @@
   (with-host-stack
     1
     (match (ctfe_support.ctfe-value-reference-name-id
-      (compiler-comptime-host-session-source-names-value)
+      (host-session-macro-state-value)
       (host-stack-ref 1))
       [(Some name-id)
         (let
@@ -2970,7 +2979,7 @@
           (Pattern
             (Binding
               (compiler-comptime-host-template-source-id
-                (ci.intern-source-slice name 0 (string.string-length name)))))))
+                (host-made-name-id name))))))
       (with-host-stack
         1
         (match (host-value-name-id (host-stack-ref 1))
@@ -3037,7 +3046,7 @@
               (Pattern
                 (ast.ast-pat-variant-id
                   (compiler-comptime-host-template-source-id
-                    (ci.intern-source-slice name 0 (string.string-length name)))
+                    (host-made-name-id name))
                   items)))])))))
 
 (define-host-callback
@@ -3102,18 +3111,10 @@
           [(String prefix _)
             (let
               [patterns : ast.AstPatternList
-                (ast.ast-pattern-list-with-capacity arg-a)]
-              (for [index (iterator.range 0 arg-a)]
-                (let
-                  [name : String
-                    (string.concat3-borrowed
-                      prefix
-                      (string.int->string index)
-                      "")]
-                  (ast.ast-pattern-list-push
-                    (&mut patterns)
-                    (ast.ast-pat-binding-id
-                      (ctfe_support.ctfe-materialize-generated-name-id name)))))
+                (ctfe_support.ctfe-pattern-list-bindings-build
+                  (host-session-macro-state-value)
+                  prefix
+                  arg-a)]
               (-= host-session-fuel arg-a)
               (host-replace! 1 (PatternList patterns)))]
           [_ tlci.tlci-host-callback-status-bad-request])])))
@@ -3133,7 +3134,7 @@
                 2
                 (Pattern
                   (ctfe_support.ctfe-pattern-variant
-                    (compiler-comptime-host-session-source-names-value)
+                    (host-session-macro-state-value)
                     text
                     name-id
                     payloads)))]
@@ -3274,7 +3275,7 @@
           (Pattern
             (Var
               (compiler-comptime-host-template-source-id
-                (ci.intern-source-slice name 0 (string.string-length name)))
+                (host-made-name-id name))
               (No))))))))
 
 ;; string-eq: pop two comptime String/Name values and answer 1/0 as data (a
@@ -3343,11 +3344,9 @@
             (ast.ast-expr-struct-get-id-with-pools
               (host-session-pools)
               target-node
-              (ci.intern-source-slice
+              (host-made-name-id
                 (unsafe
-                  (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))
-                0
-                arg-b))))))))
+                  (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))))))))))
 
 ;; Dynamic struct-get: pop the computed name after the target expression.
 (define-host-callback
@@ -3360,7 +3359,7 @@
       (if (< target-node 0)
         tlci.tlci-host-callback-status-bad-request
         (match (ctfe_support.ctfe-value-field-name-id
-          (compiler-comptime-host-session-source-names-value)
+          (host-session-macro-state-value)
           (& name-value))
           [(Some name-id)
             (host-replace-expr!
@@ -3385,7 +3384,7 @@
       (if (host-or (< value-node 0) (< target-node 0))
         tlci.tlci-host-callback-status-bad-request
         (match (ctfe_support.ctfe-value-field-name-id
-          (compiler-comptime-host-session-source-names-value)
+          (host-session-macro-state-value)
           (& name-value))
           [(Some name-id)
             (host-replace!
@@ -3489,11 +3488,9 @@
             (ast.ast-expr-struct-set-id-with-pools
               (host-session-pools)
               target-node
-              (ci.intern-source-slice
+              (host-made-name-id
                 (unsafe
-                  (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))
-                0
-                arg-b)
+                  (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b)))
               value-node)))))))
 
 ;; expr-return / expr-box / expr-box-get: pop one expression and push the

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-c415-lent-globals.cases	stage2-public-tool-cli-transcripts-4	@corpus	Globals a package lends to callbacks, against one-package verdicts.

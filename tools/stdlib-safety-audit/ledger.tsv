@@ -1465,6 +1465,7 @@ coverage	function:stdlib.time/unavailable	unreviewed
 coverage	function:stdlib.time/windows-sleep-chunk-ms	unreviewed
 coverage	function:stdlib.time/windows-sleep-complete?	unreviewed
 coverage	function:stdlib.time/windows-sleep-remainder-ticks	unreviewed
+coverage	function:stdlib.vector.generated.String/into-view	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	unreviewed
@@ -1489,6 +1490,8 @@ coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMem
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	unreviewed
+coverage	function:stdlib.vector.generated.i64/into-view	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	unreviewed
 coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	unreviewed
 coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	unreviewed
 coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	unreviewed
