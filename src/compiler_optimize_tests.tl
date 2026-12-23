@@ -50812,7 +50812,7 @@ exit:
 
 (define (opt-dead-phi-test-run [variant : i64]) : ir.CompilerIrBlockList
   (let
-    [func (opt.opt-dead-phi-function (opt-dead-phi-test-function variant))]
+    [func (opt.opt-dead-phi-function true (opt-dead-phi-test-function variant))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-dead-phi-test-phi-count-instrs
@@ -50873,11 +50873,12 @@ exit:
       (let
         [func
           (opt.opt-dead-phi-function
+            true
             (opt-dead-phi-test-wrap (ir.clone-compiler-ir-block-list (& swept))))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [dense-swept : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-dead-phi-function (opt-dead-phi-test-function 0))]
+        [func (opt.opt-dead-phi-function true (opt-dead-phi-test-function 0))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; the fixture the negative variants rely on is well formed to start with
@@ -51506,32 +51507,34 @@ exit:
                 [_ unit]))]))])
   false)
 
+(define (opt-cast-hoist-multi-function) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "cast_hoist_multi")
+    (irt.params "ptr=%0:u64")
+    (U64)
+    11
+    (irt.blocks
+      "entry:
+         %1 = load %0 : u32
+         %2 = shr %1, 24 : u32
+         %3 = cast %2 : u32 to i64
+         %4 = shr %1, 16 : u32
+         %5 = bit_and %4, 15 : u32
+         %6 = cast %5 : u32 to i64
+         %7 = bit_and %1, 4095 : u32
+         %8 = cast %7 : u32 to u64
+         %9 = cast %3 : i64 to u64
+         %10 = add %9, %8 : u64
+         return %10")
+    Ordinary
+    false))
+
 (test
   cast-hoist-unsigned-bit-extracts
   (let
     ;; Multiple u32 shr/bit_and extracts zero-extended to i64 and u64 collapse
     ;; to one hoisted `cast %1 : u32 to u64` with extracts running at u64.
-    [multi-func : ir.CompilerIrFunction
-      (Function
-        (opt-test-symbol "cast_hoist_multi")
-        (irt.params "ptr=%0:u64")
-        (U64)
-        11
-        (irt.blocks
-          "entry:
-             %1 = load %0 : u32
-             %2 = shr %1, 24 : u32
-             %3 = cast %2 : u32 to i64
-             %4 = shr %1, 16 : u32
-             %5 = bit_and %4, 15 : u32
-             %6 = cast %5 : u32 to i64
-             %7 = bit_and %1, 4095 : u32
-             %8 = cast %7 : u32 to u64
-             %9 = cast %3 : i64 to u64
-             %10 = add %9, %8 : u64
-             return %10")
-        Ordinary
-        false)]
+    [multi-func : ir.CompilerIrFunction (opt-cast-hoist-multi-function)]
     [multi-out : ir.CompilerIrFunction (opt-cast-hoist-function multi-func)]
     [multi-blocks (opt.opt-function-blocks multi-out)]
     ;; Signed i32 shift must NOT be hoisted.
@@ -86364,12 +86367,8 @@ exit:
         (test.assert-true
           (string.eq
             report
-            (if (and
-              bad-input?
-              (match (& (array-ref paths (/ i 2)))
-                [(Instruction) false]
-                [_ true]))
-              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition"
+            (if bad-input?
+              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
               "optimizer: internal error: pass `commit_test` rewrote verified function `commit_input` into IR the verifier rejects: optimizer verify: use before definition"))
           (str_cat.str-cat
             "report of commit path "
@@ -86383,11 +86382,16 @@ exit:
                 (and changed? (opt-commit-test-kept? (& next)))
                 "the rewrite is kept with and without the check")]))))))
 
-;; A pass the check does not cover loses a definition that is still read. The
-;; next checked pass makes a sound rewrite of its own, and `--verify-ir` stops
-;; there without blaming it.
-(test
-  unchecked-pass-break-stops-the-next-checked-pass
+;; `load_combine` has no assert. It loses a definition that is still read, and
+;; `successor_sink` then makes a sound rewrite of its own. Plain `--verify-ir`
+;; stops there and says how to name the stage; with a dump pass it stops at
+;; `load_combine`.
+(define (opt-unasserted-break-report [dump-pass : String]) : String
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    dump-pass
+    true)
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [state
@@ -86397,7 +86401,7 @@ exit:
           (profile_state.compiler-profile-state-new)
           false
           (opt-successor-sink-test-function
-            "unchecked_break"
+            "unasserted_break"
             (irt.blocks
               "entry:
                  %2 = load %1 : i64
@@ -86411,40 +86415,256 @@ exit:
           false))]
     [entry? : bool (opt.opt-pass-verify-entry! "loop_cluster" (&mut state))]
     [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; The application `dead_phi` and `store_owned_erase` commit through.
     [broken
-      (opt.opt-pass-apply-func
-        2
-        state
-        (opt-successor-sink-test-function
-          "unchecked_break"
-          (irt.blocks
-            "entry:
-               %2 = load %1 : i64
-               branch %0, use, other
-             use:
-               %4 = add %2, 1 : i64
-               return %4
-             other:
-               return %5")))]
-    [silent : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-stage
+        "load_combine"
+        (opt.opt-pass-apply-func
+          2
+          state
+          (opt-successor-sink-test-function
+            "unasserted_break"
+            (irt.blocks
+              "entry:
+                 %2 = load %1 : i64
+                 branch %0, use, other
+               use:
+                 %4 = add %2, 1 : i64
+                 return %4
+               other:
+                 return %5"))))]
+    [stage-report : String (opt.opt-rewrite-ice-last)]
     [broken-gen : i64 broken.body-gen]
     [next (opt.opt-pass-successor-sink bases broken)]
-    [report : String (opt.opt-rewrite-ice-last)]
-    [_release : unit (opt.opt-rewrite-ice-capture! false)]
+    [report : String
+      (if (string.eq stage-report "")
+        (opt.opt-rewrite-ice-last)
+        stage-report)]
+    (opt.opt-rewrite-ice-capture! false)
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      ""
+      false)
     (test.assert-true
-      (and entry? (string.eq silent ""))
-      "the cluster's entry verifies and nothing checks the breaking pass")
-    (test.assert-true
-      (!= next.body-gen broken-gen)
-      "the next checked pass rewrites the broken function")
-    (test.assert-true
-      (string.eq
+      (and entry? (!= next.body-gen broken-gen))
+      "the cluster's entry verifies and the next asserted pass rewrites")
+    report))
+
+(test
+  a-stage-without-an-assert-is-named-on-a-rerun
+  (test.assert-string-eq
+    (opt-unasserted-break-report "")
+    "optimizer: internal error: pass `successor_sink` rewrote function `unasserted_break`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
+    "plain --verify-ir")
+  (test.assert-string-eq
+    (opt-unasserted-break-report "fold")
+    "optimizer: internal error: stage `load_combine` left function `unasserted_break` invalid: block other instruction 0: optimizer verify: use before definition"
+    "the rerun"))
+
+;; A break the inliner's own cleanup meets: its SSA construction gets a use of the
+;; undefined `%2`. The cleanup's callers suppress the stage check, so the report
+;; must not send anyone to a rerun that would say the same.
+(define (opt-inline-cleanup-break-report [dump-pass : String]) : String
+  (let
+    [session (cis.InternStructuralSessionHandle 0)]
+    [outer
+      (opt.compiler-opt-debug-enter!
+        session
+        false
+        (string.copy (& dump-pass))
+        true)]
+    [suppressed (opt.compiler-opt-debug-enter! session false dump-pass true)]
+    (set! suppressed.suppressed true)
+    (opt.compiler-opt-debug-leave! suppressed)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-inline-pre-cleanup-function
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      true
+      true
+      (&
+        (irt.func
+          "function @cleanup_break() -> i64 vars 3 {
+           entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             jump out
+           out:
+             %1 = add %0, %2 : i64
+             return %1
+           }")))
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (opt.compiler-opt-debug-leave! outer)
+      report)))
+
+(test
+  a-break-in-the-inliner-cleanup-gives-no-rerun-hint
+  (for [stage-check? (array false true)]
+    (test.assert-string-eq
+      (opt-inline-cleanup-break-report
+        (if stage-check?
+          "fold"
+          ""))
+      "optimizer: internal error: pass `ssa` rewrote function `cleanup_break`, which was already invalid when it reached the pass, so an earlier change is at fault (during the inliner's own cleanup, which the stage check does not see): optimizer verify: use before definition"
+      "plain and with a dump pass")))
+
+;; Outside the inliner the hint is for plain `--verify-ir` only: with the stage
+;; check on, a rerun would say the same.
+(test
+  the-rerun-hint-is-left-out-when-the-stage-check-is-on
+  (for [stage-check? (array false true)]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      (if stage-check?
+        "fold"
+        "")
+      true)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-verify-report!
+      false
+      "licm"
+      (& (opt-commit-test-function true))
+      "reason")
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq
         report
-        "optimizer: internal error: pass `successor_sink` rewrote function `unchecked_break`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition")
-      (str_cat.str-cat
-        "and its report stops the compile: "
-        (string.copy (& report))))))
+        (if (not stage-check?)
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): reason"
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: reason")
+        "hint")))
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    ""
+    false))
+
+(define (opt-stage-check-report [pass : String] [text : String]) : String
+  (opt.opt-rewrite-ice-capture! true)
+  (opt.compiler-opt-debug-observe-function!
+    (ast.ast-node-pool-reader-type-segment-bases)
+    pass
+    (& (irt.func text)))
+  (let
+    [report : String (opt.opt-rewrite-ice-last)]
+    (opt.opt-rewrite-ice-capture! false)
+    report))
+
+;; A second definition is fine before `ssa` and an error after it, until the
+;; next round starts.
+(test
+  the-stage-check-follows-ssa-form
+  (let
+    [once
+      "function @form() -> i64 vars 1 {\nentry:\n%0 = mov 1 : i64\nreturn %0\n}"]
+    [twice
+      "function @form() -> i64 vars 1 {\nentry:\n%0 = mov 1 : i64\n%0 = mov 2 : i64\nreturn %0\n}"]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      "none"
+      true)
+    (test.assert-string-eq
+      (opt-stage-check-report "rotation" (string.copy (& twice)))
+      ""
+      "before ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "ssa" (string.copy (& once)))
+      ""
+      "ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "gvn" (string.copy (& twice)))
+      "optimizer: internal error: stage `gvn` left function `form` invalid: optimizer verify: duplicate var definition"
+      "after ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "round_input" (string.copy (& twice)))
+      ""
+      "the next round")
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      ""
+      false)))
+
+(define (opt-store-owned-test-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @store_owned_erase(ptr=%0:u64, value=%1:(__tl_dyn-array i64)) -> i64 vars 2 {
+     entry:
+       store_owned %1 -> %0 : (__tl_dyn-array i64)
+       return 0
+     }"))
+
+(define (opt-counted-version-test-loop) : unit
+  (let
+    [func
+      (irt.func
+        "function @counted(n=%0:i64, len=%1:i64) -> i64 vars 12 {
+         entry:
+           jump loop
+         loop:
+           %6 = phi [0, entry], [%7, loop] : i64
+           bounds_check %6, %1 message \"counted_ok\"
+           %7 = add %6, 1 : i64
+           %8 = lt %7, %0 : i64
+           branch %8, loop, exit
+         exit:
+           return 0
+         }")]
+    (match (& func)
+      [(Function _ _ _ frame blocks _ _)
+        (opt.opt-function-addr-taken-install! frame blocks)])
+    (match (opt.opt-counted-version-function
+      (&mut (opt.opt-clone-spans-empty))
+      0
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
+      true
+      (&mut (opt.opt-use-cache-new))
+      func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-cfg-block-exists?
+            (opt.opt-function-blocks (& next))
+            (ir.compiler-ir-label "loop__bce_fast"))
+          "the counted loop gets its copy")])))
+
+;; `dead_phi` and `store_owned_erase` also run on a function SSA construction
+;; gave up on, which the full verifier always rejects. They must not report it.
+(test
+  passes-outside-ssa-do-not-assert
+  (let
+    [func
+      (irt.func
+        "function @multi_def(ptr=%0:u64, c=%1:bool) -> i64 vars 6 {
+         entry:
+           %2 = mov 1 : i64
+           branch %1, left, right
+         left:
+           %2 = mov 2 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %3 = phi [1, left], [2, right] : i64
+           store_owned %2 -> %0 : i64
+           return %2
+         }")]
+    (opt.opt-rewrite-ice-capture! true)
+    (let
+      [next
+        (opt.opt-store-owned-erase-function
+          false
+          (opt.opt-dead-phi-function false func))]
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq report "" "no report")
+      (test.assert-i64-eq
+        (opt.opt-blocks-instr-count (opt.opt-function-blocks (& next)))
+        7
+        "the dead phi is gone"))))
 
 ;; Production itself refuses a bad rewrite of a function with an unreachable
 ;; block. The check must not change that fallback, only report it.
@@ -91286,6 +91506,9 @@ return
       "generic loop-call driver actually rewrote"))
   (opt-c179-test-phi-pre-join-loop)
   (opt-identical-block-merge-test-jmp-blocks)
+  (opt-cast-hoist-function (opt-cast-hoist-multi-function))
+  (opt.opt-store-owned-erase-function true (opt-store-owned-test-function))
+  (opt-counted-version-test-loop)
   (opt.opt-verify-test-stop!)
   (let
     [expected : (Array String 54)
@@ -91353,7 +91576,7 @@ return
   ;; Every `opt-verify-assert!` label: a planted bad rewrite must raise an
   ;; internal error that blames the pass itself.
   (let
-    [reports : (Array String 30)
+    [reports : (Array String 34)
       (array
         "ice.ssa"
         "ice.bounds_narrow"
@@ -91382,6 +91605,10 @@ return
         "ice.loop_call"
         "ice.bounds_group"
         "ice.uniform_phi"
+        "ice.cast_hoist"
+        "ice.dead_phi"
+        "ice.store_owned_erase"
+        "ice.counted_version"
         "ice.phi_pre"
         "ice.bit_test"
         "ice.switch")]
@@ -110084,7 +110311,8 @@ other:
          exit:
            return %13
          }")]
-    [chain-out : ir.CompilerIrFunction (opt.opt-dead-phi-function chain-fn)]
+    [chain-out : ir.CompilerIrFunction
+      (opt.opt-dead-phi-function true chain-fn)]
     [chain-blocks (opt.opt-function-blocks (& chain-out))]
     ;; 2) Non-prefix phis placed after non-phi instructions: dead phi %4 must be
     ;;    removed while live phi %5 and surrounding non-phi ops stay intact.
@@ -110102,7 +110330,19 @@ other:
             (irt.instr "%5 = phi [%3, entry] : i64")
             (irt.instr "return %5"))))]
     [non-prefix-out : ir.CompilerIrBlockList
-      (opt.opt-dead-phi-blocks non-prefix 8)]
+      (let
+        [func
+          (opt.opt-dead-phi-function
+            false
+            (Function
+              (opt-test-symbol "dead_phi_non_prefix")
+              (irt.params "x=%0:i64")
+              (I64)
+              8
+              non-prefix
+              Ordinary
+              false))]
+        (opt.opt-function-take-blocks! (&mut func)))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-out))))
       "multi-round dead-phi output must pass IR verification")
