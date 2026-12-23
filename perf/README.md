@@ -428,7 +428,8 @@ Hardware counters are host-dependent and informational.
 Per-benchmark manifests under `perf/benchmarks/<case>.tsv` assign positive
 membership to the Linux generic `benchmark` suite, the `optimization-opt2`
 optimizer-corpus suite, and the `instruction-main` and `instruction-heavy`
-suites. Every `realistic-kernel` report case also belongs to `instruction-main`. `scripts/lib-benchmark.sh`
+suites. `realistic-kernel` marks the cases for cycle comparisons made outside
+this repository; each also belongs to `instruction-main`. `scripts/lib-benchmark.sh`
 enforces that no `instruction-heavy` case is also in `benchmark`: its measured
 execution already supplies output parity. An `instruction-main` case may also
 be in `benchmark` or `optimization-opt2`, because each suite checks something

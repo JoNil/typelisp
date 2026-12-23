@@ -177,7 +177,7 @@ bench_build() {
 # bench_cachegrind LABEL CGOUT STDOUT STDERR COMMAND...
 #   Run COMMAND, a Cachegrind invocation writing CGOUT, with its logs in STDOUT
 #   and STDERR. Set BENCH_STATUS to its exit status and BENCH_IR to the Ir
-#   total in CGOUT; missing or unparsable output fails.
+#   total in CGOUT; missing or unparsable output and a zero count fail.
 bench_cachegrind() {
     _bc_label=$1
     _bc_cgout=$2
@@ -212,7 +212,7 @@ bench_cachegrind() {
         fail "could not parse Ir for $_bc_label from $_bc_cgout"
     }
     case "$BENCH_IR" in
-        "" | *[!0-9]*) fail "non-numeric Ir for $_bc_label: $BENCH_IR" ;;
+        "" | 0* | *[!0-9]*) fail "Ir is not a positive count for $_bc_label: $BENCH_IR" ;;
     esac
 }
 

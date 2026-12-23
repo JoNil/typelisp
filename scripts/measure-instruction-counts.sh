@@ -792,7 +792,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$out" ] || exit 1
-printf 'events: Ir\nsummary: 100\n' > "$out"
+ir=100
+[ ! -f "$0.ir" ] || ir=$(cat "$0.ir")
+printf 'events: Ir\nsummary: %s\n' "$ir" > "$out"
 exec "$@"
 EOF
     chmod +x "$_srv_root/bin/compiler" "$_srv_root/bin/clang" "$_srv_root/bin/valgrind"
@@ -915,6 +917,21 @@ EOF
     _srv_expect_mismatch typelisp-stdout 2
     _srv_tl_body=
     echo "[ir-count] TypeLisp/C parity self-test passed"
+
+    # A program always executes instructions, so a zero count is a broken run.
+    for _srv_ir in 0 00; do
+        echo "$_srv_ir" > "$_srv_root/bin/valgrind.ir"
+        _srv_invoke "$_srv_root/out-zero-count.log" --benchmarks-only --runs 1 \
+            --output "$_srv_out" --cases x "$_srv_root/bin/compiler"
+        if [ "$_si_status" -eq 0 ] ||
+            ! grep -F "Ir is not a positive count for benchmark/typelisp/x run 1: $_srv_ir" \
+                "$_srv_root/out-zero-count.log" >/dev/null; then
+            cat "$_srv_root/out-zero-count.log" >&2
+            fail "zero-count self-test: Ir $_srv_ir was not rejected"
+        fi
+    done
+    rm "$_srv_root/bin/valgrind.ir"
+    echo "[ir-count] zero-count self-test passed"
 
     _srv_standard=$(benchmark_ci_case_csv "$ROOT" instruction-main) ||
         fail "selector self-test: cannot read instruction-main cases"
