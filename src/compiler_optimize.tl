@@ -106209,7 +106209,7 @@
                             (let
                               [icount : i64
                                 (ir.compiler-ir-instr-seq-count iseq)]
-                              (set! total-instrs (+ total-instrs icount))
+                              (+= total-instrs (opt-inline-seq-size iseq))
                               (when
                                 (>
                                   total-instrs
@@ -106390,6 +106390,15 @@
         size
         (opt-inline-reserved-words
           (ir.compiler-ir-instr-seq-borrow instrs index))))
+    size))
+
+;; The size of a whole body, returns included.
+(define (opt-inline-blocks-size [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [size : i64 0]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs) (+= size (opt-inline-seq-size instrs))]))
     size))
 
 ;; Every instruction but the returns.
@@ -116107,7 +116116,7 @@
                     [n
                       (+
                         (opt-function-frame (& next))
-                        (opt-blocks-instr-count (opt-function-blocks (& next))))]
+                        (opt-inline-blocks-size (opt-function-blocks (& next))))]
                     [original
                       (opt-optimizer-input-place
                         pools
@@ -116542,7 +116551,7 @@
         (and
           (<= (opt-function-frame func) 3072)
           (<= (ir.compiler-ir-block-list-count b) 512)
-          (<= (opt-blocks-instr-count b) 2560)
+          (<= (opt-inline-blocks-size b) 2560)
           ;; Vector stores may have deferred SSA construction.
           (not
             (opt-unroll-simd-blocks-have-store?
@@ -135482,7 +135491,7 @@
     [(None) false]
     [(Some slot)
       (>=
-        (ir.compiler-ir-block-list-instruction-count
+        (opt-inline-blocks-size
           (let
             [func (opt-function-index-at-slot functions slot)]
             (opt-function-blocks func)))

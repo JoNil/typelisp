@@ -4972,7 +4972,7 @@
               ok
               (match (& (array-ref block-seq.slots bi))
                 [(ir.CompilerIrBlock.Block _ instrs)
-                  (set! total (+ total instrs.len))
+                  (+= total (opt.opt-inline-seq-size instrs))
                   (if (> total 16)
                     (set! ok false)
                     (for [ii (iterator.range 0 instrs.len)]

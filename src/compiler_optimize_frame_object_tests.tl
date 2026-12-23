@@ -172,33 +172,40 @@
     (test.assert-i64-eq facts.icache-scale 4 "the program facts")
     (test.assert-i64-eq census.icache-scale 4 "the inliner's census")))
 
-;; What the pre-cleanup at -O2 leaves of a called helper in a program that also
-;; holds an object of `words` words. The program's size is `words` + 7.
-(define (frame-object-pre-cleaned-helper [words : i64]) : String
+;; A function with an object of `words` words. Its size is `words` + 3.
+(define (frame-object-holder [words : i64]) : ir.CompilerIrFunction
   (let
-    [large : String
+    [object : String (string.int->string (+ words 1))]
+    [address : String (string.int->string (+ words 2))]
+    [count : String (string.int->string words)]
+    (irt.func
       (str_cat.str-cat
         "function @large(x=%0:i64) -> i64 vars "
         (string.int->string (+ words 3))
         " {
          entry:
            %"
-        (string.int->string (+ words 1))
+        (& object)
         " = alloc (Array i64 "
-        (string.int->string words)
+        (& count)
         ")
            %"
-        (string.int->string (+ words 2))
+        (& address)
         " = addr_of %"
-        (string.int->string (+ words 1))
+        (& object)
         " storage "
-        (string.int->string words)
+        (& count)
         "
            store_ptr %"
-        (string.int->string (+ words 2))
+        (& address)
         ", %0 : i64
            return %0
-         }")]
+         }"))))
+
+;; What the pre-cleanup at -O2 leaves of a called helper in a program that also
+;; holds an object of `words` words. The program's size is `words` + 7.
+(define (frame-object-pre-cleaned-helper [words : i64]) : String
+  (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
         (irt.func
@@ -217,7 +224,7 @@
                %1 = call helper(%0) : i64
                return %1
              }")
-          (ir.compiler-ir-function-seq1 (irt.func large))))]
+          (ir.compiler-ir-function-seq1 (frame-object-holder words))))]
     [cleaned : ir.CompilerIrFunctionSeq
       (opt.opt-inline-pre-cleanup-program!
         (ast.ast-node-pool-reader-context-current)
@@ -240,3 +247,57 @@
   (test.assert-false
     (string.contains (& (frame-object-pre-cleaned-helper 262137)) "alloc ")
     "at the floor the helper loses it"))
+
+;; A body of up to 256 goes into a `.tli`.
+(test
+  frame-object-words-weigh-in-a-compact-body
+  (ci.intern-reset!)
+  (test.assert-true
+    (opt.opt-inline-compact-ir-eligible? (& (frame-object-holder 253)))
+    "a body of 256")
+  (test.assert-false
+    (opt.opt-inline-compact-ir-eligible? (& (frame-object-holder 254)))
+    "a body of 257"))
+
+(define (frame-object-holder-expensive? [words : i64]) : bool
+  (let
+    [index
+      (opt.opt-function-index-build
+        (ir.compiler-ir-function-seq1 (frame-object-holder words)))]
+    (opt.opt-loop-call-expensive?
+      (& index)
+      (match (& (array-ref index.values 0))
+        [(Function name _ _ _ _ _ _) name]))))
+
+;; A call is worth moving out of a loop from a body of 16.
+(test
+  frame-object-words-weigh-in-an-expensive-callee
+  (ci.intern-reset!)
+  (test.assert-false (frame-object-holder-expensive? 12) "a body of 15")
+  (test.assert-true (frame-object-holder-expensive? 13) "a body of 16"))
+
+(define (frame-object-holder-fits? [words : i64]) : bool
+  (let
+    [index
+      (opt.opt-function-index-build
+        (ir.compiler-ir-function-seq1 (frame-object-holder words)))]
+    [census
+      (opt.opt-inline-census-build
+        (& index)
+        (__tl_make-array bool 0)
+        (opt.opt-sym-map-empty)
+        (& (ir.compiler-ir-extern-seq-empty)))]
+    (opt.opt-inline-hot-fits?
+      (& index)
+      (& census)
+      (&
+        (opt.OptInlineMaybeFunctionSpans.Rewritten
+          (frame-object-holder words)
+          (ir.compiler-source-spans-empty))))))
+
+;; The trial that inlines a hot callee keeps a caller of up to 2560.
+(test
+  frame-object-words-weigh-in-a-hot-caller
+  (ci.intern-reset!)
+  (test.assert-true (frame-object-holder-fits? 2557) "a body of 2560")
+  (test.assert-false (frame-object-holder-fits? 2558) "a body of 2561"))
