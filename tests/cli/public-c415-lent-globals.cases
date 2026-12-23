@@ -1579,3 +1579,78 @@ end-file
 sh sh "{{dir}}/cleanups.sh" "{{dir}}"
 sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
 sh sh "{{dir}}/single.sh" "{{compiler}}" "{{dir}}"
+
+# A library function that calls a function value may run the program's functions
+# and lambdas of that type, no others (#12633). Rows of `rows`: name, verdict or
+# exit code, the library, the program, a second package. `.ok`: the same calls,
+# and only a function of another type writes the borrowed global.
+case lent-globals-called-types
+file dep.tl
+(import stdlib.arena)
+(defenum Slot (Empty) (Num i64) (Text String))
+(define cell : Slot (Empty))
+(define (setup) : unit (set! cell (Num 5)))
+(define (reset) : unit (set! cell (Empty)))
+end-file
+file rows
+same|E0222|(define (runb [f : (-> bool)]) : i64 (if (f) 1 0))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [r (& own)] [b (dep.runb g)] (+ (deref r) b)))|
+same.ok|8|(define (runb [f : (-> bool)]) : i64 (if (f) 1 0))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (main) : i64 (let [r (& own)] [b (dep.runb yes)] (+ (deref r) b)))|
+arena|E0222|(define (run [h : (-> i64 i64)] [f : (-> bool)]) : i64 (let [a (arena.make)] [n (h 1)] (in-arena a (if (f) n 0))))|(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [r (& own)] [b (dep.run id g)] (+ (deref r) b)))|
+unsafe-arena|E0222|(define (run [h : (-> i64 i64)] [f : (-> bool)]) : i64 (let [a (arena.make)] [n (h 1)] (unsafe (in-arena a (if (f) n 0)))))|(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [r (& own)] [b (dep.run id g)] (+ (deref r) b)))|
+arena.ok|8|(define (run [h : (-> i64 i64)] [f : (-> bool)]) : i64 (let [a (arena.make)] [n (h 1)] (in-arena a (if (f) n 0))))|(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (g [x : u8]) : i64 (begin (set! own 1) 0)) (define keep : (-> u8 i64) g)(define (main) : i64 (let [r (& own)] [b (dep.run id yes)] (+ (deref r) b)))|
+stored|E0222|(define (no) : bool false) (define hook : (-> bool) no) (define (install! [f : (-> bool)]) : unit (set! hook f)) (define (fire) : i64 (if (hook) 1 0))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (begin (dep.install! g) (let [r (& own)] [b (dep.fire)] (+ (deref r) b))))|
+stored.ok|7|(define (no) : bool false) (define hook : (-> bool) no) (define (install! [f : (-> bool)]) : unit (set! hook f)) (define (fire) : i64 (if (hook) 1 0))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (main) : i64 (let [r (& own)] [b (dep.fire)] (+ (deref r) b)))|
+field|E0222|(defstruct H (cb (-> bool))) (define (fire [h : (& H)]) : i64 (if (h.cb) 1 0))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [h (dep.H g)] [r (& own)] [b (dep.fire (& h))] (+ (deref r) b)))|
+field.ok|8|(defstruct H (cb (-> bool))) (define (fire [h : (& H)]) : i64 (if (h.cb) 1 0))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (main) : i64 (let [h (dep.H yes)] [r (& own)] [b (dep.fire (& h))] (+ (deref r) b)))|
+two-steps|E0222|(define (inner [k : (-> i64 i64)]) : i64 (k 1)) (define (outer [f : (-> bool)]) : i64 (inner (lambda ([x : i64]) : i64 (if (f) x 0))))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [r (& own)] [b (dep.outer g)] (+ (deref r) b)))|
+two-steps.ok|8|(define (inner [k : (-> i64 i64)]) : i64 (k 1)) (define (outer [f : (-> bool)]) : i64 (inner (lambda ([x : i64]) : i64 (if (f) x 0))))|(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (g [x : u8]) : i64 (begin (set! own 1) 0)) (define keep : (-> u8 i64) g)(define (main) : i64 (let [r (& own)] [b (dep.outer yes)] (+ (deref r) b)))|
+template|E0222|(define (apply [comptime T : type] [f : (-> T T)] [x : T]) : T (f x)) (define (go [f : (-> i64 i64)]) : i64 (apply (type i64) f 1))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (main) : i64 (let [r (& own)] [b (dep.go g)] (+ (deref r) b)))|
+template.ok|8|(define (apply [comptime T : type] [f : (-> T T)] [x : T]) : T (f x)) (define (go [f : (-> i64 i64)]) : i64 (apply (type i64) f 1))|(define (g) : bool (begin (set! own 1) true))(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define keep : (-> bool) g)(define (main) : i64 (let [r (& own)] [b (dep.go id)] (+ (deref r) b)))|
+template.app|E0222|(define (apply [comptime T : type] [f : (-> T T)] [x : T]) : T (f x)) (define (go [f : (-> i64 i64)]) : i64 (apply (type i64) f 1))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (main) : i64 (let [r (& own)] [b (dep.apply (type i64) g 1)] (+ (deref r) b)))|
+dispatch.any|E0222|(defenum P (Never) (Call (-> bool))) (define (typed [f : (-> bool)]) : i64 (if (f) 1 0)) (define (open [f : (-> bool)]) : i64 (match (P.Call f) [(Call c) (if (c) 1 0)] [_ 0])) (defdispatch pick (scalar typed) (avx2 open)) (define (go [f : (-> bool)]) : i64 (pick f))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (main) : i64 (let [r (& own)] [b (dep.go yes)] (+ (deref r) b)))|
+dispatch|E0222|(define (typed [f : (-> bool)]) : i64 (if (f) 1 0)) (defdispatch pick (scalar typed) (avx2 typed)) (define (go [f : (-> bool)]) : i64 (pick f))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [r (& own)] [b (dep.go g)] (+ (deref r) b)))|
+dispatch.direct|E0222|(define (typed [f : (-> bool)]) : i64 (if (f) 1 0)) (defdispatch pick (scalar typed) (avx2 typed)) (define (go [f : (-> bool)]) : i64 (pick f))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [r (& own)] [b (dep.pick g)] (+ (deref r) b)))|
+dispatch.ok|8|(define (typed [f : (-> bool)]) : i64 (if (f) 1 0)) (defdispatch pick (scalar typed) (avx2 typed)) (define (go [f : (-> bool)]) : i64 (pick f))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (main) : i64 (let [r (& own)] [b (dep.pick yes)] (+ (deref r) b)))|
+extern|E0222|(unsafe (extern (c-visit [f : (CFunc nullable (-> i64 i64))]) : i64 (:symbol "c415_never_linked"))) (define (visit [real : bool]) : i64 (if real (unsafe (c-visit (ptr-null : (CFunc nullable (-> i64 i64))))) 0))|(define (g [x : i64]) : i64 (begin (set! own 1) x)) (define keep : (-> i64 i64) g)(define (main) : i64 (let [r (& own)] [b (dep.visit false)] (+ (deref r) b)))|
+second|E0222|(define (runb [f : (-> bool)]) : i64 (if (f) 1 0))|(define (main) : i64 (let [r (& mid.n)] [b (dep.runb mid.touch)] (+ (deref r) b)))|(define n : i64 7) (define (touch) : bool (begin (set! n 1) true)) (define (same) : bool true) (define (add [x : i64]) : i64 (begin (set! n 1) x)) (define keep : (-> i64 i64) add)
+second.ok|8|(define (runb [f : (-> bool)]) : i64 (if (f) 1 0))|(define (main) : i64 (let [r (& mid.n)] [b (dep.runb mid.same)] (+ (deref r) b)))|(define n : i64 7) (define (touch) : bool (begin (set! n 1) true)) (define (same) : bool true) (define (add [x : i64]) : i64 (begin (set! n 1) x)) (define keep : (-> i64 i64) add)
+back|E0222|(define (runi [f : (-> i64 i64)]) : i64 (f 1)) (define (view [f : (-> bool)]) : i64 (let [r (& cell)] [b (if (f) (cast 1 : i64) (cast 0 : i64))] (+ b (match r [(Num v) v] [_ -1]))))|(define (w [x : i64]) : i64 (begin (dep.reset) x)) (define (g) : bool (> (dep.runi w) 0)) (define (main) : i64 (begin (dep.setup) (dep.view g)))|
+back.ok|6|(define (runi [f : (-> i64 i64)]) : i64 (f 1)) (define (view [f : (-> bool)]) : i64 (let [r (& cell)] [b (if (f) (cast 1 : i64) (cast 0 : i64))] (+ b (match r [(Num v) v] [_ -1]))))|(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (w [x : u8]) : i64 (begin (dep.reset) 0)) (define keep : (-> u8 i64) w) (define (g) : bool (> (dep.runi id) 0)) (define (main) : i64 (begin (dep.setup) (dep.view g)))|
+lambda|E0222|(define (wrap [f : (-> bool)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (if (f) x 0))) (define (go [k : (-> i64 i64)]) : i64 (k 1))|(define (g) : bool (begin (set! own 1) true))(define (main) : i64 (let [k (dep.wrap g)] [r (& own)] [b (dep.go k)] (+ (deref r) b)))|
+lambda.ok|8|(define (wrap [f : (-> bool)]) : (-> i64 i64) (lambda ([x : i64]) : i64 (if (f) x 0))) (define (go [k : (-> i64 i64)]) : i64 (k 1))|(define (yes) : bool true) (define (id [x : i64]) : i64 x)(define (g [x : u8]) : i64 (begin (set! own 1) 0)) (define keep : (-> u8 i64) g)(define (main) : i64 (let [k (dep.wrap yes)] [r (& own)] [b (dep.go k)] (+ (deref r) b)))|
+own-lambda|E0222|(define (loc) : i64 (let [r (& cell)] [k (lambda ([f : (-> bool)]) (if (f) (cast 1 : i64) (cast 2 : i64)))] [z (k (lambda () true))] (+ z (match r [(Num v) v] [_ 0])))) (define (runi [f : (-> i64 i64)]) : i64 (f 1)) (define (runb [f : (-> bool)]) : bool (f))|(define (g) : bool (begin (dep.reset) true)) (define (main) : i64 (begin (dep.setup) (dep.runb g) (dep.loc)))|
+own-lambda.ok|1|(define (loc) : i64 (let [r (& cell)] [k (lambda ([f : (-> bool)]) (if (f) (cast 1 : i64) (cast 2 : i64)))] [z (k (lambda () true))] (+ z (match r [(Num v) v] [_ 0])))) (define (runi [f : (-> i64 i64)]) : i64 (f 1)) (define (runb [f : (-> bool)]) : bool (f))|(define (g [x : i64]) : i64 (begin (dep.reset) 1)) (define (main) : i64 (begin (dep.setup) (dep.runi g) (dep.loc)))|
+end-file
+file rows.sh
+# usage: rows.sh DIR: write `rows` for table.sh
+cd "$1"
+while IFS='|' read -r name want lib app sib; do
+    mkdir "$name"
+    echo "$lib" > "$name/dep.tl"
+    echo "(define own : i64 7) $app" > "$name/main.tl"
+    [ -z "$sib" ] || echo "$sib" > "$name/sib.tl"
+    case $want in E*) echo "$name $want $want" ;; *) echo "$name ok ok $want" ;; esac >> table
+done < rows
+end-file
+sh sh "{{dir}}/rows.sh" "{{dir}}"
+sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+
+# A prebuilt stdlib function that passes callbacks of its own on.
+case lent-globals-prebuilt-callbacks
+hosts linux
+file main.tl
+(import stdlib.net.resolver_config)
+(import stdlib.net.resolver_config_linux as linux)
+(define hosts-path : String "/etc/hosts")
+(define (use-other-path) : unit (set! hosts-path "/tmp/hosts"))
+(define callback use-other-path)
+(define (main) : i64
+  (callback)
+  (match (linux.read-source-path (ConfigHosts) (& hosts-path)) [_ 0]))
+end-file
+step prebuilt
+run check "{{dir}}/main.tl"
+exit 0
+step source
+run check "{{dir}}/main.tl" --no-prebuilt-stdlib
+exit 0

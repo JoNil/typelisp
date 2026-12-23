@@ -85,9 +85,22 @@
   (dst-bi i64)
   (mir-blk i64)
   (abort? bool)
-  (aux i64))
+  (aux i64)
+  ;; `at + 1` in `ctx.earlier` when this stub is the abort of an earlier check
+  ;; that a widened check's stub reruns, else 0.
+  (earlier i64))
+
+;; One entry of the record of the widened bounds check whose site key is `key`:
+;; a check that ran before it in the source, at its index plus `offset`. The
+;; entries of a key stand together, in program order. `site` is a value of
+;; `abort-sites!`.
+(defstruct EarlierCheck
+  (key i64)
+  (offset i64)
+  (site i64))
 
 (import (vector.vector PhiTramp core) as phi_tramps)
+(import (vector.vector EarlierCheck core) as earlier_checks)
 (import (vector.vector i64 core) as tail_ends)
 (import (vector.vector mir_dbg.MirDebugParam core) as dbg_params)
 
@@ -206,7 +219,8 @@
   (gep-disp (__tl_dyn-array i64))
   ;; Crypto symbols preserve constant-time, wipe, and atomic-ticket asm shapes.
   (crypto? bool)
-  (o2? bool))
+  (o2? bool)
+  (earlier earlier_checks.Vec))
 
 ;; The LeafCtx fields of these names as code without the frame sees them:
 ;; nothing saved, %rsp as the caller left it.
@@ -4525,6 +4539,19 @@
     (not (bo.compiler-backend-index-function-defines? pi g))
     (bo.compiler-backend-index-extern-references? pi g)))
 
+;; The global whose address `v` is, or -1.
+(define (addr-global
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]) : i64
+  (match v
+    [(GlobalAddr g) g]
+    [(Global g)
+      (pick
+        (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+        g
+        -1)]
+    [_ -1]))
+
 ;; The storage `v` names, as a memory operand. An import may be an absolute
 ;; address as far as `lea` reaches, so it stays one outside shared-object.
 (define (rip-addr!
@@ -4540,17 +4567,8 @@
           (sym-addr! b (& lbl))))]
     [_
       (let
-        [g : i64
-          (match v
-            [(GlobalAddr g) g]
-            [(Global g)
-              (if (bs.compiler-backend-inline-aggregate-global?
-                pi.backend-state
-                g)
-                g
-                (return (no-addr)))]
-            [_ (return (no-addr))])]
-        (when (extern-got-global? pi g) (return (no-addr)))
+        [g : i64 (addr-global pi v)]
+        (when (or (< g 0) (extern-got-global? pi g)) (return (no-addr)))
         (sym-addr-ext!
           b
           (& (bo.compiler-backend-function-or-global-addr-symbol pi g))
@@ -6427,7 +6445,7 @@
   [bi : i64]) : i64
   (let
     [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
-    (phi_tramps.push-ref! tramps (PhiTramp from-lbl bi tid false 0))
+    (phi_tramps.push-ref! tramps (PhiTramp from-lbl bi tid false 0 0))
     tid))
 
 ;; The MIR block `head-edges!` lays out just before block `bi` for the edge
@@ -7618,6 +7636,19 @@
           [_ false]))]
     [_ false]))
 
+;; Whether arithmetic at width `w` can read var `id`, at home `r`, from its cell.
+(define (cell-operand?
+  [ctx : (& LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [r : i64]
+  [id : i64]
+  [mul? : bool]
+  [w : i64]) : bool
+  (and
+    (= r reg-remat-load)
+    (or (not mul?) (>= w 2))
+    (not (extern-got-global? pi (array-ref ctx.remat-loads id)))))
+
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -7653,6 +7684,9 @@
                       [(and (= lreg reg-spill) (not mul?))
                         (rsp-alu-rm! b w ak dr (array-ref ctx.slots lid))
                         true]
+                      ;; `dr` holds the other operand, so the cell goes right.
+                      [(cell-operand? ctx pi lreg lid mul? w)
+                        (emit-arith! b ctx pi ak t dr scr rhs lhs no-lea?)]
                       [else
                         (when
                           (or (< scr 0) (not (load! b ctx pi lhs t scr)))
@@ -7696,10 +7730,7 @@
               (unless (load! b ctx pi lhs t dr) (return false))
               (rsp-alu-rm! b w ak dr (array-ref ctx.slots rid))
               true]
-            [(and
-              (= rreg reg-remat-load)
-              (not mul?)
-              (not (extern-got-global? pi (array-ref ctx.remat-loads rid))))
+            [(cell-operand? ctx pi rreg rid mul? w)
               (unless (load! b ctx pi lhs t dr) (return false))
               (let
                 [sym : String
@@ -7708,7 +7739,7 @@
                     (array-ref ctx.remat-loads rid))]
                 (alu!
                   b
-                  mo.mir-op-alu-rm-sym
+                  (pick mul? mo.mir-op-imul-rm-sym mo.mir-op-alu-rm-sym)
                   w
                   ak
                   dr
@@ -7951,7 +7982,7 @@
       [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
       (phi_tramps.push-ref!
         tramps
-        (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true 0))
+        (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true 0 0))
       (cmp! b mo.mir-op-test-rr (ty-w ct) r-rcx r-rcx 0)
       (br! b mo.mir-op-jcc 8 tid)
       (cmp! b mo.mir-op-cmp-ri (ty-w ct) r-rcx 0 (* w 8))
@@ -8496,7 +8527,7 @@
     ;; A spilled base or index is `reg-spill`, which `reload-addr!` replaces.
     [spilled : MirAddr (MirAddr true false reg-spill no-reg 0 0)]
     (compose-gep
-      (if (!= (spill-slot ctx rb) no-slot)
+      (if (!= (base-slot ctx pi rb ro) no-slot)
         spilled
         ba)
       off
@@ -8527,12 +8558,35 @@
     [(and (>= ctx.s2 0) (!= ctx.s2 a.base) (!= ctx.s2 a.idx)) ctx.s2]
     [else -1]))
 
-;; `a` with its spilled base (slot `pre`) and index (`ipre`) reloaded into
-;; `free-reg`s, one scratch kept for the access when `keep?`; none, emitting
+;; A `base-slot` below this names global `addr-slot-base - slot`, whose address
+;; the base is.
+(define addr-slot-base : i64
+  -4611686018427387904)
+
+;; What `reload-addr!` puts in the base register of `gep rb, ro`: a spilled base,
+;; or the address of a global indexed by a var, which no `(%rip)` operand holds.
+(define (base-slot
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [rb : (& c ir.CompilerIrValue)]
+  [ro : (& c ir.CompilerIrValue)]) : i64
+  (let
+    [g : i64 (addr-global pi (resolve-val ctx rb))]
+    [indexed? : bool
+      (match (resolve-val ctx ro)
+        [(Var _) true]
+        [_ false])]
+    (if (and (>= g 0) indexed? (not (extern-got-global? pi g)))
+      (- addr-slot-base g)
+      (spill-slot ctx rb))))
+
+;; `a` with its base (`base-slot` `pre`) and spilled index (slot `ipre`) loaded
+;; into `free-reg`s, one scratch kept for the access when `keep?`; none, emitting
 ;; nothing, when too few are free.
 (define (reload-addr!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
   [a : MirAddr]
   [pre : i64]
   [ipre : i64]
@@ -8545,7 +8599,22 @@
     (when
       (or (< r.base 0) (< r.idx 0) (and keep? (< (free-reg ctx -1 r) 0)))
       (return (no-addr)))
-    (when (!= pre no-slot) (rsp-load! b r.base pre))
+    (cond
+      [(= pre no-slot) unit]
+      [(> pre addr-slot-base) (rsp-load! b r.base pre)]
+      [else
+        (let
+          [g : i64 (- addr-slot-base pre)]
+          [sym : String
+            (bo.compiler-backend-function-or-global-addr-symbol pi g)]
+          (mov!
+            b
+            mo.mir-op-lea-sym
+            (global-addr-w pi g)
+            r.base
+            0
+            0
+            (mo.mir-fn-builder-intern-sym! b (& sym))))])
     (when (!= ipre no-slot) (rsp-load! b r.idx ipre))
     r))
 
@@ -9020,6 +9089,17 @@
         (= (array-ref ctx.slots id) (array-ref ctx.slots dst)))]
     [_ false]))
 
+;; The global whose cell `v` reads, or -1.
+(define (cell-of [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
+  (match v
+    [(Global g) g]
+    [(Var id)
+      (pick
+        (= (array-ref ctx.regs id) reg-remat-load)
+        (array-ref ctx.remat-loads id)
+        -1)]
+    [_ -1]))
+
 ;; `%dst = op x, y` in memory: `x` an `@g` (or `y` when `op` commutes) the next
 ;; instruction stores `%dst` back to (reloading `%dst` from `g(%rip)` if later
 ;; uses remain, 2 instructions); or `%dst` shares the 64-bit spill slot of `x`
@@ -9046,17 +9126,12 @@
         (match next
           [(Store sg (Var sv) sty)
             (let
-              [lhs-g? : bool
-                (match lhs
-                  [(Global g) (= g sg)]
-                  [_ false])]
+              [lhs-g? : bool (= (cell-of ctx lhs) sg)]
               [rhs-g? : bool
                 (and
                   (not lhs-g?)
                   (!= ak mo.mir-alu-sub)
-                  (match rhs
-                    [(Global g) (= g sg)]
-                    [_ false]))]
+                  (= (cell-of ctx rhs) sg))]
               [uses : i64 (array-ref ctx.uses dst)]
               [dr : i64 (array-ref ctx.regs dst)]
               (if (and
@@ -9718,7 +9793,7 @@
       [else -1])))
 
 ;; Shared single-use address fusion for `AddrOf` and `Gep` followed by `Load`/`Store`.
-;; Slots `pre` and `ipre` hold a spilled base and index (`reload-addr!`).
+;; `pre` and `ipre` say how to load the base and index (`reload-addr!`).
 (define (try-fuse-addr-consumer!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -9752,6 +9827,7 @@
                   (reload-addr!
                     b
                     ctx
+                    pi
                     addr
                     pre
                     ipre
@@ -9787,6 +9863,7 @@
                   (reload-addr!
                     b
                     ctx
+                    pi
                     addr
                     pre
                     ipre
@@ -9873,7 +9950,7 @@
             cur
             g
             addr
-            (spill-slot ctx base)
+            (base-slot ctx pi base (& x))
             (spill-slot ctx (& x))))]
       [_ -2])))
 
@@ -12007,6 +12084,16 @@
         -1)]
     [_ -1]))
 
+;; `path-id << 32 | row location`, or -1 without a file.
+(define (abort-location-val [path-id : i64] [span : (& ast.AstSourceSpan)]) : i64
+  (if (> path-id 0)
+    (bit-or
+      (shl path-id 32)
+      (bsc.compiler-backend-abort-row-location
+        (ast.ast-source-span-start-line (deref span))
+        (ast.ast-source-span-start-col (deref span))))
+    -1))
+
 (define (abort-site-val
   [spans : (& ir.CompilerSourceSpans)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
@@ -12022,15 +12109,27 @@
       spans
       (ir.compiler-ir-symbol-typed-id fname)
       ins))
-    [(Some loc)
-      (if (> loc.path-id 0)
-        (bit-or
-          (shl loc.path-id 32)
-          (bsc.compiler-backend-abort-row-location
-            (ast.ast-source-span-start-line loc.span)
-            (ast.ast-source-span-start-col loc.span)))
-        -1)]
+    [(Some loc) (abort-location-val loc.path-id (& loc.span))]
     [(No) -1]))
+
+;; Append the record of the bounds check `label` to `earlier`.
+(define (note-earlier-checks!
+  [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [fname : i64]
+  [label : i64]
+  [key : i64]
+  [earlier : (&mut earlier_checks.Vec)]) : unit
+  (let
+    [record (ir.compiler-source-spans-record ispans fname label)]
+    (for [at (it.range 0 record.len)]
+      (let
+        [entry (& (array-ref record.slots at))]
+        (earlier_checks.push-ref!
+          earlier
+          (EarlierCheck
+            key
+            (cast entry.offset : i64)
+            (abort-location-val entry.path-id (& entry.span))))))))
 
 (define (abort-sites!
   [bases : i64]
@@ -12044,7 +12143,8 @@
   [seq : (& ir.CompilerIrBlockSeq)]
   [scan : (&mut ScanInfo)]
   [sb : (& (__tl_dyn-array i64))]
-  [win? : bool]) : lmap.Map
+  [win? : bool]
+  [earlier : (&mut earlier_checks.Vec)]) : lmap.Map
   (let
     [m : lmap.Map (lmap.with-capacity 4)]
     [linked? : bool (bs.compiler-backend-instr-span-index-linked? span-index)]
@@ -12110,6 +12210,17 @@
                       (if ispans-ready?
                         (abort-site-val spans ispans linked? fname ins)
                         (abort-site-val spans (& lazy-ispans) linked? fname ins))))]
+                (match ins
+                  [(BoundsCheck _ _ label)
+                    (if ispans-ready?
+                      (note-earlier-checks! ispans fname label key earlier)
+                      (note-earlier-checks!
+                        (& lazy-ispans)
+                        fname
+                        label
+                        key
+                        earlier))]
+                  [_ unit])
                 ;; The located lookup reserves its own home area. A plain
                 ;; symbol can bind outside this object, so honor Platform.
                 (when
@@ -12240,17 +12351,82 @@
   [kind : i64]) : unit
   (emit-abort-call-entry! b ctx pi site kind ""))
 
+;; The first entry of `key` in `earlier`, or its length.
+(define (earlier-start [earlier : (& earlier_checks.Vec)] [key : i64]) : i64
+  (for [at (it.range 0 earlier.len)]
+    (when (= (array-ref earlier.slots at).key key) (return at)))
+  earlier.len)
+
+;; How many entries of `key` stand at `start`.
+(define (earlier-count
+  [earlier : (& earlier_checks.Vec)]
+  [key : i64]
+  [start : i64]) : i64
+  (let
+    [at : i64 start]
+    (while (and (< at earlier.len) (= (array-ref earlier.slots at).key key))
+      (+= at 1))
+    (- at start)))
+
+;; A widened check failed, with its index in `r1` and its length in `r2`: rerun
+;; the checks that ran before it in the source, so the first one that fails
+;; aborts with its own index and position. Each has the same length and this
+;; index plus a constant, modulo 2^64. Then `r1` is this check's index again.
+(define (emit-earlier-checks!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [tr : PhiTramp]
+  [start : i64]
+  [r1 : i64]
+  [r2 : i64]) : unit
+  (let
+    [key : i64 (array-ref ctx.earlier.slots start).key]
+    [at : i64 start]
+    [bias : i64 0]
+    (while (and
+      (< at ctx.earlier.len)
+      (= (array-ref ctx.earlier.slots at).key key))
+      (let
+        [offset : i64 (array-ref ctx.earlier.slots at).offset]
+        [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
+        (when
+          (!= offset bias)
+          (lea-addr! b r1 (MirAddr true false r1 no-reg 0 (- offset bias))))
+        (set! bias offset)
+        (cmp! b mo.mir-op-cmp-rr 8 r1 r2 0)
+        (phi_tramps.push-ref!
+          tramps
+          (PhiTramp tr.from-lbl tr.dst-bi tid true 0 (+ at 1)))
+        (br! b mo.mir-op-jcc 3 tid)
+        (+= at 1)))
+    (when
+      (!= bias 0)
+      (lea-addr! b r1 (MirAddr true false r1 no-reg 0 (- 0 bias))))))
+
 ;; Bounds stubs pass (index, length); div stubs pass the staged dividend
 ;; (%rax) and divisor register (`aux & 0xff`), normalized from type `aux >> 8`;
 ;; shift stubs pass the count staged in %rcx, the operand width in bits and
-;; whether the count is unsigned.
+;; whether the count is unsigned. The stub of a widened check first reruns the
+;; checks of its record; each of those has a stub of its own, entered with the
+;; arguments in place.
 (define (emit-abort-stub!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
   [tr : PhiTramp]) : bool
+  (when
+    (> tr.earlier 0)
+    (emit-abort-call!
+      b
+      ctx
+      pi
+      (array-ref ctx.earlier.slots (- tr.earlier 1)).site
+      1)
+    (return true))
   (match (& (array-ref seq.slots tr.from-lbl))
     [(Block _ instrs)
       (let
@@ -12270,9 +12446,17 @@
         [r2 : i64 (abi.compiler-abi-gp-arg-register-id fa (Platform) 2)]
         [pm : ParMoves (par-new 2)]
         [call-override : String ""]
+        [earlier : i64 (earlier-start (& ctx.earlier) key)]
+        [rerun? : bool (< earlier ctx.earlier.len)]
         (when (< key 0) (return false))
+        (match ins
+          [(BoundsCheck _ _ label)
+            (bsc.compiler-backend-check-bounds-record!
+              label
+              (earlier-count (& ctx.earlier) key earlier))]
+          [_ unit])
         (when
-          (>= site 0)
+          (or rerun? (>= site 0))
           (match ins
             [(BinOp _ op _ _ ty)
               (when
@@ -12348,7 +12532,7 @@
                     (bit-or pm.dst-rm (bit-or (shl 1 r2) (shl 1 tmp))))))
               (match (const-val (resolve-val ctx idx))
                 [(Some k)
-                  (if (imm32? k)
+                  (if (and (imm32? k) (not rerun?))
                     (set! call-override (oob-const-thunk-sym r1 k))
                     (unless
                       (par-add-val! (&mut pm) ctx 0 r1 24 (resolve-val ctx idx))
@@ -12372,7 +12556,8 @@
           (when
             (= kind 2)
             (extend! b r1 r1 (shr tr.aux 8))
-            (extend! b r2 r2 (shr tr.aux 8))))
+            (extend! b r2 r2 (shr tr.aux 8)))
+          (when rerun? (emit-earlier-checks! b ctx tramps tr earlier r1 r2)))
         (emit-abort-call-entry! b ctx pi site kind (& call-override))
         true)]))
 
@@ -12450,7 +12635,7 @@
     [tid : i64 (+ (+ (array-length ctx.order) ctx.boff) tramps.len)]
     (phi_tramps.push-ref!
       tramps
-      (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux))
+      (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux 0))
     (br! b mo.mir-op-jcc cc tid)))
 
 ;; Forward inline copy: 16-byte `movups` chunks through free volatile XMM
@@ -13693,8 +13878,9 @@
         (reload-addr!
           b
           ctx
+          pi
           a
-          (spill-slot ctx base)
+          (base-slot ctx pi base idx)
           (spill-slot ctx idx)
           -1
           false)]
@@ -15869,7 +16055,7 @@
               cur
               dst
               addr
-              (spill-slot ctx base)
+              (base-slot ctx pi base off)
               (spill-slot ctx off)))]
         (when (!= fused -2) (return fused))
         (let
@@ -21015,7 +21201,7 @@
                   floc)))
             (unless
               (if tr.abort?
-                (emit-abort-stub! b (& ctx) fa pi seq tr)
+                (emit-abort-stub! b (& ctx) fa pi seq (&mut tramps) tr)
                 (emit-edge! b (& ctx) pi seq tr.from-lbl tr.dst-bi -1))
               (when (= ctx.emerg-off no-slot) (set! (deref need-emerg) true))
               (set! (deref fail-reason) fb-lower-scratch-guard)
@@ -21723,6 +21909,7 @@
                         (and dbg? fp)
                         (pick dwarf? (shr floc 40) 0))]
                     [win? : bool tp.windows]
+                    [earlier : earlier_checks.Vec (earlier_checks.new)]
                     [sites
                       (abort-sites!
                         bases
@@ -21736,7 +21923,8 @@
                         seq
                         (&mut scan)
                         (& sb)
-                        win?)]
+                        win?
+                        (&mut earlier))]
                     [out-bytes : i64
                       (if (and
                         crypto?
@@ -21957,7 +22145,8 @@
                                 (set! (array-ref gd i) (array-ref gep-disp i)))
                               gd)
                             crypto?
-                            o2?)]
+                            o2?
+                            earlier)]
                         [_ : unit (arg-homes! (&mut ctx) tp.abi pi params seq)]
                         [busy : Busy
                           (busy-build (& ctx) seq use-blocks use-vars)]

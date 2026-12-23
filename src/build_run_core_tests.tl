@@ -65,8 +65,8 @@
 (define (source-tool-link-test-linked
   [target : be_state.CompilerBackendTarget]
   [inputs : (& build_run.SourceToolNativeLink)]) : nlf.NativeLinkFacts
-  (match (build_run.source-tool-link-rows target inputs)
-    [(Ok rows) rows]
+  (match (build_run.source-tool-check-link-inputs target inputs)
+    [(Ok) (build_run.source-tool-link-rows inputs)]
     [(Err why) (io.panic why)]))
 
 ;; The values of `kind` a link takes, in link order.

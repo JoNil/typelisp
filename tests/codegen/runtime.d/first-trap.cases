@@ -1,0 +1,838 @@
+# A bounds abort names the first failing access in program order, at every level (SPEC, "Safe
+# code"): its index, length, file, line and column. bounds_dom keeps two checks of a run
+# `r[i], r[i + 1], ...` and moves them to its front (#12658, #12659). The rows are the
+# first programs of both issues, runs written out in the source, moved checks in loops that are
+# copied or unrolled afterwards, runs inlined from this file and from another package, bases at
+# the ends of i64, two checks at one position, and a store, a call with output, a division and a
+# shift inside a run, with the bad access on either side. The expected text is -O0's. `sum`,
+# `either` and `steps` reach no moved check today: they hold the issues' programs right by other
+# means, and say nothing about the rerun.
+do none
+target -
+opt 0 1 2 s
+
+case first-trap
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(define (field [xs : (& (Slice i64))] [i : i64]) : i64
+  (+ (array-ref xs (+ i 1))
+     (+ (* 3 (array-ref xs (+ i 3)))
+        (+ (* 5 (array-ref xs i))
+           (* 7 (array-ref xs (+ i 2)))))))
+end-file
+file app/typelisp.pkg
+(package (name "first_trap") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as dep)
+
+(define (num [at : i64]) : i64
+  (string.>int (io.arg at)))
+
+(define xs : (Array i64 12) (make-array i64 12))
+
+;; #12658. The guarded copy of the loop runs no check, so no check is moved.
+(define (sum [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n) (set! s (+ s (array-ref xs i))) (+= i 1))
+    s))
+
+;; #12659, as above.
+(define (either [c : bool] [k : i64]) : i64
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [b : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [r (if c (& a) (& b))]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i k)
+      (set! s (+ (* s 7) (array-ref r i)))
+      (set! s (+ s 8))
+      (set! i (+ i 1)))
+    s))
+
+(define (up [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (array-ref r i)]
+    [b (array-ref r (+ i 1))]
+    [c (array-ref r (+ i 2))]
+    [d (array-ref r (+ i 3))]
+    (+ a (* 3 (+ b (* 5 (+ c (* 7 d))))))))
+
+(define (mixed [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (array-ref r (+ i 1))]
+    [b (array-ref r (- i 2))]
+    [c (array-ref r (+ i 3))]
+    [d (array-ref r (- i 3))]
+    [e (array-ref r (+ i 2))]
+    (+ a (* 3 (+ b (* 5 (+ c (* 7 (+ d (* 9 e))))))))))
+
+(define (text [t : (& str)] [i : i64]) : i64
+  (let
+    [a (cast (string-ref t (+ i 1)) : i64)]
+    [b (cast (string-ref t (+ i 2)) : i64)]
+    [c (cast (string-ref t i) : i64)]
+    (+ a (* 3 (+ b (* 5 c))))))
+
+;; A loop of four trips. No row reaches a moved check here.
+(define (steps [r : (& (Slice i64))] [i : i64] [n : i64]) : i64
+  (let
+    [s : i64 0]
+    [k : i64 0]
+    (while (< k 4)
+      (set! s (+ (* s 3) (array-ref r (+ (+ i k) 1))))
+      (set! s (bit-xor s (array-ref r (+ i k))))
+      (+= k 1))
+    (if (> n 0) (+ s 1) s)))
+
+;; The checks at `p` are moved in the loop, and the loop is then copied with
+;; them: here behind a guard on `n`.
+(define (chase [r : (& (Slice i64))] [n : i64]) : i64
+  (let
+    [s : i64 0]
+    [k : i64 0]
+    (while (< k n)
+      (let
+        [p (array-ref r k)]
+        (set! s (+ (* s 3) (array-ref r (+ p 1))))
+        (set! s (+ (* s 3) (array-ref r p)))
+        (set! s (+ (* s 3) (array-ref r (+ p 2)))))
+      (+= k 1))
+    s))
+
+;; The same, unrolled: each of the four trips has its own copy.
+(define (follow [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [s : i64 0]
+    [p : i64 i]
+    [k : i64 0]
+    (while (< k 4)
+      (set! s (+ (* s 3) (array-ref r (+ p 1))))
+      (set! s (+ (* s 3) (array-ref r p)))
+      (set! s (+ (* s 3) (array-ref r (+ p 2))))
+      (set! p (bit-xor (array-ref r p) k))
+      (+= k 1))
+    s))
+
+;; Behind a guard and unrolled.
+(define (window [r : (& (Slice i64))] [q : (& (Slice i64))]) : i64
+  (let
+    [s : i64 0]
+    [k : i64 0]
+    (while (< k 4)
+      (let
+        [p (array-ref q k)]
+        (set! s (+ (* s 3) (array-ref r (+ p 1))))
+        (set! s (+ (* s 3) (array-ref r p)))
+        (set! s (+ (* s 3) (array-ref r (+ p 2)))))
+      (+= k 1))
+    s))
+
+;; Two halves at `at` and `at + 2`: their checks become one run only once the
+;; additions are folded, when the first half has been widened already.
+(define (half [r : (& (Slice i64))] [at : i64]) : i64
+  (+ (array-ref r at) (* 3 (array-ref r (+ at 1)))))
+
+(define (word [r : (& (Slice i64))] [at : i64]) : i64
+  (+ (half r at) (* 5 (half r (+ at 2)))))
+
+;; The second call has the positions of the first, and one check of its own.
+(define (peek [r : (& (Slice i64))] [i : i64]) : i64
+  (array-ref r i))
+
+(define (shared [r : (& (Slice i64))] [w : (&mut (Slice i64))] [i : i64] [j : i64]) : i64
+  (let
+    [a (+ (peek r (+ i 1)) (+ (* 3 (peek r (+ i 2))) (* 5 (peek r i))))]
+    (set! (array-ref w 0) a)
+    (+ a (peek r j))))
+
+(define (note [k : i64]) : i64
+  (begin (io.println "note {}" k) k))
+
+;; Something that must stay in its place, with a run on either side of it.
+(define (split-store [r : (& (Slice i64))] [w : (&mut (Slice i64))] [i : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    (set! (array-ref w 1) (+ a 41))
+    (+ a (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (split-call [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    [b (note a)]
+    (+ b (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (split-div [r : (& (Slice i64))] [i : i64] [z : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    [b (/ 100 z)]
+    (+ (+ a b) (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (split-shift [r : (& (Slice i64))] [i : i64] [z : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    [b (shl 1 z)]
+    (+ (+ a b) (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (main) : i64
+  (let
+    [k : String (io.arg 1)]
+    [i : i64 (num 2)]
+    [z : i64 (num 3)]
+    [u : (Array i64 8) (make-array i64 8)]
+    [v : (Array i64 8) (make-array i64 8)]
+    [next : (Array i64 8) (array 0 3 1 7 5 6 2 4)]
+    (for [q (iterator.range 0 8)] (set! (array-ref u q) (+ (* q 11) 1)))
+    (io.println "start")
+    (let
+      [r (slice-view u 0 8)]
+      (io.println "sum={};"
+        (cond
+          [(string.eq k "sum") (sum i)]
+          [(string.eq k "either") (either true i)]
+          [(string.eq k "up") (up r i)]
+          [(string.eq k "mixed") (mixed r i)]
+          [(string.eq k "text") (text "abcdefgh" i)]
+          [(string.eq k "steps") (steps r i z)]
+          [(string.eq k "chase") (chase (slice-view next 0 8) i)]
+          [(string.eq k "follow") (follow (slice-view next 0 8) i)]
+          [(string.eq k "window")
+            (window (slice-view next 0 8) (slice-view next i 4))]
+          [(string.eq k "word") (word r i)]
+          [(string.eq k "dep") (dep.field r i)]
+          [(string.eq k "shared") (shared r (slice-mut-view v 0 8) i z)]
+          [(string.eq k "store") (split-store r (slice-mut-view v 0 8) i)]
+          [(string.eq k "call") (split-call r i)]
+          [(string.eq k "div") (split-div r i z)]
+          [(string.eq k "shift") (split-shift r i z)]
+          [else 0])))
+    0))
+end-file
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 0
+step sum-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" sum 20 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:14:47: array index out of bounds: index=12 length=12
+step either-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" either 4 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:26:39: array index out of bounds: index=2 length=2
+step up-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up 2 0
+exit 0
+stdout contains start
+stdout contains sum=6680;
+step up-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up 5 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:36:21: array index out of bounds: index=8 length=8
+step up-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:35:21: array index out of bounds: index=8 length=8
+step up-4
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:34:21: array index out of bounds: index=8 length=8
+step up-5
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up -1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:33:21: array index out of bounds: index=-1 length=8
+step up-6
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up 9223372036854775806 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:33:21: array index out of bounds: index=9223372036854775806 length=8
+step mixed-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed 3 0
+exit 0
+stdout contains start
+stdout contains sum=54111;
+step mixed-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed 1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:42:21: array index out of bounds: index=-1 length=8
+step mixed-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed 2 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:44:21: array index out of bounds: index=-1 length=8
+step mixed-4
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed 5 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:43:21: array index out of bounds: index=8 length=8
+step mixed-5
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:43:21: array index out of bounds: index=9 length=8
+step mixed-6
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed -9223372036854775807 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:41:21: array index out of bounds: index=-9223372036854775806 length=8
+step text-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" text 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:51:14: array index out of bounds: index=8 length=8
+step text-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" text 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:50:14: array index out of bounds: index=8 length=8
+step text-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" text -1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:52:14: array index out of bounds: index=-1 length=8
+step steps-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" steps 4 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:61:39: array index out of bounds: index=8 length=8
+step steps-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" steps 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:61:39: array index out of bounds: index=8 length=8
+step steps-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" steps -1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:62:39: array index out of bounds: index=-1 length=8
+step chase-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" chase 3 0
+exit 0
+stdout contains start
+stdout contains sum=22381;
+step chase-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" chase 4 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:75:41: array index out of bounds: index=8 length=8
+step chase-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" chase 9 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:75:41: array index out of bounds: index=8 length=8
+step follow-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" follow 0 0
+exit 0
+stdout contains start
+stdout contains sum=572236;
+step follow-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" follow 3 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:88:39: array index out of bounds: index=8 length=8
+step follow-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" follow 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:88:39: array index out of bounds: index=8 length=8
+step window-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" window 0 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:103:41: array index out of bounds: index=8 length=8
+step window-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" window 1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:103:41: array index out of bounds: index=8 length=8
+step window-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" window 2 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:103:41: array index out of bounds: index=8 length=8
+step window-4
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" window 3 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:103:41: array index out of bounds: index=8 length=8
+step word-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" word 4 0
+exit 0
+stdout contains start
+stdout contains sum=1718;
+step word-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" word 5 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:112:41: array index out of bounds: index=8 length=8
+step word-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" word 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:112:19: array index out of bounds: index=8 length=8
+step word-4
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" word 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:112:41: array index out of bounds: index=8 length=8
+step word-5
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" word -1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:112:19: array index out of bounds: index=-1 length=8
+step dep-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" dep 4 0
+exit 0
+stdout contains start
+stdout contains sum=984;
+step dep-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" dep 5 0
+exit nonzero
+stdout contains start
+stderr contains lib.tl:3:28: array index out of bounds: index=8 length=8
+step dep-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" dep 7 0
+exit nonzero
+stdout contains start
+stderr contains lib.tl:2:20: array index out of bounds: index=8 length=8
+step dep-4
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" dep -1 0
+exit nonzero
+stdout contains start
+stderr contains lib.tl:4:31: array index out of bounds: index=-1 length=8
+step shared-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=8 length=8
+step shared-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=8 length=8
+step shared-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared -1 3
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=-1 length=8
+step shared-4
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared 2 8
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=8 length=8
+step shared-5
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared 5 -1
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=-1 length=8
+step store-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" store 5 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:135:26: array index out of bounds: index=8 length=8
+step store-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" store 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:133:24: array index out of bounds: index=8 length=8
+step store-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" store -1 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:133:51: array index out of bounds: index=-1 length=8
+step call-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" call 5 0
+exit nonzero
+stdout contains start
+stdout contains note 235
+stderr contains main.tl:141:26: array index out of bounds: index=8 length=8
+step call-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" call 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:139:24: array index out of bounds: index=8 length=8
+step div-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" div 5 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:146:8: integer division or remainder error: dividend=100 divisor=0
+step div-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" div 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:145:24: array index out of bounds: index=8 length=8
+step div-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" div 5 3
+exit nonzero
+stdout contains start
+stderr contains main.tl:147:32: array index out of bounds: index=8 length=8
+step shift-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shift 5 64
+exit nonzero
+stdout contains start
+stderr contains main.tl:152:8: shift count out of range: count=64 width=64
+step shift-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shift 7 64
+exit nonzero
+stdout contains start
+stderr contains main.tl:151:24: array index out of bounds: index=8 length=8
+step shift-3
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shift 5 1
+exit nonzero
+stdout contains start
+stderr contains main.tl:153:32: array index out of bounds: index=8 length=8
+
+case first-trap-debug
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(define (field [xs : (& (Slice i64))] [i : i64]) : i64
+  (+ (array-ref xs (+ i 1))
+     (+ (* 3 (array-ref xs (+ i 3)))
+        (+ (* 5 (array-ref xs i))
+           (* 7 (array-ref xs (+ i 2)))))))
+end-file
+file app/typelisp.pkg
+(package (name "first_trap") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as dep)
+
+(define (num [at : i64]) : i64
+  (string.>int (io.arg at)))
+
+(define xs : (Array i64 12) (make-array i64 12))
+
+;; #12658. The guarded copy of the loop runs no check, so no check is moved.
+(define (sum [n : i64]) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n) (set! s (+ s (array-ref xs i))) (+= i 1))
+    s))
+
+;; #12659, as above.
+(define (either [c : bool] [k : i64]) : i64
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [b : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [r (if c (& a) (& b))]
+    [i : i64 0]
+    [s : i64 0]
+    (while (< i k)
+      (set! s (+ (* s 7) (array-ref r i)))
+      (set! s (+ s 8))
+      (set! i (+ i 1)))
+    s))
+
+(define (up [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (array-ref r i)]
+    [b (array-ref r (+ i 1))]
+    [c (array-ref r (+ i 2))]
+    [d (array-ref r (+ i 3))]
+    (+ a (* 3 (+ b (* 5 (+ c (* 7 d))))))))
+
+(define (mixed [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (array-ref r (+ i 1))]
+    [b (array-ref r (- i 2))]
+    [c (array-ref r (+ i 3))]
+    [d (array-ref r (- i 3))]
+    [e (array-ref r (+ i 2))]
+    (+ a (* 3 (+ b (* 5 (+ c (* 7 (+ d (* 9 e))))))))))
+
+(define (text [t : (& str)] [i : i64]) : i64
+  (let
+    [a (cast (string-ref t (+ i 1)) : i64)]
+    [b (cast (string-ref t (+ i 2)) : i64)]
+    [c (cast (string-ref t i) : i64)]
+    (+ a (* 3 (+ b (* 5 c))))))
+
+;; A loop of four trips. No row reaches a moved check here.
+(define (steps [r : (& (Slice i64))] [i : i64] [n : i64]) : i64
+  (let
+    [s : i64 0]
+    [k : i64 0]
+    (while (< k 4)
+      (set! s (+ (* s 3) (array-ref r (+ (+ i k) 1))))
+      (set! s (bit-xor s (array-ref r (+ i k))))
+      (+= k 1))
+    (if (> n 0) (+ s 1) s)))
+
+;; The checks at `p` are moved in the loop, and the loop is then copied with
+;; them: here behind a guard on `n`.
+(define (chase [r : (& (Slice i64))] [n : i64]) : i64
+  (let
+    [s : i64 0]
+    [k : i64 0]
+    (while (< k n)
+      (let
+        [p (array-ref r k)]
+        (set! s (+ (* s 3) (array-ref r (+ p 1))))
+        (set! s (+ (* s 3) (array-ref r p)))
+        (set! s (+ (* s 3) (array-ref r (+ p 2)))))
+      (+= k 1))
+    s))
+
+;; The same, unrolled: each of the four trips has its own copy.
+(define (follow [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [s : i64 0]
+    [p : i64 i]
+    [k : i64 0]
+    (while (< k 4)
+      (set! s (+ (* s 3) (array-ref r (+ p 1))))
+      (set! s (+ (* s 3) (array-ref r p)))
+      (set! s (+ (* s 3) (array-ref r (+ p 2))))
+      (set! p (bit-xor (array-ref r p) k))
+      (+= k 1))
+    s))
+
+;; Behind a guard and unrolled.
+(define (window [r : (& (Slice i64))] [q : (& (Slice i64))]) : i64
+  (let
+    [s : i64 0]
+    [k : i64 0]
+    (while (< k 4)
+      (let
+        [p (array-ref q k)]
+        (set! s (+ (* s 3) (array-ref r (+ p 1))))
+        (set! s (+ (* s 3) (array-ref r p)))
+        (set! s (+ (* s 3) (array-ref r (+ p 2)))))
+      (+= k 1))
+    s))
+
+;; Two halves at `at` and `at + 2`: their checks become one run only once the
+;; additions are folded, when the first half has been widened already.
+(define (half [r : (& (Slice i64))] [at : i64]) : i64
+  (+ (array-ref r at) (* 3 (array-ref r (+ at 1)))))
+
+(define (word [r : (& (Slice i64))] [at : i64]) : i64
+  (+ (half r at) (* 5 (half r (+ at 2)))))
+
+;; The second call has the positions of the first, and one check of its own.
+(define (peek [r : (& (Slice i64))] [i : i64]) : i64
+  (array-ref r i))
+
+(define (shared [r : (& (Slice i64))] [w : (&mut (Slice i64))] [i : i64] [j : i64]) : i64
+  (let
+    [a (+ (peek r (+ i 1)) (+ (* 3 (peek r (+ i 2))) (* 5 (peek r i))))]
+    (set! (array-ref w 0) a)
+    (+ a (peek r j))))
+
+(define (note [k : i64]) : i64
+  (begin (io.println "note {}" k) k))
+
+;; Something that must stay in its place, with a run on either side of it.
+(define (split-store [r : (& (Slice i64))] [w : (&mut (Slice i64))] [i : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    (set! (array-ref w 1) (+ a 41))
+    (+ a (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (split-call [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    [b (note a)]
+    (+ b (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (split-div [r : (& (Slice i64))] [i : i64] [z : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    [b (/ 100 z)]
+    (+ (+ a b) (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (split-shift [r : (& (Slice i64))] [i : i64] [z : i64]) : i64
+  (let
+    [a (+ (array-ref r (+ i 1)) (* 3 (array-ref r i)))]
+    [b (shl 1 z)]
+    (+ (+ a b) (+ (array-ref r (+ i 3)) (+ (* 5 (array-ref r (+ i 4))) (* 7 (array-ref r (+ i 2))))))))
+
+(define (main) : i64
+  (let
+    [k : String (io.arg 1)]
+    [i : i64 (num 2)]
+    [z : i64 (num 3)]
+    [u : (Array i64 8) (make-array i64 8)]
+    [v : (Array i64 8) (make-array i64 8)]
+    [next : (Array i64 8) (array 0 3 1 7 5 6 2 4)]
+    (for [q (iterator.range 0 8)] (set! (array-ref u q) (+ (* q 11) 1)))
+    (io.println "start")
+    (let
+      [r (slice-view u 0 8)]
+      (io.println "sum={};"
+        (cond
+          [(string.eq k "sum") (sum i)]
+          [(string.eq k "either") (either true i)]
+          [(string.eq k "up") (up r i)]
+          [(string.eq k "mixed") (mixed r i)]
+          [(string.eq k "text") (text "abcdefgh" i)]
+          [(string.eq k "steps") (steps r i z)]
+          [(string.eq k "chase") (chase (slice-view next 0 8) i)]
+          [(string.eq k "follow") (follow (slice-view next 0 8) i)]
+          [(string.eq k "window")
+            (window (slice-view next 0 8) (slice-view next i 4))]
+          [(string.eq k "word") (word r i)]
+          [(string.eq k "dep") (dep.field r i)]
+          [(string.eq k "shared") (shared r (slice-mut-view v 0 8) i z)]
+          [(string.eq k "store") (split-store r (slice-mut-view v 0 8) i)]
+          [(string.eq k "call") (split-call r i)]
+          [(string.eq k "div") (split-div r i z)]
+          [(string.eq k "shift") (split-shift r i z)]
+          [else 0])))
+    0))
+end-file
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --debug
+exit 0
+step up-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" up 6 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:35:21: array index out of bounds: index=8 length=8
+step mixed-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" mixed 5 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:43:21: array index out of bounds: index=8 length=8
+step dep-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" dep 5 0
+exit nonzero
+stdout contains start
+stderr contains lib.tl:3:28: array index out of bounds: index=8 length=8
+step shared-1
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared 7 0
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=8 length=8
+step shared-2
+exec "{{dir}}/app/target/dev/first_trap{{exe}}" shared 2 8
+exit nonzero
+stdout contains start
+stderr contains main.tl:119:16: array index out of bounds: index=8 length=8
+
+# The same rule in functions with vector code. Typed MIR emits `plain`; the text emitter still
+# has `masked`, and `lanes` where the mode has no lane identity (#12578).
+case first-trap-vector
+file vector.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define (num [at : i64]) : i64
+  (string.>int (io.arg at)))
+
+(define (run [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (array-ref r (+ i 1))]
+    [b (array-ref r i)]
+    [c (array-ref r (+ i 2))]
+    [d (array-ref r (+ i 3))]
+    (+ a (* 3 (+ b (* 5 (+ c (* 7 d))))))))
+
+(define (masked [r : (& (Slice i64))] [out : (&mut (Slice i64))] [i : i64]) : i64
+  (let
+    [s (run r i)]
+    (foreach
+      ([k : i64 0 8])
+      (if (> (array-ref r k) s)
+        (set! (array-ref out k) s)
+        (set! (array-ref out k) 1)))
+    (+ s (array-ref out 0))))
+
+(define (plain [r : (& (Slice i64))] [out : (&mut (Slice i64))] [i : i64]) : i64
+  (let
+    [s (run r i)]
+    (foreach ([k : i64 0 8]) (set! (array-ref out k) (+ (array-ref r k) s)))
+    (+ s (array-ref out 7))))
+
+(define (lanes [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [s (run r i)]
+    (+
+      s
+      (spmd-reduce sum ([k : i64 0 8]) 0 (+ (program-count) (program-index))))))
+
+(define (main) : i64
+  (let
+    [k : String (io.arg 1)]
+    [i : i64 (num 2)]
+    [u : (Array i64 8) (array 1 12 23 34 45 56 67 78)]
+    [o : (Array i64 8) (make-array i64 8)]
+    (io.println "start")
+    (io.println
+      "sum={};"
+      (cond
+        [(string.eq k "masked")
+          (masked (slice-view u 0 8) (slice-mut-view o 0 8) i)]
+        [(string.eq k "plain")
+          (plain (slice-view u 0 8) (slice-mut-view o 0 8) i)]
+        [else (lanes (slice-view u 0 8) i)]))
+    0))
+end-file
+run build "{{dir}}/vector.tl" --opt-level {{opt}} --backend-mode sse2 --stdlib-root "{{root}}/stdlib" -o "{{dir}}/vector{{exe}}"
+exit 0
+step masked-1
+exec "{{dir}}/vector{{exe}}" masked 4 0
+exit 0
+stdout contains start
+stdout contains sum=9387;
+step masked-2
+exec "{{dir}}/vector{{exe}}" masked 5 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:12:21: array index out of bounds: index=8 length=8
+step masked-3
+exec "{{dir}}/vector{{exe}}" masked 6 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:11:21: array index out of bounds: index=8 length=8
+step masked-4
+exec "{{dir}}/vector{{exe}}" masked 7 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:9:21: array index out of bounds: index=8 length=8
+step masked-5
+exec "{{dir}}/vector{{exe}}" masked -1 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:10:21: array index out of bounds: index=-1 length=8
+step plain-1
+exec "{{dir}}/vector{{exe}}" plain 5 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:12:21: array index out of bounds: index=8 length=8
+step plain-2
+exec "{{dir}}/vector{{exe}}" plain 6 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:11:21: array index out of bounds: index=8 length=8
+step plain-3
+exec "{{dir}}/vector{{exe}}" plain 7 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:9:21: array index out of bounds: index=8 length=8
+step lanes-1
+exec "{{dir}}/vector{{exe}}" lanes 6 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:11:21: array index out of bounds: index=8 length=8
+step lanes-2
+exec "{{dir}}/vector{{exe}}" lanes 7 0
+exit nonzero
+stdout contains start
+stderr contains vector.tl:9:21: array index out of bounds: index=8 length=8

@@ -74,9 +74,9 @@
   t-inline-cell
   t-output)
 
-;; Bits 16 to 31: the pointee's size when it is a scalar, or for a nominal value of
-;; one word a part of its type's key. Bits 32 and up: 1 + the row in `reps` of the
-;; nominal type of the value or pointee.
+;; Bits 16 to 31: the pointee's size when it is a scalar, plus 256 for a bool, or
+;; for a nominal value of one word a part of its type's key. Bits 32 and up: 1 +
+;; the row in `reps` of the nominal type of the value or pointee.
 (define row-bits : i64
   0x7fffffff00000000)
 
@@ -267,7 +267,7 @@
   ;; What each word of a small result is in every run: an address (-2), always
   ;; argument k (k), or neither (-1). For `note-lengths!`.
   (shape (__tl_dyn-array i64))
-  ;; [write?, place, size or -1]
+  ;; [write?, place, size or -1]; for the size of a bool see `truth-size`
   (effects (__tl_dyn-array i64))
   (effect-count i64)
   ;; The globals it writes itself, not through a call.
@@ -370,6 +370,8 @@
   (limit i64)
   ;; two calls given the same return the same, new memory included
   (measuring? bool)
+  ;; The function's calls of itself are calls like any other.
+  (recursive? bool)
   (events i64)
   (quiet imap.Map)
   (before ExecLog)
@@ -567,7 +569,7 @@
         t-desc
         (if (has? code (+ t-nominal t-ptr))
           (bit-and code row-bits)
-          (shl (width code) 16))))))
+          (shl (+ (width code) (* 2 (bit-and code t-bool))) 16))))))
 
 ;; --- objects ----------------------------------------------------------------
 (define (slot-address [slot : i64]) : i64
@@ -1709,18 +1711,26 @@
 
 ;; --- what a call can do -----------------------------------------------------
 ;; A place is what the scan knows of a pointer: 0 for none, 1 memory of the
-;; function's own, 2 anywhere else, or an address. Slots from `param-slots` on
+;; function's own, 3 anywhere else, or an address. Slots from `param-slots` on
 ;; stand for what the parameters point at, those from `path-slots` on for what
 ;; the pointer stored at `paths` points at when the call begins. The offset
 ;; `anywhere` stands for one that is not known.
-(define elsewhere : i64
+;; No pointer at all, but the 0 or 1 of a bool, still so after a cast.
+(define truth-place : i64
   2)
+(define elsewhere : i64
+  3)
 (define param-slots : i64
   1048576)
 (define path-slots : i64
   2097152)
 (define anywhere : i64
   4294967295)
+
+;; Added to the size of an effect that leaves one byte that is 0 or 1. No
+;; correct program has another byte where it stores a bool.
+(define truth-size : i64
+  4294967296)
 
 (define (moved [place : i64] [delta : i64]) : i64
   (cond
@@ -1779,10 +1789,36 @@
         v]
       [else 0])))
 
+;; Whether the operand at `at` is 0 or 1 in every run.
+(define (truth?
+  [x : (&mut Exec)]
+  [f : (& ExecFn)]
+  [places : (& (__tl_dyn-array i64))]
+  [at : i64]) : bool
+  (if (= (array-ref f.code at) k-const)
+    (= (ushr (array-ref f.code (+ at 1)) 1) 0)
+    (truth-place? f (operand-place! x f places at))))
+
+(define (truth-place? [f : (& ExecFn)] [place : i64]) : bool
+  (let
+    [i (- (address-slot place) param-slots)]
+    (or
+      (= place truth-place)
+      (and
+        (>= i 0)
+        (< i (/ (array-length f.params) 2))
+        (has? (array-ref f.params (+ (* 2 i) 1)) t-bool)))))
+
 (define (global? [x : (& Exec)] [slot : i64]) : bool
   (and
     (!= (array-ref x.obj-name slot) 0)
     (!= (array-ref x.obj-kind slot) obj-function)))
+
+;; The size of an effect, without `truth-size`.
+(define (width-only [size : i64]) : i64
+  (if (< size 0)
+    size
+    (bit-and size anywhere)))
 
 (define (add-effect!
   [own : (&mut ExecCallee)]
@@ -1799,7 +1835,10 @@
       (and
         (= (effect own i 0) write)
         (= (effect own i 1) place)
-        (= (effect own i 2) size))
+        (= (width-only (effect own i 2)) (width-only size)))
+      (set!
+        (array-ref own.effects (+ (* 3 i) 2))
+        (bit-and (effect own i 2) size))
       (return unit)))
   (let
     [at (* 3 own.effect-count)]
@@ -1845,9 +1884,13 @@
     (for [round (iterator.range 0 3)]
       (let
         [pc : i64 0]
+        [block : i64 0]
         (while (< pc (array-length f.code))
+          (when (= (array-ref f.code pc) op-block) (set! block pc))
           (scan-places! x (& f) (&mut places) pc)
-          (when (= round 2) (scan-effects! x (& f) (&mut own) (& places) pc))
+          (when
+            (= round 2)
+            (scan-effects! x (& f) (&mut own) (& places) block pc))
           (set! pc (array-ref f.code (+ pc 1))))))
     (let
       [changed? (!= old (summary-key (& own)))]
@@ -1856,11 +1899,15 @@
       changed?)))
 
 (define (summary-key [own : (& ExecCallee)]) : i64
-  (mix
-    (mix own.effect-count own.result)
-    (+
-      (truth own.event)
-      (+ (* 2 (truth own.allocates)) (* 4 (truth own.traps))))))
+  (let
+    [key : i64 (mix own.effect-count own.result)]
+    (for [i (iterator.range 0 own.effect-count)]
+      (set! key (mix key (effect own i 2))))
+    (mix
+      key
+      (+
+        (truth own.event)
+        (+ (* 2 (truth own.allocates)) (* 4 (truth own.traps)))))))
 
 (define (scan-places!
   [x : (&mut Exec)]
@@ -1880,7 +1927,14 @@
     [place : i64 elsewhere]
     (when (< dst 0) (return unit))
     (cond
-      [(or (= op op-copy) (= op op-cast)) (set! place first)]
+      [(or (= op op-copy) (= op op-cast))
+        ;; Another number than 0 and 1 is none a bool could be.
+        (when
+          (or
+            (!= (array-ref f.code o) k-const)
+            (!= first 0)
+            (truth? x f places o))
+          (set! place first))]
       [(or (= op op-addr) (= op op-heap)) (set! place 1)]
       [(= op op-gep)
         (set!
@@ -1895,7 +1949,9 @@
       [(or (= op op-phi) (= op op-select))
         (set! place 0)
         (for [i (iterator.range 0 n)]
-          (set! place (merged place (operand-place! x f places (+ o (* 2 i))))))]
+          (set! place (merged place (operand-place! x f places (+ o (* 2 i))))))
+        ;; The other inputs can be any number.
+        (when (truth-place? f place) (set! place elsewhere))]
       [(and (= op op-word) (= (array-ref f.code e) 0)) (set! place first)]
       [(= op op-call)
         (let
@@ -1910,6 +1966,11 @@
                 (in-caller! x f places o n (array-ref x.callees index).result))]
             [else unit]))]
       [else unit])
+    (when
+      (and
+        (has? (array-ref f.types dst) t-bool)
+        (or (<= place elsewhere) (>= (address-slot place) path-slots)))
+      (set! place truth-place))
     (set! (array-ref places dst) (merged (array-ref places dst) place))))
 
 ;; A place of a callee as its caller sees it, for the call with operands at `o`.
@@ -1950,6 +2011,7 @@
   [f : (& ExecFn)]
   [own : (&mut ExecCallee)]
   [places : (& (__tl_dyn-array i64))]
+  [block : i64]
   [pc : i64]) : unit
   (let
     [op (array-ref f.code pc)]
@@ -1966,8 +2028,18 @@
         (= (array-ref f.code (+ o (* 2 i))) k-cell)
         (add-effect! own 0 (array-ref f.code (+ (+ o (* 2 i)) 1)) -1)))
     (cond
-      [(= op op-load) (add-effect! own 0 first w)]
-      [(= op op-store) (add-write! own first w)]
+      [(= op op-load) (add-read! x f own places block pc o w)]
+      [(= op op-store)
+        (add-write!
+          own
+          first
+          (if (and
+            (= w 1)
+            (or
+              (has? (array-ref f.code (+ pc 3)) t-bool)
+              (truth? x f places (+ o 2))))
+            (+ w truth-size)
+            w))]
       [(= op op-heap) (set! own.allocates true)]
       [(and (>= op op-zero) (<= op op-copy8))
         (let
@@ -1978,7 +2050,7 @@
           (add-write! own first size)
           (when
             (>= op op-move)
-            (add-effect! own 0 (operand-place! x f places (+ o 2)) size)))]
+            (add-read! x f own places block pc (+ o 2) size)))]
       [(= op op-unsupported) (set! own.event true)]
       [(can-trap? f pc) (set! own.traps true)]
       [(= op op-return)
@@ -1991,6 +2063,9 @@
           (cond
             [(= (bit-and place anywhere) anywhere) (set! own.result -1)]
             [(or (= own.result 0) (= own.result place)) (set! own.result place)]
+            ;; Which one matters only for a pointer.
+            [(or (has? f.ret (+ t-signed t-bool)) (< (width f.ret) 8))
+              (set! own.result 1)]
             [else (set! own.result -1)]))]
       [(and (= op op-call) (known? x (array-ref f.code (+ e 1))))
         (let
@@ -2017,6 +2092,113 @@
               (has? (array-ref f.code (+ (+ e 2) i)) t-mut)
               (add-effect! own 1 place -1))))]
       [else unit])))
+
+;; The last instruction from `from` up to `pc` that gives `var` a value, or -1.
+(define (definition [f : (& ExecFn)] [from : i64] [pc : i64] [var : i64]) : i64
+  (let
+    [at : i64 from]
+    [found : i64 -1]
+    (while (!= at pc)
+      (when (= (array-ref f.code (+ at 2)) var) (set! found at))
+      (set! at (array-ref f.code (+ at 1))))
+    found))
+
+;; The instruction at `pc` reads `size` bytes at the address operand `o`. For an
+;; element of an array whose index a check in the block holds below a constant,
+;; that is somewhere in so many elements, not anywhere.
+(define (add-read!
+  [x : (&mut Exec)]
+  [f : (& ExecFn)]
+  [own : (&mut ExecCallee)]
+  [places : (& (__tl_dyn-array i64))]
+  [block : i64]
+  [pc : i64]
+  [o : i64]
+  [size : i64]) : unit
+  (let
+    [place (operand-place! x f places o)]
+    [at : i64 pc]
+    [address : i64 o]
+    [offset : i64 0]
+    (while (and
+      (> size 0)
+      (= (address-offset place) anywhere)
+      (= (array-ref f.code address) k-var)
+      (= (array-ref f.homes (array-ref f.code (+ address 1))) 0)
+      (< (definition f at pc (array-ref f.code (+ address 1))) 0))
+      (set! at (definition f block at (array-ref f.code (+ address 1))))
+      (when (or (< at 0) (!= (array-ref f.code at) op-gep)) (break))
+      (set! address (+ at 5))
+      (if (= (array-ref f.code (+ at 7)) k-const)
+        (+= offset (* (array-ref f.code (+ at 8)) (array-ref f.code (+ at 9))))
+        (let
+          [last (greatest f block at pc)]
+          (when (< last 0) (break))
+          (return
+            (add-effect!
+              own
+              0
+              (moved (operand-place! x f places address) offset)
+              (+ size (* last (array-ref f.code (+ at 9)))))))))
+    (add-effect! own 0 place size)))
+
+;; The greatest index the gep at `gep` can have whenever a run comes to `pc`, or
+;; -1. The check can be of what the index is a copy or a multiple of. One of fewer
+;; bytes can be negative, and one with a home can change without a definition.
+(define (greatest [f : (& ExecFn)] [block : i64] [gep : i64] [pc : i64]) : i64
+  (let
+    [at : i64 gep]
+    [var : i64 (array-ref f.code (+ gep 8))]
+    [scale : i64 1]
+    (while (and
+      (>= at 0)
+      (< scale open-size)
+      (= (array-ref f.homes var) 0)
+      (< (definition f at pc var) 0))
+      (let
+        [n (checked f block pc var)]
+        (when (> n 0) (return (* scale (- n 1)))))
+      (set! at (definition f block at var))
+      (when
+        (>= at 0)
+        (cond
+          [(or
+              (!= (array-ref f.code (+ at 5)) k-var)
+              (!= (width (array-ref f.code (+ at 3))) 8))
+            (return -1)]
+          [(= (array-ref f.code at) op-copy) unit]
+          [(and
+              (= (array-ref f.code at) op-cast)
+              (= (width (array-ref f.code (+ at 7))) 8))
+            unit]
+          [(and
+              (= (array-ref f.code at) op-mul)
+              (= (array-ref f.code (+ at 7)) k-const)
+              (> (array-ref f.code (+ at 8)) 0)
+              (< (array-ref f.code (+ at 8)) 65536))
+            (set! scale (* scale (array-ref f.code (+ at 8))))]
+          [else (return -1)])
+        (set! var (array-ref f.code (+ at 6)))))
+    -1))
+
+;; The constant below which a check from `from` up to `pc` holds `var`, or 0.
+(define (checked [f : (& ExecFn)] [from : i64] [pc : i64] [var : i64]) : i64
+  (let
+    [at : i64 from]
+    [n : i64 0]
+    (while (!= at pc)
+      (when (= (array-ref f.code (+ at 2)) var) (set! n 0))
+      (when
+        (and
+          (= (array-ref f.code at) op-check)
+          (= (array-ref f.code (+ at 5)) k-var)
+          (= (array-ref f.code (+ at 6)) var)
+          (= (array-ref f.code (+ at 7)) k-const))
+        (set! n (array-ref f.code (+ at 8))))
+      (set! at (array-ref f.code (+ at 1))))
+    (if (<= n 4096)
+      n
+      0)))
 
 ;; Whether the instruction at `pc` ends some runs: a check or an abort, or a
 ;; division or shift unless its right side is a constant that is fine.
@@ -2055,6 +2237,27 @@
     (words 144)
     0
     (words 0)))
+
+;; `summarize!` changes the lists in place.
+(define (callee-copy [callee : (& ExecCallee)]) : ExecCallee
+  (let
+    [params (array-length callee.params)]
+    [shape (array-length callee.shape)]
+    [effects (array-length callee.effects)]
+    [globals (array-length callee.globals)]
+    [copy (callee-new callee.name callee.ret)]
+    (set! copy.params (resized (& callee.params) params params))
+    (set! copy.output callee.output)
+    (set! copy.output-bytes callee.output-bytes)
+    (set! copy.event callee.event)
+    (set! copy.traps callee.traps)
+    (set! copy.allocates callee.allocates)
+    (set! copy.result callee.result)
+    (set! copy.shape (resized (& callee.shape) shape shape))
+    (set! copy.effects (resized (& callee.effects) effects effects))
+    (set! copy.effect-count callee.effect-count)
+    (set! copy.globals (resized (& callee.globals) globals globals))
+    copy))
 
 ;; --- running ----------------------------------------------------------------
 ;; The operand at `at`; its second word and mask are left in `rhi` and `rmask`.
@@ -2356,11 +2559,22 @@
 ;; known, as one number: which input memory it is a copy of, if any, and the
 ;; words that differ from that. With a `key` all are also logged, because a pass
 ;; may put anything into an undefined word a callee can see.
+;; Only a var's home or the memory for a result counts as a copy by the word
+;; stored first: a pass may use the original instead. That takes an input word
+;; that was only moved, and a pass may also begin or cease to compute with it.
+;; Other memory is what it was at first and the words that differ by value.
 (define (contents! [x : (&mut Exec)] [key : i64] [address : i64] [size : i64]) : i64
   (let
     [slot (address-slot address)]
     [start (bit-and address -8)]
-    [source (raw-word! x start)]
+    [temporary?
+      (or
+        (= (array-ref x.obj-kind slot) obj-output)
+        (and (local? x address) (< slot heap-base)))]
+    [source
+      (if temporary?
+        (raw-word! x start)
+        (initial-word! x start))]
     [copy? (has? x.rmask m-input)]
     [sum : i64 0]
     (when
@@ -2400,9 +2614,8 @@
         [_copied : unit (when copy? (set! x.rmask m-input))]
         [before (resolved! x first)]
         [before-mask x.rmask]
-        [raw (raw-word! x word)]
-        [same? (and copy? (has? x.rmask m-input) (= raw first))]
-        [v (resolved! x raw)]
+        [v (word! x word)]
+        [same? (and copy? (= x.rmask before-mask) (= v before))]
         [seen (seen-word x v)]
         (unless
           same?
@@ -2702,7 +2915,9 @@
         (slot-address slot)
         (- (bit-and address -8) offset)))
     (set! (array-ref x.obj-lengths slot) id)
-    (havoc! x address size (+ source offset))
+    (if (< size truth-size)
+      (havoc! x address size (+ source offset))
+      (write! x address 1 (bit-and (generated-word! x (+ source offset)) 1) 255))
     (when
       (= (fact-at x owner 16) counted)
       (let
@@ -2764,7 +2979,11 @@
             x
             address
             (if (has? ty 4294901760)
-              (bit-and (shr ty 16) 65535)
+              (+
+                (bit-and (shr ty 16) 255)
+                (if (has? ty 16777216)
+                  truth-size
+                  0))
               -1)
             id
             (slot-address (+ param-slots i))))))))
@@ -2777,14 +2996,14 @@
 
 ;; A call of the function itself whose result it returns, by value or by a copy
 ;; into the memory for its own result. The compiler turns it into a jump, so it
-;; runs as one in every version, unless an argument points into the frame.
+;; runs as one, unless an argument points into the frame or `recursive?` is set.
 (define (self-tail-call? [x : (&mut Exec)] [f : (& ExecFn)] [pc : i64]) : bool
   (let
     [n (- (array-ref f.code (+ pc 4)) 1)]
     [output (output-parameter f)]
     [next : i64 (array-ref f.code (+ pc 1))]
     [own : i64 0]
-    (when (!= (callee-name! x f pc) f.name) (return false))
+    (when (or x.recursive? (!= (callee-name! x f pc) f.name)) (return false))
     (when
       (>= output 0)
       (set! own (parameter! x f output))
@@ -3442,6 +3661,21 @@
     [log (replace! x.log (ExecLog (words 0) 0 0 0 0))]
     (set! x.log (replace! x.before log))))
 
+;; The calls that can be of the function itself.
+(define (self-calls [f : (& ExecFn)]) : i64
+  (let
+    [pc : i64 0]
+    [count : i64 0]
+    (while (< pc (array-length f.code))
+      (when
+        (= (array-ref f.code pc) op-call)
+        (let
+          [name
+            (array-ref f.code (+ pc (+ 5 (* 2 (array-ref f.code (+ pc 4))))))]
+          (when (or (= name f.name) (= name indirect)) (+= count 1))))
+      (set! pc (array-ref f.code (+ pc 1))))
+    count))
+
 ;; Run both versions on every input. The first difference is the finding.
 (define (check! [x : (&mut Exec)] [before : (& ExecFn)] [after : (& ExecFn)]) : i64
   (let
@@ -3450,6 +3684,10 @@
     (+= x.comparisons 1)
     (set! x.work 0)
     (set! x.limit step-limit)
+    ;; A pass can bring a self call and its return together or apart, and only the
+    ;; form with both together could run as a jump. While the later version has as
+    ;; many such calls, no jump took the place of one.
+    (set! x.recursive? (>= (self-calls after) (self-calls before)))
     (for [seed (iterator.range 0 seed-most)]
       (when (and (>= seed seed-least) (> x.work work-limit)) (break))
       (set! x.seed seed)
@@ -3595,6 +3833,7 @@
   (set! x.bases bases)
   (set! x.fault end-none)
   (set! x.limit step-limit)
+  (set! x.recursive? false)
   (set! x.form-count 0)
   (set! x.callee-count 0)
   ;; A function may have other parameters now; what still holds is noted again.
@@ -3939,11 +4178,16 @@
         (= verdict verdict-alarm)
         ;; What callees do, and which globals are read, is from the bodies the
         ;; program was taken over with. An alarm has to hold for those of now.
-        (set! (array-ref x.forms index) after)
-        (summarize! x)
-        (note-reads! x)
-        (set! after (replace! (array-ref x.forms index) (form-empty)))
-        (set! verdict (check! x (& before) (& after))))
+        (let
+          [first (__tl_make-array ExecCallee x.callee-count)]
+          (for [i (iterator.range 0 x.callee-count)]
+            (set! (array-ref first i) (callee-copy (& (array-ref x.callees i)))))
+          (set! (array-ref x.forms index) after)
+          (summarize! x)
+          (note-reads! x)
+          (set! after (replace! (array-ref x.forms index) (form-empty)))
+          (set! verdict (check! x (& before) (& after)))
+          (set! x.callees first)))
       (when
         (!= verdict verdict-same)
         (imap.insert-ref! (&mut x.partial) name 1))

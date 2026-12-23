@@ -73,7 +73,6 @@ file fixture/vendor/dep/typelisp.pkg
   (version "1")
   (target windows-x86_64)
   (cfg "dep-base")
-  (stdlib-root "roots")
   (profile dev (opt-level 0) (debug false) (backend-mode sse2))
   (profile release (opt-level 1) (debug true) (backend-mode scalar))
   (target-settings linux-x86_64 (cfg "dep-linux"))
@@ -95,7 +94,7 @@ file fixture/vendor/dep/src/lib.tl
 (cfg (all dep-base (not app-base) lint-manifest-probe)
   (defmacro (from-settings [expr : Expr]) : Expr expr))
 end-file
-file fixture/vendor/dep/roots/manifest_dep_root.tl
+file fixture/roots/base/manifest_dep_root.tl
 (define value : i64 3)
 end-file
 

@@ -1171,8 +1171,21 @@
               (if load?
                 (str_cat.str-cat "    " mov " " mem ", " reg "\n")
                 (str_cat.str-cat "    " mov " " reg ", " mem "\n")))]
-          ;; A register-group var or rematerialised value is never float-class.
-          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
+          ;; A folded cell load: each use reads the cell, and the load stores
+          ;; nothing.
+          [(RematLoad name)
+            (if load?
+              (str_cat.str-cat
+                "    "
+                mov
+                " "
+                (compiler-backend-remat-load-operand backend-state name)
+                ", "
+                reg
+                "\n")
+              "")]
+          ;; A register-group var or recomputed value is never float-class.
+          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _)) ""])]
       [(No)
         (let
           [slot : String

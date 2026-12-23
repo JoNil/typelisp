@@ -47,7 +47,7 @@ legacy_dotted_enum|all|-|tests/integration/legacy_dotted_enum_main.tl|42|-|-|leg
 opt2_f32_mandelbrot_loop|all|-,0,2|tests/integration/opt2_f32_mandelbrot_loop.tl|42|-|-|-|-
 write_file_invalid_trap|all|-|tests/integration/write_file_invalid_trap.tl|134|-|-|-|expected-stderr:tl: write-file failed: io: not found: tests/integration/missing-parent-zzz/output.txt\n
 selfhost_argv_oob|all|-|tests/integration/selfhost_argv_oob.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;8;      (panic "tl: argv index out of bounds\n")}: panic: tl: argv index out of bounds\n
-stdin_bytes_negative_trap|all|-|tests/integration/stdin_bytes_negative_trap.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;6;    (panic "tl: stdin failed\n")}: panic: tl: stdin failed\n
+stdin_bytes_negative_trap|all|-|tests/integration/stdin_bytes_negative_trap.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;22;  (when (< count 0) (panic "tl: stdin failed\n"))}: panic: tl: stdin failed\n
 rem_zero_trap|all|-|tests/integration/rem_zero_trap.tl|135|-|-|-|expected-stderr:tl: $SRC:3:5: integer division or remainder error: dividend=1 divisor=0\n
 shl_count_width_trap|all|-,2|tests/integration/shl_count_width_trap.tl|129|-|-|-|expected-stderr:tl: $SRC:3:5: shift count out of range: count=64 width=32\n
 shr_u64_high_count_trap|all|2,-|tests/integration/shr_u64_high_count_trap.tl|129|-|-|-|expected-stderr:tl: $SRC:3:5: shift count out of range: count=18446744073709551615 width=64\n

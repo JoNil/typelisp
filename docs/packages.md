@@ -240,9 +240,14 @@ setting on each node. `--debug` enables debug info.
 Cfgs and stdlib roots are additive. The compiler keeps the first occurrence
 in CLI, target-specific, then package-wide order. Relative manifest paths
 resolve from the declaring manifest directory. Relative CLI paths resolve from
-the invocation directory. When any package in the graph has a stdlib root that
+the invocation directory.
+
+Only the root package chooses the stdlib. Its `stdlib-root` settings and
+`--stdlib-root` apply to every package in the graph. When one of these roots
 overrides a bundled module, the whole graph builds as under
-`--no-prebuilt-stdlib`.
+`--no-prebuilt-stdlib`. A dependency whose manifest sets `stdlib-root`, for any
+target, is an error (E0404). A library may set it to build, check and test
+itself as the root, but no application can then depend on that library.
 
 A `stdlib.<name>` import resolves to one source for the whole load, whatever
 the importer and the import order. The order is the local stdlib tree, then

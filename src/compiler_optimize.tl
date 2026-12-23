@@ -10824,76 +10824,12 @@
 ;; lookup. Existing callers still consume OptLabelSet adapters, but each CFG
 ;; snapshot is indexed once and rebuilt only after block-list-mutating
 ;; optimization passes.
-;; Label id -> dense CFG index, without a hash map. Block labels are interned
-;; ids drawn densely from `compiler-ir-label-count`, so one array indexed by the
-;; label id answers the query directly. A per-build generation stamp makes
-;; "belongs to this CFG" a compare instead of a clear, so a rebuild costs one
-;; counter bump rather than a pass over the table.
-;;
-;; The table holds exactly one build, so it only serves the build itself --
-;; resolving successor labels while the rows are filled. A finished index answers
-;; `opt-cfg-index-id` from its own table instead (see `opt-cfg-index-id-map`),
-;; because a later build stamps over this one and passes routinely query an
-;; index that is no longer the newest.
-;; Packed `(generation_u32 << 32) | slot_u32` (1 cache line/probe, -2 MiB).
-(define opt-cfg-label-slot : (__tl_dyn-array u64)
-  (__tl_make-array u64 1))
-(define opt-cfg-label-generation : i64
-  0)
-
-;; DELIBERATE-RAW (#6620): these globals do not own an arena handle. The table
-;; is process-lifetime storage bound to the IR label arena -- the same
-;; dedicated, never-reset arena the label pool uses -- and outlives every
-;; optimizer scratch rewind. Growing it in the ambient arena instead leaves the
-;; globals pointing into memory a later rewind frees. Keep this family outside
-;; CompilerOptOwnedState unless the IR label pool itself gains a reset owner.
-(define (opt-cfg-label-table-reserve! [count : i64]) : unit
-  (if (<= count (array-length opt-cfg-label-slot))
-    unit
-    (let
-      [size : i64 (array-length opt-cfg-label-slot)]
-      (while (< size count)
-        (set! size (* size 2)))
-      ;; Fresh stamps are 0; keep generation monotonic (>= 1) across resizes.
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle (ir.compiler-ir-label-arena)))
-        (set! opt-cfg-label-slot (__tl_make-array u64 size))))))
-
-(define (opt-cfg-label-table-begin!) : i64
-  (opt-cfg-label-table-reserve! (ir.compiler-ir-label-count-value))
-  (when
-    (>= opt-cfg-label-generation 4294967295)
-    (for [i (iterator.range 0 (array-length opt-cfg-label-slot))]
-      (set! (array-ref opt-cfg-label-slot i) (cast 0 : u64)))
-    (set! opt-cfg-label-generation 0))
-  (+= opt-cfg-label-generation 1)
-  opt-cfg-label-generation)
-
-(define (opt-cfg-label-table-put! [label : i64] [id : i64] [generation : i64]) : unit
-  (unless
-    (or (< label 0) (>= label (array-length opt-cfg-label-slot)))
-    (set!
-      (array-ref opt-cfg-label-slot label)
-      (bit-or
-        (shl (cast generation : u64) 32)
-        (bit-and (cast id : u64) (cast 4294967295 : u64))))))
-
-(define (opt-cfg-label-table-get [label : i64] [generation : i64]) : i64
-  (if (or (< label 0) (>= label (array-length opt-cfg-label-slot)))
-    -1
-    (let
-      [entry : u64 (array-ref opt-cfg-label-slot label)]
-      (if (= (shr entry 32) (cast generation : u64))
-        (cast (bit-and entry (cast 4294967295 : u64)) : i64)
-        -1))))
-
 ;; Which generated-block markers a label's text contains, one row per label.
 ;; Label ids are never reused and their text never changes, so each row is
 ;; computed once, instead of a substring search for every block of every pass
 ;; that asks, inliner trials included: bit 0 says the row is filled, bit k + 1
 ;; that the text contains marker k. DELIBERATE-RAW (#6620): process storage in
-;; the IR label arena, exactly like opt-cfg-label-slot above.
+;; the IR label arena.
 (define opt-label-marker-rows : (__tl_dyn-array i64)
   (__tl_make-array i64 1))
 
@@ -11509,10 +11445,7 @@
     (array-ref index.labels id)
     (ir.compiler-ir-label-none)))
 
-;; Probing this index's own table answers the query whether or not a later build
-;; has stamped over the shared one, so a stale index costs the same as the newest
-;; one. An unknown label lands on an empty slot, which the capacity rule
-;; guarantees exists.
+;; An unknown label lands on an empty slot, guaranteed by the capacity rule.
 (define (opt-cfg-index-id [index : (& index OptCfgIndex)] [label : i64]) : option_i64.Option
   (if (= (array-length index.id-map) 0)
     (None)
@@ -34852,7 +34785,14 @@
 ;; resolve them in order in the enclosing arena just before the tile retires.
 (defenum OptCloneSpan
   (Value i64 i64)
-  (Bounds i64 i64))
+  (Bounds i64 i64)
+  ;; bounds_dom moved the check `src` ahead of checks that ran before it, under
+  ;; the new label `dst`. The `Earlier` rows of `dst` follow.
+  (Widened i64 i64)
+  ;; The next check of the record of the widened check `label`, in program
+  ;; order: the label of the earlier check, and its index minus the index of
+  ;; the widened check.
+  (Earlier i64 i64 i64))
 
 (import (vector.vector OptCloneSpan core) as opt_clone_span_vec)
 
@@ -44198,8 +44138,9 @@
               [next-context (opt-cfg-context-build-tail-only (& next))]
               (Result next next-context true))]))]))
 
-;; A short-circuit boolean lowered as `(if c1 c2 false)` has this late SSA
-;; shape after inlining and scalar cleanup:
+;; Lowering branches straight on the parts of an `if` condition, but a `while`
+;; condition, an inlined predicate and a bool that a loop or a match yields are
+;; still merged by a phi before they are tested:
 ;;
 ;;   left:  %cmp = compare ...; jump merge
 ;;   right: jump merge
@@ -44502,7 +44443,7 @@
   [root : i64]
   [yes : i64]
   [no : i64]) : OptBoolBranchChainRewrite
-  (when (or (= source yes) (= source no)) (return (No)))
+  (when (or (= source yes) (= source no) (= yes no)) (return (No)))
   (match (opt-bool-branch-def defs root)
     [(Some (BinOp _ (And) _ _ _) _) unit]
     [_ (return (No))])
@@ -44553,16 +44494,11 @@
       (let
         [conjs (ir.compiler-ir-instr-builder-to-seq leaves)]
         [preds (opt-bool-branch-chain-preds blocks source conjs.len)]
-        [trues
-          (if (= yes no)
-            preds
-            (opt-label-cons (opt-label-ref preds 0) (Nil)))]
+        [trues (opt-label-cons (opt-label-ref preds 0) (Nil))]
         (unless
           (and
             (opt-bool-branch-target-ok? blocks yes source trues true)
-            (or
-              (= yes no)
-              (opt-bool-branch-target-ok? blocks no source preds true)))
+            (opt-bool-branch-target-ok? blocks no source preds true))
           (return (No)))
         (match blocks
           [(Array seq)
@@ -44652,14 +44588,6 @@
             (- remaining 1)
             cache)
             [(Result final final-frame _) (Result final final-frame true)])]))))
-
-(define (opt-label-union [from : OptLabelSet] [into : OptLabelSet]) : OptLabelSet
-  (match from
-    [(Nil) into]
-    [(Dense _ _)
-      (opt-label-union
-        (opt-label-tail from)
-        (opt-label-add into (opt-label-ref from 0)))]))
 
 (define (opt-bool-branch-phi-input-has-label?
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
@@ -44762,7 +44690,7 @@
   [no : i64]
   [np : OptLabelSet]) : unit
   (opt-bool-branch-repair-target! slots len yes old yp)
-  (unless (= yes no) (opt-bool-branch-repair-target! slots len no old np)))
+  (opt-bool-branch-repair-target! slots len no old np))
 
 ;; A literal decides its jump. A variable must be the adjacent comparison
 ;; so moving the branch here exposes a compare/branch pair to the backend.
@@ -44794,7 +44722,7 @@
   [yes : i64]
   [no : i64]) : OptBoolBranchFuse
   (when
-    (or (= merge yes) (= merge no) (= (cast inputs.len : i64) 0))
+    (or (= merge yes) (= merge no) (= yes no) (= (cast inputs.len : i64) 0))
     (return (No)))
   (let
     [preds (opt-cfg-index-predecessors index merge)]
@@ -44836,23 +44764,17 @@
                     (set! falses (opt-label-cons pred falses))]
                   [_ (return (No))])])])))
     (let
-      [yes-preds : OptLabelSet
-        (if (= yes no)
-          (opt-label-union trues falses)
-          trues)]
       [allow-phis? : bool (or (not compare?) (= (cast inputs.len : i64) 1))]
       (unless
         (and
-          (opt-bool-branch-target-ok? blocks yes branch yes-preds allow-phis?)
-          (or
-            (= yes no)
-            (opt-bool-branch-target-ok? blocks no branch falses allow-phis?)))
+          (opt-bool-branch-target-ok? blocks yes branch trues allow-phis?)
+          (opt-bool-branch-target-ok? blocks no branch falses allow-phis?))
         (return (No)))
       (Some
         (ir.clone-compiler-ir-phi-input-seq inputs)
         branch
         yes
-        yes-preds
+        trues
         no
         falses
         allow-phis?))))
@@ -44897,13 +44819,22 @@
           (Array seq)])]))
 
 ;; A merge phi and the branch that consumes it do not have to share a block. The
-;; front end routinely emits the boolean merge and the `if` it feeds as two
-;; blocks -- the phi block falls through into a merge block that holds nothing
-;; but the branch -- and longer runs of fallthrough appear where nested merges
-;; land on the same join. In the emitted assembly that reads as two labels in a
-;; row followed by `test %r,%r; jcc`, with the phi's constants materialized by
-;; the predecessors: exactly the sequence this pass exists to delete, rejected
-;; only because the branch sat one block further on.
+;; inliner starts and ends an inlined body with a block of its own, so they are
+;; split wherever such a boundary falls between them:
+;;
+;;   if_merge:   %c = phi [%a, then], [%b, else]; jump entry     a predicate's
+;;   entry:      branch %c, yes, no                  value tested by a callee
+;;
+;;   while_exit: %c = phi [true, hit], [false, done]; jump cont  a loop's result
+;;   cont:       branch %c, yes, no                  tested by the caller
+;;
+;; No other pass takes these. `opt-cfg-merge-absorbable-head?` refuses a block
+;; that holds only a branch, because merging it brings no compare next to its
+;; reader. The jump threader follows literal inputs only from a phi in the
+;; block that branches, so it misses those of the `while` result, and it never
+;; takes a merge of two comparisons. What is left is a bool materialized by the
+;; predecessors and tested again, `setcc; movzbl; test; jcc` for the first form
+;; (tests/codegen/asm-shape.d/bool-branch-split.cases).
 ;;
 ;; Those sites are the same rewrite. What the fuser needs is the branch's
 ;; condition and successors, and that the whole run from the phi block to the
@@ -60201,9 +60132,9 @@
 ;; This peephole reorders each block before the fact walk: the run's
 ;; minimum-offset and maximum-offset checks move to the run's FIRST check
 ;; position, together with the index and length arithmetic they read. Nothing
-;; is deleted here and no instruction, var, or label is created -- the two checks are the
-;; run's own instructions with their own ok-labels -- and the fact walk then
-;; retires the rest.
+;; is deleted here and no instruction or var is created -- the two checks are the
+;; run's own instructions, under a new ok-label if they need a record (3) -- and
+;; the fact walk then retires the rest.
 ;;
 ;; THE SEMANTIC RULE, exactly. Reordering can only move a trap EARLIER, so it
 ;; must preserve (1) which runs trap at all and (2) every observable effect a
@@ -60225,15 +60156,22 @@
 ;; retired only where the brackets prove exactly what it proved. No store, no
 ;; call, no print, and no second trap site ever moves.
 ;;
-;; What is NOT preserved is WHICH failing index the abort reports: a run that
-;; would have aborted at `base + 2` now aborts at whichever bracket fails. The
-;; abort is the same runtime call at the same point in the observable-effect
-;; sequence; only the located variant's (index, length) pair and source span
-;; differ, and no execution can observe those without aborting.
+;; (3) The abort names the first access that fails in program order (SPEC, "Safe
+;; code"), and a bracket now runs before members it used to follow. So a bracket
+;; gets a new success label and a RECORD: the members that ran before it, in
+;; program order, each as its own label and its index minus the bracket's
+;; (`OptCloneSpan.Earlier`). The record goes with the label into the source-span
+;; table, and the bracket's abort stub reruns those checks before its own
+;; (`emit-earlier-checks!`), out of line, so the hot path pays nothing. All
+;; members compare `base + literal` with one length, so the stub needs nothing
+;; but the index and length it already reports. The second bracket leaves out
+;; the first, which has passed by then. A member that carries a record from an
+;; earlier widening brings the checks in it along.
 (defenum OptBoundsDomRun
   (No)
-  ;; first check position, minimum-offset position, maximum-offset position
-  (Some i64 i64 i64))
+  ;; first check position, minimum-offset position, maximum-offset position,
+  ;; and the success labels the two checks take
+  (Some i64 i64 i64 i64 i64))
 
 ;; Positions in this block that must move ahead of the run for a check to be
 ;; evaluated there: an operand's defining Add/Sub/Cast/Mov chain, ascending, -1
@@ -60338,13 +60276,193 @@
           (opt-bounds-dom-move-chain instrs first (& len) 3)))]
     [_ false]))
 
+;; The rows [lo, hi) of `edits` that hold the record of the check `label`, where
+;; only the first `below` rows count. A clone has the record of its original.
+(defenum OptBoundsDomRecord
+  (Rows i64 i64))
+
+(define (opt-bounds-dom-record-rows
+  [edits : (& OptCloneSpans)]
+  [label : i64]
+  [below : i64]) : OptBoundsDomRecord
+  (let
+    [at : i64 below]
+    [want : i64 label]
+    (while (> at 0)
+      (-= at 1)
+      (match (& (array-ref edits.rows.slots at))
+        [(Earlier owner _ _)
+          (when
+            (= owner want)
+            (let
+              [lo : i64 at]
+              (while (and
+                (> lo 0)
+                (match (& (array-ref edits.rows.slots (- lo 1)))
+                  [(Earlier other _ _) (= other want)]
+                  [_ false]))
+                (-= lo 1))
+              (return (Rows lo (+ at 1)))))]
+        [(Bounds src dst) (when (= dst want) (set! want src))]
+        [_ unit]))
+    (Rows 0 0)))
+
+;; Add the check `label`, whose index is the bracket's plus `offset`, to the
+;; record of `owner` that starts at row `from`, unless a check of the same index
+;; is there already. False when the abort stub cannot form the offsets: they and
+;; their differences must fit an address displacement.
+(define (opt-bounds-dom-record-add!
+  [edits : (&mut OptCloneSpans)]
+  [from : i64]
+  [owner : i64]
+  [label : i64]
+  [offset : i64]) : bool
+  (when (or (> offset 1073741823) (< offset -1073741824)) (return false))
+  (for [at (iterator.range from edits.rows.len)]
+    (match (& (array-ref edits.rows.slots at))
+      [(Earlier _ _ other) (when (= other offset) (return true))]
+      [_ unit]))
+  (opt_clone_span_vec.push-ref! (&mut edits.rows) (Earlier owner label offset))
+  true)
+
+(define (opt-bounds-dom-record-add-all!
+  [edits : (&mut OptCloneSpans)]
+  [from : i64]
+  [owner : i64]
+  [label : i64]
+  [offset : i64]
+  [passed : i64]
+  [lost : (&mut i64)]) : bool
+  (match (opt-bounds-dom-record-rows edits label from)
+    [(Rows lo hi)
+      (+= (deref lost) (- (ir.compiler-ir-widened-label-count label) (- hi lo)))
+      (for [at (iterator.range lo hi)]
+        (let
+          [check : i64 -1]
+          [delta : i64 0]
+          (match (& (array-ref edits.rows.slots at))
+            [(Earlier _ earlier distance)
+              (set! check earlier)
+              (set! delta distance)]
+            [_ unit])
+          (when
+            (and
+              (!= (+ offset delta) passed)
+              (not
+                (opt-bounds-dom-record-add!
+                  edits
+                  from
+                  owner
+                  check
+                  (+ offset delta))))
+            (return false))))
+      true]))
+
+;; Record the checks that run before the bracket at `pos` of the run that starts
+;; at `first`, and return the bracket's success label: a new one if there are
+;; any. `passed` is the position of the other bracket if it comes first, else
+;; -1. Returns -1 when the record cannot be kept.
+;;
+;; The label counts the entries, and also the ones an earlier record should have
+;; had and has not, so the emitter stops on it. This is no error yet: the
+;; inliner prices bodies whose earlier rounds left no rows, and emits none.
+(define (opt-bounds-dom-record!
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [first : i64]
+  [pos : i64]
+  [passed : i64]) : i64
+  (let
+    [label : i64 (opt-bounds-dom-check-label instrs pos)]
+    [lost : i64 0]
+    [offset : i64 (opt-bounds-dom-check-offset blocks env instrs pos)]
+    ;; A check that had a record keeps one, so its label still tells the truth.
+    [skip : i64
+      (if (or (< passed 0) (> (ir.compiler-ir-widened-label-count label) 0))
+        -9223372036854775808
+        (- (opt-bounds-dom-check-offset blocks env instrs passed) offset))]
+    [mark : i64 edits.rows.len]
+    [_widened : unit
+      (opt_clone_span_vec.push-ref! (&mut edits.rows) (Widened label -1))]
+    [from : i64 edits.rows.len]
+    [ok? : bool true]
+    (for [at (iterator.range first (+ pos 1))]
+      (match (ir.compiler-ir-instr-seq-borrow instrs at)
+        [(BoundsCheck _ _ check)
+          (let
+            [delta : i64
+              (- (opt-bounds-dom-check-offset blocks env instrs at) offset)]
+            (set!
+              ok?
+              (and
+                ok?
+                (opt-bounds-dom-record-add-all!
+                  edits
+                  from
+                  -1
+                  check
+                  delta
+                  skip
+                  (&mut lost))
+                (or
+                  (= at pos)
+                  (= delta skip)
+                  (opt-bounds-dom-record-add! edits from -1 check delta)))))]
+        [_ unit]))
+    (cond
+      [(and ok? (> edits.rows.len from))
+        (let
+          [owner : i64
+            (ir.compiler-ir-widened-label
+              label
+              (+ (- edits.rows.len from) lost))]
+          (set! (array-ref edits.rows.slots mark) (Widened label owner))
+          (for [at (iterator.range from edits.rows.len)]
+            (match (array-ref edits.rows.slots at)
+              [(Earlier _ check distance)
+                (set!
+                  (array-ref edits.rows.slots at)
+                  (Earlier owner check distance))]
+              [_ unit]))
+          owner)]
+      [else
+        (set! edits.rows.len mark)
+        (if ok?
+          label
+          -1)])))
+
+(define (opt-bounds-dom-check-label
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [pos : i64]) : i64
+  (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+    [(BoundsCheck _ _ label) label]
+    [_ -1]))
+
+;; The literal part of the index of the check at `pos`.
+(define (opt-bounds-dom-check-offset
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [pos : i64]) : i64
+  (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+    [(BoundsCheck index _ _)
+      (opt-bounds-dom-term
+        blocks
+        env
+        (& (opt-bounds-dom-canon blocks env (& index)))).offset]
+    [_ 0]))
+
 ;; The run headed by the check at `start`: its members are the later checks of
 ;; the same (base, length) reached without crossing a barrier. Answers `Some`
 ;; only for a run of three or more whose brackets are not already its first two
-;; checks and whose index and length arithmetic can move.
+;; checks, whose index and length arithmetic can move, and whose brackets' records
+;; can be kept: they are then in `edits`.
 (define (opt-bounds-dom-run-from
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [start : i64]) : OptBoundsDomRun
   (match (ir.compiler-ir-instr-seq-borrow instrs start)
@@ -60410,16 +60528,48 @@
           [(and (= max-pos start) (= min-pos second-pos)) (No)]
           [(not (opt-bounds-dom-check-movable? instrs start min-pos)) (No)]
           [(not (opt-bounds-dom-check-movable? instrs start max-pos)) (No)]
-          [else (Some start min-pos max-pos)]))]
+          [else
+            (let
+              [mark : i64 edits.rows.len]
+              [low? : bool (< min-pos max-pos)]
+              [min-label : i64
+                (opt-bounds-dom-record!
+                  blocks
+                  env
+                  edits
+                  instrs
+                  start
+                  min-pos
+                  (if low?
+                    -1
+                    max-pos))]
+              [max-label : i64
+                (opt-bounds-dom-record!
+                  blocks
+                  env
+                  edits
+                  instrs
+                  start
+                  max-pos
+                  (if low?
+                    min-pos
+                    -1))]
+              (if (or (< min-label 0) (< max-label 0))
+                (begin
+                  (set! edits.rows.len mark)
+                  (No))
+                (Some start min-pos max-pos min-label max-label)))]))]
     [_ (No)]))
 
 (define (opt-bounds-dom-run-scan
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptBoundsDomRun
   (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (opt-bounds-dom-run-from blocks env instrs pos)
-      [(Some first min-pos max-pos) (return (Some first min-pos max-pos))]
+    (match (opt-bounds-dom-run-from blocks env edits instrs pos)
+      [(Some first min-pos max-pos min-label max-label)
+        (return (Some first min-pos max-pos min-label max-label))]
       [(No) unit]))
   (No))
 
@@ -60445,6 +60595,8 @@
   [first : i64]
   [min-pos : i64]
   [max-pos : i64]
+  [min-label : i64]
+  [max-label : i64]
   [moved : (& (__tl_dyn-array bool))]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -60462,22 +60614,24 @@
           (ir.clone-compiler-ir-instr
             (ir.compiler-ir-instr-seq-borrow instrs pos)))
         unit))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.clone-compiler-ir-instr
-        (ir.compiler-ir-instr-seq-borrow
+    (for [turn (iterator.range 0 2)]
+      (let
+        [min? : bool (= (= turn 0) (< min-pos max-pos))]
+        (match (ir.compiler-ir-instr-seq-borrow
           instrs
-          (if (< min-pos max-pos)
+          (if min?
             min-pos
-            max-pos))))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.clone-compiler-ir-instr
-        (ir.compiler-ir-instr-seq-borrow
-          instrs
-          (if (< min-pos max-pos)
-            max-pos
-            min-pos))))
+            max-pos))
+          [(BoundsCheck index length _)
+            (ir.compiler-ir-instr-builder-push!
+              (&mut builder)
+              (BoundsCheck
+                index
+                length
+                (if min?
+                  min-label
+                  max-label)))]
+          [_ unit])))
     (for [pos (iterator.range first count)]
       (if (or (array-ref moved pos) (= pos min-pos) (= pos max-pos))
         unit
@@ -60506,7 +60660,9 @@
   [instrs : (& ir.CompilerIrInstrSeq)]
   [first : i64]
   [min-pos : i64]
-  [max-pos : i64]) : ir.CompilerIrInstrSeq
+  [max-pos : i64]
+  [min-label : i64]
+  [max-label : i64]) : ir.CompilerIrInstrSeq
   (let
     [moved : (__tl_dyn-array bool)
       (__tl_make-array bool (ir.compiler-ir-instr-seq-count instrs))]
@@ -60514,7 +60670,14 @@
       (opt-bounds-dom-widen-mark-check! instrs first min-pos (&mut moved))]
     [_mark-max : unit
       (opt-bounds-dom-widen-mark-check! instrs first max-pos (&mut moved))]
-    (opt-bounds-dom-widen-rebuild instrs first min-pos max-pos (& moved))))
+    (opt-bounds-dom-widen-rebuild
+      instrs
+      first
+      min-pos
+      max-pos
+      min-label
+      max-label
+      (& moved))))
 
 ;; Widen every run of this block, one rewrite at a time. `fuel` bounds the
 ;; rewrites; each one leaves its run bracketed at the front, which the scan then
@@ -60522,17 +60685,29 @@
 (define (opt-bounds-dom-widen-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut OptCloneSpans)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [fuel : i64]) : OptMaybeInstrSeq
   (if (<= fuel 0)
     (No)
-    (match (opt-bounds-dom-run-scan blocks env instrs)
+    (match (opt-bounds-dom-run-scan blocks env edits instrs)
       [(No) (No)]
-      [(Some first min-pos max-pos)
+      [(Some first min-pos max-pos min-label max-label)
         (let
           [next : ir.CompilerIrInstrSeq
-            (opt-bounds-dom-widen-run instrs first min-pos max-pos)]
-          (match (opt-bounds-dom-widen-instrs blocks env (& next) (- fuel 1))
+            (opt-bounds-dom-widen-run
+              instrs
+              first
+              min-pos
+              max-pos
+              min-label
+              max-label)]
+          (match (opt-bounds-dom-widen-instrs
+            blocks
+            env
+            edits
+            (& next)
+            (- fuel 1))
             [(Some final) (Some final)]
             [(No) (Some next)]))])))
 
@@ -62510,6 +62685,7 @@
 (define (opt-bounds-dom-rewrite-id-body
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut edits OptCloneSpans)]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
   [len-eq : (& len-eq (OptLenEqUse cells))]
@@ -62577,6 +62753,7 @@
           (opt-bounds-dom-rewrite-id
             blocks
             env
+            edits
             children
             slice-lengths
             len-eq
@@ -62592,6 +62769,7 @@
 (define (opt-bounds-dom-rewrite-id
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
+  [edits : (&mut edits OptCloneSpans)]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
   [len-eq : (& len-eq (OptLenEqUse cells))]
@@ -62615,11 +62793,17 @@
                 (let
                   [facts-mark : i64 facts.len]
                   [cmp-mark : i64 cmp-facts.len]
-                  (match (opt-bounds-dom-widen-instrs blocks env raw-instrs 4)
+                  (match (opt-bounds-dom-widen-instrs
+                    blocks
+                    env
+                    edits
+                    raw-instrs
+                    4)
                     [(Some widened)
                       (match (opt-bounds-dom-rewrite-id-body
                         blocks
                         env
+                        edits
                         children
                         slice-lengths
                         len-eq
@@ -62645,6 +62829,7 @@
                       (match (opt-bounds-dom-rewrite-id-body
                         blocks
                         env
+                        edits
                         children
                         slice-lengths
                         len-eq
@@ -62760,6 +62945,7 @@
   [blocks : ir.CompilerIrBlockList]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : ir.CompilerIrBlockList
   (match (opt-bounds-dom-blocks-with-borrowed-context
+    (&mut (opt-clone-spans-empty))
     type-segment-bases
     context
     params
@@ -63046,6 +63232,7 @@
   (Some ir.CompilerIrBlockList i64))
 
 (define (opt-bounds-dom-blocks-with-borrowed-context-inner
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (&mut context OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -63124,6 +63311,7 @@
             (opt-bounds-dom-rewrite-id
               (& blocks)
               (& env)
+              edits
               (& children)
               (& slice-lengths)
               len-eq
@@ -63141,6 +63329,7 @@
       (OptMaybeBoundsDomResult.No blocks))))
 
 (define (opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (&mut context OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -63155,6 +63344,7 @@
   (match reused
     [(OptMaybeGvnAnalysis.Some sources length-header)
       (opt-bounds-dom-blocks-with-borrowed-context-inner
+        edits
         type-segment-bases
         context
         params
@@ -63178,6 +63368,7 @@
             frame
             representations)]
         (opt-bounds-dom-blocks-with-borrowed-context-inner
+          edits
           type-segment-bases
           context
           params
@@ -63191,6 +63382,7 @@
           representations))]))
 
 (define (opt-bounds-dom-blocks-with-borrowed-context
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [context : (&mut context OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
@@ -63201,6 +63393,7 @@
   [blocks : ir.CompilerIrBlockList]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : OptMaybeBoundsDomResult
   (opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+    edits
     type-segment-bases
     context
     params
@@ -63231,6 +63424,7 @@
 ;; The sweep runs only where it can do something: with no families, or in a
 ;; function that may itself reset one, `on?` is false and nothing happens.
 (define (opt-len-eq-late-sweep-verified
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [cells : (& OptGlobalCellSummary)]
   [use-args? : bool]
@@ -63259,6 +63453,7 @@
             [taken : ir.CompilerIrBlockList
               (opt-function-take-blocks! (&mut func))]
             (match (opt-bounds-dom-blocks-with-borrowed-context
+              edits
               type-segment-bases
               context
               (opt-function-params (& func))
@@ -69170,7 +69365,28 @@
             (ir.compiler-source-spans-transfer!
               spans
               (Bounds sym src)
-              (Bounds sym dst))])))))
+              (Bounds sym dst))]
+          ;; Its own record, if it had one, is part of the new one.
+          [(Widened src dst)
+            (ir.compiler-source-spans-transfer-location!
+              spans
+              (Bounds sym src)
+              (Bounds sym dst))]
+          [(Earlier label check offset)
+            (let
+              [location : ir.CompilerMaybeSourceLocation
+                (ir.compiler-source-spans-lookup-bounds-location
+                  spans
+                  sym
+                  check)]
+              (set!
+                (deref spans)
+                (ir.compiler-source-spans-insert-earlier
+                  (replace! (deref spans) (ir.compiler-source-spans-empty))
+                  sym
+                  label
+                  offset
+                  location)))])))))
 
 (define (opt-clone-bounds-label!
   [edits : (&mut OptCloneSpans)]
@@ -100125,6 +100341,7 @@
     s))
 
 (define (opt-round-stage-2
+  [edits : (&mut edits OptCloneSpans)]
   [summaries : (& OptProgramSummaries)]
   [size-opt? : bool]
   [s : OptPassState]
@@ -100201,6 +100418,7 @@
             (match (opt-pass-with-ctx-mut
               s
               (opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+                edits
                 type-segment-bases
                 ctx
                 (opt-pass-params s)
@@ -100587,6 +100805,7 @@
                       (let
                         [next-func : ir.CompilerIrFunction
                           (opt-len-eq-late-sweep-verified
+                            edits
                             type-segment-bases
                             (& summaries.global-cell)
                             false
@@ -100605,6 +100824,7 @@
                         [le-empty : OptCfgContext (opt-cfg-context-empty)]
                         [next-func : ir.CompilerIrFunction
                           (opt-len-eq-late-sweep-verified
+                            edits
                             type-segment-bases
                             (& summaries.global-cell)
                             false
@@ -101052,7 +101272,7 @@
         round-idx
         s
         representations)]
-    [s (opt-round-stage-2 summaries sz? s representations)]
+    [s (opt-round-stage-2 (&mut edits) summaries sz? s representations)]
     [s
       (opt-round-stage-3 (&mut edits) summaries sz? round-idx s representations)]
     (opt-round-stage-4 (&mut edits) summaries sz? round-idx s)))
@@ -101190,6 +101410,7 @@
 ;; the CFG context and the sweep itself are built only where a fact can
 ;; actually decide something.
 (define (opt-arg-global-final-sweep
+  [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
   [summaries : (& OptProgramSummaries)]
   [cache : (&mut OptUseCache)]
@@ -101208,6 +101429,7 @@
             [ctx : OptCfgContext
               (opt-cfg-context-build-with-mode blocks tail-only?)]
             (opt-len-eq-late-sweep-verified
+              edits
               type-segment-bases
               (& summaries.global-cell)
               true
@@ -102180,6 +102402,7 @@
           0
           s
           (opt-arg-global-final-sweep
+            edits
             type-segment-bases
             summaries
             (&mut s.uses)
@@ -102980,7 +103203,13 @@
                       ri
                       s
                       representations)]
-                  [2 (opt-round-stage-2 sum t.size-opt? s representations)]
+                  [2
+                    (opt-round-stage-2
+                      (&mut t.edits)
+                      sum
+                      t.size-opt?
+                      s
+                      representations)]
                   [3
                     (opt-round-stage-3
                       (&mut t.edits)
@@ -103874,7 +104103,7 @@
   [cyclic? : bool]) : OptInlineDepths
   (if (or
     (< (ir.compiler-ir-block-list-count blocks) 2)
-    (and (not cyclic?) (opt-inline-tiny-predicate-acyclic? blocks)))
+    (and (not cyclic?) (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
     (Flat)
     ;; Rewrites reorder blocks. Use the allocator's natural loops, with
     ;; exactly one depth per block in the same dense sequence.
@@ -106641,106 +106870,121 @@
             (opt-inline-tiny-predicate-instrs-ok-from? (& instrs))
             (opt-inline-tiny-predicate-blocks-ok? rest))])]))
 
-(define (opt-inline-tiny-predicate-forward-successors?
-  [index : (& index OptCfgIndex)]
-  [source-id : i64]
-  [succs : OptLabelSet]) : bool
-  (match succs
-    [(Nil) true]
-    [(Dense _ _)
-      (match (opt-cfg-index-id index (opt-label-ref succs 0))
-        [(Some target-id)
-          (and
-            (> target-id source-id)
-            (opt-inline-tiny-predicate-forward-successors?
-              index
-              source-id
-              (opt-label-tail succs)))]
-        [(None) false])]))
-
-(define (opt-inline-tiny-predicate-forward-edges-from?
-  [index : (& index OptCfgIndex)]
-  [count : i64]) : bool
-  (for [id (iterator.range 0 count)]
-    (unless
-      (opt-inline-tiny-predicate-forward-successors?
-        index
-        id
-        (opt-cfg-index-successors index (opt-cfg-index-label index id)))
-      (return false)))
-  true)
-
-;; The inliner only needs to know whether every resolved successor is
-;; forward in block order. A fallthrough always is when labels are unique.
-;; Check explicit edges against the same temporary label table that a full
-;; CFG build uses, without constructing predecessor rows or traversing RPO.
-(define (opt-inline-forward-label?
-  [generation : i64]
-  [source : i64]
-  [label : i64]) : bool
+;; On malformed IR, each occurrence uses the first definition's successors.
+;; Checking that row at the last occurrence is the strongest constraint and
+;; visits even a large, repeated switch row only once.
+(define (opt-inline-cfg-forward-edges? [blocks : (& ir.CompilerIrBlockList)]) : bool
   (let
-    [target : i64 (opt-cfg-label-table-get label generation)]
-    (or (< target 0) (> target source))))
+    [index (opt-cfg-index-build blocks)]
+    [count (opt-cfg-index-block-count (& index))]
+    [seen (__tl_make-array bool count)]
+    (for [offset (iterator.range 0 count)]
+      (let
+        [source (- (- count 1) offset)]
+        (match (opt-cfg-index-id (& index) (array-ref index.labels source))
+          [(None) unit]
+          [(Some row)
+            (when (array-ref seen row) (continue))
+            (set! (array-ref seen row) true)
+            (for [edge
+              (iterator.range
+                (opt-i32-at index.succs.offsets row)
+                (opt-i32-at index.succs.offsets (+ row 1)))]
+              (when
+                (<= (opt-i32-at index.succs.edges edge) source)
+                (return false)))])))
+    true))
+
+;; Insert each source before scanning its edges. A seen target is then a
+;; self-edge or a back edge. Unresolved targets, like forward ones, are
+;; absent. Structure checks use the same set after inserting every block.
+(defstruct OptInlineLabels
+  (slots (__tl_dyn-array i64))
+  (limit i64))
+
+(define (opt-inline-labels [count : i64]) : OptInlineLabels
+  (OptInlineLabels
+    (__tl_make-array i64 (opt-cfg-index-id-map-capacity count))
+    (ir.compiler-ir-label-count-value)))
+
+;; Same hash and half-full bound as the CFG index. The set needs only
+;; label + 1 (zero is empty). Return the vacant slot or -1 for a hit.
+(define (opt-inline-label-vacancy [labels : (& OptInlineLabels)] [label : i64]) : i64
+  (let
+    [mask (- (array-length labels.slots) 1)]
+    [slot (ir.compiler-ir-label-id-slot label mask)]
+    (while true
+      (let
+        [entry (array-ref labels.slots slot)]
+        (when (= entry 0) (return slot))
+        (when (= entry (+ label 1)) (return -1))
+        (set! slot (bit-and (+ slot 1) mask))))
+    -1))
+
+(define (opt-inline-label-seen? [labels : (& OptInlineLabels)] [label : i64]) : bool
+  (< (opt-inline-label-vacancy labels label) 0))
+
+(define (opt-inline-add-label!
+  [labels : (&mut OptInlineLabels)]
+  [label : i64]
+  [ignore-invalid? : bool]) : bool
+  ;; Synthetic labels may use the spare slots of the power-of-two domain.
+  ;; Structure ignores invalid definitions. Forward checks need CFG fallback.
+  (when
+    (>= label labels.limit)
+    (set! labels.limit (opt_i64_i64_map.round-capacity labels.limit)))
+  (when (or (< label 0) (>= label labels.limit)) (return ignore-invalid?))
+  (let
+    [slot (opt-inline-label-vacancy labels label)]
+    (when (< slot 0) (return false))
+    (set! (array-ref labels.slots slot) (+ label 1))
+    true))
 
 (define (opt-inline-forward-instrs?
-  [generation : i64]
-  [source : i64]
+  [labels : (& OptInlineLabels)]
   [instrs : (& ir.CompilerIrInstrSeq)]) : bool
   (for [i (iterator.range 0 instrs.len)]
     (match (ir.compiler-ir-instr-seq-borrow instrs i)
-      [(Jump label)
-        (unless
-          (opt-inline-forward-label? generation source label)
-          (return false))]
+      [(Jump label) (when (opt-inline-label-seen? labels label) (return false))]
       [(or (Branch _ yes no) (TotalEnumBranch _ yes no))
-        (unless
-          (and
-            (opt-inline-forward-label? generation source yes)
-            (opt-inline-forward-label? generation source no))
+        (when
+          (or
+            (opt-inline-label-seen? labels yes)
+            (opt-inline-label-seen? labels no))
           (return false))]
       [(or (Switch _ _ cases default-label _)
            (TotalEnumSwitch _ _ cases default-label _))
-        (unless
-          (opt-inline-forward-label? generation source default-label)
-          (return false))
+        (when (opt-inline-label-seen? labels default-label) (return false))
         (for [ci (iterator.range 0 cases.len)]
           (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
             [(Case _ label)
-              (unless
-                (opt-inline-forward-label? generation source label)
-                (return false))]))]
+              (when (opt-inline-label-seen? labels label) (return false))]))]
       [_ unit]))
   true)
 
-(define (opt-inline-tiny-predicate-acyclic?
+;; The census also asks before per-caller scratch exists. Only the boolean
+;; escapes this walk, including the first-occurrence CFG on malformed IR.
+(define (opt-inline-tiny-predicate-acyclic-reclaiming?
   [blocks : (& ir.CompilerIrBlockList)]) : bool
-  (match blocks
-    [(Array seq)
-      (let
-        [generation : i64 (opt-cfg-label-table-begin!)]
-        (for [id (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-borrow seq id)
-            [(Block label _)
-              ;; Use the index's first-occurrence semantics on malformed IR.
-              (when
-                (or
-                  (< label 0)
-                  (>= label (array-length opt-cfg-label-slot))
-                  (>= (opt-cfg-label-table-get label generation) 0))
-                (let
-                  [index : OptCfgIndex (opt-cfg-index-build blocks)]
-                  (return
-                    (opt-inline-tiny-predicate-forward-edges-from?
-                      (& index)
-                      seq.len))))
-              (opt-cfg-label-table-put! label id generation)]))
-        (for [id (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-borrow seq id)
-            [(Block _ instrs)
-              (unless
-                (opt-inline-forward-instrs? generation id instrs)
-                (return false))]))
-        true)]))
+  (let
+    [mark (arena.mark)]
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [labels (opt-inline-labels (length view))]
+    [ok true]
+    (for [block view]
+      (match block
+        [(Block label instrs)
+          (unless
+            (opt-inline-add-label! (&mut labels) label false)
+            (set! ok (opt-inline-cfg-forward-edges? blocks))
+            (break))
+          (unless
+            (opt-inline-forward-instrs? (& labels) instrs)
+            (set! ok false)
+            (break))]))
+    (unsafe
+      (arena.rewind mark))
+    ok))
 
 (define (opt-inline-tiny-predicate-callee?
   [callee : (& ir.CompilerIrFunction)]
@@ -107773,7 +108017,7 @@
   (unless
     facts.ready?
     (unless
-      (opt-inline-tiny-predicate-acyclic? caller-blocks)
+      (opt-inline-tiny-predicate-acyclic-reclaiming? caller-blocks)
       (let
         [natural-loops (opt-cfg-natural-loops caller-blocks)]
         (when
@@ -109930,10 +110174,9 @@
 ;; every two-arm loser is loop-bearing anyway. The arm count is published for
 ;; the census (`arms=` on the trace line) and read by nothing.
 ;;
-;; The clause is the callee summary's `acyclic?`
-;; (opt-inline-tiny-predicate-acyclic-reclaiming?, taken once per callee by the
-;; census), read where opt-inline-static-plan-call! settles the site's position
-;; class: a dispatch position over a cyclic callee falls back to none.
+;; The static plan reads the callee summary's `acyclic?` when it settles the
+;; site's position class: a dispatch position over a cyclic callee falls back
+;; to none.
 ;;
 ;; THE CALLER CLAUSE, asked ONLY of the two new readings. A true entry site
 ;; keeps the admission it has today, caller shape and all.
@@ -110546,15 +110789,12 @@
   (branch-mask i64)
   (arith-mask i64)
   (str-mask i64)
-  (label-gen i64)
-  (block-id i64)
+  (labels OptInlineLabels)
   (acyclic? bool))
 
 (define (opt-inline-fwd-note! [acc : (&mut OptInlineSummaryAccum)] [lbl : i64]) : unit
   (when
-    (and
-      acc.acyclic?
-      (not (opt-inline-forward-label? acc.label-gen acc.block-id lbl)))
+    (and acc.acyclic? (opt-inline-label-seen? (& acc.labels) lbl))
     (set! acc.acyclic? false)))
 
 (define (opt-inline-summary-scan-instr!
@@ -110706,8 +110946,7 @@
         [str-param-types : i64 0]
         [branch-chain? : bool true]
         [block-count : i64 (ir.compiler-ir-block-list-count blocks)]
-        [label-gen : i64 (opt-cfg-label-table-begin!)]
-        [label-table-ok? : bool true]
+        [fallback? false]
         (for [pi (iterator.range 0 (opt-inline-cost-min np 62))]
           (match (ir.compiler-ir-param-seq-borrow params pi)
             [(Param _ ty _)
@@ -110736,30 +110975,26 @@
               0
               0
               0
-              label-gen
-              0
+              (opt-inline-labels block-count)
               true)]
           (match blocks
             [(Array seq)
               (for [bi (iterator.range 0 block-count)]
                 (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block label _)
-                    (if (or
-                      (< label 0)
-                      (>= label (array-length opt-cfg-label-slot))
-                      (>= (opt-cfg-label-table-get label label-gen) 0))
-                      (begin
-                        (set! label-table-ok? false)
-                        (set! acc.acyclic? false)
-                        (break))
-                      (opt-cfg-label-table-put! label bi label-gen))]))
-              (for [bi (iterator.range 0 block-count)]
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block _ iseq)
+                  [(Block label iseq)
                     (let
                       [icount : i64 (ir.compiler-ir-instr-seq-count iseq)]
                       (set! acc.block-cost 0)
-                      (set! acc.block-id bi)
+                      (when
+                        (and
+                          acc.acyclic?
+                          (not
+                            (opt-inline-add-label!
+                              (&mut acc.labels)
+                              label
+                              false)))
+                        (set! fallback? true)
+                        (set! acc.acyclic? false))
                       (for [ii (iterator.range 0 icount)]
                         (opt-inline-summary-scan-instr!
                           (&mut acc)
@@ -110795,9 +111030,9 @@
                     (<= acc.instr-count 40)
                     (not acc.self-recursive?))))]
             [acyclic? : bool
-              (if label-table-ok?
-                acc.acyclic?
-                (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))]
+              (if fallback?
+                (opt-inline-cfg-forward-edges? blocks)
+                acc.acyclic?)]
             [max-loop-depth : i64 0]
             [loop-count : i64 0]
             [loop-instrs : i64
@@ -112629,7 +112864,7 @@
   (and
     (> facts.site.generation 1)
     (opt-inline-bounds-loop-site-in-loop? facts caller-blocks)
-    (not (opt-inline-tiny-predicate-acyclic? blocks))))
+    (not (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))))
 
 ;; --- what the BANDS decided --------------------------------------------------
 ;;
@@ -114275,11 +114510,9 @@
             [entry (& (array-ref instructions.slots index))]
             (set!
               out
-              (ir.compiler-source-spans-insert-instr-entry-located
+              (ir.compiler-source-spans-append-instr-entry
                 out
-                (ir.compiler-source-spans-instr-entry-key entry)
-                entry.path-id
-                (ir.clone-ast-source-span (& entry.span))))))])
+                (ir.clone-compiler-source-spans-instr-entry entry)))))])
     out))
 
 (define (opt-inline-multiblock-build-span-site-rewrite-seq
@@ -114749,19 +114982,19 @@
 (define (opt-inline-switch-known?
   [cases : (& ir.CompilerIrSwitchCaseSeq)]
   [def : i64]
-  [g : i64]) : bool
-  (when (< (opt-cfg-label-table-get def g) 0) (return false))
+  [labels : (& OptInlineLabels)]) : bool
+  (unless (opt-inline-label-seen? labels def) (return false))
   (for [ci (iterator.range 0 cases.len)]
     (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
       [(Case _ label)
-        (when (< (opt-cfg-label-table-get label g) 0) (return false))]))
+        (unless (opt-inline-label-seen? labels label) (return false))]))
   true)
 
 (define (opt-inline-structure-ok? [blocks : (& ir.CompilerIrBlockList)]) : bool
   (match blocks
     [(Array seq)
       (let
-        [g : i64 (opt-cfg-label-table-begin!)]
+        [labels (opt-inline-labels seq.len)]
         [b0 : i64 -1]
         [seen : opt_string_i64_map.Map (opt_string_i64_map.with-capacity 0)]
         [has-phi? : bool false]
@@ -114769,8 +115002,9 @@
         (for [b (iterator.range 0 seq.len)]
           (match (ir.compiler-ir-block-seq-borrow seq b)
             [(Block label _)
-              (when (>= (opt-cfg-label-table-get label g) 0) (return false))
-              (opt-cfg-label-table-put! label b g)]))
+              (unless
+                (opt-inline-add-label! (&mut labels) label true)
+                (return false))]))
         (for [b (iterator.range 0 seq.len)]
           (match (ir.compiler-ir-block-seq-borrow seq b)
             [(Block _ instrs)
@@ -114791,27 +115025,29 @@
                         (opt_string_i64_map.insert-ref! (&mut seen) ok 1)])]
                   [(Jump label)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
-                    (when
-                      (< (opt-cfg-label-table-get label g) 0)
+                    (unless
+                      (opt-inline-label-seen? (& labels) label)
                       (return false))]
                   [(or (Branch _ t f) (TotalEnumBranch _ t f))
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
-                    (when
-                      (or
-                        (< (opt-cfg-label-table-get t g) 0)
-                        (< (opt-cfg-label-table-get f g) 0))
+                    (unless
+                      (and
+                        (opt-inline-label-seen? (& labels) t)
+                        (opt-inline-label-seen? (& labels) f))
                       (return false))]
                   [(Switch _ _ cs def _)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
-                    (unless (opt-inline-switch-known? cs def g) (return false))]
+                    (unless
+                      (opt-inline-switch-known? cs def (& labels))
+                      (return false))]
                   [(TotalEnumSwitch _ _ cs def trap)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
                     (when
                       (or
-                        (not (opt-inline-switch-known? cs def g))
+                        (not (opt-inline-switch-known? cs def (& labels)))
                         (and
                           (!= trap (ir.compiler-ir-label-none))
-                          (< (opt-cfg-label-table-get trap g) 0)))
+                          (not (opt-inline-label-seen? (& labels) trap))))
                       (return false))]
                   [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)
                        (Call _ _ _ _) (CallIndirect _) (CallIndirectC _))
@@ -114830,45 +115066,28 @@
             (opt-verify-ok?
               (& (opt-verify-phi-predecessors-by-id (& index) blocks))))))]))
 
-;; Inlining retains rewritten IR in the program arena, but its structural
-;; verifier builds only temporary CFG indexes and predecessor maps. Reuse one
-;; scratch arena across the program so those per-function tables do not remain
-;; live until backend emission.
+;; The verifier borrows the rewritten IR. Only its verdict escapes, so reclaim
+;; the label set and any phi tables even when O1 has no dedicated scratch.
 (define (opt-inline-structure-ok-reclaiming?
   [blocks : (& ir.CompilerIrBlockList)]) : bool
   (let
-    [scratch : arena.Arena compiler-opt-owned-state.inline-state.verify-scratch]
-    (if (= (arena.raw-handle scratch) 0)
-      (opt-inline-structure-ok? blocks)
-      (let
-        [enclosing : arena.Arena (arena.current)]
-        [_switch : unit
-          (unsafe
-            (arena.set! scratch))]
-        [mark : arena.ArenaMark (arena.mark)]
-        [ok : bool (opt-inline-structure-ok? blocks)]
-        (unsafe
-          (arena.rewind mark)
-          (arena.set! enclosing))
-        ok))))
-
-(define (opt-inline-tiny-predicate-acyclic-reclaiming?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (let
-    [scratch : arena.Arena compiler-opt-owned-state.inline-state.verify-scratch]
-    (if (= (arena.raw-handle scratch) 0)
-      (opt-inline-tiny-predicate-acyclic? blocks)
-      (let
-        [enclosing : arena.Arena (arena.current)]
-        [_switch : unit
-          (unsafe
-            (arena.set! scratch))]
-        [mark : arena.ArenaMark (arena.mark)]
-        [ok : bool (opt-inline-tiny-predicate-acyclic? blocks)]
-        (unsafe
-          (arena.rewind mark)
-          (arena.set! enclosing))
-        ok))))
+    [scratch compiler-opt-owned-state.inline-state.verify-scratch]
+    [enclosing (arena.current)]
+    [switch?
+      (and
+        (!= (arena.raw-handle scratch) 0)
+        (not (arena.eq? scratch enclosing)))]
+    (when
+      switch?
+      (unsafe
+        (arena.set! scratch)))
+    (let
+      [mark (arena.mark)]
+      [ok (opt-inline-structure-ok? blocks)]
+      (unsafe
+        (arena.rewind mark)
+        (when switch? (arena.set! enclosing)))
+      ok)))
 
 (defstruct OptInlineFunctionSpans
   (function ir.CompilerIrFunction)
@@ -127900,6 +128119,21 @@
         span)]
     [(No) spans]))
 
+;; A widened bounds check keeps its record.
+(define (opt-remap-record
+  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
+  [spans : ir.CompilerSourceSpans]
+  [function : ir.CompilerIrSymbolId]
+  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerSourceSpans
+  (match instr
+    [(BoundsCheck _ _ label)
+      (ir.compiler-source-spans-insert-record
+        spans
+        (& (ir.compiler-source-spans-record instr-entries function.value label))
+        function.value
+        label)]
+    [_ spans]))
+
 (define (opt-remap-spans-instr-seq
   [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
   [out : ir.CompilerSourceSpans]
@@ -127924,7 +128158,8 @@
             [_ debug?])
           (match (ir.compiler-source-spans-instr-key function instr)
             [(Some key) (set! spans (opt-remap-span instr-entries spans key))]
-            [(No) unit]))))
+            [(No) unit])
+          (set! spans (opt-remap-record instr-entries spans function instr)))))
     spans))
 
 (define (opt-remap-spans-blocks
@@ -135698,7 +135933,7 @@
           (or
             (< count 2)
             (> count 64)
-            (opt-inline-tiny-predicate-acyclic? blocks)
+            (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
             (= (opt-pure-call-count-blocks memory blocks 0) 0))
           (return (opt-phi-pre-no-change frame)))
         (let

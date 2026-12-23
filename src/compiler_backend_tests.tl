@@ -14413,6 +14413,81 @@ entry:
             (= (ast.ast-source-span-start-col span) 5))]
         [(No) false]))))
 
+;; A record of two checks under the label `lose__run2`, and how many of them the
+;; emitters find after the first KEEP entries.
+(define (compiler-backend-short-record-count [keep : i64]) : i64
+  (let
+    [name : i64 (ci.intern "lose-record")]
+    [label : i64 (ir.compiler-ir-label "lose__run2")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (for [at (iterator.range 0 keep)]
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-earlier
+          spans
+          (ir.compiler-ir-symbol-typed-id name)
+          label
+          (- at 2)
+          (Some
+            (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 at))))))
+    (match (& spans)
+      [(Spans _ entries _ _)
+        (ir.compiler-source-spans-record entries name label).len])))
+
+;; #12658: both emitters ask this about every bounds check. A record that lost
+;; one of its entries stops the compile, like one that is gone.
+(test
+  backend-refuses-a-bounds-record-that-lost-an-entry
+  (for [found (iterator.range 0 4)]
+    (test.assert-true
+      (=
+        (be_scalar.compiler-backend-bounds-record-whole?
+          (ir.compiler-ir-label "lose__run2")
+          (compiler-backend-short-record-count found))
+        (= found 2))
+      "only the two checks the label counts"))
+  (test.assert-true
+    (be_scalar.compiler-backend-bounds-record-whole?
+      (ir.compiler-ir-label "plain")
+      0)
+    "a check that did not move has no record"))
+
+;; #12658: the backend's renumbering of values keeps every bounds entry and the
+;; record of a widened check as they are.
+(test
+  backend-remap-keeps-the-record-of-a-widened-check
+  (let
+    [name : i64 (ci.intern "remap-record")]
+    [label : i64 (ir.compiler-ir-label "remap__run1")]
+    [spans : ir.CompilerSourceSpans
+      (ir.compiler-source-spans-insert-earlier
+        (ir.compiler-source-spans-insert-instr-entry-located
+          (ir.compiler-source-spans-empty)
+          (Value (ir.compiler-ir-symbol-typed-id name) 0)
+          4
+          (compiler-backend-test-span 10 1))
+        (ir.compiler-ir-symbol-typed-id name)
+        label
+        -3
+        (Some (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 2))))]
+    [remap : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref remap 0) 17)
+    (match (be_state.compiler-backend-remap-source-spans spans name remap)
+      [(Spans _ entries _ _)
+        (let
+          [record (ir.compiler-source-spans-record (& entries) name label)]
+          (test.assert-i64-eq (array-ref entries.slots 0).id 17 "value")
+          (test.assert-i64-eq record.len 1 "record")
+          (test.assert-i64-eq
+            (cast (array-ref record.slots 0).offset : i64)
+            -3
+            "distance")
+          (test.assert-i64-eq
+            (ast.ast-source-span-start-line
+              (ir.clone-ast-source-span (& (array-ref record.slots 0).span)))
+            11
+            "line"))])))
+
 ;; Debug file numbering is a sparse, state-owned path map.  Disabled debug
 ;; info must stay allocation-free (`No`), while enabled info preserves exact
 ;; source-span lookups and assigns deterministic one-based numbers even for a
@@ -26996,6 +27071,45 @@ entry:
       (string.eq
         (compiler-backend-remat-narrow-load-asm (Remat (I64 -1)) (U8))
         "    movl $255, %r8d\n"))))
+
+;; A float whose uses read its global's cell: a load reads the cell, an operand is
+;; the cell, and a store of the value it already holds writes nothing.
+(define (compiler-backend-remat-float-cell-ok?) : bool
+  (let
+    [home : regalloc.CompilerRegLocation
+      (RematLoad (ci.intern "tls_current_arena"))]
+    [homes : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignments-prepend
+        (& (regalloc.CompilerRegAssignment 0 home))
+        (regalloc.compiler-reg-assignment-table-empty))]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (and
+      (string.eq
+        (be_operand.compiler-backend-emit-float-var-transfer
+          true
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        "    movsd _tl_tls_current_arena(%rip), %xmm2\n")
+      (string.eq
+        (be_scalar.compiler-backend-float-memory-operand
+          homes
+          (& (Var 0))
+          (& (F32))
+          state)
+        "_tl_tls_current_arena(%rip)")
+      (string.eq
+        (be_operand.compiler-backend-emit-store-float-var
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        ""))))
 
 (define (compiler-backend-spill-int-to-float-cast-asm [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-cast
@@ -40056,6 +40170,7 @@ entry:
         (compiler-backend-direct-int-to-float-cast-home-ok?)
         (compiler-backend-narrow-int-to-float-cast-home-ok?)
         (compiler-backend-remat-narrow-load-ok?)
+        (compiler-backend-remat-float-cell-ok?)
         (compiler-backend-spill-int-to-float-cast-home-ok?)
         (compiler-backend-spill-u64-to-float-cast-home-ok?)
         (compiler-backend-direct-float-to-int-cast-home-ok?)

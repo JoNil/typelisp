@@ -1,0 +1,90 @@
+# A bool merged by a phi in one block and tested by a branch in the next still
+# becomes direct branches (opt-bool-branch-resolve-branch-site). Inlining leaves
+# this split form, and no other pass removes it:
+# - inlined-predicate: `verdict` tests a bool that `pick` merges from two
+#   comparisons. Without the walk each one is `setl; movzbl; test; jcc`.
+# - while-result: the caller tests the result of the loop in `scan`. Without the
+#   walk both loop exits store a literal that is tested after the loop.
+# Each function keeps one `test`: of the parameter `s`, and of `n` on loop entry.
+
+args --stdlib-root {{root}}/stdlib
+
+file bool_branch_split.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(defenum Verdict
+  (Yes)
+  (No))
+
+(define (verdict [v : bool]) : Verdict
+  (if v
+    (Yes)
+    (No)))
+
+(define (pick [s : bool] [a : i64] [b : i64]) : Verdict
+  (verdict
+    (if s
+      (< a b)
+      (< (bit-and a 63) (bit-and b 63)))))
+
+(define (inlined-predicate [s : bool] [a : i64] [b : i64] [r : i64]) : i64
+  (match (pick s a b)
+    [(Yes) (+ a r)]
+    [(No) (bit-xor b r)]))
+
+(define (scan [n : i64] [m : i64]) : bool
+  (let
+    [i : i64 0]
+    [hit : bool false]
+    (while (and (< i n) (not hit))
+      (when (= (+ i m) 7) (set! hit true))
+      (set! i (+ i 1)))
+    hit))
+
+(define (while-result [b : i64] [start : i64] [c : i64]) : i64
+  (let
+    [a : i64 start]
+    [t : i64 0]
+    (while (and
+      (< t 5)
+      (if (scan b a)
+        (> c a)
+        (= a b)))
+      (set! t (+ t 1))
+      (set! a (+ a 1)))
+    t))
+
+(define (main) : i64
+  (let
+    [z : i64 (io.arg-count)]
+    [acc : i64 0]
+    (for [i (iterator.range 0 64)]
+      (for [b (iterator.range 0 64)]
+        (set! acc (+ acc (inlined-predicate (= (bit-and i 1) z) (* i 5) b i)))
+        (set!
+          acc
+          (+ acc (while-result b (+ (bit-and i 7) z) (+ (bit-and b 5) z))))))
+    (io.println "{acc}")
+    0))
+end-file
+
+case bool-branch-split-shape
+source {{work}}/bool_branch_split.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_bool_branch_split_inlined_predicate
+count = 0 ^[[:space:]]+set[a-z]+[[:space:]]
+count = 1 ^[[:space:]]+test[a-z]*[[:space:]]
+count = 1 ^[[:space:]]+jl [.]L[^ ]*match_arm[^ ]*$
+in fn _tl_bool_branch_split_while_result
+count = 0 ^[[:space:]]+set[a-z]+[[:space:]]
+count = 1 ^[[:space:]]+test[a-z]*[[:space:]]
+
+case bool-branch-split-run
+source {{work}}/bool_branch_split.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+stdout contains 274605

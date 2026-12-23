@@ -16,7 +16,6 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector n.NativeRootBinding core) as roots_vec)
-(import (vector.vector i64 core) as ints)
 
 (define (number [value : u64]) : String
   (string.int->string (cast value : i64)))
@@ -531,8 +530,7 @@ profile crt/crtn.o | crt 4
         windows?
         (string.copy root)
         (builder.event-builder 1)
-        (roots_vec.new)
-        (ints.new))]
+        (roots_vec.new))]
     [out : String ""]
     (for [i (iterator.range 0 (array-length paths))]
       (set!
@@ -784,27 +782,49 @@ profile crt/crtn.o | crt 4
     [facts : nlf.NativeLinkFacts (full-facts "/co")]
     [names : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
     [out : String ""]
-    (match (lower.link-rows (& facts) false)
-      [(Ok rows)
-        (for [row (& rows.rows)]
-          (set!
-            out
-            (str_cat.str-cat
-              out
-              (nlf.native-link-kind-name (& row.kind))
-              " "
-              (& row.value)
-              "\n")))]
-      [(Err why) (set! out why)])
+    [rows : nlf.NativeLinkFacts (lower.link-rows (& facts))]
+    (for [row (& rows.rows)]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (nlf.native-link-kind-name (& row.kind))
+          " "
+          (& row.value)
+          "\n")))
+    (expect-text (lower.link-problem (& facts) false) "" "every input links")
     (expect-text out rows-golden "link rows")
     (for [name (array "a\\b" "a:b")]
       (add-cli! (&mut names) (nlf.NativeLinkKind.Library) "--link-lib" name 0)
-      (match (lower.link-rows (& names) false)
-        [(Ok _) unit]
-        [(Err why) (test.assert-true false why)]))
-    (match (lower.link-rows (& names) true)
-      [(Ok _) (test.assert-true false "a Windows path as a library name")]
-      [(Err _) unit])))
+      (expect-text (lower.link-problem (& names) false) "" name))
+    (test.assert-false
+      (string.eq (& (lower.link-problem (& names) true)) "")
+      "a Windows path as a library name")))
+
+;; No manifest can hold this archive on Linux, so the check of a link that
+;; lowers its rows fails. The compiler's own archives are not lowered (#12758).
+(test
+  native-link-problem-lowers-declared-rows-only
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (for [i (iterator.range 0 2)]
+      (add!
+        (&mut facts)
+        (nlf.NativeLinkKind.Archive)
+        "out\\l.a"
+        (nlf.NativeLinkOrigin.Undeclared)))
+    (expect-text (lower.link-problem (& facts) false) "" "undeclared rows")
+    (test.assert-i64-eq
+      (nlf.native-link-facts-len (& (lower.link-rows (& facts))))
+      1
+      "a repeated archive links once")
+    (add-cli! (&mut facts) (nlf.NativeLinkKind.Library) "--link-lib" "m" 0)
+    (test.assert-true
+      (string.is-string-prefix-at
+        (& (lower.link-problem (& facts) false))
+        "Error: cannot link: native link manifest: event.input"
+        0)
+      (lower.link-problem (& facts) false))))
 
 (test
   native-link-fault-bounds-rows-and-bytes

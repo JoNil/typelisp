@@ -2526,3 +2526,522 @@
        %2 = call out(2) : unit
        jump loop
      }"))
+
+;; `f` with functions in front of it that write one byte of the caller's.
+(define (with-setters [f : String]) : String
+  (str_cat.str-cat
+    "global @flag : bool = false
+     extern @cbool symbol \"cbool\" : (-> (MutPtr bool) unit) abi c
+     extern @cbyte symbol \"cbyte\" : (-> (MutPtr u8) unit) abi c
+     function @even(p=%0:(MutPtr Flag), n=%1:i64) -> unit vars 8 {
+     entry:
+       %2 = safe_mod %1, 2 : i64
+       %3 = eq %2, 0 : i64
+       %4 = cast %3 : bool to u64
+       %5 = gep %0, 0 : u8
+       store_ptr %5, %4 : u8
+       return
+     }
+     function @flagged(p=%0:(MutPtr bool)) -> unit vars 2 {
+     entry:
+       store_ptr %0, @flag : bool
+       return
+     }
+     function @byte(p=%0:(MutPtr u8), n=%1:u8) -> unit vars 2 {
+     entry:
+       store_ptr %0, %1 : u8
+       return
+     }
+     function @joined(p=%0:(MutPtr u8), c=%1:bool) -> unit vars 4 {
+     entry:
+       %2 = cast %1 : bool to u64
+       branch %1, yes, done
+     yes:
+       jump done
+     done:
+       %3 = phi [200, yes], [%2, entry] : u64
+       store_ptr %0, %3 : u8
+       return
+     }
+     function @twice(p=%0:(MutPtr u8), c=%1:bool) -> unit vars 4 {
+     entry:
+       branch %1, yes, no
+     yes:
+       store_ptr %0, 200 : u8
+       return
+     no:
+       %2 = cast %1 : bool to u64
+       store_ptr %0, %2 : u8
+       return
+     }
+     function @either(p=%0:(MutPtr u8), c=%1:bool) -> unit vars 4 {
+     entry:
+       branch %1, yes, no
+     yes:
+       %2 = mov 200 : u64
+       jump done
+     no:
+       %2 = cast %1 : bool to u64
+       jump done
+     done:
+       store_ptr %0, %2 : u8
+       return
+     }
+     "
+    f))
+
+;; A local byte that `call` writes, read with a branch or as a number.
+(define (with-branch [call : String]) : String
+  (str_cat.str-cat
+    "function @f(n=%0:i64, b=%1:u8, c=%2:bool) -> i64 vars 20 {
+     entry:
+       %3 = alloc bool
+       %4 = addr_of %3 storage 1
+       store_ptr %4, true : bool
+       %5 = "
+    call
+    " : unit
+       %6 = load %4 : bool
+       branch %6, yes, no
+     yes:
+       return 1
+     no:
+       return 0
+     }"))
+
+(define (with-number [call : String]) : String
+  (str_cat.str-cat
+    "function @f(n=%0:i64, b=%1:u8, c=%2:bool) -> i64 vars 20 {
+     entry:
+       %3 = alloc bool
+       %4 = addr_of %3 storage 1
+       store_ptr %4, true : bool
+       %5 = "
+    call
+    " : unit
+       %6 = load %4 : bool
+       %7 = cast %6 : bool to i64
+       return %7
+     }"))
+
+(define (as-number! [name : String] [call : String]) : unit
+  (same!
+    name
+    (with-setters (with-branch (string.copy call)))
+    (with-number call)))
+
+(define (not-as-number! [name : String] [call : String]) : unit
+  (differs!
+    name
+    "|return 1|return "
+    (with-setters (with-branch (string.copy call)))
+    (with-number call)))
+
+(test
+  ir-exec-bools-a-callee-writes
+  (as-number! "stored as a byte" "call even(%4, %0)")
+  (as-number! "from a global" "call flagged(%4)")
+  (as-number! "behind a pointer to a bool" "call cbool(%4)")
+  (not-as-number! "any byte" "call byte(%4, %1)")
+  (not-as-number! "any byte, by code without a body" "call cbyte(%4)")
+  (not-as-number! "a bool or another number" "call either(%4, %2)")
+  (not-as-number! "the same as a phi" "call joined(%4, %2)")
+  (not-as-number! "the same with two stores" "call twice(%4, %2)")
+  (differs!
+    "the byte from before the call"
+    "|return 0|return 1"
+    (with-setters (with-branch "call even(%4, %0)"))
+    "function @f(n=%0:i64, b=%1:u8, c=%2:bool) -> i64 vars 20 {
+     entry:
+       %3 = alloc bool
+       %4 = addr_of %3 storage 1
+       store_ptr %4, true : bool
+       %5 = call even(%4, %0) : unit
+       return 1
+     }"))
+
+(test
+  ir-exec-a-self-call-and-its-return
+  (let
+    [head
+      "function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = gt %0, 0 : i64
+       branch %1, more, done
+     done:
+       return %0
+     more:
+       %2 = sub %0, 1 : i64
+       %3 = call f(%2) : i64
+       "]
+    (same!
+      "come together"
+      (str_cat.str-cat
+        (string.copy head)
+        "%4 = alloc i64
+       %5 = addr_of %4 storage 1
+       store_ptr %5, %3 : i64
+       %6 = load %5 : i64
+       return %6
+     }")
+      (str_cat.str-cat (string.copy head) "return %3
+     }"))
+    (differs!
+      "but what was added is lost"
+      "return"
+      (str_cat.str-cat
+        (string.copy head)
+        "%4 = add %3, 1 : i64
+       return %4
+     }")
+      (str_cat.str-cat (string.copy head) "return %3
+     }"))
+    (differs!
+      "but with another argument"
+      "return"
+      (str_cat.str-cat (string.copy head) "return %3
+     }")
+      "function @f(n=%0:i64) -> i64 vars 20 {
+     entry:
+       %1 = gt %0, 0 : i64
+       branch %1, more, done
+     done:
+       return %0
+     more:
+       %2 = sub %0, 2 : i64
+       %3 = call f(%2) : i64
+       return %3
+     }")))
+
+;; `f` copies eight bytes, or only the first four, for a callee that `reads` them.
+(define (with-copy [bytes : String]) : String
+  (str_cat.str-cat
+    "function @f(p=%0:(Ptr u8), i=%1:i64, j=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       copy_bytes %4, %0, "
+    bytes
+    "
+       %5 = call at(%4, %1, %2) : i64
+       return %5
+     }"))
+
+(define (with-reader [reads : String]) : String
+  (str_cat.str-cat
+    "function @at(p=%0:(Ptr u8), i=%1:i64, j=%2:i64) -> i64 vars 20 {
+     entry:
+       "
+    reads
+    "
+       return %5
+     }
+     "
+    (with-copy "8")))
+
+(define (reads-more! [name : String] [reads : String]) : unit
+  (differs! name "call at|call at" (with-reader reads) (with-copy "4")))
+
+(test
+  ir-exec-how-far-a-callee-reads
+  (same!
+    "an index checked against four"
+    (with-reader
+      "bounds_check %1, 4 message \"m\"
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+    (with-copy "4"))
+  (differs!
+    "one of the four is another"
+    "call at|call at"
+    (with-reader
+      "bounds_check %1, 4 message \"m\"
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+    "function @f(p=%0:(Ptr u8), i=%1:i64, j=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = alloc i64
+       %4 = addr_of %3 storage 1
+       copy_bytes %4, %0, 4
+       %6 = gep %4, 3 : u8
+       store_ptr %6, 7 : u8
+       %5 = call at(%4, %1, %2) : i64
+       return %5
+     }")
+  (same!
+    "the index is a copy of what is checked"
+    (with-reader
+      "%6 = cast %1 : i64 to i64
+       bounds_check %1, 4 message \"m\"
+       %3 = gep %0, %6 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+    (with-copy "4"))
+  (same!
+    "two of two bytes each, copied"
+    (with-reader
+      "%6 = alloc i64
+       %7 = addr_of %6 storage 1
+       bounds_check %1, 2 message \"m\"
+       %8 = mul %1, 2 : i64
+       %9 = gep %0, %8 : u8
+       %3 = gep %9, 0 : u8
+       copy_bytes %7, %3, 2
+       %4 = load %7 : u16
+       %5 = cast %4 : u16 to i64")
+    (with-copy "4"))
+  (reads-more!
+    "two of three bytes each, copied"
+    "%6 = alloc i64
+       %7 = addr_of %6 storage 1
+       bounds_check %1, 2 message \"m\"
+       %8 = mul %1, 3 : i64
+       %3 = gep %0, %8 : u8
+       copy_bytes %7, %3, 2
+       %4 = load %7 : u16
+       %5 = cast %4 : u16 to i64")
+  (reads-more!
+    "a byte behind the element"
+    "bounds_check %1, 4 message \"m\"
+       %6 = gep %0, %1 : u8
+       %3 = gep %6, 1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a copy of its low byte is checked"
+    "%6 = mov %1 : u8
+       bounds_check %6, 4 message \"m\"
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a copy that is stored to after the check"
+    "%6 = mov %2 : i64
+       %7 = addr_of %6 storage 1
+       bounds_check %2, 4 message \"m\"
+       store_ptr %7, %1 : i64
+       %3 = gep %0, %6 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a signed low byte, which can be negative"
+    "bounds_check %1, 256 message \"m\"
+       %6 = mov %1 : i8
+       %7 = gep %0, %6 : u8
+       %3 = gep %7, 8 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "the same as a cast"
+    "bounds_check %1, 256 message \"m\"
+       %6 = cast %1 : i8 to i64
+       %7 = gep %0, %6 : u8
+       %3 = gep %7, 8 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a multiple in one signed byte"
+    "bounds_check %1, 128 message \"m\"
+       %6 = mul %1, 2 : i8
+       %7 = gep %0, %6 : u8
+       %3 = gep %7, 8 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a copy from before the index changed"
+    "%6 = mov %1 : i64
+       %1 = and %1, 3 : i64
+       bounds_check %1, 4 message \"m\"
+       %3 = gep %0, %6 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "against five"
+    "bounds_check %1, 5 message \"m\"
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "of two bytes each"
+    "bounds_check %1, 3 message \"m\"
+       %3 = gep %0, %1 : u16
+       %4 = load %3 : u16
+       %5 = cast %4 : u16 to i64")
+  (reads-more!
+    "from the fourth byte on"
+    "bounds_check %1, 4 message \"m\"
+       %6 = gep %0, 4 : u8
+       %3 = gep %6, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "another index is checked"
+    "bounds_check %2, 4 message \"m\"
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "the index changes after its check"
+    "bounds_check %1, 4 message \"m\"
+       %1 = add %1, 4 : i64
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64"))
+
+;; The check in `at` becomes a branch, which says less about how far it reads.
+;; Judging `h` again with the bodies of now must not leave their summaries.
+(test
+  ir-exec-first-summaries-stay
+  (let
+    [cell
+      (program
+        (str_cat.str-cat
+          "global @w : i64 = 7
+     "
+          (with-reader
+            "bounds_check %1, 4 message \"m\"
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64
+       return %5
+     }
+     function @g() -> i64 vars 1 {
+     entry:
+       %0 = mov @w : i64
+       return 1
+     }
+     function @h() -> unit vars 1 {
+     entry:
+       store @w, 5 : i64
+       return
+     }
+     function @unused() -> i64 vars 6 {
+     entry:
+       %5 = mov 1 : i64")))]
+    [x (&mut (array-ref cell 0))]
+    (step!
+      x
+      "forward"
+      "function @g() -> i64 vars 1 {
+     entry:
+       return 1
+     }")
+    (step!
+      x
+      "range"
+      "function @at(p=%0:(Ptr u8), i=%1:i64, j=%2:i64) -> i64 vars 20 {
+     entry:
+       %6 = lt %1, 4 : u64
+       branch %6, fine, bad
+     fine:
+       %3 = gep %0, %1 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64
+       return %5
+     bad:
+       %7 = call tl_oob_abort() : never
+       return 0
+     }")
+    (test.assert-string-eq
+      (step!
+        x
+        "dead_global_store"
+        "function @h() -> unit vars 1 {
+     entry:
+       return
+     }")
+      ""
+      "no function reads the global any more")
+    (test.assert-string-eq
+      (step! x "copy" (with-copy "4"))
+      ""
+      "what the callee reads is as before")))
+
+;; `f` stores two words of `p` in memory and gives that to a callee that reads
+;; somewhere in it: one that calls out, and one that only returns what it read.
+(define (with-stored [memory : String] [words : String]) : String
+  (with-send
+    (str_cat.str-cat
+      "function @any(p=%0:(Ptr i64), i=%1:i64) -> i64 vars 4 {
+     entry:
+       %2 = gep %0, %1 : i64
+       %3 = load %2 : i64
+       return %3
+     }
+     "
+      (only-stored memory words))))
+
+(define (only-stored [memory : String] [words : String]) : String
+  (str_cat.str-cat
+    "function @f(p=%0:(Ptr i64), q=%1:(MutPtr i64), i=%2:i64) -> i64 vars 20 {
+     entry:
+       %3 = load %0 : i64
+       %4 = gep %0, 1 : i64
+       %5 = load %4 : i64
+       %6 = add %3, 0 : i64
+       %7 = add %5, 0 : i64
+       "
+    memory
+    "
+       %9 = gep %8, 1 : i64
+       "
+    words
+    "
+       %10 = call send(%8, %2) : unit
+       %11 = call any(%8, %2) : i64
+       return %11
+     }"))
+
+(define (stored! [name : String] [memory : String]) : unit
+  (let
+    [name (& name)]
+    [memory (& memory)]
+    [before "store_ptr %8, %6 : i64
+       store_ptr %9, %7 : i64"]
+    (same!
+      (str_cat.str-cat name ", the same words")
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored
+        (string.copy memory)
+        "store_ptr %8, %3 : i64
+       store_ptr %9, %5 : i64"))
+    (differs!
+      (str_cat.str-cat name ", another first word")
+      "callee reads"
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored
+        (string.copy memory)
+        "store_ptr %8, %5 : i64
+       store_ptr %9, %5 : i64"))
+    (differs!
+      (str_cat.str-cat name ", another second word")
+      "callee reads"
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored
+        (string.copy memory)
+        "store_ptr %8, %3 : i64
+       store_ptr %9, %3 : i64"))
+    (differs!
+      (str_cat.str-cat name ", the first word is not stored")
+      "callee reads"
+      (with-stored (string.copy memory) (string.copy before))
+      (only-stored (string.copy memory) "store_ptr %9, %5 : i64"))))
+
+(test
+  ir-exec-stored-input-words
+  (stored! "input memory" "%8 = mov %1 : (MutPtr i64)")
+  (stored! "allocated memory" "%8 = call tl_alloc(16) : u64")
+  (same!
+    "a word stored where it was"
+    (with-stored
+      "%8 = mov %0 : (Ptr i64)"
+      "store_ptr %8, %6 : i64
+       store_ptr %9, %7 : i64")
+    (only-stored "%8 = mov %0 : (Ptr i64)" "%12 = mov 0 : i64"))
+  (differs!
+    "a word stored where another was"
+    "callee reads"
+    (with-stored "%8 = mov %0 : (Ptr i64)" "store_ptr %9, %7 : i64")
+    (only-stored "%8 = mov %0 : (Ptr i64)" "store_ptr %9, %6 : i64")))

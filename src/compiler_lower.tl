@@ -871,8 +871,10 @@
   [debug-bindings
     : ir.CompilerDebugBindings
     (unobserved (ir.compiler-debug-bindings-empty))]
-  ;; A `--no-entry` program: its `main` is a library's own declaration.
+  ;; A `--no-entry` or `--pic` program: its `main` is an ordinary declaration.
   [no-entry : bool false]
+  ;; A `--pic` image, which drops the imported functions that nothing uses.
+  [pic-image : bool false]
   ;; The name of the entry `typelisp test` generates, or -1. The file's own
   ;; `main` is then an ordinary function.
   [test-entry-name-id : i64 -1]
@@ -7472,8 +7474,8 @@
   (lower-entry-main-module-set! lower-state module)
   (compiler-lower-state-set-entry-main-module-id! lower-state module-id))
 
-;; The one function a program is entered through, or -1 to keep every function:
-;; a library's callers can reach any of them.
+;; The one function a program is entered through, or -1. A library then keeps
+;; every function, since its callers can reach any of them.
 (define (lower-entry-main-logical-id
   [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
@@ -13918,17 +13920,37 @@
         inner-box)]
     [_ unit]))
 
+;; A `--pic` image also keeps the functions that its own file declares.
 (define (lower-reach-add-export-roots-in-module!
   [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [entry-path : (& str)]
   [module-id : i64]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
   [state : (&mut state LowerReachState)]) : unit
   (let
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
+    [lower-state : CompilerLowerState
+      (compiler-lower-state-from-address state.owner-address)]
     (while (< cursor.index (ast.ast-decl-list-len decls))
       (match (ast.ast-decl-list-ref-borrowed decls cursor.index)
         [(Module next) (set! cursor.module-id next)]
         [_
+          (when
+            (and
+              (compiler-lower-state-pic-image lower-state)
+              (lower-decl-entry-path?
+                lower-state
+                entry-path
+                (& (lower-decl-cursor-path paths cursor entry-path))))
+            (match (lower-decl-lexical-binding-id
+              (ast.ast-decl-list-ref-borrowed decls cursor.index))
+              [(Some name)
+                (lower-reach-add-logical!
+                  all-functions
+                  state
+                  (lower-module-name-key-id-by-id cursor.module-id name))]
+              [(No) unit]))
           (lower-reach-add-export-root-decl!
             cursor.module-id
             all-functions
@@ -13998,7 +14020,7 @@
             (lower-entry-main-logical-id lower-state all-functions)]
           [provider-roots : svec.Vec (load.compiler-load-provider-roots)]
           [result : LowerPrunedModeResult
-            (if (>= main-id 0)
+            (if (or (>= main-id 0) (compiler-lower-state-pic-image lower-state))
               (begin
                 (compiler-lower-state-set-reach-active-runtime-paths!
                   lower-state
@@ -14039,6 +14061,8 @@
                           (load.compiler-load-provider-symbol-part symbol 2)))))
                   (lower-reach-add-export-roots-in-module!
                     decls
+                    paths
+                    entry-path
                     cbi.compiler-builtin-id-fix-empty
                     (& all-functions)
                     (&mut reach-state))
@@ -77019,11 +77043,9 @@
             [e (& (array-ref instructions.slots i))]
             (set!
               out
-              (ir.compiler-source-spans-insert-instr-entry-located
+              (ir.compiler-source-spans-append-instr-entry
                 out
-                (ir.compiler-source-spans-instr-entry-key e)
-                e.path-id
-                (ast.clone-ast-source-span (& e.span))))))
+                (ir.clone-compiler-source-spans-instr-entry e)))))
         (if (and (= facts.decisions.len 0) (= facts.frames.len 0))
           out
           (match out

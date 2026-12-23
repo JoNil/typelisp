@@ -1010,22 +1010,11 @@
 ;; dependency .tli bundles) and hydrated semantic sidecar. Each bundle owns its
 ;; own arena so `compiler-load-session-state-tli-release!` destroys every byte
 ;; deterministically at job end or reset.
-;: A source-stdlib provider module a dependency archive links (#11970), named
-;: by one of its SYMBOLs and read under that dependency's CFGS and ROOTS.
-(defstruct CompilerLoadStdlibProvider
-  (symbol String)
-  (cfgs cfg_core.CompilerCfgSnapshot)
-  (roots svec.Vec))
-
-;; The providers not loaded yet, and the symbols the entry emits for them.
-(defstruct CompilerLoadStdlibProviders
-  (pending (__tl_dyn-array CompilerLoadStdlibProvider))
-  (roots svec.Vec))
-
 (defstruct CompilerLoadTliCatalogBox
   (multi tli_hydrate.TliMultiCatalog)
   (facts tli_hydrate.TliHydratedFacts)
-  (source-providers CompilerLoadStdlibProviders)
+  ;; The source-stdlib symbols the dependency archives link (#11970).
+  (source-providers svec.Vec)
   (package-tli-hits i64))
 
 (defenum ResultCompilerLoadPackageTliHydrate
@@ -1918,13 +1907,7 @@
             (__tl_make-array CompilerLoadTliCatalogBox 1)]
           (set!
             (array-ref cell 0)
-            (CompilerLoadTliCatalogBox
-              multi
-              facts
-              (CompilerLoadStdlibProviders
-                (__tl_make-array CompilerLoadStdlibProvider 0)
-                (svec.new))
-              0))
+            (CompilerLoadTliCatalogBox multi facts (svec.new) 0))
           (let
             [addr : i64
               (unsafe
@@ -2553,7 +2536,6 @@
   [module-name : (& str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (let
     [addr : i64
@@ -2593,18 +2575,6 @@
                           module-name
                           seen
                           pools)]
-                      ;; An extra TLI has no runtime binding: its cfg digest
-                      ;; matched this session, whose roots read its providers.
-                      (in-arena
-                        (arena.from-raw-handle multi-v.root-arena)
-                        (for [name (& multi-v.pending-source-stdlib)]
-                          (__tl_array-push!
-                            providers.pending
-                            (CompilerLoadStdlibProvider
-                              (compiler-load-provider-module-record name)
-                              (cfg_core.compiler-cfg-snapshot-from-env cfgs)
-                              (svec.clone-vec stdlib-roots)))))
-                      (set! multi-v.pending-source-stdlib.len 0)
                       (ptr-write!
                         p-rw
                         (CompilerLoadTliCatalogBox
@@ -2625,6 +2595,7 @@
                 (& paths))
               (compiler-load-tli-complete-source-stdlib!
                 state
+                stdlib-roots
                 pools
                 decls
                 paths
@@ -2756,18 +2727,15 @@
             [(ResultCompilerLoadPackageTliHydrate.Err diag)
               (ResultCompilerLoadPackageTliHydrate.Err diag)]))))))
 
-;; The providers in STATE's catalog box, which the caller knows exists.
-(define (compiler-load-tli-providers [state : (& CompilerLoadSessionState)]) : (MutPtr
-    CompilerLoadStdlibProviders)
+;; STATE's catalog box, which the caller knows exists.
+(define (compiler-load-tli-catalog [state : (& CompilerLoadSessionState)]) : (MutPtr
+    CompilerLoadTliCatalogBox)
   (unsafe
     (int->ptr
       (cast
-        (+
-          (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
-          (comptime
-            (offset-of (type CompilerLoadTliCatalogBox) source-providers)))
+        (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
         : u64)
-      : (MutPtr CompilerLoadStdlibProviders))))
+      : (MutPtr CompilerLoadTliCatalogBox))))
 
 ;: Part PART of a provider symbol `<owner>::<declared module>/<name>`
 ;: (#11970): 0 its owner, 1 its declared module, 2 its name; "" when malformed.
@@ -2801,89 +2769,50 @@
       (set! end (string.index-of-byte text at (cast 10 : u8))))
     out))
 
-;: Register the providers a dependency's runtime inputs at PATH record, each
-;: module read under VIEW's cfgs and roots (a module record names no symbol).
+;: Give the package BUNDLE the stdlib ROOTS it was built with, and register the
+;: provider symbols its runtime inputs at PATH record. A link reads those; the
+;: modules come from the interface (#12766).
 (define (compiler-load-session-state-tli-add-providers!
   [state : (& CompilerLoadSessionState)]
-  [path : (& str)]
-  [view : CompilerLoadPackageSourceOptions]) : unit
-  (compiler-load-session-state-tli-ensure-box! state)
+  [bundle : i64]
+  [roots : (& svec.Vec)]
+  [path : (& str)]) : unit
   (in-arena
     (unsafe
       (arena.from-raw-handle (compiler-load-session-state-tli-arena state)))
     (let
-      [p : (MutPtr CompilerLoadStdlibProviders)
-        (compiler-load-tli-providers state)]
-      [providers : CompilerLoadStdlibProviders
+      [p : (MutPtr CompilerLoadTliCatalogBox) (compiler-load-tli-catalog state)]
+      [catalog : CompilerLoadTliCatalogBox
         (unsafe
           (ptr-read p))]
       [fields : String
         (match (compiler-load-try-read-file-text path)
           [(OkIoString text) (compiler-load-provider-fields (& text))]
           [(ErrIoString _) ""])]
-      [modules : String ""]
       [at : i64 0]
+      (set!
+        (array-ref catalog.multi.bundles.slots bundle).stdlib-roots
+        (svec.clone-vec roots))
       (while (< at (string.string-length (& fields)))
         (let
           [end : i64 (string.index-of-byte (& fields) at (cast 10 : u8))]
           [colon : i64
             (+ (string.index-of-byte (& fields) at (cast 58 : u8)) 1)]
           [symbol : String (string.substring (& fields) colon (- end colon))]
-          [module : String
-            (str_cat.str-cat
-              " "
-              (compiler-load-provider-symbol-part (& symbol) 1)
-              " ")]
           (set! at (+ end 1))
-          (when (string.eq (& module) "  ") (continue))
           (unless
             (string.eq (& (compiler-load-provider-symbol-part (& symbol) 2)) "")
-            (svec.push-ref! (&mut providers.roots) (string.copy (& symbol))))
-          (unless
-            (string.contains (& modules) (& module))
-            (set! modules (str_cat.str-cat modules (string.copy (& module))))
-            (__tl_array-push!
-              providers.pending
-              (CompilerLoadStdlibProvider
-                symbol
-                (cfg_core.compiler-cfg-snapshot-from-env view.cfgs)
-                (svec.clone-vec (& view.stdlib-roots)))))))
+            (svec.push-ref! (&mut catalog.source-providers) symbol))))
       (unsafe
-        (ptr-write! p providers)))))
+        (ptr-write! p catalog)))))
 
 ;: The provider symbols the dependencies of the active session link against.
 (define (compiler-load-provider-roots) : svec.Vec
   (if (compiler-load-tli-active?)
     (unsafe
       (ptr-read
-        (compiler-load-tli-providers (& compiler-load-active-session-state)))).roots
+        (compiler-load-tli-catalog (& compiler-load-active-session-state)))).source-providers
     (svec.new)))
-
-;: The provider record of the module MODULE: by the canonical path of the
-;: source this load read for it, else (a prebuilt module) by its dotted path.
-(define (compiler-load-provider-module-record [module : (& str)]) : String
-  (let
-    [module-id : i64 (ci.intern (string.copy module))]
-    [summaries : CompilerLoadSurfaceSummaryList
-      (compiler-load-session-state-surface-summaries
-        (& compiler-load-active-session-state))]
-    [path : String (compiler-load-dotted-module-path-uncached module)]
-    (for [index
-      (iterator.range
-        0
-        (compiler-load-surface-summary-list-count (& summaries)))]
-      (let
-        [summary : CompilerLoadSurfaceSummary
-          (compiler-load-surface-summary-list-at (& summaries) index)]
-        (when
-          (= summary.declaration-module-id module-id)
-          (set!
-            path
-            (compiler-load-stdlib-decl-path
-              (string.copy (& summary.source-path))
-              module))
-          (break))))
-    (str_cat.str-cat path "::" (string.copy module) "/")))
 
 (define (compiler-load-tli-active?) : bool
   (compiler-load-session-state-tli-active?
@@ -10193,7 +10122,6 @@
             (& mod-name)
             seen
             stdlib-roots
-            cfgs
             (ast.ast-node-pool-context-capture-active))))))
   (let
     [suffix : String (compiler-load-stdlib-suffix (string.copy path))]
@@ -10293,7 +10221,6 @@
             (& mod-name)
             seen
             stdlib-roots
-            cfgs
             pools)))))
   (let
     [suffix : String (compiler-load-stdlib-suffix (string.copy path))]
@@ -15872,7 +15799,6 @@
                             (& import-path)
                             seen
                             stdlib-roots
-                            cfgs
                             pools)
                           (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
                             load-state
@@ -17985,43 +17911,56 @@
       (ast.ast-node-pool-context-install! pools))
     result))
 
-;; A dependency archive links against the source-stdlib providers its build
-;; recorded (#11970). Each is read from its path under the dependency's view,
-;; which the end-of-load scan checks against every other view of its module.
+;; Read the source stdlib modules that the modules hydrated since the last call
+;; import (#12766), each under the roots and cfgs its bundle was built with,
+;; which the end-of-load scan checks against every other view.
 (define (compiler-load-tli-complete-source-stdlib!
   [state : (&mut CompilerLoadSessionState)]
+  [stdlib-roots : (& svec.Vec)]
   [pools : ast.AstNodePoolContext]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [modules : ast.AstDeclModuleList]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (let
-    [p : (MutPtr CompilerLoadStdlibProviders)
-      (compiler-load-tli-providers state)]
-    [providers : CompilerLoadStdlibProviders
+    [p : (MutPtr CompilerLoadTliCatalogBox) (compiler-load-tli-catalog state)]
+    [catalog : CompilerLoadTliCatalogBox
       (unsafe
         (ptr-read p))]
-    [pending : (__tl_dyn-array CompilerLoadStdlibProvider) providers.pending]
+    [pending : (__tl_dyn-array tli_hydrate.TliSourceStdlibImport)
+      catalog.multi.pending-source-stdlib]
+    [bundles
+      (unsafe
+        (ptr-read p)).multi.bundles]
     [out-decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [out-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [out-modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
     [out-seen : sym_i64_env.SymI64Env seen]
-    (set! providers.pending (__tl_make-array CompilerLoadStdlibProvider 0))
+    (set!
+      catalog.multi.pending-source-stdlib
+      (__tl_make-array tli_hydrate.TliSourceStdlibImport 0))
     (unsafe
-      (ptr-write! p providers))
-    (for [provider (& pending)]
+      (ptr-write! p catalog))
+    (for [import (& pending)]
       (let
-        [module-name : String
-          (compiler-load-provider-symbol-part (& provider.symbol) 1)]
-        ;; A module the catalog holds links from its own archive.
-        (when
-          (compiler-load-session-state-tli-has-module? state (& module-name))
-          (continue))
+        [module-name (& import.module-name)]
+        [bundle (& (array-ref bundles.slots import.bundle))]
+        [roots : svec.Vec
+          (if (string.eq (& bundle.package-root) "")
+            (svec.clone-vec stdlib-roots)
+            (svec.clone-vec (& bundle.stdlib-roots)))]
+        [cfgs : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+        (for [name (& bundle.cfg-names)]
+          (set!
+            cfgs
+            (cfg_core.compiler-cfg-enable-id
+              cfgs
+              (ci.intern (string.copy name)))))
         (match (compiler-load-resolve-stdlib-module-path-with-state
           state
           ""
-          (compiler-load-provider-symbol-part (& provider.symbol) 0)
-          (& provider.roots)
+          (compiler-load-dotted-module-path-uncached module-name)
+          (& roots)
           (compiler-load-local-stdlib-tree-or-cwd-with-state state))
           [(ManifestError diag) (return (Err diag))]
           [(Err msg)
@@ -18029,7 +17968,7 @@
               (Err
                 (box
                   (cdiag.compiler-diagnostic-at-start
-                    (string.copy (& module-name))
+                    (string.copy module-name)
                     (str_cat.str-cat
                       (string.copy (& compiler-load-tli-hydration-error-prefix))
                       msg)))))]
@@ -18041,13 +17980,11 @@
                   state
                   (& resolved)
                   out-seen
-                  (& provider.roots)
-                  (Some (ci.intern (string.copy (& module-name))))
-                  (compiler-load-provider-cfgs
-                    (& resolved)
-                    (cfg_core.compiler-cfg-snapshot-to-env provider.cfgs))
-                  (string.copy (& module-name))
-                  (& module-name)
+                  (& roots)
+                  (Some (ci.intern (string.copy module-name)))
+                  (compiler-load-provider-cfgs (& resolved) cfgs)
+                  (string.copy module-name)
+                  module-name
                   pools)]
               (unsafe
                 (ast.ast-pool-selection-restore! previous))
@@ -18677,7 +18614,6 @@
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
   [settings : (& CompilerPkgSettings)]
-  [directory : (& str)]
   [fallback-roots : (& svec.Vec)]
   [fallback-cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPackageSourceOptions
   (match (&
@@ -18694,12 +18630,7 @@
           (compiler-load-session-package-profile state)
           (cfg_core.compiler-cfg-snapshot-to-env base)
           disable-debug)
-        (compiler-pkg-merge-stdlib-roots
-          settings
-          directory
-          (target_cfg.clone-compiler-target-cfg target)
-          roots
-          (& (compiler-load-session-invocation-paths-ref state))))]))
+        (svec.clone-vec roots))]))
 
 (define (compiler-load-package-force-source-import
   [resolved : String]
@@ -18719,13 +18650,19 @@
       (match (compiler-load-read-manifest (& manifest-path))
         [(Err diag) (Err diag)]
         [(Ok manifest)
+          (when
+            (compiler-pkg-settings-stdlib-root? (& manifest.settings))
+            (return
+              (Err
+                (compiler-pkg-dependency-stdlib-root-diagnostic
+                  (& manifest-path)
+                  (& manifest)))))
           (let
             [dep-dir : String (compiler-load-dirname manifest-path)]
             [effective : CompilerLoadPackageSourceOptions
               (compiler-load-package-dependency-source-options
                 (& compiler-load-active-session-state)
                 (& manifest.settings)
-                (& dep-dir)
                 stdlib-roots
                 cfgs)]
             (match (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
@@ -18837,6 +18774,7 @@
                   primary-mod-id)
                 (match (compiler-load-tli-complete-source-stdlib!
                   (&mut (compiler-load-serial-test-session-state))
+                  stdlib-roots
                   pools
                   imported-decls
                   imported-paths
@@ -19233,7 +19171,6 @@
                             (& import-path)
                             seen
                             stdlib-roots
-                            provider-cfgs
                             preload-pools)]
                         [package-externs
                           (match (compiler-load-package-dependency-import!
@@ -20962,6 +20899,34 @@
           dep.activation.test-only
           (set! out (compiler-pkg-dep-list-push (& out) dep)))))
     (CompilerPkgDeps out)))
+
+;: Whether a manifest sets a stdlib root, for any target.
+(define (compiler-pkg-settings-stdlib-root?
+  [settings : (& CompilerPkgSettings)]) : bool
+  (>
+    (+
+      (svec.len (& settings.project.stdlib-roots))
+      (+
+        (svec.len (& settings.linux.stdlib-roots))
+        (svec.len (& settings.windows.stdlib-roots))))
+    0))
+
+;: Only the root package chooses the stdlib of a graph: the diagnostic for a
+;: dependency manifest that sets a stdlib root.
+(define (compiler-pkg-dependency-stdlib-root-diagnostic
+  [manifest-path : (& str)]
+  [manifest : (& CompilerPkgManifest)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-package-at-start
+      DependencyPolicy
+      (string.copy manifest-path)
+      (str_cat.str-cat
+        "dependency `"
+        (string.copy (& manifest.name))
+        "` at "
+        (string.copy manifest-path)
+        " sets `stdlib-root`; only the root package chooses the stdlib. Remove it, and set `stdlib-root` in the application's manifest or use `--stdlib-root`"))))
 
 ;: Explain the dependency-free library invariant and its supported
 ;: composition/native-link alternatives.

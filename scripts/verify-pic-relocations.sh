@@ -5,10 +5,10 @@ set -eu
 #
 # A probe checks the shape of the assembly, its fixup table and its objects.
 # tests/fixtures/pic/static_arrays.tl then runs at -O0, -O1, -O2 and -Os. A
-# start stub stores each fixup row's target address in its slot and calls main,
-# in an image loaded away from its target's default base. Linux also runs the
-# Windows target: it links the PE, then calls its flat image through the Win64
-# ABI from an ELF wrapper.
+# start stub stores each fixup row's target address in its slot and calls the
+# exported pic_run, in an image loaded away from its target's default base.
+# Linux also runs the Windows target: it links the PE, then calls its flat
+# image through the Win64 ABI from an ELF wrapper.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -242,7 +242,7 @@ run_linux_pic() {
     compile_pic linux-x86_64 "$_asm" "$RUN_FIXTURE" "$1"
     validate_fixups "$_asm" "$_asm.fixups"
     pic_image_asm "$_asm" '.section .rodata' > "$_image.s"
-    # mprotect the rodata pages writable, then relocate, call main and exit.
+    # mprotect the rodata pages writable, then relocate, call pic_run and exit.
     cat >> "$_image.s" <<'EOF'
     leaq .Lpic_rodata(%rip), %rdi
     andq $-4096, %rdi
@@ -252,7 +252,7 @@ run_linux_pic() {
     movl $10, %eax
     syscall
     call pic_relocate
-    call main
+    call pic_run
     movl %eax, %edi
     movl $60, %eax
     syscall
@@ -276,7 +276,7 @@ run_windows_pic() {
     cat >> "$_image.s" <<'EOF'
     subq $40, %rsp
     call pic_relocate
-    call main
+    call pic_run
     addq $40, %rsp
     ret
 EOF
