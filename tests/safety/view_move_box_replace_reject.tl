@@ -24,7 +24,7 @@
     [(Y p)
       (let
         [t (in-arena a (mk g))]
-        [o (replace! t p)]
+        [_o (replace! t p)]
         1)]
     [(N) 0]))
 

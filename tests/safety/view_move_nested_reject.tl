@@ -21,11 +21,11 @@
   (:lifetimes p)
   (e (E p)))
 
-(define (go [a : (& (arena.Arena x))] [b : (&mut x (H x))] [g : (& x i64)]) : i64
+(define (go [_a : (& (arena.Arena x))] [b : (&mut x (H x))] [_g : (& x i64)]) : i64
   (match b.e
     [(Y (S p _))
       (let
-        [t (box p)]
+        [_t (box p)]
         1)]
     [(N) 0]))
 

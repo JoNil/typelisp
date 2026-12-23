@@ -16,14 +16,14 @@
   (:lifetimes p)
   (e (E p)))
 
-(define (keep [a : (& (arena.Arena x))] [k : (in x (K x))]) : (in x (K x))
+(define (keep [_a : (& (arena.Arena x))] [k : (in x (K x))]) : (in x (K x))
   k)
 
-(define (go [a : (& (arena.Arena x))] [b : (&mut x (H x))] [g : (& x i64)]) : i64
+(define (go [a : (& (arena.Arena x))] [b : (&mut x (H x))] [_g : (& x i64)]) : i64
   (match b.e
     [(Y p)
       (let
-        [t (keep a p)]
+        [_t (keep a p)]
         1)]
     [(N) 0]))
 

@@ -20,7 +20,7 @@
   (match b.e
     [(Y p)
       (let
-        [t
+        [_t
           (if (= 1 1)
             p
             (in-arena a (K g (box 3))))]

@@ -16,10 +16,10 @@
   (:lifetimes p)
   (e (E p)))
 
-(define (eat [k : (K p)]) : i64
+(define (eat [_k : (K p)]) : i64
   1)
 
-(define (go [a : (& (arena.Arena x))] [b : (&mut x (H x))] [g : (& x i64)]) : i64
+(define (go [_a : (& (arena.Arena x))] [b : (&mut x (H x))] [_g : (& x i64)]) : i64
   (match b.e
     [(Y p) (eat (deref p))]
     [(N) 0]))

@@ -19,11 +19,11 @@
 (define (id [k : (Box (K p))]) : (Box (K p))
   k)
 
-(define (go [a : (& (arena.Arena x))] [b : (&mut x (H x))] [g : (& x i64)]) : i64
+(define (go [_a : (& (arena.Arena x))] [b : (&mut x (H x))] [_g : (& x i64)]) : i64
   (match b.e
     [(Y p)
       (let
-        [t (id p)]
+        [_t (id p)]
         1)]
     [(N) 0]))
 
