@@ -4779,6 +4779,16 @@
         "C:/pkg/"
         (& roots)
         "C:/pkg/src/main.tl"
+        true
+        (& decls)
+        (& paths))]
+    [library-owned : ast.AstDeclPathList
+      (load.compiler-load-package-owned-paths-for-decls
+        "app"
+        "C:/pkg/"
+        (& roots)
+        "C:/pkg/src/main.tl"
+        false
         (& decls)
         (& paths))]
     [runtime-owned-ok : bool
@@ -4787,17 +4797,27 @@
       (string.eq (compiler-load-test-path-at (& owned) 1) "app/src/main.tl")]
     [entry-main-ok : bool
       (string.eq (compiler-load-test-path-at (& owned) 2) "")]
+    [library-main-ok : bool
+      (string.eq
+        (compiler-load-test-path-at (& library-owned) 2)
+        "app/src/main.tl")]
     [stdlib-normalized-ok : bool
       (string.eq
         (load.compiler-load-package-owned-path
           "app"
           "C:/pkg/"
           (& roots)
-          "stdlib/../stdlib/runtime.tl")
+          "stdlib/../stdlib/runtime.tl"
+          "")
         "stdlib/runtime.tl")]
     [empty-root-owned-ok : bool
       (string.eq
-        (load.compiler-load-package-owned-path "app" "" (& roots) "src/main.tl")
+        (load.compiler-load-package-owned-path
+          "app"
+          ""
+          (& roots)
+          "src/main.tl"
+          "")
         "app/src/main.tl")]
     [selfhost-root-owned-ok : bool
       (string.eq
@@ -4805,12 +4825,14 @@
           "app"
           "C:/repo/"
           (& mixed-roots)
-          "C:/repo/selfhost/compiler_driver_core.tl")
+          "C:/repo/selfhost/compiler_driver_core.tl"
+          "")
         "app/selfhost/compiler_driver_core.tl")]
     (and
       runtime-owned-ok
       helper-owned-ok
       entry-main-ok
+      library-main-ok
       stdlib-normalized-ok
       empty-root-owned-ok
       selfhost-root-owned-ok)))
@@ -5480,8 +5502,85 @@
       (string.eq
         (load.compiler-load-canonical-stdlib-path "/roots/b/io.tl")
         "stdlib/io.tl")]
+    [relative : String "roots/c/map.tl"]
+    [map-id : i64
+      (load.compiler-load-session-state-intern (&mut state) "map.tl")]
+    [_note-relative : unit
+      (load.compiler-load-session-state-note-stdlib-path!
+        (&mut state)
+        map-id
+        "map.tl"
+        (& relative))]
+    [absolute : String (load.compiler-load-canonical-path (& relative))]
+    ;; A root one directory up gives the file a second suffix.
+    [deep-id : i64
+      (load.compiler-load-session-state-intern (&mut state) "c/map.tl")]
+    [_note-deep : unit
+      (load.compiler-load-session-state-note-stdlib-path!
+        (&mut state)
+        deep-id
+        "c/map.tl"
+        (& relative))]
+    [roots : svec.Vec (svec.new)]
+    ;; Every spelling of a root file is the file, and only its `stdlib.` module
+    ;; is the stdlib's.
+    [spelled : bool
+      (and
+        (string.eq
+          (load.compiler-load-canonical-stdlib-path (string.copy (& absolute)))
+          "stdlib/c/map.tl")
+        (string.eq
+          (load.compiler-load-canonical-stdlib-path "roots/a/../c/./map.tl")
+          "stdlib/c/map.tl")
+        (string.eq
+          (load.compiler-load-stdlib-decl-path
+            (string.copy (& absolute))
+            "stdlib.map")
+          "stdlib/map.tl")
+        (string.eq
+          (load.compiler-load-stdlib-decl-path
+            (string.copy (& absolute))
+            "stdlib.c.map")
+          "stdlib/c/map.tl")
+        ;; A `stdlib.` name nothing was read as is the file's own claim only.
+        (string.eq
+          (load.compiler-load-stdlib-decl-path
+            (string.copy (& absolute))
+            "stdlib.unread")
+          absolute)
+        (string.eq
+          (load.compiler-load-stdlib-decl-path
+            (string.copy (& absolute))
+            "c.map")
+          absolute))]
+    [owned : bool
+      (and
+        (string.eq
+          (load.compiler-load-package-owned-path
+            "dep"
+            "roots/"
+            (& roots)
+            "roots/c/map.tl"
+            "stdlib.map")
+          "stdlib/map.tl")
+        (string.eq
+          (load.compiler-load-package-owned-path
+            "dep"
+            "roots/"
+            (& roots)
+            "roots/c/map.tl"
+            "c.map")
+          "dep/c/map.tl")
+        (string.eq
+          (load.compiler-load-package-owned-path
+            "dep"
+            "other/"
+            (& roots)
+            "roots/c/map.tl"
+            "c.map")
+          "stdlib/c/map.tl"))]
     (load.compiler-load-session-state-restore! previous-state)
-    (and unmapped-empty claimed conflicted reclaimed)))
+    (and unmapped-empty claimed conflicted reclaimed spelled owned)))
 
 (define (compiler-load-session-explicit-parse-isolation-ok?) : bool
   (let

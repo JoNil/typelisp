@@ -11,6 +11,7 @@ tests/integration/compile_profile_macro_pool_prepare.tl	stage2-compile-profile-v
 tests/integration/compile_profile_module_view_release.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_nested_peak_reset.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_optimizer_escape.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_pending_layouts.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_result_import.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_vector_core.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_vector_five_core.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.

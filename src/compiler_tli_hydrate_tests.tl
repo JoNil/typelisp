@@ -61,6 +61,7 @@
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
       -1
+      (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (tli.tli-contracts-empty)
       (tli.tli-template-payload-empty))))
@@ -1544,6 +1545,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty)))
@@ -1667,7 +1669,6 @@
           fn-skip
           (__tl_make-array bool 0)
           (__tl_make-array bool 0)
-          (__tl_make-array bool 0)
           fn-links
           (__tl_make-array String 0))]
       [pools : ast.AstNodePoolContext
@@ -1764,6 +1765,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty))]
@@ -2775,6 +2777,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty)))
@@ -2797,6 +2800,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty)))

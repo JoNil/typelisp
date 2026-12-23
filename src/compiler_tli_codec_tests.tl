@@ -338,6 +338,8 @@
         (set! (array-ref sets 0) row)
         sets)
       0
+      ;; Borrows of row 1's global across a call of set 0, and across any.
+      (__tl_make-array 1 0 1 -1)
       (tli-test-write-sets reversed?)
       (let
         [code : (__tl_dyn-array i64)
@@ -419,6 +421,7 @@
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
       -1
+      (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (tli.tli-contracts-empty)
       (tli.tli-template-payload-empty))))
@@ -781,6 +784,48 @@
       (tli.TliDecodeError.UnknownTag))))
 
 (test
+  tli-borrowed-calls-round-trip-and-fail-closed
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    [back : tli.TliBundle
+      (tli-test-round-trip (& (codec.tli-encode-bundle (& bundle))))]
+    [rows (& (array-ref back.modules 0).borrowed-calls)]
+    (test.assert-i64-eq (array-length (deref rows)) 4 "two borrows")
+    (test.assert-i64-eq (array-ref (deref rows) 2) 1 "write set row")
+    (test.assert-i64-eq (array-ref (deref rows) 3) -1 "any signature")
+    ;; A global set the record lacks, none, one of two globals, a call set it
+    ;; lacks, half a borrow.
+    (tli-test-borrowed-rejects! (__tl_make-array 2 0))
+    (tli-test-borrowed-rejects! (__tl_make-array -1 0))
+    (tli-test-borrowed-rejects! (__tl_make-array 0 0))
+    (tli-test-borrowed-rejects! (__tl_make-array 1 1))
+    (tli-test-borrowed-rejects! (__tl_make-array 1 0 1))))
+
+(test
+  tli-rejects-unknown-global-access
+  (for [access (iterator.range 0 6)]
+    (let
+      [bundle : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bundle.modules 0).global-write-sets 1)
+        (__tl_make-array (tli.TliGlobalWrite "write.a" (cast access : u8))))
+      (let
+        [bytes (codec.tli-encode-bundle (& bundle))]
+        (if (and (>= access 1) (<= access 3))
+          (let
+            [_ (tli-test-round-trip (& bytes))]
+            unit)
+          (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag)))))))
+
+(define (tli-test-borrowed-rejects! [rows : (__tl_dyn-array i64)]) : unit
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (set! (array-ref bundle.modules 0).borrowed-calls rows)
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.OffsetOutOfRange))))
+
+(test
   tli-bad-header
   (let
     [bytes : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
@@ -1061,7 +1106,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v15-wire-tags-and-digests
+  tli-v17-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1070,8 +1115,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 435 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 15 "wire schema")
+    (test.assert-i64-eq (array-length wire) 439 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 17 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1084,7 +1129,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "6d6e23b1fc2c3d06adef842836b6956ef3c08230269ca5eb268f960d0aaa9369"
+            "0361f26ad7c37b6655cf67350c207e95d8afea5332c16fe047a95549c2a198d9"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1094,11 +1139,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "8e3114fab231aa68b6bba1c47b265077bf182769a8a4f99050ecca0fc54974f8"
+              "d34d34c3f70a7a57e6f0c37d27ebab5759a25da3d7db9faf751d86b3d98c56ac"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "717b08a6fbcabc413e93b652631423dd24f2faed266e04a2ecf4918c38b091e3"
+            "f434d6cdd3c435498ce9f4fafc4ea8c8b7d67366a2a68338b5958cee31713146"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let
@@ -1793,6 +1838,46 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& bundle)))
       (tli.TliDecodeError.Flags))))
+
+;; A lane-safe row whose globals have flag `flag`, decoded with its record and
+;; on demand from a skimmed one.
+(define (tli-test-lane-safe-globals! [flag : i64] [valid? : bool]) : unit
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (let
+      [module (&mut (array-ref bundle.modules 0))]
+      [row (&mut (array-ref module.functions 1))]
+      (set!
+        row.summary.effect-flags
+        (bit-or row.summary.effect-flags tli.tli-fn-spmd-lane-safe))
+      (set! row.summary.global-write-set 0))
+    (set!
+      (array-ref bundle.modules 0).global-write-sets
+      (__tl_make-array
+        (__tl_make-array (tli.TliGlobalWrite "sink" (cast flag : u8)))))
+    (let
+      [bytes (codec.tli-encode-bundle (& bundle))]
+      [directory (tli-test-owned-directory (& bytes))]
+      (if valid?
+        (let
+          [_ (tli-test-round-trip (& bytes))]
+          unit)
+        (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.Flags)))
+      (match (tli-test-skim (& directory))
+        [(codec.TliBudgetedModuleResult.Err error) (io.panic (& error.message))]
+        [(codec.TliBudgetedModuleResult.Ok record _)
+          (match (codec.tli-record-fn-row (& directory) (& record) 0 1)
+            [(codec.TliFnRowResult.Ok _)
+              (test.assert-true valid? "demand accepted a lane-safe writer")]
+            [(codec.TliFnRowResult.Err error)
+              (test.assert-false valid? "demand rejected a lane-safe reader")
+              (tli-test-error! (& error) (tli.TliDecodeError.Flags))])]))))
+
+(test
+  tli-lane-safe-rows-may-read-but-not-write-globals
+  (tli-test-lane-safe-globals! tli.tli-global-read-only true)
+  (tli-test-lane-safe-globals! 1 false)
+  (tli-test-lane-safe-globals! 2 false))
 
 (define (tli-test-owned-directory [bytes : (& (__tl_dyn-array u8))]) : codec.TliDirectory
   (match (codec.tli-decode-directory-copy bytes codec.TliTrust.Owned)

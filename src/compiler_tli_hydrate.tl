@@ -1246,6 +1246,8 @@
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
   (arena-assumed tli_i64_vec.Vec)
+  ;; Every projected record's `borrowed-calls`, as slots of the facts' sets.
+  (borrowed-calls tli_i64_vec.Vec)
   ;; Every projected record's `global-write-sets`, each symbol interned once,
   ;; and the slot of row 0 of the record being projected.
   (write-sets write_set_vec.Vec)
@@ -1284,6 +1286,7 @@
     false
     (tli_i64_map.with-capacity 8)
     0
+    (tli_i64_vec.new)
     (tli_i64_vec.new)
     (write_set_vec.new)
     0))
@@ -2696,15 +2699,9 @@
             abi
             (intern.intern-id-from-renderable archive-sym-id)
             (tli-hydrate-link-inputs (& row.extern-link-inputs))
-            (+
-              (ast.ast-extern-metadata-flags
-                false
-                (string.eq (& archive-sym) (& row.name)))
-              ;; The library global has a runtime initializer, so a
-              ;; memory-class value is stored inline in its cell.
-              (if (and (not row.is-extern) (!= (bit-and row.flags 4) 0))
-                ast.ast-extern-metadata-flag-runtime-cell
-                0))
+            (ast.ast-extern-metadata-flags
+              false
+              (string.eq (& archive-sym) (& row.name)))
             (ast.AstImportedSpmdMetadata.No))]
         [decl : ast.AstDecl
           (tli-hydrate-wrap-unsafe
@@ -3013,7 +3010,16 @@
             (TliHydratedGlobalWrite
               (tli-hydrate-name (& (array-ref (deref set) k).symbol))
               (array-ref (deref set) k).flags)))
-        (write_set_vec.push-ref! (&mut facts.write-sets) out)))))
+        (write_set_vec.push-ref! (&mut facts.write-sets) out)))
+    (for [i (iterator.range 0 (array-length record.borrowed-calls))]
+      (let
+        [slot (array-ref record.borrowed-calls i)]
+        (tli_i64_vec.push-ref!
+          (&mut facts.borrowed-calls)
+          (cond
+            [(< slot 0) -1]
+            [(= (% i 2) 0) (+ facts.write-set-base slot)]
+            [else (+ facts.arena-call-set-base slot)]))))))
 
 (define (tli-demand-cleanup!
   [facts : (&mut TliHydratedFacts)]

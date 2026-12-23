@@ -26,18 +26,17 @@ present on main and excluded like `CompilerIrSpmdCallResult`.
 | Marked verifier | 1 | `ResultCompilerOptimizeVerify` | Preserve the verifier's `Err String`; pass fallbacks match `Ok`/`Err` and retain fail-closed rejection. |
 | Optimizer one-variant `Result` product wrappers | 25 | `OptInstrResult`, `OptCseResult`, `OptFunctionCtxResult`, `OptBlockCtxResult`, `OptFunctionPassResult`, `OptBlockListPassResult`, `OptBlockPassResult`, `OptBlockRewriteResult`, `OptFunctionRewriteResult`, `OptSsaConstructResult`, `OptLoopPreheadersSynthResult`, `OptInductionApplyResult`, `OptFlagExitPassResult`, `OptLftrApplyResult`, `OptSwitchRewriteResult`, `OptLateRewriteResult`, `OptDomLoadCseResult`, `OptBoundsDomResult`, `OptUnrollResult`, `OptGepOffsetPreheaderResult`, `OptGepOffsetPlanResult`, `OptBgBlocksResult`, `OptBgPreheaderResult`, `OptLevel1PreDceResult`, `OptPureCallFunctionResult` | Single-variant `(Result ...)` state/IR/changed product wrappers with no failure variant. |
 | Optimizer product structs | 7 | `OptGlobalCopyPassResult`, `OptLoopPreheadersApplyResult`, `OptLicmGlobalHeaderResult`, `OptPhiPreMatResult`, `OptSccResult`, `OptCallGraphBuildResult`, `OptBgHoistedResult` | Infallible rewritten blocks, scan maps, instruction/var products or SCC/call-graph products; `OptSccResult` is explicitly infallible. |
-| Optimizer optional/refusal sums | 8 | `OptMaybeLicmUnswitchResult`, `OptGvnBlockResult`, `OptMaybeBoundsDomResult`, `OptUnrollScanResult`, `OptBceVersionGuardResult`, `OptBceMbFarResult`, `OptBceHoistResult`, `OptBgPlanResult` | `No`/`Some` or `No`/`Same` pass probes and best-effort refusal decisions; no error payload. |
+| Optimizer optional/refusal sums | 5 | `OptMaybeLicmUnswitchResult`, `OptGvnBlockResult`, `OptMaybeBoundsDomResult`, `OptUnrollScanResult`, `OptBgPlanResult` | `No`/`Some` or `No`/`Same` pass probes and best-effort refusal decisions; no error payload. |
 | Optimizer no-change/rewrite outcomes | 2 | `OptInlinePassResult`, `OptInlinePreCleanupResult` | `Unchanged`/`Rewritten` or `Cleaned`/`Unchanged` deliberate pass decisions, not failures. |
 | Regalloc product structs | 4 | `CompilerRegSvParentsResult`, `CompilerRegCallHoleOccResult`, `CompilerRegGreedyResult`, `CompilerRegPlanAndSplitResult` | Infallible parent/copy-var, occupancy, greedy assignment and split/liveness products; regalloc behavior unchanged. |
 | IR value shapes and payloads | 4 | `CompilerIrSpmdCallResult`, `CompilerIrSpmdPrivateResult`, `CompilerIrInstrCallCAbiStoreResultPayload`, `CompilerIrInstrCallIndirectCAbiStoreResultPayload` | SPMD `Unit`/`Value` call/private value shapes and boxed records storing C-ABI return values; not status carriers. |
 | Numeric-fold query | 1 | `CompilerFiniteCastResult` | Optional constant-fold query (`NoResult` or typed value), not a recoverable failure. |
 
-Non-`Result` boundary outcomes remain excluded (32 rows in the audit inventory):
+Non-`Result` boundary outcomes remain excluded (31 rows in the audit inventory):
 
-- Optimizer pass plans/verdicts/state (15): `OptRewriteVerdict` (`Rejected`
-  string is deliberately consumed by fallback/ICE), `OptSsaVerdict`,
+- Optimizer pass plans/verdicts/state (14): `OptSsaVerdict`,
   `OptLoopPreheadersPlan`, `OptFlagExitMaybePlan`, `OptLftrMaybePlan`,
-  `OptRangeMergePlan`, `OptUcePlan`, `OptBceMbPreCheck`, `OptBgMaybeCheck`,
+  `OptRangeMergePlan`, `OptUcePlan`, `OptBgMaybeCheck`,
   `OptBgSeqPlan`, `OptBgBoundPlan`, `OptBgMaybePlan`,
   `OptInlineMaybeSpanBlockRewrite`, `OptInlineMaybeSitePlan` and
   `OptLoopCallGuardPlan` are ordinary pass decisions, plans or probes.

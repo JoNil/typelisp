@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-generated-decl-context.cases	stage2-public-tool-cli-transcripts-2	@corpus	Reflection, earlier imports and renamed macros over generated declarations.

@@ -2541,3 +2541,60 @@ f:
     (test.assert-true
       (string.eq (& obj.bytes) (& ref.bytes))
       "MIR .cv_loc rows, line table and backtrace row must match reference assembly")))
+
+;; An atomic helper's own definition, inline code at every other level, is an
+;; ordinary function here: a frame, a line for its entry, its operation and its
+;; return, and homes. A pointer to a scalar has no location in any function.
+(test
+  mir-debug-o0-atomic-helpers-are-ordinary-functions
+  (let
+    [src
+      "(import stdlib.runtime)
+(define (main) : i64
+  (unsafe
+    (let
+      [p : (MutPtr i64) (int->ptr (cast 4096 : u64) : (MutPtr i64))]
+      (runtime.atomic-i64-cas-ptr! p 1 2))))
+"]
+    [fallbacks : names.Vec (names.new)]
+    [text
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Scalar)
+        true
+        (&mut fallbacks))]
+    [found : i64 -1]
+    [name "atomic-i64-cas-ptr!"]
+    (test.assert-i64-eq fallbacks.len 0 "every function lowers through MIR")
+    (for [at (iterator.range 0 (string.string-length (& text)))]
+      (when
+        (and
+          (< found 0)
+          (string.is-string-prefix-at (& text) "\ntl_atomic_i64_cas_ptr:\n" at))
+        (set! found (+ at 1))))
+    (test.assert-true (>= found 0) (string.copy (& name)))
+    (let
+      [stop : i64 found]
+      (while (not (string.is-string-prefix-at (& text) ".cfi_endproc" stop))
+        (+= stop 1))
+      (let
+        [body (string.substring (& text) found (- stop found))]
+        [rows (dwarf-formals (& body))]
+        (test.assert-true
+          (string.contains (& body) (& name))
+          "a DWARF5 subprogram")
+        (test.assert-i64-eq rows.len 3 "three formals")
+        (test.assert-i64-eq
+          (array-ref rows.slots 0).first
+          0
+          "a raw pointer to a scalar has no location")
+        (assert-home-word! (& body) (array-ref rows.slots 1).first)
+        (assert-home-word! (& body) (array-ref rows.slots 2).first)
+        (test.assert-i64-eq
+          (count-text (& body) "    .loc ")
+          3
+          "lines for the entry, the operation and the return")
+        (test.assert-i64-eq
+          (count-text (& body) "    lock cmpxchgq ")
+          1
+          "the operation stays inline")))))

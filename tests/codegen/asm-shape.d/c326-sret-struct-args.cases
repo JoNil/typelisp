@@ -43,4 +43,4 @@ count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
 in fn _tl_c_abi_memory_struct_args_call_variadic
 count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
 # Two double arguments.
-count = 1 ^[[:space:]]+movb \$2, %al$
+count = 1 ^[[:space:]]+movl \$2, %eax$

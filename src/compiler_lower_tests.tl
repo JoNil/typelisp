@@ -14508,19 +14508,18 @@
                 (lower-test-decl-list-defines? kept "main")
                 (not (lower-test-decl-list-defines? kept "ctfe-runtime-helper"))))])])))
 
-(define (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?) : bool
+;; A payload-free variant is its inline tag: an enum defines no data that a
+;; second object with the same instance could define again (#12564).
+(define (compiler-lower-enum-defines-no-global-ok?) : bool
   (match (lower.lower-compiler-source
-    "(import stdlib.comptime)
-(define (main) : i64 0)")
+    "(defenum Shape (Nothing) (Circle i64))
+(define (area [s : Shape]) : i64 (match s [(Nothing) 0] [(Circle r) r]))
+(define (main) : i64 (area (Shape.Nothing)))")
     [(Ok program _ lower-owner)
       (let
         [ok : bool
           (match program
-            [(Program globals _ _ _authority)
-              (not
-                (lower-test-global-list-has-name?
-                  globals
-                  "__enum_obj_stdlib.comptime/Pattern_Wildcard"))])]
+            [(Program globals _ _ _authority) (= globals.len 0)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
@@ -17916,7 +17915,7 @@
     (compiler-lower-stdlib-comptime-runtime-dce-ok?)
     (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?)
     (compiler-lower-stdlib-comptime-type-prune-keeps-types-ok?)
-    (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?)
+    (compiler-lower-enum-defines-no-global-ok?)
     (compiler-lower-unsafe-ast-dce-ok?)))
 
 (test
@@ -18901,9 +18900,7 @@
     [(OrderedCompact) "OrderedCompact"]
     [(ExplicitAtomic) "ExplicitAtomic"]
     [(ScalarCrossLane) "ScalarCrossLane"]
-    [(IndexType) "IndexType"]
     [(MapShape) "MapShape"]
-    [(DuplicateDestination) "DuplicateDestination"]
     [(DependentStores) "DependentStores"]
     [(MixedLaneShape) "MixedLaneShape"]
     [(ReductionValueShape) "ReductionValueShape"]
@@ -20287,7 +20284,11 @@
 (define triple : Triple (Triple (seed 1) 2 3))
 (define pair : (Tuple i64 i64) (tuple (seed 4) 5))
 (define count : i64 (seed 6))
-(define (main) : i64 (+ triple.c (+ (tuple-ref pair 1) count)))")
+(define table : (Array i32 3) (array 1 2 3))
+(define nothing : (Array i64 0) (array))
+(define (main) : i64
+  (+ (cast (array-ref table 2) : i64)
+     (+ (array-length nothing) (+ triple.c (+ (tuple-ref pair 1) count)))))")
 
 ;; The storage of global `name` as "word", "inline:<size>:<align>" or "missing",
 ;; and its runtime initializer's symbol text ("" without one).
@@ -20355,6 +20356,12 @@
                   "inline:16:8")
                 (string.eq
                   (lower-test-global-storage-at (& globals) "count")
+                  "word")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "table")
+                  "inline:12:4")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "nothing")
                   "word")
                 (lower-test-inline-global-init-ok?
                   (& functions)
@@ -20645,7 +20652,7 @@
           (string.copy (& mod-name))
           "used-cell"
           big-ty
-          4
+          0
           false
           (__tl_make-array tli.TliExternLinkInput 0)
           (tli.TliConst.None))
@@ -20749,6 +20756,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         contracts
         (tli.tli-template-payload-empty))]
@@ -20794,6 +20802,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-contracts-empty)
         (tli.tli-template-payload-empty))]
@@ -21243,7 +21252,7 @@
         false)]
     (test.assert-true
       (and (tuple-ref r 5) (not (tuple-ref r 6)) (not (tuple-ref r 2)))
-      "referenced imported runtime-cell global materializes inline storage while unused cell stays omitted")))
+      "a referenced imported global has inline storage whatever its initializer is, and an unused one stays omitted")))
 
 (test
   compiler-lower-lazy-hydrated-cleanup-and-startup
@@ -23862,6 +23871,7 @@
     (__tl_make-array tli.TliType 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
     -1
+    (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (tli.tli-contracts-empty)
     (tli.tli-template-payload-empty)))

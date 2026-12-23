@@ -162,7 +162,10 @@
       (if (type-cleanup-owning? T)
         (type-cleanup-function T)
         "")]
-    [cleanup-function-expr : Expr (expr-var cleanup-function)]
+    [cleanup-function-expr : Expr
+      (if cleanup-owning
+        (expr-var cleanup-function)
+        `unit)]
     ;; Classify whether `T` is shallowly Copy so `get` can use a zero-overhead
     ;; safe read for Copy types and explicit deep cloning (or omission in core
     ;; mode when uncloneable) for move-only types, preventing `&Vec -> T`
@@ -472,10 +475,6 @@
                   (set! v.state.live (__tl_make-array bool 0))
                   (cleanup-vec v)
                   (IntoIter state-ptr))))
-            ;; Logical state for future generated observers such as Debug. The
-            ;; count exposes no T storage; an observer that is generated inside
-            ;; this module must still read the opaque state and check `live`
-            ;; before touching a remaining slot.
             (define (into-remaining-len [iter : (& iter IntoIter)]) : i64
               (if (unsafe
                 (into-iter-state-null? iter.state))
@@ -485,6 +484,27 @@
                     (unsafe
                       (ptr-read iter.state))]
                   (- state.len state.index))))
+            ;; The elements left to yield, for Debug; every one is still live.
+            (define (into-view [iter : (& iter IntoIter)]) : (& iter (Slice ,T))
+              (let
+                [empty : (__tl_dyn-array IntoIterState)
+                  (__tl_make-array
+                    IntoIterState
+                    (if (= (into-remaining-len iter) 0)
+                      1
+                      0))]
+                [state-ptr : (MutPtr IntoIterState)
+                  (if (= (array-length empty) 0)
+                    iter.state
+                    (unsafe
+                      (__tl_array-data empty)))]
+                [rest : (& iter IntoIterState)
+                  (unsafe
+                    (ptr-read
+                      (ptr-cast
+                        (ptr-addr-of state-ptr)
+                        : (Ptr (& iter IntoIterState)))))]
+                (slice-view (& rest.slots) rest.index (- rest.len rest.index))))
             (define (into-next [iter : (&mut state IntoIter)]) : IntoNext
               (if (unsafe
                 (into-iter-state-null? iter.state))
@@ -1065,6 +1085,23 @@
                       [live : (__tl_dyn-array bool) (into-live-slots len)]
                       [slots : (__tl_dyn-array ,T) v.slots]
                       (,into-iter-name slots live len 0)))
+                  ;; The elements left to yield, for Debug. `index` is public, so
+                  ;; a rewound one may reach slots already moved out: the view
+                  ;; starts after the last of them.
+                  (define (into-view [iter : (& iter ,into-iter-name)]) : (&
+                      iter
+                      (Slice ,T))
+                    (let
+                      [start : i64 iter.index]
+                      [scan : i64 iter.index]
+                      (begin
+                        (while (< scan iter.len)
+                          (begin
+                            (set! scan (+ scan 1))
+                            (if (array-ref iter.live (- scan 1))
+                              unit
+                              (set! start scan))))
+                        (slice-view (& iter.slots) start (- iter.len start)))))
                   (define (into-next [iter : (&mut state ,into-iter-name)]) : ,into-next-name
                     (let
                       [index : i64 iter.index]
