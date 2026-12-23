@@ -6537,7 +6537,7 @@ entry:
                           (= (- i fu.instr-start) (- fu.seh-prolog-end 1))))
                       "%rbp is set once, closing the Win64 SEH prologue")
                     (set! anchor i)]
-                  [(mir_obj.mir-op-mem? op)
+                  [(fx.mir-instr-mem? (& ins))
                     (when (= base mir_leaf.r-rbp) (+= uses 1))
                     (test.assert-true
                       (or (= anchor -1) (!= base mir_leaf.r-rsp))
@@ -6842,7 +6842,7 @@ entry:
               (= (cast ins.dst : i64) mir_leaf.r-rbp))
             (break))
           (when
-            (mir_obj.mir-op-mem? op)
+            (fx.mir-instr-mem? (& ins))
             (test.assert-i64-eq
               (cast ins.src1 : i64)
               mir_leaf.r-rsp
@@ -7775,7 +7775,7 @@ ok:
                     "only the prologue and epilogue move %rsp")
                   (set! depth (- frame depth))]
                 [(and
-                  (mir_obj.mir-op-mem? op)
+                  (fx.mir-instr-mem? (& ins))
                   (= (cast ins.src1 : i64) mir_leaf.r-rsp))
                   (test.assert-i64-eq depth frame "an access inside the frame")
                   (when
@@ -8094,7 +8094,7 @@ entry:
             ;; An anchored frame's %rbp is %rsp + 112.
             [slot : i64
               (if (and
-                (mir_obj.mir-op-mem? op)
+                (fx.mir-instr-mem? (& ins))
                 (or (= base mir_leaf.r-rsp) (= base mir_leaf.r-rbp)))
                 (/
                   (+
@@ -9147,7 +9147,7 @@ out:
             [base : i64 (cast ins.src1 : i64)]
             [at : i64
               (cond
-                [(or (not (mir_obj.mir-op-mem? op)) (>= base 16)) -1]
+                [(or (not (fx.mir-instr-mem? (& ins))) (>= base 16)) -1]
                 [(= base mir_leaf.r-rsp) (mir_obj.mir-instr-disp ins)]
                 [(>= (array-ref regs base) 0)
                   (+ (array-ref regs base) (mir_obj.mir-instr-disp ins))]

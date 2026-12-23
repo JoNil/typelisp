@@ -687,13 +687,13 @@
         (and (= (cast ins.src2 : i64) rsp) (fx.mir-field-gp? (& ins) 0))
         (and
           (= (cast ins.src1 : i64) rsp)
-          (not (mir_obj.mir-instr-mem? ins))
+          (not (fx.mir-instr-mem? (& ins)))
           (fx.mir-field-gp? (& ins) 1))))))
 
 ;; `ins` as a helper runs it: the return address lies between %rsp and the
 ;; caller's slots.
 (define (in-helper [ins : mir_obj.MirInstr]) : mir_obj.MirInstr
-  (if (and (= (cast ins.src1 : i64) rsp) (mir_obj.mir-instr-mem? ins))
+  (if (and (= (cast ins.src1 : i64) rsp) (fx.mir-instr-mem? (& ins)))
     (mir_obj.mir-instr-rebase ins rsp 8)
     ins))
 
@@ -733,10 +733,9 @@
         (any? [k (iterator.range fu.instr-start end)]
           (let
             [ins : mir_obj.MirInstr (array-ref instrs.slots k)]
-            [op : i64 (cast ins.op : i64)]
             (and
               (= (cast ins.src1 : i64) rsp)
-              (mir_obj.mir-instr-mem? ins)
+              (fx.mir-instr-mem? (& ins))
               (not
                 (and
                   (linux-probe-lea? ins)
@@ -746,20 +745,7 @@
                 ;; A dynamic index in a frameless leaf can reach below %rsp.
                 (and
                   (not framed?)
-                  (!=
-                    (cast
-                      (if (or
-                        (= op mir_obj.mir-op-store-r)
-                        (= op mir_obj.mir-op-store-i)
-                        (= op mir_obj.mir-op-test-mi)
-                        (= op mir_obj.mir-op-store-xmm)
-                        (and
-                          (= op mir_obj.mir-op-fp)
-                          (= (cast ins.cc : i64) mir_obj.mir-fp-store)))
-                        ins.dst
-                        ins.src2)
-                      : i64)
-                    mir_obj.mir-no-reg))
+                  (!= (fx.mir-instr-index (& ins)) mir_obj.mir-no-reg))
                 (< (mir_obj.mir-instr-disp ins) 0)
                 (> (mir_obj.mir-instr-disp ins) 2147483639)))))))))
 
@@ -1899,8 +1885,7 @@
               (let
                 [ins : mir_obj.MirInstr (array-ref view.instrs.slots j)]
                 [op : i64 (cast ins.op : i64)]
-                ;; A store names no register, 255.
-                [dst : i64 (shl 1 (bit-and (cast ins.dst : i64) 63))]
+                [writes : i64 (fx.mir-instr-writes (& ins))]
                 [pair : i64 (arg-entry-pair ins)]
                 (unless
                   (or
@@ -1916,7 +1901,7 @@
                 (when
                   (and
                     (>= pair 0)
-                    (= (bit-and used dst) 0)
+                    (= (bit-and used writes) 0)
                     (= (bit-and written (shl 1 (cast ins.src1 : i64))) 0))
                   (cond
                     [(not take?) (count-arg-entry! counts best callee pair)]
@@ -1931,12 +1916,8 @@
                         (arg-entry-symbol callee))
                       (break)]
                     [else unit]))
-                (set! written (bit-or written dst))
-                (set! used (bit-or used dst))
-                (for [r (array ins.src1 ins.src2)]
-                  (when
-                    (< r 16)
-                    (set! used (bit-or used (shl 1 (cast r : i64))))))
+                (set! written (bit-or written writes))
+                (set! used (bit-or used (fx.mir-instr-uses (& ins))))
                 (-= j 1)))
             (set! start (+ k 1))))))))
 
