@@ -24858,6 +24858,19 @@
          s_arm3:
            %3 = call pos_leaf() : i64
            return %3")]
+    [(= mode 17)
+      (opt-inline-pos-arm-blocks
+        (opt-inline-pos-arm-work-instrs)
+        (ir.compiler-ir-label "arm_jump")
+        (irt.instrs "jump tail")
+        (irt.blocks "tail:
+tailcall pos_other() : i64"))]
+    [(= mode 18)
+      (opt-inline-pos-arm-blocks
+        (opt-inline-pos-arm-work-instrs)
+        (ir.compiler-ir-label "arm_indirect")
+        (irt.instrs "tailcall* %2() : i64")
+        (ir.compiler-ir-block-list-empty))]
     ;; 8: NEITHER. One arm returns, so the merge below the other does not
     ;; post-dominate the entry, and the merge is no arm of the entry branch.
     [else
@@ -24901,6 +24914,18 @@
     (opt.opt-inline-checked-entry-equivalent? pos)
     true))
 
+(define (opt-inline-pos-arm-and-dispatch?
+  [site : (& opt.OptInlineLocation)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [entry : i64]) : bool
+  (let
+    [terms (opt.opt-inline-checked-terms blocks)]
+    (and
+      (match (opt.opt-inline-checked-arm-site (& terms) entry site.label)
+        [(Arm tail?) tail?]
+        [_ false])
+      (opt.opt-inline-checked-dispatch-arm-site? site blocks (& terms)))))
+
 (define (compiler-optimize-inline-checked-entry-equivalent-ok?) : bool
   (and
     ;; POST: a merge block every path out of the entry runs, in a caller whose
@@ -24915,7 +24940,7 @@
     (not
       (opt.opt-inline-checked-wrapper-shaped?
         (& (opt-inline-pos-blocks 1))
-        (opt.opt-inline-checked-pos-post)))
+        false))
     (= (opt-inline-pos-site 1 3 "pos_merge") (opt.opt-inline-checked-pos-post))
     ;; ...and the same caller given a loop of its own is refused again: the
     ;; plan charges its loop body eight times per invocation, so the boundary
@@ -24944,13 +24969,7 @@
     ;; then arm, then dispatch, and a block the ARM reading classifies never
     ;; reaches the dispatch one. The two facts, stated separately, are the whole
     ;; separation between `ls-number-float?` and a dispatch caller.
-    (let
-      [blocks (opt-inline-pos-blocks 4)]
-      (opt.opt-inline-checked-arm-site?
-        blocks
-        (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-label "arm_work")))
-    (opt.opt-inline-checked-dispatch-arm-site?
+    (opt-inline-pos-arm-and-dispatch?
       (&
         (opt.OptInlineLocation
           (opt-inline-pos-caller-name)
@@ -24982,10 +25001,15 @@
     ;; arm reading stated off that branch. The count clause still holds: the
     ;; caller's one call is the site's.
     (= (opt-inline-pos-site 12 4 "arm_work") (opt.opt-inline-checked-pos-arm))
-    (opt.opt-inline-checked-post-arm-site?
-      (& (opt-inline-pos-blocks 12))
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-label "arm_work"))
+    (let
+      [blocks (opt-inline-pos-blocks 12)]
+      (match (opt.opt-inline-checked-post-arm-site
+        (& blocks)
+        (& (opt.opt-inline-checked-terms (& blocks)))
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-label "arm_work"))
+        [(Arm tail?) (not tail?)]
+        [_ false]))
     ;; ...and the branch itself, or a block with a second way in, is no arm:
     ;; pm_check post-dominates the entry (it reads POST), and arm_work with a
     ;; jump from pm_a into it is a merge the post-arm reading refuses. SW-SPINE:
@@ -24994,11 +25018,15 @@
     ;; call-free and only routes, and arm_work runs at most once per
     ;; invocation -- so the site reads DISPATCH, and the verdict prices it.
     (= (opt-inline-pos-site 12 3 "pm_check") (opt.opt-inline-checked-pos-post))
-    (not
-      (opt.opt-inline-checked-post-arm-site?
-        (& (opt-inline-pos-blocks 13))
+    (let
+      [blocks (opt-inline-pos-blocks 13)]
+      (match (opt.opt-inline-checked-post-arm-site
+        (& blocks)
+        (& (opt.opt-inline-checked-terms (& blocks)))
         (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-label "arm_work")))
+        (ir.compiler-ir-label "arm_work"))
+        [(None) true]
+        [_ false]))
     (=
       (opt-inline-pos-site 13 4 "arm_work")
       (opt.opt-inline-checked-pos-dispatch))
@@ -25029,7 +25057,7 @@
     (not
       (opt.opt-inline-checked-wrapper-shaped?
         (& (opt-inline-pos-blocks 10))
-        (opt.opt-inline-checked-pos-dispatch)))
+        false))
     ;; ...and a spine block that CALLS is still spine: the arm below it runs at
     ;; most once per invocation whatever the routing calls, and the verdict
     ;; prices the merged path (`jp-skip-ws` ahead of `jp-parse-value`'s cond).
@@ -25061,13 +25089,12 @@
     (=
       (opt-inline-pos-site 14 3 "s_arm3")
       (opt.opt-inline-checked-pos-dispatch))
-    (not
-      (let
-        [blocks (opt-inline-pos-blocks 14)]
-        (opt.opt-inline-checked-arm-site?
-          blocks
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-label "s_arm1"))))
+    (match (opt.opt-inline-checked-arm-site
+      (& (opt.opt-inline-checked-terms (& (opt-inline-pos-blocks 14))))
+      (ir.compiler-ir-label "entry")
+      (ir.compiler-ir-label "s_arm1"))
+      [(None) true]
+      [_ false])
     (=
       (opt-inline-pos-site 15 1 "s_arm1")
       (opt.opt-inline-checked-pos-dispatch))
@@ -25101,6 +25128,126 @@
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
     (= (opt-inline-pos-floor (opt.opt-inline-checked-pos-entry)) 0)))
+
+;; The entry and the last jump expand in round one. Each remaining jump
+;; points back one block, so the final unchanged sweep is round `rounds`.
+(define (opt-inline-pos-reverse-walk? [rounds : i64] [dispatch? : bool]) : bool
+  (let
+    [out (ir.compiler-ir-block-builder-new)]
+    (ir.compiler-ir-block-builder-push!
+      (&mut out)
+      (irt.block
+        (str_cat.str-cat "entry:\njump back_" (string.int->string (- rounds 1)))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut out)
+      (irt.block "back_0:\nreturn 0"))
+    (for [i (iterator.range 1 rounds)]
+      (ir.compiler-ir-block-builder-push!
+        (&mut out)
+        (irt.block
+          (str_cat.str-cat
+            "back_"
+            (string.int->string i)
+            ":\njump back_"
+            (string.int->string (- i 1))))))
+    (let
+      [blocks (ir.compiler-ir-block-builder-to-list out)]
+      (opt.opt-inline-checked-reachable?
+        (& blocks)
+        (& (opt.opt-inline-checked-terms (& blocks)))
+        (ir.compiler-ir-label "back_0")
+        dispatch?
+        false))))
+
+(test
+  inline-checked-position-rounds
+  (test.assert-true (opt-inline-pos-reverse-walk? 256 false) "last post round")
+  (test.assert-false
+    (opt-inline-pos-reverse-walk? 257 false)
+    "post still changing")
+  (test.assert-true
+    (opt-inline-pos-reverse-walk? 128 true)
+    "last dispatch round")
+  (test.assert-false
+    (opt-inline-pos-reverse-walk? 129 true)
+    "dispatch still changing"))
+
+(test
+  inline-checked-position-labels
+  (let
+    [missing
+      (irt.blocks
+        "entry:
+        switch %0 base 0 [0:absent] default bail
+      bail:
+        return 0")]
+    [missing-terms (opt.opt-inline-checked-terms (& missing))]
+    [invalid
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instrs (opt-inline-pos-branch-at -1 9223372036854775807))))]
+    [invalid-terms (opt.opt-inline-checked-terms (& invalid))]
+    (test.assert-true
+      (opt.opt-inline-checked-reachable?
+        (& missing)
+        (& missing-terms)
+        (ir.compiler-ir-label "absent")
+        true
+        false)
+      "an interned switch target needs no block to be marked")
+    (test.assert-false
+      (opt.opt-inline-checked-reachable?
+        (& invalid)
+        (& invalid-terms)
+        -1
+        true
+        false)
+      "negative labels are unmarked")
+    (test.assert-false
+      (opt.opt-inline-checked-reachable?
+        (& invalid)
+        (& invalid-terms)
+        9223372036854775807
+        true
+        false)
+      "labels outside the reachability domain are unmarked")))
+
+(test
+  inline-checked-position-isolation
+  (let
+    [entry (ir.compiler-ir-label "entry")]
+    [label (ir.compiler-ir-label "arm_work")]
+    [direct
+      (opt.opt-inline-checked-arm-site
+        (& (opt.opt-inline-checked-terms (& (opt-inline-pos-blocks 3))))
+        entry
+        label)]
+    [via-jump
+      (opt.opt-inline-checked-arm-site
+        (& (opt.opt-inline-checked-terms (& (opt-inline-pos-blocks 6))))
+        entry
+        label)]
+    (test.assert-true
+      (=
+        (opt-inline-pos-site 17 1 "arm_work")
+        (opt.opt-inline-checked-pos-dispatch))
+      "a jump to a tail call is not a literal exit")
+    (test.assert-true
+      (=
+        (opt-inline-pos-site 18 1 "arm_work")
+        (opt.opt-inline-checked-pos-dispatch))
+      "an indirect tail call is an exit but earns no sibling allowance")
+    (test.assert-true
+      (match via-jump
+        [(Arm tail?) (not tail?)]
+        [_ false])
+      "a jump to a literal return earns one call")
+    (test.assert-true
+      (match direct
+        [(Arm tail?) tail?]
+        [_ false])
+      "the first caller retains its direct tail-call evidence")))
 
 ;; The recorded loser's own shape: a SEVEN-parameter builder with a loop of its
 ;; own, call-free and bounds-free, at a straight-line site. Seven parameters is
@@ -32168,7 +32315,8 @@
     (str_cat.str-cat
       "function @array_tail(output=%0:u64, depth=%1:i64, seed=%2:u64) -> u64 vars 12 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64 u64) source (-> i64 u64 (Array i64 3)) {\nentry:\n"
       (cond
-        [(= mode 2) "%10 = addr_of %2\n"]
+        [(= mode 2)
+          "%9 = alloc u64\n%10 = addr_of %9 storage 1\nstore_ptr %10, %2 : u64\n"]
         [(= mode 8) "%10 = gep %0, 0 : u8\n"]
         [(= mode 9) "store_ptr %2, %0 : u64\n"]
         [else ""])
@@ -32223,6 +32371,127 @@
             (& interns)
             -1
             (& claims))))]))
+
+;; The error the address-taken rule gives a function of `body`, or "" when it
+;; holds.
+(define (opt-verify-taken-test [body : (& str)]) : String
+  (match (opt.opt-verify-address-taken
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @taken(x=%0:i64, p=%1:u64) -> i64 vars 8 {\nentry:\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-address-taken-storage
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\nstore_ptr %3, %0 : i64\n%4 = load %3 : i64\nreturn %4\n")
+    ""
+    "storage reached through its address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\n%4 = add %2, 1 : i64\nreturn %4\n")
+    "optimizer verify: address-taken var %2 is read as a value"
+    "a direct read")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov %0 : i64\n%3 = addr_of %2 storage 1\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined as a value"
+    "storage no alloc defines")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%2 = alloc i64\n%3 = addr_of %2 storage 1\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined twice"
+    "a second definition"))
+
+(test
+  opt-verify-address-taken-lent
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov %0 : i64\n%3 = addr_of %2\n%4 = load %3 : i64\n%5 = add %2, %4 : i64\nreturn %5\n")
+    ""
+    "a lent value is an ordinary operand")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\n%4 = load %3 : i64\nreturn %4\n")
+    ""
+    "a parameter has one definition")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov 1 : i64\n%3 = addr_of %2\n%2 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined twice"
+    "a redefined value")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\n%0 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is defined twice"
+    "a redefined parameter")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\nstore_ptr %3, 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    "a store through the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = addr_of %0\n%4 = gep %3, 0 : u8\n%5 = mov %4 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    "a store through a copy of a gep of the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %2\n%2 = mov 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
+    "an address above the definition in one block")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = addr_of %2\njump loop\nloop:\n%2 = mov %0 : i64\n%4 = load %3 : i64\n%5 = lt %4, 9 : i64\nbranch %5, loop, done\ndone:\nreturn %4\n")
+    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
+    "an address hoisted out of the loop that defines the value"))
+
+;; `last` borrows its parameter on the way out only, and its self tail call
+;; gives the parameter a new value: the loop joins both in one phi, and the
+;; address names it. `same` passes the parameter on, so nothing is joined.
+(define (opt-tailrec-lent-test [argument : (& str)]) : ir.CompilerIrFunction
+  (opt.opt-tailrec-function
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (irt.func
+      (str_cat.str-cat
+        "function @last(x=%0:i64, n=%1:i64) -> i64 vars 8 {\nentry:\n%2 = gt %1, 0 : i64\nbranch %2, more, done\nmore:\n%3 = sub %1, 1 : i64\n%4 = add %0, %1 : i64\ntailcall last("
+        argument
+        ", %3) : i64\ndone:\n%5 = addr_of %0\n%6 = load %5 : i64\nreturn %6\n}"))))
+
+(define (opt-tailrec-lent-phis [func : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [count : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (for [block (ir.compiler-ir-block-list-view blocks)]
+          (match block
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                  [(Phi _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+;; The phis `tailrec` gives the function whose call passes `argument`, once
+;; what it made keeps the address-taken rule.
+(define (opt-tailrec-lent-joined [argument : (& str)]) : i64
+  (let
+    [func : ir.CompilerIrFunction (opt-tailrec-lent-test argument)]
+    (match (opt.opt-verify-address-taken (& func))
+      [(Ok) unit]
+      [(Err reason) (io.panic reason)])
+    (opt-tailrec-lent-phis (& func))))
+
+(test
+  tailrec-keeps-one-definition-of-a-lent-parameter
+  (test.assert-i64-eq (opt-tailrec-lent-joined "%4") 1 "a new value")
+  (test.assert-i64-eq (opt-tailrec-lent-joined "%1") 1 "another parameter")
+  (test.assert-i64-eq (opt-tailrec-lent-joined "7") 1 "a constant")
+  (test.assert-i64-eq
+    (opt-tailrec-lent-joined "%0")
+    0
+    "every site passes the parameter on"))
 
 (test
   tailrec-fixed-array-result

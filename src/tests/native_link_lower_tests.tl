@@ -16,6 +16,7 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector n.NativeRootBinding core) as roots_vec)
+(import (vector.vector i64 core) as ints)
 
 (define (number [value : u64]) : String
   (string.int->string (cast value : i64)))
@@ -272,6 +273,7 @@
     facts))
 
 (include-str schedule-golden "../../tests/fixtures/native-link-lower/schedule.expected")
+(include-str rows-golden "../../tests/fixtures/native-link-lower/rows.expected")
 
 (test
   native-link-lower-schedules-every-input-class
@@ -529,7 +531,8 @@ profile crt/crtn.o | crt 4
         windows?
         (string.copy root)
         (builder.event-builder 1)
-        (roots_vec.new))]
+        (roots_vec.new)
+        (ints.new))]
     [out : String ""]
     (for [i (iterator.range 0 (array-length paths))]
       (set!
@@ -772,6 +775,36 @@ profile crt/crtn.o | crt 4
         (& (lower.link-fault (& backslash) true))
         "names a path, `sub\\X`")
       "a backslash separates on Windows")))
+
+;; The rows a linker takes follow the manifest's events, not their classes, and
+;; a Linux library may be named with the characters Windows paths are made of.
+(test
+  native-link-rows-follow-the-schedule
+  (let
+    [facts : nlf.NativeLinkFacts (full-facts "/co")]
+    [names : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [out : String ""]
+    (match (lower.link-rows (& facts) false)
+      [(Ok rows)
+        (for [row (& rows.rows)]
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              (nlf.native-link-kind-name (& row.kind))
+              " "
+              (& row.value)
+              "\n")))]
+      [(Err why) (set! out why)])
+    (expect-text out rows-golden "link rows")
+    (for [name (array "a\\b" "a:b")]
+      (add-cli! (&mut names) (nlf.NativeLinkKind.Library) "--link-lib" name 0)
+      (match (lower.link-rows (& names) false)
+        [(Ok _) unit]
+        [(Err why) (test.assert-true false why)]))
+    (match (lower.link-rows (& names) true)
+      [(Ok _) (test.assert-true false "a Windows path as a library name")]
+      [(Err _) unit])))
 
 (test
   native-link-fault-bounds-rows-and-bytes
