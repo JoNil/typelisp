@@ -18677,7 +18677,6 @@
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
   [settings : (& CompilerPkgSettings)]
-  [directory : (& str)]
   [fallback-roots : (& svec.Vec)]
   [fallback-cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPackageSourceOptions
   (match (&
@@ -18694,12 +18693,7 @@
           (compiler-load-session-package-profile state)
           (cfg_core.compiler-cfg-snapshot-to-env base)
           disable-debug)
-        (compiler-pkg-merge-stdlib-roots
-          settings
-          directory
-          (target_cfg.clone-compiler-target-cfg target)
-          roots
-          (& (compiler-load-session-invocation-paths-ref state))))]))
+        (svec.clone-vec roots))]))
 
 (define (compiler-load-package-force-source-import
   [resolved : String]
@@ -18725,7 +18719,6 @@
               (compiler-load-package-dependency-source-options
                 (& compiler-load-active-session-state)
                 (& manifest.settings)
-                (& dep-dir)
                 stdlib-roots
                 cfgs)]
             (match (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback

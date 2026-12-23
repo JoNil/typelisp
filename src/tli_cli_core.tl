@@ -1610,7 +1610,6 @@
                       (compiler_load.compiler-load-package-dependency-source-options
                         load-state
                         (& manifest.settings)
-                        (& dep-dir)
                         (& (svec.new))
                         cfgs)
                       require-archive)
