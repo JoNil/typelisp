@@ -6756,7 +6756,12 @@
   (if (lower-entry-main-id?
     (compiler-lower-state-from-name-cache names)
     logical-id)
-    cbi.compiler-builtin-id-fix-main
+    (if (=
+      source-id
+      (compiler-lower-state-test-entry-name-id
+        (compiler-lower-state-from-name-cache names)))
+      cbi.compiler-builtin-id-fix-main
+      source-id)
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
 
 (define (lower-tl-alloc-symbol) : i64
