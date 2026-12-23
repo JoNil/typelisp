@@ -5105,6 +5105,42 @@
     (parser.compiler-parse-standalone-origin-reset!)
     ok))
 
+;; A link row that a macro makes has the span of the outermost call.
+(define (compiler-typecheck-smoke-generated-link-row-span-ok?
+  [source : String]
+  [call : ast.AstSourceSpan]) : bool
+  (let
+    [mark : i64 (reader.sp-node-pool-len)]
+    [found : bool false]
+    [ok : bool true]
+    (match (parser.parse-ast-source-diagnostic "" source)
+      [(Ok program)
+        (match (tc_core.macro-expand-program program)
+          [(Ok (Program decls-box) _)
+            (let
+              [decls : ast.AstDeclList (deref decls-box)]
+              (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+                (match (ast.ast-decl-list-ref-borrowed (& decls) index)
+                  [(Extern _ _ _ metadata _)
+                    (match (& (deref metadata))
+                      [(Metadata _ _ links _ _)
+                        (for [row (iterator.range 0 links.len)]
+                          (let
+                            [span : ast.AstSourceSpan
+                              (ast.clone-ast-source-span
+                                (& (array-ref links.slots row).span))]
+                            (set! found true)
+                            (unless
+                              (ast.ast-source-span-eq? span call)
+                              (set! ok false))))])]
+                  [_ unit])))]
+          [(Err _) (set! ok false)])]
+      [(Err _) (set! ok false)])
+    (tc_core.compiler-typecheck-reset-file-state!)
+    (reader.sp-node-pool-truncate! mark)
+    (parser.compiler-parse-standalone-origin-reset!)
+    (and found ok)))
+
 (define (compiler-typecheck-smoke-macro-no-change-signal-ok?) : bool
   ;; An unused defmacro forces the full declaration walk while every output
   ;; declaration remains shared with the input program.
@@ -5788,6 +5824,26 @@
     (unless
       (compiler-typecheck-smoke-macro-no-change-signal-ok?)
       (io.panic "typecheck: unchanged macro walk signal smoke failed"))
+    (unless
+      (and
+        (compiler-typecheck-smoke-generated-link-row-span-ok?
+          "(defmacro (emit) : Decls
+  `(extern (f) : i64 (:link-lib \"m\") (:link-search \"dir\")))
+(emit)"
+          (ast.ast-source-span 3 1 3 6))
+        (compiler-typecheck-smoke-generated-link-row-span-ok?
+          "(defmacro (emit [name : Expr]) : Decls
+  `(extern (f) : i64 (:link-lib ,name)))
+(defmacro (outer) : Decls
+  `(begin (emit \"m\")))
+  (outer)"
+          (ast.ast-source-span 5 3 5 9))
+        (compiler-typecheck-smoke-generated-link-row-span-ok?
+          "(defmacro (made) : Module
+  `(module gen (extern (f) : i64 (:link-lib \"m\"))))
+(import (made) as gen)"
+          (ast.ast-source-span 3 1 3 22)))
+      (io.panic "typecheck: a generated link row lacks the span of its call"))
     (unless
       (compiler-typecheck-smoke-macro-expr-change-signal-ok?)
       (io.panic "typecheck: expression macro change signal smoke failed"))

@@ -2145,12 +2145,13 @@
     [out : (__tl_dyn-array tli.TliExternLinkInput)
       (__tl_make-array tli.TliExternLinkInput items.len)]
     (for [index (iterator.range 0 items.len)]
-      (set!
-        (array-ref out index)
-        (match (& (array-ref items.slots index))
-          [(Lib name) (tli.TliExternLinkInput 0 (string.copy name))]
-          [(Search name) (tli.TliExternLinkInput 1 (string.copy name))]
-          [(Arg name) (tli.TliExternLinkInput 2 (string.copy name))])))
+      (let
+        [item (& (array-ref items.slots index))]
+        (set!
+          (array-ref out index)
+          (tli.TliExternLinkInput
+            (ast.ast-extern-link-kind-tag (& item.kind))
+            (string.copy (& item.text))))))
     out))
 
 (define (tli-extract-bytes [text : (& str)])
