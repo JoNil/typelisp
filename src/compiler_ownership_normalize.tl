@@ -10381,8 +10381,9 @@
 ;; A view reached as its part (`typed.TypedType.view` 2) has the type an owned
 ;; value of that part has, so no type tells its move out of the owner behind
 ;; it. Reject one that `node` takes: only a form that passes it on as a view
-;; (`view?`: the form's own value is one), binds it as one, drops it, borrows
-;; it for a call or computes a value that cannot hold it takes nothing.
+;; (`view?`: the form's own value is one), binds it to a name that owns nothing,
+;; drops it, borrows it for a call or computes a value that cannot hold it takes
+;; nothing.
 (define (normalize-part-views-kept!
   [w : (&mut w (NormalizeWalk s st l i))]
   [node : (& node NormalizeNode)]
@@ -10407,12 +10408,19 @@
                 [(NormalizeOperation.Sequence)
                   (or view? (< (+ index 1) node.child-count))]
                 [(NormalizeOperation.Match borrowed?) borrowed?]
+                ;; A `with`'s cleanup takes the value its binder has.
                 [(NormalizeOperation.Initialize binder)
-                  (!=
-                    (array-ref
-                      w.store.types
-                      (array-ref w.store.binders binder.handle.index).type.handle.index).view
-                    0)]
+                  (let
+                    [bound (& (array-ref w.store.binders binder.handle.index))]
+                    (and
+                      (match (& bound.kind)
+                        [(or (typed.TypedBinderKind.Local)
+                             (typed.TypedBinderKind.Temporary))
+                          true]
+                        [_ false])
+                      (!=
+                        (array-ref w.store.types bound.type.handle.index).view
+                        0)))]
                 [(NormalizeOperation.Call _ _ _ _ _ _)
                   (array-ref w.store.occurrences id.handle.index).lent-argument?]
                 ;; `array-length` gives a number; a store gives unit.
