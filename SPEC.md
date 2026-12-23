@@ -41,8 +41,8 @@ records the implemented subset.
   complexity.
 - **`clang -O2`-class generated-code performance with fast compilation.**
   Generated code quality is a measured target, approaching `clang -O2` on the
-  benchmark corpus and tracked deterministically through paired C baselines
-  and instruction-count CI gates. It is not a claim that every current
+  benchmark corpus. CI gates the TypeLisp instruction counts and compares
+  outputs with paired C programs. It is not a claim that every current
   program already meets it. Compilation itself stays fast as an independent
   guarded target, and optimization work accounts for both.
 - **Lisp simplicity and minimal magic.** The language keeps a small core of
@@ -1061,17 +1061,22 @@ and alignment. They can read, set, borrow and reflect `value` under the usual
 rules. Reading, setting, borrowing or reflecting `scale` produces E0221, even
 inside `unsafe`. Field indices retain declaration order. Field count is
 available, and indexed field queries, `offset-of` and indexing the field list
-from `type-info` check access to the selected field. A private field query in
+from `type-info` check access to the selected field. Only the body of
+`stdlib.vector.vector` may ask for the type of a private field, not its name: it
+must know whether its element is `Copy`. A private field query in
 a `make-array` length produces E0221.
 
 A struct with any opaque field reserves its constructor and all positional
 and by-name struct patterns to its defining family. This includes matching only
 public fields and implicit construction of elements in zero-initialized arrays.
+The consuming iterator of a generated vector whose elements have no cleanup may
+be zero-initialized anywhere: it is one with nothing left to yield. One whose
+elements have cleanup may not (E0209).
 These restrictions also produce E0221 inside `unsafe`. The same family and provider rules apply to
 macro expansions. To expose a by-value enum with a private representation,
-wrap the enum in a struct with one opaque field. The diagnostic names
-collection functions of the defining module, such as `len` or `push-ref!`, if it
-has them.
+wrap the enum in a struct with one opaque field. For a generated vector
+or its consuming iterator the diagnostic names the functions of its module that
+take that type, such as `len` or `into-next`.
 
 #### 3.5.5 Sealed handle types
 
@@ -1504,10 +1509,11 @@ parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
 
-The checker knows the thread and synchronization operations by the modules
-their generators declare: `stdlib.thread.generated.*` belongs to
-`thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel` and
-`stdlib.sync.mutex.generated.*` to `sync.mutex`. A declaration in such a module
+The checker knows the thread and synchronization operations and the generated
+vectors by the modules their generators declare: `stdlib.thread.generated.*`
+belongs to `thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel`,
+`stdlib.sync.mutex.generated.*` to `sync.mutex` and `stdlib.vector.generated.*`
+to `vector.vector`, to which `sort.vec` may add. A declaration in such a module
 from any other source, whether written by hand or made by another macro, is
 rejected (E0221).
 
@@ -2526,10 +2532,9 @@ helpers are the audited boundary: they null-check the state, consult the
 trusted liveness map, and update the shared cursor before returning. Thus a
 slot made dead by extraction cannot be read through a field, generated `slots`
 accessor, `view`, alias, or ordinary `array-ref`. Ordinary live `Vec` shared and
-mutable views retain their live-prefix behavior. A future generated observer
-such as `Debug` must traverse only `[index, len)`, check the internal liveness
-entry before borrowing a value, and must not expose the raw state or a borrowed
-`Vec`.
+mutable views retain their live-prefix behavior. `into-view` borrows the items an
+`IntoIter` has yet to yield, all of them live. `Debug` prints a generated `Vec`
+or `IntoIter` as the list `view` or `into-view` returns, never its fields.
 `IntoNext` is itself cleanup-owning, so an abandoned `Item` cleans its payload,
 while abandoning the `IntoIter` drains exactly the still-live, unvisited slots
 and `Done` is a no-op.
@@ -2557,8 +2562,13 @@ cleanup scope, so early `break`, `return`, or normal exhaustion cleans
 unvisited consuming items. In a zipped loop, every cleanup-owning item acquired
 before a later iterator reports `Done` is cleaned exactly once, in reverse
 acquisition order. The same item scopes unwind on `break`, `continue`, and
-`return`; moving an item in the body transfers that responsibility and suppresses
-its loop cleanup.
+`return`; an item whose name is a call argument moves whole, which transfers that
+responsibility and suppresses its loop cleanup until a whole new value is stored
+into it. Every other move out of a cleanup-owning item, of a field, of a `match`
+payload or of the item through another form such as `begin`, must be undone by a
+store before each exit that cleans the item, as for a `with` owner (section
+4.7.2); otherwise it is rejected with E0211. An item of an owned fixed array is
+a `let` owner instead (section 4.7.1).
 
 Fixed arrays, borrowed native `Slice` and `__tl_dyn-array` values, and
 borrowed slots/len structs use built-in scalar planning instead of nominal
@@ -5855,8 +5865,9 @@ move inside the diverging branch itself is still rejected.
 An edge that leaves the scope of an owner is checked where it leaves. An active
 non-move-aware `with` owner (section 5.19) has its cleanup run on every
 `return`, `try`, `break`, and `continue` that leaves its scope, so an owner that
-such an edge finds moved is rejected with the same `cleanup owner ... moved
-before with scope exit` diagnostic as a move on the fallthrough path. An
+such an edge finds moved, whole or in part, is rejected with the same `cleanup
+owner ... moved before with scope exit` diagnostic as a move on the fallthrough
+path. An
 ordinary `let` owner of a cleanup-owning value must instead be discharged there
 (section 4.7.1). A branch that ends in a call of a `never` function leaves no
 scope normally and needs neither.
@@ -9099,7 +9110,11 @@ owned by a lexical region.
 
 Each binding has the form `[name init-expr cleanup-fn]`.
 
-- `init-expr` is evaluated and bound to `name`.
+- `init-expr` is evaluated and bound to `name`, as in `let`: `name` owns a copy
+  of a `Copy` value, or the value itself when it is moved. Writing `name` never
+  changes the place the value was read from, and writing that place never
+  changes `name`. The cleanup function receives the value `name` holds when the
+  scope ends.
 - `cleanup-fn` must name or evaluate to a function of type `(-> T unit)`, where
   `T` is the type of `name`. If it is an expression, it is evaluated after
   `init-expr` succeeds and before the next binding begins.

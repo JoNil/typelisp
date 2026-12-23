@@ -484,3 +484,44 @@ step copy-dependency
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 42
 stderr empty
+
+# #12626: the same for a generated vector module, whose IntoIter anyone may zero.
+case c431-sealed-vector-dependency
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(module stdlib.vector.generated.cursor)
+(defstruct IntoIter (n i64) (at (MutPtr i64) (:opaque)))
+(define cell : (Array i64 1) (array 7))
+(define (make) : IntoIter (IntoIter 1 (unsafe (ptr-addr-of (array-ref cell 0)))))
+(define (get [iter : (& IntoIter)]) : i64 (unsafe (ptr-read iter.at)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as fake)
+(define (main) : i64 (let [zeroed (make-array fake.IntoIter 1)] (fake.get (& (array-ref zeroed 0)))))
+end-file
+cwd .
+step dep-build-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run build --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+step dep-build-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run build --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+step app-run-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+step app-run-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`

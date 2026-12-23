@@ -2789,9 +2789,9 @@ GNU readelf and LLVM JSON where available. See the [fixture provenance](../tests
 
 ## Performance gates
 
-Generated code is compared with `clang -O2` using paired cases under
+Program output is compared with `clang -O2` using paired cases under
 [`../benchmarks/`](../benchmarks). Compiler and generated-code performance is
-tracked with deterministic executed-instruction baselines under
+gated on deterministic TypeLisp executed-instruction counts, described in
 [`../perf/`](../perf), avoiding wall-clock noise in required CI gates.
 
 Required verification is one gate table,

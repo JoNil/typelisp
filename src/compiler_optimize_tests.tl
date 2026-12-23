@@ -2134,9 +2134,14 @@
   [spans : ir.CompilerSourceSpans]) : opt.OptInlineSpanProgram
   (let
     [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
+    [retain (opt.OptInputRetirement.Retain)]
     (opt.opt-inline-program-functions-with-spans
       pools
-      (&mut input)
+      (&mut
+        (opt.opt-inline-input-new
+          (&mut input)
+          (& retain)
+          (__tl_make-array i64 0)))
       type-segment-bases
       (& (ir.compiler-ir-global-seq-empty))
       functions
@@ -4747,10 +4752,15 @@
   (let
     [bodies : i64 (opt.opt-optimizer-input-carrier 2)]
     [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new bodies 4)]
+    [retain (opt.OptInputRetirement.Retain)]
     [inlined : opt.OptInlineSpanProgram
       (opt.opt-inline-program-functions-with-spans
         (ast.ast-node-pool-reader-context-current)
-        (&mut input)
+        (&mut
+          (opt.opt-inline-input-new
+            (&mut input)
+            (& retain)
+            (__tl_make-array i64 0)))
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
         (opt-input-arena-functions)
@@ -4955,10 +4965,15 @@
   (let
     [input : opt.OptOptimizerInput
       (opt.opt-optimizer-input-new (opt.opt-optimizer-input-carrier 1) 4)]
+    [retain (opt.OptInputRetirement.Retain)]
     [inlined : opt.OptInlineSpanProgram
       (opt.opt-inline-program-functions-with-spans
         (ast.ast-node-pool-reader-context-current)
-        (&mut input)
+        (&mut
+          (opt.opt-inline-input-new
+            (&mut input)
+            (& retain)
+            (__tl_make-array i64 0)))
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
         (opt-input-arena-functions)
@@ -5288,8 +5303,7 @@
   (unsafe
     (ptr-read (int->ptr address : (Ptr OptInputChunkTestState)))))
 
-;; A chunk is released at most once, in range, and only after the cost memo was
-;; cleared; its arena is destroyed, so a later read of its bodies faults under
+;; Destroy each chunk on release so a later read of its bodies faults under
 ;; the retired-arena guard.
 (define (opt-test-release-input-chunk! [address : i64] [chunk : i64]) : unit
   (let
@@ -5386,11 +5400,12 @@
       (ir.compiler-ir-function-builder-to-seq builder))))
 
 ;; Optimize FUNCTIONS at level 2 from chunk arenas split at BOUNDS, with chunk
-;; authority, and compare with an unchunked control. Every chunk is released
-;; once during the walk and the whole retirement still runs after it.
+;; authority, and compare with an unchunked control. Invalid bounds leave all
+;; chunks for whole-owner retirement after the walk.
 (define (opt-test-chunk-release-matches-control
   [functions : ir.CompilerIrFunctionSeq]
-  [bounds : (__tl_dyn-array i64)]) : unit
+  [bounds : (__tl_dyn-array i64)]
+  [valid? : bool]) : unit
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [chunks : i64 (- (array-length bounds) 1)]
@@ -5416,7 +5431,11 @@
           (cast (ptr->int (ptr-addr-of state)) : i64))
         opt-test-retire-input-chunks!
         opt-test-release-input-chunk!))
-    (set! request.input-chunk-bounds bounds)
+    (set!
+      request.input-chunk-bounds
+      (if valid?
+        bounds
+        (__tl_make-array 0 2 5)))
     (match (with-test-inline-mode
       (opt.optimize-program
         (Program
@@ -5430,8 +5449,14 @@
         (for [chunk (iterator.range 0 chunks)]
           (test.assert-i64-eq
             (array-ref state.released chunk)
-            1
-            "every chunk is released once during the walk"))
+            (if valid?
+              1
+              0)
+            "only valid bounds release chunks during the walk")
+          (test.assert-i64-eq
+            (array-ref state.chunks chunk)
+            0
+            "no chunk survives whole retirement"))
         (test.assert-i64-eq (array-ref state.whole 0) 1 "whole retirement ran")
         (test.assert-true
           (opt-test-program-eq
@@ -5446,7 +5471,15 @@
   optimizer-input-chunk-release
   (opt-test-chunk-release-matches-control
     (opt-input-arena-functions)
-    (__tl_make-array 0 2 4)))
+    (__tl_make-array 0 2 4)
+    true))
+
+(test
+  optimizer-input-chunk-invalid-bounds-retire-whole-owner
+  (opt-test-chunk-release-matches-control
+    (opt-input-arena-functions)
+    (__tl_make-array 0 2 4)
+    false))
 
 ;; `cyc_f` and `cyc_g` call each other, and each sits alone in its chunk. The
 ;; walk releases the first-placed member's chunk while the other member is
@@ -5476,10 +5509,29 @@
          return 7
        }")
       [(Program _ functions _ _) functions])
-    (__tl_make-array 0 1 2 4)))
+    (__tl_make-array 0 1 2 4)
+    true))
+
+(define (opt-test-input-chunks-refused
+  [retirement : (& opt.OptInputRetirement)]
+  [bounds : (__tl_dyn-array i64)]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [index : (& opt.OptFunctionIndex)]
+  [reason : String]) : unit
+  (let
+    [output (opt.opt-optimizer-input-new 0 0)]
+    [input (opt.opt-inline-input-new (&mut output) retirement bounds)]
+    (opt.opt-inline-input-names! (&mut input) functions)
+    (test.assert-false
+      (opt.opt-inline-input-chunks-begin! (&mut input) index)
+      reason)
+    (test.assert-i64-eq
+      (opt.opt-inline-input-slot-placed-status (&mut input) 3)
+      0
+      "a refused stage never releases a chunk")))
 
 ;; The stage validates bounds against its actual input before any release, and
-;; consumes each slot's tag once; anything malformed fails closed.
+;; consumes each slot's tag once, even when the last chunk goes first.
 (test
   optimizer-input-chunk-validation
   (let
@@ -5488,8 +5540,7 @@
     [indexed : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-clone-function-seq pools (& functions))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build indexed)]
-    [names : (__tl_dyn-array i64) (__tl_make-array i64 functions.len)]
-    [state : OptInputChunkTestState (opt-test-input-chunk-state-new 3)]
+    [state : OptInputChunkTestState (opt-test-input-chunk-state-new 2)]
     [address : i64
       (unsafe
         (cast (ptr->int (ptr-addr-of state)) : i64))]
@@ -5498,74 +5549,80 @@
         address
         opt-test-retire-input-chunks!
         opt-test-release-input-chunk!)]
-    (for [i (iterator.range 0 functions.len)]
-      (match (& (array-ref functions.slots i))
-        [(Function name _ _ _ _ _ _) (set! (array-ref names i) name)]))
-    (opt.opt-inline-input-chunks-arm!
-      (opt.OptInputRetirement.Retain)
-      (__tl_make-array 0 2 4))
-    (test.assert-false
-      (opt.opt-inline-input-chunks-begin! (& names) (& index))
+    [output (opt.opt-optimizer-input-new 0 0)]
+    [input
+      (opt.opt-inline-input-new
+        (&mut output)
+        (& retire)
+        (__tl_make-array 0 3 4))]
+    (opt-test-input-chunks-refused
+      (& (opt.OptInputRetirement.Retain))
+      (__tl_make-array 0 2 4)
+      (& functions)
+      (& index)
       "no release without an authority")
-    (opt.opt-inline-input-chunks-arm! retire (__tl_make-array 0 2 5))
-    (test.assert-false
-      (opt.opt-inline-input-chunks-begin! (& names) (& index))
+    (opt-test-input-chunks-refused
+      (& retire)
+      (__tl_make-array 0 2 5)
+      (& functions)
+      (& index)
       "bounds must cover exactly the input")
-    (opt.opt-inline-input-chunks-arm! retire (__tl_make-array 0 0 4))
-    (test.assert-false
-      (opt.opt-inline-input-chunks-begin! (& names) (& index))
+    (opt-test-input-chunks-refused
+      (& retire)
+      (__tl_make-array 0 0 4)
+      (& functions)
+      (& index)
       "bounds must rise strictly")
+    (opt-test-input-chunks-refused
+      (& retire)
+      (__tl_make-array 1 2 4)
+      (& functions)
+      (& index)
+      "bounds must start at zero")
+    (opt.opt-inline-input-names! (&mut input) (& functions))
     (let
-      [saved : i64 (array-ref names 1)]
-      (set! (array-ref names 1) (array-ref names 2))
-      (opt.opt-inline-input-chunks-arm! retire (__tl_make-array 0 2 4))
+      [saved (array-ref input.slots 1)]
+      (set! (array-ref input.slots 1) (array-ref input.slots 2))
       (test.assert-false
-        (opt.opt-inline-input-chunks-begin! (& names) (& index))
+        (opt.opt-inline-input-chunks-begin! (&mut input) (& index))
         "every slot keeps its input name")
-      (set! (array-ref names 1) saved))
-    (opt.opt-inline-input-chunks-arm! retire (__tl_make-array 0 3 4))
+      (set! (array-ref input.slots 1) saved))
     (test.assert-true
-      (opt.opt-inline-input-chunks-begin! (& names) (& index))
-      "well-formed bounds arm release")
+      (opt.opt-inline-input-chunks-begin! (&mut input) (& index))
+      "well-formed bounds allow release")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 3)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 3)
       1
       "a one-function chunk is released at its placement")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 3)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 3)
       -1
       "a second placement of a slot is refused")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 7)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 7)
       -1
       "a placement outside the input is refused")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 0)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 0)
       0
       "an unplaced original keeps its chunk")
     (test.assert-i64-eq (array-ref state.released 0) 0 "chunk 0 is still held")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 1)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 1)
       0
       "chunk 0 still has an unplaced original")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 2)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 2)
       1
       "the last original releases its chunk")
     (test.assert-i64-eq (array-ref state.released 0) 1 "chunk 0 released once")
     (test.assert-i64-eq (array-ref state.released 1) 1 "chunk 1 released once")
-    (opt.opt-inline-input-chunks-disarm!)
     (opt-test-retire-input-chunks! address)))
 
-;; The callee-cost memo can hold a view of a body that still lives in its source
-;; chunk, such as a same-SCC callee priced from its unplaced original. Releasing
-;; that chunk must clear the memo first. Here the memo prices `input_leaf` from
-;; its body in chunk 1. While `input_dead` keeps chunk 1 pending, the entry
-;; stays. Placing `input_dead` releases the chunk: the release callback requires
-;; an empty memo before it destroys the chunk, and a later lookup of an
-;; identical live body must miss without reading the destroyed one.
+;; A complete second walk uses the same slot numbers with different chunk
+;; boundaries and destroys its inline arena while the first is still pending.
 (test
-  optimizer-input-chunk-release-clears-callee-cost-memo
+  optimizer-input-chunk-stage-isolation
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [functions : ir.CompilerIrFunctionSeq (opt-input-arena-functions)]
@@ -5574,34 +5631,38 @@
     [address : i64
       (unsafe
         (cast (ptr->int (ptr-addr-of state)) : i64))]
-    [_input : ir.CompilerIrFunctionSeq
+    [source : ir.CompilerIrFunctionSeq
       (opt-test-chunked-input pools (& state) (& functions) (& bounds))]
-    [indexed : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-clone-function-seq pools (& functions))]
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build indexed)]
-    [names : (__tl_dyn-array i64) (__tl_make-array i64 functions.len)]
-    (for [i (iterator.range 0 functions.len)]
-      (match (& (array-ref functions.slots i))
-        [(Function name _ _ _ _ _ _) (set! (array-ref names i) name)]))
-    (opt.opt-inline-input-chunks-arm!
+    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
+    [retire
       (opt.OptInputRetirement.Retire
         address
         opt-test-retire-input-chunks!
-        opt-test-release-input-chunk!)
-      bounds)
+        opt-test-release-input-chunk!)]
+    [output (opt.opt-optimizer-input-new 0 0)]
+    [input (opt.opt-inline-input-new (&mut output) (& retire) bounds)]
+    (opt.opt-inline-input-names! (&mut input) (& source))
     (test.assert-true
-      (opt.opt-inline-input-chunks-begin! (& names) (& index))
-      "well-formed bounds arm release")
+      (opt.opt-inline-input-chunks-begin! (&mut input) (& index))
+      "well-formed bounds allow release")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 2)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 2)
       0
       "chunk 1 still has an unplaced original")
+    (opt-test-chunk-release-matches-control
+      (opt-input-arena-functions)
+      (__tl_make-array 0 1 4)
+      true)
+    (test.assert-i64-eq (array-ref state.released 1) 0 "outer chunk still live")
     (test.assert-i64-eq
-      (opt.opt-inline-input-slot-placed-status 3)
+      (opt.opt-inline-input-slot-placed-status (&mut input) 2)
+      -1
+      "the outer stage remembers its placed slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-input-slot-placed-status (&mut input) 3)
       1
       "the last original releases chunk 1")
     (test.assert-i64-eq (array-ref state.released 1) 1 "chunk 1 released once")
-    (opt.opt-inline-input-chunks-disarm!)
     (opt-test-retire-input-chunks! address)))
 
 (define (opt-test-input-retirement-pools) : unit
@@ -91460,10 +91521,15 @@ return
     [(Program globals functions externs _)
       (let
         [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
+        [retain (opt.OptInputRetirement.Retain)]
         [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
         (match (opt.opt-inline-program-functions-with-spans
           (ast.ast-node-pool-reader-context-current)
-          (&mut input)
+          (&mut
+            (opt.opt-inline-input-new
+              (&mut input)
+              (& retain)
+              (__tl_make-array i64 0)))
           bases
           (& globals)
           functions
@@ -97096,9 +97162,14 @@ i0.cont:
   [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
   (let
     [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
+    [retain (opt.OptInputRetirement.Retain)]
     (match (opt.opt-inline-program-functions-with-spans
       (ast.ast-node-pool-reader-context-current)
-      (&mut input)
+      (&mut
+        (opt.opt-inline-input-new
+          (&mut input)
+          (& retain)
+          (__tl_make-array i64 0)))
       (ast.ast-node-pool-reader-type-segment-bases)
       globals
       functions
@@ -98279,9 +98350,14 @@ i0.cont:
   [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
   (let
     [input : opt.OptOptimizerInput (opt.opt-optimizer-input-new 0 0)]
+    [retain (opt.OptInputRetirement.Retain)]
     (match (opt.opt-inline-program-functions-with-spans
       (ast.ast-node-pool-reader-context-current)
-      (&mut input)
+      (&mut
+        (opt.opt-inline-input-new
+          (&mut input)
+          (& retain)
+          (__tl_make-array i64 0)))
       (ast.ast-node-pool-reader-type-segment-bases)
       globals
       functions
@@ -110823,6 +110899,7 @@ return %3"]
     [(Program globals functions externs _)
       (let
         [input (opt.opt-optimizer-input-new 0 0)]
+        [retain (opt.OptInputRetirement.Retain)]
         [spans
           (ir.compiler-source-spans-insert-instr-located
             (ir.compiler-source-spans-insert-instr-located
@@ -110838,7 +110915,11 @@ return %3"]
         (opt.opt-inline-checked-set-active! true)
         (match (opt.opt-inline-program-functions-with-spans
           (ast.ast-node-pool-reader-context-current)
-          (&mut input)
+          (&mut
+            (opt.opt-inline-input-new
+              (&mut input)
+              (& retain)
+              (__tl_make-array i64 0)))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& globals)
           functions

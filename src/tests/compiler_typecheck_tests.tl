@@ -2091,7 +2091,8 @@
           state
           0
           4242
-          (Struct 8 8 publish-fields))]
+          (Struct 8 8 publish-fields)
+          (tc_core.tc-ctfe-pending-alias-none))]
       [ok : bool
         (and
           (> storage 0)
@@ -2180,13 +2181,15 @@
         state-a
         0
         101
-        (Struct 16 8 publish-fields-a))]
+        (Struct 16 8 publish-fields-a)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [_publish-b : unit
       (tc_core.tc-agg-layout-cache-store-for-state!
         state-b
         0
         202
-        (Struct 12 4 publish-fields-b))]
+        (Struct 12 4 publish-fields-b)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [storage-a : i64
       (tc_core.tc-agg-layout-cache-storage-arena-handle-value-for-state state-a)]
     [storage-b : i64
@@ -2237,7 +2240,8 @@
           state-a
           0
           303
-          (Struct 8 8 publish-reused-a))]
+          (Struct 8 8 publish-reused-a)
+          (tc_core.tc-ctfe-pending-alias-none))]
       (tc_core.tc-agg-layout-cache-storage-reset-for-state! state-b)
       (let
         [a-after-b-destroy? : bool
@@ -7601,9 +7605,13 @@
             (& (array-ref names form))
             " index and bounds must have type i64")]
         [signed : String
-          (str_cat.str-cat (& message) ": expected i64, found i32")]
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found i32")]
         [unsigned : String
-          (str_cat.str-cat (& message) ": expected i64, found u32")]
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found u32")]
         [index-hint : String
           (str_cat.str-cat
             (& message)
@@ -7628,6 +7636,9 @@
             (compiler-typecheck-error-ok?
               (compiler-typecheck-spmd-range-source form "i64" "0" "u")
               (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "true")
+              (str_cat.str-cat (& message) ": expected i64, found bool"))
             (compiler-typecheck-error-ok?
               (compiler-typecheck-spmd-range-source form "u8" "0" "9")
               (str_cat.str-cat (& index-hint) "u8)`"))

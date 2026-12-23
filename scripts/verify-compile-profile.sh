@@ -96,6 +96,8 @@ GEN_IMPORT_STDOUT="$WORKDIR/profile-generated-import.stdout"
 GEN_IMPORT_STDERR="$WORKDIR/profile-generated-import.stderr"
 CTFE_SPLICE_STDOUT="$WORKDIR/profile-ctfe-splice.stdout"
 CTFE_SPLICE_STDERR="$WORKDIR/profile-ctfe-splice.stderr"
+PENDING_LAYOUT_STDOUT="$WORKDIR/profile-pending-layouts.stdout"
+PENDING_LAYOUT_STDERR="$WORKDIR/profile-pending-layouts.stderr"
 RESULT_IMPORT_STDOUT="$WORKDIR/profile-result-import.stdout"
 RESULT_IMPORT_STDERR="$WORKDIR/profile-result-import.stderr"
 CROSS_SINGLE_STDOUT="$WORKDIR/profile-cross-single.stdout"
@@ -2412,6 +2414,19 @@ c typecheck.macro.walk_splice_ctfe_cache_unavailable = 0
 c typecheck.macro.walk_splice_env_reresolve_calls >= 1
 c typecheck.macro.walk_splice_env_reresolve_candidates >= 1
 c typecheck.macro.walk_splice_env_fallbacks = 0
+ROWS
+
+step "check waiting layout fixture"
+run_logged "$PENDING_LAYOUT_STDOUT" "$PENDING_LAYOUT_STDERR" "profiled waiting layout fixture check failed" \
+    "$PROFILE_BIN" check tests/integration/compile_profile_pending_layouts.tl \
+    --stdlib-root . --stdlib-root stdlib
+
+# 42 types wait for `Late`: each layout is computed once while it waits and once
+# more when `Late` arrives, however deep they nest and however many of the 16
+# other calls come in between: 122 in all. Before the cache kept them and a
+# splice left them alone (#12679), the count was 29,177.
+profile_rows "$PENDING_LAYOUT_STDOUT" "$PENDING_LAYOUT_STDERR" <<'ROWS'
+c typecheck.macro.walk_layouts_computed <= 140
 ROWS
 
 step "check generated result import fixture"

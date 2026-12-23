@@ -1,2 +1,1 @@
 suites	instruction-main,realistic-kernel
-benchmark/c-scalar/crypto_chacha_sha256	262073370

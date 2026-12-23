@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-stdlib-path-identity.cases	stage2-c415-stdlib-path-identity	@corpus	Stdlib path identity cases.

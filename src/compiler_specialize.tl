@@ -5502,15 +5502,25 @@
     (when ch (set! (deref changed?) true))
     (Ok out)))
 
+;; A rewritten declaration keeps its metadata: the check after specialization
+;; still asks which macro generated it (`tc-sealed-module-ok`).
 (define (spec-rewrite-decl-with-owner
   [decl : (& decl ast.AstDecl)]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]) : ResultSpecDecl
   (match decl
-    [(Def _ name ty value-box)
+    [(Def decl-meta name ty value-box)
       (let
         [rewritten : i64 (try (spec-rewrite-expr templates state value-box))]
-        (Ok (Some (ast.ast-decl-def-id name ty rewritten))))]
+        (if (= rewritten value-box)
+          (Ok (Keep))
+          (Ok
+            (Some
+              (ast.AstDecl.Def
+                (ast.clone-ast-decl-meta decl-meta)
+                name
+                ty
+                rewritten)))))]
     [(DefFn _ name params ret body-box metadata)
       (if (spec-param-list-has-comptime? params)
         (Ok (None))
@@ -5536,16 +5546,19 @@
         [(Some rewritten) (Ok (Some (ast.ast-decl-unsafe rewritten)))]
         [(Keep) (Ok (Keep))]
         [(None) (Ok (None))])]
-    [(DefMacro _ name params ret body-box)
+    [(DefMacro decl-meta name params ret body-box)
       (let
         [rewritten : i64 (try (spec-rewrite-expr templates state body-box))]
-        (Ok
-          (Some
-            (ast.ast-decl-def-macro-id
-              name
-              (ast.clone-ast-macro-param-list params)
-              ret
-              rewritten))))]
+        (if (= rewritten body-box)
+          (Ok (Keep))
+          (Ok
+            (Some
+              (ast.AstDecl.DefMacro
+                (ast.clone-ast-decl-meta decl-meta)
+                name
+                (ast.clone-ast-macro-param-list params)
+                ret
+                rewritten)))))]
     [_ (Ok (Keep))]))
 
 ;; Rewrites every declaration in its module, drops the templates, and splices

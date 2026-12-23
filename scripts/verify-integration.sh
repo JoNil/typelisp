@@ -16,6 +16,7 @@ exec 9>&2
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
+. "$ROOT/scripts/lib-gate.sh"
 . "$ROOT/scripts/lib-linux-entry.sh"
 . "$ROOT/scripts/lib-pe-resources.sh"
 . "$ROOT/scripts/lib-source-location.sh"
@@ -475,6 +476,15 @@ if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ] && [ "$HOST_OS" = linux ]; then
     INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=1100000
 fi
 INTEGRATION_LOCAL_FILTER_ACTIVE=0
+# Users compile without --verify-ir, and the flag must not change the program.
+# One build in this many also compiles without it and must give the same bytes.
+# A build is in the share when the hash of its source and batch group leaves its
+# host's residue, so adding tests moves no other build. The residues differ so
+# that the hosts cover different builds. They are not random picks: of the
+# eight, these hold few compiler smokes, each as slow as hundreds of others.
+INTEGRATION_UNFLAGGED_SHARE=8
+INTEGRATION_UNFLAGGED_RESIDUE_LINUX=1
+INTEGRATION_UNFLAGGED_RESIDUE_WINDOWS=3
 INTEGRATION_POOL_JOB_TIMEOUT_SECONDS=900
 # Internal: only the batch observability self-test turns enforcement off, on
 # Windows, where the Job Object wrapper cannot launch its shell-script compiler.
@@ -487,10 +497,14 @@ INTEGRATION_POOL_PEAK_LABEL=
 
 # A default-level group keeps the compiler's default argv. Pinned groups carry
 # their explicit level through both the batch and standalone assembly oracle.
+# GROUP-unflagged is GROUP compiled the way users compile, without --verify-ir.
 integration_batch_group_run() {
     _compile_group=$1
     shift
-    set -- "$@" --verify-ir
+    case "$_compile_group" in
+        *-unflagged) _compile_group=${_compile_group%-unflagged} ;;
+        *) set -- "$@" --verify-ir ;;
+    esac
     case "$_compile_group" in
         embedded | stage-stdlib) ;;
         embedded-scalar)
@@ -602,6 +616,14 @@ integration_batch_settle_chunk() {
             WINDOWS_MANIFEST_BATCH_COMPILE_MS + _chunk_elapsed_ms
         ))
         WINDOWS_MANIFEST_BATCH_COMPILES=$((WINDOWS_MANIFEST_BATCH_COMPILES + 1))
+    fi
+    # An unflagged chunk's outputs are only compared, never linked or replayed.
+    if [ "$_chunk_label" != "${_chunk_label%-unflagged-*}" ]; then
+        [ "$_chunk_rc" -ne 0 ] || return 0
+        INTEGRATION_BATCH_FAILED_CHUNKS=$((INTEGRATION_BATCH_FAILED_CHUNKS + 1))
+        echo "FAIL: batch chunk $_chunk_label (no --verify-ir) exited $_chunk_rc" >&2
+        sed 's/^/  /' "$_chunk_stderr" >&2
+        return 0
     fi
     if [ "$_chunk_rc" -eq 0 ]; then
         if [ "$HOST_OS" = windows ]; then
@@ -2382,9 +2404,14 @@ integration_batch_queue() {
     _queue_manifest=${MANIFEST_UNIQUE:-$NORMALIZED_MANIFEST}
     [ -f "$_queue_manifest" ] || _queue_manifest=$NORMALIZED_MANIFEST
     _queue_forced=
+    _queue_residue=$INTEGRATION_UNFLAGGED_RESIDUE_LINUX
     if [ "$HOST_OS" = windows ]; then
         _queue_forced=$WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES
+        _queue_residue=$INTEGRATION_UNFLAGGED_RESIDUE_WINDOWS
     fi
+    # A local changed-file run selects few builds, so it compares all of them.
+    _queue_share=$INTEGRATION_UNFLAGGED_SHARE
+    [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -eq 0 ] || _queue_share=1
     awk -F '|' \
         -v dir="$WORKDIR" \
         -v host="$HOST_OS" \
@@ -2392,6 +2419,8 @@ integration_batch_queue() {
         -v groups_str="$INTEGRATION_BATCH_GROUPS" \
         -v forced_list="$_queue_forced" \
         -v size="$INTEGRATION_BATCH_SIZE" \
+        -v share="$_queue_share" \
+        -v residue="$_queue_residue" \
         -v cap="$INTEGRATION_POOL_CHUNK_CAP_MIB" \
         -v light_cap="${INTEGRATION_POOL_LIGHT_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
         -v single_cap="${INTEGRATION_POOL_SINGLE_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
@@ -2402,6 +2431,17 @@ integration_batch_queue() {
             print msg > "/dev/stderr"
             failed = 1
             exit 1
+        }
+        function in_unflagged_share(key,    i, hash) {
+            for (i = 1; i <= length(key); i++)
+                hash = (hash * 31 + index(printable, substr(key, i, 1))) % 1000003
+            return hash % share == residue % share
+        }
+        function add_row(grp, rel, out) {
+            gcnt[grp]++
+            gentry[grp, gcnt[grp]] = (host != "windows") ? rel : \
+                (rel ".tl|" out ".obj|" out ".s" ((name in forced_set) ? "|force-assembly" : ""))
+            gsrc[grp, gcnt[grp]] = source
         }
         function resolve_mod(mod,    p, _line) {
             if (mod ~ /^stdlib\./ || mod == "stdlib") return ""
@@ -2494,7 +2534,10 @@ integration_batch_queue() {
             return rw_cache[src]
         }
         BEGIN {
+            for (i = 32; i < 127; i++) printable = printable sprintf("%c", i)
             ng = split(groups_str, group_order, /[[:space:]]+/)
+            for (i = 1; i <= ng; i++) group_order[ng + i] = group_order[i] "-unflagged"
+            ng *= 2
             if (host == "windows") {
                 nf = split(forced_list, farr, /[[:space:]]+/)
                 for (i = 1; i <= nf; i++) {
@@ -2539,14 +2582,8 @@ integration_batch_queue() {
             if (backend_mode != "") grp = grp "-" backend_mode
 
             rel = work_root "/" name "/" name
-            if (host == "windows") {
-                entry = rel ".tl|" rel ".obj|" rel ".s" ((name in forced_set) ? "|force-assembly" : "")
-            } else {
-                entry = rel
-            }
-            gcnt[grp]++
-            gentry[grp, gcnt[grp]] = entry
-            gsrc[grp, gcnt[grp]] = source
+            add_row(grp, rel, rel)
+            if (in_unflagged_share(source "|" grp)) add_row(grp "-unflagged", rel, rel ".unflagged")
         }
         END {
             if (failed) exit 1
@@ -2579,6 +2616,8 @@ integration_batch_queue() {
                     }
                     if (host == "windows") {
                         print gentry[grp, k] > output
+                    } else if (grp ~ /-unflagged$/) {
+                        print gentry[grp, k] ".tl|" gentry[grp, k] ".unflagged.s" > output
                     } else if (rw < 200000) {
                         # Assemble normal Linux rows in-process inside compile --batch.
                         # Heavyweight compiler smokes (rw >= 200000) stay 2-field src|s
@@ -2884,9 +2923,14 @@ EOF
         "batch-embedded-opt0-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
         "batch-embedded-opt1-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
         "batch-embedded-opt2-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
+        "batch-stage-stdlib-opt0-unflagged-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
+        "batch-stage-stdlib-opt2-unflagged-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
+        "batch-embedded-opt1-unflagged-1|$INTEGRATION_POOL_CHUNK_CAP_MIB" \
         > "$_dir/levels.expected.queue"
     if ! cmp -s "$_dir/levels.expected.queue" "$_dir/batch-pool.queue" ||
         [ -s "$_dir/batch-stage-stdlib-opt1.list" ] ||
+        [ "$(cat "$_dir/batch-embedded-opt1-unflagged-1.list")" != \
+            'target/integration-verify/linux/one/one.tl|target/integration-verify/linux/one/one.unflagged.s' ] ||
         [ "$(cat "$_dir/batch-embedded-2.list")" != \
             'target/integration-verify/linux/default_c/default_c.tl|target/integration-verify/linux/default_c/default_c.o|target/integration-verify/linux/default_c/default_c.s' ]; then
         echo "FAIL: optimization-level batch partition lost its rows, order or chunk boundary" >&2
@@ -2927,7 +2971,7 @@ EOF
             exit 1
         fi
         integration_batch_queue || exit 1
-        if [ "$(cat "$_dedup_dir"/batch-*-[0-9]*.list | wc -l | tr -d ' ')" -ne 4 ]; then
+        if [ "$(cat "$_dedup_dir"/batch-*-opt[01]-[0-9]*.list | wc -l | tr -d ' ')" -ne 4 ]; then
             echo "FAIL: batch queue did not deduplicate identical builds to 4 entries" >&2
             exit 1
         fi
@@ -2935,12 +2979,17 @@ EOF
     # Inspect the actual common argv constructor, including target/cfg and
     # both source layouts. Default and explicitly pinned level 1 stay distinct.
     INTEGRATION_BATCH_TARGET_ARGS='--target windows-x86_64 --cfg windows'
-    for _level_case in embedded:default stage-stdlib:default embedded-opt0:0 stage-stdlib-opt0:0 embedded-opt1:1 stage-stdlib-opt1:1 embedded-opt2:2 stage-stdlib-opt2:2; do
+    for _level_case in embedded:default stage-stdlib:default embedded-opt0:0 stage-stdlib-opt0:0 embedded-opt1:1 stage-stdlib-opt1:1 embedded-opt2:2 stage-stdlib-opt2:2 \
+        embedded-unflagged:default stage-stdlib-opt2-unflagged:2; do
         _level_group=${_level_case%:*}
         _level_want=${_level_case#*:}
         integration_batch_group_run "$_level_group" printf '%s\n' \
             > "$_dir/level.argv"
-        printf '%s\n' --verify-ir > "$_dir/level.expected.argv"
+        : > "$_dir/level.expected.argv"
+        case "$_level_group" in
+            *-unflagged) ;;
+            *) printf '%s\n' --verify-ir > "$_dir/level.expected.argv" ;;
+        esac
         if [ "$_level_want" != default ]; then
             printf '%s\n' --opt-level "$_level_want" >> "$_dir/level.expected.argv"
         fi
@@ -3003,7 +3052,7 @@ EOF
         integration_batch_queue
         if [ "$(head -n 1 "$_lpt_dir/batch-pool.queue")" != "batch-embedded-2|$INTEGRATION_POOL_CHUNK_CAP_MIB" ] ||
             [ ! -s "$_lpt_dir/batch-stage-stdlib-3.list" ] ||
-            [ "$(cat "$_lpt_dir"/batch-*-[0-9]*.list | wc -l | tr -d ' ')" -ne 6 ]; then
+            [ "$(cat "$_lpt_dir"/batch-embedded-[0-9]*.list "$_lpt_dir"/batch-stage-stdlib-[0-9]*.list | wc -l | tr -d ' ')" -ne 6 ]; then
             echo "FAIL: weight-bounded integration batch queue did not split heavy rows or hoist heaviest chunk (LPT)" >&2
             cat "$_lpt_dir/batch-pool.queue" >&2
             exit 1
@@ -3114,6 +3163,71 @@ EOF
             cat "$_dir/slow.stderr" >&2
             exit 1
         fi
+    fi
+
+    # A compiler whose output depends on --verify-ir, or that fails only without
+    # it, fails the comparison by program. So does comparing nothing.
+    cat > "$_fake_compiler" <<'EOF'
+#!/bin/sh
+emit() {
+    case "$FAKE_FAULT$flagged$2" in
+        breaks0*) echo "planted crash" >&2; exit 1 ;;
+        rejects*) echo "error $flagged" >&2; exit 1 ;;
+        differs1* | batch0--batch) text=other ;;
+        *) text=code ;;
+    esac
+    printf 'main:\n%s\n' "$text" > "$1"
+}
+case " $* " in *' --verify-ir '*) flagged=1 ;; *) flagged=0 ;; esac
+for arg; do [ "${prev:-}" != -o ] || out=$arg; prev=$arg; done
+[ "$2" = --batch ] || { emit "$out" alone; exit; }
+while IFS='|' read -r src out; do emit "$out" "$2"; done < "$3"
+EOF
+    while IFS='|' read -r FAKE_FAULT _uf_want _uf_text; do
+        export FAKE_FAULT
+        _uf_rc=0
+        (
+            WORKDIR="$_dir/unflagged-$FAKE_FAULT"
+            _uf_stem="${WORKDIR#"$ROOT"/}/prog/prog"
+            mkdir -p "$WORKDIR/prog"
+            MANIFEST_UNIQUE="$WORKDIR/manifest.unique"
+            INTEGRATION_UNIQUE_BUILDS=1
+            INTEGRATION_BATCH_FAILED_CHUNKS=0
+            printf 'prog|tests/prog.tl|0|-|-|-\n' > "$MANIFEST_UNIQUE"
+            printf '%s\n' "$_uf_stem.tl|$_uf_stem.s" > "$WORKDIR/batch-embedded-1.list"
+            printf '%s\n' 'batch-embedded-1|64' > "$WORKDIR/uf.queue"
+            if [ "$FAKE_FAULT" = off ]; then
+                INTEGRATION_BATCH_SIZE=0
+            elif [ "$FAKE_FAULT" != none ]; then
+                printf '%s\n' "$_uf_stem.tl|$_uf_stem.unflagged.s" > "$WORKDIR/batch-embedded-unflagged-1.list"
+                printf '%s\n' 'batch-embedded-unflagged-1|64' >> "$WORKDIR/uf.queue"
+            fi
+            integration_batch_run_pool "$WORKDIR/uf.queue"
+            integration_unflagged_compare
+        ) > "$_dir/unflagged.log" 2>&1 < /dev/null || _uf_rc=$?
+        [ "$_uf_rc" -eq "$_uf_want" ] && tr '\n' ' ' < "$_dir/unflagged.log" | grep -Eq "$_uf_text" &&
+            ! grep -Fq '(end of file)' "$_dir/unflagged.log" && continue
+        echo "FAIL: unflagged comparison self-test $FAKE_FAULT exited $_uf_rc" >&2
+        cat "$_dir/unflagged.log" >&2
+        exit 1
+    done <<'EOF'
+same|0|compared 1 build\(s\) with and without --verify-ir, 0 failed
+differs|1|first differing assembly line: 2
+batch|1|line: 2 .*equal\. .*--batch [^ ]*/batch-embedded-1\.list --verify-ir .*--batch [^ ]*/batch-embedded-unflagged-1\.list --std
+breaks|1|FAIL: prog: compiling without --verify-ir failed or wrote no file .*  \| planted crash
+none|1|FAIL: no build was compared
+off|0|batch size 0: the comparison with and without --verify-ir is off
+EOF
+    # The flagged rejection must match in both exit code and diagnostics.
+    FAKE_FAULT=rejects
+    printf 'error 1\n' > "$_dir/same.err"
+    printf 'error 0\n' > "$_dir/other.err"
+    if ! flagged_reject_same 1 "$_dir/same.err" "$_fake_compiler" compile prog.tl ||
+        flagged_reject_same 2 "$_dir/same.err" "$_fake_compiler" compile prog.tl > "$_dir/reject.log" ||
+        flagged_reject_same 1 "$_dir/other.err" "$_fake_compiler" compile prog.tl >> "$_dir/reject.log" ||
+        [ "$(grep -c 'changes the rejection' "$_dir/reject.log")" -ne 2 ]; then
+        echo "FAIL: flagged_reject_same self-test" >&2
+        exit 1
     fi
 
     # ci_timing_run is reentrant (#7956): the batch precompile is timed around
@@ -5477,6 +5591,71 @@ integration_batch_sentinel() {
     done
 }
 
+# Explain one failed pair: first what differs in the batch outputs, then the
+# same comparison for the program compiled alone, in files of its own.
+integration_unflagged_report() {
+    _ufr_stem=${2%.tl}
+    echo "FAIL: ${_ufr_stem##*/}: $3"
+    awk -F '|' -v name="${_ufr_stem##*/}" '$1 == name { print "  program: " $2 }' "$MANIFEST_UNIQUE"
+    echo "  batch group: $1"
+    if [ -s "$_ufr_stem.s" ] && [ -s "$_ufr_stem.unflagged.s" ]; then
+        unflagged_first_difference "$_ufr_stem.s" "$_ufr_stem.unflagged.s"
+    elif [ -s "$_ufr_stem.obj" ] && [ -s "$_ufr_stem.unflagged.obj" ]; then
+        echo "  $(cmp "$_ufr_stem.obj" "$_ufr_stem.unflagged.obj")"
+    fi
+    echo "  Compiled alone, outside the batch:"
+    integration_batch_group_run "$1" "$COMPILER" compile "$2" -o "$_ufr_stem.alone.s" 2>&1 || true
+    integration_batch_group_run "$1-unflagged" \
+        unflagged_same "$_ufr_stem.alone.s" "$COMPILER" compile "$2" || return 0
+    echo "  the assembly is equal. Only the two batches show the bug:"
+    for _ufr_group in "$1" "$1-unflagged"; do
+        _ufr_list=$(grep -Fl "$2|" "$WORKDIR/batch-$_ufr_group"-[0-9]*.list)
+        integration_batch_group_run "$_ufr_group" echo "  $COMPILER compile --batch" \
+            "$_ufr_list${WINDOWS_COFF_ARTIFACTS:+ --windows-coff-plan $_ufr_list.plan}"
+    done
+}
+
+# Every build of the unflagged share must have the same output files, with the
+# same bytes, as its flagged compile, whose output the rest of the gate tests.
+integration_unflagged_compare() {
+    _uf_pairs=0
+    _uf_bad=0
+    if [ "$INTEGRATION_BATCH_SIZE" -eq 0 ]; then
+        echo "[integration] batch size 0: the comparison with and without --verify-ir is off in this mode"
+        return 0
+    fi
+    for _uf_list in "$WORKDIR"/batch-*-unflagged-[0-9]*.list; do
+        [ -f "$_uf_list" ] || continue
+        _uf_group=${_uf_list##*/batch-}
+        _uf_group=${_uf_group%-unflagged-*}
+        while IFS='|' read -r _uf_src _uf_out1 _uf_out2 _uf_forced; do
+            # A failed flagged chunk already fails the gate.
+            [ ! -f "${_uf_src%/*}/batch-diagnostic-only" ] || continue
+            _uf_pairs=$((_uf_pairs + 1))
+            _uf_fault=
+            for _uf_out in $_uf_out1 $_uf_out2; do
+                _uf_ref=${_uf_out%.unflagged.*}.${_uf_out##*.}
+                [ -s "$_uf_ref" ] || [ -s "$_uf_out" ] || continue
+                cmp -s "$_uf_ref" "$_uf_out" || _uf_fault="--verify-ir changes the generated program"
+            done
+            [ -s "$_uf_out1" ] || [ -s "${_uf_out2:-$_uf_out1}" ] ||
+                _uf_fault="compiling without --verify-ir failed or wrote no file"
+            [ -n "$_uf_fault" ] || continue
+            _uf_bad=$((_uf_bad + 1))
+            integration_unflagged_report "$_uf_group" "$_uf_src" "$_uf_fault" >&2
+            # A batch stops at its first failed compile: the rest never ran.
+            case "$_uf_fault" in compiling*) break ;; esac
+        done < "$_uf_list"
+    done
+    echo "[integration] compared $_uf_pairs build(s) with and without --verify-ir, $_uf_bad failed"
+    [ "$_uf_bad" -eq 0 ] || exit 1
+    if [ "$_uf_pairs" -eq 0 ] && [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -eq 0 ] &&
+        [ "$INTEGRATION_UNIQUE_BUILDS" -gt 0 ]; then
+        echo "FAIL: no build was compared with and without --verify-ir" >&2
+        exit 1
+    fi
+}
+
 # Staging stays inside the batch-compile phase row it has always been part of.
 # Linux decides ordinary rows with assert_manifest_case, so plant each anchored
 # row's correct, wrong-line and wrong-column stderr through that comparator.
@@ -5774,6 +5953,7 @@ echo "[integration] build deduplication: $INTEGRATION_UNIQUE_BUILDS unique build
 
 ci_timing_run manifest batch-compile integration_prepare
 ci_timing_run manifest batch-sentinel integration_batch_sentinel
+ci_timing_run manifest unflagged-compare integration_unflagged_compare
 
 # Create per-case output directories for deduplicated aliases in one batch so
 # neither Linux nor Windows creates them in per-row loops.
@@ -6166,6 +6346,7 @@ if [ "$HOST_OS" = windows ] && [ "$WINDOWS_MANIFEST_QUEUED" -gt 0 ]; then
 fi
 
 integration_batch_require_success || exit 1
+: "${_uf_pairs?FAIL: integration_unflagged_compare never ran}"
 if [ "$failed" -gt 0 ]; then
     echo "$failed integration case(s) failed out of $ran" >&2
     exit 1
