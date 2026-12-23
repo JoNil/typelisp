@@ -2,8 +2,6 @@ path	required	advisory	reason
 tests/cli/c431-stdlib-origin.cases	stage2-c431-stdlib-origin	@corpus	Stdlib module origin cases.
 tests/cli/c431-private-steps.cases	stage2-c431-stdlib-origin	@corpus	Private stdlib step cases.
 stdlib/arena.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases open this file as the root.
-stdlib/core_macros.tl	stage2-c431-stdlib-origin	@corpus	The private step cases copy this file into a named root.
-stdlib/net/http_pool.tl	stage2-c431-stdlib-origin	@corpus	The private step cases open this file as the root.
 stdlib/sync.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases open this file as the root.
 stdlib/thread.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases open this file as the root.
 stdlib/vector.tl	stage2-c431-stdlib-origin	@corpus	The private step cases open this file as the root and copy it.
