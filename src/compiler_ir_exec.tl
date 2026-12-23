@@ -223,7 +223,7 @@
 (define anything : i64
   -3)
 
-;; In `obj-type` of a var's frame home, next to the `shape-bits` of the var.
+;; `obj-type` of a var's frame home.
 (define frame-home : i64
   1)
 
@@ -538,13 +538,17 @@
     [(or (Ref _ _) (MutRef _ _)) true]
     [_ false]))
 
-;; The words of a pointee, or of a nominal value in memory, that begin a
-;; {data, length} pair. The type says so; the length is never negative.
-(define (headers [x : (& Exec)] [ty : i64]) : i64
-  (cond
-    [(has? ty t-desc) 1]
-    [(has? ty row-bits) (array-ref x.reps.class-masks (- (* 6 (shr ty 32)) 3))]
-    [else 0]))
+;; The words of an object that begin a {data, length} pair. Its type says so; the
+;; length is never negative. A global can be a cell with a pointer instead.
+(define (layout [x : (& Exec)] [slot : i64]) : i64
+  (let
+    [ty (array-ref x.obj-type slot)]
+    (cond
+      [(and (global? x slot) (not (has? ty t-inline-cell))) 0]
+      [(has? ty t-desc) 1]
+      [(has? ty row-bits)
+        (array-ref x.reps.class-masks (- (* 6 (shr ty 32)) 3))]
+      [else 0])))
 
 (define (header? [mask : i64] [word : i64]) : bool
   (and (>= word 0) (< word 63) (has? mask (shl 1 word))))
@@ -668,14 +672,7 @@
       (fail! x end-unknown (reason! x "too many vars"))
       (return 0))
     (local-at! x slot (array-ref f.homes var))
-    ;; One word holds a value of the var's type, more are the memory it has.
-    (set!
-      (array-ref x.obj-type slot)
-      (+
-        frame-home
-        (if (> (array-ref f.homes var) 8)
-          (bit-and (array-ref f.types var) shape-bits)
-          0)))
+    (set! (array-ref x.obj-type slot) frame-home)
     (slot-address slot)))
 
 (define (local-at! [x : (&mut Exec)] [slot : i64] [size : i64]) : i64
@@ -788,16 +785,13 @@
     [fact (fact-at x owner (address-offset cell))]
     [hint (imap.get-value-or (& x.hints) address 0)]
     [h (mix address x.seed)]
-    [ty (array-ref x.obj-type owner)]
-    [mask
-      (if (and (global? x owner) (not (has? ty t-inline-cell)))
-        0
-        (headers x ty))]
+    [mask (layout x slot)]
+    [word (/ (address-offset address) 8)]
     [kind
       (cond
-        [(header? mask (/ (address-offset cell) 8)) 1]
+        [(header? mask word) 1]
         [(or
-            (header? mask (- (/ (address-offset cell) 8) 1))
+            (header? mask (- word 1))
             (= (fact-at x owner (+ (address-offset cell) 8)) counted))
           2]
         [else (bit-and hint 3)])]
@@ -812,7 +806,10 @@
       (= fact counted)
       (return (at-most h (generated-word! x (- address 8)))))
     (when
-      (and (= (address-offset cell) 8) (global? x owner) (header? mask 0))
+      (and
+        (= (address-offset cell) 8)
+        (global? x owner)
+        (header? (layout x owner) 0))
       ;; What a call leaves in a global has the call in `obj-lengths`.
       (return
         (some-length
@@ -868,10 +865,7 @@
         (set! x.rmask 65535)
         (pointer! x (mix 6 id) 0)]
       [(has? ty t-output)
-        (let
-          [slot (object! x (mix 16 id) obj-output open-size)]
-          (set! (array-ref x.obj-type slot) (bit-and ty shape-bits))
-          (slot-address slot))]
+        (slot-address (object! x (mix 16 id) obj-output open-size))]
       [(has? ty t-ptr) (pointer! x (mix 6 id) ty)]
       [(and (= (width ty) 8) (has? ty t-nominal))
         (if (or (address-type? x ty) (= (bit-and x.seed 1) 0))
@@ -1686,14 +1680,11 @@
     [(Function name params _ vars _ abi _)
       (let
         [list (words (* 2 params.len))]
-        [output : i64 -1]
-        [shape : i64 0]
         ;; Which parameter points at the memory for the result.
-        (match abi
-          [(ReturnStorage storage)
-            (set! output storage.index)
-            (set! shape (bit-and (type-code x (& storage.output)) shape-bits))]
-          [_ unit])
+        [output
+          (match abi
+            [(ReturnStorage storage) storage.index]
+            [_ -1])]
         (for [i (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params i)
             [(Param _ _ var)
@@ -1701,7 +1692,7 @@
               (set!
                 (array-ref list (+ (* 2 i) 1))
                 (if (= i output)
-                  (+ shape (+ 8 (+ t-ptr t-output)))
+                  (+ 8 (+ t-ptr t-output))
                   (array-ref x.var-types var)))]))
         (ExecFn
           name
@@ -2342,7 +2333,7 @@
       (unless
         (and
           returned?
-          (has? (array-ref x.obj-type (array-ref x.canon i)) frame-home))
+          (= (array-ref x.obj-type (array-ref x.canon i)) frame-home))
         (log-object! x (array-ref x.canon i)))
       (+= i 1))))
 
@@ -2680,7 +2671,8 @@
           (replaced! x address (array-ref x.tmp (+ (* 2 i) 1)) id place))))))
 
 ;; Call `id` may have written `size` bytes at `address`, its `place`. What a
-;; callee stores depends on neither the caller's addresses nor its layout.
+;; callee stores depends on neither the caller's addresses nor its layout, and a
+;; result not even on whether it goes to a global.
 (define (replaced!
   [x : (&mut Exec)]
   [address : i64]
@@ -2696,7 +2688,17 @@
     [slot (address-slot source)]
     [owner (address-slot address)]
     [count (+ (slot-address owner) 16)]
-    (set! (array-ref x.obj-cell slot) (- (bit-and address -8) offset))
+    [i (- (address-slot place) param-slots)]
+    [ty
+      (if (and (>= i 0) (< i 64))
+        (array-ref x.arg-types i)
+        (array-ref x.obj-type owner))]
+    (set! (array-ref x.obj-type slot) (bit-and ty shape-bits))
+    (set!
+      (array-ref x.obj-cell slot)
+      (if (has? ty t-output)
+        (slot-address slot)
+        (- (bit-and address -8) offset)))
     (set! (array-ref x.obj-lengths slot) id)
     (havoc! x address size (+ source offset))
     (when
@@ -2813,7 +2815,7 @@
             (and
               (= (bit-and x.rmask 255) 255)
               (local? x v)
-              (has? (array-ref x.obj-type (address-slot v)) frame-home))))))))
+              (= (array-ref x.obj-type (address-slot v)) frame-home))))))))
 
 (define (output-bytes [x : (& Exec)] [f : (& ExecFn)]) : i64
   (let
@@ -3146,6 +3148,7 @@
             (+ 1 (pick (mix 3 x.seed) 5))
             (pointer! x (mix 10 (array-ref f.code (+ o 1))) 0))
           255)]
+      [(= op op-skip) (define-word! x dst ty 0 255)]
       [(and (>= op op-not) (<= op op-bit-length)) (unary! x f pc)]
       [else (memory-routine! x f pc)])))
 
@@ -3182,15 +3185,6 @@
     [n (array-ref f.code (+ pc 4))]
     [sources? (and (>= op op-move) (<= op op-copy8))]
     [out : i64 0]
-    (when
-      (= op op-skip)
-      (return
-        (define-word!
-          x
-          (array-ref f.code (+ pc 2))
-          (array-ref f.code (+ pc 3))
-          0
-          255)))
     ;; Destination, source or size, then size or value.
     (for [i (iterator.range 0 n)]
       (set!
@@ -3575,6 +3569,19 @@
       (set! (array-ref out i) (listed-type x list i)))
     out))
 
+;; One argument of the callee points at the memory for its result.
+(define (note-output!
+  [x : (& Exec)]
+  [callee : (&mut ExecCallee)]
+  [storage : (& ir.CompilerIrReturnStorageAbi)]) : unit
+  (set! callee.output storage.index)
+  (set! callee.output-bytes storage.bytes)
+  (set!
+    (array-ref callee.params storage.index)
+    (+
+      (bit-and (type-code x (& storage.output)) shape-bits)
+      (+ 8 (+ t-ptr t-output)))))
+
 ;; Take over a whole program: its globals, the bodies the next passes start
 ;; from, and what every call can do.
 (define (program!
@@ -3602,16 +3609,14 @@
       [(Function name params ret _ _ abi _)
         (let
           [callee (callee-new name (type-code x (& ret)))]
-          (match abi
-            [(ReturnStorage storage)
-              (set! callee.output storage.index)
-              (set! callee.output-bytes storage.bytes)]
-            [_ unit])
           (set! callee.params (words params.len))
           (for [p (iterator.range 0 params.len)]
             (match (ir.compiler-ir-param-seq-borrow params p)
               [(Param _ ty _)
                 (set! (array-ref callee.params p) (type-code x (& ty)))]))
+          (match abi
+            [(ReturnStorage storage) (note-output! x (&mut callee) storage)]
+            [_ unit])
           (add-callee! x callee)
           (imap.insert-ref! (&mut x.form-index) name i))]))
   (for [i (iterator.range 0 externs.len)]
@@ -3631,9 +3636,7 @@
                       (& (ast.ast-type-segment-bases-get x.bases result))))]
                 (set! callee.params (signature-params x params))
                 (match result-storage
-                  [(Some storage)
-                    (set! callee.output storage.index)
-                    (set! callee.output-bytes storage.bytes)]
+                  [(Some storage) (note-output! x (&mut callee) storage)]
                   [(None) unit])
                 (add-callee! x callee)))]
           [_ (add-global! x name (& ty) (& storage) (& (RuntimeGlobal 0)))])]))

@@ -1764,17 +1764,23 @@
        return false
      }"))
 
-;; `gv` is a `Pair` of five words whose type has an array at the fourth.
-(define (layout-needed! [name : String] [before : String] [after : String]) : unit
+;; The memory for a result that is a `Pair`.
+(define pair-result : String
+  "abi return-storage internal-leading arg 0 bytes 40 align 8 output Pair result u64 params (u64) source (-> Pair)")
+
+;; `Pair` has five words; its type says there is an array at the fourth.
+(define (alarm-with-layout [before : String] [after : String]) : String
   (let
     [before
       (str_cat.str-cat
-        "global @gv : Pair = runtime-init@initv inline 40 8
-     function @w(p=%0:(MutPtr u8)) -> unit vars 4 {
+        "global @gv : Pair = runtime-init@w inline 40 8
+     function @w(r=%0:u64) -> u64 vars 4 "
+        (& pair-result)
+        " {
      entry:
        %1 = gep %0, 32 : u8
        store_ptr %1, 1 : i64
-       return
+       return %0
      }
      "
         before)]
@@ -1782,7 +1788,7 @@
     [cell (exec.exec-new)]
     [x (&mut (array-ref cell 0))]
     (set! x.reps (ir.compiler-ir-representation-index-empty))
-    (match (irt.program (string.copy (& before)))
+    (match (irt.program before)
       [(Program globals functions externs _)
         (match (& (array-ref globals.slots 0))
           [(Global _ ty _ _)
@@ -1794,45 +1800,68 @@
                   8)]
               [(None) unit])])
         (exec.program! x bases (& globals) (& functions) (& externs))])
-    (needs!
-      name
-      (step! x "changed" (string.copy (& after)))
-      (alarm before after))))
+    (step! x "changed" after)))
 
 (test
   ir-exec-type-layout
-  (layout-needed!
-    "a pointer's type has an array there"
-    "function @f(p=%0:(Ptr Pair)) -> bool vars 20 {
+  (let
+    [before
+      "function @f(p=%0:(Ptr Pair)) -> bool vars 20 {
      entry:
        %1 = gep %0, 32 : u8
        %2 = load %1 : i64
        %3 = lt %2, 0 : i64
        return %3
-     }"
-    "function @f(p=%0:(Ptr Pair)) -> bool vars 20 {
+     }"]
+    [after
+      "function @f(p=%0:(Ptr Pair)) -> bool vars 20 {
      entry:
        return false
-     }")
-  (layout-needed!
-    "the type of a local that a callee fills has one there"
-    "function @f() -> bool vars 20 {
+     }"]
+    (needs!
+      "a pointer's type has an array there"
+      (alarm-with-layout (string.copy before) (string.copy after))
+      (alarm before after)))
+  (test.assert-string-eq
+    (alarm-with-layout
+      "function @f() -> bool vars 20 {
      entry:
        %0 = alloc Pair
        %1 = addr_of %0 storage 5
-       %4 = call w(%1) : unit
+       %4 = call w([sret arg 0] %1) : u64
        %5 = gep %1, 32 : u8
        %2 = load %5 : i64
        %3 = lt %2, 0 : i64
        return %3
      }"
-    "function @f() -> bool vars 20 {
+      "function @f() -> bool vars 20 {
      entry:
        %0 = alloc Pair
        %1 = addr_of %0 storage 5
-       %4 = call w(%1) : unit
+       %4 = call w([sret arg 0] %1) : u64
        return false
-     }"))
+     }")
+    ""
+    "the type of a result has one there")
+  (test.assert-string-eq
+    (alarm-with-layout
+      "function @f(p=%0:(MutPtr u8)) -> unit vars 20 {
+     entry:
+       %2 = alloc Pair
+       %1 = addr_of %2 storage 5
+       %4 = call w([sret arg 0] %1) : u64
+       %5 = gep %0, 576 : u8
+       copy_bytes %5, %1, 40
+       return
+     }"
+      "function @f(p=%0:(MutPtr u8)) -> unit vars 20 {
+     entry:
+       %5 = gep %0, 576 : u8
+       %4 = call w(%5) : u64
+       return
+     }")
+    ""
+    "a result has its type wherever it goes"))
 
 (test
   ir-exec-what-a-callee-is-given
