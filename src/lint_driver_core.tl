@@ -2603,16 +2603,10 @@
           (cfg_core.compiler-cfg-snapshot-from-env phase-cfgs)]
         [verified-stdlib-roots : lint_svec.Vec
           (compiler_load.compiler-load-session-stdlib-roots-snapshot)]
-        [own-stdlib-roots : lint_svec.Vec
-          (compiler_load.compiler-load-session-state-own-stdlib-roots
-            (& compiler_load.compiler-load-active-session-state))]
         (compiler_check_core.compiler-check-reset-interns!)
         (cbi.compiler-builtin-initialize-for-parse!)
         (compiler_load.compiler-load-session-restore-stdlib-roots!
           (& verified-stdlib-roots))
-        (compiler_load.compiler-load-session-state-set-own-stdlib-roots!
-          (& compiler_load.compiler-load-active-session-state)
-          (& own-stdlib-roots))
         (+= selfhost-lint-check-count 1)
         (let
           [_identities : lint_core.LintFindings

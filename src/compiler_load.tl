@@ -833,9 +833,6 @@
   ;; noted, so a reset allocates nothing that an arena reset could leave
   ;; dangling.
   (roots (__tl_dyn-array (__tl_dyn-array String)))
-  ;; Those of ROOTS that are not only a dependency's: the program's stdlib. A
-  ;; dependency's root says where its modules are, and grants no trust.
-  (own-roots (__tl_dyn-array (__tl_dyn-array String)))
   ;; Each normalized `stdlib/...` path the resolver settled on the embedded
   ;; stdlib, and each it settled on a disk file of that spelling. The
   ;; spelling is also a cwd-relative path, so the loader reads a module from
@@ -1240,7 +1237,6 @@
       (__tl_make-array (__tl_dyn-array String) 0)
       (__tl_make-array (__tl_dyn-array String) 0)
       (__tl_make-array (__tl_dyn-array String) 0)
-      (__tl_make-array (__tl_dyn-array String) 0)
       (__tl_make-array sym_i64_env.SymI64Env 0)
       (__tl_make-array bool 0)
       (__tl_make-array CompilerLoadPreludeFailure 0)
@@ -1584,7 +1580,6 @@
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
-    (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (compiler-load-no-stdlib-roots))
@@ -5634,10 +5629,6 @@
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
     (compiler-load-session-data state).embedded-stdlib-provenance.roots
-    0
-    (compiler-load-no-stdlib-roots))
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.own-roots
     0
     (compiler-load-no-stdlib-roots))
   (compiler-load-session-state-load-resolution-reset! state)
@@ -17969,30 +17960,9 @@
     result))
 
 ;; A dependency archive links against the source-stdlib providers its build
-;; recorded (#11970). STATE keeps its own stdlib roots.
+;; recorded (#11970). Each is read from its path under the dependency's view,
+;; which the end-of-load scan checks against every other view of its module.
 (define (compiler-load-tli-complete-source-stdlib!
-  [state : (&mut CompilerLoadSessionState)]
-  [pools : ast.AstNodePoolContext]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
-  [modules : ast.AstDeclModuleList]
-  [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (let
-    [own-roots : svec.Vec (compiler-load-session-state-own-stdlib-roots state)]
-    [loaded : ResultCompilerLoadWithPaths
-      (compiler-load-tli-read-source-stdlib!
-        state
-        pools
-        decls
-        paths
-        modules
-        seen)]
-    (compiler-load-session-state-set-own-stdlib-roots! state (& own-roots))
-    loaded))
-
-;; Each provider is read from its path under the dependency's view, which the
-;; end-of-load scan checks against every other view of its module.
-(define (compiler-load-tli-read-source-stdlib!
   [state : (&mut CompilerLoadSessionState)]
   [pools : ast.AstNodePoolContext]
   [decls : ast.AstDeclList]
@@ -18776,24 +18746,15 @@
       (compiler-load-session-state-dependency-tlci-force-source?
         (& compiler-load-active-session-state))]
     (if force-source
-      (let
-        [own-roots : svec.Vec
-          (compiler-load-session-state-own-stdlib-roots
-            (& compiler-load-active-session-state))]
-        [loaded : ResultCompilerLoadPackageDepImport
-          (compiler-load-package-force-source-import
-            resolved
-            resolved-id
-            seen
-            stdlib-roots
-            expected-module
-            cfgs
-            module-id-fallback
-            source-module-fallback)]
-        (compiler-load-session-state-set-own-stdlib-roots!
-          (& compiler-load-active-session-state)
-          (& own-roots))
-        loaded)
+      (compiler-load-package-force-source-import
+        resolved
+        resolved-id
+        seen
+        stdlib-roots
+        expected-module
+        cfgs
+        module-id-fallback
+        source-module-fallback)
       (match (compiler-load-package-entry-for-source (string.copy resolved))
         [(Err diag) (Err diag)]
         [(Ok entry)
@@ -24148,17 +24109,32 @@
 (define (compiler-load-provider-no-package) : i64
   -3)
 
-;: Add canonical ROOT to the root list in CELL once, in STATE's provenance
-;: arena. A ROOT already present allocates nothing there.
-(define (compiler-load-root-list-add!
-  [state : (& CompilerLoadSessionState)]
-  [cell : (& (__tl_dyn-array (__tl_dyn-array String)))]
+;: STATE's stdlib roots with canonical ROOT added once, in STATE's provenance
+;: arena. A ROOT already present allocates nothing in the provenance arena.
+(define (compiler-load-note-stdlib-root!
+  [state : (& state CompilerLoadSessionState)]
   [root : (& str)]) : unit
   (let
-    [count : i64 (array-length (& (array-ref cell 0)))]
+    [canonical : String
+      (compiler-load-canonical-path-at
+        (& (compiler-load-session-invocation-paths-ref state).cwd)
+        root)]
+    [count : i64
+      (array-length
+        (&
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.roots
+            0)))]
     (unless
       (any? [index (iterator.range 0 count)]
-        (string.eq (& (array-ref (array-ref cell 0) index)) root))
+        (string.eq
+          (&
+            (array-ref
+              (array-ref
+                (compiler-load-session-data state).embedded-stdlib-provenance.roots
+                0)
+              index))
+          (& canonical)))
       (in-arena
         (unsafe
           (arena.from-raw-handle
@@ -24168,9 +24144,18 @@
           (for [index (iterator.range 0 count)]
             (set!
               (array-ref grown index)
-              (string.copy (& (array-ref (array-ref cell 0) index)))))
-          (set! (array-ref grown count) (string.copy root))
-          (owned_view.compiler-owned-cell-set! cell 0 grown))))))
+              (string.copy
+                (&
+                  (array-ref
+                    (array-ref
+                      (compiler-load-session-data state).embedded-stdlib-provenance.roots
+                      0)
+                    index)))))
+          (set! (array-ref grown count) (string.copy (& canonical)))
+          (owned_view.compiler-owned-cell-set!
+            (compiler-load-session-data state).embedded-stdlib-provenance.roots
+            0
+            grown))))))
 
 ;: Note ROOT, when not empty, as a stdlib provider root of STATE, in its
 ;: provenance arena.
@@ -24179,20 +24164,7 @@
   [root : (& str)]) : unit
   (when
     (> (string.string-length root) 0)
-    (let
-      [canonical : String
-        (compiler-load-canonical-path-at
-          (& (compiler-load-session-invocation-paths-ref state).cwd)
-          root)]
-      (compiler-load-root-list-add!
-        state
-        (& (compiler-load-session-data state).embedded-stdlib-provenance.roots)
-        (& canonical))
-      (compiler-load-root-list-add!
-        state
-        (&
-          (compiler-load-session-data state).embedded-stdlib-provenance.own-roots)
-        (& canonical)))))
+    (compiler-load-note-stdlib-root! state root)))
 
 ;: Note each configured stdlib root, ROOTS (`--stdlib-root`) and
 ;: `TYPELISP_STDLIB_ROOT`, as a stdlib provider root of STATE (#8733), whether
@@ -24213,19 +24185,10 @@
 ;: session as owned strings, so an intra-file intern reset can restore them
 ;: without retaining pre-reset intern IDs.
 (define (compiler-load-session-stdlib-roots-snapshot) : svec.Vec
-  (compiler-load-root-list-copy
-    (&
-      (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)))
-
-;: The same for the program's own roots, which grant trust.
-(define (compiler-load-session-state-own-stdlib-roots
-  [state : (& CompilerLoadSessionState)]) : svec.Vec
-  (compiler-load-root-list-copy
-    (& (compiler-load-session-data state).embedded-stdlib-provenance.own-roots)))
-
-(define (compiler-load-root-list-copy
-  [cell : (& (__tl_dyn-array (__tl_dyn-array String)))]) : svec.Vec
   (let
+    [cell
+      (&
+        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)]
     [count : i64 (array-length (& (array-ref cell 0)))]
     [out : svec.Vec (svec.with-capacity count)]
     (for [index (iterator.range 0 count)]
@@ -24233,19 +24196,6 @@
         (&mut out)
         (string.copy (& (array-ref (array-ref cell 0) index)))))
     out))
-
-;: Make ROOTS, taken before a dependency was read or the interns were reset,
-;: STATE's own stdlib roots again.
-(define (compiler-load-session-state-set-own-stdlib-roots!
-  [state : (& CompilerLoadSessionState)]
-  [roots : (& svec.Vec)]) : unit
-  (let
-    [cell
-      (&
-        (compiler-load-session-data state).embedded-stdlib-provenance.own-roots)]
-    (owned_view.compiler-owned-cell-set! cell 0 (compiler-load-no-stdlib-roots))
-    (for [index (iterator.range 0 (svec.len roots))]
-      (compiler-load-root-list-add! state cell (& (svec.get roots index ""))))))
 
 ;: Re-note verified stdlib provider roots on the active session after an
 ;: intra-file intern reset.
@@ -24255,18 +24205,6 @@
     (compiler-load-session-state-note-stdlib-root!
       (& compiler-load-active-session-state)
       (& (svec.get roots index "")))))
-
-;: Whether canonical SOURCE lies under one of the program's own stdlib roots,
-;: and not only under a dependency's.
-(define (compiler-load-under-own-stdlib-root? [source : (& str)]) : bool
-  (let
-    [cell
-      (&
-        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.own-roots)]
-    (any? [index (iterator.range 0 (array-length (& (array-ref cell 0))))]
-      (source_overlay.compiler-source-path-under?
-        (& (array-ref (array-ref cell 0) index))
-        source))))
 
 ;: Whether canonical SOURCE lies under an explicitly configured stdlib root of
 ;: this session (`--stdlib-root` / `TYPELISP_STDLIB_ROOT`) (#8733, #11186).
@@ -24589,7 +24527,7 @@
     [else
       (let
         [source : String (compiler-load-canonical-path path)]
-        (if (compiler-load-under-own-stdlib-root? (& source))
+        (if (compiler-load-under-stdlib-root? (& source))
           (compiler-load-provider-stdlib)
           ;; The walk ends at the cwd's manifest once it passes the filesystem
           ;; root; only a manifest above SOURCE itself names its provider.
@@ -24605,39 +24543,6 @@
                         (& (compiler-load-dirname (& manifest)))))))
                 (compiler-load-provider-no-package))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
-
-;: Whether the source at physical PATH lies under a stdlib root that the build
-;: gives the package holding it. No, when no manifest lies above PATH: the walk
-;: then ends at the cwd's (`compiler-load-provider-id-for-path`).
-(define (compiler-load-under-package-stdlib-root? [path : (& str)]) : bool
-  (let
-    [state (& compiler-load-active-session-state)]
-    [source : String (compiler-load-canonical-path path)]
-    (match (compiler-load-discover-manifest-with-state state (& source))
-      [(CompilerLoadNoPath) false]
-      [(CompilerLoadSomePath manifest-path)
-        (if (not (fs.path-absolute? (& manifest-path)))
-          false
-          (match (compiler-load-read-manifest-with-state
-            state
-            (& manifest-path))
-            [(Err _) false]
-            [(Ok manifest)
-              (let
-                [options : CompilerLoadPackageSourceOptions
-                  (compiler-load-package-dependency-source-options
-                    state
-                    (& manifest.settings)
-                    (& (compiler-load-dirname (& manifest-path)))
-                    (& (svec.new))
-                    (sym_i64_env.sym-i64-empty))]
-                (any? [index
-                  (iterator.range 0 (svec.len (& options.stdlib-roots)))]
-                  (compiler-load-path-under-root?
-                    (& source)
-                    (&
-                      (compiler-load-canonical-path
-                        (& (svec.get (& options.stdlib-roots) index "")))))))]))])))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest
 ;: `typelisp.pkg` relative to the importer, then resolving against its deps.

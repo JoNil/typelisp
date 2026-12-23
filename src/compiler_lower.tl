@@ -20019,18 +20019,12 @@
   [ctx : tc_core.TcContext]
   [module : String]
   [name : (& name str)]) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        (tc_core.tc-context-symbols ctx)
-        (ci.intern module)
-        (ci.intern (tc_core.tc-qualified-name-base name))
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (tc_core.tc-stdlib-provided?
-        ctx
-        (csym.compiler-symbol-handle-index handle)))))
+  (csym.compiler-symbols-handle-found?
+    (tc_core.tc-stdlib-value-handle
+      ctx
+      (ci.intern module)
+      (ci.intern (tc_core.tc-qualified-name-base name))
+      (csym.compiler-symbols-missing-handle))))
 
 (define (lower-string-concat-public-target?
   [ctx : tc_core.TcContext]

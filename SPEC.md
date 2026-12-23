@@ -984,7 +984,7 @@ module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
-the package's own `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+a package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
 a `stdlib/` directory that is only found beside the program, unless the file is
 the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
@@ -998,9 +998,7 @@ module, which is one family.
 Arena ownership, thread and synchronization checks, and the calls the compiler
 replaces with its own code ask for this provider too: a module that only has a
 stdlib module's name is an ordinary module. A `(stdlib-root ...)` or
-`--stdlib-root` therefore grants trust, as `unsafe` does. A dependency's own
-`(stdlib-root ...)` grants it to the dependency's code only, which includes its
-`comptime` functions wherever they are called, but not to the application.
+`--stdlib-root` therefore grants trust, as `unsafe` does.
 
 Outside the family the type's name stays visible but is usable only as the
 immediate referent of `Ptr`, `MutPtr`, `&` or `&mut`, including inside
