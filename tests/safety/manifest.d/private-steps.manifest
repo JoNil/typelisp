@@ -8,6 +8,7 @@ private_step_build_step_reject|check-fail|tests/safety/private_step_build_step_r
 private_step_build_typed_reject|check-fail|tests/safety/private_step_build_typed_reject.tl|tests/safety/private_step_build_typed_reject.tl:8:5|error[E0506]: typecheck: expr-for-owned-step-typed is private to the standard library
 private_step_comptime_function_reject|check-fail|tests/safety/private_step_comptime_function_reject.tl|tests/safety/private_step_comptime_function_reject.tl:6:4|error[E0103]: parse: __tl_array-take! is private to the standard library
 private_step_item_reject|check-fail|tests/safety/private_step_item_reject.tl|tests/safety/private_step_item_reject.tl:10:6|error[E0103]: parse: __tl_for-owned-step is private to the standard library
+private_step_near_name_ok|run-exit|tests/safety/private_step_near_name_ok.tl|42|-
 private_step_library_ok|run-exit|tests/safety/private_step_library_ok.tl|42|-
 private_step_made_state_reject|check-fail|tests/safety/private_step_made_state_reject.tl|tests/safety/private_step_made_state_reject.tl:8:4|error[E0503]: typecheck: macro makes a name that source cannot write: "__tl_for-owned-state"
 private_step_made_step_reject|check-fail|tests/safety/private_step_made_step_reject.tl|tests/safety/private_step_made_step_reject.tl:8:4|error[E0503]: typecheck: macro makes a name that source cannot write: "__tl_for-owned-step"

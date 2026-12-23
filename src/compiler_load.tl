@@ -7038,14 +7038,7 @@
   (let
     [_persist-path-id : unit
       (compiler-load-session-state-note-persistent-interns! state)]
-    ;; A session can change its roots, and with them who may write what.
-    (CompilerLoadProgramCacheKey
-      kind
-      path-id
-      (compiler-load-source-parse-cfgs
-        (& (deref state))
-        (& (ci.intern-str path-id))
-        cfgs))))
+    (CompilerLoadProgramCacheKey kind path-id cfgs)))
 
 (define (compiler-load-program-cache-key-id
   [kind : CompilerLoadProgramSourceKind]

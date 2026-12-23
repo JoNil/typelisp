@@ -126,8 +126,8 @@ stdout contains stdlib/net/http_pool.tl
 stdout not-contains is private to the standard library
 end-if
 
-# One LSP session checks a file first under a package whose own stdlib root holds
-# it, then for a file without that root. The parsed file is not reused.
+# One LSP session checks a file first in a package whose own stdlib root holds
+# it, then for a file without that root. Each document is judged by its own roots.
 case private-steps-session-roots
 if-host linux
 file own/typelisp.pkg
@@ -138,41 +138,45 @@ file own/vendor/steal.tl
   (tuple-ref (__tl_array-take! items live 0) 1))
 end-file
 file own/src/lib.tl
-(import own.vendor.steal as mine)
+(import stdlib.steal as mine)
 (define (use) : i64 (mine.steal (__tl_make-array i64 1) (__tl_make-array bool 1)))
+(define (own-was-checked) : i64 true)
 end-file
 file plain.tl
 (import own.vendor.steal as mine)
 (define (main) : i64 (mine.steal (__tl_make-array i64 1) (__tl_make-array bool 1)))
 end-file
-file lsp-frames.sh
+file -x frames.sh
 set -eu
 frame() {
   printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
 }
-frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
-for uri in "$@"; do
-  text=$(jq -Rs . < "${uri#file://}")
-  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
+frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"rootUri":"file://{{dir}}/own","workspaceFolders":[{"uri":"file://{{dir}}/own","name":"own"}]}}'
+for file in "$@"; do
+  text=$(jq -Rs . < "{{dir}}/$file")
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{{dir}}/$file\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
 done
 frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
 frame '{"jsonrpc":"2.0","method":"exit"}'
 end-file
 cwd {{dir}}
 step own-alone
-sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/own/src/lib.tl" > "{{work}}/own.in"
+sh sh "{{dir}}/frames.sh" own/src/lib.tl > "{{work}}/own.in"
 exec "{{compiler}}" lsp < "{{work}}/own.in"
 exit 0
+stdout contains expected i64, found bool
 stdout not-contains is private to the standard library
+stdout not-contains E0301
 step plain-alone
-sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/plain.tl" > "{{work}}/plain.in"
+sh sh "{{dir}}/frames.sh" plain.tl > "{{work}}/plain.in"
 exec "{{compiler}}" lsp < "{{work}}/plain.in"
 exit 0
 stdout contains __tl_array-take! is private to the standard library
 step plain-after-own
-sh sh "{{dir}}/lsp-frames.sh" "file://{{dir}}/own/src/lib.tl" "file://{{dir}}/plain.tl" > "{{work}}/both.in"
+sh sh "{{dir}}/frames.sh" own/src/lib.tl plain.tl > "{{work}}/both.in"
 exec "{{compiler}}" lsp < "{{work}}/both.in"
 exit 0
+stdout contains expected i64, found bool
 stdout contains __tl_array-take! is private to the standard library
 end-if
 
