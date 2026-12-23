@@ -46,7 +46,8 @@ file readers.tl
 
 ;; `readers write` prints numbered records. `readers read COUNT` reads them back
 ;; with eight threads that share stdin, and exits 42 when each of the COUNT
-;; records arrived exactly once and unbroken.
+;; records arrived exactly once and unbroken. A failure prints how many readers
+;; finished, how many records arrived, and the first broken read.
 ;: A record is `IIIIIIII:CCCCCC\n`, where C is `I * 7919 % 1000000`.
 (define record-size : i64
   16)
@@ -58,12 +59,14 @@ file readers.tl
   1000000)
 (define started : atomic.AtomicI64Buffer
   (atomic.i64-buffer 1))
+(define finished : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
 
 ;: How often each record arrived.
 (define seen : atomic.AtomicI64Buffer
   (atomic.i64-buffer 1001600))
 
-;: Reads that returned a broken, unknown or repeated record.
+;: Broken, unknown and repeated records.
 (define bad : atomic.AtomicI64Buffer
   (atomic.i64-buffer 1))
 
@@ -133,12 +136,32 @@ file readers.tl
       (= (digits text (+ start 9) 6) (% (* index 7919) 1000000))
       (= (atomic.atomic-i64-fetch-add! (& seen) index 1) 0))))
 
+;: Count a bad record. The first one is printed with the read it came from.
+(define (broken! [text : (& text bytes)] [at : i64] [by-line : bool]) : unit
+  (when
+    (= (atomic.atomic-i64-fetch-add! (& bad) 0 1) 0)
+    (let
+      [size : i64 (byte_buf.bytes-length text)]
+      [shown : String
+        (byte_buf.bytes-to-string
+          (byte_buf.bytes-slice-view
+            text
+            0
+            (if (< size 96)
+              size
+              96)))]
+      (io.eprintln
+        "first bad record at byte {} of a {} byte read (by line: {}): {:?}"
+        at
+        size
+        by-line
+        shown))))
+
 ;; Every read takes whole records, so each one starts at a record boundary
 ;; unless the lock let two readers in.
 (define (worker) : i64
   (atomic.atomic-i64-add! (& started) 0 1)
   (let
-    [total : i64 0]
     [turn : i64 0]
     [done : bool false]
     (while (not done)
@@ -158,39 +181,64 @@ file readers.tl
               record-size)]
           [at : i64 0]
           (while (< at text.len)
-            (if (and
-              (<= (+ at size) text.len)
-              (or by-line (= (byte_buf.ref (& text) (+ at 15)) (cast 10 : u8)))
-              (arrived (byte_buf.as-bytes (& text)) at))
-              (set! total (+ total 1))
-              (atomic.atomic-i64-add! (& bad) 0 1))
+            (unless
+              (and
+                (<= (+ at size) text.len)
+                (or
+                  by-line
+                  (= (byte_buf.ref (& text) (+ at 15)) (cast 10 : u8)))
+                (arrived (byte_buf.as-bytes (& text)) at))
+              (broken! (byte_buf.as-bytes (& text)) at by-line))
             (set! at (+ at size)))
           ;; Only the end of input may cut a read short.
           (when
             (and (not done) (= text.len 0))
-            (atomic.atomic-i64-add! (& bad) 0 1)))))
-    total))
+            (broken! (byte_buf.as-bytes (& text)) 0 by-line)))))
+    (atomic.atomic-i64-add! (& finished) 0 1)
+    0))
 
-;: Start the readers and add up their totals. A reader that is not done after
-;: two minutes sleeps for good, and the panic ends the process with it.
-(define (fan [n : i64]) : i64
+;: Print what arrived. True when it was each of `want` records exactly once.
+(define (report [want : i64]) : bool
+  (let
+    [count : i64 0]
+    [missing : i64 -1]
+    [broken : i64 (atomic.atomic-i64-load (& bad) 0)]
+    (for [i (iterator.range 0 want)]
+      (if (> (atomic.atomic-i64-load (& seen) i) 0)
+        (set! count (+ count 1))
+        (when (< missing 0) (set! missing i))))
+    (io.eprintln
+      "readers finished {} of {}, records {} of {}, first missing {}, bad {}"
+      (atomic.atomic-i64-load (& finished) 0)
+      readers
+      count
+      want
+      missing
+      broken)
+    (and (= count want) (= broken 0))))
+
+;: Start the readers and wait for each. A reader that is not done after two
+;: minutes sleeps for good, and the panic ends the process with it.
+(define (fan [n : i64] [want : i64]) : unit
   (if (= n 0)
     (begin
       (while (< (atomic.atomic-i64-load (& started) 0) readers)
         (match (time.sleep-ms 10)
           [_ unit]))
-      (io.println "started")
-      0)
+      (io.println "started"))
     (match (ti.spawn
       (lambda () : i64
         (worker)))
       [(ti.I64SpawnOk h)
-        (let
-          [rest : i64 (fan (- n 1))]
-          (match (ti.wait-for (& h) 120000)
-            [(thread.ThreadWaitReady)
-              (+ rest (ti.join-value-or (ti.join h) -1000000))]
-            [_ (io.panic "a stdin reader is stuck")]))]
+        (fan (- n 1) want)
+        (match (ti.wait-for (& h) 120000)
+          [(thread.ThreadWaitReady)
+            (when
+              (!= (ti.join-value-or (ti.join h) -1) 0)
+              (io.panic "joining a stdin reader failed"))]
+          [_
+            (report want)
+            (io.panic "a stdin reader is stuck")])]
       [(ti.I64SpawnErr message) (io.panic message)])))
 
 (define (main) : i64
@@ -200,10 +248,8 @@ file readers.tl
       (write)
       (let
         [want : i64 (string.>int (& (io.arg 2)))]
-        [total : i64 (fan readers)]
-        [broken : i64 (atomic.atomic-i64-load (& bad) 0)]
-        (io.eprintln "records {} of {}, bad {}" total want broken)
-        (if (and (= total want) (= broken 0))
+        (fan readers want)
+        (if (report want)
           42
           1)))))
 end-file
