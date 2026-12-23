@@ -145,7 +145,7 @@ tl_shift_abort_at:
         (& (process.args-empty))
         (& (process.args-empty))
         (& (manifest.default))
-        0
+        false
         false
         "abort-rows.exe").result
         [(Failed e) (io.panic e.message)]

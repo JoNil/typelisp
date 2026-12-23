@@ -3991,8 +3991,8 @@ For bare-name external data declarations, metadata appears before the `:`:
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
 Source `build`/`run` collects extern-owned link inputs from the source and its
 imports, then merges explicit CLI `--link-lib`, `--link-search`, and
-`--link-arg` inputs after metadata inputs. Exact duplicate values within each
-input class are removed while preserving stable first-seen order.
+`--link-arg` inputs after metadata inputs. They link in that order, as written;
+§4.6 states the order and which repeated values link once.
 
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic
@@ -5184,7 +5184,7 @@ Example:
 
   - `libraries`, `search-paths`, and `args` apply to every target. `libraries`
     are native library names (`-l<name>` on Linux, `<name>.lib` on Windows)
-    without a path separator (`/`, and `\` for a Windows target),
+    without a path separator (`/`, and `\` and `:` for a Windows target),
     `search-paths` are library search directories (`-L<dir>` / `/LIBPATH:<dir>`),
     and `args` are raw linker arguments passed through verbatim.
   - `linux-libraries`, `linux-search-paths`, `linux-args` and
@@ -5221,14 +5221,35 @@ Example:
     the manifest directory before the linker runs, so builds are independent of
     the caller's working directory. Absolute search paths, library names, and
     raw arguments are used as written.
-  - Effective link inputs for a `bin` build are assembled in first-seen order
-    with exact duplicates removed within each class (libraries, search paths,
-    raw args): all-target manifest inputs, then the selected target's inputs,
-    then source `extern` link metadata from the package entry/import graph,
-    then each direct dependency's static archive and the inputs its own `link`
-    section declares for the target. On Linux, any non-empty link input
-    switches the package link from the freestanding `ld` path to the `cc` path
-    so the program links against the C runtime and the requested libraries.
+  - Every native link takes its inputs in one order, on each target and route:
+    the program's object; the root manifest's `link` inputs; source `extern`
+    link metadata, in module and declaration order; each direct dependency's
+    static archive followed by the inputs its own `link` section declares for
+    the target; and the command line's `--link-lib`, `--link-search` and
+    `--link-arg` options (source builds) as written. A `link` section has no
+    order between its fields: its search paths come first, then its libraries,
+    then its raw arguments, and in each class the all-target values precede the
+    selected target's. Inputs are never regrouped by class.
+  - A repeated library, search path or archive links once, at its first place,
+    and so does a raw argument repeated within one package. On Linux
+    `-Wl,--as-needed` holds for the inputs after it, libraries included, until
+    `-Wl,--no-as-needed`; an argument that switches between them always stays,
+    and a library, or the path of a shared object (`*.so` or `*.so.*`), that
+    linked only as needed links again where it is requested without it. A
+    search path serves every library, wherever it is written.
+  - When two archives define a symbol that the program's object needs, the
+    first of them in this order supplies it. On Linux a symbol that only an
+    archive member, or an object named after an archive, needs is looked up
+    from that place on, then from the first archive again, as GNU ld does in a
+    group; the internal Windows linker always starts at the first archive. A
+    member is loaded only for a symbol that nothing loaded so far defines, so
+    the other archive's member stays out, unless it is needed for another
+    symbol: then the link fails with `duplicate symbol`, but the internal
+    Windows linker can take the later definition instead (#12742). An object
+    file is always part of the program, wherever it is named.
+  - On Linux, any non-empty link input switches the package link from the
+    freestanding `ld` path to the `cc` path so the program links against the C
+    runtime and the requested libraries.
   - `link` is native metadata, not a TypeLisp package edge, so a dependency-free
     `staticlib` may declare it without violating the library dependency rule.
     A `staticlib`'s `link` section states what its consumers need: an
@@ -5240,13 +5261,12 @@ Example:
     and cache bookkeeping. In a fetched manifest, each structured library name
     begins with an ASCII letter, digit or underscore. Subsequent characters may
     also include hyphens, periods and plus signs. Local packages can also declare absolute paths.
-  - Libraries and search paths that several packages request link once, which
-    never changes what the linker resolves. Raw arguments are kept per package,
-    since one may be half of a positional pair such as `--whole-archive`. On
-    Linux the dependency archives, the libraries and the raw arguments form one
-    linker group (`--start-group` ... `--end-group`), so an archive may use a
-    library named before it and archives and libraries may reference each
-    other; `link.exe` resolves across its inputs without a group.
+  - Raw arguments are kept per package, since one may be half of a positional
+    pair such as `--whole-archive`. On Linux the dependency archives, the
+    libraries and the raw arguments form one linker group (`--start-group` ...
+    `--end-group`), so an archive may use a library named before it and
+    archives and libraries may reference each other; `link.exe` resolves
+    across its inputs without a group.
   - When the linker reports a library it cannot find, the build names every
     manifest field that requested it and the quoted search paths. The
     `<runtime-artifact>.runtime-inputs` sidecar records each link input's kind,
@@ -11912,7 +11932,8 @@ default (release `2`, dev `0`).
 Source-file `build` and `run` accept `--link-lib <name>` (link a named
 native library), `--link-search <dir>` (linker search directory), and
 `--link-arg <arg>` (raw linker argument). A library name has no path separator
-(`/`, and `\` for a Windows target); its directory goes in `--link-search`.
+(`/`, and `\` and `:` for a Windows target); its directory goes in
+`--link-search`. These options link in the order they are written (§4.6).
 Every library name, search path and raw argument, from the command line, an
 `extern` or a package, is at most 16,384 bytes without a NUL byte. One link
 takes at most 2,048 link inputs and 1 MiB in all, where each input counts its

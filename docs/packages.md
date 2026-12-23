@@ -695,14 +695,15 @@ kept. Top-level fields:
   and native inputs for the target. `entries` are `{kind, value, declared_by}`
   with the same values as the built binary's `.runtime-inputs`
   `native-link`/`native-link-value`/`native-link-declared-by` fields, and
-  `linker_args` is the native linker's argument list, including the Linux
-  `--start-group`/`--end-group` boundary. Test-only dependencies never appear.
+  `linker_args` is the native linker's argument list in link order, including
+  the Linux `--start-group`/`--end-group` boundary. Test-only dependencies never appear.
   `scope` is `"manifest"`: a source's `extern` link metadata needs a compile
   and is not included. `complete` is false when a normal dependency is
   unresolved, so the plan lacks its inputs.
 
-A missing or invalid root manifest, lock or dependency manifest fails with its
-diagnostic and no document. A consumer checks the version and the references:
+A missing or invalid root manifest, lock or dependency manifest, or an invalid
+link input, fails with its diagnostic and no document. A consumer checks the
+version and the references:
 
 ```sh
 typelisp metadata > meta.json
