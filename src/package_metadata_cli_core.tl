@@ -311,11 +311,11 @@
       (&mut record)
       "linker_args"
       (metadata-args
-        (match (build_run_core.source-tool-link-rows target (& inputs))
-          [(Ok rows)
+        (match (build_run_core.source-tool-check-link-inputs target (& inputs))
+          [(Ok)
             (build_run_core.source-tool-link-args
               (be_facts.compiler-backend-target-windows? target)
-              (& rows))]
+              (& (build_run_core.source-tool-link-rows (& inputs))))]
           [(Err message)
             (events.report-error message)
             (set! (deref failed) true)
