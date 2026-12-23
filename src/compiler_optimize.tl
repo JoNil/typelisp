@@ -13991,6 +13991,7 @@
       [else (and (= ks -7) (or (= kd 64) (= kd -1) (= kd -6)))])))
 
 (define (opt-vty-name [code : i64]) : String
+  (when (< code 0) (return (string.copy "nothing")))
   (let
     [kind : i64 (opt-vty-kind code)]
     [names : (Array String 7)
@@ -14314,6 +14315,38 @@
                   (& (Var use.id))))]
             [_ unit])))
       (Ok)]))
+
+;; The operand types as lowering delivers them: a pass can turn a wrong one into
+;; valid IR for something else, as `fold` did in #12533. -O0 names the instruction.
+(define (opt-verify-lowered-types!
+  [bases : i64]
+  [functions : (& ir.CompilerIrFunctionSeq)])
+  (:cold) : unit
+  (let
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    (for [at (iterator.range 0 functions.len)]
+      (let
+        [func (ir.compiler-ir-function-seq-borrow functions at)]
+        [types : OptOperandTypes (opt-operand-types-build bases func)]
+        (match (opt-function-blocks func)
+          [(Array seq)
+            (for [block (iterator.range 0 seq.len)]
+              (match (ir.compiler-ir-block-seq-borrow seq block)
+                [(Block _ instrs)
+                  (for [index (iterator.range 0 instrs.len)]
+                    (match (opt-verify-instr-types
+                      (&mut types)
+                      (&mut uses)
+                      (ir.compiler-ir-instr-seq-borrow instrs index))
+                      [(Ok) unit]
+                      [(Err reason)
+                        (opt-rewrite-ice!
+                          (str_cat.str-cat
+                            "optimizer: internal error: lowering delivered function `"
+                            (ir.compiler-ir-symbol-text
+                              (opt-function-name func))
+                            "` invalid: "
+                            reason))]))]))])))))
 
 ;; Every use in one block's instruction sequence. `contextual?` names the
 ;; caller that reports a rejection with the block and instruction it came from;
@@ -128650,6 +128683,9 @@
               false)
             remapped-spans))
         (begin
+          (when
+            compiler-opt-debug-verify-ir
+            (opt-verify-lowered-types! type-segment-bases (& functions)))
           (cfg compile-profile (compiler-opt-profile-start profile-state))
           (cfg
             ir-exec

@@ -112745,3 +112745,38 @@ done:
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& func))))
       "nothing is checked without --verify-ir")))
+
+;; Passes can hide what lowering got wrong (`fold`, #12533) or, as here, drop the
+;; function, so only a check of the input sees it.
+(test
+  verify-ir-checks-the-lowered-program
+  (let
+    [outer
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
+    [_optimized
+      (opt-test-optimize-program-with-level
+        (irt.program
+          "function @main() -> i64 vars 1 {
+entry:
+  return 0
+}
+function @narrow(p0=%0:i64, p1=%1:i8) -> i64 vars 4 {
+entry:
+  %2 = gep %0, %1 : i64
+  %3 = load %2 : i64
+  return %3
+}")
+        2)]
+    [report : String (opt.opt-rewrite-ice-last)]
+    [_release : unit (opt.opt-rewrite-ice-capture! false)]
+    (opt.compiler-opt-debug-leave! outer)
+    (test.assert-true
+      (string.contains
+        (& report)
+        "lowering delivered function `narrow` invalid: optimizer verify: operand %1 is defined as 1 x i8 but read as 1 x i64")
+      report)))
