@@ -136572,16 +136572,19 @@
   [definition-module-id : i64]
   [macro-name-id : i64]
   [macro-name : (& str)]) : ctfe_support.CtfeEnv
-  (ctfe_support.ctfe-env-with-private-intrinsic-provider
-    (tc-ctfe-env ctx)
-    (macro-hygiene-definition-provider-id
-      ctx
-      declaration-id
-      definition-module-id
-      macro-name-id)
-    (and
-      (string.eq macro-name "stdlib.vector/vector")
-      (tc-stdlib-generator? ctx "stdlib.vector" "vector"))))
+  (let
+    [provider : i64
+      (macro-hygiene-definition-provider-id
+        ctx
+        declaration-id
+        definition-module-id
+        macro-name-id)]
+    (ctfe_support.ctfe-env-with-private-intrinsic-provider
+      (tc-ctfe-env ctx)
+      provider
+      (and
+        (= provider (cload.compiler-load-provider-stdlib))
+        (string.eq macro-name "stdlib.vector/vector")))))
 
 ;; Expression position can resolve the catalog before binding. A native
 ;; commit consumes the shared capture values directly. If the first dispatch

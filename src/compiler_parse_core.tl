@@ -2776,16 +2776,15 @@
           compiler-parse-user-source-marker-id)
         1)
       (let
-        [dispatch : sym_i64_env.SymI64Env
-          (compiler-parse-dispatch-env-from-cfg cfgs)]
+        [intern-state : ci.InternCompatState
+          (compiler-parse-dispatch-intern-state
+            (compiler-parse-dispatch-env-from-cfg cfgs))]
         (for [spanned (& toks)]
           (match (& spanned.tok)
             [(Sym name)
               (let
                 [text : String
-                  (compiler-parse-dispatch-name-text
-                    dispatch
-                    (ci.intern-id-value name))]
+                  (ci.intern-compat-state-id-str (& intern-state) name)]
                 (when
                   (lexer.private-step? (& text))
                   (let

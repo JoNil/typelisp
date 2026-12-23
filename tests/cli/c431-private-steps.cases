@@ -563,6 +563,56 @@ exec "{{compiler}}" expand --manifest-path typelisp.pkg --stdlib-root src {{rout
 exit 1
 stderr contains error[E0506]: typecheck: expr-for-owned-state is private to the standard library
 
+# Only the stdlib's own `vector` may ask for a private field's type: not a user
+# macro of that name, in a file, or a package, that is called stdlib.vector.
+case private-steps-field-right
+file std/typelisp.pkg
+(package (name "stdlib") (version "1.0.0") (kind "lib") (entry "vector.tl"))
+end-file
+file std/vector.tl
+(import stdlib.comptime)
+(defmacro (vector [T : type]) : String (comptime.expr-string (type-key (struct-field-type T 1))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin") (dependencies (stdlib "../std")))
+end-file
+file app/src/secret.tl
+(defstruct Secret (open i64) (hidden i64 (:opaque)))
+end-file
+file app/src/main.tl
+(import stdlib.string)
+(import stdlib.vector as mine)
+(import src.secret as secret)
+(define (main) : i64 (let [key : String (mine.vector secret.Secret)] (string.string-length key)))
+end-file
+file own/vector.tl
+(module stdlib.vector)
+(import stdlib.comptime)
+(defmacro (vector [T : type]) : String (comptime.expr-string (type-key (struct-field-type T 1))))
+end-file
+file secret.tl
+(defstruct Secret (open i64) (hidden i64 (:opaque)))
+end-file
+file alone.tl
+(import stdlib.string)
+(import own.vector as mine)
+(import secret)
+(define (main) : i64 (let [key : String (mine.vector secret.Secret)] (string.string-length key)))
+end-file
+cwd {{dir}}/app
+step package
+exec "{{compiler}}" check --manifest-path typelisp.pkg --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]:
+cwd {{dir}}
+step file
+exec "{{compiler}}" check alone.tl
+exit 1
+stderr contains error[E0221]:
+step under-a-root
+exec "{{compiler}}" run alone.tl --stdlib-root own
+exit 3
+
 # `typelisp test` of a package reads its own `stdlib/vector.tl`, also when a named
 # root supplies the module of that name.
 case private-steps-package-test
