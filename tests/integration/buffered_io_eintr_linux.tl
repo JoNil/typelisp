@@ -90,6 +90,14 @@
       (let
         [read-end : i64 (% (array-ref ends 0) 4294967296)]
         [write-end : i64 (/ (array-ref ends 0) 4294967296)]
+        ;; This process holds the empty pipe's only write end, so nothing but a
+        ;; signal can end the raw read.
+        [_armed : unit
+          (begin
+            (install-handler)
+            (set-timer 5000)
+            (expect (raw-interrupted? read-end) 10))]
+        ;; The peer inherits the handler but no timer, so its sleep is whole.
         [peer : i64 (syscall 57)]
         (expect (>= peer 0) 16)
         (when
@@ -99,9 +107,6 @@
           (io.platform-exit 0))
         ;; Only the peer can write now, so its death ends the input.
         (expect (= (syscall 3 write-end) 0) 9)
-        (install-handler)
-        (set-timer 5000)
-        (expect (raw-interrupted? read-end) 10)
         (interrupted-read read-end)
         (set-timer 0)
         (expect (= (syscall 61 peer (words-arg (& status)) 0 0) peer) 17)

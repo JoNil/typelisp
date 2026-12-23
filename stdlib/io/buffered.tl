@@ -285,8 +285,8 @@
   (unsafe
     (BufReader (buffer-new 0 (take-file handle) capacity))))
 
-;: Append `contents`. After a host error this and every later call return that
-;: first error and write nothing more.
+;: Append `contents`. After a host error nothing more is written, and this,
+;: `flush`, `finish` and any `format.write!` with a byte to write return it.
 (define (write [writer : (&mut BufWriter)] [contents : (& bytes)]) : io.ResultIoUnit
   (unsafe
     (revoke-format-token! writer.buffer)
@@ -321,8 +321,8 @@
             written))))))
 
 ;: Register a borrowed writer for one `format.write!` call. An operand or hook
-;: that writes to, finishes or cleans up the same writer ends the registration,
-;: and the outer call then returns a `FormatErr`.
+;: that writes to, finishes or cleans up the same writer ends the registration;
+;: the outer call then returns a `FormatErr` if it had a piece left to write.
 (unsafe
   ;; lint-allow: function-name-case -- exact nominal suffix is the writer key.
   (define (format-writer-register-BufWriter [writer : (& BufWriter)]) : i64
@@ -421,7 +421,8 @@
 ;: the bytes. An unterminated last line comes back with `eof` false, and a
 ;: final LF does not start another line. This differs from `io.stdin-read-line`,
 ;: whose `eof` is already true together with an unterminated last line. A line
-;: may be longer than the buffer. After an error every later read returns it.
+;: may be longer than the buffer. After a read error every later `read-line`,
+;: and `read-bytes` with a positive count, returns that error.
 (define (read-line [reader : (&mut BufReader)]) : io.ResultIoRead
   (read-until reader 9223372036854775807 true))
 

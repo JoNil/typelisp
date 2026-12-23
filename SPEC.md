@@ -10316,8 +10316,10 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
   divided by the capacity, rounded up, host writes unless the host accepts
   fewer bytes than asked. `format.write!` and `format.writeln!` accept a
   `BufWriter`.
-- After a host error, that call and every later one return the first error and
-  nothing more is written. Cleanup after such an error only closes and frees.
+- After a host error nothing more is written. That call, every later `write`,
+  `flush` and `finish`, and every later `format.write!` that has a byte to
+  write return the first error. Cleanup after such an error only closes and
+  frees.
   Cleanup without one flushes; if the flush or the file's close then fails, it
   prints the error to stderr and exits with status 134.
 - A process exit, a panic or an abort does not flush. `io.print` and
@@ -10325,12 +10327,12 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
   `BufWriter` on the same stream follows its flushes.
 - An operand or hook of `format.write!` that writes to, finishes or cleans up
   the same `BufWriter` ends the outer call's registration: the outer call
-  writes no further piece and returns a `FormatErr`.
+  writes no further piece, and returns a `FormatErr` if one was left.
 - `eof` is true only when a positive request found nothing left. An
   unterminated last line therefore has `eof` false, unlike the one from
-  `stdin-read-line`. A line may exceed the buffer. The first read error is
-  returned by every later read. On Linux a read that a signal interrupts is
-  issued again.
+  `stdin-read-line`. A line may exceed the buffer. After a read error, every
+  later `read-line` and every later `read-bytes` with a positive count return
+  that first error. On Linux a read that a signal interrupts is issued again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host
