@@ -237,12 +237,12 @@ file dep/src/lib.tl
   (comptime.expr-for-owned-state (comptime.expr-var "src") (comptime.expr-var "idx") items `unit))
 (defmacro (close-expr-for-owned-step [items : Expr] [close : Expr] [T : Expr]) : Expr
   (let [src (comptime.expr-var (comptime.syntax-name-fresh "src"))] [idx (comptime.expr-var (comptime.syntax-name-fresh "idx"))] [x (comptime.expr-var (comptime.syntax-name-fresh "x"))]
-    (comptime.expr-for-owned-state src idx items
-      (comptime.expr-for-owned-step src idx x (comptime.expr-bool true) `(,close ,x)))))
+    [body (comptime.expr-for-owned-step src idx x (comptime.expr-bool true) `(,close ,x))]
+    (comptime.expr-for-owned-state src idx items body)))
 (defmacro (close-expr-for-owned-step-typed [items : Expr] [close : Expr] [T : Expr]) : Expr
   (let [src (comptime.expr-var (comptime.syntax-name-fresh "src"))] [idx (comptime.expr-var (comptime.syntax-name-fresh "idx"))] [x (comptime.expr-var (comptime.syntax-name-fresh "x"))]
-    (comptime.expr-for-owned-state src idx items
-      (comptime.expr-for-owned-step-typed src idx x T (comptime.expr-bool true) `(,close ,x)))))
+    [body (comptime.expr-for-owned-step-typed src idx x T (comptime.expr-bool true) `(,close ,x))]
+    (comptime.expr-for-owned-state src idx items body)))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "1.0.0") (kind "bin") (dependencies (dep "../dep")))
@@ -260,13 +260,13 @@ cwd {{dir}}/app
 step caller-under-a-root
 exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src
 exit 1
-stderr contains error[E0506]: typecheck: expr-for-owned-
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
 exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src
 exit 1
-stderr contains error[E0506]: typecheck: expr-for-owned-
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
 exec "{{compiler}}" expand --manifest-path typelisp.pkg --stdlib-root src --dependency-macros-from-source
 exit 1
-stderr contains error[E0506]: typecheck: expr-for-owned-
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
 step macro-under-a-root
 exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root ../dep/src
 exit 0
