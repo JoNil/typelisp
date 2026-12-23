@@ -7137,14 +7137,15 @@
 (define (lower-module-id
   [lower-state : CompilerLowerState]
   [entry-path : (& str)]
-  [decl-path : String]) : String
+  [decl-path : String]
+  [module : (& str)]) : String
   (let
     ;; A stdlib module a root resolved names itself `stdlib/<suffix>`, as the
     ;; embedded payload does, wherever the root lies relative to the cwd.
     [decl-path : String
       (lower-normalize-path
         lower-state
-        (load.compiler-load-canonical-stdlib-path decl-path))]
+        (load.compiler-load-stdlib-decl-path decl-path module))]
     [base : String
       (if (lower-path-known-canonical? lower-state entry-path)
         (lower-dirname entry-path)
@@ -7159,9 +7160,10 @@
   [lower-state : CompilerLowerState]
   [entry-path : (& str)]
   [decl-path : String]
+  [module : (& str)]
   [source-name : String]) : String
   (str_cat.str-cat
-    (lower-module-id lower-state entry-path decl-path)
+    (lower-module-id lower-state entry-path decl-path module)
     "::"
     source-name))
 
@@ -7487,7 +7489,12 @@
             source-name
             (str_cat.str-cat module "/" source-name))]
         [logical : String
-          (lower-module-logical-name lower-state entry-path decl-path qualified)]
+          (lower-module-logical-name
+            lower-state
+            entry-path
+            decl-path
+            module
+            qualified)]
         (if (lower-decl-package-symbol? lower-state (& logical) provenance-id)
           (tli.tli-package-runtime-name (& logical))
           logical)))))
@@ -78925,8 +78932,9 @@
                           lower-state
                           (if (> (string.string-length (& source-path)) 0)
                             (load.compiler-load-source-path-id
-                              (load.compiler-load-canonical-stdlib-path
-                                source-path))
+                              (load.compiler-load-stdlib-decl-path
+                                source-path
+                                (& logical-module)))
                             0)))]
                     [_generated-decl : unit
                       (compiler-lower-state-set-current-decl-generated!
