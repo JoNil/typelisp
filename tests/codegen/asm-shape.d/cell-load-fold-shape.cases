@@ -109,7 +109,7 @@ file cell_fold.tl
     0))
 end-file
 
-# The C call takes the struct in memory, which the text backend emits.
+# A C call that takes a struct in memory and a float from a global.
 file cell_c_argument.tl
 (defstruct Words
   (:repr c)
