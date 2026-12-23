@@ -62422,6 +62422,41 @@ done:
     1
     "it leaves the length of a dynamic array alone"))
 
+;; The same with the words read at the global's own address. `listed?` is false
+;; for a global of another object, which this program's table does not hold.
+(define (opt-load-cse-global-own-address-loads [listed? : bool]) : i64
+  (opt-test-declare-global!
+    (opt-test-symbol
+      (if listed?
+        "gvn_array"
+        "gvn_unrelated"))
+    (Array 0 4)
+    true)
+  (let
+    [left
+      (opt-load-cse-run-with-params
+        (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
+        (irt.instrs
+          "%2 = gep &@gvn_array, 1 : i64
+           %3 = load %2 : i64
+           %4 = word %0, 0 : u64
+           %5 = gep %4, %1 : i64
+           store_ptr %5, 7 : i64
+           %6 = gep &@gvn_array, 1 : i64
+           %7 = load %6 : i64"))]
+    (opt-count-load-instr-seq left)))
+
+(test
+  opt-load-cse-global-own-address
+  (test.assert-i64-eq
+    (opt-load-cse-global-own-address-loads true)
+    2
+    "the store can write a word of an inline global")
+  (test.assert-i64-eq
+    (opt-load-cse-global-own-address-loads false)
+    2
+    "and one of a global that another object defines"))
+
 ;; #12573: a pointer whose own address is taken can be made to point elsewhere,
 ;; so its definition gives no address for load CSE or dead-store removal.
 (test

@@ -26864,10 +26864,11 @@
 ;; the string path emits `Gep arr 0 u8` -- a U8-only match would classify array
 ;; data-slot GEPs as Unknown, turning element stores into header-or-unknown
 ;; stores and blocking descriptor-load hoisting.
-;; LICM-GDP: the globals that designate an object of their own: 2 if its declared
-;; type is a header type, 1 for any other object the cell holds inline. A global
-;; that holds any other pointer can point at everything, the frame included, so
-;; it has no entry. Filled once per program by
+;; LICM-GDP: what each global of this program is. 2 and 1 designate an object of
+;; their own: 2 if its declared type is a header type, 1 for any other object the
+;; cell holds inline. 3 is a one-word cell. If that holds a pointer, it can point
+;; at everything, the frame included. A global of another object has no entry:
+;; nothing is known about it. Filled once per program by
 ;; opt-global-cell-summary-build-with-call-memory from the same declared types
 ;; the summary records, and read by the gep classifier (which carries the var
 ;; types, but no global type oracle).
@@ -26892,7 +26893,14 @@
   (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 1))
 
 (define (opt-licm-global-object? [global : i64]) : bool
-  (opt-sym-map-contains? (& opt-licm-global-headers) global))
+  (let
+    [kind : i64 (opt-sym-map-get-or (& opt-licm-global-headers) global 0)]
+    (or (= kind 1) (= kind 2))))
+
+;; Is `global` a cell of this program that holds a value and not an object? A
+;; global of another object is not in the table, so nothing is known about it.
+(define (opt-licm-global-word? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 3))
 
 (define (opt-licm-global-header-mask [global : i64]) : i64
   (opt-sym-map-get-or (& opt-licm-global-header-masks) global 0))
@@ -27211,7 +27219,7 @@
               (opt-sym-map-insert! (&mut headers) sym 2)
               (match storage
                 [(Inline _ _) (opt-sym-map-insert! (&mut headers) sym 1)]
-                [(Word) unit]))
+                [(Word) (opt-sym-map-insert! (&mut headers) sym 3)]))
             (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask))
             (when
               (!= fmask 0)
@@ -27233,6 +27241,12 @@
 ;; stores and element-only callees provably cannot write any of them, which is
 ;; what the header-load proofs need; a store THROUGH one is a
 ;; header-or-unknown store and closes those proofs for the whole loop.
+;;
+;; This holds only because "element" here means a data pointer loaded from an
+;; array or string header. A slice can view an array inside a global or a frame
+;; object, so the data pointer of a slice gets no element kind in this pass and
+;; a store through it counts as unknown. A slice arm in
+;; opt-licm-provenance-note! would break these proofs (#12722).
 (define (opt-licm-header-slot-ptr-kind? [kind : OptLicmPtrKind]) : bool
   (match kind
     [(or (HeaderSlot _) (DataSlot _) (GlobalSlot _) (GlobalDataSlot _)
@@ -27360,7 +27374,9 @@
 ;; scalar element store writes ELEMENT storage: the heap block a descriptor's
 ;; data slot names, which is a different allocation from every `.comm` cell and
 ;; from every descriptor header, and which holds only values of the element
-;; type. That is the same disjointness opt-licm-store-obj-mask states when it
+;; type. A store through a slice is not one of these: a slice can view an array
+;; in g's own storage, and its data pointer has no element kind here
+;; (opt-licm-header-slot-ptr-kind?). That is the same disjointness opt-licm-store-obj-mask states when it
 ;; answers 0 for a `DataBuffer`/`DataElement` address and the same one
 ;; opt-licm-header-slot-ptr-kind? states for `GlobalSlot`. The conjunct that
 ;; reads this predicate has already established the other half of the proof --
@@ -132692,7 +132708,8 @@
   [value-base? : bool]) : bool
   (cond
     [(opt-licm-global-header? global) (or (= offset 0) (= offset 8))]
-    [(not (opt-licm-global-inline? global)) (not value-base?)]
+    [(opt-licm-global-word? global) (not value-base?)]
+    [(not (opt-licm-global-inline? global)) false]
     [else
       (let
         [mask : i64 (opt-licm-global-header-mask global)]
