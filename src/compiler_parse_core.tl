@@ -2791,7 +2791,7 @@
           (match (& spanned.tok)
             [(Sym name)
               (let
-                [name-id : i64 (ci.intern-id-value (deref name))]
+                [name-id : i64 (ci.intern-id-value name)]
                 (when
                   (compiler-parse-private-step-tag?
                     (compiler-parse-dispatch-tag-id dispatch name-id))

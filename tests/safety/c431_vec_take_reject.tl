@@ -1,4 +1,5 @@
-;; #12562: take on the slots and bitmap of a Vec, even inside unsafe.
+;; #12562: take on the slots and bitmap of a Vec, even inside unsafe, is private
+;; to stdlib source. The other `c431_vec_*` cases pin the opaque fields.
 (import stdlib.vector)
 
 (define cleaned : i64

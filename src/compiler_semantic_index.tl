@@ -6614,7 +6614,7 @@
   (parse_core.parse-ast-source-recovery-diagnostic
     (string.copy path)
     source
-    (cload.compiler-load-root-parse-cfgs path stdlib-roots cfgs)
+    (cload.compiler-load-root-parse-cfgs path source stdlib-roots cfgs)
     error-limit))
 
 ;: Check the program `compiler-check-source-index-parse` parsed from

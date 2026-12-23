@@ -11728,7 +11728,7 @@
       (parser.parse-ast-source-recovery-diagnostic-with-cfg-and-pools
         (string.copy path)
         source
-        (compiler-load-source-parse-cfgs path cfgs)
+        (compiler-load-source-parse-cfgs state path source cfgs)
         pools
         (compiler-load-session-invocation-paths-ref state).max-errors)]
     [program-diagnostics : (Tuple ast.AstProgram cdiag.CompilerDiagnosticList)
@@ -16575,9 +16575,9 @@
     (compiler-load-multi-view? state)
     (return
       (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-        path
+        (string.copy (& path))
         source
-        (compiler-load-source-parse-cfgs (& path) cfgs)
+        (compiler-load-source-parse-cfgs state (& path) source cfgs)
         pools)))
   (let
     [log : (__tl_dyn-array sym_i64_env.SymI64Env)
@@ -16589,9 +16589,9 @@
     (let
       [parsed : parser.ResultAstProgramDiagnostic
         (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-          path
+          (string.copy (& path))
           source
-          (compiler-load-source-parse-cfgs (& path) cfgs)
+          (compiler-load-source-parse-cfgs state (& path) source cfgs)
           pools)]
       (parser.compiler-parse-cfg-consults! cfgs (& log) false)
       (in-arena
@@ -24173,11 +24173,12 @@
 ;: this session (`--stdlib-root` / `TYPELISP_STDLIB_ROOT`) (#8733, #11186).
 ;: Unconfigured `stdlib/` directories are never promoted into `roots`, even if
 ;: a single file inside them matches the embedded stdlib.
-(define (compiler-load-under-stdlib-root? [source : (& str)]) : bool
+(define (compiler-load-under-stdlib-root?
+  [state : (& state CompilerLoadSessionState)]
+  [source : (& str)]) : bool
   (let
     [cell
-      (&
-        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)]
+      (& (compiler-load-session-data state).embedded-stdlib-provenance.roots)]
     (any? [index (iterator.range 0 (array-length (& (array-ref cell 0))))]
       (source_overlay.compiler-source-path-under?
         (& (array-ref (array-ref cell 0) index))
@@ -24467,7 +24468,9 @@
     (compiler-load-embedded-stdlib-provenance-path? path)
     (and
       (not (compiler-load-synthetic-provenance-path? path))
-      (compiler-load-under-stdlib-root? (& (compiler-load-canonical-path path))))))
+      (compiler-load-under-stdlib-root?
+        (& compiler-load-active-session-state)
+        (& (compiler-load-canonical-path path))))))
 
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it
@@ -24490,7 +24493,9 @@
     [else
       (let
         [source : String (compiler-load-canonical-path path)]
-        (if (compiler-load-under-stdlib-root? (& source))
+        (if (compiler-load-under-stdlib-root?
+          (& compiler-load-active-session-state)
+          (& source))
           (compiler-load-provider-stdlib)
           ;; The walk ends at the cwd's manifest once it passes the filesystem
           ;; root; only a manifest above SOURCE itself names its provider.
@@ -24507,24 +24512,56 @@
                 (compiler-load-provider-no-package))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
 
-;: CFGS for parsing the text read from PATH: only stdlib source may write the
+;: Whether SOURCE is the compiler's own embedded text of the stdlib file PATH,
+;: which is parsed under the plain import path.
+(define (compiler-load-embedded-stdlib-text?
+  [path : (& str)]
+  [source : (& str)]) : bool
+  (let
+    [file : String (compiler-load-strip-embedded-stdlib-provenance-prefix path)]
+    (and
+      (compiler-load-stdlib-import? (& file))
+      (any? [canonical? (array false true)]
+        (match (ces.compiler-embedded-stdlib-lookup-view
+          (compiler-load-stdlib-suffix (& file))
+          canonical?)
+          [(CompilerEmbeddedStdlibSomeSource text) (string.eq source (& text))]
+          [(CompilerEmbeddedStdlibNoSource) false])))))
+
+;: CFGS for parsing SOURCE, read from PATH: only stdlib source may write the
 ;: private steps (#12640).
 (define (compiler-load-source-parse-cfgs
+  [state : (& CompilerLoadSessionState)]
   [path : (& str)]
+  [source : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (if (compiler-load-stdlib-provider-path? path)
+  (if (or
+    (and
+      (not (compiler-load-synthetic-provenance-path? path))
+      (compiler-load-under-stdlib-root?
+        state
+        (&
+          (compiler-load-canonical-path-at
+            (& (compiler-load-session-invocation-paths-ref state).cwd)
+            path))))
+    (compiler-load-embedded-stdlib-text? path source))
     cfgs
     (parser.compiler-parse-user-source-cfgs cfgs)))
 
 ;: The same for a root that is parsed before anything is loaded with ROOTS.
 (define (compiler-load-root-parse-cfgs
   [path : (& str)]
+  [source : (& str)]
   [roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (compiler-load-session-state-note-configured-stdlib-roots!
     (& compiler-load-active-session-state)
     roots)
-  (compiler-load-source-parse-cfgs path cfgs))
+  (compiler-load-source-parse-cfgs
+    (& compiler-load-active-session-state)
+    path
+    source
+    cfgs))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest
 ;: `typelisp.pkg` relative to the importer, then resolving against its deps.

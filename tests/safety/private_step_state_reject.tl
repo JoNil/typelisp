@@ -6,6 +6,10 @@
 (define (main) : i64
   (let
     [items : (Array Token 1) (array (Token 1))]
-    (__tl_for-owned-state src idx items
-      (for [i (array 1)] unit))
+    (__tl_for-owned-state
+      src
+      idx
+      items
+      (for [i (array 1)]
+        unit))
     0))

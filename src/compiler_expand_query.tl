@@ -1318,7 +1318,11 @@
           (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
             (string.copy (& path))
             (& source)
-            (cload.compiler-load-source-parse-cfgs (& path) cfgs))
+            (cload.compiler-load-root-parse-cfgs
+              (& path)
+              (& source)
+              (& stdlib-roots)
+              cfgs))
             [(Fatal diagnostics) (QueryFailed (deref diagnostics))]
             [(Parsed program diagnostics)
               (if (>

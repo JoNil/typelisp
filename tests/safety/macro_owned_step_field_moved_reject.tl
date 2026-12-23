@@ -1,6 +1,5 @@
 ;; The item of an owned `for` that a user macro emits is a `let` owner: moving
 ;; one part out leaves the other part to clean up.
-
 (define closed : i64
   0)
 
@@ -17,8 +16,7 @@
   (b Handle (:owned)))
 
 (defmacro (first-item [items : Expr]) : Expr
-  `(for
-    [item ,items]
+  `(for [item ,items]
     (match item
       [(Pair a _) (close-handle a)])))
 

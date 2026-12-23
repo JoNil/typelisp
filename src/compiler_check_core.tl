@@ -522,7 +522,11 @@
       (parser.parse-ast-source-recovery-diagnostic
         (string.copy path)
         (& source)
-        (compiler_load.compiler-load-root-parse-cfgs path stdlib-roots cfgs)
+        (compiler_load.compiler-load-root-parse-cfgs
+          path
+          (& source)
+          stdlib-roots
+          cfgs)
         error-limit)]
     [(Parsed program)
       (parser.ResultAstProgramRecovery.Parsed

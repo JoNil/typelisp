@@ -10,5 +10,6 @@
     `unit))
 
 (define (main) : i64
-  (for [_item (array "a" "b")] (build))
+  (for [_item (array "a" "b")]
+    (build))
   0)
