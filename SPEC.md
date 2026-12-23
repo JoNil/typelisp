@@ -1267,10 +1267,12 @@ into a hidden owner whose lifetime encloses the shared-reference binding.
 statement-loop composition used by source macros. `syntax-name-fresh` gives
 computed text a fresh syntax identity, scoped to one macro expansion like a
 template symbol (section 3.7.2): the same text gives the same name throughout
-that expansion, also in helper macros its transformer runs. The name is never
-that of caller source, a declaration, a template symbol or another expansion
-with the same spelling. A macro call in the output is its own expansion; pass
-the name to it as an operand.
+that expansion, also in helper macros its transformer runs. A local bound to it
+is never visible to caller source, a template symbol or another expansion with
+the same spelling. A macro call in the output is its own expansion; pass the
+name to it as an operand. As with a template symbol, only locals are renamed: a
+generated declaration and a name that its own expansion leaves unbound go by
+their spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
