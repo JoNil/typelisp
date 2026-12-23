@@ -984,7 +984,7 @@ module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
-a package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
 a `stdlib/` directory that is only found beside the program, unless the file is
 the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
@@ -4263,7 +4263,8 @@ appears.
 Identity resolution maps a dotted identity to a source file:
 
 - Identities under `stdlib.` resolve through the configured stdlib roots.
-  Explicit `--stdlib-root <dir>` entries are searched first, then the optional
+  Explicit `--stdlib-root <dir>` entries are searched first, then in a package
+  build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
   A module reachable from the importing module's own source tree takes
   precedence over configured stdlib roots and embedded modules. Stdlib roots

@@ -18713,6 +18713,13 @@
       (match (compiler-load-read-manifest (& manifest-path))
         [(Err diag) (Err diag)]
         [(Ok manifest)
+          (when
+            (compiler-pkg-settings-stdlib-root? (& manifest.settings))
+            (return
+              (Err
+                (compiler-pkg-dependency-stdlib-root-diagnostic
+                  (& manifest-path)
+                  (& manifest)))))
           (let
             [dep-dir : String (compiler-load-dirname manifest-path)]
             [effective : CompilerLoadPackageSourceOptions
@@ -20955,6 +20962,34 @@
           dep.activation.test-only
           (set! out (compiler-pkg-dep-list-push (& out) dep)))))
     (CompilerPkgDeps out)))
+
+;: Whether a manifest sets a stdlib root, for any target.
+(define (compiler-pkg-settings-stdlib-root?
+  [settings : (& CompilerPkgSettings)]) : bool
+  (>
+    (+
+      (svec.len (& settings.project.stdlib-roots))
+      (+
+        (svec.len (& settings.linux.stdlib-roots))
+        (svec.len (& settings.windows.stdlib-roots))))
+    0))
+
+;: Only the root package chooses the stdlib of a graph: the diagnostic for a
+;: dependency manifest that sets a stdlib root.
+(define (compiler-pkg-dependency-stdlib-root-diagnostic
+  [manifest-path : (& str)]
+  [manifest : (& CompilerPkgManifest)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-package-at-start
+      DependencyPolicy
+      (string.copy manifest-path)
+      (str_cat.str-cat
+        "dependency `"
+        (string.copy (& manifest.name))
+        "` at "
+        (string.copy manifest-path)
+        " sets `stdlib-root`; only the root package chooses the stdlib. Remove it, and set `stdlib-root` in the application's manifest or use `--stdlib-root`"))))
 
 ;: Explain the dependency-free library invariant and its supported
 ;: composition/native-link alternatives.

@@ -441,7 +441,7 @@ stderr contains src/main.tl:7:3
 case c431-sealed-stdlib-copy
 sh cp -R "{{root}}/stdlib" "{{dir}}/copy"
 file dep/typelisp.pkg
-(package (name "dep") (version "1") (kind lib) (stdlib-root "../copy"))
+(package (name "dep") (version "1") (kind lib))
 end-file
 file dep/src/lib.tl
 (import stdlib.thread)
@@ -525,3 +525,200 @@ sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+
+# An application uses what an ordinary dependency made with the stdlib's vector,
+# channel, mutex and thread macros as if it had made it itself (#12757). The
+# dependency's spawn keeps its checks.
+case c431-ordinary-dependency-generators
+opt 0
+file real/typelisp.pkg
+(package (name "real") (version "1") (kind lib))
+end-file
+file real/src/lib.tl
+(import stdlib.vector)
+(import stdlib.sync)
+(import stdlib.thread)
+(import stdlib.eq)
+(defstruct Tok (n i64) (m i64))
+(eq.gen Tok)
+(import (vector.vector Tok) as v)
+(import (sync.mutex i64) as m)
+(import (sync.channel i64) as c)
+(import (thread.handle i64) as h)
+(defstruct Holder (it v.IntoIter))
+(define (iter) : v.IntoIter (let [x (v.new)] (v.push-ref! (&mut x) (Tok 7 8)) (v.into-iterator x)))
+(define (holder) : Holder (Holder (iter)))
+(define (mutex) : m.Mutex (match (m.create 5) [(m.CreateOk x) x] [_ (mutex)]))
+(define (channel) : c.Channel (match (c.create 2) [(c.CreateOk x) x] [_ (channel)]))
+(define (use-mutex [_x : (& x m.Mutex)]) : i64 1)
+(define (use-channel [_x : (& x c.Channel)]) : i64 1)
+(define (zeroes [comptime n : i64]) : i64 (let [a (make-array Holder 1)] n))
+(define (finish [w : h.Handle]) : i64 (h.join-value-or (h.join w) 1))
+(defmacro (go [e : Expr]) : Expr `(h.spawn ,e))
+(defmacro (done [e : Expr]) : Expr `(h.join-value-or (h.join ,e) 1))
+(define (plain-three) : i64 (let [a (make-array Holder 1)] 3))
+(defmacro (three) : Expr `(plain-three))
+end-file
+file real2/typelisp.pkg
+(package (name "real2") (version "1") (kind lib))
+end-file
+file real2/src/lib.tl
+(import stdlib.vector)
+(import stdlib.eq)
+(defstruct Pair (a i64) (b i64))
+(eq.gen Pair)
+(import (vector.vector Pair) as v)
+(defstruct Holder (it v.IntoIter))
+end-file
+file ok-zero-real/typelisp.pkg
+(package (name "ok-zero-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-zero-real/src/main.tl
+(import real.src.lib as D) (define (main) : i64 (let [a (make-array D.Holder 1)] 0))
+end-file
+file ok-global-mutex-real/typelisp.pkg
+(package (name "ok-global-mutex-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-global-mutex-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(define g (D.mutex))
+(define (main) : i64 (match (ti.spawn (lambda () : i64 (D.use-mutex (& g)))) [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)] [(ti.I64SpawnErr _) 1]))
+end-file
+file ok-global-channel-real/typelisp.pkg
+(package (name "ok-global-channel-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-global-channel-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(define g (D.channel))
+(define (main) : i64 (match (ti.spawn (lambda () : i64 (D.use-channel (& g)))) [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)] [(ti.I64SpawnErr _) 1]))
+end-file
+file ok-atomic-real/typelisp.pkg
+(package (name "ok-atomic-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-atomic-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.arena)
+(define (main) : i64
+  (let [a : arena.Arena (arena.make-atomic)] [b : (Box i64) (in-arena a (box 77))]
+    [n : i64 (match (D.go (lambda () : i64 (deref b))) [(I64SpawnOk w) (D.done w)] [(I64SpawnErr _) 1])]
+    (arena.destroy-safe! a)
+    n))
+end-file
+file ok-comptime-real/typelisp.pkg
+(package (name "ok-comptime-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-comptime-real/src/main.tl
+(import real.src.lib as D) (define (main) : i64 (+ (D.zeroes 3) (D.three)))
+end-file
+file no-global-real/typelisp.pkg
+(package (name "no-global-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file no-global-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(defstruct Raw (p (MutPtr i64)))
+(define g (Raw (unsafe (int->ptr 8 : (MutPtr i64)))))
+(define (look [_r : (& r Raw)]) : i64 1)
+(define (main) : i64 (match (ti.spawn (lambda () : i64 (look (& g)))) [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)] [(ti.I64SpawnErr _) 1]))
+end-file
+file no-capture-real/typelisp.pkg
+(package (name "no-capture-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file no-capture-real/src/main.tl
+(import real.src.lib as D)
+(define (main) : i64 (let [b : (Box i64) (box 77)] (match (D.go (lambda () : i64 (deref b))) [(I64SpawnOk w) (D.done w)] [(I64SpawnErr _) 1])))
+end-file
+file ok-two/typelisp.pkg
+(package (name "ok-two") (version "1") (kind bin) (dependencies (real "../real") (real2 "../real2")))
+end-file
+file ok-two/src/main.tl
+(import real.src.lib as D) (import real2.src.lib as E) (define (main) : i64 (let [a (make-array D.Holder 1)] [b (make-array E.Holder 1)] 0))
+end-file
+file ok-both/typelisp.pkg
+(package (name "ok-both") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-both/src/main.tl
+(import real.src.lib as D) (import stdlib.vector) (import (vector.vector i64) as w) (define (main) : i64 (let [a (make-array D.Holder 1)] [b (make-array w.IntoIter 1)] 0))
+end-file
+cwd .
+step ok-zero-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-zero-real/target"
+run check --manifest-path "{{dir}}/ok-zero-real/typelisp.pkg"
+exit 0
+step ok-zero-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-zero-real/target"
+run check --manifest-path "{{dir}}/ok-zero-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-global-mutex-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-mutex-real/target"
+run check --manifest-path "{{dir}}/ok-global-mutex-real/typelisp.pkg"
+exit 0
+step ok-global-mutex-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-mutex-real/target"
+run check --manifest-path "{{dir}}/ok-global-mutex-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-global-channel-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-channel-real/target"
+run check --manifest-path "{{dir}}/ok-global-channel-real/typelisp.pkg"
+exit 0
+step ok-global-channel-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-channel-real/target"
+run check --manifest-path "{{dir}}/ok-global-channel-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-atomic-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-atomic-real/target"
+run check --manifest-path "{{dir}}/ok-atomic-real/typelisp.pkg"
+exit 0
+step ok-atomic-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-atomic-real/target"
+run check --manifest-path "{{dir}}/ok-atomic-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-comptime-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-comptime-real/target"
+run check --manifest-path "{{dir}}/ok-comptime-real/typelisp.pkg"
+exit 0
+step ok-comptime-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-comptime-real/target"
+run check --manifest-path "{{dir}}/ok-comptime-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step no-global-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-global-real/target"
+run check --manifest-path "{{dir}}/no-global-real/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: ti.spawn task cannot access non-Sync global
+step no-global-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-global-real/target"
+run check --manifest-path "{{dir}}/no-global-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: ti.spawn task cannot access non-Sync global
+step no-capture-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-capture-real/target"
+run check --manifest-path "{{dir}}/no-capture-real/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: spawn cannot capture `b`
+step no-capture-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-capture-real/target"
+run check --manifest-path "{{dir}}/no-capture-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: spawn cannot capture `b`
+step ok-two-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/real2/target" "{{dir}}/ok-two/target"
+run check --manifest-path "{{dir}}/ok-two/typelisp.pkg"
+exit 0
+step ok-two-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/real2/target" "{{dir}}/ok-two/target"
+run check --manifest-path "{{dir}}/ok-two/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-both-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-both/target"
+run check --manifest-path "{{dir}}/ok-both/typelisp.pkg"
+exit 0
+step ok-both-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-both/target"
+run check --manifest-path "{{dir}}/ok-both/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
