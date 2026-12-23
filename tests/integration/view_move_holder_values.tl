@@ -150,6 +150,26 @@
         (sum (& (deref t))))]
     [(N) 0]))
 
+;; A call's result tagged with an arena it takes is a value of its own, bound or
+;; matched: the function may not return a view as one.
+(define (new-e [a : (& (arena.Arena x))]) : (in x (E x))
+  (in-arena a (E.Y (new-k a))))
+
+(define (called [a : (& (arena.Arena x))]) : i64
+  (let
+    [u (new-e a)]
+    (set! u (new-e a))
+    (+
+      (match u
+        [(Y p) (deref p.e)]
+        [(N) 0])
+      (match (new-e a)
+        [(Y p)
+          (let
+            [t (box p)]
+            (sum (& (deref t))))]
+        [(N) 0]))))
+
 (define (run [a : (& (arena.Arena x))]) : unit
   (let
     [h2 (in-arena a (box (H (E.Y (new-k a)))))]
@@ -165,7 +185,8 @@
     (io.println "{}" (rebind a (&mut (deref r))))
     (io.println "{}" (rebind a (&mut (deref q))))
     (io.println "{}" (owned a))
-    (io.println "{}" (owned-temporary a))))
+    (io.println "{}" (owned-temporary a))
+    (io.println "{}" (called a))))
 
 (define (main) : i64
   (let

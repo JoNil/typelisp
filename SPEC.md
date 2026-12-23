@@ -2196,6 +2196,15 @@ value, while a value allocated in an arena, or moved out of a box there, is not
 a view, and a `(& T)` variable can be repointed. A name whose move-only value is
 tagged with an arena's region is also rejected when the checker cannot tell
 whether the name owns that value or views it.
+A `match` on a view, or through a reference, binds a move-only part as a view
+too, also a part that holds references: no form may take it out of its owner
+(`E0208`). A `match` on a temporary moves the parts out.
+A call's result is a value of the caller's own when its declared type has no
+region tag, whatever references the value holds. A result `(in r T)` is one too
+when the function takes the arena `r` as a parameter, as in
+`(& (arena.Arena r))`: the function's body is checked for it, and returning a
+view as such a result is rejected with `E0208`. Any other tagged result counts
+as a view.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
 before the view's last use is rejected ("cannot ... borrowed place"). A view

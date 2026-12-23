@@ -17,6 +17,11 @@ view_move_let_reject|check-fail|tests/safety/view_move_let_reject.tl|tests/safet
 view_move_nested_reject|check-fail|tests/safety/view_move_nested_reject.tl|tests/safety/view_move_nested_reject.tl:28:17|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_push_reject|check-fail|tests/safety/view_move_push_reject.tl|tests/safety/view_move_push_reject.tl:25:29|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_replace_reject|check-fail|tests/safety/view_move_replace_reject.tl|tests/safety/view_move_replace_reject.tl:24:24|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_result_box_part_reject|check-fail|tests/safety/view_move_result_box_part_reject.tl|tests/safety/view_move_result_box_part_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_result_caller_reject|check-fail|tests/safety/view_move_result_caller_reject.tl|tests/safety/view_move_result_caller_reject.tl:24:3|error[E0208]: typecheck: cannot move a `(E x)` out of
+view_move_result_in_arena_reject|check-fail|tests/safety/view_move_result_in_arena_reject.tl|tests/safety/view_move_result_in_arena_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_result_lambda_reject|check-fail|tests/safety/view_move_result_lambda_reject.tl|tests/safety/view_move_result_lambda_reject.tl:26:18|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_result_let_reject|check-fail|tests/safety/view_move_result_let_reject.tl|tests/safety/view_move_result_let_reject.tl:24:7|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_result_reject|check-fail|tests/safety/view_move_result_reject.tl|tests/safety/view_move_result_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_return_reject|check-fail|tests/safety/view_move_return_reject.tl|tests/safety/view_move_return_reject.tl:23:20|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_set_reject|check-fail|tests/safety/view_move_set_reject.tl|tests/safety/view_move_set_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
