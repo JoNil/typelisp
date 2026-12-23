@@ -86208,7 +86208,7 @@ exit:
           (string.eq
             report
             (if bad-input?
-              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile to name it): optimizer verify: use before definition"
+              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
               "optimizer: internal error: pass `commit_test` rewrote verified function `commit_input` into IR the verifier rejects: optimizer verify: use before definition"))
           (str_cat.str-cat
             "report of commit path "
@@ -86294,12 +86294,94 @@ exit:
   a-stage-without-an-assert-is-named-on-a-rerun
   (test.assert-string-eq
     (opt-unasserted-break-report "")
-    "optimizer: internal error: pass `successor_sink` rewrote function `unasserted_break`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile to name it): optimizer verify: use before definition"
+    "optimizer: internal error: pass `successor_sink` rewrote function `unasserted_break`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
     "plain --verify-ir")
   (test.assert-string-eq
     (opt-unasserted-break-report "fold")
     "optimizer: internal error: stage `load_combine` left function `unasserted_break` invalid: block other instruction 0: optimizer verify: use before definition"
     "the rerun"))
+
+;; A break the inliner's own cleanup meets: its SSA construction gets a use of the
+;; undefined `%2`. The cleanup's callers suppress the stage check, so the report
+;; must not send anyone to a rerun that would say the same.
+(define (opt-inline-cleanup-break-report [dump-pass : String]) : String
+  (let
+    [session (cis.InternStructuralSessionHandle 0)]
+    [outer
+      (opt.compiler-opt-debug-enter!
+        session
+        false
+        (string.copy (& dump-pass))
+        true)]
+    [suppressed (opt.compiler-opt-debug-enter! session false dump-pass true)]
+    (set! suppressed.suppressed true)
+    (opt.compiler-opt-debug-leave! suppressed)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-inline-pre-cleanup-function
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      true
+      true
+      (&
+        (irt.func
+          "function @cleanup_break() -> i64 vars 3 {
+           entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             jump out
+           out:
+             %1 = add %0, %2 : i64
+             return %1
+           }")))
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (opt.compiler-opt-debug-leave! outer)
+      report)))
+
+(test
+  a-break-in-the-inliner-cleanup-gives-no-rerun-hint
+  (for [stage-check? (array false true)]
+    (test.assert-string-eq
+      (opt-inline-cleanup-break-report
+        (if stage-check?
+          "fold"
+          ""))
+      "optimizer: internal error: pass `ssa` rewrote function `cleanup_break`, which was already invalid when it reached the pass, so an earlier change is at fault (during the inliner's own cleanup, which the stage check does not see): optimizer verify: use before definition"
+      "plain and with a dump pass")))
+
+;; Outside the inliner the hint is for plain `--verify-ir` only: with the stage
+;; check on, a rerun would say the same.
+(test
+  the-rerun-hint-is-left-out-when-the-stage-check-is-on
+  (for [stage-check? (array false true)]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      (if stage-check?
+        "fold"
+        "")
+      true)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-verify-report!
+      false
+      "licm"
+      (& (opt-commit-test-function true))
+      "reason")
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq
+        report
+        (if (not stage-check?)
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): reason"
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: reason")
+        "hint")))
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    ""
+    false))
 
 (define (opt-stage-check-report [pass : String] [text : String]) : String
   (opt.opt-rewrite-ice-capture! true)

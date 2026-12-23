@@ -759,6 +759,16 @@
     (> (string.string-length state.dump-pass) 0)
     (string.eq state.dump-pass pass)))
 
+(define (compiler-opt-debug-observing?) : bool
+  (and
+    (not compiler-opt-debug-suppressed?)
+    (or
+      compiler-opt-debug-trace-passes
+      (!=
+        (string.string-length
+          (& compiler-opt-owned-state.debug-state.dump-pass))
+        0))))
+
 (define (compiler-opt-debug-observe-function
   [type-segment-bases : i64]
   [pass : String]
@@ -783,16 +793,7 @@
       [(Ok) unit]
       [(Err reason)
         (opt-verify-report! true (string.copy (& pass)) func reason)]))
-  (when
-    (or
-      compiler-opt-debug-suppressed?
-      (and
-        (not compiler-opt-debug-trace-passes)
-        (=
-          (string.string-length
-            (& compiler-opt-owned-state.debug-state.dump-pass))
-          0)))
-    (return unit))
+  (unless (compiler-opt-debug-observing?) (return unit))
   (when
     compiler-opt-debug-verify-ir
     (opt-verify-stage! type-segment-bases (& pass) func))
@@ -12234,27 +12235,39 @@
   [pass : String]
   [func : (& ir.CompilerIrFunction)]
   [reason : String]) : unit
-  (opt-rewrite-ice!
-    (str_cat.str-cat
-      "optimizer: internal error: pass `"
-      pass
-      (if input-ok?
-        "` rewrote verified function `"
-        "` rewrote function `")
-      (ir.compiler-ir-symbol-text (opt-function-name func))
-      (if input-ok?
-        "` into IR the verifier rejects: "
-        "`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile to name it): ")
-      reason)))
+  (let
+    [ssa? : bool (string.eq (& pass) "ssa")]
+    (opt-rewrite-ice!
+      (str_cat.str-cat
+        "optimizer: internal error: pass `"
+        pass
+        (if (and input-ok? (not ssa?))
+          "` rewrote verified function `"
+          "` rewrote function `")
+        (ir.compiler-ir-symbol-text (opt-function-name func))
+        (if input-ok?
+          (if ssa?
+            "`, whose input passed the non-SSA check, into IR the verifier rejects: "
+            "` into IR the verifier rejects: ")
+          "`, which was already invalid when it reached the pass, so an earlier change is at fault")
+        (cond
+          [input-ok? ""]
+          [compiler-opt-debug-suppressed?
+            " (during the inliner's own cleanup, which the stage check does not see): "]
+          [(compiler-opt-debug-observing?) ": "]
+          [else
+            " (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): "])
+        reason))))
 
 ;; The stage check: `--verify-ir` with `--dump-ir after-<pass>` or
 ;; `--trace-passes` verifies the function after every observed stage and names
-;; the first that leaves it invalid. An unobserved step, such as cmp_sink or
-;; inlining, is charged to the next observed one. IR not in SSA form gets the final
-;; verifier, which misses dominance and second definitions. Without an assert:
+;; the first that leaves it invalid. An unobserved step is charged to the next
+;; observed one; after inlining, the caller's SSA construction can assert first.
+;; The inliner's cleanup and trial runs are not observed. IR not in SSA form gets
+;; the final verifier, which misses dominance and second definitions. No assert:
 ;; - rounds, on SSA: global_snapshot, gvn, bounds_dom, cvp_range, sccp, cfg,
-;;   bounds_dom_le, load_combine, affine, global_gvn, bit_length, cmp_sink,
-;;   bitfold, dce;
+;;   bounds_dom_le, load_combine, affine, global_gvn, bit_length, cmp_sink
+;;   (unobserved), bitfold, dce;
 ;; - after them: commute_order, load_sink, arg_global_sweep, cvp_range_final,
 ;;   mul_shift, thread_branch_late's and dce_late's folds, the cleanup after
 ;;   cmp_dup, the switch cast strip;
@@ -14812,7 +14825,7 @@
         [blamed? : bool
           (string.contains
             (& opt-rewrite-ice-captured)
-            "` rewrote verified function `")]
+            "into IR the verifier rejects: ")]
         [key : String
           (str_cat.str-cat "ice." (string.copy (& opt-verify-test-plant)))]
         (test.assert-true
@@ -14822,7 +14835,9 @@
               (str_cat.str-cat
                 "internal error: pass `"
                 (string.copy (& opt-verify-test-plant))
-                (if blamed?
+                (if (and
+                  blamed?
+                  (not (string.eq (& opt-verify-test-plant) "ssa")))
                   "` rewrote verified function `"
                   "` rewrote function `")
                 (ir.compiler-ir-symbol-text (opt-function-name func))
