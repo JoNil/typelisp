@@ -58,6 +58,11 @@ test and target predicates.
 Tests commonly import `stdlib/test.tl` for assertions. CI auto-discovers
 inline-test-bearing files, so adding tests requires no manifest edits.
 
+In a checkout, run `export TYPELISP_STDLIB_ROOT=<checkout>/stdlib` first. Without
+a named root, `typelisp check` and `typelisp test` use the compiler's built-in
+stdlib, so an edit under `stdlib/` goes untested without a message, and the
+compiler's own tests cannot load a prelude.
+
 Documentation comments use `;#` (module docs) and `;:` (item docs), and can
 contain checked examples:
 

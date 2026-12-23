@@ -181,6 +181,15 @@
   (ResultTlTestPackageLinkInputs.Ok
     (build_run_core.source-tool-link-inputs-empty)))
 
+(define (tltest-package-fetched-deps-none
+  [_paths : cli_option.CompilerInvocationPaths]
+  [_manifest-path : String]
+  [manifest : compiler_load.CompilerPkgManifest]
+  [_context : package_dep_core.PackageDepContext]
+  [_target : target_cfg.CompilerTargetCfg])
+  (:cold) : build_run_core.ResultSourceToolPackageDeps
+  (Ok manifest.deps))
+
 (defstruct TestCompilerInputs
   (cfgs cli_svec.Vec)
   (debug bool)
@@ -196,6 +205,7 @@
       pkg_profile.PackageProfile
       be_state.CompilerBackendTarget
       ResultTlTestPackageLinkInputs))
+  (package-builder build_run_core.SourceToolPackageBuilder)
   (package-link-inputs build_run_core.SourceToolNativeLink))
 
 (defenum TestOutputPolicy
@@ -270,6 +280,7 @@
       false
       paths
       tltest-package-link-inputs-none
+      (build_run_core.SourceToolPackageBuilder tltest-package-fetched-deps-none)
       (build_run_core.source-tool-link-inputs-empty))
     (TestExecutionSettings
       false
@@ -2601,11 +2612,8 @@
   (:cold) : sym_i64_env.SymI64Env
   (cfg_core.compiler-cfg-remove-id cfgs (ci.intern "test")))
 
-;; Auto-disable prebuilt stdlib when testing files inside `stdlib/`, or files
-;; whose local stdlib tree (#2623) has a `stdlib/` of its own, so stdlib
-;; `(cfg test ...)` items and inline tests always compile from source. A local
-;; stdlib source loaded with `--cfg test` may call test-only items of a module
-;; the catalog would otherwise serve without them.
+;; Auto-disable prebuilt stdlib when testing files inside `stdlib/`, so stdlib
+;; `(cfg test ...)` items and inline tests always compile from source.
 (define (tltest-stdlib-source-path? [path : (& path str)])
   (:cold) : bool
   (let
@@ -2613,24 +2621,7 @@
     (or
       (compiler_load.compiler-load-stdlib-import? (& norm))
       (string.contains (& norm) "/stdlib/")
-      (string.contains (& norm) "\\stdlib\\")
-      (tltest-local-stdlib-tree? (& norm)))))
-
-(define (tltest-local-stdlib-tree? [path : (& path str)])
-  (:cold) : bool
-  (let
-    [tree : String
-      (compiler_load.compiler-load-local-stdlib-tree
-        (& (compiler_load.compiler-load-dirname path)))]
-    [probe : fs.FsFileMetadataProbe
-      (fs.file-metadata-probe
-        (&
-          (compiler_load.compiler-load-join-root-path
-            tree
-            (string.copy "stdlib"))))]
-    (and
-      (= probe.status io.io-status-ok)
-      (= probe.kind fs.fs-file-kind-directory-code))))
+      (string.contains (& norm) "\\stdlib\\"))))
 
 (define (tltest-any-stdlib-source-path? [paths : (& cli_svec.Vec)])
   (:cold) : bool
@@ -6860,6 +6851,7 @@
 
 (define (tltest-package-check-entry
   [source-set : (& source-set package_source_core.PackageSourceSet)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
   [roots : (& roots cli_svec.Vec)]
   [backend-target : be_state.CompilerBackendTarget]
   [invocation : (& TestInvocation)])
@@ -6878,7 +6870,7 @@
           (cli_svec.clone-vec roots)
           (string.copy (& source-set.manifest-dir))
           (build_run_core.source-tool-package-deps-view
-            (& source-set.manifest.deps)
+            deps
             (package_dep_core.PackageDepContext.NormalContext)
             (build_run_core.source-tool-backend-target-cfg backend-target))
           (match source-set.manifest.kind
@@ -6996,6 +6988,11 @@
       (build_run_core.source-tool-backend-mode effective.backend-mode)]
     [package-owner : String (string.copy (& manifest.name))]
     [tests-prefix : String (tltest-package-tests-prefix manifest-dir)]
+    [deps : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.PackageDepContext.TestContext)
+        (target_cfg.clone-compiler-target-cfg (& effective.target)))]
     (unless
       (tltest-host-isa-permits?
         (be_state.clone-compiler-backend-mode (& backend-mode))
@@ -7018,19 +7015,25 @@
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
-    (unless
-      invocation.tool.list-only
-      (match (build_run_core.source-tool-build-package-deps-only!
+    ;; A list only reads the sources, but the worker fetches the remote ones.
+    (when
+      (or
+        (not invocation.tool.list-only)
+        (build_run_core.source-tool-declares-remote? (& deps.ordered)))
+      (match (build_run_core.source-tool-build-package-deps!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
         (package_dep_core.PackageDepContext.TestContext)
         (& cli-options)
-        (& manifest))
-        [(Ok) unit]
+        (& manifest)
+        (& invocation.compiler.package-builder))
+        [(Ok resolved) (set! deps resolved)]
         [(Err failure)
           (return
             (build_run_core.source-tool-report-dependency-worker-failure
-              failure))])
+              failure))]))
+    (unless
+      invocation.tool.list-only
       (unless
         (tltest-check-mode? test-mode)
         (match (invocation.compiler.package-link-provider
@@ -7045,6 +7048,7 @@
         [status : i64
           (tltest-package-check-entry
             (& source-set)
+            (& deps)
             (& roots)
             backend-target
             invocation)]
@@ -7076,7 +7080,7 @@
                 (string.copy manifest-dir)
                 package-owner
                 (build_run_core.source-tool-package-deps-view
-                  (& manifest.deps)
+                  (& deps)
                   (package_dep_core.PackageDepContext.TestContext)
                   (target_cfg.clone-compiler-target-cfg (& effective.target))))]
             [files : i64 0]
@@ -8990,11 +8994,13 @@
       compiler_load.CompilerPkgManifest
       pkg_profile.PackageProfile
       be_state.CompilerBackendTarget
-      ResultTlTestPackageLinkInputs)])
+      ResultTlTestPackageLinkInputs)]
+  [package-builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (let
     [invocation : TestInvocation (tltest-invocation)]
     (set! invocation.compiler.package-link-provider package-link-provider)
+    (set! invocation.compiler.package-builder package-builder)
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
         (set! invocation.compiler.paths.debug-info invocation.compiler.debug)

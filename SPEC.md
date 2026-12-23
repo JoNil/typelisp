@@ -985,8 +985,9 @@ type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
 the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
-a `stdlib/` directory that is only found beside the program, unless the file is
-the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
+a `stdlib/` directory that nothing names. A named root doesn't include a
+directory below it that has its own `typelisp.pkg`. Else the provider is the
+package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -3999,8 +4000,13 @@ Metadata appears outside the function head after the return type:
   The name is a plain library name without a path separator (`/`, and `\` for
   a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
-  `build`/`run`.
-- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
+  `build`/`run`. A relative directory starts at the directory of the file that
+  declares the `extern`, never at the working directory, also when a dependency
+  declares it. An `extern` that a macro makes belongs to the module it expands
+  into, so it starts at that module's file. In a fetched package the resulting
+  directory follows the rule for its manifest's `search-paths` (§4.6).
+- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`. It is
+  passed as written, also when it is a path.
 
 For bare-name external data declarations, metadata appears before the `:`:
 
@@ -4067,9 +4073,11 @@ callee's contract.
 For function-head varargs declarations, the backend emits the extra platform
 call setup needed by the C ABI: SysV x86_64 sets `%al` to the vector-register
 argument count, and Windows x64 duplicates variadic floating-point register
-arguments into the corresponding integer argument registers. An 8- or 16-bit
-integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
-code reads back as `int`.
+arguments into the corresponding integer argument registers. Both tail forms
+promote as C does. An `f32` in the tail is passed as an `f64`, which C code reads
+back as `double`; a fixed `f32` parameter before the tail stays a single. An 8-
+or 16-bit integer, `bool` or `char` is promoted to a 32-bit integer, which C code
+reads back as `int`.
 
 When C hosts TypeLisp code, a library with a function that has
 `:export-symbol` or `:c-export` brings a constructor. It runs each of the
@@ -4289,10 +4297,13 @@ Identity resolution maps a dotted identity to a source file:
   Explicit `--stdlib-root <dir>` entries are searched first, then in a package
   build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
-  A module reachable from the importing module's own source tree takes
-  precedence over configured stdlib roots and embedded modules. Stdlib roots
-  serve only normal relative suffixes under the root; suffixes containing
-  components such as `..` are not resolved through stdlib fallback.
+  A `stdlib/` directory that none of these names, in the working directory or
+  in the program's own source tree, supplies no module. A root that is not a
+  readable directory is an error (E0301). Stdlib roots serve only normal
+  relative suffixes under the root; suffixes containing components such as `..`
+  are not resolved through stdlib fallback. The stdlib modules in a root are its
+  copies of modules the embedded stdlib has or, when the root holds
+  `core_macros.tl`, all its modules.
 - During a package build, an import whose leading segment is a dependency alias
   declared in the current `typelisp.pkg` resolves from that dependency's
   package root, and the resolved module must stay below that root. The
@@ -4304,12 +4315,8 @@ Identity resolution maps a dotted identity to a source file:
   file's directory.
 
 The compiler-injected `stdlib.runtime` and `stdlib.core_macros` preludes are
-resolved independently of an entry module's source tree. Explicit
-`--stdlib-root` entries take precedence, followed by `TYPELISP_STDLIB_ROOT` and
-the embedded stdlib payload. The fixed `stdlib/<name>.tl` disk spelling is only
-a compatibility fallback when the embedded payload does not contain that
-prelude. Regardless of the physical source selected, these preludes retain
-their canonical `stdlib.*` module and path identities.
+resolved in the same order. Regardless of the physical source selected, these
+preludes retain their canonical `stdlib.*` module and path identities.
 
 Every other `stdlib.*` module resolved through a stdlib root gets the same
 treatment. Its module identity, its symbol names and its emitted source
@@ -9884,8 +9891,8 @@ transparent: they forward the same Debug mode and options and never print a
 checked-reference address. A raw-pointer referent is converted but never
 dereferenced. Retained Arguments replay their stored plan byte-for-byte under
 ordinary, alternate, lower-hex, or upper-hex Debug. Outer Debug options never
-rewrite or enter that plan, and writer/stdout/stderr replay remains direct
-without a final combined String.
+rewrite or enter that plan, and writer replay remains direct without a final
+combined String.
 
 A nominal struct or enum can provide Debug in its canonical owner module with
 `debug` or `debug-<NominalName>`. The hook has signature
@@ -10058,8 +10065,16 @@ borrow of that tuple and returns the updated Formatter state to the caller's
 exclusive reference. The raw formatter-cell and scalar renderer helpers are
 unsafe, as are the raw range helpers behind Debug quoting and padding
 (`format-debug-*`, `format-write-fill!`, `format-copy-rendered-range!`).
-Stdout and stderr
-use the same bounded callback contract without a writer cell. Direct sinks and
+`io.print`, `io.println`, `io.eprint` and `io.eprintln` render their whole
+output, newline included, before they write it with one host write call, which
+repeats only after a partial write or an interruption by a signal. A
+process-wide lock per stream, held around the writes, keeps the output of one
+call together between threads. Output to stdout never waits for stderr, or the
+reverse. `stdout-write`, `stderr-write`, `print-error` and `BufWriter` take no
+lock, so their bytes can land inside a line. No lock is held while hooks run, so
+what a hook prints comes out before the output of the call that runs it. No output stays buffered between
+calls. If a hook replaces the Formatter callback, the output rendered so far is
+written first and later pieces go to the new callback. Direct sinks and
 retained Arguments construction do not allocate the final combined String,
 although Arguments aggregate storage, scalar conversion, option rendering,
 TextBuf's
@@ -10405,7 +10420,8 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
   unterminated last line therefore has `eof` false, unlike the one from
   `stdin-read-line`. A line may exceed the buffer. After a read error, every
   later `read-line` and every later `read-bytes` with a positive count return
-  that first error. On Linux a read that a signal interrupts is issued again.
+  that first error. On Linux a read or write that a signal interrupts is issued
+  again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host

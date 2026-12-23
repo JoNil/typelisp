@@ -18,6 +18,7 @@
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
+(import compiler_x64_encode_vector_forms as vf)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
@@ -2980,6 +2981,7 @@
       (array 0 0 0 0)
       false
       mir_leaf.no-slot
+      mir_leaf.no-slot
       false
       false
       false
@@ -4402,6 +4404,51 @@
             (= (mir_obj.mir-instr-disp ins) disp))
           (+= n 1))))
     n))
+
+(test
+  mir-leaf-vector-slot-accesses-cover-their-whole-width
+  ;; A 16-, 32- or 64-byte access reads every spill word under it: of 15
+  ;; stored words, one zmm, one ymm and one xmm load read 14, and only the
+  ;; store to the last goes. A ymm store ends the reuse of a word it covers.
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool 15)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [k (iterator.range 0 15)]
+      (set! (array-ref cand k) true)
+      (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax (* k 8)))
+    (mir_leaf.vec-mem!
+      (&mut b)
+      64
+      vf.vmovdqu64-z-load
+      2
+      0
+      (mir_leaf.rsp-addr 0))
+    (mir_leaf.vec-mem! (&mut b) 32 vf.vmovdqu-load 3 0 (mir_leaf.rsp-addr 64))
+    (mir_leaf.vec-slot-load! (&mut b) mir_leaf.ty-vi 4 96)
+    (let
+      [ends (mir_leaf.tail-ends-new)]
+      [ds (mir_leaf.DseSlots 0 cand)]
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends) false))
+    (for [k (iterator.range 0 15)]
+      (test.assert-i64-eq
+        (rsp-stores-at (& b) (* k 8))
+        (if (< k 14)
+          1
+          0)
+        "a store under a vector load stays")))
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [ends (mir_leaf.tail-ends-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 16)
+    (mir_leaf.vec-mem! (&mut b) 32 vf.vmovdqu-store 2 0 (mir_leaf.rsp-addr 0))
+    (mir_leaf.rsp-load! (&mut b) mir_leaf.r-rcx 16)
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
+    (test.assert-i64-eq
+      (cast (array-ref b.instrs.slots 2).op : i64)
+      mir_obj.mir-op-load
+      "the word a vector store covers is loaded again")))
 
 (test
   mir-leaf-dead-spill-store-elimination-keeps-read-slots
@@ -16800,6 +16847,7 @@ exit:
           (array 0 0 0 0)
           false
           mir_leaf.no-slot
+          mir_leaf.no-slot
           false
           false
           false
@@ -16939,6 +16987,7 @@ exit:
           (array 0 0 0 0)
           (array 0 0 0 0)
           false
+          mir_leaf.no-slot
           mir_leaf.no-slot
           false
           false
@@ -17331,6 +17380,7 @@ b:
           (array 0 0 0 0)
           (array 0 0 0 0)
           false
+          mir_leaf.no-slot
           mir_leaf.no-slot
           false
           false

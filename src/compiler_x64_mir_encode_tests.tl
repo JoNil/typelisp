@@ -679,92 +679,261 @@
 
 (defstruct NamedRow
   (row i64)
-  (name String)
-  (signatures String))
+  (width i64)
+  (text String)
+  (bytes String))
+
+;; The bytes of `ins` in hex, or "" if it does not encode.
+(define (direct-hex [ins : mir_obj.MirInstr]) : String
+  (let
+    [code (mir_obj.mir-code-new)]
+    [digits : String "0123456789abcdef"]
+    [out : String ""]
+    (mir_obj.mir-encode-instr! (&mut code) (& ins))
+    (unless code.valid (return ""))
+    (for [i (iterator.range 0 code.len)]
+      (let
+        [byte : i64 (cast (array-ref code.bytes i) : i64)]
+        (set!
+          out
+          (str_cat.str-cat
+            out
+            (string.substring (& digits) (/ byte 16) 1)
+            (string.substring (& digits) (% byte 16) 1)))))
+    out))
 
 (test
   x64-mir-vector-row-numbers
-  ;; Each row number MIR names is still the row of that instruction.
+  ;; Each row number MIR names is still the row of that instruction, and fits
+  ;; the 9 bits an instruction holds. The bytes are those of GNU as 2.47 for
+  ;; the text, not our encoder's.
   (for [named
     (array
-      (NamedRow forms.addps "addps" "mx xx")
-      (NamedRow forms.divps "divps" "mx xx")
-      (NamedRow forms.kandw "kandw" "kkk")
-      (NamedRow forms.kmovw-kk "kmovw" "kk mk")
-      (NamedRow forms.kmovw-gk "kmovw" "dk")
-      (NamedRow forms.mulps "mulps" "mx xx")
-      (NamedRow forms.paddq "paddq" "mx xx")
-      (NamedRow forms.pand "pand" "mx xx")
-      (NamedRow forms.pandn "pandn" "mx xx")
-      (NamedRow forms.pcmpeqd "pcmpeqd" "mx xx")
-      (NamedRow forms.pmuludq "pmuludq" "mx xx")
-      (NamedRow forms.por "por" "mx xx")
-      (NamedRow forms.pshufd "pshufd" "imx ixx")
-      (NamedRow forms.pslld-i "pslld" "ix")
-      (NamedRow forms.psllq-i "psllq" "ix")
-      (NamedRow forms.psrad-i "psrad" "ix")
-      (NamedRow forms.psrldq-i "psrldq" "ix")
-      (NamedRow forms.psrlq-i "psrlq" "ix")
-      (NamedRow forms.psubq "psubq" "mx xx")
-      (NamedRow forms.punpcklqdq "punpcklqdq" "mx xx")
-      (NamedRow forms.pxor "pxor" "mx xx")
-      (NamedRow forms.shufps "shufps" "imx ixx")
-      (NamedRow forms.sqrtps "sqrtps" "mx xx")
-      (NamedRow forms.subps "subps" "mx xx")
-      (NamedRow forms.vaddps "vaddps" "mxx myy xxx yyy")
-      (NamedRow forms.vaddps-z "vaddps" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.valignq-z "valignq" "imxx imyy imzz ixxx iyyy izzz")
-      (NamedRow forms.vblendvpd "vblendvpd" "xmxx xxxx ymyy yyyy")
-      (NamedRow forms.vbroadcastss "vbroadcastss" "mx my xx xy")
-      (NamedRow forms.vbroadcastss-z "vbroadcastss" "mx my mz xx xy xz")
-      (NamedRow forms.vextracti128 "vextracti128" "iym iyx")
-      (NamedRow forms.vextracti64x4-z "vextracti64x4" "izy")
-      (NamedRow forms.vmaskmovps-load "vmaskmovps" "mxx myy")
-      (NamedRow forms.vmaskmovps-store "vmaskmovps" "xxm yym")
-      (NamedRow forms.vmovdqu-load "vmovdqu" "mx my xx yy")
-      (NamedRow forms.vmovdqu-store "vmovdqu" "xm ym")
-      (NamedRow forms.vmovdqu64-z-load "vmovdqu64" "mx my mz xx yy zz")
-      (NamedRow forms.vmovdqu64-z-store "vmovdqu64" "xm ym zm")
-      (NamedRow forms.vmovups-load "vmovups" "mx my xx yy")
-      (NamedRow forms.vmovups-store "vmovups" "xm ym")
-      (NamedRow forms.vmovups-z-load "vmovups" "mx my mz xx yy zz")
-      (NamedRow forms.vmovups-z-store "vmovups" "xm ym zm")
-      (NamedRow forms.vmulps "vmulps" "mxx myy xxx yyy")
-      (NamedRow forms.vmulps-z "vmulps" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.vpaddq "vpaddq" "mxx myy xxx yyy")
-      (NamedRow forms.vpaddq-z "vpaddq" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.vpand "vpand" "mxx myy xxx yyy")
-      (NamedRow forms.vpandq-z "vpandq" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.vpbroadcastq "vpbroadcastq" "mx my xx xy")
-      (NamedRow forms.vpbroadcastq-z "vpbroadcastq" "mx my mz xx xy xz")
-      (NamedRow forms.vpbroadcastq-z-g "vpbroadcastq" "qx qy qz")
-      (NamedRow forms.vpcmpeqd "vpcmpeqd" "mxx myy xxx yyy")
-      (NamedRow forms.vpcmpeqq "vpcmpeqq" "mxx myy xxx yyy")
-      (NamedRow forms.vpcmpq-z "vpcmpq" "imxk imyk imzk ixxk iyyk izzk")
-      (NamedRow forms.vperm2i128 "vperm2i128" "imyy iyyy")
-      (NamedRow forms.vpermq-i "vpermq" "imy iyy")
-      (NamedRow forms.vpmaskmovq-load "vpmaskmovq" "mxx myy")
-      (NamedRow forms.vpmaskmovq-store "vpmaskmovq" "xxm yym")
-      (NamedRow forms.vpmullq-z "vpmullq" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.vpmuludq "vpmuludq" "mxx myy xxx yyy")
-      (NamedRow forms.vpshufd "vpshufd" "imx imy ixx iyy")
-      (NamedRow forms.vpslldq-i "vpslldq" "ixx iyy")
-      (NamedRow forms.vpsllq-i "vpsllq" "ixx iyy")
-      (NamedRow forms.vpsrldq-i "vpsrldq" "ixx iyy")
-      (NamedRow forms.vpsrlq-i "vpsrlq" "ixx iyy")
-      (NamedRow forms.vpsubq "vpsubq" "mxx myy xxx yyy")
-      (NamedRow forms.vpsubq-z "vpsubq" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.vpunpckhqdq "vpunpckhqdq" "mxx myy xxx yyy")
-      (NamedRow forms.vpxor "vpxor" "mxx myy xxx yyy")
-      (NamedRow forms.vpxord-z "vpxord" "mxx myy mzz xxx yyy zzz")
-      (NamedRow forms.vsqrtps "vsqrtps" "mx my xx yy")
-      (NamedRow forms.vsqrtps-z "vsqrtps" "mx my mz xx yy zz")
-      (NamedRow forms.vsubps "vsubps" "mxx myy xxx yyy")
-      (NamedRow forms.vsubps-z "vsubps" "mxx myy mzz xxx yyy zzz"))]
+      (NamedRow forms.addps 16 "addps %xmm10, %xmm9" "450f58ca")
+      (NamedRow forms.divps 16 "divps %xmm10, %xmm9" "450f5eca")
+      (NamedRow forms.kandw 64 "kandw %k3, %k2, %k1" "c5ec41cb")
+      (NamedRow forms.kmovw-kk 64 "kmovw %k2, %k1" "c5f890ca")
+      (NamedRow forms.kmovw-gk 64 "kmovw %r10d, %k1" "c4c17892ca")
+      (NamedRow forms.mulps 16 "mulps %xmm10, %xmm9" "450f59ca")
+      (NamedRow forms.paddq 16 "paddq %xmm10, %xmm9" "66450fd4ca")
+      (NamedRow forms.pand 16 "pand %xmm10, %xmm9" "66450fdbca")
+      (NamedRow forms.pandn 16 "pandn %xmm10, %xmm9" "66450fdfca")
+      (NamedRow forms.pcmpeqd 16 "pcmpeqd %xmm10, %xmm9" "66450f76ca")
+      (NamedRow forms.pmuludq 16 "pmuludq %xmm10, %xmm9" "66450ff4ca")
+      (NamedRow forms.por 16 "por %xmm10, %xmm9" "66450febca")
+      (NamedRow forms.pshufd 16 "pshufd $156, %xmm10, %xmm9" "66450f70ca9c")
+      (NamedRow forms.pslld-i 16 "pslld $156, %xmm9" "66410f72f19c")
+      (NamedRow forms.psllq-i 16 "psllq $156, %xmm9" "66410f73f19c")
+      (NamedRow forms.psrad-i 16 "psrad $156, %xmm9" "66410f72e19c")
+      (NamedRow forms.psrldq-i 16 "psrldq $156, %xmm9" "66410f73d99c")
+      (NamedRow forms.psrlq-i 16 "psrlq $156, %xmm9" "66410f73d19c")
+      (NamedRow forms.psubq 16 "psubq %xmm10, %xmm9" "66450ffbca")
+      (NamedRow forms.punpcklqdq 16 "punpcklqdq %xmm10, %xmm9" "66450f6cca")
+      (NamedRow forms.pxor 16 "pxor %xmm10, %xmm9" "66450fefca")
+      (NamedRow forms.shufps 16 "shufps $156, %xmm10, %xmm9" "450fc6ca9c")
+      (NamedRow forms.sqrtps 16 "sqrtps %xmm10, %xmm9" "450f51ca")
+      (NamedRow forms.subps 16 "subps %xmm10, %xmm9" "450f5cca")
+      (NamedRow forms.vaddps 32 "vaddps %ymm3, %ymm10, %ymm9" "c52c58cb")
+      (NamedRow forms.vaddps-z 64 "vaddps %zmm3, %zmm10, %zmm9" "62712c4858cb")
+      (NamedRow
+        forms.valignq-z
+        64
+        "valignq $156, %zmm3, %zmm10, %zmm9"
+        "6273ad4803cb9c")
+      (NamedRow
+        forms.vblendvpd
+        32
+        "vblendvpd %ymm11, %ymm3, %ymm10, %ymm9"
+        "c4632d4bcbb0")
+      (NamedRow forms.vbroadcastss 32 "vbroadcastss %xmm10, %ymm9" "c4427d18ca")
+      (NamedRow
+        forms.vbroadcastss-z
+        64
+        "vbroadcastss %xmm10, %zmm9"
+        "62527d4818ca")
+      (NamedRow
+        forms.vextracti128
+        32
+        "vextracti128 $156, %ymm10, %xmm9"
+        "c4437d39d19c")
+      (NamedRow
+        forms.vextracti64x4-z
+        64
+        "vextracti64x4 $156, %zmm10, %ymm9"
+        "6253fd483bd19c")
+      (NamedRow
+        forms.vmaskmovps-load
+        32
+        "vmaskmovps 448(%r13,%r14,8), %ymm10, %ymm9"
+        "c4022d2c8cf5c0010000")
+      (NamedRow
+        forms.vmaskmovps-store
+        32
+        "vmaskmovps %ymm9, %ymm10, 448(%r13,%r14,8)"
+        "c4022d2e8cf5c0010000")
+      (NamedRow
+        forms.vmovdqu-load
+        32
+        "vmovdqu 448(%r13,%r14,8), %ymm9"
+        "c4017e6f8cf5c0010000")
+      (NamedRow
+        forms.vmovdqu-store
+        32
+        "vmovdqu %ymm9, 448(%r13,%r14,8)"
+        "c4017e7f8cf5c0010000")
+      (NamedRow
+        forms.vmovdqu64-z-load
+        64
+        "vmovdqu64 448(%r13,%r14,8), %zmm9"
+        "6211fe486f4cf507")
+      (NamedRow
+        forms.vmovdqu64-z-store
+        64
+        "vmovdqu64 %zmm9, 448(%r13,%r14,8)"
+        "6211fe487f4cf507")
+      (NamedRow
+        forms.vmovups-load
+        32
+        "vmovups 448(%r13,%r14,8), %ymm9"
+        "c4017c108cf5c0010000")
+      (NamedRow
+        forms.vmovups-store
+        32
+        "vmovups %ymm9, 448(%r13,%r14,8)"
+        "c4017c118cf5c0010000")
+      (NamedRow
+        forms.vmovups-z-load
+        64
+        "vmovups 448(%r13,%r14,8), %zmm9"
+        "62117c48104cf507")
+      (NamedRow
+        forms.vmovups-z-store
+        64
+        "vmovups %zmm9, 448(%r13,%r14,8)"
+        "62117c48114cf507")
+      (NamedRow forms.vmulps 32 "vmulps %ymm3, %ymm10, %ymm9" "c52c59cb")
+      (NamedRow forms.vmulps-z 64 "vmulps %zmm3, %zmm10, %zmm9" "62712c4859cb")
+      (NamedRow forms.vpaddq 32 "vpaddq %ymm3, %ymm10, %ymm9" "c52dd4cb")
+      (NamedRow forms.vpaddq-z 64 "vpaddq %zmm3, %zmm10, %zmm9" "6271ad48d4cb")
+      (NamedRow forms.vpand 32 "vpand %ymm3, %ymm10, %ymm9" "c52ddbcb")
+      (NamedRow forms.vpandq-z 64 "vpandq %zmm3, %zmm10, %zmm9" "6271ad48dbcb")
+      (NamedRow forms.vpbroadcastq 32 "vpbroadcastq %xmm10, %ymm9" "c4427d59ca")
+      (NamedRow
+        forms.vpbroadcastq-z
+        64
+        "vpbroadcastq %xmm10, %zmm9"
+        "6252fd4859ca")
+      (NamedRow
+        forms.vpbroadcastq-z-g
+        64
+        "vpbroadcastq %r10, %zmm9"
+        "6252fd487cca")
+      (NamedRow forms.vpcmpeqd 32 "vpcmpeqd %ymm3, %ymm10, %ymm9" "c52d76cb")
+      (NamedRow forms.vpcmpeqq 32 "vpcmpeqq %ymm3, %ymm10, %ymm9" "c4622d29cb")
+      (NamedRow
+        forms.vpcmpq-z
+        64
+        "vpcmpq $156, %zmm3, %zmm10, %k1"
+        "62f3ad481fcb9c")
+      (NamedRow
+        forms.vperm2i128
+        32
+        "vperm2i128 $156, %ymm3, %ymm10, %ymm9"
+        "c4632d46cb9c")
+      (NamedRow forms.vpermq-i 32 "vpermq $156, %ymm10, %ymm9" "c443fd00ca9c")
+      (NamedRow
+        forms.vpmaskmovq-load
+        32
+        "vpmaskmovq 448(%r13,%r14,8), %ymm10, %ymm9"
+        "c402ad8c8cf5c0010000")
+      (NamedRow
+        forms.vpmaskmovq-store
+        32
+        "vpmaskmovq %ymm9, %ymm10, 448(%r13,%r14,8)"
+        "c402ad8e8cf5c0010000")
+      (NamedRow
+        forms.vpmullq-z
+        64
+        "vpmullq %zmm3, %zmm10, %zmm9"
+        "6272ad4840cb")
+      (NamedRow forms.vpmuludq 32 "vpmuludq %ymm3, %ymm10, %ymm9" "c52df4cb")
+      (NamedRow forms.vpshufd 32 "vpshufd $156, %ymm10, %ymm9" "c4417d70ca9c")
+      (NamedRow forms.vpslldq-i 32 "vpslldq $156, %ymm10, %ymm9" "c4c13573fa9c")
+      (NamedRow forms.vpsllq-i 32 "vpsllq $156, %ymm10, %ymm9" "c4c13573f29c")
+      (NamedRow forms.vpsrldq-i 32 "vpsrldq $156, %ymm10, %ymm9" "c4c13573da9c")
+      (NamedRow forms.vpsrlq-i 32 "vpsrlq $156, %ymm10, %ymm9" "c4c13573d29c")
+      (NamedRow forms.vpsubq 32 "vpsubq %ymm3, %ymm10, %ymm9" "c52dfbcb")
+      (NamedRow forms.vpsubq-z 64 "vpsubq %zmm3, %zmm10, %zmm9" "6271ad48fbcb")
+      (NamedRow
+        forms.vpunpckhqdq
+        32
+        "vpunpckhqdq %ymm3, %ymm10, %ymm9"
+        "c52d6dcb")
+      (NamedRow forms.vpxor 32 "vpxor %ymm3, %ymm10, %ymm9" "c52defcb")
+      (NamedRow forms.vpxord-z 64 "vpxord %zmm3, %zmm10, %zmm9" "62712d48efcb")
+      (NamedRow forms.vsqrtps 32 "vsqrtps %ymm10, %ymm9" "c4417c51ca")
+      (NamedRow forms.vsqrtps-z 64 "vsqrtps %zmm10, %zmm9" "62517c4851ca")
+      (NamedRow forms.vsubps 32 "vsubps %ymm3, %ymm10, %ymm9" "c52c5ccb")
+      (NamedRow forms.vsubps-z 64 "vsubps %zmm3, %zmm10, %zmm9" "62712c485ccb"))]
     (let
-      [form (& (array-ref forms.vector-forms named.row))]
-      (test.assert-string-eq form.name named.name "mnemonic")
-      (test.assert-string-eq form.signatures named.signatures named.name))))
+      [mem? : bool
+        (>= (string.index-of-byte (& named.text) 0 (cast '(' : u8)) 0)]
+      ;; `dst` 9, `src1` 10 and `src2` 3, or 448(%r13,%r14,8) with vvvv 10;
+      ;; the opmask operands are those registers' low three bits.
+      [k? : bool (string.is-string-prefix-at (& named.text) "k" 0)]
+      [k-dst? : bool
+        (or k? (string.is-string-prefix-at (& named.text) "vpcmpq" 0))]
+      [ins : mir_obj.MirInstr
+        (vec-ins
+          named.width
+          (if mem?
+            mir_obj.mir-fp-vec-mem
+            mir_obj.mir-fp-vec)
+          named.row
+          (if k-dst?
+            1
+            9)
+          (cond [mem? 13] [(and k? (!= named.row forms.kmovw-gk)) 2] [else 10])
+          (if mem?
+            14
+            3)
+          (if mem?
+            (+ 3 (* 8 10))
+            0)
+          (cond [mem? 448] [(= named.row forms.vblendvpd) 11] [else 156]))]
+      (test.assert-true (< named.row 512) "a row number fits 9 bits")
+      (test.assert-string-eq
+        (mir_print.mir-instr-format-placeholder (& ins))
+        named.text
+        "spelling")
+      (test.assert-string-eq (direct-hex ins) named.bytes named.text)))
+  (test.assert-string-eq
+    (direct-hex (vec-ins 32 mir_obj.mir-fp-vzeroupper 0 0 0 0 0 0))
+    "c5f877"
+    "vzeroupper"))
+
+(test
+  x64-mir-vector-immediate-is-one-unsigned-byte
+  (for [imm (array (cast -1 : i64) -128 256)]
+    (for [form
+      (array
+        (array (cast 16 : i64) forms.pshufd)
+        (array 16 forms.psrlq-i)
+        (array 32 forms.vpermq-i)
+        (array 32 forms.vblendvpd)
+        (array 64 forms.valignq-z))]
+      (test.assert-false
+        (direct-valid?
+          (vec-ins
+            (array-ref form 0)
+            mir_obj.mir-fp-vec
+            (array-ref form 1)
+            9
+            10
+            3
+            0
+            imm))
+        "an immediate outside 0..255 has no encoding"))))
 
 (test
   x64-mir-vector-table-rows-match-text-encoder

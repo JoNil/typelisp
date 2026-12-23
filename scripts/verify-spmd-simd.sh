@@ -233,6 +233,9 @@ if [ -n "$SIMD_MODE_FILTER" ]; then
         fail "spmd-simd: the filtered run's workdir must differ from the ordinary run's: $WORKDIR"
 fi
 
+# The corpus uses a stdlib module that the compiler doesn't bundle (#12744).
+export TYPELISP_STDLIB_ROOT="$ROOT/stdlib"
+
 # These paths cross into native tools via the plans and argv, so convert each
 # root once rather than letting MSYS rewrite individual compiler/linker flags.
 BATCH_OUTPUT_ROOT=$(ci_gate_runner_path "$WORKDIR")

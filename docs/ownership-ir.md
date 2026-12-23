@@ -84,11 +84,14 @@ a write through a `&` itself keeps its own diagnostic. A view (a non-Copy value 
 through a reference) is a shared loan of the viewed place; the first write or
 mutable reborrow through it makes that loan, and every view loan it was read
 through, exclusive for its whole life when every reference on its path is
-`&mut` (`normalize-exclusive-ok`), and rejects the write otherwise. The
-expressions reading or copying such a mutable view are reported with the
-normalized body (`mutable-views`), and lowering binds them to the viewed
-storage instead of a copy. A match on a view, or on a view binder, matches
-a fresh view of the place (`tc-selected-view-binder-scrutinee`); each of its
+`&mut` (`normalize-exclusive-ok`), and rejects the write otherwise. Which
+expressions of a certified body give a view (`tc-selected-row-view`) is noted
+for lowering (`tc-body-views-note!`), which binds them to the viewed storage
+and gives any other move-only value storage of its own; no type tells the two
+apart where the region is an arena's (`lower-view?`). Under `--verify-ir` an
+expression that no certificate covers is an error there.
+A match on a view, or on a view binder, matches a fresh view of the
+place (`tc-selected-view-binder-scrutinee`); each of its
 bindings is a view of its part, whose opaque referent loan is routed through
 that view's loan (`opaque-route-loans`, `normalize-opaque-referent-of!`), so a write
 through a binding follows the same rule and makes the matched path exclusive,
@@ -1402,10 +1405,8 @@ borrows, as rustc's borrow checker does, whatever the names.
   region-tagged binder (a view, or a value allocated in an arena) is not
   retired: a borrow of a view is a reborrow of its referent with the
   reference's lifetime, and lowering keeps the view in the referent's storage
-  (`lower-view-binder-type?` for a `let`, and for the move-only binders of a
-  match on a view, enum, struct, tuple or catch-all, `lower-match-view`
-  chosen from the scrutinee's checked type whatever its form), never in a
-  frame copy. A copyable region-tagged binder is a copy in
+  (the checker's answer for the initializer or scrutinee, `lower-view-fact`,
+  whatever its form), never in a frame copy. A copyable region-tagged binder is a copy in
   its own storage (`tc-selected-canonical-type` drops the tag) and is
   retired like any binder, so a borrow of it cannot be returned. The graph
   tells the two apart by the binder's class (`normalize-view-class?`): a

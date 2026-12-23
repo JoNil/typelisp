@@ -471,15 +471,13 @@ assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
     "$CORE_AND_CALLS" "$CORE_AND_CALLS" "$ROW_COUNT"
 # The file registry adds one token slot/generation check, and the text-buffer
-# store commit its dense chunk-count bound. The futex lock in stdlib.io_core
-# adds one, the test that marks the lock contended; it is Linux code, but
-# Windows expands it too. The Windows
+# store commit its dense chunk-count bound. The Windows
 # open-error mapping contributes two additional disjunctions, and the
 # extended-length path helper three more: the `\\?\`/`\\.\` prefix test, the
 # already-extended early return, and the access-probe failure test.
-CORE_OR_CALLS=27
+CORE_OR_CALLS=26
 if [ "$NL_HOST_OS" = windows ]; then
-    CORE_OR_CALLS=32
+    CORE_OR_CALLS=31
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/or 2 \
@@ -489,7 +487,7 @@ assert_macro_profile_counts \
 # the file registry guard that checks table publication before acquire.
 CORE_UNLESS_CALLS=4
 if [ "$NL_HOST_OS" = windows ]; then
-    # The stdin lock's semaphore call must succeed, or stdlib.io panics.
+    # The stdin and print lock's semaphore call must succeed, or stdlib.io panics.
     CORE_UNLESS_CALLS=5
 fi
 assert_macro_profile_counts \

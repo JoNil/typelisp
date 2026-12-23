@@ -430,7 +430,7 @@ for case_dir in "$ROOT"/benchmarks/*/; do
     # Host target knobs are intentionally simple space-separated flags.
     # shellcheck disable=SC2086
     if build_binary "$TL_LABEL" "$TL_BIN" "$LOGDIR/$name.$TL_LABEL" \
-        "$COMPILER" build "$case_dir/bench.tl" --opt-level "$OPT_LEVEL" -o "$TL_BIN" $TL_TARGET_ARGS &&
+        "$COMPILER" build "$case_dir/bench.tl" --stdlib-root "$ROOT/stdlib" --opt-level "$OPT_LEVEL" -o "$TL_BIN" $TL_TARGET_ARGS &&
         build_binary clang-Os "$CLANG_OS_BIN" "$LOGDIR/$name.clang-Os" \
             clang -Os -std=c11 -DNDEBUG "$case_dir/baseline.c" -o "$CLANG_OS_BIN" &&
         build_binary clang-O2 "$CLANG_O2_BIN" "$LOGDIR/$name.clang-O2" \

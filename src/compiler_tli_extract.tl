@@ -3880,7 +3880,8 @@
                       (TliSource name path (array-ref sources origin).digest))]
                   ;; A specialization can be materialized first by stdlib
                   ;; source omitted from a metadata-only bundle. Its owner
-                  ;; still needs an interface if other records import it.
+                  ;; still needs an interface if other records import it. A
+                  ;; package's importers read it from the stdlib (#12609).
                   [include-stdlib?
                     (match (symbols.compiler-symbols-decl-at-index table index)
                       [(Ok decl)
@@ -3890,9 +3891,10 @@
                               [source-path : String
                                 (hydrate.tli-hydrate-strip-stdlib-provenance-prefix
                                   (& path))]
-                              (match (load.compiler-load-try-read-file-text
+                              (match (load.compiler-load-canonical-source
                                 (& source-path))
-                                [(OkIoString source)
+                                [(or (CanonicalDisk source)
+                                     (CanonicalEmbedded source))
                                   (source_rows.push-ref!
                                     (&mut out)
                                     (TliSource
@@ -3900,7 +3902,7 @@
                                       source-path
                                       (tli-extract-sha256
                                         (byte_buf.str-as-bytes (& source)))))]
-                                [(ErrIoString _) unit]))]
+                                [(CanonicalUnavailable _) unit]))]
                           [(No) unit])]
                       [(Err _) unit])]
                   [else unit])))))))
@@ -3909,14 +3911,15 @@
 (define (tli-extract-add-generated-sources
   [ctx : tc.TcContext]
   [paths : (& ast.AstDeclPathList)]
-  [sources : (& (__tl_dyn-array TliSource))])
+  [sources : (& (__tl_dyn-array TliSource))]
+  [include-stdlib? : bool])
   (:cold) : (__tl_dyn-array TliSource)
   (tli-extract-add-program-sources
     (tc.tc-context-symbols (& ctx))
     (& (tc.tc-context-program ctx))
     paths
     sources
-    true))
+    include-stdlib?))
 
 ;; A generated module already provided by an attached bundle (such as the
 ;; prebuilt stdlib) has that bundle as its single TLI owner. Drop its record
@@ -4260,7 +4263,7 @@
           [(Ok _ ctx env paths)
             (let
               [all-sources : (__tl_dyn-array TliSource)
-                (tli-extract-add-generated-sources ctx (& paths) sources)]
+                (tli-extract-add-generated-sources ctx (& paths) sources true)]
               [all-records : (__tl_dyn-array TliExtractModule)
                 (tli-extract-extend-records records (& all-sources))]
               [bundle : tli.TliBundle

@@ -1,0 +1,844 @@
+# One stdlib per build, chosen by name: --stdlib-root, then the root manifest's
+# `stdlib-root`, then TYPELISP_STDLIB_ROOT, then the built-in stdlib. The steps
+# run in `work`, whose `stdlib/` nobody names and nothing may read.
+do none
+target -
+opt -
+
+# Each copy of `order` answers with its place in that order; the package's own
+# `stdlib/` and the cwd's have none (#12744).
+case c415-stdlib-order
+file cli/order.tl
+(define (place) : i64 1)
+end-file
+file manifest/order.tl
+(define (place) : i64 2)
+end-file
+file env/order.tl
+(define (place) : i64 3)
+end-file
+file work/stdlib/order.tl
+(define (place) : i64 9)
+end-file
+file bare/stdlib/order.tl
+(define (place) : i64 8)
+end-file
+file rooted/typelisp.pkg
+(package (name "rooted") (version "1") (kind "bin") (stdlib-root "../manifest"))
+end-file
+file rooted/src/main.tl
+(import stdlib.order) (define (main) : i64 (order.place)) (cfg test (import stdlib.io)) (test placed (when (> (order.place) 3) (io.panic "unnamed")))
+end-file
+file bare/typelisp.pkg
+(package (name "bare") (version "1") (kind "bin"))
+end-file
+file bare/src/main.tl
+(import stdlib.order) (define (main) : i64 (order.place)) (cfg test (import stdlib.io)) (test placed (when (> (order.place) 3) (io.panic "unnamed")))
+end-file
+file builtin.tl
+(import stdlib.string) (define (main) : i64 (string.string-length "four"))
+end-file
+file work/stdlib/string.tl
+(define (string-length [text : (& str)]) : i64 99)
+end-file
+cwd work
+step package-cli
+exec env TYPELISP_STDLIB_ROOT=../env "{{compiler}}" run --manifest-path "{{dir}}/rooted/typelisp.pkg" --target {{host-target}} --stdlib-root ../cli
+exit 1
+step package-manifest
+exec env TYPELISP_STDLIB_ROOT=../env "{{compiler}}" run --manifest-path "{{dir}}/rooted/typelisp.pkg" --target {{host-target}}
+exit 2
+step package-env
+exec env TYPELISP_STDLIB_ROOT=../env "{{compiler}}" run --manifest-path "{{dir}}/bare/typelisp.pkg" --target {{host-target}}
+exit 3
+step package-none
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path "{{dir}}/bare/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/order.tl; to use a stdlib directory of your own, name it with --stdlib-root
+step package-check-none
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path "{{dir}}/bare/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/order.tl; to use a stdlib directory of your own, name it with --stdlib-root
+step package-test-none
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --manifest-path "{{dir}}/bare/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/order.tl; to use a stdlib directory of your own, name it with --stdlib-root
+step package-test-manifest
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --manifest-path "{{dir}}/rooted/typelisp.pkg" --target {{host-target}} --jobs 1
+exit 0
+step file-cli
+exec env TYPELISP_STDLIB_ROOT=../env "{{compiler}}" run "{{dir}}/bare/src/main.tl" --target {{host-target}} --stdlib-root ../cli
+exit 1
+step file-env
+exec env TYPELISP_STDLIB_ROOT=../env "{{compiler}}" run "{{dir}}/bare/src/main.tl" --target {{host-target}}
+exit 3
+step file-none
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/bare/src/main.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/order.tl; to use a stdlib directory of your own, name it with --stdlib-root
+# An edited copy of a built-in module is ignored as well.
+step file-builtin
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run ../builtin.tl --target {{host-target}}
+exit 4
+step file-builtin-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run ../builtin.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 4
+
+# An include names the file next to its importer, also when that is the package's
+# own `stdlib/`, whose `string.tl` and `note.txt` are 11 and 12 bytes long. The
+# working directory, the route and a named root change nothing (#12744).
+case c415-stdlib-own-include
+file own/typelisp.pkg
+(package (name "own") (version "1") (kind "bin"))
+end-file
+file own/src/main.tl
+(import stdlib.string)
+(include-str module "../stdlib/string.tl") (include-str note "../stdlib/note.txt")
+(define (main) : i64 (+ (string.string-length module) (string.string-length note)))
+end-file
+file own/one.tl
+(import stdlib.string)
+(include-str module "stdlib/string.tl") (include-str note "stdlib/note.txt")
+(define (main) : i64 (+ (string.string-length module) (string.string-length note)))
+end-file
+file own/stdlib/app.tl
+(import stdlib.string)
+(include-str module "string.tl") (include-str note "note.txt")
+(define (main) : i64 (+ (string.string-length module) (string.string-length note)))
+end-file
+sh printf 'MY OWN COPY' > "{{dir}}/own/stdlib/string.tl"; printf 'MY OWN NOTES' > "{{dir}}/own/stdlib/note.txt"
+file alt/note.txt
+the root's file, which no include names
+end-file
+cwd {{dir}}/own
+step beside-package-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path typelisp.pkg --target {{host-target}}
+exit 23
+step beside-file-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run one.tl --target {{host-target}}
+exit 23
+step beside-stdlib-entry-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/app.tl --target {{host-target}}
+exit 23
+step beside-package-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 23
+step beside-file-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run one.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 23
+step beside-stdlib-entry-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/app.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 23
+step beside-package-root
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path typelisp.pkg --target {{host-target}} --stdlib-root "{{dir}}/alt"
+exit 23
+cwd {{dir}}
+step elsewhere-package-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path own/typelisp.pkg --target {{host-target}}
+exit 23
+step elsewhere-file-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run own/one.tl --target {{host-target}}
+exit 23
+step elsewhere-stdlib-entry-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run own/stdlib/app.tl --target {{host-target}}
+exit 23
+step elsewhere-package-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path own/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 23
+step elsewhere-file-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run own/one.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 23
+step elsewhere-stdlib-entry-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run own/stdlib/app.tl --target {{host-target}} --no-prebuilt-stdlib
+exit 23
+step elsewhere-package-root
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path own/typelisp.pkg --target {{host-target}} --stdlib-root "{{dir}}/alt"
+exit 23
+
+# An entry spelled `stdlib/base64.tl` is `stdlib.base64` to its importers, so a
+# root with another base64.tl is an error. By its full path the file is an
+# ordinary program, whose importer gets the root's module (#12744).
+case c415-stdlib-entry-conflict
+file stdlib/base64.tl
+(import helper)
+(define (sentinel) : i64 77)
+(define (main) : i64 (helper.via-helper))
+end-file
+file stdlib/helper.tl
+(import stdlib.base64 as b)
+(define (via-helper) : i64 (b.sentinel))
+end-file
+file alt/base64.tl
+(define (sentinel) : i64 5)
+end-file
+cwd {{dir}}
+step run
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step check
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check stdlib/base64.tl --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step build
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build stdlib/base64.tl -o conflict{{exe}} --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step test
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test stdlib/base64.tl --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step compile
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile stdlib/base64.tl -o conflict.s --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step run-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root alt --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step env
+exec env TYPELISP_STDLIB_ROOT=alt "{{compiler}}" run stdlib/base64.tl
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+stderr contains name the file by its full path
+step full-path
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/stdlib/base64.tl" --stdlib-root alt
+exit 5
+step full-path-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run "{{dir}}/stdlib/base64.tl" --stdlib-root alt --no-prebuilt-stdlib
+exit 5
+step same-file
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root stdlib
+exit 77
+step same-file-full-root
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root "{{dir}}/stdlib" --no-prebuilt-stdlib
+exit 77
+step no-root
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl
+exit 77
+
+# Beside a full `stdlib/` of its own, an ordinary program and a package use the
+# named root: the loads the compiler starts itself are no entries (#12744).
+case c415-stdlib-two-full-stdlibs
+sh mkdir -p "{{dir}}/two"; cp -R "{{root}}/stdlib" "{{dir}}/two/stdlib"; printf '\n(define (place) : i64 90)\n' >> "{{dir}}/two/stdlib/string.tl"; printf '\n;; A local note.\n' >> "{{dir}}/two/stdlib/vector.tl"
+sh cp -R "{{root}}/stdlib" "{{dir}}/named"; printf '\n(define (place) : i64 30)\n' >> "{{dir}}/named/string.tl"
+file two/src/main.tl
+(import stdlib.string) (import stdlib.io) (import stdlib.vector) (import (vector.vector String) as words)
+(define (count) : i64
+  (let
+    [all : words.Vec (words.new)]
+    (words.push-ref! (&mut all) (string.concat3-borrowed "a" "b" "c"))
+    (+ (string.place) (words.len (& all)) (string.string-length (& (words.get (& all) 0 ""))))))
+(define (main) : i64 (count))
+(test counts (when (!= (count) 34) (io.panic "wrong stdlib")))
+end-file
+file two/typelisp.pkg
+(package (name "two") (version "1") (kind "bin"))
+end-file
+cwd {{dir}}/two
+step file-run-prebuilt
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" run src/main.tl
+exit 34
+step file-check-prebuilt
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" check src/main.tl
+exit 0
+step file-test-prebuilt
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" test src/main.tl
+exit 0
+step package-run-prebuilt
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" run
+exit 34
+step package-check-prebuilt
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" check
+exit 0
+step file-run-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" run src/main.tl --no-prebuilt-stdlib
+exit 34
+step file-check-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" check src/main.tl --no-prebuilt-stdlib
+exit 0
+step file-test-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" test src/main.tl --no-prebuilt-stdlib
+exit 0
+step package-run-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" run --no-prebuilt-stdlib
+exit 34
+step package-check-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/named" "{{compiler}}" check --no-prebuilt-stdlib
+exit 0
+
+# `typelisp test` runs a package's own files under `stdlib/`, whatever a named
+# root supplies under their names (#12744).
+case c415-stdlib-package-own-tests
+file typelisp.pkg
+(package (name "tested") (version "1") (kind "bin"))
+end-file
+file src/main.tl
+(import stdlib.string) (define (main) : i64 (string.string-length "ab")) (test main-test unit)
+end-file
+file stdlib/base64.tl
+(define (mine) : i64 33) (test own-base64 unit)
+end-file
+cwd {{dir}}
+step prebuilt
+exec env "TYPELISP_STDLIB_ROOT={{root}}/stdlib" "{{compiler}}" test
+exit 0
+stdout contains TypeLisp package tests passed: 2 test(s) in 2 file(s)
+step source
+exec env "TYPELISP_STDLIB_ROOT={{root}}/stdlib" "{{compiler}}" test --no-prebuilt-stdlib
+exit 0
+stdout contains TypeLisp package tests passed: 2 test(s) in 2 file(s)
+
+# Only stdlib source may call `__tl_float_to_bits`. The project's own files get
+# that right from a root it names; a dependency never does, also when it lies
+# below that root or ships its own core_macros.tl (#12744).
+case c415-stdlib-root-rights
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as d) (define (main) : i64 (d.bits 1.0))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(define (bits [x : f64]) : i64 (if (= (__tl_float_to_bits x) (__tl_float_to_bits x)) 7 8))
+end-file
+file own/typelisp.pkg
+(package (name "own") (version "1") (kind "bin"))
+end-file
+file own/src/main.tl
+(define (main) : i64 (if (= (__tl_float_to_bits 1.0) (__tl_float_to_bits 1.0)) 7 8))
+end-file
+file in/typelisp.pkg
+(package (name "in") (version "1") (kind "bin") (dependencies (dep "src/vendor/dep")))
+end-file
+file in/src/main.tl
+(import dep.src.lib as d) (define (main) : i64 (d.bits 1.0))
+end-file
+sh mkdir -p "{{dir}}/in/src/vendor"; cp -R "{{dir}}/dep" "{{dir}}/in/src/vendor/dep"; cp -R "{{dir}}/in" "{{dir}}/whole"; cp -R "{{dir}}/own" "{{dir}}/own-whole"
+sh for d in dep own-whole whole/src/vendor/dep; do cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/$d/src/core_macros.tl"; done
+cwd {{dir}}/app
+step app-named-none-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step app-named-none-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+cwd {{dir}}/own
+step own-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src
+exit 7
+step own-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --no-prebuilt-stdlib
+exit 7
+cwd {{dir}}/own-whole
+step own-whole-named-none-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step own-whole-named-none-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step own-whole-root-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src
+exit 7
+step own-whole-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --no-prebuilt-stdlib
+exit 7
+cwd {{dir}}/in
+step in-root-src-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step in-root-src-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step in-root-package-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root .
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step in-root-package-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root . --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+cwd {{dir}}/whole
+step whole-root-src-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step whole-root-src-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step whole-root-package-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root .
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+step whole-root-package-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root . --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0201]
+stderr contains __tl_float_to_bits
+
+# A dependency below a root supplies no stdlib module either: the bundled
+# `stdlib.net.url` stays, and the next root's `stdlib.net.zz` wins (#12744).
+case c415-stdlib-root-dependency-module
+file b/typelisp.pkg
+(package (name "b") (version "1") (kind "bin") (dependencies (net "src/net")))
+end-file
+file b/src/main.tl
+(import net.root as m) (import stdlib.net.http_client as c) (define (main) : i64 (m.r))
+end-file
+file b/src/net/typelisp.pkg
+(package (name "net") (version "1") (kind "lib") (entry "root.tl"))
+end-file
+file b/src/net/url.tl
+(define (plain) : i64 5)
+end-file
+file b/src/net/root.tl
+(import url as u) (define (r) : i64 (u.plain))
+end-file
+file two/typelisp.pkg
+(package (name "two") (version "1") (kind "bin") (dependencies (net "src/net")))
+end-file
+file two/src/main.tl
+(import net.zz as own) (import stdlib.net.zz as s) (define (main) : i64 (+ (own.v) (s.v)))
+end-file
+file two/src/net/typelisp.pkg
+(package (name "net") (version "1") (kind "lib") (entry "zz.tl"))
+end-file
+file two/src/net/zz.tl
+(define (v) : i64 1)
+end-file
+file two/alt/net/zz.tl
+(define (v) : i64 20)
+end-file
+cwd {{dir}}/b
+step b-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src
+exit 5
+step b-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --no-prebuilt-stdlib
+exit 5
+cwd {{dir}}/two
+step two-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --stdlib-root alt
+exit 21
+step two-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root src --stdlib-root alt --no-prebuilt-stdlib
+exit 21
+
+# The language server takes the root from the same three places, and definition
+# lands in the project's own file. Without a root it reports the module (#12744).
+case c415-stdlib-language-server
+file frames.sh
+set -eu
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$1\",\"capabilities\":{}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$1/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import stdlib.mine)\\n(define (main) : i64 (mine.answer))\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$1/src/main.tl\"},\"position\":{\"line\":1,\"character\":29}}}"
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin"))
+end-file
+file app/src/main.tl
+(import stdlib.mine)
+(define (main) : i64 (mine.answer))
+end-file
+file app/stdlib/mine.tl
+(define (answer) : i64 7)
+end-file
+sh cp -R "{{dir}}/app" "{{dir}}/named"; printf '(package (name "named") (version "1") (kind "bin") (stdlib-root "stdlib"))\n' > "{{dir}}/named/typelisp.pkg"
+sh CCV_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"; for p in app named; do sh "{{dir}}/frames.sh" "$CCV_uri/$p" > "{{dir}}/$p.in"; done
+cwd {{dir}}/app
+step no-root
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains E0301
+step option
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp --stdlib-root stdlib < "{{dir}}/app.in"
+exit 0
+stdout contains app/stdlib/mine.tl
+stdout not-contains E0301
+step environment
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/app/stdlib" "{{compiler}}" lsp < "{{dir}}/app.in"
+exit 0
+stdout contains app/stdlib/mine.tl
+stdout not-contains E0301
+step manifest
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" lsp < "{{dir}}/named.in"
+exit 0
+stdout contains named/stdlib/mine.tl
+stdout not-contains E0301
+
+case c415-stdlib-entry-symlinked-root
+hosts linux
+file stdlib/base64.tl
+(define (sentinel) : i64 77)
+(define (main) : i64 (sentinel))
+end-file
+sh ln -s "{{dir}}/stdlib" "{{dir}}/link"
+cwd {{dir}}
+step run
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/link" "{{compiler}}" run stdlib/base64.tl
+exit 77
+step test-source
+exec env TYPELISP_STDLIB_ROOT="{{dir}}/link" "{{compiler}}" test stdlib/base64.tl --no-prebuilt-stdlib
+exit 0
+
+# A file of a named root may be a symlink to a file outside it: the root still
+# supplies the module, bundled or not (#12744).
+case c415-stdlib-root-symlinked-file
+hosts linux
+file out/base64.tl
+(define (sentinel) : i64 5)
+end-file
+file out/mine.tl
+(define (sentinel) : i64 60)
+end-file
+file root/other.tl
+(define (unused) : i64 0)
+end-file
+file main.tl
+(import stdlib.base64) (import stdlib.mine) (define (main) : i64 (+ (base64.sentinel) (mine.sentinel)))
+end-file
+sh ln -s "{{dir}}/out/base64.tl" "{{dir}}/root/base64.tl"
+sh ln -s ../out/mine.tl "{{dir}}/root/mine.tl"
+cwd {{dir}}
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run main.tl --stdlib-root root
+exit 65
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run main.tl --stdlib-root root --no-prebuilt-stdlib
+exit 65
+
+# A root that is no readable directory is an error, whoever names it, not the
+# next stdlib in the order (#12417).
+case c415-stdlib-root-unreadable
+file main.tl
+(define (main) : i64 0)
+end-file
+file p/typelisp.pkg
+(package (name "p") (version "1") (kind "bin") (stdlib-root "gone"))
+end-file
+file p/src/main.tl
+(define (main) : i64 0)
+end-file
+file empty/keep.txt
+
+end-file
+cwd {{dir}}
+step cli
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check main.tl --stdlib-root gone
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step cli-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check main.tl --stdlib-root gone --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step cli-file
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check main.tl --stdlib-root main.tl
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step env
+exec env TYPELISP_STDLIB_ROOT=gone "{{compiler}}" check main.tl
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step manifest
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path p/typelisp.pkg
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step manifest-run
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path p/typelisp.pkg
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step lint
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" lint main.tl --stdlib-root gone
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step lint-package
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" lint --manifest-path p/typelisp.pkg
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step doc
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" doc main.tl main.md --stdlib-root gone
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+step doc-package
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" doc --manifest-path p/typelisp.pkg
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib root '
+stderr contains ' is not a readable directory
+# A directory is accepted in every spelling, with or without stdlib modules.
+step trailing
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check main.tl --stdlib-root empty/ --stdlib-root ./empty/. --stdlib-root .
+exit 0
+
+case c415-stdlib-root-locked
+hosts linux
+file main.tl
+(import stdlib.string) (define (main) : i64 (string.string-length "abc"))
+end-file
+file par/in/string.tl
+(define (string-length [text : (& str)]) : i64 99)
+end-file
+file locked.sh
+set -eu
+[ "$(id -u)" != 0 ] || exit 0
+cd "$2"
+chmod 000 par
+rc=0
+env TYPELISP_STDLIB_ROOT= "$1" run main.tl --stdlib-root par/in > out 2>&1 || rc=$?
+chmod 755 par
+[ "$rc" = 1 ] && grep -q "stdlib root '.*par/in' is not a readable directory" out
+end-file
+exec sh "{{dir}}/locked.sh" "{{compiler}}" "{{dir}}"
+exit 0
+
+case c415-stdlib-root-windows-spellings
+hosts windows
+file root/order.tl
+(define (place) : i64 5)
+end-file
+file main.tl
+(import stdlib.order) (define (main) : i64 (order.place))
+end-file
+file p/typelisp.pkg
+(package (name "p") (version "1") (kind "bin") (stdlib-root "..\\root\\"))
+end-file
+file p/src/main.tl
+(import stdlib.order) (define (main) : i64 (order.place))
+end-file
+file spellings.sh
+set -eu
+export TYPELISP_STDLIB_ROOT=
+compiler=$1
+cd "$2"
+native=$(cygpath -aw root)
+expect() {
+    want=$1; shift; rc=0
+    "$compiler" "$@" > out 2>&1 || rc=$?
+    [ "$rc" = "$want" ] || { echo "$*: exit $rc, want $want"; cat out; exit 1; }
+}
+for root in '.\root' '.\root\' root/ "$native" "$native\\" "$(cygpath -am root)"; do
+    expect 5 run main.tl --stdlib-root "$root"
+done
+TYPELISP_STDLIB_ROOT=$native
+expect 5 run main.tl
+TYPELISP_STDLIB_ROOT=
+expect 5 run --manifest-path p/typelisp.pkg
+expect 5 run --manifest-path "$(cygpath -aw p/typelisp.pkg)"
+expect 1 check main.tl --stdlib-root 'Q:\no\root'
+grep -F "' is not a readable directory" out
+end-file
+exec sh "{{dir}}/spellings.sh" "{{compiler}}" "{{dir}}"
+exit 0
+
+# A library's archive and interface do not depend on a `stdlib/` in the cwd: a
+# file there with the name of a module the library reads from the embedded
+# stdlib changed its members (#12593) and its symbols (#12609), also when the
+# library reads that module from a named root.
+case c415-stdlib-cwd-decoy
+hosts linux
+file lib/typelisp.pkg
+(package (name "envlib") (version "1") (kind "staticlib"))
+end-file
+file lib/src/lib.tl
+(import stdlib.env as env)
+(define (has-var [n : i64]) (:export-symbol "has_var") : i64 (if (env.var-exists? "PATH") 1 0))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib) (import stdlib.thread) (import stdlib.io) (define (peek) (:cold) : i64 (begin (io.println "p") thread.default-stack-size))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.thread) (import dep.src.lib as dep) (define (main) : i64 (- (dep.peek) thread.default-stack-size))
+end-file
+file work/stdlib/env.tl
+(((
+end-file
+file work/stdlib/thread.tl
+(((
+end-file
+file clean/keep.txt
+
+end-file
+file decoy.sh
+set -eu
+compiler=$1 dir=$2
+build() {
+    cd "$dir/$1"
+    rm -rf "$dir/lib/target" "$dir/app/target" "$dir/dep/target"
+    "$compiler" build --manifest-path "$dir/lib/typelisp.pkg" --target windows-x86_64 \
+        --no-prebuilt-stdlib --opt-level 2 > "$dir/out" 2>&1 || return 1
+    cksum < "$dir/lib/target/dev/envlib.lib"
+    "$compiler" run --manifest-path "$dir/app/typelisp.pkg" --opt-level 0 \
+        --no-prebuilt-stdlib > "$dir/out" 2>&1
+}
+for root in "" "$3"; do
+    export TYPELISP_STDLIB_ROOT="$root"
+    clean=$(build clean) || { cat "$dir/out"; exit 1; }
+    decoy=$(build work) || { cat "$dir/out"; exit 1; }
+    [ "$clean" = "$decoy" ] || { echo "root '$root': $clean, decoy $decoy"; exit 1; }
+done
+end-file
+exec sh "{{dir}}/decoy.sh" "{{compiler}}" "{{dir}}" "{{root}}/stdlib"
+exit 0
+
+# A root inside its package holds the stdlib whatever its directory is called:
+# `check`, `build`, `run` and `test` read `string.tl` there as stdlib.string,
+# and a module of the package's own beside it stays package source (#12559).
+case c415-stdlib-root-in-package
+file body.tl
+(import stdlib.io) (import stdlib.string as s) (import stdlib.extra)
+(define (main) : i64 (+ (s.string-length "abc") (extra.more)))
+(test own (when (!= (s.string-length "abc") 103) (io.panic "wrong stdlib")))
+end-file
+file extra.tl
+(import stdlib.io)
+(define (more) : i64 5)
+(test more-is-5 (when (!= (more) 5) (io.panic "more")))
+end-file
+file priv/typelisp.pkg
+(package (name "priv") (version "1") (kind "bin") (stdlib-root "priv"))
+end-file
+sh mkdir -p "{{dir}}/priv/src" "{{dir}}/priv/priv" && cp "{{dir}}/body.tl" "{{dir}}/priv/src/main.tl" && cp "{{dir}}/extra.tl" "{{dir}}/priv/priv/" && sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/priv/priv/string.tl"
+file docs/typelisp.pkg
+(package (name "docs") (version "1") (kind "bin") (stdlib-root "vendor/stdlib"))
+end-file
+sh mkdir -p "{{dir}}/docs/src" "{{dir}}/docs/vendor/stdlib" && cp "{{dir}}/body.tl" "{{dir}}/docs/src/main.tl" && cp "{{dir}}/extra.tl" "{{dir}}/docs/vendor/stdlib/" && sed 's/^  (__tl_string_length text))$/  (+ 100 (__tl_string_length text)))/' "{{root}}/stdlib/string.tl" > "{{dir}}/docs/vendor/stdlib/string.tl"
+cwd {{dir}}
+step priv-check-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path priv/typelisp.pkg --target {{host-target}}
+exit 0
+step priv-build-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build --manifest-path priv/typelisp.pkg --target {{host-target}}
+exit 0
+step priv-run-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path priv/typelisp.pkg --target {{host-target}}
+exit 108
+step priv-test-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --manifest-path priv/typelisp.pkg --target {{host-target}} --jobs 1
+exit 0
+stdout contains stdlib/string.tl
+stdout contains priv/extra.tl
+stdout contains src/main.tl
+step priv-check-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path priv/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step priv-build-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build --manifest-path priv/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step priv-run-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path priv/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 108
+step priv-test-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --manifest-path priv/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains stdlib/string.tl
+stdout contains priv/extra.tl
+stdout contains src/main.tl
+step docs-check-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path docs/typelisp.pkg --target {{host-target}}
+exit 0
+step docs-build-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build --manifest-path docs/typelisp.pkg --target {{host-target}}
+exit 0
+step docs-run-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path docs/typelisp.pkg --target {{host-target}}
+exit 108
+step docs-test-prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --manifest-path docs/typelisp.pkg --target {{host-target}} --jobs 1
+exit 0
+stdout contains stdlib/string.tl
+stdout contains vendor/stdlib/extra.tl
+stdout contains src/main.tl
+step docs-check-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" check --manifest-path docs/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step docs-build-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" build --manifest-path docs/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step docs-run-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path docs/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib
+exit 108
+step docs-test-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --manifest-path docs/typelisp.pkg --target {{host-target}} --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains stdlib/string.tl
+stdout contains vendor/stdlib/extra.tl
+stdout contains src/main.tl
+
+# A root inside the package's own source directory: one file imported both as
+# package source and as a stdlib module builds however the manifest is found
+# (#12559).
+case c415-stdlib-root-file-both-names
+file both/typelisp.pkg
+(package (name "both") (version "1") (kind "bin") (stdlib-root "src/stdlib"))
+end-file
+file both/src/stdlib/foo.tl
+(define (seven) : i64 7)
+end-file
+file both/src/main.tl
+(import src.stdlib.foo as p)
+(import stdlib.foo as s)
+(define (main) : i64 (+ (p.seven) (s.seven)))
+end-file
+cwd {{dir}}/both
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --target {{host-target}}
+exit 14
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --target {{host-target}} --no-prebuilt-stdlib
+exit 14
+step absolute-manifest
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --manifest-path "{{dir}}/both/typelisp.pkg" --target {{host-target}}
+exit 14

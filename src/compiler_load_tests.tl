@@ -1035,35 +1035,8 @@
 ;; The local stdlib tree of a load root (#2623, #10843): the root itself, or
 ;; the parent of the innermost `stdlib` component, in either separator and
 ;; with relative, absolute and drive-letter spellings.
-(define (compiler-load-local-stdlib-tree-ok?) : bool
+(define (compiler-load-cwd-directory-ok?) : bool
   (and
-    (string.eq (load.compiler-load-local-stdlib-tree "") "")
-    (string.eq (load.compiler-load-local-stdlib-tree "../entry/") "../entry/")
-    (string.eq (load.compiler-load-local-stdlib-tree "stdlib/") "")
-    (string.eq (load.compiler-load-local-stdlib-tree "stdlib") "")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "../w/stdlib/pkg/")
-      "../w/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "a/stdlib/b/stdlib/c/")
-      "a/stdlib/b/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "/abs/mystdlib/")
-      "/abs/mystdlib/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "/abs/stdlibx/")
-      "/abs/stdlibx/")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "..\\w\\stdlib\\pkg\\")
-      "..\\w\\")
-    (string.eq (load.compiler-load-local-stdlib-tree "stdlib\\pkg\\") "")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "C:\\work\\w\\stdlib\\pkg\\")
-      "C:\\work\\w\\")
-    (string.eq (load.compiler-load-local-stdlib-tree "C:\\proj\\") "C:\\proj\\")
-    (string.eq
-      (load.compiler-load-local-stdlib-tree "C:/proj/stdlib")
-      "C:/proj/")
     (load.compiler-load-cwd-directory? "")
     (load.compiler-load-cwd-directory? ".")
     (load.compiler-load-cwd-directory? "./")
@@ -3728,12 +3701,10 @@
     (not
       (load.compiler-load-embedded-stdlib-contains? "definitely_missing_xyz.tl"))
     (not (load.compiler-load-embedded-stdlib-contains? "../string.tl"))
-    (match (load.compiler-load-embedded-stdlib-path "net/ip.tl")
-      [(CompilerLoadSomePath path) (string.eq path "stdlib/net/ip.tl")]
-      [(CompilerLoadNoPath) false])
-    (match (load.compiler-load-embedded-stdlib-path "definitely_missing_xyz.tl")
-      [(CompilerLoadSomePath _) false]
-      [(CompilerLoadNoPath) true])
+    (load.compiler-load-embedded-stdlib-contains-path? "stdlib/net/ip.tl")
+    (not
+      (load.compiler-load-embedded-stdlib-contains-path?
+        "stdlib/definitely_missing_xyz.tl"))
     (load.compiler-load-embedded-stdlib-contains-path? "stdlib/string.tl")
     (not
       (load.compiler-load-embedded-stdlib-contains-path?
@@ -7590,7 +7561,7 @@
     (compiler-load-normalize-ok?)
     (return (io.panic "compiler-load: normalize smoke mismatch")))
   (unless
-    (compiler-load-local-stdlib-tree-ok?)
+    (compiler-load-cwd-directory-ok?)
     (return (io.panic "compiler-load: local stdlib tree smoke mismatch")))
   (unless
     (compiler-load-canonical-module-id-ok?)
@@ -7983,6 +7954,12 @@
     (load.compiler-load-session-reset-interns!)
     (cbi.compiler-builtin-initialize-for-parse!)
     (let
+      ;; No TYPELISP_STDLIB_ROOT: the checkout's `stdlib/` is a user directory.
+      [paths (load.compiler-load-active-invocation-paths)]
+      [saved : load.CompilerCommandSession
+        (begin
+          (set! paths.stdlib-fallback "")
+          (load.compiler-command-session-enter (& paths)))]
       [loaded : load.ResultCompilerLoadWithPaths
         (load.compiler-load-stdlib-prelude-file-with-roots-cfg
           "stdlib/runtime.tl"
@@ -8017,6 +7994,7 @@
                     "./stdlib/core_macros.tl")
                   (load.compiler-load-provider-stdlib))))]
           [(Err _) false])]
+      (load.compiler-command-session-finish saved 0)
       (load.compiler-load-session-reset-pools!)
       (load.compiler-load-session-reset-interns!)
       (unless

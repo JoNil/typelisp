@@ -242,9 +242,9 @@ dotted module identity for every source import.
 The compile driver prepends the stdlib runtime and the core macro module as
 an implicit prelude, so bare `when`, `unless`, `and`, `or`, scalar `for`,
 `any?`, `all?`, `+=`, `-=`, and bracket-arm `cond` resolve without imports. Stdlib modules otherwise resolve
-local-first, then from `--stdlib-root <dir>` (or the
-`TYPELISP_STDLIB_ROOT` fallback), then from the compiler's embedded copy of
-the checked-in stdlib. Prefer
+from `--stdlib-root <dir>` (or the `TYPELISP_STDLIB_ROOT` fallback), then from
+the compiler's embedded copy of the checked-in stdlib. A `stdlib/` directory
+that neither names is ignored. Prefer
 `--stdlib-root` for CI and reproducible scripts; see
 [../stdlib/README.md](../stdlib/README.md) for the stdlib layout.
 

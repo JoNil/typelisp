@@ -81,6 +81,7 @@ perf/insn-exec-declarations/*.tsv text eol=lf
 # Format-conformance metadata is LF and runtime oracles compare raw bytes.
 tests/FORMAT_CONFORMANCE.md text eol=lf
 tests/cli/format-conformance.cases text eol=lf
+tests/cli/c428-extern-paths.cases text eol=lf
 tests/cli/c428-library-main.cases text eol=lf
 tests/cli/c428-pic-entry.cases text eol=lf
 tests/cli/c428-test-main.cases text eol=lf

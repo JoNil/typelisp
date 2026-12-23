@@ -253,18 +253,35 @@ this rule. `typelisp expand --dependency-macros-from-source` applies it only to
 a dependency that a loaded source imports.
 
 A `stdlib.<name>` import resolves to one source for the whole load, whatever
-the importer and the import order. The order is the local stdlib tree, then
-the configured roots, then `TYPELISP_STDLIB_ROOT`, then the embedded stdlib.
-The local tree is `<root>/stdlib/`, where `<root>` is the entry file's
-directory, or the directory holding the `stdlib/` tree the entry lies in. A
-package build uses the invocation directory. A `stdlib/` directory in an
-unrelated working directory is a last resort, used only for a module that
-nothing else supplies. A module resolved to the embedded stdlib is read from
-the embedded copy even when the working directory holds a file with the same
-`stdlib/<name>.tl` spelling. The implicit prelude modules (`runtime`,
-`core_macros`, `clone`, `comptime`) come only from a configured root or the
-embedded stdlib. A local tree does not shadow them, except that checking one
-of these files by name reads that file.
+the importer and the import order. The order is `--stdlib-root`, then the root
+package's `stdlib-root`, then `TYPELISP_STDLIB_ROOT`, then the embedded stdlib.
+This holds for package and single-file commands alike.
+
+A `stdlib/` directory that nothing names is ignored, whether it lies in the
+working directory, beside the entry file or in the package. That includes an
+edited copy of a bundled module such as `stdlib/string.tl`: the build uses the
+bundled one without a message. A module that only such a directory holds fails
+with E0301. To use the directory, name it with one of the three settings above.
+A root that is not a readable directory is an error too. Naming a directory as a
+root gives all its files the rights of stdlib source, so name only a directory
+you trust as your stdlib. A dependency below the root gets no such rights and
+supplies no stdlib module, unless you name its own directory as a root.
+
+The language server takes the root from the same three settings. It reads a
+manifest only in the opened folder or below it. To see your edits to the stdlib
+in a TypeLisp checkout, name the checkout's `stdlib`: otherwise the editor shows
+the bundled one.
+
+A root may lie inside the package under any name. A bundled module that the
+build reads from there is a stdlib module for `check`, `build`, `run` and
+`test`. Another module in the root is importable as `stdlib.<name>`, but counts
+as package source: `typelisp test` runs its tests as a file of the package, and
+a command that names the file cannot refer to it as `stdlib.<name>` inside it.
+A root that holds `core_macros.tl` is a whole stdlib, and all its modules are
+stdlib modules.
+Checking a stdlib file by name reads that file. When no root supplies the module,
+the file `stdlib/<name>.tl` is then also the `stdlib.<name>` its importers get,
+and an error when a root supplies another file as that module.
 
 A static library archives code from its package source set. When one of its
 runtime references uses a custom module outside that source set, the consuming
@@ -1097,7 +1114,7 @@ command. The relative release-file path is bound to the invocation directory.
 
 | Environment input | Use |
 | --- | --- |
-| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots. The entry's local `stdlib/` tree still comes first, and the embedded stdlib after it. |
+| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots and before the embedded stdlib. |
 | `TYPELISP_SYSROOT` | Automatic prebuilt stdlib location. A missing foreign target uses source. `none` disables discovery unless the invocation explicitly selects a sysroot. |
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |

@@ -84,8 +84,12 @@
             (string.string-length (& facts.root-package))
             (string.string-length (& facts.root-path))
             (match (& fact.origin)
-              [(or (Extern name path _) (Package name path _ _)
-                   (DependencyArchive name path))
+              [(Extern name path module _)
+                (+
+                  (string.string-length name)
+                  (string.string-length path)
+                  (string.string-length module))]
+              [(or (Package name path _ _) (DependencyArchive name path))
                 (+ (string.string-length name) (string.string-length path))]
               [_ 0]))]
         [why : String
@@ -169,7 +173,9 @@
 ;; root directory it is `root:<rest>`, a relative path `base` cannot reach is
 ;; `invocation:<path>`, and an absolute one that shares no directory with `base`
 ;; is "external", a fact of this machine. No id holds a name of `base` or of the
-;; root directory unless `path` leaves it by `..` and names it again.
+;; root directory unless `path` leaves it by `..` and names it again. A module's
+;; id never becomes `root`: a dependency's files are absolute paths even where
+;; the root directory is not.
 (define (logical-id
   [l : (& Lowering)]
   [id : (& str)]
@@ -192,6 +198,7 @@
         (set! root (overlay.compiler-source-ascii-lower (& root))))
       (when
         (and
+          (not (string.is-string-prefix-at id "module:" 0))
           (not (string.is-string-prefix-at (& key) (& from) 0))
           (= rooted? (fs.path-absolute? (& root)))
           (string.is-string-prefix-at (& key) (& root) 0)
@@ -304,9 +311,17 @@
     [origin : n.NativeLinkProvenance
       (match (& fact.origin)
         [(Cli _ _) (n.CommandLineOrigin (cast rank : u64))]
-        [(Extern symbol path span)
+        [(Extern symbol path module span)
+          (set! base (directory l.windows? path))
+          (set!
+            id
+            (if (string.eq module "")
+              "source"
+              (logical-id l "module" "." module)))
           (n.SourceOrigin
-            (logical-id l "source" (& l.root) path)
+            (if (string.eq module "")
+              (logical-id l "source" (& l.root) path)
+              (string.copy (& id)))
             (string.copy symbol)
             span)]
         [(or (Package package path _ _) (DependencyArchive package path))
@@ -377,7 +392,7 @@
           (=
             class
             (match (& fact.origin)
-              [(Extern _ _ _) 1]
+              [(Extern _ _ _ _) 1]
               [(Cli _ _) 3]
               [(Undeclared) 4]
               [_

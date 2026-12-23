@@ -8,7 +8,6 @@
 (import tli_cli_core as tli_cli)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
-(import package_policy_core as pkg_policy)
 
 ;; doc_cli_core.tl - Selfhost doc command logic.
 ;;
@@ -834,9 +833,12 @@
         (__tl_make-array doc_html.DocDepSite 0)
         (__tl_make-array DocSiteFiles 0))]
     (unless
-      (build_run_core.source-tool-validate-package-target-cfg
-        (& source-set.manifest-path)
-        (& config.values))
+      (and
+        (build_run_core.source-tool-validate-package-target-cfg
+          (& source-set.manifest-path)
+          (& config.values))
+        (build_run_core.source-tool-validate-stdlib-roots
+          (& config.stdlib-bindings)))
       (return (Err 1)))
     (when
       no-deps?
@@ -1369,18 +1371,12 @@
         (package_dep_core.PackageDepContext.TestContext)
         (build_run_core.source-tool-backend-target-cfg
           (be_state.clone-compiler-backend-target (& target))))]
-    ;; The dependency worker already resolved and maintained the lock under
-    ;; the requested policy; this pass reads that lock.
-    [_policy : unit
-      (set!
-        paths.package-policy
-        (pkg_policy.package-policy-after-worker (& paths.package-policy)))]
     [resolved
       (try
-        (build_cli_core.build-package-resolve-manifest-deps
+        (build_cli_core.build-package-resolve-after-worker
           paths
           (string.copy (& path))
-          manifest
+          (compiler_load.clone-compiler-pkg-manifest (& manifest))
           (package_dep_core.PackageDepContext.TestContext)
           (build_run_core.source-tool-backend-target-cfg
             (be_state.clone-compiler-backend-target (& target)))))]
@@ -1645,6 +1641,9 @@
   [output-path : DocMaybeString]
   [stdlib-roots : doc_svec.Vec])
   (:cold) : i64
+  (unless
+    (build_run_core.source-tool-validate-stdlib-roots (& stdlib-roots))
+    (return 1))
   (match output-path
     [(Some out)
       (if (doc_svec.is-empty? (& input-paths))
@@ -1778,7 +1777,10 @@
             (compiler_load.compiler-resolve-source-config (& options))]
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& options.paths))
-            (doc-generate-loaded-file input output resolved.stdlib-bindings)))))))
+            (if (build_run_core.source-tool-validate-stdlib-roots
+              (& resolved.stdlib-bindings))
+              (doc-generate-loaded-file input output resolved.stdlib-bindings)
+              1)))))))
 
 (define (doc-main-default [base : i64] [count : i64])
   (:cold) : i64
