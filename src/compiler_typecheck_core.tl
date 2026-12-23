@@ -50549,7 +50549,7 @@
   (starts (__tl_dyn-array i64))
   (ends (__tl_dyn-array i64))
   (positions (__tl_dyn-array i64))
-  (origins (__tl_dyn-array i64))
+  (origins (Array i64 7))
   (import-starts (__tl_dyn-array i64))
   (import-ends (__tl_dyn-array i64))
   (import-positions (__tl_dyn-array i64))
@@ -50569,7 +50569,7 @@
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
-    (__tl_make-array i64 7)
+    (make-array i64 7)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
@@ -50840,9 +50840,8 @@
     [count : i64 (csym.compiler-symbols-decl-count symbols)]
     [stamp : csym.CompilerSymbolsMapStamp
       (csym.compiler-symbols-value-map-stamp symbols)]
-    [origins : (__tl_dyn-array i64)
-      (unsafe
-        (deref (tc-module-decl-index-state-ptr (tc-context-macro-state ctx))).origins)]
+    [index : (MutPtr TcModuleDeclIndexStateData)
+      (tc-module-decl-index-state-ptr (tc-context-macro-state ctx))]
     [slot : i64
       (cond
         [(= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string) 1]
@@ -50850,32 +50849,33 @@
         [(= module-id cbi.compiler-builtin-id-arena-module) 5]
         [else (io.panic "typecheck: module origin asked for another module")])]
     [at : i64 0]
-    (when
-      (or
-        (!= (array-ref origins 0) stamp.owner)
-        (> (array-ref origins slot) count))
-      (for [i (iterator.range 1 7)]
-        (set! (array-ref origins i) 0))
-      (set! (array-ref origins 0) stamp.owner))
-    (set!
-      at
-      (csym.compiler-symbols-module-index-from
-        symbols
-        module-id
-        (array-ref origins slot)))
-    (while (< at count)
-      (set!
-        (array-ref origins (+ slot 1))
-        (if (and
-          (>= (array-ref origins (+ slot 1)) 0)
-          (tc-stdlib-provided? ctx at))
-          1
-          -1))
+    (unsafe
+      (when
+        (or
+          (!= (array-ref (deref index).origins 0) stamp.owner)
+          (> (array-ref (deref index).origins slot) count))
+        (for [i (iterator.range 1 7)]
+          (set! (array-ref (deref index).origins i) 0))
+        (set! (array-ref (deref index).origins 0) stamp.owner))
       (set!
         at
-        (csym.compiler-symbols-module-index-from symbols module-id (+ at 1))))
-    (set! (array-ref origins slot) count)
-    (array-ref origins (+ slot 1))))
+        (csym.compiler-symbols-module-index-from
+          symbols
+          module-id
+          (array-ref (deref index).origins slot)))
+      (while (< at count)
+        (set!
+          (array-ref (deref index).origins (+ slot 1))
+          (if (and
+            (>= (array-ref (deref index).origins (+ slot 1)) 0)
+            (tc-stdlib-provided? ctx at))
+            1
+            -1))
+        (set!
+          at
+          (csym.compiler-symbols-module-index-from symbols module-id (+ at 1))))
+      (set! (array-ref (deref index).origins slot) count)
+      (array-ref (deref index).origins (+ slot 1)))))
 
 ;; Whether the program declares anything in module MODULE-ID.
 (define (tc-program-module? [ctx : TcContext] [module-id : i64]) : bool
