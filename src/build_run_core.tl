@@ -228,14 +228,10 @@
     (nlf.NativeLinkOrigin.Undeclared)
     ""))
 
-;; The declared inputs as the linker takes them (native_link_lower.link-rows).
-(define (source-tool-link-rows
-  [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolNativeLink)])
-  (:cold) : native_lower.ResultRows
-  (native_lower.link-rows
-    (& inputs.facts)
-    (be_facts.compiler-backend-target-windows? target)))
+;; The inputs `source-tool-check-link-inputs` admits, as the linker takes them.
+(define (source-tool-link-rows [inputs : (& SourceToolNativeLink)])
+  (:cold) : nlf.NativeLinkFacts
+  (native_lower.link-rows (& inputs.facts)))
 
 (define (source-tool-link-inputs-add
   [inputs : SourceToolNativeLink]
@@ -332,6 +328,14 @@
     (set! out.facts.rows facts.rows)
     out))
 
+(define (source-tool-link-span [span : (& ast.AstSourceSpan)])
+  (:cold) : native_types.SourceSpan
+  (native_types.SourceSpan
+    (cast span.start-line : u64)
+    (cast span.start-col : u64)
+    (cast span.end-line : u64)
+    (cast span.end-col : u64)))
+
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)])
@@ -344,42 +348,27 @@
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
-              (for [item-index
-                (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+              (for [item-index (iterator.range 0 items.len)]
                 (let
-                  [item : ast.AstExternLinkInput
-                    (ast.ast-extern-link-input-list-get
-                      items
-                      item-index
-                      (ast.ast-extern-link-input-fallback))]
-                  [origin : nlf.NativeLinkOrigin
-                    (nlf.NativeLinkOrigin.Extern
-                      (string.copy
-                        (&
-                          (ast.ast-extern-metadata-symbol (& (deref metadata)))))
-                      (string.copy
-                        (& (ast.ast-decl-path-list-get paths index ""))))]
+                  [item (& (array-ref items.slots item-index))]
                   (set!
                     out
-                    (match (& item)
-                      [(Lib value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.Library)
-                          value
-                          origin)]
-                      [(Search value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.SearchPath)
-                          value
-                          origin)]
-                      [(Arg value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.RawArg)
-                          value
-                          origin)]))))])]
+                    (source-tool-link-inputs-add
+                      out
+                      (match (& item.kind)
+                        [(Lib) (nlf.NativeLinkKind.Library)]
+                        [(Search) (nlf.NativeLinkKind.SearchPath)]
+                        [(Arg) (nlf.NativeLinkKind.RawArg)])
+                      (& item.text)
+                      (nlf.NativeLinkOrigin.Extern
+                        ;; Copies: the declarations are freed before the link.
+                        (string.copy
+                          (&
+                            (ast.ast-extern-metadata-symbol
+                              (& (deref metadata)))))
+                        (string.copy
+                          (& (ast.ast-decl-path-list-get paths index "")))
+                        (source-tool-link-span (& item.span)))))))])]
         [_ unit]))
     out))
 
@@ -1065,7 +1054,7 @@
                     "\nnote: native library `"
                     (& name)
                     "` is required by "
-                    (nlf.native-link-declared-by fact)))
+                    (nlf.native-link-declared-at fact)))
                 (set! named true))))
           (if named
             (let
@@ -1507,7 +1496,7 @@
         obj-path
         bin-path
         link-inputs
-        (& (try (source-tool-link-rows (Windows) link-inputs)))
+        (& (source-tool-link-rows link-inputs))
         debug?
         pdb-name)]
     (match (& tools.selection)
@@ -1808,12 +1797,10 @@
   [inputs : (& SourceToolNativeLink)]) : bool
   (and
     (be_facts.compiler-backend-target-windows? target)
-    (match (source-tool-link-rows target inputs)
-      [(Ok rows)
-        (let
-          [native : SourceToolPeInputs (source-tool-pe-inputs (& rows))]
-          (string.eq (& native.reason) ""))]
-      [(Err _) false])))
+    (let
+      [native : SourceToolPeInputs
+        (source-tool-pe-inputs (& (source-tool-link-rows inputs)))]
+      (string.eq (& native.reason) ""))))
 
 ;; `--link-explain`: the internal link's explanation, or why the host linker
 ;; links instead. A host route overwrites what an abandoned internal link
@@ -1886,7 +1873,7 @@
   (:cold) : SourceToolCommandStatus
   (let
     [why : String
-      (native_lower.link-fault
+      (native_lower.link-problem
         (& inputs.facts)
         (be_facts.compiler-backend-target-windows? target))]
     (if (string.eq (& why) "")
@@ -1951,7 +1938,7 @@
       (match (native_dynamic.link-inputs
         (& sealed)
         debug?
-        (& (try (source-tool-link-rows target inputs)))
+        (& (source-tool-link-rows inputs))
         (&
           (match (native_tools.inherited-value
             (& tools.inherited-env)
@@ -2105,8 +2092,7 @@
         [(Other) unit])
       (let
         [capacity : String ""]
-        [archives : nlf.NativeLinkFacts
-          (try (source-tool-link-rows target (& link-inputs)))]
+        [archives : nlf.NativeLinkFacts (source-tool-link-rows (& link-inputs))]
         (when
           (source-tool-static-elf? target (& link-inputs) (& archives))
           (let
@@ -2180,8 +2166,7 @@
         [manifest-request : pe_manifest.Request
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
         [native : SourceToolPeInputs
-          (source-tool-pe-inputs
-            (& (try (source-tool-link-rows target (& link-inputs)))))]
+          (source-tool-pe-inputs (& (source-tool-link-rows (& link-inputs))))]
         [reason : String (string.copy (& native.reason))]
         (when
           (string.eq (& reason) "")
@@ -4090,57 +4075,36 @@
         (return true))))
   false)
 
-;; Whether a package of the graph has a stdlib root that overrides a bundled
-;; module. The root package is first in `manifests` and fixes the target.
-(define (source-tool-graph-overrides-stdlib?
-  [options : (& cli_option.CliCompileOptions)]
-  [manifests : (& (__tl_dyn-array load.CompilerPackageManifestInput))])
-  (:cold) : bool
-  (let
-    [target : target_cfg.CompilerTargetCfg
-      (target_cfg.clone-compiler-target-cfg (& options.target))]
-    [roots : cli_svec.Vec (cli_svec.new)]
-    (for [index (iterator.range 0 (array-length manifests))]
-      (match (& (array-ref manifests index).value)
-        [(Rejected _ _ _ _) unit]
-        [(Admitted manifest)
-          (when
-            (= index 0)
-            (set!
-              target
-              (load.compiler-pkg-graph-target (& manifest.settings) options)))
-          (let
-            [merged : cli_svec.Vec
-              (load.compiler-pkg-merge-stdlib-roots
-                (& manifest.settings)
-                (&
-                  (load.compiler-load-dirname
-                    (& (array-ref manifests index).path)))
-                (target_cfg.clone-compiler-target-cfg (& target))
-                (& options.stdlib-roots)
-                (& options.paths))]
-            (for [i (iterator.range 0 (cli_svec.len (& merged)))]
-              (unless
-                (cli_svec.contains? (& roots) (& (array-ref merged.slots i)))
-                (cli_svec.push-ref! (&mut roots) (cli_svec.get (& merged) i "")))))]))
-    (tli_cli.tli-sysroot-stdlib-roots-override-cached?
-      (& roots.slots)
-      (cli_svec.len (& roots))
-      (& options.paths.sysroot.environment-stdlib-root))))
-
-;; Enter the session of a package graph and settle its one stdlib route. When a
-;; package overrides a bundled module, the whole graph reads the source stdlib,
-;; as under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy
-;; of a module it was built from, and the loader compares every copy (#12393).
+;; Enter the session of a package graph and settle its one stdlib: the root
+;; manifest, first in MANIFESTS, adds its stdlib roots for every package. When
+;; they override a bundled module, the whole graph reads the source stdlib, as
+;; under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy of
+;; a module it was built from (#12393).
 (define (source-tool-enter-package-session!
   [options : (&mut cli_option.CliCompileOptions)]
   [manifests : (__tl_dyn-array load.CompilerPackageManifestInput)])
   (:cold) : load.CompilerCommandSession
+  (when
+    (> (array-length manifests) 0)
+    (match (& (array-ref manifests 0).value)
+      [(Rejected _ _ _ _) unit]
+      [(Admitted manifest)
+        (set!
+          options.stdlib-roots
+          (load.compiler-pkg-merge-stdlib-roots
+            (& manifest.settings)
+            (& (load.compiler-load-dirname (& (array-ref manifests 0).path)))
+            (load.compiler-pkg-graph-target (& manifest.settings) options)
+            (& options.stdlib-roots)
+            (& options.paths)))]))
   (unless
     options.paths.sysroot.disabled
     (set!
       options.paths.sysroot.disabled
-      (source-tool-graph-overrides-stdlib? options (& manifests))))
+      (tli_cli.tli-sysroot-stdlib-roots-override-cached?
+        (& options.stdlib-roots.slots)
+        (cli_svec.len (& options.stdlib-roots))
+        (& options.paths.sysroot.environment-stdlib-root))))
   (load.compiler-command-session-enter-with-manifests
     (& options.paths)
     manifests))

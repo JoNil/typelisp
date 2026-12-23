@@ -110566,38 +110566,36 @@
             found)]
         [_ false]))))
 
-;; The arena-store node that a call of interface call type `type-index`
-;; reaches, resolved once per state.
+;; The arena-store or plain graph's node that a call of interface call type
+;; `type-index` reaches, resolved once per state.
 (define (tc-tli-arena-call-node
   [owner : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
   [facts : (& facts tli_hydrate.TliHydratedFacts)]
-  [type-index : i64]) : i64
+  [type-index : i64]
+  [arena? : bool]) : i64
   (let
+    [key : i64
+      (if arena?
+        type-index
+        (- -1 type-index))]
     [cached : tc_i64_i64_map.Map
       (unsafe
         (deref state).arena-call-nodes)]
-    [node : i64 (tc_i64_i64_map.get-value-or (& cached) type-index -1)]
+    [node : i64 (tc_i64_i64_map.get-value-or (& cached) key -1)]
     (when (>= node 0) (return node))
-    (set!
-      node
-      (match (tc-type-strip-region
-        (tc-resolve-type
-          owner
-          (tli_hydrate.tli-hydrate-type
-            (tli_hydrate.tli-hydrated-facts-arena-call-type facts type-index))))
-        [(Func args ret)
-          (tc-arena-store-call-node-with-ret
-            owner
-            (unsafe
-              (deref state).count)
-            (& (ast.ty-node-type-list args))
-            (& (ast.ty-node-get ret))
-            true
-            true)]
-        [_
-          (unsafe
-            (deref state).count)]))
+    (let
+      [type
+        (tli_hydrate.tli-hydrate-type
+          (tli_hydrate.tli-hydrated-facts-arena-call-type facts type-index))]
+      [union
+        (unsafe
+          (deref state).count)]
+      (set!
+        node
+        (if arena?
+          (tc-arena-store-func-node! owner union (& type) true true)
+          (tc-plain-effect-func-node! owner (& type) true union))))
     (let
       [nodes : tc_i64_i64_map.Map
         (unsafe
@@ -110605,7 +110603,7 @@
       [enclosing : i64 (arena.tl_arena_current)]
       (unsafe
         (arena.tl_arena_set (deref state).arena))
-      (tc_i64_i64_map.insert-ref! (&mut nodes) type-index node)
+      (tc_i64_i64_map.insert-ref! (&mut nodes) key node)
       (unsafe
         (set! (deref state).arena-call-nodes nodes)
         (arena.tl_arena_set enclosing)))
@@ -110649,39 +110647,46 @@
                       (tc-global-effect-records-reads? (& owner) collector)
                       (tc-spawn-global-value-symbol? owner handle))
                     (tc-global-effect-read! collector index handle false)))))
-            ;; The arena graph reaches the union only through what the
-            ;; interface names: all of it, or the call buckets by type.
-            (when
-              (!=
-                (bit-and
-                  row.effect-flags
-                  (if collector.arena
-                    tli.tli-fn-arena-calls-any
-                    tli.tli-fn-has-indirect-effects))
-                0)
-              (tc-global-effect-add-call!
-                collector
-                index
-                collector.graph.indirect))
-            ;; Each interface call type resolves to its bucket once per state.
-            (when
-              (and collector.arena (>= row.arena-call-set 0))
-              (let
-                [state : (MutPtr TcGlobalCallEffects)
-                  (tc-global-call-effects-ensure! owner)]
-                [calls : (& facts (__tl_dyn-array i64))
-                  (tli_hydrate.tli-hydrated-facts-arena-call-set
-                    (& facts)
-                    row.arena-call-set)]
-                (for [entry (iterator.range 0 (array-length (deref calls)))]
+            ;; A row reaches the union only where its interface names no
+            ;; signatures. Each named one resolves to its bucket once per state.
+            (let
+              [set
+                (if collector.arena
+                  row.arena-call-set
+                  row.call-set)]
+              (when
+                (!=
+                  (bit-and
+                    row.effect-flags
+                    (if collector.arena
+                      tli.tli-fn-arena-calls-any
+                      tli.tli-fn-has-indirect-effects))
+                  0)
+                (when
+                  (or collector.arena (< set 0))
                   (tc-global-effect-add-call!
                     collector
                     index
-                    (tc-tli-arena-call-node
-                      owner
-                      state
+                    collector.graph.indirect)))
+              (when
+                (>= set 0)
+                (let
+                  [state : (MutPtr TcGlobalCallEffects)
+                    (tc-global-call-effects-ensure! owner)]
+                  [calls : (& facts (__tl_dyn-array i64))
+                    (tli_hydrate.tli-hydrated-facts-arena-call-set
                       (& facts)
-                      (array-ref (deref calls) entry))))))
+                      set)]
+                  (for [entry (iterator.range 0 (array-length (deref calls)))]
+                    (tc-global-effect-add-call!
+                      collector
+                      index
+                      (tc-tli-arena-call-node
+                        owner
+                        state
+                        (& facts)
+                        (array-ref (deref calls) entry)
+                        collector.arena))))))
             ;; A function whose value escapes in its module is a callback
             ;; of its parameter types' bucket, or of the plain union, as its
             ;; source references make it (#11063).
@@ -115726,7 +115731,8 @@
                 ctx
                 state
                 (& facts)
-                (array-ref (deref calls) entry))))))
+                (array-ref (deref calls) entry)
+                true)))))
       (when (= (effect_words.len (& buckets)) 0) (return unit))
       (for [at (iterator.range 0 (effect_words.len (& buckets)))]
         (tc-global-call-effects-collect!
@@ -123304,6 +123310,27 @@
             origin-path-id
             macro-name-id
             span)))]
+    ;; Like an import's, a link row's span belongs to that same source file.
+    [(Extern meta name kind metadata ty)
+      (match (& (deref metadata))
+        [(Metadata abi symbol links flags spmd)
+          (let
+            [rows : ast.AstExternLinkInputList
+              (ast.clone-ast-extern-link-input-list links)]
+            (for [index (iterator.range 0 rows.len)]
+              (set! (array-ref rows.slots index).span span))
+            (Extern
+              (ast.clone-ast-decl-meta meta)
+              name
+              kind
+              (box
+                (Metadata
+                  (ast.clone-ast-extern-abi abi)
+                  symbol
+                  rows
+                  flags
+                  (ast.ast-imported-spmd-metadata-clone spmd)))
+              ty))])]
     [_ (ast.clone-ast-decl decl)]))
 
 ;; A declaration macro call another one generated carries the outer
@@ -123359,7 +123386,8 @@
         [decl (ast.ast-decl-list-ref-borrowed (& decls) index)]
         (match decl
           [(or (Import _ _) (Def _ _ _ _) (DefFn _ _ _ _ _ _)
-               (DefMacro _ _ _ _ _) (Test _ _ _ _) (Unsafe _))
+               (DefMacro _ _ _ _ _) (Test _ _ _ _) (Unsafe _)
+               (Extern _ _ _ _ _))
             (ast.ast-decl-list-push
               (&mut out)
               (let
@@ -159268,7 +159296,7 @@
   [load-state : (& cload.CompilerLoadSessionState)]
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [job-state : TcJobState]
-  [program : (& ast.AstProgram)]
+  [program : (&mut ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
@@ -159290,11 +159318,29 @@
     false
     retain-global-call-effects))
 
+(define (tc-declaration-too-large
+  [pools : (& pools ast.AstNodePoolContext)]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64])
+  (:cold) : cdiag.CompilerDiagnostic
+  (match program
+    [(Program decls)
+      (tc-typecheck-diag-with-path
+        pools
+        decls
+        index
+        (ast.ast-decl-list-ref-borrowed decls index)
+        (ast.ast-decl-path-list-get paths index "")
+        (cdiag.compiler-diagnostic-macro-tagged
+          (MacroDepth)
+          "macro expansion exceeded the node limit: nested macros that use an operand more than once double the code at every level"))]))
+
 (define (tc-typecheck-specialized-program-with-selected-lowering
   [load-state : (& cload.CompilerLoadSessionState)]
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [job-state : TcJobState]
-  [program : (& ast.AstProgram)]
+  [program : (&mut ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
@@ -159303,6 +159349,20 @@
   [intern-state : (&mut ci.InternCompatState)]
   [capture-lowering? : bool]
   [retain-global-call-effects : bool]) : ResultCompilerTypecheckChecked
+  ;; From here on facts are kept by expression id.
+  (let
+    [refused : i64 (ast.ast-program-unshare! pools program)]
+    (when
+      (>= refused 0)
+      (return
+        (Err
+          (cdiag.compiler-diagnostic-list-box-single
+            (box
+              (tc-declaration-too-large
+                (& pools)
+                (& (deref program))
+                (& paths)
+                refused)))))))
   (let
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     ;; Publish owner-generated IDs before the legacy body/typecheck state runs.
@@ -159354,7 +159414,7 @@
               (tc-typecheck-specialized-program-checked-bound
                 load-state
                 prefix-cache
-                program
+                (& (deref program))
                 paths
                 stdlib-roots
                 cache-scope

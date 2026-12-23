@@ -35,6 +35,18 @@ AST child schema and allocate new
 payloads in the source pool's owner arena. Shared source occurrences and their
 provenance remain unchanged even when another pool or arena is current.
 
+A macro's operand goes into its expansion by its ID wherever the macro names it,
+and specialization gives the instances of a generic function the nodes that their
+types do not change. One expression node can then have several parents, while
+facts of a checked body are kept by expression ID and can differ from one parent
+to the next. So after specialization, and before any body is checked,
+`ast-program-unshare!` walks the program once and gives every further occurrence
+of a node a copy with IDs of its own. It is on every route: `check`, `compile`
+and a library's interface all go through
+`tc-typecheck-specialized-program-with-selected-lowering`. It rewrites the parent
+of a copy in place; a session journals the rows it keeps for later programs and
+restores them.
+
 A reusable fact identifies its semantic inputs and stays within their lifetime,
 or copies into the destination owner through the canonical API. Invalidate
 dependent facts before reusing changed inputs or retiring their pools. Choose

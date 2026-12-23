@@ -506,13 +506,17 @@
       (check-id! v (& module) "provenance.source.module" event)
       (check-name! v (& declaration) "provenance.source.declaration" event)
       (when
-        (> span.length (- (cast -1 : u64) span.start))
+        (or
+          (> span.start-line span.end-line)
+          (and
+            (= span.start-line span.end-line)
+            (> span.start-col span.end-col)))
         (diagnose!
           v
           (InvalidControl)
           "provenance.source.span"
           event
-          "span end overflows u64"))]
+          "span ends before it starts"))]
     [(n.PackageOrigin manifest package field _)
       (path! v m p (& manifest) "provenance.package.manifest" event)
       (when

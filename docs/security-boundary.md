@@ -994,10 +994,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.env/linux-environ` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.env/linux-futex-wait` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.env/linux-futex-wake-all` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
 - `function:stdlib.env/linux-lock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.env/linux-mutate!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
@@ -2160,6 +2156,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/stderr-write-line` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
+- `function:stdlib.io/stdin-hold!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
 - `function:stdlib.io/stdin-read-bytes` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/stdin-read-line` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
@@ -2247,6 +2245,12 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.io_core/io-file-states-ptr` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io_core/io-file-table-init!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io_core/io-linux-futex` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io_core/io-word-lock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io_core/io-word-unlock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.json/char-code` (safe-wrapper, submitted). Applicability: G1.
 

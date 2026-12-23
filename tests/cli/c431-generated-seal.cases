@@ -80,7 +80,7 @@ end-file
 sh { cat "{{root}}/stdlib/vector.tl"; echo; echo "(define (vendored) : i64 1)"; } > "{{dir}}/private/vector.tl"
 sh cp "{{root}}/stdlib/sort.tl" "{{dir}}/private/sort.tl"
 file dep/typelisp.pkg
-(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+(package (name "dep") (version "1") (kind lib))
 end-file
 file dep/src/lib.tl
 (import stdlib.vector)
@@ -96,7 +96,7 @@ file dep/src/lib.tl
 (define (least) : i64 (let [v : ints.Vec (ints.new)] (ints.push! v 9) (ints.push! v 0) (sorted.sort! (&mut v)) (+ (ints.get (& v) 0 5) (- (vector.vendored) 1))))
 end-file
 file app/typelisp.pkg
-(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+(package (name "app") (version "1") (kind bin) (stdlib-root "../private") (dependencies (dep "../dep")))
 end-file
 file app/src/main.tl
 (import dep.src.lib as dep)
