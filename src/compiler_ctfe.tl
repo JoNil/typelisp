@@ -1646,6 +1646,9 @@
   (module i64)
   (provider i64)
   (private-intrinsic-provider i64)
+  ;; Whether `struct-field-type` answers for a private field: only in the body
+  ;; of the stdlib's `vector`, which must know whether its element is Copy.
+  (private-field-types? bool)
   (module-providers ctfe_key_map.Map))
 
 (defstruct CtfeEnvMetadata
@@ -1750,6 +1753,7 @@
       (ctfe-representation-unchecked)
       -1
       -1
+      false
       (ctfe-empty-module-providers))))
 
 (define (ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
@@ -2507,10 +2511,12 @@
 ;; preserving its caller-side (:opaque) representation authority (#11186).
 (define (ctfe-env-with-private-intrinsic-provider
   [env : CtfeEnv]
-  [provider : i64]) : CtfeEnv
+  [provider : i64]
+  [private-field-types? : bool]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.representation.private-intrinsic-provider provider)
+    (set! metadata.representation.private-field-types? private-field-types?)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
@@ -7419,7 +7425,17 @@
           ResultCtfeUnit.Ok))]
     (if (and
       (ctfe-struct-field-reflection? name)
-      (not (string.eq name "struct-field-count")))
+      (not (string.eq name "struct-field-count"))
+      (not
+        (and
+          (string.eq name "struct-field-type")
+          (let
+            [view : CtfeEnv (deref env)]
+            (__tl-project-field
+              (__tl-project-field
+                (ctfe-env-metadata-read view.metadata)
+                representation)
+              private-field-types?)))))
       (ctfe-field-reflection-ok env ty index -1 expr)
       ResultCtfeUnit.Ok)))
 
