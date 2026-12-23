@@ -3,6 +3,6 @@ benchmark/typelisp/fp_gemm_lu	+10000	a condition now branches straight to its ta
 benchmark/typelisp/fp_spmv_cg	+200000	a condition now branches straight to its targets: a compare and branch became a floating-point select. Measured +196562, rounded up
 benchmark/typelisp/gvn_table	+3100000	a condition now branches straight to its targets: a helper is now inlined (1957494 fewer calls) and its caller saves more registers; cycles measured -1.27%. Measured +3061352, rounded up
 benchmark/typelisp/json_parse	+2100000	a condition now branches straight to its targets: different block layout runs more jumps and fewer moves; cycles measured -1.39%. Measured +2042770, rounded up
-benchmark/typelisp/lex_source	+5200000	a condition now branches straight to its targets: same number of branches, more register moves; cycles measured -2.49%. Measured +5082272, rounded up
+benchmark/typelisp/lex_source	+5200000	a condition now branches straight to its targets: same number of branches, the token checksum is spilled, one load and one store per token; cycles measured -2.49%. Measured +5082272, rounded up
 benchmark/typelisp/search_bitboard_ab	+35000	a condition now branches straight to its targets: more register moves, fewer saved registers. Measured +30297, rounded up
 benchmark/typelisp/vm_reg_interp	+200	a condition now branches straight to its targets: extra instructions outside the main loop. Measured +70, rounded up

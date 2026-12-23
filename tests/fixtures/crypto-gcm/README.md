@@ -346,3 +346,11 @@ and verify-before-decrypt ordering (including the inlined 16-byte tag comparison
 loop between `authenticate_bang` and `gctr_bang` at opt2) without failing on
 benign spill-slot, register, label, tail-merge, literal-encoding, or abort-stub
 changes.
+
+At opt2 `construct_key_operation` is inlined into `construct_key`, as
+`open_operation` is into the open caller. The merged body has the same seven
+branches, all on result tags or owner state. Its own frame is still live during
+`tree_bang`, so the scrub no longer covers it; that frame holds only pointers,
+generations, tags and lengths. The contract requires `tree_bang` to be the last
+call before every return, which keeps the scrub after all owner cleanup and
+after the calls whose frames held key material.
