@@ -30,7 +30,6 @@
 (import stdlib.arena)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as lmap)
-(import stdlib.io)
 (import stdlib.iterator as it)
 (import stdlib.option)
 (import (option.option i64) as opt64)
@@ -12377,10 +12376,9 @@
         (when (< key 0) (return false))
         (match ins
           [(BoundsCheck _ _ label)
-            (when
-              (and (not rerun?) (ir.compiler-ir-widened-label? label))
-              (io.panic
-                "internal compiler error: a widened bounds check lost its record"))]
+            (bsc.compiler-backend-check-bounds-record!
+              label
+              (- ctx.earlier.len earlier))]
           [_ unit])
         (when
           (or rerun? (>= site 0))

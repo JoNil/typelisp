@@ -3482,7 +3482,9 @@ message (file, line, column, index and length) at every level with `-O0`'s. A
 pass that moves a bounds check needs a row there: the exit code and the output
 are right even when the message names another access. The record that a moved
 check carries is covered by `bounds-record-survives-every-span-step` and its
-neighbours in `src/compiler_optimize_tests.tl`.
+neighbours in `src/compiler_optimize_tests.tl`. Typed MIR and the text emitter
+each render the rerun, so `tests/codegen/asm-shape.d/first-trap-cold-path.cases`
+reads one function of each on both targets.
 
 `src/tests/value_addr_taken.tl` covers #9420 sections 2-6 with direct pass
 fixtures: div/rem branch facts, wide global multiply copies, pure-call copy

@@ -1263,8 +1263,10 @@ It then gives the check a new ok-label and a record: the earlier checks in
 program order, each as its location and its index minus the moved check's. The
 record is a list of span entries of a kind of its own under that label, so it
 follows the check through every step that copies or transfers spans, and the
-check's abort stub reruns those checks before its own. The ok-label of such a
-check contains `__run`; emitting its stub without a record is an internal error.
+check's abort path reruns those checks before its own, in typed MIR
+(`emit-earlier-checks!`) and in the text emitter
+(`compiler-backend-bounds-rerun-asm`). The ok-label of such a check contains
+`__run`; emitting its abort without a record is an internal error.
 
 A copied bounds check derives its unique ok-label from the original check.
 Recognized clone suffixes let span lookup recover the source location without
