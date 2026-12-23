@@ -100,6 +100,7 @@ case "$(uname -s)" in
 esac
 SYSROOT_TLI_ASSET="typelisp-stdlib-$SYSROOT_TRIPLE.tli"
 SYSROOT_LIB_ASSET="libstdlib-$SYSROOT_TRIPLE.a"
+SYSROOT_SIZE_LIB_ASSET="libstdlib-s-$SYSROOT_TRIPLE.a"
 
 if ! command -v curl >/dev/null 2>&1; then
     echo "stage0 fetch requires curl" >&2
@@ -460,6 +461,7 @@ download_asset() {
 
 SYSROOT_TLI_TMP=
 SYSROOT_LIB_TMP=
+SYSROOT_SIZE_LIB_TMP=
 HAVE_SUMS=0
 
 download_optional_asset() {
@@ -530,6 +532,7 @@ fetch_and_verify() {
     LAST_RETRY_AFTER=
     SYSROOT_TLI_TMP=
     SYSROOT_LIB_TMP=
+    SYSROOT_SIZE_LIB_TMP=
     HAVE_SUMS=0
 
     if [ -n "$BUNDLE_ASSET" ]; then
@@ -616,10 +619,23 @@ fetch_and_verify() {
         verify_optional_sum "$SYSROOT_LIB_ASSET" || return 1
         SYSROOT_TLI_TMP="$TMP_DIR/$SYSROOT_TLI_ASSET"
         SYSROOT_LIB_TMP="$TMP_DIR/$SYSROOT_LIB_ASSET"
+        # Releases that predate the -Os archive do not list it. One that lists
+        # it must serve it: a pair without it is a half-published sysroot.
+        if [ "$HAVE_SUMS" -eq 1 ] && grep "  $SYSROOT_SIZE_LIB_ASSET\$" "$SUMS_TMP" >/dev/null; then
+            size_lib_rc=0
+            download_optional_asset "$SYSROOT_SIZE_LIB_ASSET" || size_lib_rc=$?
+            if [ "$size_lib_rc" -eq 1 ]; then
+                CHECKSUM_MISMATCH=1
+                echo "[stage0] SHA256SUMS lists $SYSROOT_SIZE_LIB_ASSET, which is not visible yet (republish in progress?)" >&2
+            fi
+            [ "$size_lib_rc" -eq 0 ] || return 1
+            verify_optional_sum "$SYSROOT_SIZE_LIB_ASSET" || return 1
+            SYSROOT_SIZE_LIB_TMP="$TMP_DIR/$SYSROOT_SIZE_LIB_ASSET"
+        fi
     elif [ "$tli_rc" -eq 1 ] && [ "$lib_rc" -eq 1 ]; then
         # Absent on older releases; only fail if SHA256SUMS claims they exist.
         if [ "$HAVE_SUMS" -eq 1 ] &&
-            grep -E "  ($SYSROOT_TLI_ASSET|$SYSROOT_LIB_ASSET)\$" "$SUMS_TMP" >/dev/null; then
+            grep -E "  ($SYSROOT_TLI_ASSET|$SYSROOT_LIB_ASSET|$SYSROOT_SIZE_LIB_ASSET)\$" "$SUMS_TMP" >/dev/null; then
             CHECKSUM_MISMATCH=1
             echo "[stage0] SHA256SUMS lists sysroot assets that are not visible yet (republish in progress?)" >&2
             return 1
@@ -890,9 +906,14 @@ if [ -n "$SYSROOT_TLI_TMP" ] && [ -n "$SYSROOT_LIB_TMP" ]; then
     mkdir -p "$SYSROOT_DIR"
     mv "$SYSROOT_TLI_TMP" "$SYSROOT_DIR/stdlib.tli"
     mv "$SYSROOT_LIB_TMP" "$SYSROOT_DIR/libstdlib.a"
+    if [ -n "$SYSROOT_SIZE_LIB_TMP" ]; then
+        mv "$SYSROOT_SIZE_LIB_TMP" "$SYSROOT_DIR/libstdlib-s.a"
+    else
+        rm -f "$SYSROOT_DIR/libstdlib-s.a"
+    fi
     echo "[stage0] installed sysroot in $SYSROOT_DIR"
 else
-    rm -f "$SYSROOT_DIR/stdlib.tli" "$SYSROOT_DIR/libstdlib.a"
+    rm -f "$SYSROOT_DIR/stdlib.tli" "$SYSROOT_DIR/libstdlib.a" "$SYSROOT_DIR/libstdlib-s.a"
 fi
 
 echo "[stage0] installed $DEST"

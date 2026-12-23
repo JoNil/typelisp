@@ -2662,7 +2662,7 @@
   (let
     [count (array-length asm-files)]
     (when
-      (> count native_lower.max-rows)
+      (> count native_lower.max-members)
       (return (Err "Error: cannot archive: more than 8192 archive members")))
     (let
       [members

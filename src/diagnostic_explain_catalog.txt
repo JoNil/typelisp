@@ -549,6 +549,9 @@ Description:
     even inside unsafe. A
     (module ...) declaration does not join a family from another package, and
     code a macro expands into a module is checked as that module's code.
+    Only the stdlib macros thread.handle, sync.channel and sync.mutex may
+    declare a module under stdlib.thread.generated., and under
+    stdlib.sync.channel.generated. and stdlib.sync.mutex.generated.
 
 Setup in an empty directory (shell):
     printf '%s\n' '(module db)
@@ -1929,8 +1932,9 @@ See also:
 E0724: executable requires main
 
 Description:
-    An executable needs an entry function that takes no parameters. A file
-    containing only declarations or library functions can produce library code.
+    An executable needs an entry function that takes no parameters and returns
+    i64 or unit. A file containing only declarations or library functions can
+    produce library code.
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
@@ -1943,7 +1947,8 @@ Minimal failing example:
 Fix:
     Emit library assembly with --no-entry, or define main for an executable.
     Read program arguments with io.arg-count and io.arg from stdlib.io instead
-    of declaring parameters on main.
+    of declaring parameters on main. Convert any other result to an i64 exit
+    code, or print it and return unit.
 
 Corrected example:
     typelisp compile main.tl -o main.s --no-entry

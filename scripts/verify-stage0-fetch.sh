@@ -192,8 +192,15 @@ case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) command -v pwsh >/dev/null; fetchers='sh ps1' ;;
     *) if command -v pwsh >/dev/null 2>&1; then fetchers='sh ps1'; fi ;;
 esac
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sysroot_triple=x86_64-pc-windows-msvc ;; *) sysroot_triple=x86_64-unknown-linux-gnu ;; esac
+tli_asset="typelisp-stdlib-$sysroot_triple.tli"
+lib_asset="libstdlib-$sysroot_triple.a"
+size_lib_asset="libstdlib-s-$sysroot_triple.a"
+printf 'interface\n' > "$work/$tli_asset"
+printf 'archive\n' > "$work/$lib_asset"
+printf 'size archive\n' > "$work/$size_lib_asset"
 for fetcher in $fetchers; do
-    scenarios='public missing draft pagination full-page dangling-tag no-release bad-checksum fallback-bad-checksum repeated-bad-checksum repeated-bad-checksum-fallback-bad repeated-bad-checksum-explicit fallback-non-sticky widening-backoff widening-backoff-explicit rate-limit-403-retry rate-limit-429-retry-after rate-limit-403-reset sysroot-tli-429-retry-after permission-403-fail-fast stage0-latest-403-fallback no-sums explicit-tag explicit-no-sums case-variant alias-retry api-failure compare-failure moved-tag empty-asset'
+    scenarios='public missing draft pagination full-page dangling-tag no-release bad-checksum fallback-bad-checksum repeated-bad-checksum repeated-bad-checksum-fallback-bad repeated-bad-checksum-explicit fallback-non-sticky widening-backoff widening-backoff-explicit rate-limit-403-retry rate-limit-429-retry-after rate-limit-403-reset sysroot-tli-429-retry-after sysroot-old-release sysroot-size-lib sysroot-size-lib-404 sysroot-size-lib-corrupt sysroot-size-lib-only permission-403-fail-fast stage0-latest-403-fallback no-sums explicit-tag explicit-no-sums case-variant alias-retry api-failure compare-failure moved-tag empty-asset'
     case "$(uname -s)" in
         Linux*) scenarios="$scenarios bundle-404-no-leak bundle-404-retry-ok" ;;
     esac
@@ -205,6 +212,9 @@ for fetcher in $fetchers; do
         printf 'previous compiler\n' > "$out/$output"
         chmod +x "$out/$output"
         cp "$out/$output" "$work/previous"
+        # Every installed or removed sysroot archive replaces this stale one.
+        mkdir -p "$out/lib/$sysroot_triple"
+        printf 'stale\n' > "$out/lib/$sysroot_triple/libstdlib-s.a"
         : > "$work/calls"
         : > "$work/sleeps"
         page=$(printf '%s' "$release" | jq --arg bad "$bad" '[. + {tag_name:$bad,published_at:"2026-10-19T12:00:00Z"}, .]')
@@ -276,11 +286,27 @@ for fetcher in $fetchers; do
                 jq --arg reset "$future_reset" 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.firstStatus=403 | .value.firstHeaders={"X-RateLimit-Remaining":"0","X-RateLimit-Reset":$reset} | .value.firstBody="{\"message\":\"API rate limit exceeded\"}" else . end)' "$work/responses.json" > "$work/next.json"
                 mv "$work/next.json" "$work/responses.json" ;;
             sysroot-tli-429-retry-after)
-                case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sysroot_triple=x86_64-pc-windows-msvc ;; *) sysroot_triple=x86_64-unknown-linux-gnu ;; esac
                 jq --arg url "$base/stage0-latest/typelisp-stdlib-$sysroot_triple.tli" \
                     '.[$url] = {status:404, firstStatus:429, firstHeaders:{"Retry-After":"19"}, firstBody:"{\"message\":\"API rate limit exceeded\"}"}' \
                     "$work/responses.json" > "$work/next.json"
                 mv "$work/next.json" "$work/responses.json" ;;
+            sysroot-old-release|sysroot-size-lib|sysroot-size-lib-*)
+                # An old release lists and serves the pair without the -Os
+                # archive. A new one lists all three.
+                printf 'corrupted\n' > "$work/corrupt"
+                listed="$tli_asset $lib_asset $size_lib_asset"
+                [ "$scenario" != sysroot-old-release ] || listed="$tli_asset $lib_asset"
+                served=$listed
+                [ "$scenario" != sysroot-size-lib-404 ] || served="$tli_asset $lib_asset"
+                [ "$scenario" != sysroot-size-lib-only ] || served=$size_lib_asset
+                { cat "$work/SHA256SUMS"; (cd "$work" && sha256sum $listed); } > "$work/sysroot-sums"
+                for asset in SHA256SUMS $served; do
+                    file=$asset
+                    [ "$asset" != SHA256SUMS ] || file=sysroot-sums
+                    [ "$scenario:$asset" != "sysroot-size-lib-corrupt:$size_lib_asset" ] || file=corrupt
+                    jq --arg url "$base/pinned-public/$asset" --arg file "$file" '.[$url]={status:200,file:$file}' "$work/responses.json" > "$work/next.json"
+                    mv "$work/next.json" "$work/responses.json"
+                done ;;
             permission-403-fail-fast)
                 jq 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.status=403 | .value.body="{\"message\":\"Resource not accessible by integration\"}" else . end)' "$work/responses.json" > "$work/next.json"
                 mv "$work/next.json" "$work/responses.json" ;;
@@ -299,6 +325,7 @@ for fetcher in $fetchers; do
         [ "$scenario" != explicit-no-sums ] || tag=pinned-public
         [ "$scenario" != repeated-bad-checksum-explicit ] || tag=pinned-public
         [ "$scenario" != widening-backoff-explicit ] || tag=pinned-public
+        case "$scenario" in sysroot-old-release|sysroot-size-lib*) tag=pinned-public ;; esac
         [ "$scenario" != case-variant ] || tag=STAGE0-LATEST
         attempts=1
         retry_delay=0
@@ -325,14 +352,14 @@ for fetcher in $fetchers; do
                 pwsh -NoProfile -File "$work/fetch.ps1" "$ROOT/scripts/fetch-stage0.ps1" "$tag" "$out" > "$work/result.log" 2>&1 || status=$?
         fi
         case "$scenario" in
-            public|missing|draft|pagination|full-page|dangling-tag|explicit-no-sums|alias-retry|fallback-non-sticky|repeated-bad-checksum|widening-backoff|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|stage0-latest-403-fallback|bundle-404-retry-ok|crlf-candidates|crlf-pagination)
+            public|missing|draft|pagination|full-page|dangling-tag|explicit-no-sums|alias-retry|fallback-non-sticky|repeated-bad-checksum|widening-backoff|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib|stage0-latest-403-fallback|bundle-404-retry-ok|crlf-candidates|crlf-pagination)
                 if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$output"; then
                     cat "$work/result.log" >&2
                     echo "stage0 fetch $fetcher/$scenario failed" >&2
                     exit 1
                 fi
                 case "$scenario" in
-                    public|explicit-no-sums|alias-retry|fallback-non-sticky|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|bundle-404-retry-ok) : ;;
+                    public|explicit-no-sums|alias-retry|fallback-non-sticky|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib|bundle-404-retry-ok) : ;;
                     *) grep -F "falling back to $repo@$good" "$work/result.log" >/dev/null ;;
                 esac
                 ;;
@@ -395,7 +422,6 @@ for fetcher in $fetchers; do
                 cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario did not bound X-RateLimit-Reset to 60s" >&2; exit 1; }
                 grep -F 'HTTP 403' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 403" >&2; exit 1; } ;;
             sysroot-tli-429-retry-after)
-                case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sysroot_triple=x86_64-pc-windows-msvc ;; *) sysroot_triple=x86_64-unknown-linux-gnu ;; esac
                 printf '19\n' > "$work/expected-sleeps"
                 cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario did not preserve Retry-After: 19 from sysroot .tli 429" >&2; exit 1; }
                 grep -F 'HTTP 429' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 429" >&2; exit 1; }
@@ -424,8 +450,27 @@ for fetcher in $fetchers; do
                 cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario sleep mismatch" >&2; exit 1; }
                 grep -F 'HTTP 403' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 403" >&2; exit 1; } ;;
         esac
+        installed="$out/lib/$sysroot_triple"
         case "$scenario" in
-            public|bad-checksum|repeated-bad-checksum-explicit|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|permission-403-fail-fast|bundle-404-no-leak|bundle-404-retry-ok|explicit-tag|explicit-no-sums|case-variant)
+            sysroot-old-release|sysroot-size-lib)
+                cmp "$work/$tli_asset" "$installed/stdlib.tli"
+                cmp "$work/$lib_asset" "$installed/libstdlib.a"
+                if [ "$scenario" = sysroot-size-lib ]; then
+                    cmp "$work/$size_lib_asset" "$installed/libstdlib-s.a"
+                elif [ -e "$installed/libstdlib-s.a" ]; then
+                    echo "stage0 fetch $fetcher/$scenario kept a stale -Os archive" >&2
+                    exit 1
+                fi ;;
+            sysroot-size-lib-*)
+                if [ -e "$installed/stdlib.tli" ] || [ -e "$installed/libstdlib.a" ] ||
+                    ! grep -E 'SHA256SUMS (lists|verification failed)|sha256 mismatch' "$work/result.log" >/dev/null; then
+                    cat "$work/result.log" >&2
+                    echo "stage0 fetch $fetcher/$scenario installed or did not explain a half-published sysroot" >&2
+                    exit 1
+                fi ;;
+        esac
+        case "$scenario" in
+            public|bad-checksum|repeated-bad-checksum-explicit|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib*|permission-403-fail-fast|bundle-404-no-leak|bundle-404-retry-ok|explicit-tag|explicit-no-sums|case-variant)
                 if grep -F api.github.com "$work/calls" >/dev/null; then
                     echo "stage0 fetch $fetcher/$scenario unexpectedly selected another release" >&2
                     exit 1

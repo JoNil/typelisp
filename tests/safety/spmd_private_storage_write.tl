@@ -17,7 +17,7 @@
       (set! (array-ref scratch 1) (+ x 1))
       (array-ref scratch 1))))
 
-(define (main) : i32
+(define (main) : i64
   (let
     [doubled : (Array i64 9) (array 0 0 0 0 0 0 0 0 0)]
     [bumped : (Array i64 9) (array 0 0 0 0 0 0 0 0 0)]

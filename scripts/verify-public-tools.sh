@@ -97,8 +97,10 @@ cli_transcripts_files() {
                 tests/cli/public-native-library-name.cases \
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
+                tests/cli/public-macro-made-names.cases \
                 tests/cli/public-macro-names.cases \
                 tests/cli/public-macro-output-paths.cases \
+                tests/cli/public-generated-decl-context.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-constructor-function-value.cases
@@ -107,6 +109,7 @@ cli_transcripts_files() {
             printf '%s\n' \
                 tests/cli/public-emission-diagnostic-codes.cases \
                 tests/cli/public-entry-parameters.cases \
+                tests/cli/public-entry-result.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-boolean-if.cases \
                 tests/cli/public-lint-manual-result-fix.cases \
@@ -134,6 +137,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-lazy-roots.cases \
                 tests/cli/public-prebuilt-lazy-rows.cases \
                 tests/cli/public-prebuilt-module-calls.cases \
+                tests/cli/public-c415-lent-globals.cases \
                 tests/cli/public-prebuilt-runtime-ownership.cases \
                 tests/cli/public-prebuilt-runtime-call-identity.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \

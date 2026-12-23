@@ -5868,7 +5868,8 @@
     [env : ctfe.CtfeEnv
       (ctfe.ctfe-env-with-private-intrinsic-provider
         (ctfe.ctfe-env-empty)
-        (ctfe.ctfe-provider-admitted))]
+        (ctfe.ctfe-provider-admitted)
+        false)]
     [fma-fn : i64 (ast.ast-node-push (Var (ci.intern "__tl_float_mul_add")))]
     [x64 : i64
       (ast.ast-node-push (Literal (ast.ast-lit-float "1.0000000009313226")))]

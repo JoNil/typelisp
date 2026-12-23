@@ -385,7 +385,7 @@
                           (return unit)])))]))))
         (test.assert-true false "finite transcript")))))
 
-(define (main) : i32
+(define (main) : i64
   (let
     [seed : i64 268]
     (for [ids (iterator.range 0 24)]

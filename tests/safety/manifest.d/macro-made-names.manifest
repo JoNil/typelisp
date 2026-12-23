@@ -1,0 +1,16 @@
+# Safety corpus cases: names macros make that source cannot write (#12591).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_made_name_unsafe_marker_reject|check-fail|tests/safety/macro_made_name_unsafe_marker_reject.tl|tests/safety/macro_made_name_unsafe_marker_reject.tl:11:1|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_unsafe_context"
+macro_made_name_unsafe_control_reject|check-fail|tests/safety/macro_made_name_unsafe_control_reject.tl|tests/safety/macro_made_name_unsafe_control_reject.tl:9:7|error[E0209]: typecheck: ptr-read requires unsafe context
+macro_made_name_active_region_reject|check-fail|tests/safety/macro_made_name_active_region_reject.tl|tests/safety/macro_made_name_active_region_reject.tl:14:1|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_active_region"
+macro_made_name_loop_target_reject|check-fail|tests/safety/macro_made_name_loop_target_reject.tl|tests/safety/macro_made_name_loop_target_reject.tl:13:1|error[E0503]: typecheck: macro makes a name that source cannot write: "\n__typelisp_loop_target"
+macro_made_name_hygiene_global_reject|check-fail|tests/safety/macro_made_name_hygiene_global_reject.tl|tests/safety/macro_made_name_hygiene_global_reject.tl:10:1|error[E0503]: typecheck: macro makes a name that source cannot write: "__tl_macro_global$stdlib.string
+macro_made_name_hygiene_local_reject|check-fail|tests/safety/macro_made_name_hygiene_local_reject.tl|tests/safety/macro_made_name_hygiene_local_reject.tl:10:1|error[E0503]: typecheck: macro makes a name that source cannot write: "__tl_macro_local$x"
+macro_made_name_hygiene_template_reject|check-fail|tests/safety/macro_made_name_hygiene_template_reject.tl|tests/safety/macro_made_name_hygiene_template_reject.tl:10:1|error[E0503]: typecheck: macro makes a name that source cannot write: "__tl_macro_template$x"
+macro_made_name_expression_reject|check-fail|tests/safety/macro_made_name_expression_reject.tl|tests/safety/macro_made_name_expression_reject.tl:9:4|error[E0503]: typecheck: macro makes a name that source cannot write: "a b"
+macro_made_name_unusual_ok|run-exit|tests/safety/macro_made_name_unusual_ok.tl|42|-
+macro_made_name_lifetime_operand_reject|check-fail|tests/safety/macro_made_name_lifetime_operand_reject.tl|tests/safety/macro_made_name_lifetime_operand_reject.tl:9:5|error[E0506]: type unquote expects a type expression
+macro_made_name_lifetime_string_reject|check-fail|tests/safety/macro_made_name_lifetime_string_reject.tl|tests/safety/macro_made_name_lifetime_string_reject.tl:19:34|error[E0506]: type unquote expects a type expression
+macro_made_name_lifetime_control_reject|check-fail|tests/safety/macro_made_name_lifetime_control_reject.tl|tests/safety/macro_made_name_lifetime_control_reject.tl:23:13|error[E0210]: typecheck: return type mismatch: expected (& plain i64), found (& G i64); source lifetime `G` does not outlive required lifetime `plain`
+macro_made_name_lifetime_ok|run-exit|tests/safety/macro_made_name_lifetime_ok.tl|42|-

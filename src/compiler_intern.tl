@@ -5415,29 +5415,26 @@
 (define (intern-generated-symbol-role-dispatch-variant) : i64
   -108)
 
-(define (intern-generated-symbol-role-nullary-enum-object) : i64
+(define (intern-generated-symbol-role-spmd-identity) : i64
   -109)
 
-(define (intern-generated-symbol-role-spmd-identity) : i64
+(define (intern-generated-symbol-role-spmd-package-symbol) : i64
   -110)
 
-(define (intern-generated-symbol-role-spmd-package-symbol) : i64
+(define (intern-generated-symbol-role-spmd-result-uniform) : i64
   -111)
 
-(define (intern-generated-symbol-role-spmd-result-uniform) : i64
+(define (intern-generated-symbol-role-spmd-result-varying) : i64
   -112)
 
-(define (intern-generated-symbol-role-spmd-result-varying) : i64
+(define (intern-generated-symbol-role-spmd-result-mask) : i64
   -113)
 
-(define (intern-generated-symbol-role-spmd-result-mask) : i64
+(define (intern-generated-symbol-role-spmd-private-helper) : i64
   -114)
 
-(define (intern-generated-symbol-role-spmd-private-helper) : i64
-  -115)
-
 (define (intern-generated-symbol-role-spmd-private-parameter) : i64
-  -116)
+  -115)
 
 (define (intern-generated-symbol-role-index [role : i64]) : i64
   (cond
@@ -5449,14 +5446,13 @@
     [(= role (intern-generated-symbol-role-cleanup-payload)) 5]
     [(= role (intern-generated-symbol-role-dispatch-cache)) 6]
     [(= role (intern-generated-symbol-role-dispatch-variant)) 7]
-    [(= role (intern-generated-symbol-role-nullary-enum-object)) 8]
-    [(= role (intern-generated-symbol-role-spmd-identity)) 9]
-    [(= role (intern-generated-symbol-role-spmd-package-symbol)) 10]
-    [(= role (intern-generated-symbol-role-spmd-result-uniform)) 11]
-    [(= role (intern-generated-symbol-role-spmd-result-varying)) 12]
-    [(= role (intern-generated-symbol-role-spmd-result-mask)) 13]
-    [(= role (intern-generated-symbol-role-spmd-private-helper)) 14]
-    [(= role (intern-generated-symbol-role-spmd-private-parameter)) 15]
+    [(= role (intern-generated-symbol-role-spmd-identity)) 8]
+    [(= role (intern-generated-symbol-role-spmd-package-symbol)) 9]
+    [(= role (intern-generated-symbol-role-spmd-result-uniform)) 10]
+    [(= role (intern-generated-symbol-role-spmd-result-varying)) 11]
+    [(= role (intern-generated-symbol-role-spmd-result-mask)) 12]
+    [(= role (intern-generated-symbol-role-spmd-private-helper)) 13]
+    [(= role (intern-generated-symbol-role-spmd-private-parameter)) 14]
     [else -1]))
 
 (define (intern-core-generated-role-symbol-id-from-key!

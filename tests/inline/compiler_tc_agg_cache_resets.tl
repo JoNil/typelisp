@@ -67,7 +67,7 @@
     (while (and empty (< index (array-length slots)))
       (match (& (array-ref slots index))
         [(Empty) unit]
-        [(Full _ _) (set! empty false)])
+        [(Full _ _ _) (set! empty false)])
       (set! index (+ index 1)))
     empty))
 
@@ -93,7 +93,8 @@
           (+ first (* index stride))
           (- tc_core.tc-agg-layout-cache-capacity 1))
         (+ index 1)
-        (small-layout))
+        (small-layout)
+        (tc_core.tc-ctfe-pending-alias-none))
       (set! index (+ index 1)))))
 
 (test

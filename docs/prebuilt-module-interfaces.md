@@ -39,8 +39,9 @@ linked binary. Until that GC exists an archive consumer keeps whole module
 members; the wire format above is unchanged.
 
 Distribution keeps the artifacts apart: a compact `.tli` bundle (one file per
-interface, or one stdlib bundle) beside an external sysroot archive
-`<sysroot>/lib/<target>/libstdlib.a` and its `.tlci` companion. Neither archive
+interface, or one stdlib bundle) beside the external sysroot archives
+`<sysroot>/lib/<target>/libstdlib.a` and `libstdlib-s.a` and the `.tlci`
+companion. Neither archive
 members nor `.tli` bytes are embedded in the stage0 image, so
 `scripts/check-stage0-size.sh` keeps its ledger — the 10,000,000-byte target
 rows and the 15,000,000-byte limit from
@@ -79,7 +80,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `14` and there is no compatibility reader, so a newer
+  `schema_version` is `16` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -89,7 +90,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v14 wire format
+## `.tli` v16 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -100,7 +101,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `14` |
+| `[4..8]` | `schema_version: u32` | `16` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -166,7 +167,8 @@ list<import> list<s:global_init> list<type> list<fn>
 list<value> list<macro> list<dispatch>
 list<t:Func> arena_call_types list<list<u32>> arena_call_sets
 u32 assumed_call_set
-list<list<(s:global_symbol, u8 write_flags)>> global_write_sets
+list<u32> borrowed_calls
+list<list<(s:global_symbol, u8 access)>> global_write_sets
 [blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
 
@@ -238,7 +240,7 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    bit11 `COLD`, bit12 `SPMD_SCALAR` for the ordinary active-lane call
    described in SPEC 5.15, bit13 `SPMD_LANE_SAFE` for an ordinary runtime
    TypeLisp definition with scalar lane parameters and result, a lane-safe
-   call graph and an empty global write list, bit14 `ARENA_CALLS_ANY` when
+   call graph that writes no global, bit14 `ARENA_CALLS_ANY` when
    the arena-store graph reaches the whole callable union, bit15
    `ARENA_CALLBACK` when the function's value escapes in its module, so a
    consumer makes it a callback of its parameter types' arena-store bucket
@@ -277,9 +279,11 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    `u32 arena_call_set` (`0` when the function reaches no arena-store call
    bucket by type, always under `ARENA_CALLS_ANY`; `k > 0` names row
    `k - 1` of the record's `arena_call_sets`),
-   `u32 global_write_set` (`0` when the function writes no global; `k > 0`
+   `u32 global_write_set` (`0` when the function names no global; `k > 0`
    names row `k - 1` of the record's `global_write_sets`, the globals the
-   function reaches in `TcGlobalCallEffects.graph`, where a call through a
+   function writes (`access` 1 itself, 2 through a callee) or only reads (3)
+   in `TcGlobalCallEffects.graph`; the reads leave out raw pointer
+   derivations and globals the library never writes or borrows mutably. There a call through a
    function value reaches the arena-store bucket of its signature, as a
    source check routes it, rather than every callback of the library; a
    declaration with no body here keeps the whole indirect union
@@ -348,6 +352,15 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    program, so a consumer checks its own functions and lambdas that a value
    of those buckets may be, as a check of the library's bodies in one package
    does ([#11694](https://github.com/JoNil-Botta/typelisp/issues/11694)).
+   `borrowed_calls` lists, as pairs of `u32`, the borrows of globals that the
+   library's bodies hold across a call reaching a function value: `k > 0`
+   names row `k - 1` of `global_write_sets`, the global (`access` 1: a write
+   of it conflicts; 3: a read does, the borrow being mutable), then `k > 0`
+   names row `k - 1` of `arena_call_sets`, the signatures called, or `0` any.
+   A consumer checks its own functions and lambdas of those types against
+   them, as one package does (E0222,
+   [#12551](https://github.com/JoNil/typelisp/issues/12551)). An odd count or
+   a missing row fails decoding.
    Likewise each distinct non-empty list of global writes, spawn writes or
    spawn reads is one row of `global_write_sets`, sorted by symbol, and
    summaries with the same list share it; an empty row or a summary naming a missing row fails
@@ -464,7 +477,7 @@ external summaries from packed `TliFnSummary` facts (`call_memory`,
 `call_clean`, `return_alias`, `global_writes`, `PURE`, `NEVER_RETURNS`).
 `opt-strip-available-externally!` drops all available-externally bodies and
 extern-declared globals before backend emission so out-of-line calls link
-against `libstdlib.a`.
+against the sysroot archive.
 
 A job may attach several bundles (the sysroot `stdlib.tli` plus each package
 dependency's `.tli`). Hydration walks every attached bundle in one startup
@@ -523,6 +536,16 @@ stdlib root explicitly overrides the embedded stdlib (or when disabled via
 SPMD `foreach` (in entry and non-entry modules) compile directly against
 prebuilt `stdlib.tli` + `libstdlib.a` via the `compact_ir` section.
 
+`-Os` links `libstdlib-s.a` instead. One sysroot build emits both archives from
+the program that `stdlib.tli` describes before code generation, so the
+interface and the exported symbols do not depend on the archive. Crypto modules
+keep their fixed `-O2` code: both archives hold the same object for them, and
+the sysroot build checks this. When the selected archive is missing, an
+explicit `--sysroot` is an error and automatic discovery uses the source
+stdlib. The other archive is never a substitute. A command that links a package
+graph settles this once, from the root's level, before it builds a dependency,
+so every package of the graph uses the same stdlib.
+
 ## Staged delivery and retirement conditions
 
 1. **Stage 1 — format and codec.** This document, a standalone `.tli`
@@ -530,7 +553,7 @@ prebuilt `stdlib.tli` + `libstdlib.a` via the `compact_ir` section.
    `typelisp inspect` support, and a stdlib emit/read round-trip whose
    re-emitted bytes are bit-identical; no consumer changes semantics yet.
 2. **Stage 2 — prebuilt stdlib.** Per-function section GC and
-   `<sysroot>/lib/<target>/libstdlib.a`, a `stdlib.tli` loader that typechecks
+   `<sysroot>/lib/<target>/libstdlib{,-s}.a`, a `stdlib.tli` loader that typechecks
    and lowers against the interface, and the opt2 compact-IR path; stdlib
    consumers stop loading source.
 3. **Stage 3 — packages and incrementality.** `kind "lib"` packages publish a

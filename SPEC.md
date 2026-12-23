@@ -1061,17 +1061,22 @@ and alignment. They can read, set, borrow and reflect `value` under the usual
 rules. Reading, setting, borrowing or reflecting `scale` produces E0221, even
 inside `unsafe`. Field indices retain declaration order. Field count is
 available, and indexed field queries, `offset-of` and indexing the field list
-from `type-info` check access to the selected field. A private field query in
+from `type-info` check access to the selected field. Only the body of
+`stdlib.vector.vector` may ask for the type of a private field, not its name: it
+must know whether its element is `Copy`. A private field query in
 a `make-array` length produces E0221.
 
 A struct with any opaque field reserves its constructor and all positional
 and by-name struct patterns to its defining family. This includes matching only
 public fields and implicit construction of elements in zero-initialized arrays.
+The consuming iterator of a generated vector whose elements have no cleanup may
+be zero-initialized anywhere: it is one with nothing left to yield. One whose
+elements have cleanup may not (E0209).
 These restrictions also produce E0221 inside `unsafe`. The same family and provider rules apply to
 macro expansions. To expose a by-value enum with a private representation,
-wrap the enum in a struct with one opaque field. The diagnostic names
-collection functions of the defining module, such as `len` or `push-ref!`, if it
-has them.
+wrap the enum in a struct with one opaque field. For a generated vector
+or its consuming iterator the diagnostic names the functions of its module that
+take that type, such as `len` or `into-next`.
 
 #### 3.5.5 Sealed handle types
 
@@ -1260,6 +1265,8 @@ spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
+Text that any of these builders makes a name of must be text the reader accepts
+as one symbol (section 2). Otherwise the macro call is rejected with `E0503`.
 Generated matches are still checked by the ordinary typechecker for variant
 resolution, payload arity, arm result types, and exhaustiveness after macro
 expansion.
@@ -1501,6 +1508,14 @@ keys. `type-key` strings are opaque inputs to the identity and must not be
 parsed by user programs, and direct runtime observation of identity metadata
 is rejected. Generated identities always use canonical module identities,
 never import aliases or source-relative paths.
+
+The checker knows the thread and synchronization operations and the generated
+vectors by the modules their generators declare: `stdlib.thread.generated.*`
+belongs to `thread.handle`, `stdlib.sync.channel.generated.*` to `sync.channel`,
+`stdlib.sync.mutex.generated.*` to `sync.mutex` and `stdlib.vector.generated.*`
+to `vector.vector`, to which `sort.vec` may add. A declaration in such a module
+from any other source, whether written by hand or made by another macro, is
+rejected (E0221).
 
 Each generated declaration has a stable identity: the generating macro's
 canonical module identity and name, the argument keys, and the generated item
@@ -2181,6 +2196,12 @@ through `&mut` references only, it is a *mutable view*: writing its elements
 or fields, `replace!` of its parts and lending it with `(&mut ...)` write the
 referent itself, and a view read through it, a copy of it, or a binding of a
 `match` on it (a view of the matched part) is mutable too.
+A name bound to a view, however it was bound, has no storage of its own and
+cannot be assigned: `(set! u value)` is rejected with `E0207` whatever the
+value, while a value allocated in an arena, or moved out of a box there, is not
+a view, and a `(& T)` variable can be repointed. A name whose move-only value is
+tagged with an arena's region is also rejected when the checker cannot tell
+whether the name owns that value or views it.
 A mutable view that is written holds its path exclusively while it is used, as
 a `&mut` reborrow does: using the owner, or another view of the same storage,
 before the view's last use is rejected ("cannot ... borrowed place"). A view
@@ -2511,10 +2532,9 @@ helpers are the audited boundary: they null-check the state, consult the
 trusted liveness map, and update the shared cursor before returning. Thus a
 slot made dead by extraction cannot be read through a field, generated `slots`
 accessor, `view`, alias, or ordinary `array-ref`. Ordinary live `Vec` shared and
-mutable views retain their live-prefix behavior. A future generated observer
-such as `Debug` must traverse only `[index, len)`, check the internal liveness
-entry before borrowing a value, and must not expose the raw state or a borrowed
-`Vec`.
+mutable views retain their live-prefix behavior. `into-view` borrows the items an
+`IntoIter` has yet to yield, all of them live. `Debug` prints a generated `Vec`
+or `IntoIter` as the list `view` or `into-view` returns, never its fields.
 `IntoNext` is itself cleanup-owning, so an abandoned `Item` cleans its payload,
 while abandoning the `IntoIter` drains exactly the still-live, unvisited slots
 and `Done` is a no-op.
@@ -2542,8 +2562,13 @@ cleanup scope, so early `break`, `return`, or normal exhaustion cleans
 unvisited consuming items. In a zipped loop, every cleanup-owning item acquired
 before a later iterator reports `Done` is cleaned exactly once, in reverse
 acquisition order. The same item scopes unwind on `break`, `continue`, and
-`return`; moving an item in the body transfers that responsibility and suppresses
-its loop cleanup.
+`return`; an item whose name is a call argument moves whole, which transfers that
+responsibility and suppresses its loop cleanup until a whole new value is stored
+into it. Every other move out of a cleanup-owning item, of a field, of a `match`
+payload or of the item through another form such as `begin`, must be undone by a
+store before each exit that cleans the item, as for a `with` owner (section
+4.7.2); otherwise it is rejected with E0211. An item of an owned fixed array is
+a `let` owner instead (section 4.7.1).
 
 Fixed arrays, borrowed native `Slice` and `__tl_dyn-array` values, and
 borrowed slots/len structs use built-in scalar planning instead of nominal
@@ -3870,7 +3895,8 @@ Defines a named function.
   supplies its own private harness entry.
   An executable's `main` takes no parameters: those same commands reject one
   that declares any, at the first parameter, and a program reads its arguments
-  with `arg-count` and `arg` from `stdlib.io`.
+  with `arg-count` and `arg` from `stdlib.io`. They reject any other return
+  type of `main`, including `never` and a struct around an `i64`, at that type.
 - Recursion is supported.
 - Varargs are **not** supported.
 
@@ -4035,9 +4061,10 @@ arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
 
 On Linux an exported function may allocate on any thread of the C program, with
-or without a constructor, if the program links the sysroot `libstdlib.a`. The
-thread that calls it has no current arena at first, like a new TypeLisp thread
-(`arena.current` is null), and its first allocation outside a scope makes one.
+or without a constructor, if the program links the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). The thread that calls it has no current arena at
+first, like a new TypeLisp thread (`arena.current` is null), and its first
+allocation outside a scope makes one.
 No TypeLisp code runs when a thread that C created exits, so that arena is never
 freed. `with-scratch` and `with-arena` free what their body allocated, as they
 do elsewhere. On Windows a library that allocates does not link into a C program.
@@ -4464,7 +4491,9 @@ is `(canonical-module-identity, declaration-identity)`. User TypeLisp linker
 symbols are deterministic assembler-safe encodings of both parts, with one
 special entry rule: the selected entry declaration named `main` emits the host
 entry symbol `main`, while any other declaration named `main` receives a normal
-module-prefixed TypeLisp symbol.
+module-prefixed TypeLisp symbol. Only an executable selects an entry: a `main`
+in a library (a `staticlib` package or `--no-entry` output) is such a
+declaration, for its own callers and for programs that link the library.
 
 Exact external FFI linker names are defined by `extern` metadata, not by this
 module model. `extern` declarations keep a TypeLisp declaration identity for
@@ -5641,9 +5670,9 @@ by-value read therefore never manufactures an untracked owning alias of
 mutable global storage. `extern` and raw static storage remain governed by
 their unsafe C boundary rather than this safe ordinary-global rule.
 
-While a reference derived from an ordinary global remains live, safe code
-cannot call a function that may assign, mutate, mutably borrow or take the
-address of that global. This includes transitive calls, recursion, later
+While a reference derived from a global, an `extern` value included, remains
+live, safe code cannot call a function that may assign, mutate, mutably borrow
+(a mutable subview is such a borrow) or take the address of that global. This includes transitive calls, recursion, later
 arguments, borrowed `match` scrutinees, automatic immutable borrows, and
 cleanup calls. A borrowed temporary is cleaned up after its call: ended
 call-argument loans permit cleanup, while returned references and live borrows
@@ -5653,13 +5682,18 @@ labels the original borrow. Writes only through an explicit `&mut` parameter
 retain the ordinary exclusivity rules; by-value Copy reads and calls that
 write a different global remain allowed.
 
-Direct callees use their transitive global write effects. A call through a
-function value or closure conservatively uses every function and lambda
-whose value is taken anywhere in the checked program. A package is checked
-against its own source globals. Dependency interfaces expose functions and
-types, not global places; a function with an unavailable package body also
-conservatively includes consumer callbacks. Raw `extern` calls remain the
-unsafe boundary. These rules do not change task-thread sharing (§6.5).
+Direct callees use their transitive global write and read effects. A call
+through a function value or closure conservatively uses every function and
+lambda of its type whose value is taken anywhere in the checked program.
+Package boundaries do not change the verdict. A dependency's interface names
+the globals its functions write and read, and those functions that may call a
+function value. It also names each borrow of a global that a body of the
+dependency holds across such a call, with the types called. The program that
+uses the dependency checks its own functions and lambdas of those types
+against these borrows, whether or not it calls the borrowing function. E0222
+then points at the function or lambda or, for a function of a dependency and a
+`defdispatch`, at an expression that takes its value. Raw `extern` calls remain
+the unsafe boundary. These rules do not change task-thread sharing (§6.5).
 
 **Move sites.** The checker treats these by-value positions as moves for
 move-only values and as copies for copyable values:
@@ -5831,8 +5865,9 @@ move inside the diverging branch itself is still rejected.
 An edge that leaves the scope of an owner is checked where it leaves. An active
 non-move-aware `with` owner (section 5.19) has its cleanup run on every
 `return`, `try`, `break`, and `continue` that leaves its scope, so an owner that
-such an edge finds moved is rejected with the same `cleanup owner ... moved
-before with scope exit` diagnostic as a move on the fallthrough path. An
+such an edge finds moved, whole or in part, is rejected with the same `cleanup
+owner ... moved before with scope exit` diagnostic as a move on the fallthrough
+path. An
 ordinary `let` owner of a cleanup-owning value must instead be discharged there
 (section 4.7.1). A branch that ends in a call of a `never` function leaves no
 scope normally and needs neither.
@@ -6877,6 +6912,8 @@ Semantics:
   for each integer `i` in the half-open range `[start, end)`. `start` and
   `end` are uniform `i64` expressions evaluated once before the loop; if
   `end <= start`, the loop has zero logical iterations.
+- In rank-1 `foreach`, `spmd-reduce`, and `spmd-scan`, the index and both
+  bounds have type `i64`; a body that needs another type casts the index.
 - `body` must have type `unit`; the `foreach` expression has type `unit`.
 - `replace!` is rejected in every SPMD expression context; no lane-wise
   replacement or silent scalarization is defined.
@@ -6979,6 +7016,20 @@ runtime-sized buffers, reading through `array-ref` and writing through
 - Reads may use any SPMD-safe varying `i64` index expression, including
   gather-only reads through an index array such as `xs[ix[i]]`. Each read
   performs the ordinary bounds check for the logical iteration performing it.
+- A read or store may reach an element that another iteration stores: a body
+  may gather from an array it also stores to, and a masked body may access one
+  array at several offsets. Every backend mode keeps the scalar reference's
+  result. A SIMD mode runs a body in scalar order when a gang, which performs
+  each access for all of its lanes before the next access, could reorder two
+  accesses to one element. Distinct names cannot conflict, since a stored array
+  is owned or exclusively borrowed. This rule does not order two masked stores
+  that reach one array at different offsets: overlapping ordinary writes in
+  masked branches are rejected (see Masked varying control flow). A conflicting
+  body that evaluates a lane identity or cross-lane form has no scalar order, so
+  it keeps its gangs or is rejected. One that calls an imported SPMD helper is
+  rejected, since the helper's package only provides its built specializations.
+  AVX2 and AVX-512 reject a body of several stores that reads an array when a
+  stored array has another access. Each diagnostic names both accesses.
 - The canonical destination index of a rank-1 `foreach` is the loop index or
   a simple uniform offset from it, such as `i`, `(+ base i)`, or `(- i base)`.
   Rank-2 domains use the row-major form above and `spmd-compact` the slot form
@@ -7288,6 +7339,7 @@ Masked varying control flow:
   broader masked source surface than SIMD backend modes, and a SIMD backend
   mode that does not implement a masked construct rejects it with a
   diagnostic rather than silently scalarizing (support matrix in section 8).
+  Scalar order for conflicting accesses (see Array access) is not such a gap.
 
 Explicit SPMD atomic scatter:
 
@@ -7532,6 +7584,11 @@ Cross-lane operations:
   have the value's type as their result type.
 - `spmd-broadcast`: `lane` must be a uniform `i64` source-lane slot. If
   `value` is varying, the result is varying; if uniform, it stays uniform.
+  In a `foreach` or `spmd-reduce`, SIMD backend modes accept a varying `value` only
+  when it is the array element at the loop index and `lane` is a literal or an
+  `i64` local bound outside the loop, and reject any other with a diagnostic. Store
+  a computed value in an array in one loop to broadcast it in the next, and bind a
+  computed lane before the loop. A `spmd-scan` body runs in scalar order instead.
 - `spmd-shuffle`: `lane` has type `i64` and may be uniform or varying. The
   result SPMD class follows `value`; a varying selector does not make a
   uniform `value` varying.
@@ -9116,6 +9173,14 @@ A resource-bound value may not escape its `with` scope. It cannot be returned
 as the result of the `with` form, stored into an outer binding or global, or
 captured by a closure whose lifetime outlives the scope. The resource may be
 used to compute a non-resource result before cleanup runs.
+
+A reference to storage that outlives the scope, or a view of it (section 3.9),
+may be the result; it still refers to that storage, never to a copy. The result
+may not refer to storage a cleanup can write: a global the cleanup assigns, or
+what a `(&mut T)` refers to that the cleanup takes, alone or inside a value,
+written or not, as passing it to any function does. Any other result is a value
+the body read or moved out before the cleanups run. That includes a raw read
+(section 5.20): a cleanup writing through the same pointer does not change it.
 
 ```lisp test=ignore name=with-resource-reject-escape reason="negative example for scoped resource cleanup checks"
 (defstruct Handle (id i64))
@@ -11351,7 +11416,7 @@ ordered or non-canonical execution; it is not an unsupported fallback.
 | Surface | Scalar | AVX2 | AVX-512 | Coverage / open gap |
 |---------|--------|------|---------|---------------------|
 | Contiguous `foreach` map/zip, native `Slice` and fixed-array map | Supported: reference semantics | Supported: native gangs plus protected tail | Supported: native gangs plus protected tail | SPMD differential and shape gates, including packed `i8`/`u8` multiplication and fixed-array operands |
-| Gather-only reads from dynamic buffers, Slices and fixed arrays | Supported: reference semantics | Supported: native gather with active-lane checks | Supported: native gather with active-lane checks | Gather integration, fixed-array source and benchmark gates |
+| Gather-only reads from dynamic buffers, Slices and fixed arrays | Supported: reference semantics | Supported: native gather with active-lane checks; scalar reference when the body also stores to the source | Supported: native gather with active-lane checks; scalar reference when the body also stores to the source | Gather integration, fixed-array source and benchmark gates; `tests/spmd/simd.d/c420-gather-overlap.cases` |
 | Explicit atomic scatter | Supported: ordered reference | Supported: scalarized atomic lanes | Supported: scalarized atomic lanes | Atomic-scatter fixtures; this is the specified overlap-safe path |
 | Masked varying `if`, `while`, and scalar/enum `match` | Supported: reference semantics | Supported: native masked gangs | Supported: native masked gangs | Masked-control differential and shape gates, including packed `i8`/`u8` multiplication |
 | `stdlib.math` float bitcasts, classification, `abs`/`copy-sign`, and `sqrt` (direct and masked) | Supported: reference semantics | Supported: packed in-place bitcasts, bitwise/compare classification, and `vsqrtps`/`vsqrtpd` with active-mask lane sanitization before masked/tail `sqrt` | Supported: packed in-place bitcasts, bitwise/compare classification, and `vsqrtps`/`vsqrtpd` (`{%k}{z}` in masked/tail lanes) | SSE2 also packs eligible gangs; `tests/spmd/simd.d/c278-8348.cases`, `c257-spmd-bitcast.cases`, and `c114-sqrt.cases`; cross-width `scalbn` vectorization remains tracked by `#7162`/`#7163` |
@@ -11788,10 +11853,10 @@ After every row succeeds, the compiler writes
 `coff-object` or `assembly`. An object uses reason `none`, a forced row
 uses `forced-assembly`, and an automatic no-entry row uses
 `missing-entry-symbol`. `archive` is `stdlib-archive` when lowering used
-the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`.
-Other rows use `none`. Each row is loaded, checked, lowered, and optimized
-once. A compile, assembly, or file-write error aborts the batch before it
-publishes the result plan.
+the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`
+(`libstdlib-s.a` for `-Os`). Other rows use `none`. Each row is loaded,
+checked, lowered, and optimized once. A compile, assembly, or file-write error
+aborts the batch before it publishes the result plan.
 
 A compiler built with `--cfg compile-profile` additionally writes
 `compile-batch-profile` rows to stderr at stable per-entry boundaries: entry
@@ -11859,9 +11924,10 @@ native library), `--link-search <dir>` (linker search directory), and
 `--link-arg <arg>` (raw linker argument). A library name has no path separator
 (`/`, and `\` for a Windows target); its directory goes in `--link-search`.
 Every library name, search path and raw argument, from the command line, an
-`extern` or a package, is at most 16,384 bytes without a NUL byte, and one link
-takes at most 8,192 of them and 4 MiB in all. A static library has at most 8,192
-archive members.
+`extern` or a package, is at most 16,384 bytes without a NUL byte. One link
+takes at most 2,048 link inputs and 1 MiB in all, where each input counts its
+value, the names and paths of its declaration and those of the root package. A
+static library has at most 8,192 archive members.
 
 `fmt --check` reports files that would change without writing them and
 prints each file's unified diff (three context lines) to stderr. The diff

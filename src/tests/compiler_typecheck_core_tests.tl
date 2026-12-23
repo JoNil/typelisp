@@ -1664,17 +1664,6 @@
     (set! data.accelerator-enabled enabled)
     (tc_core.tc-topenv-membership-state-data-set! membership data)))
 
-(define (tc-job-state-set-thread-name-kind-enabled!
-  [state : tc_core.TcJobState]
-  [enabled : bool]) : unit
-  (let
-    [thread-state : tc_core.TcThreadNameKindState
-      (tc_core.tc-job-state-thread-name-kind state)]
-    [data : tc_core.TcThreadNameKindStateData
-      (tc_core.tc-thread-name-kind-state-data thread-state)]
-    (set! data.accelerator-enabled enabled)
-    (tc_core.tc-thread-name-kind-state-data-set! thread-state data)))
-
 (define (tc-body-state-new-with-job-state [job-state : tc_core.TcJobState]) : tc_core.TcBodyState
   (tc_core.tc-body-state-new-with-job-state-and-source-names
     job-state
@@ -1837,7 +1826,7 @@
       false
       (match (& (array-ref slots index))
         [(Empty) true]
-        [(Full _ _) false]))))
+        [(Full _ _ _) false]))))
 
 (define (macro-prepare-test-ctx [pools : ast.AstNodePoolContext]) : tc_core.TcContext
   (tc_core.tc-context-new
@@ -8762,50 +8751,6 @@
       unit
       (io.panic "typecheck: generated Arena brand ID test failed"))))
 
-(cfg
-  test
-  (define (tc-thread-name-kind-job-owned-smoke?) : bool
-    (let
-      [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
-      [state-a : tc_core.TcThreadNameKindState
-        (tc_core.tc-job-state-thread-name-kind job-a)]
-      [state-b : tc_core.TcThreadNameKindState
-        (tc_core.tc-job-state-thread-name-kind job-b)]
-      [name-id : ci.InternId
-        (ci.intern-id-from-renderable (ci.intern "thread-kind-owned"))]
-      [a-ordinary : i64
-        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "ordinary")]
-      [b-spawn : i64
-        (tc_core.tc-thread-name-kind-owned state-b 301 401 name-id "spawn")]
-      [a-cached : i64
-        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "spawn")]
-      ;; Reusing a numeric ID under a different owner must invalidate A's entry.
-      [a-new-owner : i64
-        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
-      (tc-job-state-set-thread-name-kind-enabled! job-a false)
-      (let
-        [uncached : i64
-          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
-        [data : tc_core.TcThreadNameKindStateData
-          (tc_core.tc-thread-name-kind-state-data state-a)]
-        (and
-          (= a-ordinary 0)
-          (= b-spawn 2)
-          (= a-cached 0)
-          (= a-new-owner 2)
-          (= uncached 0)
-          (= (tc_i64_i64_map.len (& data.kinds)) 1)
-          (< (tc_i64_i64_map.capacity (& data.kinds)) (ci.intern-capacity)))))))
-
-(cfg
-  test
-  (test
-    tc-thread-name-kind-job-owned
-    (if (tc-thread-name-kind-job-owned-smoke?)
-      unit
-      (io.panic "typecheck: job-owned thread-name kind smoke failed"))))
-
 (define (tc-module-index-test-decls
   [module-id : i64]
   [target : i64]
@@ -10395,6 +10340,7 @@
         state
         (& xy)
         (& xy-paths)
+        cbi.compiler-builtin-id-fix-empty
         false)
       ;; Nested compiler work resets derived file state while a splice is
       ;; active; that boundary must not cancel the walk-owned cursor.
@@ -10426,6 +10372,7 @@
           state
           (& zs)
           (& z-paths)
+          cbi.compiler-builtin-id-fix-empty
           false)
         (let
           [flat : tc_core.MacroSegmentedProgramFlatView
@@ -10633,7 +10580,7 @@
       [complete : i64 (tc_core.tc-macro-import-index-control macro-state 6)]
       (tc_core.macro-alias-cache-build-segmented!
         state
-        tc_core.BindImportedMacros)
+        tc_core.BindImportedNames)
       (set!
         ok
         (and
@@ -10872,6 +10819,7 @@
             state
             (& delta)
             (& delta-paths)
+            cbi.compiler-builtin-id-fix-empty
             false))]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
       [split-alias-ok : bool
@@ -10890,6 +10838,7 @@
             state
             (& plain)
             (& plain-paths)
+            cbi.compiler-builtin-id-fix-empty
             false))]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
       [boundary-alias-ok : bool
@@ -11078,6 +11027,7 @@
             job
             (& delta)
             (& delta-paths)
+            cbi.compiler-builtin-id-fix-empty
             true)
           (test.assert-true
             (tc_core.macro-live-symbols-insert-decls!
@@ -11312,6 +11262,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (tc_core.macro-live-symbols-invalidate! state)
     (tc_core.macro-live-registries-invalidate! state)
@@ -11347,6 +11298,7 @@
       job
       (& import-delta)
       (& import-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11368,6 +11320,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11387,6 +11340,7 @@
       job
       (& module-delta)
       (& module-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -12018,6 +11972,7 @@
           job
           (& marker-list)
           (& marker-paths)
+          cbi.compiler-builtin-id-fix-empty
           true))
       (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
       (tc_core.macro-alias-cache-marker-finish! job patch m)
