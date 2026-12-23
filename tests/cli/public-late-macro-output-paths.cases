@@ -1,0 +1,113 @@
+# A macro that a declaration macro generates can be used before its own
+# definition. An error in its output names the file it is written in, with the
+# source line, also after a repeated import and in a module other than the entry.
+do none
+target -
+opt -
+
+case late-macro-output-error-paths
+file macros.tl
+;; Each output uses a module macro before its own definition.
+(defmacro (emit) : Decls
+  `(begin
+    (import (late) as z)
+    (defmacro (late) : Module
+      `(begin
+        (module generated.late)
+        (define (broken) : i64
+          (missing-late 1))))))
+(defmacro (emit-after-import) : Decls
+  `(begin
+    (import payload as again)
+    (import (later) as z)
+    (defmacro (later) : Module
+      `(begin
+        (module generated.later)
+        (define (broken) : i64
+          (missing-later 1))))))
+(defmacro (emit-nested-import) : Decls
+  `(begin
+    (import (late-outer) as z)
+    (defmacro (late-num) : Module (quote 42))
+    (defmacro (late-outer) : Module
+      `(begin
+        (module generated.outer)
+        (import (late-num) as q)))))
+end-file
+file payload.tl
+(define answer : i64 14)
+end-file
+file late.tl
+(import macros)
+(macros.emit)
+(define (main) : i64 (z.broken))
+end-file
+file import.tl
+(import macros)
+(import payload)
+(macros.emit-after-import)
+(define (main) : i64 (z.broken))
+end-file
+file nested.tl
+(import macros)
+(macros.emit-nested-import)
+(define (main) : i64 0)
+end-file
+file host.tl
+(module actual.host)
+(import macros)
+(macros.emit)
+(define (answer) : i64 (z.broken))
+end-file
+file module.tl
+(import host)
+(define (main) : i64 (host.answer))
+end-file
+file late.expected
+error[E0201]: typecheck: unbound name missing-late
+  --> macros.tl:9:12
+   |
+ 9 |           (missing-late 1))))))
+   |            ^
+  --> late.tl:2:1
+   |
+ 2 | (macros.emit)
+   | ^^^^^^^^^^^^ in expansion of macro `late` invoked here
+end-file
+file import.expected
+error[E0201]: typecheck: unbound name missing-later
+  --> macros.tl:18:12
+   |
+18 |           (missing-later 1))))))
+   |            ^
+  --> import.tl:3:1
+   |
+ 3 | (macros.emit-after-import)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ in expansion of macro `later` invoked here
+end-file
+file module.expected
+error[E0201]: typecheck: unbound name missing-late
+  --> macros.tl:9:12
+   |
+ 9 |           (missing-late 1))))))
+   |            ^
+  --> host.tl:3:1
+   |
+ 3 | (macros.emit)
+   | ^^^^^^^^^^^^ in expansion of macro `actual.host/late` invoked here
+end-file
+file nested.expected
+error[E0103]: parse: malformed declaration
+  --> macros.tl:26:17
+   |
+26 |         (import (late-num) as q)))))
+   |                 ^^^^^^^^^
+  --> nested.tl:2:1
+   |
+ 2 | (macros.emit-nested-import)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ in expansion of macro `late-outer` invoked here
+end-file
+step check
+sh cd "{{dir}}" && for name in late import module nested; do "{{compiler}}" check "$name.tl" 2>&1 | tr -d '\r' | diff "$name.expected" - >&2 || exit 1; done
+step build
+sh cd "{{dir}}" && for name in late import module nested; do "{{compiler}}" build "$name.tl" -o "$name{{exe}}" 2>&1 | tr -d '\r' | diff "$name.expected" - >&2 || exit 1; done

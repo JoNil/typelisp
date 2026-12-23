@@ -3048,6 +3048,143 @@
         (io.panic "typecheck: generated import state mutated peer surface")]
       [else true])))
 
+;; The last materialized row, an import, as text: what it binds, and the path,
+;; owner and provenance it is recorded under.
+(define (compiler-typecheck-smoke-import-row-text
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]) : String
+  (let
+    [last : i64 (- (ast.ast-decl-list-len decls) 1)]
+    (match (ast.ast-decl-list-ref-borrowed decls last)
+      [(Import _ (Spec kind import-path expected alias _))
+        (str_cat.str-cat
+          (match kind
+            [(Module) "module"]
+            [(ModuleAll) "all"]
+            [(ModuleItem item) (str_cat.str-cat "item:" (ci.intern-str item))]
+            [_ "other"])
+          " "
+          (match expected
+            [(Some id) (string.copy (& (ci.intern-str id)))]
+            [(No) "none"])
+          " alias="
+          (match alias
+            [(Some id) (string.int->string id)]
+            [(No) "none"])
+          " from="
+          (string.copy import-path)
+          " path="
+          (ast.ast-decl-path-list-get paths last "")
+          " owner="
+          (string.int->string (ast.ast-decl-path-list-owner-id paths last -1))
+          " provenance="
+          (string.int->string
+            (ast.ast-decl-path-list-provenance-id paths last -1)))]
+      [_ "not an import"])))
+
+;; Importing a module the program holds yields the import row alone. The row
+;; is the one the first load ends with, and names the module the file declares,
+;; with and without a surface summary. A first load keeps the module's marker,
+;; also when the module declares nothing.
+(define (compiler-typecheck-smoke-generated-repeated-import-ok?
+  [form : String]
+  [bound : String]) : bool
+  (let
+    [previous : load.CompilerLoadSessionState
+      (load.compiler-load-serial-test-session-state)]
+    [state : load.CompilerLoadSessionState
+      (load.compiler-load-session-state-new)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [roots : svec.Vec (svec.new)]
+    [cfgs : sym_i64_env.SymI64Env
+      (tc_api.typecheck-compiler-source-language-cfgs)]
+    [decl : ast.AstDecl
+      (compiler-typecheck-smoke-generated-import-decl form "repeat-import")]
+    [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+    [first : String ""]
+    [ok : bool true]
+    (compiler-typecheck-smoke-write-text
+      "target/tc_repeat_dep.tl"
+      "(define dep-value : i64 7)")
+    (compiler-typecheck-smoke-write-text
+      "target/tc_repeat_named.tl"
+      "(module actual.repeat)
+(define dep-value : i64 7)")
+    (compiler-typecheck-smoke-write-text
+      "target/tc_repeat_empty.tl"
+      ";; no declarations")
+    (load.compiler-load-session-state-use! state)
+    (for [round (iterator.range 0 3)]
+      ;; `build` typechecks without the summaries of its load.
+      (when
+        (= round 2)
+        (load.compiler-load-session-state-surface-summaries-reset! (& state)))
+      (match (tc_core.macro-materialize-generated-import-with-provenance
+        (&mut state)
+        (ast.clone-ast-decl (& decl))
+        "target/tc_repeat_entry.tl"
+        41
+        (ci.intern "<generated>")
+        "tc_repeat_entry"
+        (ci.intern "tc_repeat_entry")
+        seen
+        (& roots)
+        ""
+        cfgs
+        pools)
+        [(Ok decls paths next-seen)
+          (let
+            [count : i64 (ast.ast-decl-list-len (& decls))]
+            [text : String
+              (compiler-typecheck-smoke-import-row-text (& decls) (& paths))]
+            (if (= round 0)
+              (begin
+                (set!
+                  ok
+                  (and
+                    (>= count 3)
+                    (string.is-string-prefix-at (& text) (& bound) 0)
+                    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+                      [(Module _) true]
+                      [_ false])))
+                (set! first text))
+              (set! ok (and ok (= count 1) (string.eq first text))))
+            (set! seen next-seen))]
+        [(Err diag)
+          (io.panic (diagnostic.compiler-diagnostic-render (deref diag)))]))
+    (load.compiler-load-session-state-use! previous)
+    ok))
+
+(define (compiler-typecheck-smoke-generated-repeated-imports-ok?) : bool
+  (and
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_dep as dep)"
+      "module target.tc_repeat_dep alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_dep)"
+      "module target.tc_repeat_dep alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_dep.*)"
+      "all target.tc_repeat_dep alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_dep.dep-value as item)"
+      "item:dep-value target.tc_repeat_dep alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_named as dep)"
+      "module actual.repeat alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_named)"
+      "module actual.repeat alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_named.*)"
+      "all actual.repeat alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_named.dep-value as item)"
+      "item:dep-value actual.repeat alias=")
+    (compiler-typecheck-smoke-generated-repeated-import-ok?
+      "(import tc_repeat_empty as empty)"
+      "module target.tc_repeat_empty alias=")))
+
 (define (compiler-typecheck-request-under-peer
   [request : (tc_api.TypecheckBorrowedRequest load prefix)]) : tc_core.ResultCompilerTypecheck
   (let
@@ -5929,6 +6066,9 @@
       (compiler-typecheck-smoke-generated-provided-module-ok?)
       (io.panic
         "typecheck: generated provided dotted-module import smoke failed"))
+    (unless
+      (compiler-typecheck-smoke-generated-repeated-imports-ok?)
+      (io.panic "typecheck: generated repeated import smoke failed"))
     (unless
       (compiler-typecheck-smoke-generated-import-state-threading-ok?)
       (io.panic "typecheck: generated import state threading smoke failed"))

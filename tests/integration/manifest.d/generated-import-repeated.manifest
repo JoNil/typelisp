@@ -1,0 +1,8 @@
+# Native integration cases: generated imports of modules the program already holds, and first loads during expansion.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+generated_import_repeated|all|0,1,2|tests/integration/generated_import_repeated.tl|42|-|-|generated_import_repeated_dep.tl|-
+generated_import_repeated_empty|all|-|tests/integration/generated_import_repeated_empty.tl|42|-|-|decls_generated_import_empty.tl|-
+generated_import_stdlib_first|all|-|tests/integration/generated_import_stdlib_first.tl|42|-|-|stdlib/hash.tl|-
+generated_import_stdlib_first|all|0,2|tests/integration/generated_import_stdlib_first.tl|42|-|-|stdlib/hash.tl|stage-stdlib
+generated_import_stdlib_decls|all|-|tests/integration/generated_import_stdlib_decls.tl|42|-|-|stdlib/hash.tl stdlib/checked_size.tl|-

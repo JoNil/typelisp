@@ -288,6 +288,35 @@ while IFS='|' read -r name expected decls value; do
 done < cycles.txt
 exit $failed
 end-file
+file strings.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (typed [e : Expr]) : i64
+  (let
+    [t : Expr (comptime.expr-type e)]
+    (comptime.expr-int 1)))
+(defmacro (emit) : Decls
+  `(begin
+    (import stdlib.string)
+    (define (one) : i64 1)))
+end-file
+file string-helpers
+# Output that imports stdlib.string again gives a macro operand the bare helpers, in
+# the entry module and in another one, when the stdlib is read from source.
+failed=0
+for call in '(string-concat "a" "b")' '(string-eq "a" "b")' '(string-append "a" "b")'; do
+    printf '(import strings)\n(strings.emit)\n(define (value) : i64 (strings.typed %s))\n' "$call" > helper.tl
+    printf '(import helper)\n(define (main) : i64 (helper.value))\n' > imported.tl
+    printf '(import strings)\n(strings.emit)\n(define (main) : i64 (strings.typed %s))\n' "$call" > entry.tl
+    for program in imported.tl entry.tl; do
+        "$TYPELISP_UNDER_TEST" check --no-prebuilt-stdlib "$program" > out.txt 2>&1 && continue
+        echo "$program $call" >&2
+        cat out.txt >&2
+        failed=1
+    done
+done
+exit $failed
+end-file
 step reflection
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh reflection
 step names
@@ -296,6 +325,8 @@ step nesting
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
 step cycles
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh cycles
+step string-helpers
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh string-helpers
 step early
 sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
 step candidates

@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/integration/generated_import_repeated.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Repeated generated imports in the corpus and the live-rebuild guard.
+tests/integration/generated_import_repeated_dep.tl	stage2-compile-profile-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Dependency of the repeated generated import fixture.
+tests/cli/public-late-macro-output-paths.cases	stage2-public-tool-cli-transcripts-2	@corpus	Exact errors for macros used before their generated definition.
