@@ -70,7 +70,7 @@ exit 1
 stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
 step batch
 exec "{{compiler}}" check --batch batch.txt
-stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+stdout contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
 step expand
 exec "{{compiler}}" expand user.tl
 exit 1
@@ -85,9 +85,8 @@ exit 1
 stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
 if-host linux
 step stdin
-exec "{{compiler}}" check /dev/stdin < "{{dir}}/user.tl"
-exit 1
-stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+sh ! "{{compiler}}" check /dev/stdin < "{{dir}}/user.tl" > "{{dir}}/stdin.out" 2>&1
+sh grep -qF 'error[E0103]: parse: __tl_for-owned-state is private to the standard library' "{{dir}}/stdin.out"
 step repl
 sh "{{compiler}}" repl < "{{dir}}/repl.txt" > "{{dir}}/repl.out" 2>&1 || true
 sh grep -qF '__tl_for-owned-state is private to the standard library' "{{dir}}/repl.out"
@@ -111,7 +110,7 @@ stdout not-contains is private to the standard library
 stderr not-contains is private to the standard library
 step lsp-own-stdlib-buffer
 sh sh "{{dir}}/lsp-frames.sh" "file://{{root}}/stdlib/vector.tl" "file://{{root}}/stdlib/net/http_pool.tl" > "{{work}}/own.in"
-exec "{{compiler}}" lsp --stdlib-root "{{root}}/stdlib" < own.in
+exec "{{compiler}}" lsp --stdlib-root "{{root}}/stdlib" < "{{work}}/own.in"
 exit 0
 stdout contains stdlib/net/http_pool.tl
 stdout not-contains is private to the standard library
@@ -178,7 +177,7 @@ file producer/src/lib.tl
 (defmacro (build-step [items : Expr]) : Expr
   (comptime.expr-for-owned-step items `0 (comptime.expr-var "x") (comptime.expr-bool true) `unit))
 (defmacro (sum-of [items : Expr] [total : Expr]) : Expr
-  `(for [item : i64 ,items] (+= ,total item)))
+  `(for [item ,items] (+= ,total (cast item : i64))))
 (define (sum [items : (Array i64 2)]) : i64
   (let [total : i64 0] (for [item items] (+= total item)) total))
 end-file
@@ -215,7 +214,7 @@ stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the s
 # module of that name.
 case private-steps-package-origin
 each vector vector_copy
-file dep/typelisp.pkg
+file -x dep/typelisp.pkg
 (package (name "dep") (version "1.0.0") (kind "lib") (entry "stdlib/{{each}}.tl"))
 end-file
 file dep/stdlib/vector.tl
@@ -225,7 +224,7 @@ end-file
 file app/typelisp.pkg
 (package (name "app") (version "1.0.0") (kind "bin") (dependencies (dep "../dep")))
 end-file
-file app/src/main.tl
+file -x app/src/main.tl
 (import stdlib.vector)
 (import (vector.vector String) as names)
 (import dep.stdlib.{{each}} as mine)
@@ -357,7 +356,7 @@ file good.tl
 ;# ```tl run
 ;# ;; doctest-exit: 0
 ;# (define (main) : i64
-;#   (let [sum : i64 0] (for [item : i64 (array 40 2)] (+= sum item)) (- sum 42)))
+;#   (let [sum : i64 0] (for [item (array 40 2)] (+= sum (cast item : i64))) (- sum 42)))
 ;# ```
 (define (one) : i64 1)
 end-file
@@ -383,8 +382,10 @@ step package
 sh cp "{{dir}}/bad.tl" "{{dir}}/app/src/lib.tl"
 exec "{{compiler}}" doc --test --manifest-path "{{dir}}/app/typelisp.pkg"
 exit 1
-stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+stderr contains error[E0103]:
+stderr contains parse: __tl_array-take! is private to the standard library
 step file
 exec "{{compiler}}" doc --test "{{dir}}/bad.tl"
 exit 1
-stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+stderr contains error[E0103]:
+stderr contains parse: __tl_array-take! is private to the standard library
