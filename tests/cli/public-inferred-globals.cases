@@ -1,0 +1,174 @@
+# An un-annotated global sees its own module's imports on every route (#12280):
+# `check`, `build`, `run`, `test`, the language server, a package read from
+# source and one read from its interface agree on the verdict, the value and the
+# place of an error, in either import order.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+file defs.tl
+(defenum Choice (First i64) (Second i64))
+(define base (+ (cast 30 : i64) 0))
+(define (add [a : i64] [b : i64]) : i64 (+ a b))
+end-file
+file star.tl
+(import defs.*)
+(define by-star (add base 5))
+end-file
+file dep.tl
+(import defs as d)
+(import defs.add)
+(import defs.add as plus)
+(import defs.Second as make)
+(import star)
+(define by-alias (d.add 1 1))
+(define by-name (add by-alias 1))
+(define by-rename (plus by-name 1))
+(define variant (make 3))
+(define (payload) : i64 (match (& variant) [(d.Second n) n] [_ 0]))
+(define (total) : i64 (+ (+ by-rename star.by-star) (payload)))
+end-file
+file main.tl
+(import dep)
+(import defs)
+(cfg test (import stdlib.test))
+(define (main) : i64 (dep.total))
+(test total (test.assert-i64-eq (dep.total) 42 "total"))
+end-file
+file reversed.tl
+(import defs)
+(import star)
+(import dep)
+(define (main) : i64 (dep.total))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+text() {
+  sed 's/\\/\\\\/g; s/"/\\"/g' "$1" | awk '{ printf "%s\\n", $0 }'
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":1,\"text\":\"$(text "$2/main.tl")\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/dep.tl\",\"version\":1,\"text\":\"$(text "$2/dep.tl")\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+
+case inferred-globals-accepted
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step check
+run check "{{native-dir}}/main.tl"
+exit 0
+step check-reversed
+run check "{{native-dir}}/reversed.tl"
+exit 0
+step run
+run run "{{native-dir}}/main.tl" --opt-level 0
+exit 42
+step run-optimized
+run run "{{native-dir}}/main.tl" --opt-level 2
+exit 42
+step run-reversed
+run run "{{native-dir}}/reversed.tl" --opt-level 0
+exit 42
+step build
+run build "{{native-dir}}/main.tl" --opt-level 0 -o "{{native-dir}}/built{{exe}}"
+exit 0
+step built
+exec "{{dir}}/built{{exe}}"
+exit 42
+step test
+run test "{{native-dir}}/main.tl"
+exit 0
+step lsp
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{dir}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "uri":"{{root-uri}}/main.tl","diagnostics":[]
+stdout contains "uri":"{{root-uri}}/dep.tl","diagnostics":[]
+stdout not-contains "code":"E0
+
+case inferred-globals-rejected
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sed 's/(plus by-name 1)/(plus by-name true)/' "{{dir}}/dep.tl" > "{{dir}}/dep.new" && mv "{{dir}}/dep.new" "{{dir}}/dep.tl"
+step check
+run check "{{native-dir}}/main.tl"
+exit 1
+stderr contains error[E0206]: typecheck: call `plus` argument 2 (parameter `b`) type mismatch: expected i64, found bool
+stderr contains dep.tl:8:33
+step check-reversed
+run check "{{native-dir}}/reversed.tl"
+exit 1
+stderr contains error[E0206]
+stderr contains dep.tl:8:33
+step build
+run build "{{native-dir}}/main.tl" --opt-level 0 -o "{{native-dir}}/built{{exe}}"
+exit 1
+stderr contains error[E0206]
+stderr contains dep.tl:8:33
+step run
+run run "{{native-dir}}/main.tl"
+exit 1
+stderr contains error[E0206]
+stderr contains dep.tl:8:33
+step test
+run test "{{native-dir}}/main.tl"
+exit 1
+stderr contains error[E0206]
+stderr contains dep.tl:8:33
+step lsp
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{dir}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "uri":"{{root-uri}}/dep.tl","diagnostics":[{"range":{"start":{"line":7,"character":32}
+stdout contains "code":"E0206"
+
+case inferred-globals-package
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib))
+end-file
+file lib/src/lib.tl
+(import lib.src.dep)
+(define g (dep.total))
+(define (total) : i64 g)
+(define (add [a : i64] [b : i64]) : i64 (+ a b))
+(defmacro (make [name : Expr] [value : Expr]) : Decls
+  `(begin (define ,name (add ,value g))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib "../lib")))
+end-file
+file app/src/main.tl
+(import src.side)
+(define (main) : i64 side.made)
+end-file
+file app/src/side.tl
+(import lib.src.lib as lib)
+(import lib.src.lib.total as t)
+(import lib.src.dep.by-rename as four)
+(define seen (- (t) (+ four 38)))
+(lib.make made seen)
+end-file
+sh sed 's/(import defs/(import lib.src.defs/; s/(import star/(import lib.src.star/' "{{dir}}/dep.tl" > "{{dir}}/lib/src/dep.tl"
+sh sed 's/(import defs/(import lib.src.defs/' "{{dir}}/star.tl" > "{{dir}}/lib/src/star.tl"
+sh cp "{{dir}}/defs.tl" "{{dir}}/lib/src/defs.tl"
+step cold
+run run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 42
+step warm
+sh printf '\n' >> "{{dir}}/app/src/main.tl"
+run run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 42
+step source-stdlib
+sh rm -rf "{{dir}}/lib/target" "{{dir}}/app/target"
+run run --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 42
+step rejected
+sh sed 's/(t)/(t 1)/' "{{dir}}/app/src/side.tl" > "{{dir}}/side.new" && mv "{{dir}}/side.new" "{{dir}}/app/src/side.tl"
+run build --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0202]: typecheck: call arity mismatch: t expected 0 arguments, got 1 argument
+stderr contains side.tl:4:17

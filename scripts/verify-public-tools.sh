@@ -179,6 +179,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
                 tests/cli/public-extra-tli-macro-operands.cases \
+                tests/cli/public-inferred-globals.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \

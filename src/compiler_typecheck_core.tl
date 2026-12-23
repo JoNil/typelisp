@@ -62016,7 +62016,16 @@
       ;; one that names a later declaration waits for that build.
       (let
         [inferred? : bool (tc-decl-inferred-global? ctx decl)]
-        (when (and inferred? (tc-top-env-building? ctx)) (return (Ok env)))
+        (when
+          (and
+            inferred?
+            (!=
+              (bit-and
+                (tc-topenv-membership-mode
+                  (tc-job-state-topenv-membership (tc-context-job-state ctx)))
+                1)
+              0))
+          (return (Ok env)))
         (match (tc-top-decl-type-with-env-ref
           (tc-context-with-module-id ctx module module-id)
           env
@@ -62150,16 +62159,6 @@
     (if (string.eq message "")
       (Ok current-env)
       (Err message))))
-
-;; Whether the whole-program environment is still being built, which types
-;; inferred globals last (`tc-bind-inferred-globals`).
-(define (tc-top-env-building? [ctx : TcContext]) : bool
-  (!=
-    (bit-and
-      (tc-topenv-membership-mode
-        (tc-job-state-topenv-membership (tc-context-job-state ctx)))
-      1)
-    0))
 
 ;; Whether DECL is a global typed by its initializer.
 (define (tc-decl-inferred-global?
@@ -63543,21 +63542,16 @@
     [(Def decl-meta name _ _)
       (if (tc-module-local-name-should-bind! ctx env seen name)
         (let
-          ;; The top env typed an inferred global in its module's scope.
+          ;; The top env types an inferred global in its module's scope. One
+          ;; that has no type there yet stays unbound here.
           [ty : ast.AstType
-            (match (if (tc-decl-inferred-global? ctx decl)
-              (tc-lookup-id
+            (if (tc-decl-inferred-global? ctx decl)
+              (match (tc-lookup-id
                 env
                 (tc-module-name-id-by-id (tc-context-module-id ctx) name))
-              (ResultTcType.Err ""))
-              [(Ok typed) (tc-resolve-type ctx typed)]
-              [(Err _)
-                (when
-                  (and
-                    (tc-decl-inferred-global? ctx decl)
-                    (tc-top-env-building? ctx))
-                  (return (Ok env)))
-                (try (tc-top-decl-type-with-env-ref ctx env decl))])]
+                [(Ok typed) (tc-resolve-type ctx typed)]
+                [(Err _) (return (Ok env))])
+              (try (tc-top-decl-type-with-env-ref ctx env decl)))]
           (Ok (tc-module-view-bind-id ctx env name ty)))
         (Ok env))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _) (Extern _ name _ _ _))
