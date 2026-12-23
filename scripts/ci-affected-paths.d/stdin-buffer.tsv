@@ -1,2 +1,3 @@
 path	required	advisory	reason
 tests/cli/public-stdin.cases	stage2-public-tool-cli-transcripts-4	-	Piecewise stdin and interactive REPL prompt transcripts.
+stdlib/io_core.tl	stage2-core-ir-dependency-boundary	@stdlib	The compiler core reaches it through stdlib/io.tl, so its imports change the checked closure.
