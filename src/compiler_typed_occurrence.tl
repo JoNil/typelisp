@@ -1360,6 +1360,14 @@
             parent
             (& (array-ref store.types container).value)))])))
 
+;; The index of the binder `place` starts at.
+(define (typed-place-binder
+  [store : (& store TypedStore)]
+  [place : (& place TypedPlaceId)]) : i64
+  (match (& (array-ref store.places place.handle.index).kind)
+    [(TypedPlaceKind.Root binder) (cast binder.handle.index : i64)]
+    [(TypedPlaceKind.Projection parent _) (typed-place-binder store parent)]))
+
 (define (typed-reference-type? [type : (& type ast.AstType)]) : bool
   (match type
     [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]

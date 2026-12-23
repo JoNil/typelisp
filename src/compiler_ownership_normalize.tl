@@ -3628,12 +3628,21 @@
       (array-ref w.store.occurrences id.handle.index).type.handle.index).view
     0)
     (Ok unit)
-    (normalize-view-taken! w id place context)))
+    (let
+      [direct : i64 (normalize-direct-origin (& w.state) place)]
+      (normalize-view-taken!
+        w
+        id
+        (if (>= direct 0)
+          direct
+          (normalize-local-referent-loan (& w.state) place))
+        context))))
 
+;; The diagnostic for a move of view `id`, read through `loan` (-1 unknown).
 (define (normalize-view-taken!
   [w : (&mut w (NormalizeWalk s st l i))]
   [id : typed.TypedOccurrenceId]
-  [place : i64]
+  [loan : i64]
   [context : i64]) : NormalizeUnit
   (let
     [record (& (array-ref w.store.occurrences id.handle.index))]
@@ -3643,11 +3652,6 @@
           w.state
           (& (array-ref w.store.origins record.origin.handle.index).source)))]
     [ty (typed.TypedTypeId (normalize-handle-copy record.type.handle))]
-    [direct : i64 (normalize-direct-origin (& w.state) place)]
-    [loan : i64
-      (if (>= direct 0)
-        direct
-        (normalize-local-referent-loan (& w.state) place))]
     (Err
       (box
         (OwnershipNormalizeFailure.MoveOut
@@ -10354,6 +10358,26 @@
         [_ (array-ref store.types occurrence.type.handle.index).view])
       2)))
 
+;; The loan the binder behind part view `id` was read through, -1 unknown.
+(define (normalize-part-view-loan
+  [state : (& state NormalizeState)]
+  [store : (& store typed.TypedStore)]
+  [id : (& id typed.TypedOccurrenceId)]) : i64
+  (let
+    [binder : i64
+      (match (& (array-ref store.occurrences id.handle.index).operation)
+        [(typed.TypedOperation.Read binder) (cast binder.handle.index : i64)]
+        [(typed.TypedOperation.MovePlace place)
+          (typed.typed-place-binder store place)]
+        [_ -1])]
+    [known : i64
+      (if (< binder 0)
+        0
+        (normalize-table-ref (& state.binder-slots) binder))]
+    (if (= known 0)
+      -1
+      (normalize-place-route state (array-ref state.binders (- known 1)).place))))
+
 ;; A view reached as its part (`typed.TypedType.view` 2) has the type an owned
 ;; value of that part has, so no type tells its move out of the owner behind
 ;; it. Reject one that `node` takes: only a form that passes it on as a view
@@ -10399,8 +10423,7 @@
             (normalize-view-taken!
               w
               id
-              ;; The value has no place yet.
-              -2
+              (normalize-part-view-loan (& w.state) (& w.store) (& id))
               (match (& node.operation)
                 [(NormalizeOperation.Call _ _ _ _ _ _) 2]
                 [(NormalizeOperation.Return _) 4]
@@ -21189,7 +21212,10 @@
         (begin
           (when
             (normalize-part-view? (& w.store) (& root))
-            (try (normalize-view-taken! (&mut w) root -2 4)))
+            (let
+              [loan : i64
+                (normalize-part-view-loan (& w.state) (& w.store) (& root))]
+              (try (normalize-view-taken! (&mut w) root loan 4))))
           (normalize-in-context! (&mut w) root entry 0 false 4)))]
     [_issued : unit
       (when
