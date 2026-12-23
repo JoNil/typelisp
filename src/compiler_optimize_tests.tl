@@ -113347,6 +113347,47 @@ done:
         "operand %3 is defined as 1 x i32 but read as 1 x i64")
       "a reader sees the narrower of two definitions")))
 
+;; A private helper's parameter has no known type. A phi of one and a vector is
+;; valid whichever comes first.
+(define (opt-operand-type-helper-phi [inputs : (& str)]) : unit
+  (match (irt.func
+    (str_cat.str-cat
+      "function @h(p0=%0:i32, p1=%1:bool) -> i32 vars 5 {
+entry:
+  %2 = vector_add %0, %0 lanes 8 : i32
+  branch %1, a, b
+a:
+  jump done
+b:
+  jump done
+done:
+  %3 = phi "
+      inputs
+      " : i32
+  %4 = vector_add %3, %2 lanes 8 : i32
+  return %4
+}"))
+    [(Function name params ret vars blocks _ cold?)
+      (let
+        [func : ir.CompilerIrFunction
+          (Function
+            name
+            params
+            ret
+            vars
+            blocks
+            (SpmdPrivate (box (opt-reach-test-abi)))
+            cold?)]
+        [got : String (opt-operand-type-verdict (& func) true)]
+        (test.assert-true
+          (string.eq got "")
+          (str_cat.str-cat "phi " inputs " gave: " (& got))))]))
+
+(test
+  operand-types-of-a-helper-phi-in-either-order
+  (opt-operand-type-helper-phi "[%2, a], [%0, b]")
+  (opt-operand-type-helper-phi "[%0, a], [%2, b]"))
+
 ;; Two definitions of one variable that disagree are rejected without a reader.
 (define (opt-operand-type-clash [defs : (& str)] [want : (& str)]) : unit
   (let

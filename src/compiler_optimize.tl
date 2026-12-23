@@ -14061,7 +14061,9 @@
         (for [index (iterator.range 0 (cast inputs.len : i64))]
           (match (ir.compiler-ir-phi-input-seq-borrow inputs index)
             [(ir.CompilerIrPhiInput value _)
-              (when (< code 256) (set! code (opt-vty-copy types value code)))]))
+              (when
+                (and (< code 256) (!= code opt-vty-unjudged))
+                (set! code (opt-vty-copy types value code)))]))
         code)]
     ;; A pack makes a pair whatever its nominal type.
     [(Pack _ _ ty) (bit-or (opt-vty-of types.bases ty) 64)]
