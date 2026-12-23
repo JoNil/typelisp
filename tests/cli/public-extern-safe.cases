@@ -168,6 +168,15 @@ file codes.sh
 sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p; s/^ *--> .*bad\.tl:\([0-9]*\):.*/\1/p' "$1" | paste -d ' ' - - > "$1.codes"
 diff rejected "$1.codes"
 end-file
+# `compile` stops at the first error, so each rejected line gets a run of its own.
+file each-bad.sh
+: > tli.err
+for line in $(sed 's/.* //' rejected); do
+    awk -v line="$line" 'NR <= 4 || NR == line || /define \(main\)/ { print; next } { print "" }' src/bad.tl > use/bad.tl
+    "$1" compile use/bad.tl --extra-tli ext.tli --target "$2" -o bad.s 2>> tli.err && exit 1
+done
+exit 0
+end-file
 sh cd "{{dir}}" && mkdir use && cp src/use.tl src/bad.tl use
 step source-accept
 run compile "{{dir}}/src/use.tl" --target {{each}} -o "{{dir}}/source.s"
@@ -183,9 +192,7 @@ step interface-accept
 run compile "{{dir}}/use/use.tl" --extra-tli "{{dir}}/ext.tli" --target {{each}} -o "{{dir}}/tli.s"
 stderr empty
 step interface-reject
-exec "{{compiler}}" compile "{{dir}}/use/bad.tl" --extra-tli "{{dir}}/ext.tli" --target {{each}} -o "{{dir}}/bad.s" 2> "{{dir}}/tli.err"
-exit nonzero
-sh cd "{{dir}}" && sh codes.sh tli.err
+sh cd "{{dir}}" && sh each-bad.sh "{{compiler}}" {{each}} && sh codes.sh tli.err
 
 # One bare name is an unsafe extern in one module and an unsafe `define` in
 # another: which one a use names decides whether it may be a value.
