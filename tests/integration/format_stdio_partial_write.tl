@@ -1,6 +1,7 @@
 ;; A print whose write stops partway writes the rest once. A child prints one
 ;; line that its pipe cannot hold. While it is blocked the parent stops and
-;; continues it, which makes the kernel return the bytes written so far. Linux
+;; continues it, which makes the kernel return the bytes written so far. A print
+;; whose write fails partway exits with status 134 and writes no more. Linux
 ;; only: the manifest row is, and every raw system call is behind `cfg`.
 (import stdlib.format)
 (import stdlib.io)
@@ -132,6 +133,59 @@
         (bit-and (shr (cast (array-ref status 0) : i64) 8) 255)
         2))))
 
+;: Print into a file that may hold 10 bytes. A write that reaches the limit is
+;: cut short, and the next one fails (EFBIG). Returns only if the print does.
+(cfg
+  (not windows)
+  (define (limited-child [file : i64] [literal? : bool]) : i64
+    (let
+      [ignore : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      [limit : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      (set! (array-ref ignore 0) 1)
+      (set! (array-ref limit 0) 10)
+      (set! (array-ref limit 1) 10)
+      (unsafe
+        ;; Ignore SIGXFSZ (25), so that the write returns; set RLIMIT_FSIZE.
+        (syscall 13 25 (cast (ptr->int (__tl_array-data ignore)) : i64) 0 8)
+        (syscall 160 1 (cast (ptr->int (__tl_array-data limit)) : i64))
+        (syscall 33 file 1))
+      (if literal?
+        (io.println "0123456789abcdef")
+        (io.println "0123{}{}" 456789 "abcdef"))
+      3)))
+
+;: True when the print exits with status 134 and leaves the first 10 bytes.
+(cfg
+  (not windows)
+  (define (stops-at-error? [literal? : bool]) : bool
+    (let
+      [name : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+      [data : (__tl_dyn-array u8) (__tl_make-array u8 64)]
+      [status : (__tl_dyn-array i32) (__tl_make-array i32 1)]
+      ;; A memory file (memfd_create).
+      [file : i64
+        (unsafe
+          (syscall 319 (cast (ptr->int (__tl_array-data name)) : i64) 0))]
+      [child-id : i64
+        (unsafe
+          (syscall 57))]
+      (when (= child-id 0) (io.platform-exit (limited-child file literal?)))
+      (unsafe
+        (syscall 61 child-id (word-address (& status)) 0 0))
+      (and
+        (= (cast (array-ref status 0) : i64) (* 134 256))
+        (=
+          (unsafe
+            (syscall
+              17
+              file
+              (cast (ptr->int (__tl_array-data data)) : i64)
+              64
+              0))
+          10)
+        (= (cast (array-ref data 0) : i64) 48)
+        (= (cast (array-ref data 9) : i64) 57)))))
+
 (define (main) : i64
   (cfg
     windows
@@ -148,4 +202,6 @@
           (syscall 57))]
       (if (= child-id 0)
         (child reader writer)
-        (parent reader writer child-id)))))
+        (if (and (stops-at-error? true) (stops-at-error? false))
+          (parent reader writer child-id)
+          4)))))
