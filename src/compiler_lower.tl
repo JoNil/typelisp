@@ -7455,7 +7455,7 @@
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
   (let
     [name-id : i64 (lower-entry-name-id lower-state)]
-    (if (lower_i64_i64_map.contains? (& all-functions) name-id)
+    (if (lower_i64_i64_map.contains? all-functions name-id)
       name-id
       -1)))
 
