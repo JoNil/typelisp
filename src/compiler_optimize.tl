@@ -3277,7 +3277,7 @@
                 (when (= t label) (+= refs 1))
                 (when (= f label) (+= refs 1))]
               ;; A switch may reach any block.
-              [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) (+= refs 2)]
+              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) (+= refs 2)]
               [_ unit]))]))
     refs))
 
@@ -4349,7 +4349,7 @@
          (ir.CompilerIrInstr.Cast _ src _ _)
          (ir.CompilerIrInstr.Bitcast _ src _ _)
          (ir.CompilerIrInstr.Store _ src _)
-         (ir.CompilerIrInstr.Switch src _ _ _)
+         (ir.CompilerIrInstr.Switch src _ _ _ _)
          (ir.CompilerIrInstr.TotalEnumSwitch src _ _ _ _)
          (ir.CompilerIrInstr.TotalEnumBranch src _ _)
          (ir.CompilerIrInstr.Splat _ src _ _)
@@ -9207,7 +9207,7 @@
       (TotalEnumBranch value = =)
       (Return maybe-value)
       (TailCallIndirect value call-args ir-type)
-      (Switch value = switch-case =)
+      (Switch value = switch-case = ir-type)
       (TotalEnumSwitch value = switch-case = =)
       (VectorBinOp = binop value value = type)
       (VectorUnOp = unop value maybe-value = type)
@@ -11194,7 +11194,7 @@
                           (set!
                             end
                             (opt-cfg-row-push! (&mut edges) start end f))))]
-                    [(or (Switch _ _ cases default-label)
+                    [(or (Switch _ _ cases default-label _)
                          (TotalEnumSwitch _ _ cases default-label _))
                       (set! step-term? true)
                       (match (& (array-ref slots i))
@@ -13797,7 +13797,7 @@
             block-id
             pos
             check-dominance?)))]
-    [(Switch _ base cases _)
+    [(Switch _ base cases _ _)
       (opt-verify-two
         (& (opt-verify-switch-cases base cases))
         (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
@@ -20054,7 +20054,7 @@
     [(or (Branch _ true-label false-label)
          (TotalEnumBranch _ true-label false-label))
       (opt-label-add (opt-label-add set true-label) false-label)]
-    [(or (Switch _ _ cases default-label)
+    [(or (Switch _ _ cases default-label _)
          (TotalEnumSwitch _ _ cases default-label _))
       (opt-cfg-switch-case-successors
         (opt-label-add set default-label)
@@ -20134,7 +20134,7 @@
     [out : OptLabelSet set]
     (for [index (iterator.range 0 count)]
       (match (& (array-ref slots index))
-        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _)
+        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _ _)
              (TotalEnumSwitch _ _ _ _ _))
           (set! out (opt-cfg-instr-successors out (& (array-ref slots index))))]
         [_ unit]))
@@ -21490,7 +21490,7 @@
     [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (Syscall _ _) (TailCall _ _ _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       true]
     [_ false]))
 
@@ -22524,12 +22524,13 @@
         cond
         (opt-loop-preheaders-retarget-label true-label header preheader)
         (opt-loop-preheaders-retarget-label false-label header preheader))]
-    [(Switch index base cases default-label)
+    [(Switch index base cases default-label ty)
       (Switch
         index
         base
         (opt-loop-preheaders-retarget-switch-cases cases header preheader)
-        (opt-loop-preheaders-retarget-label default-label header preheader))]
+        (opt-loop-preheaders-retarget-label default-label header preheader)
+        ty)]
     [(TotalEnumSwitch index base cases default-label trap-label)
       (TotalEnumSwitch
         index
@@ -25818,7 +25819,7 @@
         (when
           reads?
           (match instr
-            [(or (Branch _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)
+            [(or (Branch _ _ _) (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)
                  (TotalEnumBranch _ _ _))
               (set! (array-ref hit 1) true)]
             [_ unit]))
@@ -31647,7 +31648,7 @@
           (opt-licm-branch-exit-return-shaped? blocks body else-label))
           1
           2))]
-    [(or (Switch _ _ cases default-label)
+    [(or (Switch _ _ cases default-label _)
          (TotalEnumSwitch _ _ cases default-label _))
       (if (or
         (not (opt-label-contains body default-label))
@@ -34034,7 +34035,7 @@
     [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
          (UnOp _ _ _ _) (Gep _ _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (BoundsCheck _ _ _) (Phi _ _ _) (Jump _)
-         (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       true]
     [_ false]))
@@ -36601,7 +36602,7 @@
             (and
               (> count 0)
               (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
                 [_ false])
               (opt-label-contains
                 (opt-cfg-instr-successors
@@ -49064,7 +49065,7 @@
     [(Jump target) (= target label)]
     [(Branch _ true-label false-label)
       (or (= true-label label) (= false-label label))]
-    [(Switch _ _ cases default-label)
+    [(Switch _ _ cases default-label _)
       (or
         (= default-label label)
         (opt-cfg-straighten-cases-contain? cases label))]
@@ -49198,7 +49199,8 @@
   [value : ir.CompilerIrValue]
   [base : i64]
   [cases : (& ir.CompilerIrSwitchCaseSeq)]
-  [default-label : i64]) : ir.CompilerIrInstr
+  [default-label : i64]
+  [ty : ir.CompilerIrType]) : ir.CompilerIrInstr
   (let
     [accepted : OptLabelSet (Nil)]
     [next-default : i64
@@ -49225,7 +49227,8 @@
       value
       base
       (ir.compiler-ir-switch-case-seq-of out count)
-      next-default)))
+      next-default
+      ty)))
 
 (define (opt-cfg-straighten-terminator
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -49263,7 +49266,7 @@
           [next-false : i64
             (opt-cfg-straighten-edge (&mut ctx) uses accepted flag false-label)]
           (Branch cond next-true next-false))]
-      [(Switch value base cases default-label)
+      [(Switch value base cases default-label ty)
         (opt-cfg-straighten-switch
           (&mut ctx)
           uses
@@ -49271,7 +49274,8 @@
           value
           base
           cases
-          default-label)]
+          default-label
+          ty)]
       [_ (Jump (ir.compiler-ir-label-none))])))
 
 ;; The terminator slot of `block` and a copy of its terminator; an empty block
@@ -49759,7 +49763,7 @@
             [(No) (hash.i64 20)]
             [(Some v) (hash.combine 21 (opt-bm-nonvar-hash v))])]
         [(TailCallIndirect _ _ _) (hash.i64 23)]
-        [(Switch _ base _ _) (hash.combine 24 (hash.i64 base))]
+        [(Switch _ base _ _ _) (hash.combine 24 (hash.i64 base))]
         [(TotalEnumSwitch _ base _ _ _) (hash.combine 25 (hash.i64 base))]
         [_ (hash.i64 26)])]
     [short : ir.CompilerIrShortVarUses (opt-liveness-instr-var-uses! ids instr)]
@@ -49913,12 +49917,13 @@
         (if (= t2 f2)
           (Jump t2)
           (TotalEnumBranch cond t2 f2)))]
-    [(Switch val base cases def-label)
+    [(Switch val base cases def-label ty)
       (Switch
         val
         base
         (opt-bm-retarget-switch-cases index remap cases)
-        (opt-bm-remap-label index remap def-label))]
+        (opt-bm-remap-label index remap def-label)
+        ty)]
     [(TotalEnumSwitch val base cases def-label trap-label)
       (TotalEnumSwitch
         val
@@ -51384,7 +51389,7 @@
     [(AddrOf dst src _)
       (opt-sccp-state-bind! state dst (Overdefined))
       (opt-sccp-state-bind! state src (Overdefined))]
-    [(or (Switch _ _ cases default-label)
+    [(or (Switch _ _ cases default-label _)
          (TotalEnumSwitch _ _ cases default-label _))
       (opt-sccp-state-mark-executable! state default-label)
       (for [slot (iterator.range 0 cases.len)]
@@ -53741,7 +53746,8 @@
         (Var scrutinee-var)
         min-tag
         (opt-switch-build-cases items min-tag max-tag default-label)
-        default-label))))
+        default-label
+        (ir.ir-type-pack (I64))))))
 
 (define (opt-switch-rewrite-block
   [next-frame : (&mut i64)]
@@ -54011,15 +54017,16 @@
               (when
                 (> ic 0)
                 (match (ir.compiler-ir-instr-seq-borrow instrs (- ic 1))
-                  [(or (Switch (Var _) _ _ _) (TotalEnumSwitch (Var _) _ _ _ _))
-                    (return true)]
+                  [(Switch (Var _) _ _ _ _) (return true)]
                   [_ unit])))]))])
   false)
 
 ;; Post-fixpoint pass: strip redundant narrow->64 widening Casts feeding a
-;; Switch/TotalEnumSwitch when the source is proven sign/zero-normalized in
-;; 64-bit register form. Runs after the fixpoint loop and all late sweeps so no
-;; Load can later be promoted or forwarded into a dirty narrow Mov.
+;; Switch when the source is proven sign/zero-normalized in 64-bit register
+;; form; the Switch then states the narrow type. A TotalEnumSwitch dispatches
+;; on a 64-bit enum tag, which has no such Cast. Runs after the fixpoint loop
+;; and all late sweeps so no Load can later be promoted or forwarded into a
+;; dirty narrow Mov.
 (define (opt-switch-strip-redundant-casts-final-pass
   [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
@@ -54082,8 +54089,7 @@
                                       (opt-signed-integer-type? (& to-ty))))
                                   (set! (array-ref cast-src dst) src)
                                   (set! (array-ref cast-tag dst) ftag)))]
-                            [(or (Switch (Var sv) _ _ _)
-                                 (TotalEnumSwitch (Var sv) _ _ _ _))
+                            [(Switch (Var sv) _ _ _ _)
                               (when
                                 (and (>= sv 0) (< sv frame))
                                 (+= (array-ref switch-uses sv) 1))]
@@ -54168,56 +54174,23 @@
                                           (ir.compiler-ir-instr-builder-push!
                                             (&mut ib)
                                             (ir.clone-compiler-ir-instr instr)))]
-                                      [(or (Switch (Var _) _ _ _)
-                                           (TotalEnumSwitch (Var _) _ _ _ _))
+                                      [(Switch (Var sv) base cases def-label _)
                                         (ir.compiler-ir-instr-builder-push!
                                           (&mut ib)
-                                          (match (ir.clone-compiler-ir-instr
-                                            instr)
-                                            [(Switch
-                                                (Var sv)
-                                                base
-                                                cases
-                                                def-label)
-                                              (let
-                                                [rep : i64
-                                                  (if (and
-                                                    (>= sv 0)
-                                                    (< sv frame))
-                                                    (array-ref replace-with sv)
-                                                    -1)]
-                                                (Switch
-                                                  (Var
-                                                    (if (>= rep 0)
-                                                      rep
-                                                      sv))
-                                                  base
-                                                  cases
-                                                  def-label))]
-                                            [(TotalEnumSwitch
-                                                (Var sv)
-                                                base
-                                                cases
-                                                def-label
-                                                trap-label)
-                                              (let
-                                                [rep : i64
-                                                  (if (and
-                                                    (>= sv 0)
-                                                    (< sv frame))
-                                                    (array-ref replace-with sv)
-                                                    -1)]
-                                                (TotalEnumSwitch
-                                                  (Var
-                                                    (if (>= rep 0)
-                                                      rep
-                                                      sv))
-                                                  base
-                                                  cases
-                                                  def-label
-                                                  trap-label))]
-                                            [_
-                                              (ir.clone-compiler-ir-instr instr)]))]
+                                          (if (and
+                                            (>= sv 0)
+                                            (< sv frame)
+                                            (>= (array-ref replace-with sv) 0))
+                                            (Switch
+                                              (Var (array-ref replace-with sv))
+                                              base
+                                              (ir.clone-compiler-ir-switch-case-seq
+                                                cases)
+                                              def-label
+                                              (ir.ir-type-pack
+                                                (opt-switch-tag-to-type
+                                                  (array-ref cast-tag sv))))
+                                            (ir.clone-compiler-ir-instr instr)))]
                                       [_
                                         (ir.compiler-ir-instr-builder-push!
                                           (&mut ib)
@@ -64274,7 +64247,7 @@
       [(or (Syscall _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
            (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
            (VectorShuffle _) (TailCall _ _ _) (TailCallIndirect _ _ _) (Jump _)
-           (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Switch _ _ _ _)
+           (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Switch _ _ _ _ _)
            (TotalEnumSwitch _ _ _ _ _))
         (match (& (deref table))
           [(Empty) unit]
@@ -64698,7 +64671,7 @@
               [(AddrOf _ src _)
                 (opt-function-addr-taken-scan-note! at-scan src)]
               [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-                   (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
+                   (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
                    (TotalEnumSwitch _ _ _ _ _))
                 (when (< index last) (set! mask (bit-or mask 128)))]
               [(Call _ _ _ ty)
@@ -66966,7 +66939,7 @@
             (if (= count 0)
               true
               (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
+                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
                 [_ true])))])]))
 
 ;; The counter phi's back-edge input must carry the incremented counter,
@@ -88369,7 +88342,7 @@
         [successors : OptLabelSet
           (match terminator
             [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-                 (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                 (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
               (opt-cfg-index-successors cfg label)]
             [_ (Nil)])]
         [succ-count : i64 (opt-label-count successors)]
@@ -101386,7 +101359,7 @@
                         (opt-thread-final-scalar-lit? rhs))
                       (set! flags (bit-or flags 1)))]
                   [(or (Branch (Bool _) _ _) (TotalEnumBranch (Bool _) _ _)
-                       (Switch (or (I64 _) (Bool _)) _ _ _)
+                       (Switch (or (I64 _) (Bool _)) _ _ _ _)
                        (TotalEnumSwitch (or (I64 _) (Bool _)) _ _ _ _))
                     (return 3)]
                   [(or (Branch _ t f) (TotalEnumBranch _ t f))
@@ -105595,7 +105568,7 @@
     ;; single-block path. This is what lets small loop-bearing helpers such
     ;; as a string-scan or hashmap probe inline into their hot single call
     ;; site instead of paying a call per iteration.
-    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _)
+    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _) (Return _) (TailCall _ _ _)
          (BoundsCheck _ _ _))
       (opt-inline-shape-ok)]
@@ -105687,7 +105660,7 @@
   (match instr
     [(or (Mov _ v _) (Load _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
          (UnOp _ _ v _) (Store _ v _) (Branch v _ _) (TotalEnumBranch v _ _)
-         (Word _ v _ _) (Switch v _ _ _) (TotalEnumSwitch v _ _ _ _))
+         (Word _ v _ _) (Switch v _ _ _ _) (TotalEnumSwitch v _ _ _ _))
       (opt-inline-compact-ir-value-ok? v)]
     [(or (Gep _ a b _) (StoreOwned a b _) (StorePtr a b _) (CopyBytes a b _)
          (BoundsCheck a b _) (BinOp _ _ a b _))
@@ -106759,7 +106732,7 @@
             (opt-inline-forward-label? generation source yes)
             (opt-inline-forward-label? generation source no))
           (return false))]
-      [(or (Switch _ _ cases default-label)
+      [(or (Switch _ _ cases default-label _)
            (TotalEnumSwitch _ _ cases default-label _))
         (unless
           (opt-inline-forward-label? generation source default-label)
@@ -108521,7 +108494,7 @@
                 [(or (Branch _ on-true on-false)
                      (TotalEnumBranch _ on-true on-false))
                   (!= on-true on-false)]
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
                 [_ false])))])]))
 
 ;; The header label of the smallest natural loop whose body holds `label`, or
@@ -109478,7 +109451,7 @@
                                     (bit-or
                                       (opt-inline-block-index-mask seq count t)
                                       (opt-inline-block-index-mask seq count f))))]
-                              [(or (Switch _ _ cases def)
+                              [(or (Switch _ _ cases def _)
                                    (TotalEnumSwitch _ _ cases def _))
                                 (set!
                                   reached
@@ -109678,7 +109651,7 @@
     [(TailCallIndirect _ _ _) (IndirectTailCall)]
     [(Jump target) (Jump target)]
     [(or (Branch _ yes no) (TotalEnumBranch _ yes no)) (Branch yes no)]
-    [(or (Switch _ _ cases default-label)
+    [(or (Switch _ _ cases default-label _)
          (TotalEnumSwitch _ _ cases default-label _))
       (Switch cases default-label)]
     [_ (Other)]))
@@ -110350,7 +110323,7 @@
   (match instr
     [(or (Mov _ v _) (Load _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
          (UnOp _ _ v _) (Store _ v _) (Branch v _ _) (TotalEnumBranch v _ _)
-         (Word _ v _ _) (Switch v _ _ _) (TotalEnumSwitch v _ _ _ _))
+         (Word _ v _ _) (Switch v _ _ _ _) (TotalEnumSwitch v _ _ _ _))
       (opt-inline-live-note-value! tr v pos)]
     [(or (Gep _ a b _) (StoreOwned a b _) (StorePtr a b _) (CopyBytes a b _)
          (BoundsCheck a b _) (BinOp _ _ a b _))
@@ -110700,7 +110673,7 @@
         (bit-or acc.branch-mask (opt-inline-param-bit v acc.np)))
       (opt-inline-fwd-note! acc yes)
       (opt-inline-fwd-note! acc no)]
-    [(or (Switch v _ cases def) (TotalEnumSwitch v _ cases def _))
+    [(or (Switch v _ cases def _) (TotalEnumSwitch v _ cases def _))
       (set!
         acc.branch-mask
         (bit-or acc.branch-mask (opt-inline-param-bit v acc.np)))
@@ -114906,7 +114879,7 @@
                         (< (opt-cfg-label-table-get t g) 0)
                         (< (opt-cfg-label-table-get f g) 0))
                       (return false))]
-                  [(Switch _ _ cs def)
+                  [(Switch _ _ cs def _)
                     (when (< i (- instrs.len 1)) (set! mid-term? true))
                     (unless (opt-inline-switch-known? cs def g) (return false))]
                   [(TotalEnumSwitch _ _ cs def trap)
@@ -125157,7 +125130,7 @@
       (opt-len-eq-refuse-value! ctx taint bad (& payload.callee))
       (opt-len-eq-check-args! ctx taint bad 0 false false (& payload.args))]
     [(or (UnOp _ _ src _) (Branch src _ _) (TotalEnumBranch src _ _)
-         (Switch src _ _ _) (TotalEnumSwitch src _ _ _ _) (Word _ src _ _)
+         (Switch src _ _ _ _) (TotalEnumSwitch src _ _ _ _) (Word _ src _ _)
          (Splat _ src _ _))
       (opt-len-eq-refuse-value! ctx taint bad (& src))]
     [(or (Jump _) (Alloc _ _) (AddrOf _ _ _) (EntryArgc _) (EntryArgv _)

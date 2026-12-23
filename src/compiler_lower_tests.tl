@@ -6054,6 +6054,7 @@
   (ScalarSelect)
   (Select)
   (StorePtr)
+  (TagWord)
   (TailMask)
   (TotalEnumBranch)
   (U64Mov)
@@ -6094,6 +6095,10 @@
     [(ScalarSelect) (lower-test-instr-scalar-select-count instr)]
     [(Select) (lower-test-instr-select-count instr)]
     [(StorePtr) (lower-test-instr-store-ptr-count instr)]
+    [(TagWord)
+      (match instr
+        [(Word _ _ 0 _) 1]
+        [_ 0])]
     [(TailMask) (lower-test-instr-tail-mask-count instr)]
     [(TotalEnumBranch) (lower-test-instr-total-enum-branch-count instr)]
     [(U64Mov) (lower-test-instr-u64-mov-count instr)]
@@ -8747,6 +8752,39 @@
         (= (lower-test-function-binop-op-count functions "score" Eq) 1)
         (= (lower-test-function-call-count functions "score" "tl_oob_abort") 0))]
     [_ false]))
+
+(define (compiler-lower-condition-branch-source) : String
+  "(define (value [a : bool] [b : bool] [c : bool]) : i64
+  (let
+    [x : i64 (if (if a (if b true (not c)) false) 1 2)]
+    (+ x 1)))
+(define (tail [a : bool] [b : bool] [c : bool]) : i64
+  (if (if (not a) true (if b c (not c))) 1 2))
+(define (constant [a : bool]) : i64 (if (if a true true) 1 2))
+(define (never [a : bool] [b : bool]) : i64
+  (if (if a (if b true (return 7)) false) 1 2))")
+
+;; `and` and `or` are spelled as the `if` they expand to: this route has no
+;; prelude. Each part of a condition is one branch: only `value`'s own result
+;; needs a phi, and `not` and the constant arms compute nothing.
+(test
+  compiler-lower-condition-branch-shape
+  (test.assert-true
+    (match (lower-test-functions
+      (lower.lower-compiler-source (compiler-lower-condition-branch-source)))
+      [(Some functions)
+        (and
+          (= (lower-test-count functions "value" (Branch)) 3)
+          (= (lower-test-function-phi-count functions "value") 1)
+          (= (lower-test-count functions "tail" (Branch)) 4)
+          (= (lower-test-function-phi-count functions "tail") 0)
+          ;; Equal constant arms keep the targets of every branch distinct.
+          (= (lower-test-count functions "constant" (Branch)) 2)
+          (= (lower-test-function-phi-count functions "constant") 0)
+          (= (lower-test-count functions "never" (Branch)) 2)
+          (= (lower-test-count functions "never" (Return)) 3))]
+      [_ false])
+    "each part of a condition must branch to its target"))
 
 (define (compiler-lower-total-enum-provenance-shape-ok?) : bool
   (match (lower-test-functions
@@ -24536,6 +24574,84 @@
       (tc_core.tc-checked-let-binding-facts-finish! facts))
     (unsafe
       (ast.ast-node-pool-context-install! active))))
+
+;; Whether a lane mask operation in BLOCKS reads a splatted value. A splat
+;; holds lanes of its element type, never a mask.
+(define (lower-test-blocks-splat-mask?
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
+  (let
+    [splats : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+    [found? : bool false]
+    (for [pass (iterator.range 0 2)]
+      (for [b (iterator.range 0 (array-length blocks))]
+        (match (& (array-ref blocks b))
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Splat dst _ _ _)
+                  (lower_i64_i64_map.insert-ref! (&mut splats) dst 1)]
+                [(MaskBinOp _ _ (Var lhs) (Var rhs) _)
+                  (when
+                    (and
+                      (= pass 1)
+                      (or
+                        (lower_i64_i64_map.contains? (& splats) lhs)
+                        (lower_i64_i64_map.contains? (& splats) rhs)))
+                    (set! found? true))]
+                [_ unit]))])))
+    found?))
+
+;; An operand's definition has the class and at least the width its instruction
+;; states (#12444).
+(test
+  compiler-lower-operand-types-match-definitions
+  (match (lower-test-functions
+    (lower.lower-compiler-source
+      "(defstruct Fields (a i32) (b bool) (c bool))
+(define (pack [a : i32] [b : bool] [c : bool]) : Fields (Fields a b c))
+(defenum Pair (A i64) (B i64))
+(defenum Outer (None) (One Pair))
+(define (nested [o : Outer]) : i64 (match o [(One (A x)) x] [_ 0]))
+(define (main) : i64 0)"))
+    [(Some functions)
+      (test.assert-i64-eq
+        (lower-test-count functions "pack" (Cast))
+        2
+        "each bool field widens from bool")
+      (test.assert-i64-eq
+        (lower-test-function-binop-op-count functions "pack" BitAnd)
+        1
+        "only the integer field is masked")
+      (test.assert-i64-eq
+        (lower-test-count functions "nested" (TagWord))
+        1
+        "a nested pattern tests the tag word of a two-word enum")]
+    [(No) (test.assert-true false "packing and nested pattern lowers")])
+  (let
+    [modes : (Array lower.CompilerLowerMode 3)
+      (array
+        (lower.CompilerLowerMode.Sse2)
+        (lower.CompilerLowerMode.Avx2)
+        (lower.CompilerLowerMode.Avx512))]
+    (for [index (iterator.range 0 3)]
+      (match (lower-test-functions
+        (lower.lower-compiler-source-with-mode
+          "(defenum Choice (Add i64) (Scale i64) (Flip i64))
+(define (fill [items : (& items (__tl_dyn-array Choice))] [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (let [choice : Choice (array-ref items i)]
+      (set! (array-ref out i) (match choice [(Add x) (+ x i)] [(Scale x) (* x i)] [(Flip x) (- i x)])))))
+(define (main) : i64 0)"
+          (array-ref modes index)))
+        [(Some functions)
+          (match (lower-test-function-seq-find functions "fill")
+            [(Some (Function _ _ _ _ blocks _ _))
+              (test.assert-false
+                (lower-test-blocks-splat-mask?
+                  (ir.compiler-ir-block-list-view blocks))
+                "a lane condition becomes a mask through a compare")]
+            [(No) (test.assert-true false "enum match function exists")])]
+        [(No) (test.assert-true false "varying enum match lowers")]))))
 
 (test
   compiler-lower-vector-loop-select-and-sse2-scalar-tail

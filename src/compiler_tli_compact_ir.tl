@@ -884,7 +884,10 @@
         (tli-ir-enc-value! tables interns st whole-externs v)
         idx
         (tli-compact-type-from-ast pools interns ty))]
-    [(ir.CompilerIrInstr.Switch v def-lbl cases disc-bytes)
+    [(ir.CompilerIrInstr.Switch v def-lbl cases disc-bytes ty)
+      ;; The wire form has no index type: a decoded Switch dispatches on i64.
+      ;; Only the optimizer states another, after bodies are encoded.
+      (unless (ir.ir-type-i64-or-u64? ty) (set! st.ok? false))
       (let
         [n : i64 (ir.compiler-ir-switch-case-seq-count cases)]
         [out : (__tl_dyn-array tli.TliCompactSwitchCase)
@@ -2223,7 +2226,8 @@
           (tli-compact-dec-value v)
           (tli-compact-dec-label def)
           (ir.compiler-ir-switch-case-seq-of slots n)
-          b))]
+          b
+          (ir.ir-type-pack (I64))))]
     [(tli.TliCompactInstr.TotalEnumSwitch v def cases b trap)
       (let
         [n : i64 (array-length cases)]
