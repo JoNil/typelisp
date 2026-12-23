@@ -24992,8 +24992,9 @@
         (= (lower.lower-state-pattern-place state -1) 0)
         (= (lower.lower-state-storage-raw-view-kind state 0) 0)
         (= (lower.lower-state-storage-raw-view-kind state -1) 0)
-        (= (lower.lower-state-home-pin-count state 0) 0)
-        (= (lower.lower-state-home-pin-count state -1) 0)
+        (= (lower.lower-state-home-pin-mark state) 0)
+        (not (lower.lower-state-home-pinned? state 0))
+        (not (lower.lower-state-home-pinned? state -1))
         (= (lower.lower-state-storage-lent state 0) 0)
         (= (lower.lower-state-storage-lent state -1) 0))
       "absent and negative var lookups return default values")
@@ -25091,7 +25092,7 @@
           (if (= (% v 2) 0)
             2
             1)))
-      (lower.lower-state-home-pin-set! state v (+ v 1))
+      (lower.lower-state-home-pin! state (+ v 100))
       (lower.lower-state-storage-root-name-note! state v (+ v 100)))
     (test.assert-true
       (and
@@ -25107,7 +25108,6 @@
             (__tl-project-field (__tl-box-place data) storage-root-names))
           64))
       "sequential writes past 32 vars grow capacity geometrically to 64")
-    (lower.lower-state-home-pin-set! state 10 0)
     (let
       [all-ok : bool true]
       (for [v (iterator.range 1 36)]
@@ -25116,25 +25116,40 @@
             (if (= (% v 2) 0)
               2
               1)]
-          [expected-pin : i64
-            (if (= v 10)
-              0
-              (+ v 1))]
           (unless
             (and
               (= (lower.lower-state-pattern-place state v) expected-pp)
               (= (lower.lower-state-view-place? state v) (= expected-pp 2))
-              (= (lower.lower-state-home-pin-count state v) expected-pin)
-              (= (lower.lower-state-home-pinned? state v) (> expected-pin 0))
+              (lower.lower-state-home-pinned? state (+ v 100))
               (= (lower.lower-state-storage-root-name state v) (+ v 100)))
             (set! all-ok false))))
       (test.assert-true
         (and
           all-ok
           (= (lower.lower-state-pattern-place state 36) 0)
-          (= (lower.lower-state-home-pin-count state 36) 0)
+          (not (lower.lower-state-home-pinned? state 36))
           (= (lower.lower-state-storage-root-name state 36) -1))
-        "all 35 entries survive geometric growth and untouched slots stay default"))))
+        "all 35 entries survive geometric growth and untouched slots stay default"))
+    ;; A nested store releases only the pins taken since its own mark.
+    (lower.lower-state-home-pin-release! state 0)
+    (lower.lower-state-home-pin! state 0)
+    (let
+      [mark : i64 (lower.lower-state-home-pin-mark state)]
+      (lower.lower-state-home-pin! state 0)
+      (lower.lower-state-home-pin! state 7)
+      (lower.lower-state-home-pin! state -1)
+      (test.assert-true
+        (and
+          (= (lower.lower-state-home-pin-mark state) 3)
+          (lower.lower-state-home-pinned? state 7)
+          (not (lower.lower-state-home-pinned? state -1)))
+        "a pin of no local is not recorded")
+      (lower.lower-state-home-pin-release! state mark)
+      (test.assert-true
+        (and
+          (lower.lower-state-home-pinned? state 0)
+          (not (lower.lower-state-home-pinned? state 7)))
+        "releasing a nested store keeps the enclosing store's pins"))))
 
 (test
   compiler-lower-while-and-array-slot-store-linear-state

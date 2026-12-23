@@ -1,0 +1,4 @@
+# A store's index may assign the variable its place is in (#12580).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+array_store_index_assign|all|0,1,2|tests/integration/array_store_index_assign.tl|42|-|-|stdlib/io.tl stdlib/string.tl stdlib/test.tl stdlib/vector.tl|-
+array_store_index_assign_shorter|all|0,1,2|tests/integration/array_store_index_assign.tl|134|-|1|stdlib/io.tl stdlib/string.tl stdlib/test.tl stdlib/vector.tl|expected-stderr:tl: $SRC:408:9: array index out of bounds: index=2 length=1\n

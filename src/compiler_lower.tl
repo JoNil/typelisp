@@ -2428,9 +2428,11 @@
   (storage-root-lent (__tl_dyn-array i64))
   ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
   (storage-raw-views (__tl_dyn-array i64))
-  ;; Binding var -> how many store places captured into its home are pending
-  ;; while their values are lowered (`lower-state-home-pinned?`).
+  ;; The binding vars whose homes the pending store places point into, in
+  ;; capture order: the first `pinned-home-count` entries
+  ;; (`lower-state-home-pinned?`).
   (pinned-homes (__tl_dyn-array i64))
+  (pinned-home-count i64)
   (spmd-sites LowerMaybeSpmdSites)
   (serialized-index i64)
   (serialized-width i64)
@@ -2585,6 +2587,7 @@
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
+          0
           (No)
           -1
           1
@@ -14932,45 +14935,54 @@
       v
       k)))
 
-;; Pinned store-place bindings write in place while their RHS lowers (SPEC 5.10).
-(define (lower-state-home-pin-count [s : LowerState] [v : i64]) : i64
-  (let
-    [d (lower-state-box s)]
-    (lower-state-dense-get
-      (& (__tl-project-field (__tl-box-place d) pinned-homes))
-      v)))
+;; A store place captured in a local points into that local's home, which must
+;; stay the local's storage until the store resolves its address (SPEC 5.10): an
+;; index or the value may assign the whole local. The capture pins the binding
+;; (`lower-capture-store-place`) and the store that began it releases every pin
+;; taken since its mark. Assigning a pinned local copies into its home.
+(define (lower-state-home-pin-mark [s : LowerState]) : i64
+  (__tl-project-field (__tl-box-place (lower-state-box s)) pinned-home-count))
 
-(define (lower-state-home-pin-set! [s : LowerState] [v : i64] [c : i64]) : unit
+(define (lower-state-home-pin! [s : LowerState] [v : i64]) : unit
+  (when
+    (>= v 0)
+    (let
+      [d (lower-state-box s)]
+      [count : i64 (lower-state-home-pin-mark s)]
+      (lower-state-dense-set!
+        (&mut (__tl-project-field (__tl-box-place d) pinned-homes))
+        count
+        v)
+      (__tl-project-set-field (__tl-box-place d) pinned-home-count (+ count 1)))))
+
+(define (lower-state-home-pin-release! [s : LowerState] [mark : i64]) : unit
   (let
     [d (lower-state-box s)]
-    (lower-state-dense-set!
-      (&mut (__tl-project-field (__tl-box-place d) pinned-homes))
-      v
-      c)))
+    (__tl-project-set-field (__tl-box-place d) pinned-home-count mark)))
+
+;; Lower `body`, a store or borrow of a captured place, and release the pins its
+;; captures took.
+(defmacro (lower-releasing-home-pins [state : Expr] [body : Expr]) : Expr
+  `(let
+    [pinning : LowerState ,state]
+    [mark : i64 (lower-state-home-pin-mark pinning)]
+    [lowered ,body]
+    (lower-state-home-pin-release! pinning mark)
+    lowered))
 
 (define (lower-state-home-pinned? [state : LowerState] [var-id : i64]) : bool
-  (> (lower-state-home-pin-count state var-id) 0))
-
-;; The local binding at the root of a store receiver's projections, as the move
-;; checker roots them, or -1.
-(define (lower-store-receiver-home-var
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [receiver : (& ast.AstExpr)]) : i64
-  (match (tc_core.tc-move-root-projection-var-id
-    (tc_core.tc-context-expr-bases ctx)
-    receiver)
-    [(Some name)
-      (let
-        [id : i64
-          (sym_i64_env.sym-i64-lookup-id-or
-            env
-            name
-            (csym.compiler-symbols-missing-handle))]
-        (if (csym.compiler-symbols-handle-found? id)
-          id
-          -1))]
-    [(No) -1]))
+  (let
+    [d (lower-state-box state)]
+    [index : i64 (- (lower-state-home-pin-mark state) 1)]
+    (while (and
+      (>= index 0)
+      (!=
+        (lower-state-dense-get
+          (& (__tl-project-field (__tl-box-place d) pinned-homes))
+          index)
+        var-id))
+      (-= index 1))
+    (>= index 0)))
 
 (define (lower-state-storage-raw-view-kind [s : LowerState] [v : i64]) : i64
   (let
@@ -21259,6 +21271,26 @@
                 origin
                 "lower: field projection borrow requires struct place"))])])))
 
+;; Whether `id` is a tuple stored in a field, tuple slot or array element.
+(define (lower-projected-tuple-place?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx id)]
+    [uview (ast.ast-expr-unspan-view (& expr))]
+    (and
+      (match (ast.ast-expr-unspan-view-ref (& uview))
+        [(or (StructGet _ _) (TupleRef _ _) (ArrayRef _ _)) true]
+        [_ false])
+      (match (lower-expr-result-type-or-check-id scope state id)
+        [(Ok ty)
+          (match (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type scope.ctx ty))
+            [(Tuple _) true]
+            [_ false])]
+        [(Err _) false]))))
+
 (define (lower-borrow-tuple-field-address
   [scope : LowerExprScope]
   [state : LowerState]
@@ -21266,7 +21298,18 @@
   [index : i64]
   [origin : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (try (lower-expr-id scope state tuple-expr-id))
+  (match (try
+    (if (and
+      (match (& result-ty)
+        [(MutRef _ _) true]
+        [_ false])
+      (lower-projected-tuple-place? scope state tuple-expr-id))
+      ;; Address the tuple as a store does: reading its value first would leave
+      ;; an array index to select an element of the array it replaced.
+      (lower-releasing-home-pins
+        state
+        (lower-mutable-place-address scope state tuple-expr-id origin))
+      (lower-expr-id scope state tuple-expr-id)))
     [(Expr tuple-state tuple-value tuple-ty)
       (match (try
         (lower-tuple-receiver-elem-info
@@ -21295,6 +21338,31 @@
   [origin : i64]
   [source : (& ir.CompilerMaybeSourceLocation)]
   [result-ty : ast.AstType]) : ResultLowerExpr
+  (match (& result-ty)
+    [(MutRef _ _)
+      (match (try
+        (lower-releasing-home-pins
+          state
+          (lower-captured-array-element-address
+            scope
+            state
+            arr-id
+            index-id
+            origin)))
+        [(LowerExpr.Expr addressed elem-ptr elem-type)
+          (return
+            (Ok
+              (lower-borrow-place-slot-reference
+                scope.ctx
+                (lower-state-record-latest-bounds-check
+                  addressed
+                  "bounds_ok"
+                  source)
+                elem-ptr
+                (& elem-type)
+                result-ty
+                false)))])]
+    [_ unit])
   (match (lower-expr-result-type-or-check-id scope state arr-id)
     [(Ok arr-ty)
       ;; A reference-valued iterator field is already an address of its array
@@ -33888,15 +33956,17 @@
     [(StructGet receiver-box field)
       (lower-field-get scope state receiver-box field expr-ty)]
     [(StructSet receiver-box field value-box)
-      (lower-struct-set
-        scope
+      (lower-releasing-home-pins
         state
-        receiver-box
-        (tc_core.tc-context-expr-get scope.ctx receiver-box)
-        field
-        (tc_core.tc-context-expr-get scope.ctx value-box)
-        value-box
-        origin)]
+        (lower-struct-set
+          scope
+          state
+          receiver-box
+          (tc_core.tc-context-expr-get scope.ctx receiver-box)
+          field
+          (tc_core.tc-context-expr-get scope.ctx value-box)
+          value-box
+          origin))]
     [(FixedMakeArray _ _) (lower-fixed-make-array scope.ctx state expr-ty)]
     [(or (MakeArray elem-ty-id len-box) (MakeArrayUninit elem-ty-id len-box))
       (lower-make-array
@@ -33913,20 +33983,26 @@
     [(ArrayRef arr-box index-box)
       (lower-array-ref scope state arr-box index-box)]
     [(ArraySet arr-box index-box value-box)
-      (lower-array-set scope state arr-box index-box value-box)]
+      (lower-releasing-home-pins
+        state
+        (lower-array-set scope state arr-box index-box value-box))]
     [(ArrayTake arr-box live-box index-box)
       (lower-array-take scope state arr-box live-box index-box expr-ty)]
     [(Replace place-box replacement-box)
-      (lower-replace
-        scope
+      (lower-releasing-home-pins
         state
-        place-box
-        (lower-context-expr-get scope.ctx place-box)
-        replacement-box
-        expr-ty
-        origin)]
+        (lower-replace
+          scope
+          state
+          place-box
+          (lower-context-expr-get scope.ctx place-box)
+          replacement-box
+          expr-ty
+          origin))]
     [(ArrayPush arr-box value-box)
-      (lower-array-push scope state arr-box value-box origin)]
+      (lower-releasing-home-pins
+        state
+        (lower-array-push scope state arr-box value-box origin))]
     [(Tuple values) (lower-tuple scope state values expr-ty origin)]
     [(TupleRef tuple-expr-box index)
       (lower-tuple-ref scope state tuple-expr-box index expr-ty)]
@@ -40796,7 +40872,8 @@
   (match destination
     [(FixedAddress address) (Ok (Expr state address (U64)))]
     [(Place (box deferred))
-      (Ok (lower-store-place-address ctx state deferred.place deferred.origin))]))
+      (Ok
+        (lower-store-place-address ctx state (& deferred.place) deferred.origin))]))
 
 (define (lower-direct-store-target?
   [ctx : tc_core.TcContext]
@@ -44029,7 +44106,15 @@
   ;; can address it with the typed element GEP the backend folds into scaled
   ;; addressing instead of a separately computed byte offset.
   (element? bool)
-  (pending LowerPendingBounds))
+  (pending LowerPendingBounds)
+  ;; The dynamic element that stores this place's array descriptor, if any.
+  ;; `base` is then unset: an index or the value may move that element, so the
+  ;; store resolves it first.
+  (holder LowerDescriptorHolder))
+
+(defenum LowerDescriptorHolder
+  (None)
+  (Some (Box LowerStorePlace)))
 
 (defenum ResultLowerStorePlace
   (:must-use)
@@ -44047,7 +44132,8 @@
       (ir.CompilerIrValue.I64 0)
       (ast.AstType.Never)
       false
-      (LowerPendingBounds.None))))
+      (LowerPendingBounds.None)
+      (LowerDescriptorHolder.None))))
 
 (define (lower-store-place-fixed-direct
   [state : LowerState]
@@ -44063,7 +44149,8 @@
       (ir.CompilerIrValue.I64 0)
       ty
       false
-      (LowerPendingBounds.None))))
+      (LowerPendingBounds.None)
+      (LowerDescriptorHolder.None))))
 
 (define (lower-store-place-fixed
   [state : LowerState]
@@ -44110,23 +44197,36 @@
 (define (lower-store-place-fixed-address
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [place : LowerStorePlace]) : LowerExpr
+  [place : (& place LowerStorePlace)]
+  [index : ir.CompilerIrValue]) : LowerExpr
   (if (and
     (not place.element?)
     (match (& place.offset)
       [(ir.CompilerIrValue.I64 0) true]
       [_ false]))
-    (LowerExpr.Expr state place.base place.ty)
+    (LowerExpr.Expr state (deref (& place.base)) (deref (& place.ty)))
     (match (if place.element?
-      (lower-emit-elem-addr-gep
-        ctx
+      (lower-emit-elem-addr-gep ctx state (& place.base) (& index) (& place.ty))
+      (lower-emit-gep
         state
         (& place.base)
-        (& place.index)
-        (& place.ty))
-      (lower-emit-gep state place.base place.offset (& (ast.AstType.U8))))
+        (deref (& place.offset))
+        (& (ast.AstType.U8))))
       [(LowerExpr.Expr addressed pointer _)
-        (LowerExpr.Expr addressed pointer place.ty)])))
+        (LowerExpr.Expr addressed pointer (deref (& place.ty)))])))
+
+;; The address of a dynamic place's array descriptor. A descriptor stored in
+;; another dynamic element is found in that element's current buffer.
+(define (lower-store-place-descriptor
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [place : (& place LowerStorePlace)]
+  [origin : i64]) : LowerExpr
+  (match (& place.holder)
+    [(LowerDescriptorHolder.None)
+      (LowerExpr.Expr state (deref (& place.base)) (ast.AstType.U64))]
+    [(LowerDescriptorHolder.Some holder)
+      (lower-store-place-address ctx state (& (deref holder)) origin)]))
 
 ;; Checks a dynamic place's element against its descriptor's current length:
 ;; the 64-bit index as captured while its check is pending, else the normalized
@@ -44137,10 +44237,11 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [place : (& place LowerStorePlace)]
+  [descriptor : ir.CompilerIrValue]
   [origin : i64]) : LowerState
   (match (lower-emit-gep
     state
-    (& place.base)
+    descriptor
     (ir.CompilerIrValue.I64 1)
     (& (ast.AstType.I64)))
     [(LowerExpr.Expr length-addressed length-ptr _)
@@ -44159,26 +44260,41 @@
 (define (lower-store-place-dynamic-address
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [place : LowerStorePlace]
+  [place : (& place LowerStorePlace)]
+  [index : ir.CompilerIrValue]
   [origin : i64]) : LowerExpr
-  (match (lower-emit-gep
-    (lower-store-place-dynamic-check ctx state (& place) origin)
-    (& place.base)
-    (ir.CompilerIrValue.I64 0)
-    (& (ast.AstType.I64)))
-    [(LowerExpr.Expr buffer-addressed buffer-ptr _)
-      (match (lower-emit-load buffer-addressed buffer-ptr (& (ast.AstType.U64)))
-        [(LowerExpr.Expr resolved buffer _)
-          (match (if place.element?
-            (lower-emit-elem-addr-gep
-              ctx
-              resolved
-              buffer
-              place.index
-              (& place.ty))
-            (lower-emit-gep resolved buffer place.offset (& (ast.AstType.U8))))
-            [(LowerExpr.Expr addressed pointer _)
-              (LowerExpr.Expr addressed pointer place.ty)])])]))
+  (match (lower-store-place-descriptor ctx state place origin)
+    [(LowerExpr.Expr rooted descriptor _)
+      (match (lower-emit-gep
+        (lower-store-place-dynamic-check
+          ctx
+          rooted
+          place
+          (deref (& descriptor))
+          origin)
+        descriptor
+        (ir.CompilerIrValue.I64 0)
+        (& (ast.AstType.I64)))
+        [(LowerExpr.Expr buffer-addressed buffer-ptr _)
+          (match (lower-emit-load
+            buffer-addressed
+            buffer-ptr
+            (& (ast.AstType.U64)))
+            [(LowerExpr.Expr resolved buffer _)
+              (match (if place.element?
+                (lower-emit-elem-addr-gep
+                  ctx
+                  resolved
+                  buffer
+                  index
+                  (& place.ty))
+                (lower-emit-gep
+                  resolved
+                  buffer
+                  (deref (& place.offset))
+                  (& (ast.AstType.U8))))
+                [(LowerExpr.Expr addressed pointer _)
+                  (LowerExpr.Expr addressed pointer (deref (& place.ty)))])])])]))
 
 (define (lower-store-place-pending? [place : (& place LowerStorePlace)]) : bool
   (match (& place.pending)
@@ -44204,9 +44320,9 @@
 (define (lower-store-place-address
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [place : LowerStorePlace]
+  [place : (& place LowerStorePlace)]
   [origin : i64]) : LowerExpr
-  (match (lower-store-place-element-index state (& place))
+  (match (lower-store-place-element-index state place)
     [(LowerExpr.Expr indexed index _)
       (let
         [checked : LowerState
@@ -44217,19 +44333,7 @@
                 (lower-emit-bounds-check indexed bound length)
                 origin)]
             [_ indexed])]
-        (lower-store-place-resolve-address
-          ctx
-          checked
-          (LowerStorePlace
-            place.dynamic?
-            place.dynamic-when
-            place.base
-            index
-            place.offset
-            place.ty
-            place.element?
-            place.pending)
-          origin))]))
+        (lower-store-place-resolve-address ctx checked place index origin))]))
 
 ;; Runs the bounds check `place` owes now, before the value: an element step
 ;; into it, an indirection or a branch join reads the selected element, so it
@@ -44250,7 +44354,14 @@
             (lower-emit-bounds-check state bound length)
             origin)]
         [(LowerPendingBounds.Current _ _)
-          (lower-store-place-dynamic-check ctx state (& place) origin)])]
+          (match (lower-store-place-descriptor ctx state (& place) origin)
+            [(LowerExpr.Expr rooted descriptor _)
+              (lower-store-place-dynamic-check
+                ctx
+                rooted
+                (& place)
+                descriptor
+                origin)])])]
     (lower-store-place-materialize ctx checked place))
     [(ResultLowerStorePlace.Ok checked settled)
       (ResultLowerStorePlace.Ok
@@ -44263,19 +44374,37 @@
           settled.offset
           settled.ty
           settled.element?
-          (LowerPendingBounds.None)))]
+          (LowerPendingBounds.None)
+          settled.holder))]
+    [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
+
+;; Settles the place a branch arm publishes to its join, which takes one
+;; descriptor address: checks its element and resolves its descriptor now.
+(define (lower-store-place-settle
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [place : LowerStorePlace]
+  [origin : i64]) : ResultLowerStorePlace
+  (match (lower-store-place-check-now ctx state place origin)
+    [(ResultLowerStorePlace.Ok checked settled)
+      (match (lower-store-place-descriptor ctx checked (& settled) origin)
+        [(LowerExpr.Expr rooted descriptor _)
+          (set! settled.base descriptor)
+          (set! settled.holder (LowerDescriptorHolder.None))
+          (ResultLowerStorePlace.Ok rooted settled)])]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 (define (lower-store-place-resolve-address
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [place : LowerStorePlace]
+  [place : (& place LowerStorePlace)]
+  [index : ir.CompilerIrValue]
   [origin : i64]) : LowerExpr
   (if (not place.dynamic?)
-    (lower-store-place-fixed-address ctx state place)
+    (lower-store-place-fixed-address ctx state place index)
     (match (& place.dynamic-when)
       [(ir.CompilerIrValue.Bool true)
-        (lower-store-place-dynamic-address ctx state place origin)]
+        (lower-store-place-dynamic-address ctx state place index origin)]
       [_
         ;; Mixed fixed/dynamic branches merge captured metadata before the RHS.
         ;; Do not read a fixed pointer as a descriptor on its inactive route.
@@ -44291,11 +44420,12 @@
                         (lower-state-emit
                           s3
                           (ir.CompilerIrInstr.Branch
-                            place.dynamic-when
+                            (deref (& place.dynamic-when))
                             dynamic-label
                             fixed-label))
                         dynamic-label)
                       place
+                      index
                       origin)
                       [(LowerExpr.Expr dynamic-state dynamic-pointer _)
                         (let
@@ -44308,7 +44438,8 @@
                                 dynamic-state
                                 (ir.CompilerIrInstr.Jump merge-label))
                               fixed-label)
-                            place)
+                            place
+                            index)
                             [(LowerExpr.Expr fixed-state fixed-pointer _)
                               (let
                                 [fixed-end : i64
@@ -44325,7 +44456,28 @@
                                   fixed-end
                                   (& (ast.AstType.U64)))
                                   [(LowerExpr.Expr merged pointer _)
-                                    (LowerExpr.Expr merged pointer place.ty)]))]))])])])])])))
+                                    (LowerExpr.Expr
+                                      merged
+                                      pointer
+                                      (deref (& place.ty)))]))]))])])])])])))
+
+;; A second owner of `place`: a store that cannot build its value in place
+;; resolves the place after evaluating the value instead.
+(define (lower-store-place-copy [place : (& place LowerStorePlace)]) : LowerStorePlace
+  (LowerStorePlace
+    place.dynamic?
+    (deref (& place.dynamic-when))
+    (deref (& place.base))
+    (deref (& place.index))
+    (deref (& place.offset))
+    (deref (& place.ty))
+    place.element?
+    (deref (& place.pending))
+    (match (& place.holder)
+      [(LowerDescriptorHolder.None) (LowerDescriptorHolder.None)]
+      [(LowerDescriptorHolder.Some holder)
+        (LowerDescriptorHolder.Some
+          (box (lower-store-place-copy (& (deref holder)))))])))
 
 ;; An element place defers its byte offset (`index * sizeof(ty)`) so a direct
 ;; store can use scaled addressing without a dead multiply. Every consumer that
@@ -44356,7 +44508,8 @@
                 offset
                 place.ty
                 false
-                place.pending))])])))
+                place.pending
+                place.holder))])])))
 
 ;; Two constant offsets add to a constant: a field path below a fixed root
 ;; keeps a constant GEP displacement instead of `gep base, (add 0, k)`. The
@@ -44412,7 +44565,8 @@
               total
               ty
               false
-              base-place.pending))])]
+              base-place.pending
+              base-place.holder))])]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 ;; A fixed-array element selected directly at a non-dynamic root: the element
@@ -44435,7 +44589,8 @@
         (ir.CompilerIrValue.I64 0)
         (deref ty)
         true
-        (LowerPendingBounds.None))]
+        (LowerPendingBounds.None)
+        (LowerDescriptorHolder.None))]
     (if (and
       (not place.element?)
       (not place.dynamic?)
@@ -44456,7 +44611,7 @@
   [place : LowerStorePlace]
   [inner : i64]
   [origin : i64]) : ResultLowerStorePlace
-  (match (lower-store-place-address ctx state place origin)
+  (match (lower-store-place-address ctx state (& place) origin)
     [(LowerExpr.Expr address-state address ty)
       (match (lower-emit-load address-state address (& ty))
         [(LowerExpr.Expr loaded pointer _)
@@ -44588,7 +44743,7 @@
   [origin : i64]) : ResultLowerStorePlace
   (match (lower-resolve-strip-region-borrowed ctx (& place.ty))
     [(ast.AstType.MutRef _ inner)
-      (match (lower-store-place-address ctx state place origin)
+      (match (lower-store-place-address ctx state (& place) origin)
         [(LowerExpr.Expr addressed address ty)
           (match (lower-emit-load addressed address (& ty))
             [(LowerExpr.Expr loaded pointer _)
@@ -44669,12 +44824,14 @@
                       [(ResultLowerStorePlace.Ok checked place)
                         (if (lower-never-type? (& place.ty))
                           (ResultLowerStorePlace.Ok checked place)
-                          (match (lower-store-place-address
+                          (match (lower-store-place-dynamic-element
                             scope.ctx
                             checked
                             place
+                            (tc_core.tc-type-without-regions
+                              (tc_core.tc-context-type-get scope.ctx elem))
                             origin)
-                            [(LowerExpr.Expr addressed descriptor _)
+                            [(ResultLowerStorePlace.Ok addressed element)
                               (match (try
                                 (lower-store-index
                                   scope
@@ -44687,22 +44844,12 @@
                                     raw-idx
                                     raw-ty)
                                     [(LowerExpr.Expr widened idx idx-ty)
-                                      (ResultLowerStorePlace.Ok
-                                        widened
-                                        (LowerStorePlace
-                                          true
-                                          (ir.CompilerIrValue.Bool true)
-                                          descriptor
-                                          (ir.CompilerIrValue.I64 0)
-                                          (ir.CompilerIrValue.I64 0)
-                                          (tc_core.tc-type-without-regions
-                                            (tc_core.tc-context-type-get
-                                              scope.ctx
-                                              elem))
-                                          true
-                                          (LowerPendingBounds.Current
-                                            idx
-                                            idx-ty)))])])]))]
+                                      (set!
+                                        element.pending
+                                        (LowerPendingBounds.Current idx idx-ty))
+                                      (ResultLowerStorePlace.Ok widened element)])])]
+                            [(ResultLowerStorePlace.Err error)
+                              (ResultLowerStorePlace.Err error)]))]
                       [(ResultLowerStorePlace.Err error)
                         (ResultLowerStorePlace.Err error)])]
                   [(ResultLowerStorePlace.Err error)
@@ -44775,6 +44922,37 @@
     [(tc_core.ResultTcType.Err error)
       (ResultLowerStorePlace.Err (lower-err-at-id scope.ctx arr-id error))]))
 
+;; An element of the dynamic array whose descriptor is at `place`; the caller
+;; adds its index and the check it owes. A descriptor at a fixed address is
+;; addressed now. One stored in another dynamic element is found again at the
+;; store, since an index or the value may move that element (SPEC 5.10).
+(define (lower-store-place-dynamic-element
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [place : LowerStorePlace]
+  [elem-ty : ast.AstType]
+  [origin : i64]) : ResultLowerStorePlace
+  (let
+    [element : LowerStorePlace
+      (LowerStorePlace
+        true
+        (ir.CompilerIrValue.Bool true)
+        (ir.CompilerIrValue.I64 0)
+        (ir.CompilerIrValue.I64 0)
+        (ir.CompilerIrValue.I64 0)
+        elem-ty
+        true
+        (LowerPendingBounds.None)
+        (LowerDescriptorHolder.None))]
+    (if place.dynamic?
+      (begin
+        (set! element.holder (LowerDescriptorHolder.Some (box place)))
+        (ResultLowerStorePlace.Ok state element))
+      (match (lower-store-place-address ctx state (& place) origin)
+        [(LowerExpr.Expr addressed descriptor _)
+          (set! element.base descriptor)
+          (ResultLowerStorePlace.Ok addressed element)]))))
+
 (define (lower-capture-array-element-store-place
   [scope : LowerExprScope]
   [state : LowerState]
@@ -44833,7 +45011,8 @@
                     element.offset
                     element.ty
                     element.element?
-                    (LowerPendingBounds.Check unsigned-index length)))]
+                    (LowerPendingBounds.Check unsigned-index length)
+                    element.holder))]
               [(ResultLowerStorePlace.Err error)
                 (ResultLowerStorePlace.Err error)])])])))
 
@@ -44880,7 +45059,8 @@
                           (ir.CompilerIrValue.I64 0)
                           (ast.AstType.Never)
                           false
-                          (LowerPendingBounds.None))
+                          (LowerPendingBounds.None)
+                          (LowerDescriptorHolder.None))
                         idx
                         idx-ty
                         length
@@ -44952,7 +45132,8 @@
                       ;; Branches may select different element types or
                       ;; projections; keep the byte offset after a merge.
                       false
-                      (LowerPendingBounds.None)))])])])]))
+                      (LowerPendingBounds.None)
+                      (LowerDescriptorHolder.None)))])])])]))
 
 (define (lower-capture-store-if-branches
   [scope : LowerExprScope]
@@ -44967,7 +45148,7 @@
   (match (lower-capture-store-place scope state left-id origin)
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]
     [(ResultLowerStorePlace.Ok left-captured left-element)
-      (match (lower-store-place-check-now
+      (match (lower-store-place-settle
         scope.ctx
         left-captured
         left-element
@@ -44990,7 +45171,7 @@
               [(ResultLowerStorePlace.Err error)
                 (ResultLowerStorePlace.Err error)]
               [(ResultLowerStorePlace.Ok right-captured right-element)
-                (match (lower-store-place-check-now
+                (match (lower-store-place-settle
                   scope.ctx
                   right-captured
                   right-element
@@ -45100,7 +45281,7 @@
   [element : LowerStorePlace]
   [vars : LowerPlaceVars]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-store-place-check-now ctx captured element origin)
+  (match (lower-store-place-settle ctx captured element origin)
     [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]
     [(ResultLowerStorePlace.Ok state place)
       (if (lower-never-type? (& place.ty))
@@ -45215,7 +45396,8 @@
                             (ir.CompilerIrValue.Var offset)
                             ty
                             false
-                            (LowerPendingBounds.None))))])])])])]))
+                            (LowerPendingBounds.None)
+                            (LowerDescriptorHolder.None))))])])])])]))
 
 ;; Value-producing receivers (literal/call/escape/try) own the storage returned
 ;; by their evaluation. Unlike a projection of a live descriptor, that home
@@ -45381,6 +45563,12 @@
                   [(Ok var-ty)
                     (lower-borrow-place-value-reference? scope.ctx var-ty)]
                   [_ false]))]
+            (lower-state-home-pin!
+              state
+              (sym_i64_env.sym-i64-lookup-id-or
+                scope.env
+                name
+                (csym.compiler-symbols-missing-handle)))
             (match (try (lower-mutable-var-address-id scope state name origin))
               [(LowerExpr.Expr addressed address ty)
                 (if inline-global?
@@ -45434,6 +45622,28 @@
                 (tc_core.tc-type-without-regions elem-ty))])]
         [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
     [(Err message) (Err (lower-err-at-id scope.ctx arr-id message))]))
+
+;; The address of a mutable array element that nothing but its own index can
+;; move before it is used: a `&mut` borrow or `replace!`. It is captured as a
+;; store's place is, so an index that assigns the array selects the element of
+;; the array it assigned.
+(define (lower-captured-array-element-address
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [arr-id : i64]
+  [index-id : i64]
+  [origin : i64]) : ResultLowerExpr
+  (match (lower-capture-array-store-place
+    scope
+    state
+    arr-id
+    index-id
+    origin
+    index-id)
+    [(ResultLowerStorePlace.Ok captured place)
+      (ResultLowerExpr.Ok
+        (lower-store-place-address scope.ctx captured (& place) origin))]
+    [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))
 
 (define (lower-mutable-place-address
   [scope : LowerExprScope]
@@ -45524,13 +45734,22 @@
                 index
                 origin)]))]
       [(ArrayRef arr-box index-box)
-        (lower-mutable-array-element-address
-          scope
-          state
-          arr-box
-          index-box
-          origin
-          source)]
+        (match (try
+          (lower-captured-array-element-address
+            scope
+            state
+            arr-box
+            index-box
+            origin))
+          [(LowerExpr.Expr addressed address ty)
+            (ResultLowerExpr.Ok
+              (LowerExpr.Expr
+                (lower-state-record-latest-bounds-check
+                  addressed
+                  "bounds_ok"
+                  source)
+                address
+                ty))])]
       [(or (BoxGet box-box) (BoxTake box-box))
         (match (lower-expr-result-type-or-check-id scope state box-box)
           [(Ok box-ty)
@@ -45637,7 +45856,7 @@
           (match (lower-store-place-address
             store.scope.ctx
             evaluated
-            place
+            (& place)
             origin)
             [(Expr s ptr ty)
               (Ok
@@ -45668,7 +45887,8 @@
             sc
             state
             (LowerStoreDestination.Place
-              (box (LowerDeferredStore place origin)))
+              (box
+                (LowerDeferredStore (lower-store-place-copy (& place)) origin)))
             value
             place.ty)
           (LowerMaybeDirectStore.No))
@@ -45682,7 +45902,7 @@
             (& (lower-resolve-strip-region-borrowed sc.ctx (& place.ty)))))
         (lower-store-rhs-before-address store state place value-id origin)]
       [else
-        (match (lower-store-place-address sc.ctx state place origin)
+        (match (lower-store-place-address sc.ctx state (& place) origin)
           [(Expr addressed pointer ty)
             (lower-store-expr-into-address-result
               store
@@ -46142,37 +46362,6 @@
                       rhs-mark)]
                   (Ok (Expr stored-state old-value result-ty)))])]))]))
 
-;; Stores `value` into `place`, captured from `receiver` before the value runs.
-;; The receiver's binding stays pinned to the home `place` points into until
-;; the store lands (`lower-state-home-pinned?`).
-(define (lower-store-expr-into-receiver-place-result
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [place : LowerStorePlace]
-  [receiver : (& ast.AstExpr)]
-  [value : (& ast.AstExpr)]
-  [value-id : i64]
-  [origin : i64]
-  [array-slot? : bool]) : ResultLowerExpr
-  (let
-    [raw-dst? : bool (lower-raw-deref-place? scope state receiver true)]
-    [home : i64 (lower-store-receiver-home-var scope.ctx scope.env receiver)]
-    [pins : i64 (lower-state-home-pin-count state home)]
-    (lower-state-home-pin-set! state home (+ pins 1))
-    (match (try
-      (lower-store-expr-into-place-result
-        scope
-        state
-        place
-        value
-        value-id
-        origin
-        array-slot?
-        raw-dst?))
-      [(LowerExpr.Expr stored stored-value stored-ty)
-        (lower-state-home-pin-set! stored home pins)
-        (ResultLowerExpr.Ok (LowerExpr.Expr stored stored-value stored-ty))])))
-
 (define (lower-store-projected-result
   [scope : LowerExprScope]
   [state : LowerState]
@@ -46182,15 +46371,15 @@
   [value-id : i64]
   [origin : i64]) : ResultLowerExpr
   (match (try
-    (lower-store-expr-into-receiver-place-result
+    (lower-store-expr-into-place-result
       scope
       state
       place
-      (& receiver)
       value
       value-id
       origin
-      false))
+      false
+      (lower-raw-deref-place? scope state (& receiver) true)))
     [(LowerExpr.Expr stored _ _)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr stored ir.CompilerIrValue.Unit (ast.AstType.Unit)))]))
@@ -46312,7 +46501,8 @@
                 (ir.CompilerIrValue.I64 0)
                 ty
                 false
-                (LowerPendingBounds.None))
+                (LowerPendingBounds.None)
+                (LowerDescriptorHolder.None))
               origin)])]
       [_
         (ResultLowerStorePlace.Err
@@ -46493,15 +46683,19 @@
     index-box
     value-box)
     [(ResultLowerStorePlace.Ok captured place)
-      (lower-store-expr-into-receiver-place-result
+      (lower-store-expr-into-place-result
         scope
         captured
         place
-        (& (tc_core.tc-context-expr-get scope.ctx arr-box))
         (& (tc_core.tc-context-expr-get scope.ctx value-box))
         value-box
         index-box
-        true)]
+        true
+        (lower-raw-deref-place?
+          scope
+          captured
+          (& (tc_core.tc-context-expr-get scope.ctx arr-box))
+          true))]
     [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))
 
 ;; Copy old dynamic-array elements into a freshly allocated buffer. The loop is
@@ -46913,7 +47107,7 @@
                                 (match (lower-store-place-address
                                   scope.ctx
                                   value-state
-                                  place
+                                  (& place)
                                   origin)
                                   [(Expr addr-state place-ptr _)
                                     (Ok
