@@ -52,6 +52,7 @@
         (SpecializeMustUseDecision "SpecValueBinding" false)
         (SpecializeMustUseDecision "SpecTypeBinding" false)
         (SpecializeMustUseDecision "SpecHeldFailure" false)
+        (SpecializeMustUseDecision "SpecShadowIndex" false)
         (SpecializeMustUseDecision "SpecBinderScope" false))]
     [seen (__tl_make-array bool (array-length expected))]
     [source (byte_buf.to-string (io.read-file "src/compiler_specialize.tl"))]

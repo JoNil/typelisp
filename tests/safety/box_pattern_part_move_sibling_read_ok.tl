@@ -6,5 +6,5 @@
     (match b
       [(box (tuple c _)) (+ (deref c) (deref (tuple-ref (deref b) 1)))])))
 
-(define (main) : i32
-  (g))
+(define (main) : i64
+  (cast (g) : i64))

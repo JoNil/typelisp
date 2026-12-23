@@ -1,9 +1,9 @@
 ;; IT-1 runtime coverage: the `intern-hash-words` shape -- TWO sequential loops
 ;; over ONE slice of one container, an eight-offset word loader followed by a
-;; single-byte tail, with the word loader out of line. The tail loop is a
-;; variable-base family against a container length, so its guard is the
-;; two-unsigned-compare normal form `start <=u v.len && count <=u v.len -
-;; start` that `opt-bce-version-range-normal-guard` emits.
+;; single-byte tail, with the word loader out of line. The tail loop indexes
+;; from a variable base against a container length, so a guard for it has to
+;; decide `start <=u v.len && count <=u v.len - start` without wrapping.
+;;
 ;;
 ;; What must hold is that whatever clone the guard selects computes the same
 ;; answer as the checked one, at every optimization level, for every span the

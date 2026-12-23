@@ -15167,8 +15167,8 @@ entry:
 
 (test
   mir-fixed-zero-fill-linux-and-win64
-  ;; The loops that sum an array keep their bounds check while bce_version is
-  ;; off, so the program defines the abort helper the check calls.
+  ;; The loops that sum an array keep a bounds check, so the program defines the
+  ;; abort helper the check calls.
   (let
     [src
       "(define (die [code : i64]) : never

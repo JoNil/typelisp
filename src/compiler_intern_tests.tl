@@ -1753,7 +1753,7 @@
     [enum-boundary-a : i64
       (ci.intern-compat-state-generated-role-symbol-id
         (&mut state-a)
-        (ci.intern-generated-symbol-role-nullary-enum-object)
+        (ci.intern-generated-symbol-role-dispatch-variant)
         enum-boundary-a-components)]
     [enum-boundary-b-left : i64
       (ci.intern-compat-state-intern (&mut state-a) "A")]
@@ -1767,7 +1767,7 @@
     [enum-boundary-b : i64
       (ci.intern-compat-state-generated-role-symbol-id
         (&mut state-a)
-        (ci.intern-generated-symbol-role-nullary-enum-object)
+        (ci.intern-generated-symbol-role-dispatch-variant)
         enum-boundary-b-components)]
     [ok : bool true]
     (set!
@@ -1791,7 +1791,7 @@
             state-a
             source-collision-a
             (ci.intern-generated-symbol-role-lambda)))
-        ;; Both recipes render as `__enum_obj_A_B_C`; component boundaries stay
+        ;; Both recipes would render as `A_B_C`; component boundaries stay
         ;; structural so they cannot silently alias before the output boundary.
         (not (= enum-boundary-a enum-boundary-b))
         (=
