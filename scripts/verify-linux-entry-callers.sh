@@ -23,7 +23,7 @@ awk -F '|' '$1 == "arena_poison_stale_array_trap" && $2 == "linux" && $5 == 139 
 
 for entry_spec in ci-verify:1 verify-integration:1 verify-codegen-cases:1 \
         verify-doc-site:1 \
-        verify-spmd-runtime-dispatch:1 run-optimization-benchmarks:1; do
+        verify-spmd-runtime-dispatch:1; do
     entry_script=${entry_spec%:*}
     entry_index=${entry_spec##*:}
     entry_fixture="$entry_work/$entry_script-$entry_index.sh"
@@ -69,9 +69,9 @@ EOF
     cat >> "$entry_fixture" <<'EOF'
 entry_caller() {
     asm="$entry_case/input.s" _asm="$entry_case/input.s" ASM="$entry_case/input.s"
-    CV_ASM="$asm" _tl_asm="$asm"
-    obj=fixture.o _obj=fixture.o OBJ=fixture.o _tl_obj=fixture.o
-    bin=fixture _bin=fixture BIN=fixture _tl_bin=fixture program=fixture
+    CV_ASM="$asm"
+    obj=fixture.o _obj=fixture.o OBJ=fixture.o
+    bin=fixture _bin=fixture BIN=fixture program=fixture
     CV_DIR="$entry_case" case_dir="$entry_case" probe_dir="$entry_case"
     build_stdout="$entry_case/build.out" build_stderr="$entry_case/build.err"
     _out="$build_stdout" _err="$build_stderr" out="$build_stdout" err="$build_stderr"
@@ -95,9 +95,8 @@ EOF
         copying {
             print
             if ($0 ~ /(^|[[:space:]])ld[[:space:]]/) linked=1
-            if (linked && ((script == "run-optimization-benchmarks" && $0 !~ /\\$/) ||
-                (script == "verify-codegen-cases" && /cc_require_step "GNU ld"/) ||
-                (script != "run-optimization-benchmarks" && script != "verify-codegen-cases" && /^[[:space:]]*fi$/))) {
+            if (linked && ((script == "verify-codegen-cases" && /cc_require_step "GNU ld"/) ||
+                (script != "verify-codegen-cases" && /^[[:space:]]*fi$/))) {
                 complete=1; exit
             }
         }
@@ -144,10 +143,7 @@ EOF
             case "$entry_control" in
                 first-error | second-error) entry_want=2 ;;
                 tool-status) entry_want=23 ;;
-                link-error)
-                    entry_want=1
-                    [ "$entry_script" != run-optimization-benchmarks ] || entry_want=29
-                    ;;
+                link-error) entry_want=1 ;;
             esac
             export entry_case entry_control entry_expected
             TYPELISP_CI_TIMING=$entry_timing
@@ -205,6 +201,6 @@ EOF
         done
     done
 done
-[ "$(wc -l < "$entry_work/results.tsv")" -eq 85 ]
-echo "Linux entry caller self-test passed (6 shell callers, 84 status/trace/timing controls; $entry_work)"
+[ "$(wc -l < "$entry_work/results.tsv")" -eq 71 ]
+echo "Linux entry caller self-test passed (5 shell callers, 70 status/trace/timing controls; $entry_work)"
 sh "$ROOT/scripts/verify-linux-entry-transcripts.sh" "$entry_work/transcripts"

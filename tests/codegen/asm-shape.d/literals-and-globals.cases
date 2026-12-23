@@ -44,7 +44,7 @@ args --cfg closed-executable-image --no-entry
 target linux-x86_64
 opt 2
 assemble
-in fn main
+in fn _tl_private_literal_address_main
 match ^[[:space:]]+leaq \.L_tl_str_
 not-match ^[[:space:]]+movl \$\.L_tl_str_
 

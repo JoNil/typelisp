@@ -14541,19 +14541,18 @@
                 (lower-test-decl-list-defines? kept "main")
                 (not (lower-test-decl-list-defines? kept "ctfe-runtime-helper"))))])])))
 
-(define (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?) : bool
+;; A payload-free variant is its inline tag: an enum defines no data that a
+;; second object with the same instance could define again (#12564).
+(define (compiler-lower-enum-defines-no-global-ok?) : bool
   (match (lower.lower-compiler-source
-    "(import stdlib.comptime)
-(define (main) : i64 0)")
+    "(defenum Shape (Nothing) (Circle i64))
+(define (area [s : Shape]) : i64 (match s [(Nothing) 0] [(Circle r) r]))
+(define (main) : i64 (area (Shape.Nothing)))")
     [(Ok program _ lower-owner)
       (let
         [ok : bool
           (match program
-            [(Program globals _ _ _authority)
-              (not
-                (lower-test-global-list-has-name?
-                  globals
-                  "__enum_obj_stdlib.comptime/Pattern_Wildcard"))])]
+            [(Program globals _ _ _authority) (= globals.len 0)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
@@ -17949,7 +17948,7 @@
     (compiler-lower-stdlib-comptime-runtime-dce-ok?)
     (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?)
     (compiler-lower-stdlib-comptime-type-prune-keeps-types-ok?)
-    (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?)
+    (compiler-lower-enum-defines-no-global-ok?)
     (compiler-lower-unsafe-ast-dce-ok?)))
 
 (test
@@ -20772,6 +20771,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -20816,6 +20816,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -23885,6 +23886,7 @@
     (__tl_make-array tli.TliType 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
     -1
+    (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (tli.tli-template-payload-empty)))
 

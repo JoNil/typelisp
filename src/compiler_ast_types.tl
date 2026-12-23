@@ -5748,6 +5748,13 @@
     [(or (Slice _) (Bytes)) true]
     [_ false]))
 
+;; May an executable's `main` return `ty`? The entry code reads one word, or
+;; nothing.
+(define (ast-type-entry-result? [ty : (& AstType)]) : bool
+  (match ty
+    [(or (I64) (Unit)) true]
+    [_ false]))
+
 ;; `ast-type-fat-referent?` for the referent node `inner` of the type pool at
 ;; `type-segment-bases`, peeling Region wrappers.
 (define (ast-type-segment-bases-fat-referent?
