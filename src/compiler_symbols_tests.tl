@@ -2681,6 +2681,82 @@
               [(Err message) (io.panic message)]))])]
     [(Err message) (io.panic message)]))
 
+;; Only the row that a flat generated import leaves makes the target's items count
+;; as the importer's own: a plain, renamed, `.*` or selected import does not.
+(define (compiler-symbols-flat-import-check!) : unit
+  (match (parser.parse-ast-source
+    "(module target)
+(define (made) : i64 42)
+(module plain)
+(import target)
+(module renamed)
+(import target as t)
+(module star)
+(import target.*)
+(module picked)
+(import target)
+(module flat)
+(import target)")
+    [(Ok (Program decls-box))
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        [target : i64 (ci.intern "target")]
+        [made : i64 (ci.intern "made")]
+        [row : (-> ast.AstImportKind i64 ast.AstDecl)
+          (lambda ([kind : ast.AstImportKind] [alias : i64]) : ast.AstDecl
+            (Import
+              (ast.AstDeclMeta.Runtime 0)
+              (Spec
+                kind
+                "target"
+                (Some (ci.intern "target"))
+                (Some alias)
+                (box (ast.ast-source-span 1 1 1 2)))))]
+        (set!
+          (array-ref decls.slots (+ decls.offset 9))
+          (row (ModuleItem made) made))
+        (set!
+          (array-ref decls.slots (+ decls.offset 11))
+          (row (Module) cbi.compiler-builtin-id-fix-empty))
+        (match (csym.compiler-symbols-insert-decls
+          (csym.compiler-symbols-empty)
+          (& decls)
+          (& (ast.ast-decl-path-list-new))
+          (csym.compiler-symbol-root-module-id))
+          [(Ok symbols)
+            (let
+              [flat? : (-> (& csym.CompilerSymbols) String bool)
+                (lambda ([table : (& csym.CompilerSymbols)] [importer : String]) : bool
+                  (csym.compiler-symbols-flat-import?
+                    table
+                    (ci.intern importer)
+                    (ci.intern "target")))]
+              [owner : (-> (& csym.CompilerSymbols) String i64)
+                (lambda ([table : (& csym.CompilerSymbols)] [importer : String]) : i64
+                  (let
+                    [id : i64 (ci.intern importer)]
+                    (csym.compiler-symbols-item-owner
+                      table
+                      (csym.compiler-symbols-item-handle
+                        table
+                        id
+                        (ci.intern "made"))
+                      id)))]
+              (unless
+                (and
+                  (flat? (& symbols) "flat")
+                  (not (flat? (& symbols) "plain"))
+                  (not (flat? (& symbols) "renamed"))
+                  (not (flat? (& symbols) "star"))
+                  (not (flat? (& symbols) "picked"))
+                  (not (flat? (& symbols) ""))
+                  (= (owner (& symbols) "flat") (ci.intern "flat"))
+                  (= (owner (& symbols) "star") target)
+                  (= (owner (& symbols) "picked") target))
+                (io.panic "symbols: the wrong import counts as a flat one")))]
+          [(Err message) (io.panic message)]))]
+    [(Err message) (io.panic message)]))
+
 ;; A selected value or type binding replaces an earlier bare alias of the
 ;; same spelling, here the target module's own declaration named like the alias.
 (define (compiler-symbols-selected-value-type-alias-check!) : unit
@@ -2883,6 +2959,7 @@
 (define (compiler-symbols-self-test) : i64
   (cbi.compiler-builtin-refresh!)
   (compiler-symbols-selected-macro-alias-check!)
+  (compiler-symbols-flat-import-check!)
   (compiler-symbols-append-selected-macro-check!)
   (compiler-symbols-selected-value-type-alias-check!)
   (match (parser.parse-ast-source

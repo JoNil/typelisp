@@ -2848,7 +2848,7 @@
         (cond
           [(> (string.string-length (& imp.alias)) 0)
             (Some (tli-hydrate-name (& imp.alias)))]
-          [(= imp.kind 1) (Some (tli-hydrate-name ""))]
+          [(<= imp.kind 1) (Some (tli-hydrate-name ""))]
           [(= imp.kind 2) (Some (tli-hydrate-name (& imp.item)))]
           [else
             (let

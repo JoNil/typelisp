@@ -39642,11 +39642,16 @@
           module-id
           name-id)
         0)
-      (csym.compiler-symbols-handle-found?
-        (csym.compiler-symbols-module-own-macro-handle
-          symbols
-          module-id
-          name-id)))))
+      (let
+        [macro : i64
+          (csym.compiler-symbols-lookup-macro-in-module-id-or
+            symbols
+            module-id
+            name-id
+            (csym.compiler-symbols-missing-handle))]
+        (and
+          (csym.compiler-symbols-handle-found? macro)
+          (csym.compiler-symbols-handle-declared-in? symbols macro module-id))))))
 
 (define (tc-unqualified-import-note-value!
   [_ctx : TcContext]
@@ -52373,31 +52378,16 @@
     (csym.compiler-composite-pair-left-id key-id)
     (csym.compiler-symbol-root-module-id)))
 
-;; `compiler-symbols-item-owner` of the item that the key `key-id` leads to, or
-;; -2 for an unknown item. A module's own path also reaches what it imports.
+;; `compiler-symbols-path-owner` of what the key `key-id` leads to.
 (define (tc-item-key-owner [ctx : TcContext] [key-id : i64]) : i64
   (let
     [module-id : i64 (tc-item-key-module-id key-id)]
-    [item-id : i64
+    (csym.compiler-symbols-path-owner
+      (tc-context-symbols ctx)
+      module-id
       (if (csym.compiler-symbol-root-module-id? module-id)
         key-id
-        (csym.compiler-composite-pair-right-id key-id))]
-    (if (tc-module-ids-same? module-id (tc-context-module-id ctx))
-      module-id
-      (let
-        [handle : i64
-          (csym.compiler-symbols-item-handle
-            (tc-context-symbols ctx)
-            module-id
-            (if (< (ci.intern-first-dot item-id) 0)
-              item-id
-              (ci.intern-leading-dot-id item-id)))]
-        (if (< handle 0)
-          -2
-          (csym.compiler-symbols-item-owner
-            (tc-context-symbols ctx)
-            handle
-            module-id))))))
+        (csym.compiler-composite-pair-right-id key-id)))))
 
 (define (tc-import-only-name-prefix) : String
   "typecheck: qualified name ")
@@ -52417,9 +52407,15 @@
         (ci.intern-str name-id)
         " is not declared by module `"
         (tc-module-display (tc-item-key-module-id key-id))
-        "`, which only imports it; import module `"
-        (tc-module-display (tc-item-key-owner ctx key-id))
-        "` instead"))))
+        "`, which only imports it; "
+        (if (tc-module-ids-same?
+          (tc-item-key-module-id key-id)
+          (tc-context-module-id ctx))
+          "use the imported name without the module path"
+          (str_cat.str-cat
+            "import module `"
+            (tc-module-display (tc-item-key-owner ctx key-id))
+            "` instead"))))))
 
 ;; That error for a name which may come from a macro template.
 (define (tc-import-only-name-message [ctx : TcContext] [name-id : i64])
@@ -62491,6 +62487,9 @@
         (tc-macro-walk-field state macro-live-symbols-value)]
       [count : i64 (csym.compiler-symbols-decl-count (& symbols))]
       [current : TcTypeEnv env]
+      (set!
+        symbols
+        (csym.compiler-symbols-record-flat-import symbols importer target))
       (for [i (iterator.range 0 count)]
         (when
           (=
@@ -128757,7 +128756,10 @@
           (csym.compiler-symbol-root-module-id? module-id)
           (>= hygiene.declaration-id 0)
           (> declaration-id hygiene.declaration-id)
-          (ci.intern-generated-id-active? owner-module-id))
+          (csym.compiler-symbols-flat-import?
+            (macro-hygiene-symbols hygiene)
+            module-id
+            owner-module-id))
           fallback
           owner-module-id)))))
 
@@ -128822,6 +128824,14 @@
                   hygiene.use-context
                   hygiene.definition-module-id)
                 module-id))
+            (when
+              (macro-hygiene-import-only-item? hygiene module-id value-id)
+              (return
+                (macro-hygiene-global-id
+                  session
+                  hygiene.definition-module-id
+                  source-name-id
+                  false)))
             (return
               (macro-hygiene-global-id
                 session
@@ -128864,34 +128874,101 @@
       (if pattern?
         (tc-source-dotted-variant-handle ctx source-name-id)
         (tc-expression-variant-handle ctx source-name-id -1))]
-    (when (< handle 0) (return -1))
-    (let
-      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-      [index : i64 (csym.compiler-symbols-handle-decl-index handle)]
-      [module-id : i64
-        (csym.compiler-symbols-owner-module-id-at-index-or symbols index -1)]
-      [name-id : i64
-        (ci.intern
-          (str_cat.str-cat
-            (ci.intern-str
-              (csym.compiler-symbols-decl-name-id-at-index symbols index))
-            "."
-            (ci.intern-str (ci.intern-dotted-final-id source-name-id))))]
-      [own? : bool
+    (if (< handle 0)
+      -1
+      (macro-hygiene-variant-handle-id session ctx source-name-id handle))))
+
+;; That identity for the variant `handle`, which `source-name-id` spells in the
+;; definition context `ctx`, maybe through a renamed import.
+(define (macro-hygiene-variant-handle-id
+  [session : cis.InternStructuralSessionHandle]
+  [ctx : TcContext]
+  [source-name-id : i64]
+  [handle : i64]) : i64
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [index : i64 (csym.compiler-symbols-handle-decl-index handle)]
+    [module-id : i64
+      (csym.compiler-symbols-owner-module-id-at-index-or symbols index -1)]
+    [name-id : i64
+      (match (csym.compiler-registries-variant-name-id-indexed symbols handle)
+        [(Some variant-id)
+          (ci.intern
+            (str_cat.str-cat
+              (ci.intern-str
+                (csym.compiler-symbols-decl-name-id-at-index symbols index))
+              "."
+              (ci.intern-str variant-id)))]
+        [(None) -1])]
+    [own? : bool
+      (and
+        (>= name-id 0)
         (=
           handle
           (tc-variant-spelled-symbol-handle
             (macro-hygiene-definition-context ctx module-id)
-            name-id))]
-      (macro-hygiene-global-id
+            name-id)))]
+    (macro-hygiene-global-id
+      session
+      (if own?
+        module-id
+        (tc-context-module-id ctx))
+      (if own?
+        name-id
+        source-name-id)
+      false)))
+
+;; The global identity of the variant that a selected import binds to a
+;; template's bare expression name, or -1. The registry knows a module's other
+;; bare variants.
+(define (macro-hygiene-selected-variant-name-id
+  [session : cis.InternStructuralSessionHandle]
+  [hygiene : MacroHygieneContext]
+  [source-name-id : i64]) : i64
+  (let
+    [symbols (macro-hygiene-symbols hygiene)]
+    [module-id : i64 (macro-source-module-id hygiene.definition-module-id)]
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        module-id
+        source-name-id
+        -1)]
+    (if (or
+      (< handle 0)
+      (!=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-enum-variant))
+      (csym.compiler-symbols-handle-declared-in? symbols handle module-id)
+      (>=
+        (csym.compiler-registries-lookup-variant-key-id-or
+          (tc-context-registries hygiene.use-context)
+          (csym.compiler-symbol-module-key-id-by-id module-id source-name-id)
+          -1)
+        0))
+      -1
+      (macro-hygiene-variant-handle-id
         session
-        (if own?
-          module-id
+        (macro-hygiene-definition-context
+          hygiene.use-context
           hygiene.definition-module-id)
-        (if own?
-          name-id
-          source-name-id)
-        false))))
+        source-name-id
+        handle))))
+
+;; Whether `module-id` only imports the item that the path `item-id` starts with.
+;; A template's name for it stays as written, for the definition module's own
+;; lookup to report.
+(define (macro-hygiene-import-only-item?
+  [hygiene : MacroHygieneContext]
+  [module-id : i64]
+  [item-id : i64]) : bool
+  (let
+    [owner-id : i64
+      (csym.compiler-symbols-path-owner
+        (macro-hygiene-symbols hygiene)
+        module-id
+        item-id)]
+    (and (!= owner-id -2) (!= owner-id module-id))))
 
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
@@ -128914,6 +128991,11 @@
             definition-module-id
             source-name-id
             -2)]
+        [selected-variant-id : i64
+          (macro-hygiene-selected-variant-name-id
+            (tc-macro-state-structural-session state)
+            hygiene
+            source-name-id)]
         (cond
           [legacy?
             (macro-hygiene-global-id
@@ -128921,6 +129003,7 @@
               definition-module-id
               source-name-id
               true)]
+          [(and (not pattern?) (>= selected-variant-id 0)) selected-variant-id]
           [(>= binding-owner-module-id -1)
             (macro-hygiene-global-id
               (tc-macro-state-structural-session state)
@@ -128965,6 +129048,17 @@
             lookup-module-id
             alias-id)
             [(Some target-module-id)
+              (when
+                (macro-hygiene-import-only-item?
+                  hygiene
+                  target-module-id
+                  tail-id)
+                (return
+                  (macro-hygiene-global-id
+                    session
+                    definition-module-id
+                    source-name-id
+                    false)))
               (if (< (tc-name-first-dot-id session tail-id) 0)
                 (let
                   [resolved-owner-module-id : i64
@@ -129009,6 +129103,24 @@
                       final-id
                       -2))]
                 (cond
+                  [(and
+                      (>= full-module-id 0)
+                      (macro-hygiene-import-only-item?
+                        hygiene
+                        full-module-id
+                        final-id)
+                      (or
+                        (= full-module-id lookup-module-id)
+                        (tc-imported-module-identity-id?
+                          (macro-hygiene-definition-context
+                            hygiene.use-context
+                            definition-module-id)
+                          full-module-id)))
+                    (macro-hygiene-global-id
+                      session
+                      definition-module-id
+                      source-name-id
+                      false)]
                   [(and
                       (>= full-owner-id -1)
                       (or
@@ -133238,8 +133350,11 @@
         [(Err message)
           ;; A qualifier this module does not import names no macro here:
           ;; the call is checked as an ordinary call, which reports the
-          ;; unknown qualified name at the call.
-          (if (and use-site? (tc-unresolved-dotted-name-message? (& message)))
+          ;; unknown qualified name at the call. So is a name that the module
+          ;; only imports, also in a template.
+          (if (if use-site?
+            (tc-unresolved-dotted-name-message? (& message))
+            (tc-message-text-prefix? (& message) (tc-import-only-name-prefix)))
             (Ok (No))
             (Err (macro-diag-box (MacroNamespace) call-expr message)))]))))
 

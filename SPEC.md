@@ -4428,9 +4428,9 @@ Qualified lookup applies to:
 An import does not re-export: `alias.name` reaches only what the aliased module
 itself declares, so a name that this module merely imported (`.item`, `.item as
 x` or `.*`) is a source-located error that names the module to import instead.
-This holds for every kind of item above. Inside a module, including in its macro
-templates, the module's own path also reaches what it imports. The items of a
-flat generated import (§3.7) count as the importer's own.
+This holds for every kind of item above, in macro templates too, and for a
+module's own path. The items of a flat generated import (§3.7) count as the
+importer's own.
 
 ```lisp test=ignore name=qualified-import-not-reexported reason="multi-file example"
 ;; shapes.tl

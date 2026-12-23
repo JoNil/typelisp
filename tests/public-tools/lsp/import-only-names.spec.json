@@ -1,0 +1,9 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"raw_contains": "${{TMP_URI}}/bad.tl", "raw_contains": "qualified name relay.get is not declared by module `relay`, which only imports it; import module `dep` instead"},
+    {"raw_contains": "${{TMP_URI}}/self.tl", "raw_contains": "unknown qualified name self.get"},
+    {"raw_contains": "${{TMP_URI}}/flat.tl", "raw_contains": "\"diagnostics\":[]"}
+  ]
+}

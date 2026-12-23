@@ -1338,11 +1338,43 @@
         (compiler-symbols-handle-decl-index handle)
         (compiler-symbol-root-module-id))]
     (if (or
-      (= owner-id module-id)
       (compiler-symbols-handle-declared-in? symbols handle module-id)
-      (ci.intern-generated-id-active? owner-id))
+      (compiler-symbols-flat-import? symbols module-id owner-id))
       module-id
       owner-id)))
+
+;; A flat generated import `(import (macro args))` is recorded beside the macros,
+;; under a triple that no name has: a macro's key is a name or a pair.
+(define (compiler-symbols-flat-import-key-id
+  [importer-id : i64]
+  [target-id : i64]) : i64
+  (compiler-composite-triple-key-id
+    cbi.compiler-builtin-id-fix-empty
+    (if (compiler-symbol-root-module-id? importer-id)
+      cbi.compiler-builtin-id-fix-empty
+      importer-id)
+    target-id))
+
+(define (compiler-symbols-record-flat-import
+  [symbols : CompilerSymbols]
+  [importer-id : i64]
+  [target-id : i64]) : CompilerSymbols
+  (compiler-symbols-add-macro-alias-key-id
+    symbols
+    (compiler-symbols-flat-import-key-id importer-id target-id)
+    target-id))
+
+(define (compiler-symbols-flat-import?
+  [symbols : (& symbols CompilerSymbols)]
+  [importer-id : i64]
+  [target-id : i64]) : bool
+  (and
+    (not (compiler-symbol-root-module-id? target-id))
+    (match symbols
+      [(CompilerSymbols _ _ macros _ _ _)
+        (compiler-symbol-map-contains-id?
+          (& macros)
+          (compiler-symbols-flat-import-key-id importer-id target-id))])))
 
 ;; The value, type or macro that `module-id` binds to `name-id`, or -1. A module
 ;; cannot declare a name that it also imports (SPEC 4.4), so one of them tells
@@ -1366,6 +1398,24 @@
         name-id
         -1))))
 
+;; `compiler-symbols-item-owner` of the item that the path `path-id`, a name or a
+;; dotted projection of one, starts with in `module-id`; -2 when there is none.
+(define (compiler-symbols-path-owner
+  [symbols : (& symbols CompilerSymbols)]
+  [module-id : i64]
+  [path-id : i64]) : i64
+  (let
+    [handle : i64
+      (compiler-symbols-item-handle
+        symbols
+        module-id
+        (if (< (ci.intern-first-dot path-id) 0)
+          path-id
+          (ci.intern-leading-dot-id path-id)))]
+    (if (< handle 0)
+      -2
+      (compiler-symbols-item-owner symbols handle module-id))))
+
 ;; The declaration index of `module-id`'s own value declaration of `name-id`,
 ;; or -1 when the module's binding of that name is missing or an import alias.
 ;; Such a declaration shadows the same name brought in by an unaliased
@@ -1387,9 +1437,8 @@
       (compiler-symbols-handle-decl-index handle)
       -1)))
 
-;; The macro `module-id` itself declares as `name-id`, or the missing handle.
-;; An import of the module binds only these: it does not re-export what the
-;; module imported (SPEC 4.4).
+;; The macro that `module-id` offers its importers as `name-id`, or the missing
+;; handle.
 (define (compiler-symbols-module-own-macro-handle
   [symbols : (& symbols CompilerSymbols)]
   [module-id : i64]
@@ -1403,7 +1452,7 @@
         (compiler-symbols-missing-handle))]
     (if (and
       (compiler-symbols-handle-found? handle)
-      (compiler-symbols-handle-declared-in? symbols handle module-id))
+      (= (compiler-symbols-item-owner symbols handle module-id) module-id))
       handle
       (compiler-symbols-missing-handle))))
 
@@ -2307,10 +2356,16 @@
               cur-symbols]
             [(Import
                 decl-meta
-                (Spec _ _ (Some target-module-id) (Some alias) _))
+                (Spec kind _ (Some target-module-id) (Some alias) _))
               (if (= alias cbi.compiler-builtin-id-fix-empty)
                 (compiler-symbols-add-module-aliases-indexed
-                  cur-symbols
+                  (match kind
+                    [(Module)
+                      (compiler-symbols-record-flat-import
+                        cur-symbols
+                        cur-module-id
+                        target-module-id)]
+                    [_ cur-symbols])
                   all-decls
                   (& decl-index)
                   target-module-id

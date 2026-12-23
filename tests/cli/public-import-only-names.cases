@@ -184,43 +184,95 @@ run check "{{dir}}/entry.tl"
 exit 1
 stderr contains qualified name entry.gv is not declared by
 
-# What the rule leaves alone: a module's own path, its macros' templates, the
-# prelude, and generated modules, which a flat import binds as the importer's own.
+# What the rule leaves alone: a module's own path to what it declares, imported
+# names without a path, also in a template that expands elsewhere, the prelude,
+# and generated modules, whose items a flat import makes the importer's own.
 case import-only-exempt
 file dep.tl
 (defenum E
   (First i64)
   (None))
 
+(defstruct P
+  (x i64))
+
+(define gv : i64
+  7)
+
 (define (get) : i64
   5)
+
+(defmacro (three) : Expr
+  `3)
 end-file
 file own.tl
-(import dep)
-(import dep.E)
 (import dep.E as Q)
-(import dep.get)
+(import dep.First as produce)
+(import dep.None as none)
+(import dep.P as R)
+(import dep.gv as v)
+(import dep.get as g)
+(import dep.three as t)
+
+(defenum K
+  (C i64))
+
+(defstruct S
+  (y i64))
+
+(define w : i64
+  1)
+
+(define (f) : i64
+  1)
+
+(defmacro (one) : Expr
+  `1)
 
 (define (direct) : i64
-  (match (own.Q.First (own.get))
-    [(own.E.First n) n]
-    [_ 0]))
+  (let
+    [r : R (R 1)]
+    (+
+      (+ (g) (+ v (+ (t) r.x)))
+      (+
+        (match (produce 2)
+          [(Q.First n) n]
+          [_ 0])
+        (match none
+          [(Q.None) 3]
+          [_ 0])))))
 
-(defmacro (template [value : Expr]) : Expr
-  `(match (own.Q.First ,value)
-    [(dep.E.First n) (+ n (+ (get) (own.get)))]
-    [_ 0]))
-end-file
-file flat.tl
-(import stdlib.vector)
-(import (vector.vector i64))
+(defmacro (template) : Expr
+  `(let
+    [r : R (R 1)]
+    (+
+      (+ (g) (+ v (+ (t) r.x)))
+      (+
+        (match (produce 2)
+          [(Q.First n) n]
+          [_ 0])
+        (match (Q.First 3)
+          [(Q.First n) n]
+          [_ 0])))))
 
-(define (count [v : (& _ Vec)]) : i64
-  (len v))
+(define (declared) : i64
+  (let
+    [s : own.S (own.S 1)]
+    (+
+      (+ (own.f) (+ own.w (own.one)))
+      (match (own.K.C s.y)
+        [(own.K.C n) n]))))
+
+(defmacro (declared-template) : Expr
+  `(let
+    [s : own.S (own.S 1)]
+    (+
+      (+ (own.f) (+ own.w (own.one)))
+      (match (own.K.C s.y)
+        [(own.K.C n) n]))))
 end-file
 file main.tl
 (import own)
-(import flat)
 (import stdlib.core_macros as core)
 (import stdlib.vector)
 (import (vector.vector i32) as v)
@@ -228,18 +280,450 @@ file main.tl
 (define (generated) : i64
   (let
     [xs : v.Vec (v.new)]
-    [ys : flat.Vec (flat.new)]
     [n : i64 0]
     (v.push! xs 1)
-    (core.when (= (flat.count (& ys)) 0) (core.+= n 1))
-    (+ n (v.len (& xs)))))
+    (core.when (= (v.len (& xs)) 1) (core.+= n 1))
+    n))
 
 (define (main) : i64
-  (+ (own.direct) (+ (own.template 25) (generated))))
+  (+
+    (- (+ (own.direct) (own.template)) 1)
+    (- (+ (own.declared) (own.declared-template)) (+ 6 (generated)))))
 end-file
 step run
 run run "{{dir}}/main.tl"
 exit 42
+
+# A module's own path has the same rule, in its code and in its templates.
+case import-only-own-path
+file dep.tl
+(defenum E
+  (First i64)
+  (None))
+
+(defstruct P
+  (x i64))
+
+(define gv : i64
+  7)
+
+(define (get) : i64
+  5)
+
+(defmacro (three) : Expr
+  `3)
+end-file
+file own.tl
+(import dep.First as produce)
+(import dep.gv)
+(import dep.get as fetch)
+(import dep.three)
+
+(define (constructor) : i64
+  (match (own.produce 5)
+    [_ 4]))
+
+(define (value) : i64
+  own.gv)
+
+(define (call) : i64
+  (own.fetch))
+
+(define (expansion) : i64
+  (own.three))
+end-file
+file typed.tl
+(import dep.P)
+
+(define (field [p : typed.P]) : i64
+  p.x)
+end-file
+file tpl.tl
+(import dep.None as none)
+(import dep.get)
+(import dep.three)
+
+(defmacro (nullary) : Expr
+  `(match tpl.none
+    [_ 4]))
+
+(defmacro (call) : Expr
+  `(tpl.get))
+
+(defmacro (macro) : Expr
+  `(tpl.three))
+end-file
+file code.tl
+(import own)
+
+(define (main) : i64
+  (own.call))
+end-file
+file type.tl
+(import typed)
+
+(define (main) : i64
+  0)
+end-file
+file nullary.tl
+(import tpl)
+
+(define (main) : i64
+  (tpl.nullary))
+end-file
+file call.tl
+(import dep)
+(import tpl)
+
+(define (main) : i64
+  (tpl.call))
+end-file
+file macro.tl
+(import tpl)
+(import dep)
+
+(define (main) : i64
+  (tpl.macro))
+end-file
+step code
+run build "{{dir}}/code.tl" -o "{{dir}}/out"
+exit 1
+stderr contains own.tl:7:11
+stderr contains error[E0201]: typecheck: qualified name own.produce is not declared by module `own`, which only imports it; use the imported name without the module path
+stderr not-contains E0801
+step code-check
+run check "{{dir}}/code.tl"
+exit 1
+stderr contains qualified name own.gv is not declared by module `own`, which only imports it
+stderr contains qualified name own.fetch is not declared by module `own`, which only imports it
+stderr contains qualified name own.three is not declared by module `own`, which only imports it
+step type
+run check "{{dir}}/type.tl"
+exit 1
+stderr contains typed.tl:3:
+stderr contains qualified name typed.P is not declared by module `typed`, which only imports it
+step nullary
+run build "{{dir}}/nullary.tl" -o "{{dir}}/out"
+exit 1
+stderr contains tpl.tl:6:11
+stderr contains error[E0201]: typecheck: qualified name tpl.none is not declared by module `tpl`, which only imports it; use the imported name without the module path
+step call
+run check "{{dir}}/call.tl"
+exit 1
+stderr contains tpl.tl:10:5
+stderr contains qualified name tpl.get is not declared by module `tpl`, which only imports it
+step macro
+run check "{{dir}}/macro.tl"
+exit 1
+stderr contains tpl.tl:13:5
+stderr contains qualified name tpl.three is not declared by module `tpl`, which only imports it
+
+# A template's own name has the rule in the module that defines the macro, from
+# source and from an interface. The caller's operand keeps the caller's module.
+case import-only-template
+file lib/dep.tl
+(defenum E
+  (First i64)
+  (None))
+
+(define gv : i64
+  7)
+
+(define (get) : i64
+  5)
+
+(defmacro (three) : Expr
+  `3)
+end-file
+file lib/bare.tl
+(import dep.E)
+(import dep.gv)
+(import dep.get)
+(import dep.three)
+end-file
+file lib/tpl.tl
+(import bare)
+(import dep)
+
+(defmacro (call) : Expr
+  `(bare.get))
+
+(defmacro (value) : Expr
+  `(+ 1 bare.gv))
+
+(defmacro (macro) : Expr
+  `(bare.three))
+
+(defmacro (pattern [e : Expr]) : Expr
+  `(match ,e
+    [(bare.E.First n) n]
+    [_ 0]))
+
+(defmacro (twice [e : Expr]) : Expr
+  `(+ ,e (dep.get)))
+end-file
+file lib/all.tl
+(import dep)
+(import bare)
+(import tpl)
+
+(define (main) : i64
+  (tpl.twice 1))
+end-file
+file good.tl
+(import dep)
+(import tpl)
+
+(define (main) : i64
+  (tpl.twice (dep.get)))
+end-file
+file call.tl
+(import dep)
+(import tpl)
+
+(define (main) : i64
+  (tpl.call))
+end-file
+file call_swapped.tl
+(import tpl)
+(import dep)
+
+(define (main) : i64
+  (tpl.call))
+end-file
+file value.tl
+(import tpl)
+
+(define (main) : i64
+  (tpl.value))
+end-file
+file macro.tl
+(import tpl)
+
+(define (main) : i64
+  (tpl.macro))
+end-file
+file pattern.tl
+(import dep)
+(import tpl)
+
+(define (main) : i64
+  (tpl.pattern (dep.E.First 1)))
+end-file
+step emit
+run compile "{{dir}}/lib/all.tl" --emit-tli --target {{host-target}} -o "{{dir}}/all.tli"
+exit 0
+stderr empty
+step good-prebuilt
+run compile "{{dir}}/good.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step call-prebuilt
+run compile "{{dir}}/call.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains tpl.tl:5:5
+stderr contains qualified name bare.get is not declared by module `bare`, which only imports it; import module `dep` instead
+step call-swapped-prebuilt
+run compile "{{dir}}/call_swapped.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains tpl.tl:5:5
+stderr contains qualified name bare.get is not declared by module `bare`, which only imports it; import module `dep` instead
+step value-prebuilt
+run compile "{{dir}}/value.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains tpl.tl:8:9
+stderr contains qualified name bare.gv is not declared by module `bare`, which only imports it; import module `dep` instead
+step macro-prebuilt
+run compile "{{dir}}/macro.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains tpl.tl:11:5
+stderr contains qualified name bare.three is not declared by module `bare`, which only imports it; import module `dep` instead
+step pattern-prebuilt
+run compile "{{dir}}/pattern.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains qualified name bare.E.First is not declared by module `bare`, which only imports it; import module `dep` instead
+step sources
+sh cp "{{dir}}/lib/dep.tl" "{{dir}}/lib/bare.tl" "{{dir}}/lib/tpl.tl" "{{dir}}/"
+run run "{{dir}}/good.tl"
+exit 10
+step call
+run check "{{dir}}/call.tl"
+exit 1
+stderr contains tpl.tl:5:5
+stderr contains qualified name bare.get is not declared by module `bare`, which only imports it; import module `dep` instead
+step call-swapped
+run check "{{dir}}/call_swapped.tl"
+exit 1
+stderr contains tpl.tl:5:5
+stderr contains qualified name bare.get is not declared by module `bare`, which only imports it; import module `dep` instead
+step value
+run check "{{dir}}/value.tl"
+exit 1
+stderr contains tpl.tl:8:9
+stderr contains qualified name bare.gv is not declared by module `bare`, which only imports it; import module `dep` instead
+step macro
+run check "{{dir}}/macro.tl"
+exit 1
+stderr contains tpl.tl:11:5
+stderr contains qualified name bare.three is not declared by module `bare`, which only imports it; import module `dep` instead
+step pattern
+run check "{{dir}}/pattern.tl"
+exit 1
+stderr contains qualified name bare.E.First is not declared by module `bare`, which only imports it; import module `dep` instead
+
+# The items of a flat generated import count as the importer's own, for one
+# importer: not for a module that imports it, and whatever names the program
+# spells, before or after. The two literals give the generated module's name to
+# the ordinary name table, or do not.
+case import-only-generated
+file lib/family.tl
+(defmacro (family [T : type]) : Module
+  `(begin
+    (module counters)
+    (define (start) : ,T 42)
+    (defmacro (stop) : Expr `2)))
+end-file
+file lib/user.tl
+(import family)
+(import (family.family i64))
+
+(define (own) : i64
+  (start))
+end-file
+file lib/relay.tl
+(import user)
+
+(define (through) : i64
+  (user.start))
+end-file
+file lib/flat.tl
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(define (count [v : (& _ Vec)]) : i64
+  (len v))
+end-file
+file lib/all.tl
+(import user)
+(import relay)
+(import flat)
+
+(define (main) : i64
+  (relay.through))
+end-file
+file spell.tl
+(define literal : String
+  "stdlib.vector.generated.i64 counters")
+
+(define vec : String
+  "stdlib.vector.generated.i64")
+
+(define module : String
+  "counters")
+end-file
+file use_user.tl
+(import user)
+(import relay)
+
+(define (main) : i64
+  (- (+ (user.start) (+ (user.stop) (relay.through))) 44))
+end-file
+file use_spelled.tl
+(import spell)
+(import relay)
+(import user)
+
+(define (main) : i64
+  (- (+ (user.start) (+ (user.stop) (relay.through))) 44))
+end-file
+file use_same.tl
+(import flat)
+(import stdlib.string)
+
+(define (main) : i64
+  (let
+    [v : flat.Vec (flat.new)]
+    (+
+      (string.string-length "stdlib.vector.generated.i64")
+      (flat.count (& v)))))
+end-file
+file use_other.tl
+(import flat)
+(import stdlib.string)
+
+(define (main) : i64
+  (let
+    [v : flat.Vec (flat.new)]
+    (+
+      (string.string-length "stdlib.vector.generated.i6x")
+      (flat.count (& v)))))
+end-file
+file use_first.tl
+(import spell)
+(import stdlib.string)
+(import flat)
+
+(define (main) : i64
+  (let
+    [v : flat.Vec (flat.new)]
+    (+ (string.string-length (& spell.vec)) (flat.count (& v)))))
+end-file
+file bad_relay.tl
+(import relay)
+
+(define (main) : i64
+  (relay.start))
+end-file
+step emit
+run compile "{{dir}}/lib/all.tl" --emit-tli --target {{host-target}} -o "{{dir}}/all.tli"
+exit 0
+stderr empty
+step user-prebuilt
+run compile "{{dir}}/use_user.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step spelled-prebuilt
+run compile "{{dir}}/use_spelled.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step same-prebuilt
+run compile "{{dir}}/use_same.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step other-prebuilt
+run compile "{{dir}}/use_other.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step first-prebuilt
+run compile "{{dir}}/use_first.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step relay-prebuilt
+run compile "{{dir}}/bad_relay.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0201]
+stderr contains relay.start
+step sources
+sh cp "{{dir}}/lib/family.tl" "{{dir}}/lib/user.tl" "{{dir}}/lib/relay.tl" "{{dir}}/lib/flat.tl" "{{dir}}/"
+run run "{{dir}}/use_user.tl"
+exit 42
+step spelled
+run run "{{dir}}/use_spelled.tl"
+exit 42
+step same
+run run "{{dir}}/use_same.tl"
+exit 27
+step other
+run run "{{dir}}/use_other.tl"
+exit 27
+step first
+run run "{{dir}}/use_first.tl"
+exit 27
+step relay
+run check "{{dir}}/bad_relay.tl"
+exit 1
+stderr contains error[E0201]
+stderr contains relay.start
 
 case import-only-prebuilt
 file lib/dep.tl
@@ -258,8 +742,8 @@ file lib/relay.tl
   (get))
 
 (defmacro (template [value : Expr]) : Expr
-  `(match (relay.Q.First ,value)
-    [(relay.Q.First n) (+ n (relay.get))]
+  `(match (Q.First ,value)
+    [(Q.First n) (+ n (+ (get) (relay.own)))]
     [_ 0]))
 end-file
 file lib/all.tl
@@ -332,7 +816,7 @@ file lib/src/relay.tl
 
 (define (sum [q : Q]) : i64
   (match q
-    [(Q.First n) (+ n (names.src.relay.get))]
+    [(Q.First n) (+ n (names.src.relay.own))]
     [_ 0]))
 end-file
 file good/typelisp.pkg
