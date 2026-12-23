@@ -4525,6 +4525,19 @@
     (not (bo.compiler-backend-index-function-defines? pi g))
     (bo.compiler-backend-index-extern-references? pi g)))
 
+;; The global whose address `v` is, or -1.
+(define (addr-global
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]) : i64
+  (match v
+    [(GlobalAddr g) g]
+    [(Global g)
+      (pick
+        (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+        g
+        -1)]
+    [_ -1]))
+
 ;; The storage `v` names, as a memory operand. An import may be an absolute
 ;; address as far as `lea` reaches, so it stays one outside shared-object.
 (define (rip-addr!
@@ -4540,17 +4553,8 @@
           (sym-addr! b (& lbl))))]
     [_
       (let
-        [g : i64
-          (match v
-            [(GlobalAddr g) g]
-            [(Global g)
-              (if (bs.compiler-backend-inline-aggregate-global?
-                pi.backend-state
-                g)
-                g
-                (return (no-addr)))]
-            [_ (return (no-addr))])]
-        (when (extern-got-global? pi g) (return (no-addr)))
+        [g : i64 (addr-global pi v)]
+        (when (or (< g 0) (extern-got-global? pi g)) (return (no-addr)))
         (sym-addr-ext!
           b
           (& (bo.compiler-backend-function-or-global-addr-symbol pi g))
@@ -7618,6 +7622,19 @@
           [_ false]))]
     [_ false]))
 
+;; Whether arithmetic at width `w` can read var `id`, at home `r`, from its cell.
+(define (cell-operand?
+  [ctx : (& LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [r : i64]
+  [id : i64]
+  [mul? : bool]
+  [w : i64]) : bool
+  (and
+    (= r reg-remat-load)
+    (or (not mul?) (>= w 2))
+    (not (extern-got-global? pi (array-ref ctx.remat-loads id)))))
+
 (define (emit-arith!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -7653,6 +7670,9 @@
                       [(and (= lreg reg-spill) (not mul?))
                         (rsp-alu-rm! b w ak dr (array-ref ctx.slots lid))
                         true]
+                      ;; `dr` holds the other operand, so the cell goes right.
+                      [(cell-operand? ctx pi lreg lid mul? w)
+                        (emit-arith! b ctx pi ak t dr scr rhs lhs no-lea?)]
                       [else
                         (when
                           (or (< scr 0) (not (load! b ctx pi lhs t scr)))
@@ -7696,10 +7716,7 @@
               (unless (load! b ctx pi lhs t dr) (return false))
               (rsp-alu-rm! b w ak dr (array-ref ctx.slots rid))
               true]
-            [(and
-              (= rreg reg-remat-load)
-              (not mul?)
-              (not (extern-got-global? pi (array-ref ctx.remat-loads rid))))
+            [(cell-operand? ctx pi rreg rid mul? w)
               (unless (load! b ctx pi lhs t dr) (return false))
               (let
                 [sym : String
@@ -7708,7 +7725,7 @@
                     (array-ref ctx.remat-loads rid))]
                 (alu!
                   b
-                  mo.mir-op-alu-rm-sym
+                  (pick mul? mo.mir-op-imul-rm-sym mo.mir-op-alu-rm-sym)
                   w
                   ak
                   dr
@@ -8496,7 +8513,7 @@
     ;; A spilled base or index is `reg-spill`, which `reload-addr!` replaces.
     [spilled : MirAddr (MirAddr true false reg-spill no-reg 0 0)]
     (compose-gep
-      (if (!= (spill-slot ctx rb) no-slot)
+      (if (!= (base-slot ctx pi rb ro) no-slot)
         spilled
         ba)
       off
@@ -8527,12 +8544,35 @@
     [(and (>= ctx.s2 0) (!= ctx.s2 a.base) (!= ctx.s2 a.idx)) ctx.s2]
     [else -1]))
 
-;; `a` with its spilled base (slot `pre`) and index (`ipre`) reloaded into
-;; `free-reg`s, one scratch kept for the access when `keep?`; none, emitting
+;; A `base-slot` below this names global `addr-slot-base - slot`, whose address
+;; the base is.
+(define addr-slot-base : i64
+  -4611686018427387904)
+
+;; What `reload-addr!` puts in the base register of `gep rb, ro`: a spilled base,
+;; or the address of a global indexed by a var, which no `(%rip)` operand holds.
+(define (base-slot
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [rb : (& c ir.CompilerIrValue)]
+  [ro : (& c ir.CompilerIrValue)]) : i64
+  (let
+    [g : i64 (addr-global pi (resolve-val ctx rb))]
+    [indexed? : bool
+      (match (resolve-val ctx ro)
+        [(Var _) true]
+        [_ false])]
+    (if (and (>= g 0) indexed? (not (extern-got-global? pi g)))
+      (- addr-slot-base g)
+      (spill-slot ctx rb))))
+
+;; `a` with its base (`base-slot` `pre`) and spilled index (slot `ipre`) loaded
+;; into `free-reg`s, one scratch kept for the access when `keep?`; none, emitting
 ;; nothing, when too few are free.
 (define (reload-addr!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
   [a : MirAddr]
   [pre : i64]
   [ipre : i64]
@@ -8545,7 +8585,22 @@
     (when
       (or (< r.base 0) (< r.idx 0) (and keep? (< (free-reg ctx -1 r) 0)))
       (return (no-addr)))
-    (when (!= pre no-slot) (rsp-load! b r.base pre))
+    (cond
+      [(= pre no-slot) unit]
+      [(> pre addr-slot-base) (rsp-load! b r.base pre)]
+      [else
+        (let
+          [g : i64 (- addr-slot-base pre)]
+          [sym : String
+            (bo.compiler-backend-function-or-global-addr-symbol pi g)]
+          (mov!
+            b
+            mo.mir-op-lea-sym
+            (global-addr-w pi g)
+            r.base
+            0
+            0
+            (mo.mir-fn-builder-intern-sym! b (& sym))))])
     (when (!= ipre no-slot) (rsp-load! b r.idx ipre))
     r))
 
@@ -9020,6 +9075,17 @@
         (= (array-ref ctx.slots id) (array-ref ctx.slots dst)))]
     [_ false]))
 
+;; The global whose cell `v` reads, or -1.
+(define (cell-of [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
+  (match v
+    [(Global g) g]
+    [(Var id)
+      (pick
+        (= (array-ref ctx.regs id) reg-remat-load)
+        (array-ref ctx.remat-loads id)
+        -1)]
+    [_ -1]))
+
 ;; `%dst = op x, y` in memory: `x` an `@g` (or `y` when `op` commutes) the next
 ;; instruction stores `%dst` back to (reloading `%dst` from `g(%rip)` if later
 ;; uses remain, 2 instructions); or `%dst` shares the 64-bit spill slot of `x`
@@ -9046,17 +9112,12 @@
         (match next
           [(Store sg (Var sv) sty)
             (let
-              [lhs-g? : bool
-                (match lhs
-                  [(Global g) (= g sg)]
-                  [_ false])]
+              [lhs-g? : bool (= (cell-of ctx lhs) sg)]
               [rhs-g? : bool
                 (and
                   (not lhs-g?)
                   (!= ak mo.mir-alu-sub)
-                  (match rhs
-                    [(Global g) (= g sg)]
-                    [_ false]))]
+                  (= (cell-of ctx rhs) sg))]
               [uses : i64 (array-ref ctx.uses dst)]
               [dr : i64 (array-ref ctx.regs dst)]
               (if (and
@@ -9718,7 +9779,7 @@
       [else -1])))
 
 ;; Shared single-use address fusion for `AddrOf` and `Gep` followed by `Load`/`Store`.
-;; Slots `pre` and `ipre` hold a spilled base and index (`reload-addr!`).
+;; `pre` and `ipre` say how to load the base and index (`reload-addr!`).
 (define (try-fuse-addr-consumer!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -9752,6 +9813,7 @@
                   (reload-addr!
                     b
                     ctx
+                    pi
                     addr
                     pre
                     ipre
@@ -9787,6 +9849,7 @@
                   (reload-addr!
                     b
                     ctx
+                    pi
                     addr
                     pre
                     ipre
@@ -9873,7 +9936,7 @@
             cur
             g
             addr
-            (spill-slot ctx base)
+            (base-slot ctx pi base (& x))
             (spill-slot ctx (& x))))]
       [_ -2])))
 
@@ -13693,8 +13756,9 @@
         (reload-addr!
           b
           ctx
+          pi
           a
-          (spill-slot ctx base)
+          (base-slot ctx pi base idx)
           (spill-slot ctx idx)
           -1
           false)]
@@ -15869,7 +15933,7 @@
               cur
               dst
               addr
-              (spill-slot ctx base)
+              (base-slot ctx pi base off)
               (spill-slot ctx off)))]
         (when (!= fused -2) (return fused))
         (let

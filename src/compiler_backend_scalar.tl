@@ -4612,10 +4612,17 @@
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
-      (compiler-backend-float-value-stack-address
+      (match (be_operand.compiler-backend-emit-assignment-lookup
+        backend-state
         assignments
-        (Var id)
-        backend-state)]
+        id)
+        [(Some (RematLoad name))
+          (be_operand.compiler-backend-remat-load-operand backend-state name)]
+        [_
+          (compiler-backend-float-value-stack-address
+            assignments
+            (Var id)
+            backend-state)])]
     [(Global name)
       (str_cat.str-cat
         (be_operand.compiler-backend-state-global-symbol-id backend-state name)
@@ -15840,6 +15847,29 @@
     ;; recomputes at every use has a dead definition.
     (Ok "")
     (let
+      [_float-cell
+        : unit
+        ;; The cell itself is the operand, unless its address is in the GOT.
+        (match src
+          [(GlobalAddr name)
+            (when
+              (and
+                (be_operand.compiler-backend-float-type? ty)
+                (be_operand.compiler-backend-remat-load-foldable?
+                  backend-state
+                  name))
+              (return
+                (Ok
+                  (compiler-backend-emit-load-float-address-to-var
+                    assignments
+                    dst
+                    (be_operand.compiler-backend-remat-load-operand
+                      backend-state
+                      name)
+                    ty
+                    ""
+                    backend-state))))]
+          [_ unit])]
       [src-home : String
         (be_facts.compiler-backend-value-register-home
           backend-state
