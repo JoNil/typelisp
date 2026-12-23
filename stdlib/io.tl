@@ -1002,8 +1002,9 @@
         (byte_buf.bytes-length contents)))))
 
 ;: Print lock cells: a lock word per stream, then a Windows semaphore for each.
+;: The literal is static data, so a program that only prints runs no startup code.
 (define print-locks : (Array i64 4)
-  (make-array i64 4))
+  (array 0 0 0 0))
 
 ;: Write the whole output of one print call. On an error exit with status 134 if
 ;: `exit?`, else return the host status code.
