@@ -251,8 +251,7 @@
       (ast.AstNodePoolContext 0 0 0))
     node))
 
-;; Every String a macro makes a name of passes here, on either route (#12591).
-;; No macro may make the name of a step private to stdlib source (#12640).
+;; Every String a macro makes a name of passes here (#12591), also a private step.
 (define (ctfe-note-made-name!
   [state : CompilerCtfeMacroState]
   [text : (& str)]

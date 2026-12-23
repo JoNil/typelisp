@@ -4751,7 +4751,6 @@
       (sem.compiler-check-source-index-parse
         (& prefix-path)
         (& prefix-source)
-        (& (svec.new))
         cfgs
         2)]
     [prefix-ok : bool
@@ -4803,7 +4802,6 @@
       (sem.compiler-check-source-index-parse
         (& reader-path)
         (& reader-source)
-        (& (svec.new))
         cfgs
         1)]
     [reader-ok : bool
@@ -4826,7 +4824,6 @@
       (sem.compiler-check-source-index-parse
         (& parse-stop-path)
         (& parse-stop-source)
-        (& (svec.new))
         cfgs
         1)]
     [parse-stop-ok : bool
@@ -4853,7 +4850,6 @@
       (sem.compiler-check-source-index-parse
         (& mixed-path)
         (& mixed-source)
-        (& (svec.new))
         cfgs
         2)]
     [mixed-ok : bool

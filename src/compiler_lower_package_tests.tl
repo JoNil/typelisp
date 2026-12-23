@@ -910,7 +910,8 @@
                     (& stdlib-roots)
                     (ast.AstMaybeModuleName.Some
                       (ci.intern "cleanup_app.src.main"))
-                    (sym_i64_env.sym-i64-empty))
+                    (sym_i64_env.sym-i64-empty)
+                    false)
                     [(Err _) false]
                     [(Ok entry-decls entry-paths entry-modules _)
                       (let

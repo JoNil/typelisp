@@ -82800,7 +82800,8 @@
           (& context.stdlib-roots)
           (ast.AstMaybeModuleName.No)
           (lower-clone-sym-i64-env (& context.cfgs))
-          (lower-clone-ast-node-pool-context (& context.pools)))
+          (lower-clone-ast-node-pool-context (& context.pools))
+          false)
           [(Ok entry-decls entry-paths entry-modules seen)
             (Ok
               (load.compiler-load-decl-list-append
