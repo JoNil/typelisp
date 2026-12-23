@@ -1,0 +1,42 @@
+# The code of a stdlib root's files is named by module, wherever the root lies:
+# the code a macro generates into them too (#12755).
+do none
+target -
+opt -
+
+case c415-stdlib-root-names
+file a/disk_place/gen.tl
+(import stdlib.comptime as comptime)
+(defmacro (made [T : type]) : Module
+  (let [name : Expr (comptime.expr-var (comptime.string-append "made.by." (type-key T)))]
+    `(begin (module ,name) (define (same [x : ,T]) : ,T x))))
+end-file
+file a/disk_place/probe.tl
+(import stdlib.gen as gen) (import stdlib.string) (import stdlib.vector as vector)
+(import (gen.made i64) as made) (import (vector.vector String) as svec)
+(define (three) : i64
+  (let [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "x")
+    (made.same (+ 2 (svec.len (& v))))))
+end-file
+file main.tl
+(import stdlib.probe as probe) (define (main) : i64 (probe.three))
+end-file
+sh mkdir -p "{{dir}}/b/deeper" && cp -R "{{dir}}/a/disk_place" "{{dir}}/b/deeper/disk_place"
+step a
+run compile "{{dir}}/main.tl" --stdlib-root "{{dir}}/a/disk_place" --target {{host-target}} --opt-level 0 -o "{{dir}}/a.s"
+exit 0
+step b
+run compile "{{dir}}/main.tl" --stdlib-root "{{dir}}/b/deeper/disk_place" --target {{host-target}} --opt-level 0 -o "{{dir}}/b.s"
+exit 0
+sh cmp "{{dir}}/a.s" "{{dir}}/b.s"
+sh grep -q "_tl_stdlib_probe_stdlib_vector_generated_String_" "{{dir}}/a.s"
+sh grep -q "_tl_stdlib_probe_made_by_i64_same" "{{dir}}/a.s"
+sh ! grep -q "_disk_place_" "{{dir}}/a.s"
+step a-debug
+run compile "{{dir}}/main.tl" --stdlib-root "{{dir}}/a/disk_place" --target {{host-target}} --opt-level 0 --debug -o "{{dir}}/a-debug.s"
+exit 0
+step b-debug
+run compile "{{dir}}/main.tl" --stdlib-root "{{dir}}/b/deeper/disk_place" --target {{host-target}} --opt-level 0 --debug -o "{{dir}}/b-debug.s"
+exit 0
+sh cmp "{{dir}}/a-debug.s" "{{dir}}/b-debug.s"

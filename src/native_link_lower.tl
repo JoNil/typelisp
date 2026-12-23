@@ -22,6 +22,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector n.NativeRootBinding core) as bindings)
+(import (vector.vector i64 core) as ints)
 
 ;: The most fact rows, and archive members, one link may have.
 (define max-rows : i64
@@ -66,8 +67,8 @@
       "."
       (string.substring path 0 (math.i64-max 1 (- start 1))))))
 
-;: Why `facts` cannot be linked, or "". Every link checks its facts before it
-;: allocates for them or opens an output.
+;: Which limit or rule `facts` break, or "". `link-problem` checks it before
+;: it allocates for them.
 (define (link-fault [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : String
   (let
     [left : i64 max-total-bytes]
@@ -282,19 +283,20 @@
       (n.UnspecifiedContent))))
 
 ;; The manifest path of the package that declared `fact`, or "".
-(define (declaring-manifest [fact : (& nlf.NativeLinkFact)]) : String
+(define (declaring-manifest [fact : (& fact nlf.NativeLinkFact)]) : (& fact str)
   (match (& fact.origin)
-    [(or (Package _ path _ _) (DependencyArchive _ path)) (string.copy path)]
-    [_ ""]))
+    [(or (Package _ path _ _) (DependencyArchive _ path)) path]
+    [_ (string.slice-view (& fact.value) 0 0)]))
 
-;; Append the event of row `fact`. `rank` counts the rows before it in its
-;; class, so an option that is no link input never moves a command line row.
+;; Append the event of row `index`. `rank` counts the rows before it in its
+;; class.
 (define (append-row!
   [l : (&mut Lowering)]
   [facts : (& nlf.NativeLinkFacts)]
-  [fact : (& nlf.NativeLinkFact)]
+  [index : i64]
   [rank : i64]) : unit
   (let
+    [fact (nlf.native-link-facts-ref facts index)]
     [value (& fact.value)]
     ;; The root that names the row's directories, and its host directory.
     [id : String "invocation"]
@@ -314,9 +316,9 @@
             id
             (bind-root! l (& (str_cat.str-cat "package." package)) (& base)))
           (let
-            [index : u64
+            [element : u64
               (match (& fact.origin)
-                [(Package _ _ _ element) (cast element : u64)]
+                [(Package _ _ _ position) (cast position : u64)]
                 [_ (cast 0 : u64)])]
             [manifest : n.NativePathRef
               (place-file! l (& id) (& base) path (n.PackageManifestFile))]
@@ -325,7 +327,7 @@
                 manifest
                 (string.copy package)
                 (nlf.native-link-field fact)
-                index)
+                element)
               (n.DependencyOrigin
                 ;; A test program has no package of its own.
                 (if (string.eq (& facts.root-package) "")
@@ -334,7 +336,7 @@
                 (string.copy package)
                 manifest
                 (nlf.native-link-field fact)
-                index)))]
+                element)))]
         [(Undeclared)
           (set! id "runtime")
           (set! base (directory l.windows? value))
@@ -357,49 +359,47 @@
         [(WindowsManifest) (return unit)])]
     (builder.append! (&mut l.events) origin payload)))
 
-;; The rows of one schedule step: the root package's rows, `extern` rows,
-;; dependency rows, command line rows, then runtime archives. A package's rows
-;; are adjacent and take their field order (`native-link-kind-tag`).
+;; Append to `order` the indices of the rows of one schedule step: the root
+;; package's rows, `extern` rows, dependency rows, command line rows, then
+;; runtime archives. A package's rows are adjacent and take their field order
+;; (`native-link-kind-tag`), without a Windows manifest, which is no input.
 (define (append-class!
-  [l : (&mut Lowering)]
+  [order : (&mut ints.Vec)]
   [facts : (& nlf.NativeLinkFacts)]
   [class : i64]) : unit
   (let
     [count : i64 (nlf.native-link-facts-len facts)]
     [first : i64 0]
-    [rank : i64 0]
     (while (< first count)
       (let
-        [manifest : String
-          (declaring-manifest (nlf.native-link-facts-ref facts first))]
+        [fact (nlf.native-link-facts-ref facts first)]
         [end : i64 (+ first 1)]
-        (while (and
-          (not (string.eq (& manifest) ""))
-          (< end count)
-          (string.eq
-            (& (declaring-manifest (nlf.native-link-facts-ref facts end)))
-            (& manifest)))
-          (+= end 1))
         (when
           (=
             class
-            (match (& (array-ref facts.rows.slots first).origin)
+            (match (& fact.origin)
               [(Extern _ _) 1]
               [(Cli _ _) 3]
               [(Undeclared) 4]
               [_
-                (if (string.eq (& manifest) (& facts.root-path))
+                (if (string.eq (declaring-manifest fact) (& facts.root-path))
                   0
                   2)]))
-          (for [order (iterator.range 0 6)]
+          (while (and
+            (< end count)
+            (not (string.eq (declaring-manifest fact) ""))
+            (string.eq
+              (declaring-manifest (nlf.native-link-facts-ref facts end))
+              (declaring-manifest fact)))
+            (+= end 1))
+          (for [kind (iterator.range 0 5)]
             (for [i (iterator.range first end)]
               (when
                 (=
                   (nlf.native-link-kind-tag
                     (& (array-ref facts.rows.slots i).kind))
-                  order)
-                (append-row! l facts (nlf.native-link-facts-ref facts i) rank)
-                (+= rank 1)))))
+                  kind)
+                (ints.push-ref! order i)))))
         (set! first end)))))
 
 ;; The profile's startup inputs, or its remaining ones, in profile order.
@@ -486,8 +486,18 @@
         ;; One group holds every row and the runtime archives, which may all
         ;; need each other.
         (when group? (append-group! (&mut l) 0 (n.BeginGroup (cast 1 : u64))))
-        (for [class (iterator.range 0 5)]
-          (append-class! (&mut l) facts class))
+        (let
+          [order : ints.Vec (ints.new)]
+          (for [class (iterator.range 0 5)]
+            (let
+              [first : i64 order.len]
+              (append-class! (&mut order) facts class)
+              (for [i (iterator.range first order.len)]
+                (append-row!
+                  (&mut l)
+                  facts
+                  (array-ref order.slots i)
+                  (- i first))))))
         (when group? (append-group! (&mut l) 1 (n.EndGroup (cast 1 : u64))))
         (append-profile-inputs! (&mut l) (& profile) false))
       (builder.append-controls-with-section-gc!
@@ -558,3 +568,32 @@
                 (& (array-ref checked.diagnostics 0).field)
                 ": "
                 (& (array-ref checked.diagnostics 0).detail)))))))))
+
+;: Why the declared inputs `facts` cannot be linked, or "". Every link and
+;: report checks this once, before it orders the rows or opens an output. The
+;: compiler's own archives need no manifest to be checked.
+(define (link-problem [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : String
+  (let
+    [why : String (link-fault facts windows?)]
+    [declared? : bool false]
+    (for [fact (& facts.rows)]
+      (match (& fact.origin)
+        [(Undeclared) unit]
+        [_ (set! declared? true)]))
+    (when (or (not declared?) (not (string.eq (& why) ""))) (return why))
+    (match (lower
+      facts
+      (profiles.native-inputs-profile windows?)
+      (n.FreestandingStaticExecutable)
+      (& (__tl_make-array String 0)))
+      [(Ok _) ""]
+      [(Err why) (str_cat.str-cat "Error: cannot link: " why)])))
+
+;: The rows of a link whose object the caller holds, in the order of their
+;: manifest events and without the repeats that link once.
+(define (link-rows [facts : (& nlf.NativeLinkFacts)]) : nlf.NativeLinkFacts
+  (let
+    [order : ints.Vec (ints.new)]
+    (for [class (iterator.range 0 5)]
+      (append-class! (&mut order) facts class))
+    (nlf.native-link-linked facts (& order))))

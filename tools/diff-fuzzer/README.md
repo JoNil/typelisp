@@ -29,6 +29,8 @@ Options:
 Each valid seed checks:
 1. `typelisp check` vs `typelisp build` accept/reject agreement.
 2. `typelisp compile --verify-ir` across optimization levels 0, 1, 2 and `s` (when enabled).
+   Every fifth seed also compiles without the flag and must give the same
+   assembly, or for a mutant the same exit status and diagnostics.
 3. Exact exit-code and stdout parity across `--opt-level 0`, `1`, `2` and `s`.
 4. Exact `--backend-mode scalar` vs `--backend-mode avx2` parity on SPMD seeds (when the host CPU supports AVX2).
 5. Active `tl_arena_poison_enable` execution without traps/crashes on arena,

@@ -1,2 +1,1 @@
 suites	benchmark,optimization-opt2,instruction-main,realistic-kernel
-benchmark/c-scalar/opt_bytecode_vm	716006201

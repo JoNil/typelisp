@@ -1297,44 +1297,6 @@
     (= op mir-op-test-mi)
     (= op mir-op-alu-mi)))
 
-;; Opcodes with a memory operand based on `src1`.
-(define (mir-op-mem? [op : i64]) : bool
-  (or
-    (mir-op-imm-mem? op)
-    (= op mir-op-load)
-    (= op mir-op-store-r)
-    (= op mir-op-lea-idx)
-    (= op mir-op-alu-rm)
-    (= op mir-op-alu-mr)
-    (= op mir-op-cmp-mr)
-    (= op mir-op-load-xmm)
-    (= op mir-op-store-xmm)
-    (= op mir-op-call-m)
-    (= op mir-op-atomic)))
-
-;; Whether a `mir-op-fp` instruction has a memory operand based on `src1`.
-(define (mir-fp-mem? [cc : i64] [flags : i64]) : bool
-  (cond
-    [(or
-        (= cc mir-fp-load)
-        (= cc mir-fp-store)
-        (= cc mir-fp-neg)
-        (= cc mir-fp-vec-mem))
-      true]
-    [(= cc mir-fp-arith) (!= (bit-and flags 4) 0)]
-    [(or (= cc mir-fp-sqrt) (= cc mir-fp-cmp) (= cc mir-fp-cvt-ff))
-      (!= (bit-and flags 1) 0)]
-    [(or (= cc mir-fp-cvt-i2f) (= cc mir-fp-minmax)) (!= (bit-and flags 2) 0)]
-    [else false]))
-
-;; Whether `ins` has a memory operand based on `src1` (sub-op aware for `mir-op-fp`).
-(define (mir-instr-mem? [ins : MirInstr]) : bool
-  (let
-    [op : i64 (cast ins.op : i64)]
-    (if (= op mir-op-fp)
-      (mir-fp-mem? (cast ins.cc : i64) (cast ins.flags : i64))
-      (mir-op-mem? op))))
-
 ;; The row of a `mir-fp-vec` or `mir-fp-vec-mem` in `forms.vector-forms`.
 (define (mir-vec-row [ins : (& MirInstr)]) : i64
   (+ (cast ins.flags : i64) (* 2 (bit-and (cast ins.scale : i64) 128))))

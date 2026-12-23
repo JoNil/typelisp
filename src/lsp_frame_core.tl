@@ -8933,7 +8933,7 @@
                       (& resolved.values.target))
                     (& options.cfgs)
                     options.debug)
-                  options.stdlib-roots)]
+                  (lsp_svec.clone-vec (& resolved.stdlib-bindings)))]
               (set!
                 check-config.graph.disable-debug
                 (and options.has-debug (not options.debug)))

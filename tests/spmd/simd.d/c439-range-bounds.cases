@@ -221,7 +221,7 @@ opt 0
 do compile
 exit 1
 in stderr
-contains error[E0214]: typecheck: foreach index and bounds must have type i64: expected i64, found i32
+contains error[E0214]: typecheck: foreach index and bounds must have type i64; cast the bound, for example `(cast n : i64)`: expected i64, found i32
 
 case c439-narrow-foreach-end
 source {{work}}/c439_narrow_foreach_end.tl
@@ -229,7 +229,7 @@ opt 0
 do compile
 exit 1
 in stderr
-contains error[E0214]: typecheck: foreach index and bounds must have type i64: expected i64, found i32
+contains error[E0214]: typecheck: foreach index and bounds must have type i64; cast the bound, for example `(cast n : i64)`: expected i64, found i32
 
 case c439-narrow-reduce-index
 source {{work}}/c439_narrow_reduce_index.tl
@@ -245,7 +245,7 @@ opt 0
 do compile
 exit 1
 in stderr
-contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64: expected i64, found i32
+contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64; cast the bound, for example `(cast n : i64)`: expected i64, found i32
 
 case c439-narrow-reduce-end
 source {{work}}/c439_narrow_reduce_end.tl
@@ -253,7 +253,7 @@ opt 0
 do compile
 exit 1
 in stderr
-contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64: expected i64, found i32
+contains error[E0214]: typecheck: spmd-reduce index and bounds must have type i64; cast the bound, for example `(cast n : i64)`: expected i64, found i32
 
 case c439-narrow-scan-index
 source {{work}}/c439_narrow_scan_index.tl
@@ -269,7 +269,7 @@ opt 0
 do compile
 exit 1
 in stderr
-contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64: expected i64, found i32
+contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64; cast the bound, for example `(cast n : i64)`: expected i64, found i32
 
 case c439-narrow-scan-end
 source {{work}}/c439_narrow_scan_end.tl
@@ -277,4 +277,4 @@ opt 0
 do compile
 exit 1
 in stderr
-contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64: expected i64, found i32
+contains error[E0214]: typecheck: spmd-scan index and bounds must have type i64; cast the bound, for example `(cast n : i64)`: expected i64, found i32

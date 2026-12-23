@@ -148,3 +148,75 @@ count-fixed = 1 native-link-value 15:-Wl,--as-needed
 count-fixed = 1 native-link-value 18:-Wl,--no-undefined
 sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
+
+# A fetched library follows the same stdlib rule as a local one (#12757): it
+# reads the application's roots and cannot set its own.
+case package-fetched-stdlib-root
+hosts linux
+file own-repo/typelisp.pkg
+(package (name "own_root") (version "0.1.0") (kind staticlib) (stdlib-root "roots"))
+end-file
+file own-repo/roots/extra.tl
+(define (value) : i64 1)
+end-file
+file own-repo/src/lib.tl
+(import stdlib.extra) (define (answer) : i64 (extra.value))
+end-file
+file plain-repo/typelisp.pkg
+(package (name "plain") (version "0.1.0") (kind staticlib))
+end-file
+file plain-repo/src/lib.tl
+(import stdlib.extra) (define (answer) : i64 (extra.value))
+end-file
+sh for repo in own-repo plain-repo; do git -C "{{dir}}/$repo" init -q && git -C "{{dir}}/$repo" add . && git -C "{{dir}}/$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "stdlib root fixture" || exit 1; done
+sh CCV_own_rev=$(git -C "{{dir}}/own-repo" rev-parse HEAD)
+sh CCV_plain_rev=$(git -C "{{dir}}/plain-repo" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/own" "$(cc_native_path "{{dir}}/own-repo")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "a/plain" "$(cc_native_path "{{dir}}/plain-repo")" >> "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x own/typelisp.pkg
+(package (name "own_app") (version "0.1.0") (kind bin) (stdlib-root "roots") (dependencies (remote (github "a/own" (rev "{{own_rev}}")))))
+end-file
+file own/roots/extra.tl
+(define (value) : i64 42)
+end-file
+file own/src/main.tl
+(import remote.src.lib as remote) (define (main) : i64 (remote.answer))
+end-file
+file -x plain/typelisp.pkg
+(package (name "plain_app") (version "0.1.0") (kind bin) (stdlib-root "roots") (dependencies (remote (github "a/plain" (rev "{{plain_rev}}")))))
+end-file
+file plain/roots/extra.tl
+(define (value) : i64 42)
+end-file
+file plain/src/main.tl
+(import stdlib.extra) (import remote.src.lib as remote) (define (main) : i64 (- (+ (remote.answer) (extra.value)) 42))
+end-file
+step own-root-rejected
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/own/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `own_root` at
+stderr contains sets `stdlib-root`; only the root package chooses the stdlib.
+test ! -e "{{dir}}/own/target/dev/own_app"
+step own-root-rejected-from-cache
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/own/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `own_root` at
+stderr contains sets `stdlib-root`; only the root package chooses the stdlib.
+test ! -e "{{dir}}/own/target/dev/own_app"
+step application-root
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 42
+step application-root-warm
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 42
+step application-root-source
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 42
+sh native_kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"

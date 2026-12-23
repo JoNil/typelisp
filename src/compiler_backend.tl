@@ -3353,7 +3353,7 @@
                 program-index
                 ctx.func-diag
                 backend-state))]
-          [(Switch index base cases default-label)
+          [(Switch index base cases default-label _)
             (compiler-backend-with-instr-diagnostic
               (be_calls.compiler-backend-emit-switch
                 ctx.type-segment-bases
@@ -18597,7 +18597,7 @@
     [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (Syscall _ _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Jump _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
          (TailCall _ _ _) (TailCallIndirect _ _ _))
       true]
     [_ false]))
@@ -19287,7 +19287,7 @@
               5
               1)]
           [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
-          [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
+          [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
           [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 4]
           [_
             (if (compiler_ir_types.compiler-ir-instr-terminator? last)
@@ -19325,7 +19325,7 @@
               (- instrs.len 1))
               [(Jump _) (+= total 1)]
               [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) (+= total 2)]
-              [(Switch _ _ cases _) (+= total (+ cases.len 2))]
+              [(Switch _ _ cases _ _) (+= total (+ cases.len 2))]
               [(TotalEnumSwitch _ _ cases _ _) (+= total (+ cases.len 3))]
               [_ unit]))]))
     (+ total 1)))
@@ -19409,7 +19409,7 @@
                       succ-buf
                       write
                       (compiler-backend-placement-index-of ids false-label)))]
-                [(Switch _ _ cases default-label)
+                [(Switch _ _ cases default-label _)
                   (set!
                     write
                     (compiler-backend-placement-push-succ!
@@ -28280,10 +28280,11 @@ tl_shared_object_init:
                   (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
     (Ok count)))
 
-(define (compiler-backend-pic-has-extern?
+;; An extern that the program refers to, or "".
+(define (compiler-backend-pic-extern
   [text : (& str)]
   [table : (& asm_sym.Table)]
-  [values : (& asm_resolve.Values)]) : bool
+  [values : (& asm_resolve.Values)]) : String
   ;; The emitter declares the program's referenced externs explicitly.
   ;; Implicit references to runtime helpers and linker-defined symbols can
   ;; remain in runtime-free PIC assembly.
@@ -28300,24 +28301,23 @@ tl_shared_object_init:
         (when
           (string.is-string-prefix-at text ".extern " start)
           (let
-            [symbol
-              (asm_sym.lookup
-                table
-                (string.substring-view text (+ start 8) (- end (+ start 8))))]
+            [name : String
+              (string.substring text (+ start 8) (- end (+ start 8)))]
+            [symbol (asm_sym.lookup table (& name))]
             (when
               (and
                 (>= symbol 0)
                 (=
                   (array-ref values.items symbol).section
                   asm_resolve.undefined))
-              (return true))))
+              (return name))))
         (set! start (+ end 1))))
-    false))
+    ""))
 
 (defenum ResultCompilerBackendPicPatches
   (:must-use)
   (Ok (__tl_dyn-array i64) String)
-  (ExternalSymbol)
+  (ExternalSymbol String)
   (Err String))
 
 (clone.gen-clone ResultCompilerBackendPicPatches)
@@ -28449,12 +28449,9 @@ tl_shared_object_init:
           (match (asm_resolve.resolve-all image)
             [(Ok resolved) resolved]
             [(Err reason) (return (Err reason))])]
-        (when
-          (compiler-backend-pic-has-extern?
-            final-text
-            (& image.table)
-            (& values))
-          (return (ExternalSymbol)))
+        [symbol : String
+          (compiler-backend-pic-extern final-text (& image.table) (& values))]
+        (unless (string.eq symbol "") (return (ExternalSymbol symbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
           [(Ok count)
             (compiler-backend-pic-patches final-text image (& values) count)]
@@ -28501,10 +28498,14 @@ tl_shared_object_init:
         (be_state.CompilerBackendPicOutput
           (compiler-backend-pic-render final-text (& patches))
           rows))]
-    [(ExternalSymbol)
+    [(ExternalSymbol symbol)
       (Err
         (compiler-backend-pic-error
-          (string.copy (& compiler-backend-pic-extern-message))))]
+          (str_cat.str-cat
+            compiler-backend-pic-extern-message
+            "; the image needs `"
+            symbol
+            "`")))]
     [(Err message)
       (Err
         (box

@@ -61,6 +61,7 @@
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
       -1
+      (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (tli.tli-template-payload-empty))))
 
@@ -537,6 +538,7 @@
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         -1
+        -1
         (tli.tli-call-flow-opaque)
         0
         -1
@@ -690,6 +692,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           -1
           -1
           -1
@@ -1120,8 +1123,8 @@
       [(Ok root)
         (test.assert-i64-eq
           (hydrate.tli-catalog-ready-count (& catalog))
-          12
-          "stdlib.io has eleven transitive dependencies")
+          11
+          "stdlib.io has ten transitive dependencies")
         (match (hydrate.tli-catalog-record (& catalog) root)
           [(Some row) (tli-test-io-facts row)]
           [(None) (io.panic "stdlib.io did not hydrate")])]
@@ -1140,7 +1143,7 @@
       (test.assert-owned-string-eq
         (intern.intern-str (array-ref symbols 1))
         "__tl_mod_init_stdlib.io"
-        "initialize the io stdin state slot"))))
+        "initialize the io stdin buffer"))))
 
 (test
   tli-hydrates-stdlib-io-transitive-closure
@@ -1513,6 +1516,7 @@
           -1
           -1
           -1
+          -1
           (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
@@ -1539,6 +1543,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -1661,7 +1666,6 @@
           fn-skip
           (__tl_make-array bool 0)
           (__tl_make-array bool 0)
-          (__tl_make-array bool 0)
           fn-links
           (__tl_make-array String 0))]
       [pools : ast.AstNodePoolContext
@@ -1733,6 +1737,7 @@
           -1
           -1
           -1
+          -1
           (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
@@ -1760,6 +1765,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -1983,6 +1989,7 @@
             -1
             -1
             -1
+            -1
             (tli.tli-call-flow-opaque)
             -1
             (cast 0 : u8)
@@ -2013,6 +2020,7 @@
             0
             0
             (__tl_make-array i64 0)
+            -1
             -1
             -1
             -1
@@ -2715,6 +2723,7 @@
         -1
         -1
         -1
+        -1
         (tli.tli-call-flow-opaque)
         -1
         (cast 0 : u8)
@@ -2776,6 +2785,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -2797,6 +2807,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty)))
     (set!

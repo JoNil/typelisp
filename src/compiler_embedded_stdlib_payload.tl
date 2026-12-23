@@ -397,6 +397,8 @@
   payload-git-checkout-unicode-key
   "../stdlib/git_checkout_unicode_key.tl")
 
+(include-str-lzss payload-io-buffered "../stdlib/io/buffered.tl")
+
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the
 ;; matched buffer, never a pointer read, so no caller's effect summary records a
@@ -1035,6 +1037,10 @@
             (&
               compiler_embedded_stdlib_payload.payload-git-checkout-unicode-key)
             query)]
+        ["io/buffered.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-io-buffered)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -1042,7 +1048,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  164)
+  165)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1210,4 +1216,5 @@
     [161 "git_checkout_unicode17.tl"]
     [162 "git_checkout_unicode17_data.tl"]
     [163 "git_checkout_unicode_key.tl"]
+    [164 "io/buffered.tl"]
     [_ ""]))

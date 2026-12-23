@@ -272,6 +272,7 @@
     facts))
 
 (include-str schedule-golden "../../tests/fixtures/native-link-lower/schedule.expected")
+(include-str rows-golden "../../tests/fixtures/native-link-lower/rows.expected")
 
 (test
   native-link-lower-schedules-every-input-class
@@ -772,6 +773,58 @@ profile crt/crtn.o | crt 4
         (& (lower.link-fault (& backslash) true))
         "names a path, `sub\\X`")
       "a backslash separates on Windows")))
+
+;; The rows a linker takes follow the manifest's events, not their classes, and
+;; a Linux library may be named with the characters Windows paths are made of.
+(test
+  native-link-rows-follow-the-schedule
+  (let
+    [facts : nlf.NativeLinkFacts (full-facts "/co")]
+    [names : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    [out : String ""]
+    [rows : nlf.NativeLinkFacts (lower.link-rows (& facts))]
+    (for [row (& rows.rows)]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (nlf.native-link-kind-name (& row.kind))
+          " "
+          (& row.value)
+          "\n")))
+    (expect-text (lower.link-problem (& facts) false) "" "every input links")
+    (expect-text out rows-golden "link rows")
+    (for [name (array "a\\b" "a:b")]
+      (add-cli! (&mut names) (nlf.NativeLinkKind.Library) "--link-lib" name 0)
+      (expect-text (lower.link-problem (& names) false) "" name))
+    (test.assert-false
+      (string.eq (& (lower.link-problem (& names) true)) "")
+      "a Windows path as a library name")))
+
+;; No manifest can hold this archive on Linux, so the check of a link that
+;; lowers its rows fails. The compiler's own archives are not lowered (#12758).
+(test
+  native-link-problem-lowers-declared-rows-only
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (for [i (iterator.range 0 2)]
+      (add!
+        (&mut facts)
+        (nlf.NativeLinkKind.Archive)
+        "out\\l.a"
+        (nlf.NativeLinkOrigin.Undeclared)))
+    (expect-text (lower.link-problem (& facts) false) "" "undeclared rows")
+    (test.assert-i64-eq
+      (nlf.native-link-facts-len (& (lower.link-rows (& facts))))
+      1
+      "a repeated archive links once")
+    (add-cli! (&mut facts) (nlf.NativeLinkKind.Library) "--link-lib" "m" 0)
+    (test.assert-true
+      (string.is-string-prefix-at
+        (& (lower.link-problem (& facts) false))
+        "Error: cannot link: native link manifest: event.input"
+        0)
+      (lower.link-problem (& facts) false))))
 
 (test
   native-link-fault-bounds-rows-and-bytes

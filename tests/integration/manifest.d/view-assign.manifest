@@ -1,0 +1,3 @@
+# Integration cases: what stays assignable where a `set!` of a view is refused (#12628, #12639).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+view_assign_arena_values|all|0,1,2|tests/integration/view_assign_arena_values.tl|42|-|-|-|-

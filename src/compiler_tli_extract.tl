@@ -32,6 +32,7 @@
 (import stdlib.hash)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
+(import (hashmap.hashmap (Tuple i64 i64) i64) as nodes)
 (import (hashmap.hashmap String i64) as str_map)
 (import stdlib.iterator)
 (import stdlib.io)
@@ -59,7 +60,9 @@
   (package-name String)
   (has-companion bool)
   (tlci-sha256 (Array u8 32))
-  (macro-identities (__tl_dyn-array String)))
+  (macro-identities (__tl_dyn-array String))
+  ;; The modules that declare a template (`tli-extract-template-modules`).
+  (template-modules i64_map.Map))
 
 (define (tli-package-companion-binding-empty)
   (:cold) : TliPackageCompanionBinding
@@ -67,7 +70,8 @@
     ""
     false
     (make-array u8 32)
-    (__tl_make-array String 0)))
+    (__tl_make-array String 0)
+    (i64_map.with-capacity 0)))
 
 (defstruct TliPartitionedEmitResult
   (asm-files (__tl_dyn-array String))
@@ -109,7 +113,8 @@
   (write-set-slots i64_map.Map)
   ;; The (arena-store union node, return type id) pairs that already have a
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
-  (lambda-rows indices.Vec))
+  (lambda-rows indices.Vec)
+  (borrowed-calls indices.Vec))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -482,62 +487,6 @@
 ;; Index -> source row of each root-owned package declaration, or -1.
 ;; Precompute the declaration-index -> source-path table in one O(N) pass,
 ;; matching `symbols.compiler-symbol-path-at-index` without O(N^2) list walks.
-(define (tli-extract-fill-decl-paths-uniform!
-  [out : (&mut (__tl_dyn-array String))]
-  [decls : (& ast.AstDeclList)]
-  [decl-path : (& str)]
-  [cursor : i64])
-  (:cold) : i64
-  (let
-    [n : i64 (ast.ast-decl-list-len decls)]
-    [next : i64 cursor]
-    (for [i (iterator.range 0 n)]
-      (match (ast.ast-decl-list-ref-borrowed decls i)
-        [(ModuleBody _ body-box)
-          (set!
-            next
-            (tli-extract-fill-decl-paths-uniform! out body-box decl-path next))]
-        [_
-          (when
-            (symbols.compiler-symbol-decl-counts-for-index?
-              (ast.ast-decl-list-ref-borrowed decls i))
-            (when
-              (< next (array-length (deref out)))
-              (set! (array-ref (deref out) next) (string.copy decl-path)))
-            (+= next 1))]))
-    next))
-
-(define (tli-extract-decl-paths-by-index
-  [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)]
-  [decl-count : i64])
-  (:cold) : (__tl_dyn-array String)
-  (let
-    [out : (__tl_dyn-array String) (__tl_make-array String decl-count)]
-    [n : i64 (ast.ast-decl-list-len decls)]
-    [cursor : i64 0]
-    (for [i (iterator.range 0 n)]
-      (let
-        [decl-path : String (ast.ast-decl-path-list-get paths i "")]
-        (match (ast.ast-decl-list-ref-borrowed decls i)
-          [(ModuleBody _ body-box)
-            (set!
-              cursor
-              (tli-extract-fill-decl-paths-uniform!
-                (&mut out)
-                body-box
-                (& decl-path)
-                cursor))]
-          [_
-            (when
-              (symbols.compiler-symbol-decl-counts-for-index?
-                (ast.ast-decl-list-ref-borrowed decls i))
-              (when
-                (< cursor decl-count)
-                (set! (array-ref out cursor) decl-path))
-              (+= cursor 1))])))
-    out))
-
 (define (tli-extract-root-origins
   [ctx : tc.TcContext]
   [decl-paths : (& (__tl_dyn-array String))]
@@ -727,6 +676,8 @@
   ;; Per node, the globals it writes as `tli-extract-global-lists` packs
   ;; them; `global-symbols` names each global written or read.
   (globals (__tl_dyn-array indices.Vec))
+  ;; Per node, whether it writes one of `globals`; the rest it only reads.
+  (writes-global (__tl_dyn-array bool))
   (global-symbols (__tl_dyn-array String))
   ;; Per node of the spawn graph (`tc-spawn-global-collector`): declarations,
   ;; the indirect union, the wild node, then signature buckets. The globals
@@ -765,7 +716,12 @@
   ;; call signatures that reached it (`tc-arena-store-call-node`).
   (arena-bucket-calls (__tl_dyn-array indices.Vec))
   ;; Per declaration: its row's `call-flow`.
-  (call-flow (__tl_dyn-array (Array i64 4))))
+  (call-flow (__tl_dyn-array (Array i64 4)))
+  ;; Per plain graph node of a call signature: its type id. Per node: the
+  ;; signature type ids of every call through a function value it reaches; -1
+  ;; stands for the whole union or a node no call site typed.
+  (plain-types i64_map.Map)
+  (plain-calls (__tl_dyn-array indices.Vec)))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -793,7 +749,8 @@
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-origins : (& root-origins (__tl_dyn-array i64))])
+  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [template-modules : (& i64_map.Map)])
   (:cold) : TliExtractEffects
   (let
     [state : (MutPtr tc.TcGlobalCallEffects)
@@ -828,6 +785,13 @@
       ;; of lambda callback rows.
       [global-writes : (__tl_dyn-array indices.Vec)
         (tli-extract-global-lists (&mut routed) count 0)]
+      [writes-global : (__tl_dyn-array bool)
+        (tli-extract-add-reads!
+          ctx
+          (&mut routed)
+          count
+          (&mut global-writes)
+          template-modules)]
       ;; The graph a source spawn check builds, once per library: `unsafe`
       ;; code is exempt and a call through a function value reaches the
       ;; callbacks of its parameter and return types (#11168, #11179).
@@ -879,7 +843,7 @@
           (when
             (and
               (= (array-ref indirect index) 0)
-              (= (indices.len (& (array-ref global-writes index))) 0)
+              (not (array-ref writes-global index))
               (with-scratch
                 ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
                 (unsafe
@@ -898,6 +862,8 @@
           [children : i64_map.Map (i64_map.with-capacity 0)]
           [calls : (__tl_dyn-array indices.Vec)
             (tli-extract-bucket-calls state count buckets)]
+          [plain-types (i64_map.with-capacity 64)]
+          [plain-calls (tli-extract-plain-calls ctx (&mut plain-types) count)]
           (indices.push-ref! (&mut parent) -1)
           (indices.push-ref! (&mut bucket-of) -1)
           (effects.add-write! (&mut arena-graph) count (- -1 count))
@@ -954,6 +920,7 @@
                         (set! (array-ref any index) 1))))))))
           (TliExtractEffects
             global-writes
+            writes-global
             global-symbols
             spawn-writes
             spawn-reads
@@ -977,7 +944,9 @@
             parent
             bucket-of
             calls
-            (tc.tc-call-flow-rows ctx count)))))))
+            (tc.tc-call-flow-rows ctx count)
+            plain-types
+            plain-calls))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
 ;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
@@ -1013,6 +982,50 @@
               (set! (array-ref seen node) 0))))))
     out))
 
+;; Add the globals each node reads to those it writes, `lists`; whether it
+;; writes one. A read conflicts only with a mutable borrow: leave out a global
+;; that no body here borrows so and no template of its module could.
+(define (tli-extract-add-reads!
+  [ctx : tc.TcContext]
+  [graph : (&mut graph effects.Graph)]
+  [count : i64]
+  [lists : (&mut lists (__tl_dyn-array indices.Vec))]
+  [template-modules : (& i64_map.Map)])
+  (:cold) : (__tl_dyn-array bool)
+  (let
+    [nodes (array-length (deref lists))]
+    [writes (__tl_make-array bool nodes)]
+    [wrote (__tl_make-array i64 nodes)]
+    [seen (__tl_make-array i64 nodes)]
+    (for [node (iterator.range 0 nodes)]
+      (set! (array-ref writes node) (> (array-ref (deref lists) node).len 0)))
+    (for [global (iterator.range 0 count)]
+      (when
+        (or
+          (effects.written? graph (tc.tc-global-effect-borrow-key count global))
+          (i64_map.contains? template-modules (tli-extract-owner ctx global))
+          (< (tli-extract-body ctx global) 0))
+        (let
+          [writers (effects.reach! graph global (&mut wrote))]
+          [readers
+            (effects.reach!
+              graph
+              (tc.tc-global-effect-safe-read-key count global)
+              (&mut seen))]
+          (for [k (iterator.range 0 (effect_words.len (& readers)))]
+            (let
+              [node (effect_words.get (& readers) k 0)]
+              (set! (array-ref seen node) 0)
+              ;; A write covers the read.
+              (when
+                (= (array-ref wrote node) 0)
+                (indices.push-ref!
+                  (&mut (array-ref (deref lists) node))
+                  (+ (* global 4) tli.tli-global-read-only)))))
+          (for [k (iterator.range 0 (effect_words.len (& writers)))]
+            (set! (array-ref wrote (effect_words.get (& writers) k 0)) 0)))))
+    writes))
+
 ;; The symbol of each global that `routed` writes or `spawn` writes or reads,
 ;; resolved once per library; other declarations stay empty.
 (define (tli-extract-global-symbols
@@ -1031,15 +1044,19 @@
         (array-ref out index)
         (if (or
           (effects.written? routed index)
+          (effects.written?
+            routed
+            (tc.tc-global-effect-safe-read-key count index))
           (effects.written? spawn index)
           (effects.written? spawn (+ reads index)))
           (tli-extract-symbol-at ctx sources root-origins index)
           "")))
     out))
 
-;; Per node of spawn graph `graph`, the signature type id (`types`) of every
-;; bucket below `end` it reaches past itself: a call through a function value
-;; of that signature, or a callback such a call reaches making one in turn.
+;; Per node of `graph`, the spawn graph or the plain effect graph, the signature
+;; type id (`types`) of every bucket below `end` it reaches past itself: a call
+;; through a function value of that signature, or a callback such a call reaches
+;; making one in turn.
 ;; -1 stands for a bucket no call site typed, or the whole union, which
 ;; reaches every bucket: a node reaching it records nothing more.
 (define (tli-extract-spawn-calls
@@ -1067,6 +1084,7 @@
             (= index count)
             (indices.push-ref! (&mut (array-ref out index)) -1)))))
     (for [node (iterator.range (+ count 2) (math.i64-min nodes end))]
+      (when (= (i64_map.get-value-or types node -1) -2) (continue))
       (effects.add-write! graph node (- -1 node))
       (let
         [signature : i64 (i64_map.get-value-or types node -1)]
@@ -1080,6 +1098,46 @@
               (indices.push-ref! (&mut (array-ref out index)) signature))
             (set! (array-ref seen index) 0)))))
     out))
+
+;; Per plain graph node, the signature type ids of the calls through function
+;; values it reaches; `types` gets the type id of each signature's node.
+(define (tli-extract-plain-calls
+  [ctx : tc.TcContext]
+  [types : (&mut types i64_map.Map)]
+  [count : i64])
+  (:cold) : (__tl_dyn-array indices.Vec)
+  (let
+    [state
+      (unsafe
+        (ptr-read (tc.tc-global-call-effects-ensure! ctx)))]
+    (for [at (iterator.range 0 (i64_map.iter-end (& state.arena-call-types)))]
+      (match (i64_map.entry-at (& state.arena-call-types) at)
+        [(EntrySome type _)
+          (i64_map.insert-ref!
+            types
+            (tc.tc-plain-effect-func-node!
+              ctx
+              (& (ast.ty-node-get type))
+              true
+              count)
+            type)]
+        [_ unit]))
+    (for [at (iterator.range 0 (nodes.iter-end (& state.plain-nodes)))]
+      (match (nodes.entry-at (& state.plain-nodes) at)
+        [(EntrySome key node)
+          ;; An even negative arity names a bucket of functions only.
+          (when
+            (and (< (tuple-ref key 0) 0) (= (bit-and (tuple-ref key 0) 1) 0))
+            (i64_map.insert-ref! types node -2))]
+        [_ unit]))
+    (let
+      [graph
+        (tc.tc-plain-effect-query-graph (tc.tc-global-call-effects-ensure! ctx))]
+      (tli-extract-spawn-calls
+        (&mut graph)
+        types
+        count
+        (array-length graph.callers)))))
 
 ;; Mark every direct caller of `target` in `graph` as writing `key` so a
 ;; summary reports paths of length >= 1 reaching `target`.
@@ -1327,9 +1385,9 @@
       (i64_map.insert-ref! (&mut out.call-type-slots) signature type-slot))
     type-slot))
 
-;; The record's `arena-call-sets` row of spawn call signatures `signatures`,
-;; else -1 when there is none or one is -1 (`SPAWN_CALLS_ANY`). Summaries
-;; with the same signatures share a row.
+;; The record's `arena-call-sets` row of the signatures `signatures` that
+;; `tli-extract-spawn-calls` found in either graph, else -1 when there is none
+;; or one is -1 (any signature). Summaries with the same signatures share a row.
 (define (tli-extract-spawn-call-set!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1514,6 +1572,7 @@
   [spawn-write-set : i64]
   [spawn-read-set : i64]
   [spawn-call-set : i64]
+  [plain-call-set : i64]
   [params : i64]
   [ret : (& ast.AstType)]
   [comptime-only : bool]
@@ -1545,7 +1604,7 @@
               (and
                 (= (array-ref facts.impure index) 0)
                 (= (array-ref facts.indirect index) 0)
-                (= (indices.len (& (array-ref facts.globals index))) 0)
+                (not (array-ref facts.writes-global index))
                 (match ret
                   [(Never) false]
                   [_ true]))))
@@ -1586,6 +1645,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      plain-call-set
       (array-ref facts.call-flow index)
       -1
       (cast 0 : u8)
@@ -1607,7 +1667,8 @@
   [roots : (& (TliExtractRoots s m o))]
   [facts : (& facts TliExtractEffects)]
   [node : i64]
-  [spawn-node : i64])
+  [spawn-node : i64]
+  [plain-node : i64])
   (:cold) : tli.TliFnSummary
   (let
     [indirect : i64 facts.arena-graph.indirect]
@@ -1649,12 +1710,27 @@
         (>= spawn-read-set 0)
         (>= spawn-call-set 0)
         spawn-calls-any?)]
+    ;; A plain bucket the effect scan never saw may call anything.
+    [plain-known : bool (< plain-node (array-length facts.plain-calls))]
+    ;; Its own type counts: the lists leave out a node's way back to itself.
+    [plain-calls : indices.Vec (indices.new)]
+    [own : i64 (i64_map.get-value-or (& facts.plain-types) plain-node -1)]
+    (when (>= own 0) (indices.push-ref! (&mut plain-calls) own))
+    (if plain-known
+      (tli-extract-append-globals!
+        (&mut plain-calls)
+        (& (array-ref facts.plain-calls plain-node)))
+      (indices.push-ref! (&mut plain-calls) -1))
     (tli.TliFnSummary
       (+
         tli.tli-fn-arena-callback
         (tli-extract-flag spawn-callback? tli.tli-fn-spawn-callback)
         (tli-extract-flag
-          (or (not known) (tli-extract-node-fact? facts.routed-indirect node))
+          (or
+            (not known)
+            (not plain-known)
+            (> (indices.len (& (array-ref facts.plain-calls plain-node))) 0)
+            (tli-extract-node-fact? facts.routed-indirect node))
           tli.tli-fn-has-indirect-effects)
         (tli-extract-flag (tli-extract-node-fact? facts.global-arena node) 16)
         (tli-extract-flag
@@ -1684,6 +1760,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      (tli-extract-spawn-call-set! out ctx roots (& plain-calls))
       (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
@@ -1771,7 +1848,19 @@
           ret
           (tc.tc-spawn-scan-wild spawn.spawn-state))]
       [summary : tli.TliFnSummary
-        (tli-extract-lambda-summary out ctx roots facts node spawn-node)]
+        (tli-extract-lambda-summary
+          out
+          ctx
+          roots
+          facts
+          node
+          spawn-node
+          (tc.tc-plain-effect-param-bucket!
+            ctx
+            params
+            ret
+            false
+            (tc.tc-plain-effect-wild-node facts.arena-graph.indirect)))]
       (indices.push-ref! (&mut out.lambda-rows) node)
       (indices.push-ref! (&mut out.lambda-rows) ret-id)
       (functions.push-ref!
@@ -1893,6 +1982,7 @@
     [spawn-writes-out : indices.Vec (indices.new)]
     [spawn-reads-out : indices.Vec (indices.new)]
     [spawn-calls-out : indices.Vec (indices.new)]
+    [plain-calls-out : indices.Vec (indices.new)]
     [reached : indices.Vec (indices.new)]
     [seen : i64_map.Map (i64_map.with-capacity 0)]
     (for [slot (iterator.range 0 (array-length (deref variant-indices)))]
@@ -1901,6 +1991,7 @@
         (if (< index 0)
           (begin
             (set! all-flags 0)
+            (indices.push-ref! (&mut plain-calls-out) -1)
             (set!
               any-flags
               (bit-or
@@ -1913,6 +2004,7 @@
               (tli-extract-summary
                 facts
                 index
+                -1
                 -1
                 -1
                 -1
@@ -1964,6 +2056,9 @@
             (tli-extract-append-globals!
               (&mut spawn-reads-out)
               (& (array-ref facts.spawn-reads index)))
+            (tli-extract-append-globals!
+              (&mut plain-calls-out)
+              (& (array-ref facts.plain-calls index)))
             (let
               [calls (& (array-ref facts.spawn-calls index))]
               (for [k (iterator.range 0 (indices.len calls))]
@@ -1983,6 +2078,7 @@
       (tli-extract-write-set! out facts (& spawn-writes-out))
       (tli-extract-write-set! out facts (& spawn-reads-out))
       (tli-extract-spawn-call-set! out ctx roots (& spawn-calls-out))
+      (tli-extract-spawn-call-set! out ctx roots (& plain-calls-out))
       ;; A call of a dispatch is not followed.
       (tli.tli-call-flow-opaque)
       -1
@@ -2775,6 +2871,11 @@
         spawn-write-set
         spawn-read-set
         spawn-call-set
+        (tli-extract-spawn-call-set!
+          out
+          ctx
+          roots
+          (& (array-ref facts.plain-calls index)))
         signature.params.len
         (& result)
         (tli-extract-comptime? ctx original)
@@ -2807,7 +2908,7 @@
         (not unsafe-decl)
         (= meta-kind 0)
         (= (bit-and summary.effect-flags 3) 0)
-        (< summary.global-write-set 0))
+        (not (array-ref facts.writes-global index)))
       (set!
         summary.effect-flags
         (bit-or
@@ -2924,6 +3025,12 @@
                         ctx
                         roots
                         (& (array-ref facts.spawn-calls index)))]
+                    [plain-call-set : i64
+                      (tli-extract-spawn-call-set!
+                        out
+                        ctx
+                        roots
+                        (& (array-ref facts.plain-calls index)))]
                     (functions.push-ref!
                       (&mut out.functions)
                       (tli.TliFnDecl
@@ -2950,6 +3057,7 @@
                           spawn-write-set
                           spawn-read-set
                           spawn-call-set
+                          plain-call-set
                           0
                           (& result)
                           comptime-only
@@ -3373,6 +3481,67 @@
                         item-name)))])))]
         [_ unit]))))
 
+;; Give each record its `borrowed-calls`: the borrows of its globals, and of
+;; those of no record, held across calls reaching a function value. They are
+;; the check's queries, which found no conflict in the library (#12551).
+(define (tli-extract-borrowed!
+  [records : (&mut records (__tl_dyn-array TliExtractModule))]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)])
+  (:cold) : unit
+  (let
+    [state
+      (unsafe
+        (ptr-read (tc.tc-global-call-effects-ensure! ctx)))]
+    [count state.count]
+    [head state.pending]
+    (when (= head 0) (return unit))
+    (while (!= head 0)
+      (let
+        [query (tc.tc-state-cell-read head tc.TcGlobalBorrowQuery)]
+        [item : i64 (* 4 query.global)]
+        [reached (indices.new)]
+        [write (indices.new)]
+        [read (indices.new)]
+        (indices.push-ref! (&mut write) (+ item 1))
+        (indices.push-ref! (&mut read) (+ item tli.tli-global-read-only))
+        (tli-extract-append-globals!
+          (&mut reached)
+          (& (array-ref facts.plain-calls query.callee)))
+        (when
+          (>= query.callee count)
+          (indices.push-ref!
+            (&mut reached)
+            (i64_map.get-value-or (& facts.plain-types) query.callee -1)))
+        (when
+          (> reached.len 0)
+          (let
+            [owner
+              (tli-extract-find-module
+                roots.sources
+                (&
+                  (tli-extract-module-at
+                    ctx
+                    roots.sources
+                    roots.root-origins
+                    (/ item 4))))]
+            (for [slot (iterator.range 0 (array-length (deref records)))]
+              (when
+                (or (< owner 0) (= owner slot))
+                (let
+                  [out (&mut (array-ref (deref records) slot))]
+                  [row (tli-extract-write-set! out facts (& write))]
+                  [set (tli-extract-spawn-call-set! out ctx roots (& reached))]
+                  (indices.push-ref! (&mut out.borrowed-calls) row)
+                  (indices.push-ref! (&mut out.borrowed-calls) set)
+                  (when
+                    query.exclusive?
+                    (set! row (tli-extract-write-set! out facts (& read)))
+                    (indices.push-ref! (&mut out.borrowed-calls) row)
+                    (indices.push-ref! (&mut out.borrowed-calls) set)))))))
+        (set! head query.next)))))
+
 (define (tli-extract-finish-module
   [source : (& TliSource)]
   [path : String]
@@ -3397,7 +3566,8 @@
         _
         wsets
         _
-        _)
+        _
+        borrowed)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -3423,6 +3593,7 @@
           (tli-extract-finish-vector tli.TliType calls)
           (tli-extract-finish-vector (__tl_dyn-array i64) sets)
           assumed
+          (tli-extract-finish-vector i64 borrowed)
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli.tli-template-payload-empty)))]))
 
@@ -3447,6 +3618,7 @@
     (i64_map.with-capacity 0)
     (write_sets.new)
     (i64_map.with-capacity 0)
+    (indices.new)
     (indices.new)))
 
 (define (tli-extract-open-modules-for-program
@@ -3635,7 +3807,7 @@
         [(Program decls) (deref decls)])]
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [decl-paths : (__tl_dyn-array String)
-      (tli-extract-decl-paths-by-index
+      (tc.tc-decl-paths-by-index
         (& decls)
         paths
         (symbols.compiler-symbols-decl-count table))]
@@ -3674,7 +3846,7 @@
     [count : i64 (symbols.compiler-symbols-decl-count table)]
     [decl-paths : (__tl_dyn-array String)
       (match program
-        [(Program decls) (tli-extract-decl-paths-by-index decls paths count)])]
+        [(Program decls) (tc.tc-decl-paths-by-index decls paths count)])]
     (for [index (iterator.range 0 (array-length sources))]
       (let
         [source (& (array-ref sources index))]
@@ -3843,11 +4015,16 @@
     [decl-count : i64
       (symbols.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
     [decl-paths : (__tl_dyn-array String)
-      (tli-extract-decl-paths-by-index (& decls) paths decl-count)]
+      (tc.tc-decl-paths-by-index (& decls) paths decl-count)]
     [root-origins : (__tl_dyn-array i64)
       (tli-extract-root-origins ctx (& decl-paths) sources is-stdlib)]
     [facts : TliExtractEffects
-      (tli-extract-effects ctx env sources (& root-origins))]
+      (tli-extract-effects
+        ctx
+        env
+        sources
+        (& root-origins)
+        (& companion.template-modules))]
     [count : i64 (array-length sources)]
     [unsafe-decls : (__tl_dyn-array bool) (__tl_make-array bool decl-count)]
     [live : (__tl_dyn-array bool) (__tl_make-array bool count)]
@@ -3972,6 +4149,7 @@
           sources
           (& root-type-slots)
           (& root-origins))]
+      (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
       (for [slot (iterator.range 0 count)]
         (set!
           (array-ref modules slot)
@@ -4423,6 +4601,31 @@
   (None)
   (Expanded ast.AstProgram ast.AstDeclPathList symbols.CompilerSymbols))
 
+;; The modules that declare a template. Their instances are another program's to
+;; check, and only a module itself may borrow its globals mutably.
+(define (tli-extract-template-modules [captured : (& TliPackageTemplates)])
+  (:cold) : i64_map.Map
+  (let
+    [modules (i64_map.with-capacity 0)]
+    (match captured
+      [(Expanded _ _ table)
+        (for [index
+          (iterator.range 0 (symbols.compiler-symbols-decl-count table))]
+          (match (symbols.compiler-symbols-decl-at-index table index)
+            [(Ok decl)
+              (when
+                (hydrate.tli-template-decl? (& decl))
+                (i64_map.insert-ref!
+                  (&mut modules)
+                  (symbols.compiler-symbols-owner-module-id-at-index-or
+                    table
+                    index
+                    (symbols.compiler-symbol-root-module-id))
+                  1))]
+            [(Err _) unit]))]
+      [(None) unit])
+    modules))
+
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (tli-extract-add-package-template-sources
@@ -4672,7 +4875,7 @@
           [decl-paths : (__tl_dyn-array String)
             (match (& program)
               [(Program decls)
-                (tli-extract-decl-paths-by-index decls (& paths) count)])]
+                (tc.tc-decl-paths-by-index decls (& paths) count)])]
           [modules : i64 (array-length bundle.modules)]
           [slots : str_map.Map (str_map.with-capacity modules)]
           [groups : (__tl_dyn-array ast.AstDeclList)
@@ -4917,7 +5120,6 @@
               (tli-partition-windows-syscall-skip-mask (& whole-functions))
               (__tl_make-array bool fn-count))]
           [gl-owners : (__tl_dyn-array i64) (__tl_make-array i64 gl-count)]
-          [gl-private : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
           [provided-by-fn : i64_map.Map (i64_map.with-capacity 64)]
           [found-inits : (__tl_dyn-array bool)
             (__tl_make-array bool module-count)]
@@ -5011,13 +5213,7 @@
                           ")"))))
                   (set!
                     (array-ref gl-owners i)
-                    (tli-partition-emit-slot slot module-count embed-providers?))
-                  (set!
-                    (array-ref gl-private i)
-                    (intern.intern-compat-state-generated-role-symbol?
-                      (& interns)
-                      gl-name
-                      (intern.intern-generated-symbol-role-nullary-enum-object))))]))
+                    (tli-partition-emit-slot slot module-count embed-providers?)))]))
           (for [m (iterator.range 0 module-count)]
             (when
               (!= (array-ref expected-inits m) (array-ref found-inits m))
@@ -5037,7 +5233,7 @@
               lower-state
               (& wrappers)))
           ;; Precompute cross-module extern descriptors for all functions and
-          ;; non-private globals.
+          ;; globals.
           (let
             [init-symbols : strings.Vec (strings.new)]
             [fn-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
@@ -5136,38 +5332,35 @@
                         (ir.CompilerIrGlobalStorage.Word)
                         cold?)))]))
             (for [i (iterator.range 0 gl-count)]
-              (when
-                (not (array-ref gl-private i))
-                (match (& (array-ref whole-globals.slots i))
-                  [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
-                    (let
-                      [gl-name-str : String
-                        (ir.compiler-ir-symbol-text gl-name)]
-                      [link-sym-str : String
-                        (be_state.compiler-backend-user-symbol-uncached
-                          (string.copy (& gl-name-str)))]
-                      [link-sym-id : i64
-                        (tli-partition-intern-symbol!
-                          (&mut interns)
-                          (string.copy (& link-sym-str)))]
-                      (set! (array-ref gl-link-syms i) link-sym-str)
-                      (set!
-                        (array-ref gl-cross-externs i)
-                        (ir.CompilerIrExtern.Extern
-                          gl-name
-                          gl-name
-                          gl-name-str
-                          (ir.compiler-ir-clone-type pools gl-ty)
-                          (ast.AstExternAbi.TypeLisp)
-                          link-sym-id
-                          (ast.ast-extern-link-input-list-new)
-                          false
-                          (ir.CompilerIrReturnStorage.None)
-                          false
-                          ;; Another module reads this cell; an inline one is
-                          ;; read by address.
-                          (ir.compiler-ir-global-storage-clone (& gl-storage))
-                          false)))])))
+              (match (& (array-ref whole-globals.slots i))
+                [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
+                  (let
+                    [gl-name-str : String (ir.compiler-ir-symbol-text gl-name)]
+                    [link-sym-str : String
+                      (be_state.compiler-backend-user-symbol-uncached
+                        (string.copy (& gl-name-str)))]
+                    [link-sym-id : i64
+                      (tli-partition-intern-symbol!
+                        (&mut interns)
+                        (string.copy (& link-sym-str)))]
+                    (set! (array-ref gl-link-syms i) link-sym-str)
+                    (set!
+                      (array-ref gl-cross-externs i)
+                      (ir.CompilerIrExtern.Extern
+                        gl-name
+                        gl-name
+                        gl-name-str
+                        (ir.compiler-ir-clone-type pools gl-ty)
+                        (ast.AstExternAbi.TypeLisp)
+                        link-sym-id
+                        (ast.ast-extern-link-input-list-new)
+                        false
+                        (ir.CompilerIrReturnStorage.None)
+                        false
+                        ;; Another module reads this cell; an inline one is
+                        ;; read by address.
+                        (ir.compiler-ir-global-storage-clone (& gl-storage))
+                        false)))]))
             ;; The stdlib sysroot attaches v3 compact_ir + packed optimizer
             ;; summaries, pins module digests, verifies, and writes its `.tli`
             ;; here. Package builders write their own `.tli` (no `compact_ir`).
@@ -5182,8 +5375,7 @@
                 (& whole-externs)
                 (& fn-skip)
                 (& fn-link-syms)
-                (& gl-link-syms)
-                (& gl-private))
+                (& gl-link-syms))
               (unless
                 (tli-extract-pin-imports! bundle)
                 (return
@@ -5354,23 +5546,6 @@
                     [e-builder : ir.CompilerIrExternBuilder
                       (ir.compiler-ir-extern-builder-with-capacity 64)]
                     [added-externs : i64_map.Map (i64_map.with-capacity 128)]
-                    ;; Copy any referenced private (nullary enum) globals locally.
-                    (for [i (iterator.range 0 gl-count)]
-                      (when
-                        (and
-                          (!= (array-ref gl-owners i) m)
-                          (array-ref gl-private i))
-                        (match (& (array-ref whole-globals.slots i))
-                          [(ir.CompilerIrGlobal.Global gl-name _ _ _)
-                            (when
-                              (tli-partition-module-refs-contains?
-                                (& refs)
-                                gl-name)
-                              (ir.compiler-ir-global-builder-push!
-                                (&mut g-builder)
-                                (ir.compiler-ir-clone-global
-                                  pools
-                                  (& (array-ref whole-globals.slots i)))))])))
                     ;; 1. Keep provided externs owned by this module.
                     (for [i (iterator.range 0 fn-count)]
                       (when
@@ -5497,12 +5672,10 @@
                                     (ir.compiler-ir-extern-builder-push!
                                       (&mut e-builder)
                                       cloned-ext)))))])))
-                    ;; 4. Other modules' non-private globals referenced by this module.
+                    ;; 4. Other modules' globals referenced by this module.
                     (for [i (iterator.range 0 gl-count)]
                       (when
-                        (and
-                          (!= (array-ref gl-owners i) m)
-                          (not (array-ref gl-private i)))
+                        (!= (array-ref gl-owners i) m)
                         (match (& (array-ref whole-globals.slots i))
                           [(ir.CompilerIrGlobal.Global gl-name _ _ _)
                             (let
@@ -5689,12 +5862,6 @@
                         (str_cat.str-cat
                           "cannot write manifest: "
                           (string.copy manifest-out))))])))
-            (for [module (& bundle.modules)]
-              (for [imp (& module.imports)]
-                (strings.push-ref!
-                  (&mut provider-symbols)
-                  (load.compiler-load-provider-module-record
-                    (& imp.module-name)))))
             (Ok
               (TliPartitionedEmitResult
                 (tli-partition-strings (& emitted-files))

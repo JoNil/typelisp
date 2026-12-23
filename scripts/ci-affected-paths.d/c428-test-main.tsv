@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c428-test-main.cases	stage2-c428-test-main	@corpus	Test harness entry and file main cases.

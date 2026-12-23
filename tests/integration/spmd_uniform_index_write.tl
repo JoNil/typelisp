@@ -9,7 +9,7 @@
 (define (store-first [out : (&mut out (Array i64 2))] [value : i64]) : unit
   (set! (array-ref out 0) value))
 
-(define (main) : i32
+(define (main) : i64
   (let
     [out : (Array i64 2) (array -1 0)]
     [scan-out : (Array i64 2) (array -1 0)]

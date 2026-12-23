@@ -26,12 +26,12 @@
 (defstruct TagRef
   (:lifetimes a)
   (tag u64)
-  (r (& a Big5)))
+  (r (&mut a Big5)))
 
 (defstruct TagPairRef
   (:lifetimes a)
   (tag u64)
-  (r (& a Pair5)))
+  (r (&mut a Pair5)))
 
 (defstruct FnWrap
   (f (-> i32))
@@ -153,7 +153,7 @@
 (define (array-data-deref-overlap) : bool
   (let
     [buf : (Array (Array i32 5) 2) (array (array 1 2 3 4 5) (array 6 7 8 9 10))]
-    [r (& buf)]
+    [r (&mut buf)]
     (unsafe
       (let
         [p (ptr-cast (__tl_array-data (deref r)) : (MutPtr i32))]
@@ -334,14 +334,14 @@
             : (Ptr (MutPtr Big5)))))]
     (= (clobber-and-read-big5 p words) 10)))
 
-;; Round-2 f1_sharedref: `(& buf)` + `int->ptr` extraction through anonymous array literal.
-(define (r2-f1-sharedref) : bool
+;; Round-2 f1_array_ref: `(&mut buf)` + `int->ptr` extraction through anonymous array literal.
+(define (r2-f1-array-ref) : bool
   (let
     [buf : (Array Big5 2) (array (Big5 1 2 3 4 5) (Big5 6 7 8 9 10))]
     [p : (MutPtr i32)
       (unsafe
         (int->ptr
-          (ptr-read (ptr-cast (__tl_array-data (array (& buf))) : (Ptr u64)))
+          (ptr-read (ptr-cast (__tl_array-data (array (&mut buf))) : (Ptr u64)))
           : (MutPtr i32)))]
     [saved : Big5 (array-ref buf 0)]
     (unsafe
@@ -516,7 +516,7 @@
         (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr (MutPtr Big5)))))]
     (= (clobber-and-read-big5 p words) 10)))
 
-;; Finding 1: `DynArray` of `(& T)` cannot stay `raw-address-free?` across call-arg snapshot or overlapping `ptr-write!`.
+;; Finding 1: `DynArray` of a struct that holds `(&mut T)` cannot stay `raw-address-free?` across call-arg snapshot or overlapping `ptr-write!`.
 (define (f1-dyn-array-ref) : bool
   (let
     [words : Big5 (Big5 10 20 30 40 50)]
@@ -524,7 +524,11 @@
       (unsafe
         (int->ptr
           (ptr-read
-            (ptr-cast (__tl_array-data (__tl_make-array (& words))) : (Ptr u64)))
+            (ptr-offset
+              (ptr-cast
+                (__tl_array-data (__tl_make-array (TagRef 0 (&mut words))))
+                : (Ptr u64))
+              1))
           : (MutPtr Big5)))]
     (= (clobber-and-read-big5 p words) 10)))
 
@@ -535,7 +539,11 @@
       (unsafe
         (int->ptr
           (ptr-read
-            (ptr-cast (__tl_array-data (__tl_make-array (& pair))) : (Ptr u64)))
+            (ptr-offset
+              (ptr-cast
+                (__tl_array-data (__tl_make-array (TagPairRef 0 (&mut pair))))
+                : (Ptr u64))
+              1))
           : (MutPtr i32)))]
     (unsafe
       (ptr-write! (ptr-cast (ptr-offset p 1) : (MutPtr Big5)) pair.first))
@@ -552,7 +560,7 @@
 (define (f2-tagref-ptr-offset) : bool
   (let
     [words : Big5 (Big5 10 20 30 40 50)]
-    [tr : (TagRef words) (TagRef 0 (& words))]
+    [tr : (TagRef words) (TagRef 0 (&mut words))]
     [p : (MutPtr Big5)
       (unsafe
         (int->ptr
@@ -563,7 +571,7 @@
 (define (f2-tagref-ptr-offset-overlap) : bool
   (let
     [pair : Pair5 (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10))]
-    [tr : (TagPairRef pair) (TagPairRef 0 (& pair))]
+    [tr : (TagPairRef pair) (TagPairRef 0 (&mut pair))]
     [p : (MutPtr i32)
       (unsafe
         (int->ptr (ptr-read (ptr-offset (ptr-addr-of tr.tag) 1)) : (MutPtr i32)))]
@@ -587,7 +595,7 @@
     (unsafe
       (ptr-write!
         (ptr-cast (__tl_array-data buf) : (MutPtr (TagRef words)))
-        (TagRef 0 (& words))))
+        (TagRef 0 (&mut words))))
     (let
       [p : (MutPtr Big5)
         (unsafe
@@ -604,7 +612,7 @@
     (unsafe
       (ptr-write!
         (int->ptr addr : (MutPtr (TagRef words)))
-        (TagRef 0 (& words))))
+        (TagRef 0 (&mut words))))
     (let
       [p : (MutPtr Big5)
         (unsafe
@@ -618,7 +626,7 @@
     (unsafe
       (ptr-write!
         (ptr-cast (ptr-addr-of buf) : (MutPtr (TagRef words)))
-        (TagRef 0 (& words))))
+        (TagRef 0 (&mut words))))
     (let
       [p : (MutPtr Big5)
         (unsafe
@@ -632,7 +640,7 @@
     (unsafe
       (ptr-write!
         (ptr-cast (__tl_array-data buf) : (MutPtr (TagPairRef pair)))
-        (TagPairRef 0 (& pair))))
+        (TagPairRef 0 (&mut pair))))
     (let
       [p : (MutPtr i32)
         (unsafe
@@ -726,7 +734,7 @@
   (let
     [words : Big5 (Big5 10 20 30 40 50)]
     [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
-    [tr : (TagRef words) (TagRef 0 (& words))]
+    [tr : (TagRef words) (TagRef 0 (&mut words))]
     [dst : (MutPtr (TagRefWrap words))
       (unsafe
         (ptr-cast (__tl_array-data buf) : (MutPtr (TagRefWrap words))))]
@@ -742,7 +750,7 @@
   (let
     [words : Big5 (Big5 10 20 30 40 50)]
     [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
-    [tr : (TagRef words) (TagRef 0 (& words))]
+    [tr : (TagRef words) (TagRef 0 (&mut words))]
     [dst : (MutPtr (TagRefArrWrap words))
       (unsafe
         (ptr-cast (__tl_array-data buf) : (MutPtr (TagRefArrWrap words))))]
@@ -783,7 +791,7 @@
       (and (with-cleanup-mixed-if true) (with-cleanup-mixed-if false))
       (return 10))
     (unless (r2-f1-mutref) (return 11))
-    (unless (r2-f1-sharedref) (return 12))
+    (unless (r2-f1-array-ref) (return 12))
     (unless (r2-f2-arrayset) (return 13))
     (unless (r2-f2-structset) (return 14))
     (unless (r2-f2-global) (return 15))

@@ -43,45 +43,6 @@ step da-warm
 run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/source/stdlib" --opt-level {{opt}}
 exit 51
 
-# The same declared names from two packages' stdlib roots.
-case c404-link-two-roots
-file dep/typelisp.pkg
-(package (name "dep") (version "1") (kind lib) (cfg "dep-mode") (stdlib-root "../private"))
-end-file
-file private/variant.tl
-(module stdlib.priv) (define (choice) : i64 9)
-end-file
-file public/variant.tl
-(module stdlib.pub) (define (choice) : i64 42)
-end-file
-file dep/src/lib.tl
-(import stdlib.variant) (define (answer) : i64 (variant.choice))
-end-file
-file ad/typelisp.pkg
-(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../public"))
-end-file
-file ad/src/main.tl
-(import stdlib.variant as direct) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (direct.choice)))
-end-file
-file da/typelisp.pkg
-(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../public"))
-end-file
-file da/src/main.tl
-(import dep.src.lib as dep) (import stdlib.variant as direct) (define (main) : i64 (+ (dep.answer) (direct.choice)))
-end-file
-step ad-cold
-run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
-exit 51
-step ad-warm
-run run --manifest-path "{{dir}}/ad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
-exit 51
-step da-cold
-run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
-exit 51
-step da-warm
-run run --manifest-path "{{dir}}/da/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
-exit 51
-
 # A dependency's call into a source stdlib function the consumer does not call
 # itself stays linked at every optimization level (#11970).
 case c404-link-unused-by-app
@@ -310,13 +271,13 @@ file source/stdlib/rtg.tl
 (define (n) : i64 7)
 end-file
 file dep/typelisp.pkg
-(package (name "dep") (version "1") (kind lib) (stdlib-root "../source/stdlib"))
+(package (name "dep") (version "1") (kind lib))
 end-file
 file dep/src/lib.tl
 (import stdlib.oth) (import stdlib.rtg) (define (f) : i64 (+ (rtg.n) (oth.m)))
 end-file
 file app/typelisp.pkg
-(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../source/stdlib"))
+(package (name "app") (version "1") (kind bin) (stdlib-root "../source/stdlib") (dependencies (dep "../dep")))
 end-file
 file app/src/main.tl
 (import dep.src.lib as dep) (define (main) : i64 (dep.f))
@@ -333,13 +294,13 @@ file source/stdlib/rtg.tl
 (define n : i64 (string.string-length (& s)))
 end-file
 file dep/typelisp.pkg
-(package (name "dep") (version "1") (kind lib) (stdlib-root "../source/stdlib"))
+(package (name "dep") (version "1") (kind lib))
 end-file
 file dep/src/lib.tl
 (import stdlib.rtg) (import stdlib.string) (define (f) : i64 (+ rtg.n (string.string-length "xy")))
 end-file
 file app/typelisp.pkg
-(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../source/stdlib"))
+(package (name "app") (version "1") (kind bin) (stdlib-root "../source/stdlib") (dependencies (dep "../dep")))
 end-file
 file app/src/main.tl
 (import dep.src.lib as dep) (define (main) : i64 (dep.f))
@@ -348,9 +309,8 @@ step run
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 exit 9
 
-# A dependency records the prebuilt stdlib modules it imports too, so a
-# consumer's modified copy of one is a conflict, not a silent substitute; a
-# byte-identical copy is the same module. The steps run outside any stdlib
+# The root package's copy of a prebuilt stdlib module is the dependency's too,
+# modified or byte-identical. The steps run outside any stdlib
 # tree, as the copies are the only ones the apps read.
 case c404-link-prebuilt-import-copy
 opt 0 2
@@ -383,8 +343,7 @@ end-file
 cwd dep
 step modified
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
-exit nonzero
-stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.string
+exit 205
 step exact
 run run --manifest-path "{{dir}}/exact/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 exit 5

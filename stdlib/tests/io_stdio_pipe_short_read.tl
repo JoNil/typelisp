@@ -11,7 +11,7 @@
   (let
     [chunk : byte_buf.ByteBuf (io.read-stdin-bytes pipe-stdin-read-size)]
     [next : i64 (+ total (byte_buf.len chunk))]
-    (if (io.stdin-eof?)
+    (if (io.stdin-at-eof?)
       next
       (read-all-stdin-bytes-acc next))))
 

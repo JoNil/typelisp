@@ -67,6 +67,7 @@
         owner.address
         0
         false
+        false
         (ast.ast-expr-list-empty-shared)
         -1
         (ci.intern-pool-len)
@@ -126,6 +127,7 @@
               (lower.lower-id-set-empty)
               owner.address
               0
+              false
               false
               (ast.ast-expr-list-empty-shared)
               -1
@@ -3041,17 +3043,17 @@
 (define (main) : i64 (+ (staged-pair (Pair 1 41) 2) (staged-scalar 1)))"))
     [(Some functions)
       (test.assert-i64-eq
-        (lower-test-count functions "staged-pair" (HomeAddrOf))
-        1
-        "only the unrelated raw-addressed local has its own slot exposed")
+        (lower-test-count functions "staged-pair" (AddrOf))
+        2
+        "the unrelated raw-addressed local has a home, and the exclusive borrow a copy")
       (test.assert-i64-eq
-        (lower-test-count functions "late-acyclic-pair" (HomeAddrOf))
+        (lower-test-count functions "late-acyclic-pair" (AddrOf))
         1
         "an acyclic later raw address cannot affect earlier reads")
       (test.assert-i64-eq
-        (lower-test-count functions "post-acyclic-pair" (HomeAddrOf))
-        3
-        "incremental marks still materialize reads after an emitted address")
+        (lower-test-count functions "post-acyclic-pair" (AddrOf))
+        1
+        "every read after an emitted address uses the one home")
       (test.assert-i64-eq
         (lower-test-snapshot-before-effect
           functions
@@ -3496,7 +3498,7 @@
                 (lower-test-ssa-verifies? (& program) "count-loop")
                 (= (lower-test-count functions "small-set" (AddrOf)) 0)
                 (lower-test-ssa-verifies? (& program) "small-set")
-                (>= (lower-test-count functions "pinned-set" (AddrOf)) 2)
+                (= (lower-test-count functions "pinned-set" (AddrOf)) 1)
                 (>= (lower-test-count functions "pinned-set" (StorePtr)) 1))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -3662,62 +3664,59 @@
               "stdlib/math.tl"
               (ast.ast-decl-path-list-new))))))))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-source) : String
-  "(module stdlib.string)
-(define (string.string-length [text : (& text str)]) : i64 0)
-(module stdlib.io)
-(import stdlib.string)
-(import stdlib.vector)
-(define (io-len [text : String]) : i64 (string.string-length text))
-(define (main) : i64 (io-len \"abc\"))")
+;; A literal call of the stdlib's `f64-to-bits` folds, so the function is pruned.
+;; The same program from a file the stdlib does not provide calls the user's own
+;; function, which stays (#12654).
+(define (compiler-lower-math-origin-prune-ok?) : bool
+  (and
+    (= (compiler-lower-math-origin-function-count true) 0)
+    (= (compiler-lower-math-origin-function-count false) 1)))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-paths) : ast.AstDeclPathList
-  (ast.ast-decl-root-path-cons
-    "stdlib/string.tl"
-    (ast.ast-decl-root-path-cons
-      "stdlib/string.tl"
-      (ast.ast-decl-root-path-cons
-        "stdlib/string.tl"
-        (ast.ast-decl-root-path-cons
-          "stdlib/tl"
-          (ast.ast-decl-root-path-cons
-            "stdlib/tl"
-            (ast.ast-decl-root-path-cons
-              "stdlib/tl"
-              (ast.ast-decl-root-path-cons
-                "stdlib/tl"
-                (ast.ast-decl-path-list-new)))))))))
+(test
+  compiler-lower-math-origin-prune
+  (test.assert-true
+    (compiler-lower-math-origin-prune-ok?)
+    "only the stdlib's literal f64-to-bits call drops its function"))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-ok?) : bool
+;; How many `f64-to-bits` functions the lowered program has, or -1.
+(define (compiler-lower-math-origin-function-count [provided? : bool]) : i64
   (match (parser.parse-ast-source
-    (& (compiler-lower-stdlib-string-wrapper-prune-source)))
+    "(module stdlib.math)
+(define (f64-to-bits [_value : f64]) : u64 (cast 7 : u64))
+(define (main) : i64 (cast (stdlib.math.f64-to-bits 0.1) : i64))")
     [(Ok program)
-      (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
-          "stdlib/tl"
-          program
-          (compiler-lower-stdlib-string-wrapper-prune-paths)))
-        [(Some functions)
-          (and
-            (lower-test-function-defined? functions "tl::stdlib.io/io-len")
-            (not
+      (let
+        [paths : ast.AstDeclPathList
+          (ast.ast-decl-root-path-cons
+            "stdlib/math.tl"
+            (ast.ast-decl-root-path-cons
+              "stdlib/math.tl"
+              (ast.ast-decl-root-path-cons
+                "stdlib/math.tl"
+                (ast.ast-decl-path-list-new))))]
+        (match (lower-test-functions
+          (if provided?
+            (lower-compiler-stdlib-program-with-decl-paths
+              "stdlib/math.tl"
+              program
+              paths)
+            (lower-compiler-program-with-decl-paths
+              "stdlib/math.tl"
+              program
+              paths)))
+          [(Some functions)
+            (if (or
               (lower-test-function-defined?
                 functions
-                "stdlib/string.tl::stdlib.string/string.string-length"))
-            (not
+                "stdlib/math.tl::stdlib.math/f64-to-bits")
               (lower-test-function-defined?
                 functions
-                "string.tl::stdlib.string/string.string-length"))
-            (not
-              (lower-test-function-defined?
-                functions
-                "stdlib/string.tl::stdlib.string/string-length"))
-            (not
-              (lower-test-function-defined?
-                functions
-                "string.tl::stdlib.string/string-length")))]
-        [_ false])]
-    [(Err _) false]))
+                "math.tl::stdlib.math/f64-to-bits")
+              (lower-test-function-defined? functions "stdlib.math/f64-to-bits"))
+              1
+              0)]
+          [_ -1]))]
+    [(Err _) -1]))
 
 (define (compiler-lower-string-runtime-source) : String
   "(define (io.emit-string [text : (& text str)]) : unit
@@ -6031,7 +6030,6 @@
 ;; own lower-test-instr-K-count predicate.
 (defenum LowerTestInstr
   (AddrOf)
-  (HomeAddrOf)
   (Alloc)
   (Binop)
   (Bitcast)
@@ -6056,6 +6054,7 @@
   (ScalarSelect)
   (Select)
   (StorePtr)
+  (TagWord)
   (TailMask)
   (TotalEnumBranch)
   (U64Mov)
@@ -6072,10 +6071,6 @@
   [kind : LowerTestInstr]) : i64
   (match kind
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
-    [(HomeAddrOf)
-      (match instr
-        [(AddrOf _ _ 0) 1]
-        [_ 0])]
     [(Alloc) (lower-test-instr-alloc-count instr)]
     [(Binop) (lower-test-instr-binop-count instr)]
     [(Bitcast) (lower-test-instr-bitcast-count instr)]
@@ -6100,6 +6095,10 @@
     [(ScalarSelect) (lower-test-instr-scalar-select-count instr)]
     [(Select) (lower-test-instr-select-count instr)]
     [(StorePtr) (lower-test-instr-store-ptr-count instr)]
+    [(TagWord)
+      (match instr
+        [(Word _ _ 0 _) 1]
+        [_ 0])]
     [(TailMask) (lower-test-instr-tail-mask-count instr)]
     [(TotalEnumBranch) (lower-test-instr-total-enum-branch-count instr)]
     [(U64Mov) (lower-test-instr-u64-mov-count instr)]
@@ -8754,6 +8753,39 @@
         (= (lower-test-function-call-count functions "score" "tl_oob_abort") 0))]
     [_ false]))
 
+(define (compiler-lower-condition-branch-source) : String
+  "(define (value [a : bool] [b : bool] [c : bool]) : i64
+  (let
+    [x : i64 (if (if a (if b true (not c)) false) 1 2)]
+    (+ x 1)))
+(define (tail [a : bool] [b : bool] [c : bool]) : i64
+  (if (if (not a) true (if b c (not c))) 1 2))
+(define (constant [a : bool]) : i64 (if (if a true true) 1 2))
+(define (never [a : bool] [b : bool]) : i64
+  (if (if a (if b true (return 7)) false) 1 2))")
+
+;; `and` and `or` are spelled as the `if` they expand to: this route has no
+;; prelude. Each part of a condition is one branch: only `value`'s own result
+;; needs a phi, and `not` and the constant arms compute nothing.
+(test
+  compiler-lower-condition-branch-shape
+  (test.assert-true
+    (match (lower-test-functions
+      (lower.lower-compiler-source (compiler-lower-condition-branch-source)))
+      [(Some functions)
+        (and
+          (= (lower-test-count functions "value" (Branch)) 3)
+          (= (lower-test-function-phi-count functions "value") 1)
+          (= (lower-test-count functions "tail" (Branch)) 4)
+          (= (lower-test-function-phi-count functions "tail") 0)
+          ;; Equal constant arms keep the targets of every branch distinct.
+          (= (lower-test-count functions "constant" (Branch)) 2)
+          (= (lower-test-function-phi-count functions "constant") 0)
+          (= (lower-test-count functions "never" (Branch)) 2)
+          (= (lower-test-count functions "never" (Return)) 3))]
+      [_ false])
+    "each part of a condition must branch to its target"))
+
 (define (compiler-lower-total-enum-provenance-shape-ok?) : bool
   (match (lower-test-functions
     (lower.lower-compiler-source (compiler-lower-total-enum-provenance-source)))
@@ -10268,8 +10300,13 @@
 
 (define (compiler-lower-with-escape-shape-ok?) : bool
   (and
-    (compiler-lower-with-escape-arena-shape-ok?
-      (compiler-lower-with-escape-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-escape-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-escape-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-escape-string-source)))
       [(Some functions)
@@ -10400,8 +10437,13 @@
 
 (define (compiler-lower-with-scratch-shape-ok?) : bool
   (and
-    (compiler-lower-with-scratch-arena-shape-ok?
-      (compiler-lower-with-scratch-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-scratch-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-scratch-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-scratch-string-source)))
       [(Some functions)
@@ -10547,14 +10589,18 @@
 (define (compiler-lower-in-arena-shape-ok?) : bool
   (and
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
           (>= (lower-test-functions-call-count functions "tl_arena_set") 2))]
       [_ false])
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-return-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-return-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
@@ -14211,7 +14257,7 @@
     (compiler-lower-float-bitcast-ok?)
     (compiler-lower-literal-float-to-bits-ok?)
     (compiler-lower-public-literal-float-to-bits-ok?)
-    (compiler-lower-stdlib-string-wrapper-prune-ok?)
+    (compiler-lower-math-origin-prune-ok?)
     (compiler-lower-string-runtime-ok?)
     (compiler-lower-string-runtime-shape-ok?
       (compiler-lower-string-runtime-source))
@@ -14508,19 +14554,18 @@
                 (lower-test-decl-list-defines? kept "main")
                 (not (lower-test-decl-list-defines? kept "ctfe-runtime-helper"))))])])))
 
-(define (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?) : bool
+;; A payload-free variant is its inline tag: an enum defines no data that a
+;; second object with the same instance could define again (#12564).
+(define (compiler-lower-enum-defines-no-global-ok?) : bool
   (match (lower.lower-compiler-source
-    "(import stdlib.comptime)
-(define (main) : i64 0)")
+    "(defenum Shape (Nothing) (Circle i64))
+(define (area [s : Shape]) : i64 (match s [(Nothing) 0] [(Circle r) r]))
+(define (main) : i64 (area (Shape.Nothing)))")
     [(Ok program _ lower-owner)
       (let
         [ok : bool
           (match program
-            [(Program globals _ _ _authority)
-              (not
-                (lower-test-global-list-has-name?
-                  globals
-                  "__enum_obj_stdlib.comptime/Pattern_Wildcard"))])]
+            [(Program globals _ _ _authority) (= globals.len 0)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
@@ -17916,7 +17961,7 @@
     (compiler-lower-stdlib-comptime-runtime-dce-ok?)
     (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?)
     (compiler-lower-stdlib-comptime-type-prune-keeps-types-ok?)
-    (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?)
+    (compiler-lower-enum-defines-no-global-ok?)
     (compiler-lower-unsafe-ast-dce-ok?)))
 
 (test
@@ -20447,6 +20492,7 @@
       -1
       -1
       -1
+      -1
       (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
@@ -20739,6 +20785,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -20783,6 +20830,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -23789,6 +23837,7 @@
       -1
       -1
       -1
+      -1
       (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
@@ -23852,6 +23901,7 @@
     (__tl_make-array tli.TliType 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
     -1
+    (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (tli.tli-template-payload-empty)))
 
@@ -24526,6 +24576,84 @@
       (tc_core.tc-checked-let-binding-facts-finish! facts))
     (unsafe
       (ast.ast-node-pool-context-install! active))))
+
+;; Whether a lane mask operation in BLOCKS reads a splatted value. A splat
+;; holds lanes of its element type, never a mask.
+(define (lower-test-blocks-splat-mask?
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
+  (let
+    [splats : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+    [found? : bool false]
+    (for [pass (iterator.range 0 2)]
+      (for [b (iterator.range 0 (array-length blocks))]
+        (match (& (array-ref blocks b))
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Splat dst _ _ _)
+                  (lower_i64_i64_map.insert-ref! (&mut splats) dst 1)]
+                [(MaskBinOp _ _ (Var lhs) (Var rhs) _)
+                  (when
+                    (and
+                      (= pass 1)
+                      (or
+                        (lower_i64_i64_map.contains? (& splats) lhs)
+                        (lower_i64_i64_map.contains? (& splats) rhs)))
+                    (set! found? true))]
+                [_ unit]))])))
+    found?))
+
+;; An operand's definition has the class and at least the width its instruction
+;; states (#12444).
+(test
+  compiler-lower-operand-types-match-definitions
+  (match (lower-test-functions
+    (lower.lower-compiler-source
+      "(defstruct Fields (a i32) (b bool) (c bool))
+(define (pack [a : i32] [b : bool] [c : bool]) : Fields (Fields a b c))
+(defenum Pair (A i64) (B i64))
+(defenum Outer (None) (One Pair))
+(define (nested [o : Outer]) : i64 (match o [(One (A x)) x] [_ 0]))
+(define (main) : i64 0)"))
+    [(Some functions)
+      (test.assert-i64-eq
+        (lower-test-count functions "pack" (Cast))
+        2
+        "each bool field widens from bool")
+      (test.assert-i64-eq
+        (lower-test-function-binop-op-count functions "pack" BitAnd)
+        1
+        "only the integer field is masked")
+      (test.assert-i64-eq
+        (lower-test-count functions "nested" (TagWord))
+        1
+        "a nested pattern tests the tag word of a two-word enum")]
+    [(No) (test.assert-true false "packing and nested pattern lowers")])
+  (let
+    [modes : (Array lower.CompilerLowerMode 3)
+      (array
+        (lower.CompilerLowerMode.Sse2)
+        (lower.CompilerLowerMode.Avx2)
+        (lower.CompilerLowerMode.Avx512))]
+    (for [index (iterator.range 0 3)]
+      (match (lower-test-functions
+        (lower.lower-compiler-source-with-mode
+          "(defenum Choice (Add i64) (Scale i64) (Flip i64))
+(define (fill [items : (& items (__tl_dyn-array Choice))] [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (let [choice : Choice (array-ref items i)]
+      (set! (array-ref out i) (match choice [(Add x) (+ x i)] [(Scale x) (* x i)] [(Flip x) (- i x)])))))
+(define (main) : i64 0)"
+          (array-ref modes index)))
+        [(Some functions)
+          (match (lower-test-function-seq-find functions "fill")
+            [(Some (Function _ _ _ _ blocks _ _))
+              (test.assert-false
+                (lower-test-blocks-splat-mask?
+                  (ir.compiler-ir-block-list-view blocks))
+                "a lane condition becomes a mask through a compare")]
+            [(No) (test.assert-true false "enum match function exists")])]
+        [(No) (test.assert-true false "varying enum match lowers")]))))
 
 (test
   compiler-lower-vector-loop-select-and-sse2-scalar-tail

@@ -1378,7 +1378,8 @@
 
 (define (compiler-backend-string-source) : String
   "(define greeting : String \"hi\")
-(define (main) : String \"hi\")")
+(define (greet) : String \"hi\")
+(define (main) : i64 (length (greet)))")
 
 (define (compiler-backend-aggregate-source) : String
   "(defstruct Point (x i64) (y i64))
@@ -1450,11 +1451,12 @@
   (heavy 1 2 3 4 5 6))")
 
 (define (compiler-backend-regalloc-f64-source) : String
-  "(define (main) : f64
+  "(define (sum) : f64
   (let
     [a : f64 1.5]
     [b : f64 2.5]
-    (+ a b)))")
+    (+ a b)))
+(define (main) : i64 (cast (sum) : i64))")
 
 (define (compiler-backend-smoke-function-symbol-ok? [asm : (& asm str)]) : bool
   (or (asm-has? asm ".globl _tl_inc") (asm-has? asm ".globl _tl_f")))
@@ -2535,6 +2537,18 @@
 
 (define (compiler-backend-main-unit-parameter-source) : String
   "(define (main [_nothing : unit]) : i64 7)")
+
+;; Nor does it read any result but an exit code, or pass storage for one that
+;; is returned through memory (#12620).
+(define (compiler-backend-main-struct-result-source) : String
+  "(defstruct Big (a i64) (b i64) (c i64) (d i64) (e i64))
+(define (main) : Big (Big 1 2 3 4 5))")
+
+(define (compiler-backend-main-string-result-source) : String
+  "(define (main) : String \"hi\")")
+
+(define (compiler-backend-main-bool-result-source) : String
+  "(define (main) : bool true)")
 
 (define (compiler-backend-entry-rejected?
   [result : be_state.ResultCompilerBackend]
@@ -3943,9 +3957,8 @@
           ;; sret ABI: aggregate returns write the caller's sret slot
           ;; instead of arena-allocating a 16-byte object.
           (not (compiler-backend-string-contains-alloc-size? asm 16))
-          (and
-            (asm-has? asm "_tl___enum_obj_Shape_Nothing:\n")
-            (asm-lacks? asm ".globl _tl___enum_obj_Shape_Nothing\n"))
+          ;; A payload-free variant is its inline tag, not a data object.
+          (asm-lacks? asm "_tl___enum_obj_Shape_Nothing")
           (asm-has? asm "    movq $1, (%r10)\n")
           (asm-has? asm "    movq $2, (%r10)\n")
           (asm-lacks? asm "    call _tl_Point\n")
@@ -4420,7 +4433,7 @@
         ;; path keeps the two copied operands in their identity slots at
         ;; -16/-32. The left operand needs no snapshot (the right operand
         ;; cannot write it), so the sum reads -16 directly into -40.
-        (asm-has? asm "main:\n")
+        (asm-has? asm "_tl_sum:\n")
         (asm-has? asm "    movsd -16(%rsp), %xmm2\n")
         (asm-has? asm "    addsd -32(%rsp), %xmm2\n")
         (asm-has? asm "    movsd %xmm2, -40(%rsp)\n")
@@ -4429,7 +4442,7 @@
         (asm-lacks? asm "    movsd -16(%rsp), %xmm0\n")
         (not
           (let
-            [text (compiler-backend-asm-function-body asm "main")]
+            [text (compiler-backend-asm-function-body asm "_tl_sum")]
             (asm-has? text "%xmm3"))))]
     [(Err _) false]))
 
@@ -14201,10 +14214,10 @@ entry:
 (define (compiler-backend-windows-runtime-guard-source) : String
   "(extern (tl_alloc [arg0 : u64]) : u64)
 (extern (tl_region_reset [arg0 : u64]) : unit)
-(define (main) : u64
+(define (main) : i64
   (begin
     (tl_region_reset (cast 0 : u64))
-    (tl_alloc (cast 0 : u64))))")
+    (cast (tl_alloc (cast 0 : u64)) : i64)))")
 
 (define (compiler-backend-windows-runtime-guard-ok?) : bool
   (match (backend.compiler-backend-emit-source-for-target
@@ -15390,7 +15403,7 @@ entry:
 (define (compiler-backend-switch-test-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       switch %0 base 0 [0:zero, 1:one, 2:two] default other
+       switch %0 base 0 [0:zero, 1:one, 2:two] default other : i64
      zero:
        return 0
      one:
@@ -15495,7 +15508,7 @@ entry:
             (ir.compiler-ir-label "match_total_trap"))
           ;; The old display spelling must not authorize unchecked dispatch.
           (irt.instr
-            "switch %0 base 0 [0:zero, 1:one, 2:two, 3:three, 4:four, 5:five] default match_total_trap"))
+            "switch %0 base 0 [0:zero, 1:one, 2:two, 3:three, 4:four, 5:five] default match_total_trap : i64"))
         (ir.compiler-ir-instr-seq-empty)))))
 
 (define (compiler-backend-total-switch-test-program) : ir.CompilerIrProgram
@@ -15931,7 +15944,8 @@ entry:
                     (Var 0)
                     0
                     (ir.compiler-ir-switch-case-builder-to-seq case-builder)
-                    join-label)
+                    join-label
+                    (ir.ir-type-pack (I64)))
                   (ir.compiler-ir-instr-seq-empty)))
               (ir.CompilerIrBlock.Block join-label join-instrs))
             Ordinary
@@ -16082,7 +16096,8 @@ entry:
                 (ir.compiler-ir-switch-case-seq2
                   (Case 4 (ir.compiler-ir-label "four"))
                   (Case 5 (ir.compiler-ir-label "five")))
-                (ir.compiler-ir-label "other"))
+                (ir.compiler-ir-label "other")
+                (ir.ir-type-pack (I64)))
               (ir.compiler-ir-instr-seq-empty)))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "four")
@@ -16141,7 +16156,8 @@ entry:
                 (ir.compiler-ir-switch-case-seq2
                   (Case 0 (ir.compiler-ir-label "zero"))
                   (Case 2 (ir.compiler-ir-label "two")))
-                (ir.compiler-ir-label "other"))
+                (ir.compiler-ir-label "other")
+                (ir.ir-type-pack (I64)))
               (ir.compiler-ir-instr-seq-empty))))
         Ordinary
         false)
@@ -16177,7 +16193,8 @@ entry:
                 (ir.compiler-ir-switch-case-seq2
                   (Case 0 (ir.compiler-ir-label "join"))
                   (Case 1 (ir.compiler-ir-label "join")))
-                (ir.compiler-ir-label "join"))
+                (ir.compiler-ir-label "join")
+                (ir.ir-type-pack (I64)))
               (ir.compiler-ir-instr-seq-empty)))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "join")
@@ -16244,7 +16261,8 @@ entry:
                   (Case (- 0 1) (ir.compiler-ir-label "join"))
                   (Case 0 (ir.compiler-ir-label "join"))
                   (Case 1 (ir.compiler-ir-label "join")))
-                (ir.compiler-ir-label "join"))
+                (ir.compiler-ir-label "join")
+                (ir.ir-type-pack (I64)))
               (ir.compiler-ir-instr-seq-empty)))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "join")
@@ -26978,6 +26996,45 @@ entry:
       (string.eq
         (compiler-backend-remat-narrow-load-asm (Remat (I64 -1)) (U8))
         "    movl $255, %r8d\n"))))
+
+;; A float whose uses read its global's cell: a load reads the cell, an operand is
+;; the cell, and a store of the value it already holds writes nothing.
+(define (compiler-backend-remat-float-cell-ok?) : bool
+  (let
+    [home : regalloc.CompilerRegLocation
+      (RematLoad (ci.intern "tls_current_arena"))]
+    [homes : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignments-prepend
+        (& (regalloc.CompilerRegAssignment 0 home))
+        (regalloc.compiler-reg-assignment-table-empty))]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (and
+      (string.eq
+        (be_operand.compiler-backend-emit-float-var-transfer
+          true
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        "    movsd _tl_tls_current_arena(%rip), %xmm2\n")
+      (string.eq
+        (be_scalar.compiler-backend-float-memory-operand
+          homes
+          (& (Var 0))
+          (& (F32))
+          state)
+        "_tl_tls_current_arena(%rip)")
+      (string.eq
+        (be_operand.compiler-backend-emit-store-float-var
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        ""))))
 
 (define (compiler-backend-spill-int-to-float-cast-asm [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-cast
@@ -40038,6 +40095,7 @@ entry:
         (compiler-backend-direct-int-to-float-cast-home-ok?)
         (compiler-backend-narrow-int-to-float-cast-home-ok?)
         (compiler-backend-remat-narrow-load-ok?)
+        (compiler-backend-remat-float-cell-ok?)
         (compiler-backend-spill-int-to-float-cast-home-ok?)
         (compiler-backend-spill-u64-to-float-cast-home-ok?)
         (compiler-backend-direct-float-to-int-cast-home-ok?)
@@ -40053,7 +40111,16 @@ entry:
           "executable `main` takes no parameters")
         (compiler-backend-entry-rejection-ok?
           (& (compiler-backend-main-unit-parameter-source))
-          "executable `main` takes no parameters"))
+          "executable `main` takes no parameters")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-struct-result-source))
+          "executable `main` must return `i64` or `unit`")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-string-result-source))
+          "executable `main` must return `i64` or `unit`")
+        (compiler-backend-entry-rejection-ok?
+          (& (compiler-backend-main-bool-result-source))
+          "executable `main` must return `i64` or `unit`"))
       (and
         (compiler-backend-aggregate-ok?)
         (compiler-backend-private-abi-decoding-ok?)
@@ -45600,8 +45667,12 @@ entry:
       "Linux direct stack params and 0-stack-arg tail caller read caller frame directly")
     (test.assert-true
       (and
-        (asm-has? addr "    movq 128(%rsp), %rax\n    movq %rax, 16(%rsp)\n")
-        (asm-has? addr "    leaq 16(%rsp), %rdi\n")
+        ;; The parameter moves to its home, and the call gets the home's address.
+        (asm-has? addr "    movq 128(%rsp), %rax\n")
+        (asm-has?
+          addr
+          "    leaq 8(%rsp), %rdi\n    movq %rax, (%rdi)\n    call ext_ref_sink\n")
+        (asm-lacks? addr "leaq 128(%rsp)")
         (asm-has? addr "    addq 136(%rsp), %rax\n")
         (asm-has? narrow "    movslq 128(%rsp), %rax\n")
         (asm-has? narrow "    movzbl 136(%rsp), %eax\n")
@@ -47433,7 +47504,7 @@ entry:
     [switch-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
-           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
            return 0
          c1:
@@ -47547,7 +47618,7 @@ entry:
     [big-direct-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
-           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
            %1 = call take_big_sysv_mem(%0) : i64
            return %1
@@ -47560,7 +47631,7 @@ entry:
     [small-direct-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
-           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
            %1 = call take_small_i64(%0) : i64
            return %1
@@ -47573,7 +47644,7 @@ entry:
     [c-marker-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
-           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0 : i64
          c0:
            %1 = call_c* %0(%0, 16384, unit) : i64
            return %1
@@ -49426,7 +49497,7 @@ entry:
     [pos-src : String
       "function @sw_pos(x=%0:i64) -> i64 vars 2 {
 entry:
-  switch %0 base 4294967292 [4294967292:c0, 4294967293:c1, 4294967294:c2, 4294967295:c3] default def
+  switch %0 base 4294967292 [4294967292:c0, 4294967293:c1, 4294967294:c2, 4294967295:c3] default def : i64
 c0:
   return 1
 c1:
@@ -49446,7 +49517,7 @@ entry:
     [neg-src : String
       "function @sw_neg(x=%0:i64) -> i64 vars 2 {
 entry:
-  switch %0 base -2147483649 [-2147483649:c0, -2147483648:c1, -2147483647:c2, -2147483646:c3] default def
+  switch %0 base -2147483649 [-2147483649:c0, -2147483648:c1, -2147483647:c2, -2147483646:c3] default def : i64
 c0:
   return 10
 c1:
@@ -49466,7 +49537,7 @@ entry:
     [min-src : String
       "function @sw_min(x=%0:i64) -> i64 vars 2 {
 entry:
-  switch %0 base -9223372036854775808 [-9223372036854775808:c0, -9223372036854775807:c1, -9223372036854775806:c2, -9223372036854775805:c3] default def
+  switch %0 base -9223372036854775808 [-9223372036854775808:c0, -9223372036854775807:c1, -9223372036854775806:c2, -9223372036854775805:c3] default def : i64
 c0:
   return 10
 c1:
@@ -51478,7 +51549,7 @@ entry:
 }
 function @with_switch(x=%0:i64) -> i64 vars 1 {
 entry:
-  switch %0 base 0 [0:c0, 1:c1] default c1
+  switch %0 base 0 [0:c0, 1:c1] default c1 : i64
 c0:
   return 10
 c1:

@@ -1288,18 +1288,11 @@
             program-index.backend-state
             name)]
         [align : i64 (compiler-backend-global-storage-align storage)]
-        [private? : bool
-          (be_state.compiler-backend-state-private-global?
-            program-index.backend-state
-            name)]
         [library? : bool
           (be_state.compiler-backend-state-library-object?
             program-index.backend-state)]
         [zeroed? : bool (compiler-backend-runtime-global? ty value)]
-        [visibility : String
-          (if private?
-            ""
-            (str_cat.str-cat ".globl " symbol "\n"))]
+        [visibility : String (str_cat.str-cat ".globl " symbol "\n")]
         [size : i64
           (if zeroed?
             (compiler-backend-runtime-global-cell-size
@@ -1324,11 +1317,6 @@
                           ".bss"
                           (& symbol)
                           "\"aw\",@nobits")]
-                      [private?
-                        (be_operand.compiler-backend-elf-symbol-section
-                          ".rodata"
-                          (& symbol)
-                          "\"a\",@progbits")]
                       [else
                         (be_operand.compiler-backend-elf-symbol-section
                           ".data"
@@ -1338,7 +1326,6 @@
                     (str_cat.str-cat
                       (cond
                         [zeroed? ".section .bss,\"bw\",one_only,"]
-                        [private? ".section .rdata,\"dr\",one_only,"]
                         [else ".section .data,\"dw\",one_only,"])
                       symbol
                       "\n")])
@@ -1366,11 +1353,6 @@
                     "\n")
                   "")
                 visibility
-                (if (and
-                  private?
-                  (be_state.compiler-backend-target-elf? target))
-                  (str_cat.str-cat ".type " symbol ",@object\n")
-                  "")
                 symbol
                 ":\n"
                 value-asm)))))]))
@@ -1753,10 +1735,6 @@
                 program-index.backend-state
                 name)]
             [align : i64 (compiler-backend-global-storage-align storage)]
-            [private? : bool
-              (be_state.compiler-backend-state-private-global?
-                program-index.backend-state
-                name)]
             [zeroed? : bool (compiler-backend-runtime-global? ty value)]
             [size : i64
               (if zeroed?
@@ -1769,9 +1747,7 @@
             [item-start : i64 (mir_obj.mir-data-sink-begin-unit sink)]
             (if (and zeroed? (not library?))
               (begin
-                (unless
-                  private?
-                  (mir_obj.mir-data-sink-push-global! sink (& symbol)))
+                (mir_obj.mir-data-sink-push-global! sink (& symbol))
                 (mir_obj.mir-data-sink-push-common! sink (& symbol) size align)
                 (let
                   [section : mir_obj.MirSectionSpec
@@ -1789,18 +1765,12 @@
                         [zeroed?
                           (mir_obj.MirSectionSpec.ElfSectionedBss
                             (string.copy (& symbol)))]
-                        [private?
-                          (mir_obj.MirSectionSpec.ElfSectionedRodata
-                            (string.copy (& symbol)))]
                         [else
                           (mir_obj.MirSectionSpec.ElfSectionedData
                             (string.copy (& symbol)))])
                       (cond
                         [zeroed?
                           (mir_obj.MirSectionSpec.CoffComdatBss
-                            (string.copy (& symbol)))]
-                        [private?
-                          (mir_obj.MirSectionSpec.CoffComdatRdata
                             (string.copy (& symbol)))]
                         [else
                           (mir_obj.MirSectionSpec.CoffComdatData
@@ -1811,12 +1781,7 @@
                   (when
                     (mir_obj.mir-data-sink-take-default-data-global-first! sink)
                     (mir_obj.mir-data-sink-push-align! sink 8)))
-                (unless
-                  private?
-                  (mir_obj.mir-data-sink-push-global! sink (& symbol)))
-                (when
-                  (and private? elf?)
-                  (mir_obj.mir-data-sink-push-type-object! sink (& symbol)))
+                (mir_obj.mir-data-sink-push-global! sink (& symbol))
                 (mir_obj.mir-data-sink-push-label! sink (& symbol))
                 (if zeroed?
                   (mir_obj.mir-data-sink-push-zero! sink size)

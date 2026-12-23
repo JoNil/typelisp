@@ -1,0 +1,7 @@
+# Native integration cases: a `with` binding owns its value, apart from the place it was read from (#12541).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+with_binding_two_mut|all|0,1,2|tests/integration/with_binding_two_mut.tl|3|-|-|-|-
+with_binding_shared_borrow|all|0,1,2|tests/integration/with_binding_shared_borrow.tl|11|-|-|-|-
+with_binding_local|all|0,1,2|tests/integration/with_binding_local.tl|1|-|-|-|-
+with_binding_storage|all|0,1,2|tests/integration/with_binding_storage.tl|42|-|-|stdlib/io.tl|-
+binding_source_reassigned|all|0,1,2|tests/integration/binding_source_reassigned.tl|42|-|-|stdlib/io.tl|-

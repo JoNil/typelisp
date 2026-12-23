@@ -1633,12 +1633,16 @@
   (Return CompilerIrMaybeValue)
   ;; The type is the physical signature, as in CompilerIrInstrCallIndirectPayload.
   (TailCallIndirect CompilerIrValue CompilerIrCallArgs CompilerIrType)
-  (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64)
+  ;; The type is the index's: `i64`, or the narrower integer the cases were
+  ;; tested at once the optimizer has proven the index extended to 64 bits.
+  (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 CompilerIrType)
   ;; `trap-label = compiler-ir-label-none` is the optimizer's pending
   ;; exhaustive-enum proof.  The late total-switch pass materializes the final
   ;; enum case and abort block, then stores that block's explicit label here.
   ;; The ordinary default edge may subsequently point through a jump-only
   ;; preheader; backends never infer this proof from rendered label text.
+  ;; The index is always a 64-bit tag, so it carries no type (and has no room
+  ;; for one within the 64 bytes).
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
   ;; --- 44..54: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
@@ -2221,7 +2225,7 @@
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
     [(VectorBinOp payload) payload.dst]
     [(VectorUnOp payload) payload.dst]
@@ -2281,7 +2285,7 @@
          (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
@@ -2982,12 +2986,18 @@
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-ir-type ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Switch index base cases default-label)
+      [(compiler_ir_types.CompilerIrInstr.Switch
+          index
+          base
+          cases
+          default-label
+          ty)
         (compiler_ir_types.CompilerIrInstr.Switch
           (compiler-ir-map-use value ,condition index ,@use-tail)
           base
           (compiler-ir-map-switch-cases cases ,@label-tail)
-          (compiler-ir-map-field default-label ,@label-tail))]
+          (compiler-ir-map-field default-label ,@label-tail)
+          (compiler-ir-map-ir-type ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
           index
           base
@@ -3249,7 +3259,7 @@
          (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
          (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
          (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
          (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
       unit]))
 
@@ -3414,7 +3424,7 @@
         _
         ,vars?
         ,out)]
-    [(or (Branch src _ _) (Switch src _ _ _) (TotalEnumSwitch src _ _ _ _)
+    [(or (Branch src _ _) (Switch src _ _ _ _) (TotalEnumSwitch src _ _ _ _)
          (TotalEnumBranch src _ _))
       (compiler-ir-short-use-pair
         ,mode
@@ -3641,7 +3651,7 @@
       (compiler-ir-id-push! out on-true)
       (compiler-ir-id-push! out on-false)]
     [(BoundsCheck _ _ ok-label) (compiler-ir-id-push! out ok-label)]
-    [(Switch _ _ cases default-label)
+    [(Switch _ _ cases default-label _)
       (compiler-ir-switch-case-labels-into! cases out)
       (compiler-ir-id-push! out default-label)]
     [(TotalEnumSwitch _ _ cases default-label trap-label)
@@ -3857,7 +3867,7 @@
     [(compiler_ir_types.CompilerIrInstr.Pack _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Word _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label)
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label _)
       (,visitor ,@contexts default-label)
       (compiler-ir-switch-cases-visit cases ,visitor ,@contexts)]
     [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
@@ -4687,21 +4697,22 @@
     found))
 
 ;; The global cells this unit defines, by symbol id, except those it provides to
-;; a linked archive. Only `compiler-ir-own-cells` may take that for "nobody else
-;; can write them".
+;; a linked archive and the literals it copied from the stdlib's interface, whose
+;; cell is still the stdlib's (#12608). Only `compiler-ir-own-cells` may take that
+;; for "nobody else can write them".
 (define (compiler-ir-defined-cells
   [globals : (& CompilerIrGlobalSeq)]
   [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
   (let
-    [provided : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
+    [shared : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
     [own : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity globals.len)]
     (for [index (iterator.range 0 externs.len)]
       (match (& (array-ref externs.slots index))
-        [(Extern name _ _ _ _ _ _ provided? _ _ _ _)
+        [(Extern name _ _ _ _ _ _ provided? _ body-available? _ _)
           (when
-            provided?
+            (or provided? body-available?)
             (ir_i64_i64_map.insert-ref!
-              (&mut provided)
+              (&mut shared)
               (compiler-ir-symbol-id name)
               1))]))
     (for [index (iterator.range 0 globals.len)]
@@ -4710,7 +4721,7 @@
           (let
             [id : i64 (compiler-ir-symbol-id name)]
             (unless
-              (ir_i64_i64_map.contains? (& provided) id)
+              (ir_i64_i64_map.contains? (& shared) id)
               (ir_i64_i64_map.insert-ref! (&mut own) id 1)))]))
     own))
 
@@ -6693,7 +6704,7 @@
     [(CompilerIrInstr.Pack _ _ _) false]
     [(CompilerIrInstr.Word _ _ _ _) false]
     [(CompilerIrInstr.TailCallIndirect _ _ _) false]
-    [(CompilerIrInstr.Switch _ _ _ _) false]
+    [(CompilerIrInstr.Switch _ _ _ _ _) false]
     [(CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) false]))
 
 (define (compiler-ir-instrs-expose-frame?
@@ -6822,6 +6833,18 @@
   [seq : (& seq CompilerIrBlockSeq)]
   [derived : (&mut derived CompilerIrFrameDerived)]) : bool
   (let
+    [blocks : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    (compiler-ir-block-seq-note-escapes! seq derived (&mut blocks))))
+
+;; Whether a var of `derived`, or an address derived from one, escapes. Marks in
+;; `blocks`, one per block, those an escaping use is in; with no marks to fill
+;; it stops at the first.
+(define (compiler-ir-block-seq-note-escapes!
+  [seq : (& seq CompilerIrBlockSeq)]
+  [derived : (&mut derived CompilerIrFrameDerived)]
+  [blocks : (&mut (__tl_dyn-array bool))]) : bool
+  (let
+    [found : bool false]
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
     [taken : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
@@ -6884,9 +6907,16 @@
                     [(CompilerIrInstr.BoundsCheck _ _ _) false]
                     [_ true])
                   (compiler-ir-frame-instr-uses? derived instr (&mut uses) true))
-                (return true))))]))
-    (any? [v (iterator.range 0 (array-length wrote.marks))]
-      (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))))
+                (when (= (array-length (deref blocks)) 0) (return true))
+                (set! (array-ref (deref blocks) b) true)
+                (set! found true))))]))
+    (when
+      (any? [v (iterator.range 0 (array-length wrote.marks))]
+        (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))
+      (for [b (iterator.range 0 (array-length (deref blocks)))]
+        (set! (array-ref (deref blocks) b) true))
+      (set! found true))
+    found))
 
 (define (compiler-ir-blocks-capture-frame?
   [blocks : (& blocks CompilerIrBlockList)]) : bool
@@ -6899,19 +6929,29 @@
     true
     (let
       [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-      [produced? : bool false]
-      (for [b (iterator.range 0 seq.len)]
-        (match (& (array-ref seq.slots b))
-          [(CompilerIrBlock.Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (match (& (array-ref instrs.slots i))
-                [(or (CompilerIrInstr.Alloc dst _)
-                     (CompilerIrInstr.AddrOf dst _ _))
-                  (compiler-ir-frame-derived-add! (&mut derived) dst)
-                  (set! produced? true)]
-                [_ unit]))]))
       ;; Without a producer nothing is derived and no use can escape.
-      (and produced? (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
+      (and
+        (compiler-ir-block-seq-frame-producers! seq (&mut derived))
+        (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
+
+;; Adds each var that holds a frame address this activation creates; whether
+;; there is one.
+(define (compiler-ir-block-seq-frame-producers!
+  [seq : (& seq CompilerIrBlockSeq)]
+  [derived : (&mut derived CompilerIrFrameDerived)]) : bool
+  (let
+    [produced? : bool false]
+    (for [b (iterator.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(CompilerIrBlock.Block _ instrs)
+          (for [i (iterator.range 0 instrs.len)]
+            (match (& (array-ref instrs.slots i))
+              [(or (CompilerIrInstr.Alloc dst _)
+                   (CompilerIrInstr.AddrOf dst _ _))
+                (compiler-ir-frame-derived-add! derived dst)
+                (set! produced? true)]
+              [_ unit]))]))
+    produced?))
 
 ;; Whether any var id in `roots[0..root-count)` (or an address derived from
 ;; one via Mov/Gep/Phi/casts/arithmetic) escapes through a non-Address/Condition
@@ -6936,8 +6976,9 @@
                 (array-ref roots i)))
             (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived))))])))
 
-;; Blocks a frame address may have reached: every block holding a producer and
-;; every block a CFG path leads to from one. Each block is pushed once.
+;; Blocks a captured frame address may have reached: every block holding an
+;; escaping use of one and every block a CFG path leads to from there. Each
+;; block is pushed once.
 (defstruct CompilerIrFrameWalk
   (marks (__tl_dyn-array bool))
   (stack (__tl_dyn-array i64))
@@ -6962,11 +7003,12 @@
     [(ir_i64_i64_map.LookupMissing) (set! walk.unknown true)]))
 
 ;; The per-site form of the guard above, after LLVM's tail-call marking: a
-;; frame address exists only once an Alloc or AddrOf of this activation has
-;; run, and that state flows forward along CFG edges. A tail transfer in block
-;; `label` may retire the frame when no producer is in that block and no block
-;; holding one reaches it. An edge to an unknown label, an unknown `label` or
-;; an invalid sequence answers true.
+;; frame address can outlive the frame only once a use has carried it out, and
+;; that state flows forward along CFG edges. Creating one is not enough: a home
+;; takes its address in the entry block. A tail transfer in block `label` may
+;; retire the frame when no escaping use is in that block and no block holding
+;; one reaches it. An edge to an unknown label, an unknown `label` or an invalid
+;; sequence answers true.
 (define (compiler-ir-blocks-expose-frame-at?
   [blocks : (& blocks CompilerIrBlockList)]
   [label : i64]) : bool
@@ -7004,7 +7046,7 @@
                 (when (= block-label label) (return (array-ref marks index)))]))
           true)])))
 
-;; Per block of `seq`, whether a frame address may exist there: the walk of
+;; Per block of `seq`, whether a captured frame address may exist there: the walk of
 ;; compiler-ir-blocks-expose-frame-at?, for all sites of a function at once.
 ;; An edge to an unknown label marks every block.
 (define (compiler-ir-block-seq-frame-reach [seq : (& seq CompilerIrBlockSeq)]) : (__tl_dyn-array
@@ -7018,13 +7060,17 @@
         (__tl_make-array i64 count)
         0
         false)]
+    [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
+    [escapes : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    (compiler-ir-block-seq-frame-producers! seq (&mut derived))
+    (compiler-ir-block-seq-note-escapes! seq (&mut derived) (&mut escapes))
     (for [index (iterator.range 0 count)]
       (match (& (array-ref seq.slots index))
         [(CompilerIrBlock.Block block-label _)
           (ir_i64_i64_map.insert-ref! (&mut positions) block-label index)]))
     (for [index (iterator.range 0 count)]
       (when
-        (compiler-ir-block-exposes-frame? (& (array-ref seq.slots index)))
+        (array-ref escapes index)
         (compiler-ir-frame-walk-push! (&mut walk) index)))
     (while (> walk.depth 0)
       (-= walk.depth 1)
@@ -8141,12 +8187,13 @@
         callee
         (clone-compiler-ir-call-args args)
         (compiler-ir-clone-packed-type pools ty))]
-    [(Switch value default-label cases min-tag)
+    [(Switch value default-label cases min-tag ty)
       (Switch
         value
         default-label
         (clone-compiler-ir-switch-case-seq cases)
-        min-tag)]
+        min-tag
+        (compiler-ir-clone-packed-type pools ty))]
     [(TotalEnumSwitch value default-label cases min-tag trap-label)
       (TotalEnumSwitch
         value
@@ -8759,12 +8806,13 @@
         callee
         (clone-compiler-ir-call-args args)
         (clone-compiler-ir-type ty))]
-    [(Switch value default-label cases min-tag)
+    [(Switch value default-label cases min-tag ty)
       (Switch
         value
         default-label
         (clone-compiler-ir-switch-case-seq cases)
-        min-tag)]
+        min-tag
+        ty)]
     [(TotalEnumSwitch value default-label cases min-tag trap-label)
       (TotalEnumSwitch
         value
@@ -10178,17 +10226,31 @@
         (string.int->string index)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(or (Switch index base cases default-label)
-         (TotalEnumSwitch index base cases default-label _))
+    [(Switch index base cases default-label ty)
       (str_cat.str-cat
-        "  switch "
-        (compiler-ir-value-render index)
-        " base "
-        (string.int->string base)
-        " ["
-        (compiler-ir-switch-case-seq-render cases)
-        "] default "
-        (compiler-ir-label-text default-label))]))
+        (compiler-ir-switch-render index base cases default-label)
+        " : "
+        (compiler-ir-type-render
+          structural-session
+          type-segment-bases
+          (& (ir-type-unpack ty))))]
+    [(TotalEnumSwitch index base cases default-label _)
+      (compiler-ir-switch-render index base cases default-label)]))
+
+(define (compiler-ir-switch-render
+  [index : (& CompilerIrValue)]
+  [base : i64]
+  [cases : (& CompilerIrSwitchCaseSeq)]
+  [default-label : i64]) : String
+  (str_cat.str-cat
+    "  switch "
+    (compiler-ir-value-render index)
+    " base "
+    (string.int->string base)
+    " ["
+    (compiler-ir-switch-case-seq-render cases)
+    "] default "
+    (compiler-ir-label-text default-label)))
 
 ;; Render into a segmented text buffer: appending one instruction is O(its
 ;; rendered size), so a full program render is linear in output bytes rather
@@ -10691,7 +10753,7 @@
     [(Call _ name _ _) (compiler-ir-direct-call-effect-id name)]
     [(or (BoundsCheck _ _ _) (TailCall _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       ControlFlow]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
@@ -10776,7 +10838,7 @@
          (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
          (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       None]))
 
@@ -11727,23 +11789,17 @@
 ;; Length of the one trailing clone suffix `text` carries, or 0.
 (define (compiler-source-spans-bounds-clone-suffix-len [text : (& text str)]) : i64
   (let
-    [fast-part : String "__bce_fast_part"]
-    [fast-part-len : i64
-      (compiler-source-spans-label-suffix-len text (& fast-part))]
-    (if (> fast-part-len 0)
-      fast-part-len
+    [fast : String "__bce_fast"]
+    [fast-len : i64 (compiler-source-spans-label-suffix-len text (& fast))]
+    (if (> fast-len 0)
+      fast-len
       (let
-        [fast : String "__bce_fast"]
-        [fast-len : i64 (compiler-source-spans-label-suffix-len text (& fast))]
-        (if (> fast-len 0)
-          fast-len
-          (let
-            [unswitch : String "__licm_false"]
-            [unswitch-len : i64
-              (compiler-source-spans-label-suffix-len text (& unswitch))]
-            (if (> unswitch-len 0)
-              unswitch-len
-              (compiler-source-spans-label-unroll-suffix-len text))))))))
+        [unswitch : String "__licm_false"]
+        [unswitch-len : i64
+          (compiler-source-spans-label-suffix-len text (& unswitch))]
+        (if (> unswitch-len 0)
+          unswitch-len
+          (compiler-source-spans-label-unroll-suffix-len text))))))
 
 (define (compiler-source-spans-lookup-bounds-with-fuel
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]
@@ -13673,7 +13729,7 @@
 (define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
   (match instr
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       true]
     [(Call _ _ _ ty) (ir-type-never? ty)]
@@ -13839,7 +13895,7 @@
           (and
             (compiler-ir-cold-target-is-cold? t label-idx cold)
             (compiler-ir-cold-target-is-cold? f label-idx cold))]
-        [(Switch _ _ cases default-label)
+        [(Switch _ _ cases default-label _)
           (and
             (compiler-ir-cold-target-is-cold? default-label label-idx cold)
             (compiler-ir-cold-switch-cases-all-cold? cases label-idx cold))]

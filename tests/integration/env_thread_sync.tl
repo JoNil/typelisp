@@ -6,6 +6,7 @@
 ;; spawned child must all see the complete previous environment, and a second
 ;; mutator queued behind the lock must not lose the first one's update.
 (import stdlib.env)
+(import stdlib.io_core)
 (import stdlib.process)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -194,7 +195,7 @@
   (unsafe
     (atomic-store! (env-sync-gate-cell gate-addr 1) 1))
   (unsafe
-    (env.linux-futex-wake-all (+ gate-addr 8)))
+    (io_core.io-linux-futex (+ gate-addr 8) 1 2147483647))
   (let
     [first-code : i64 (env-sync-join first)]
     [second-code : i64 (env-sync-join second)]
@@ -242,7 +243,7 @@
             (atomic-load (env-sync-gate-cell gate-addr 0)))
           0)
           (unsafe
-            (env.linux-futex-wait gate-addr 0)))
+            (io_core.io-linux-futex gate-addr 0 0)))
         (let
           [parked : i64 (env-sync-observe-parked)]
           (match (thread_i64.spawn

@@ -1826,7 +1826,7 @@
       false
       (match (& (array-ref slots index))
         [(Empty) true]
-        [(Full _ _) false]))))
+        [(Full _ _ _) false]))))
 
 (define (macro-prepare-test-ctx [pools : ast.AstNodePoolContext]) : tc_core.TcContext
   (tc_core.tc-context-new
@@ -10340,6 +10340,7 @@
         state
         (& xy)
         (& xy-paths)
+        cbi.compiler-builtin-id-fix-empty
         false)
       ;; Nested compiler work resets derived file state while a splice is
       ;; active; that boundary must not cancel the walk-owned cursor.
@@ -10371,6 +10372,7 @@
           state
           (& zs)
           (& z-paths)
+          cbi.compiler-builtin-id-fix-empty
           false)
         (let
           [flat : tc_core.MacroSegmentedProgramFlatView
@@ -10578,7 +10580,7 @@
       [complete : i64 (tc_core.tc-macro-import-index-control macro-state 6)]
       (tc_core.macro-alias-cache-build-segmented!
         state
-        tc_core.BindImportedMacros)
+        tc_core.BindImportedNames)
       (set!
         ok
         (and
@@ -10817,6 +10819,7 @@
             state
             (& delta)
             (& delta-paths)
+            cbi.compiler-builtin-id-fix-empty
             false))]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
       [split-alias-ok : bool
@@ -10835,6 +10838,7 @@
             state
             (& plain)
             (& plain-paths)
+            cbi.compiler-builtin-id-fix-empty
             false))]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
       [boundary-alias-ok : bool
@@ -11023,6 +11027,7 @@
             job
             (& delta)
             (& delta-paths)
+            cbi.compiler-builtin-id-fix-empty
             true)
           (test.assert-true
             (tc_core.macro-live-symbols-insert-decls!
@@ -11257,6 +11262,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (tc_core.macro-live-symbols-invalidate! state)
     (tc_core.macro-live-registries-invalidate! state)
@@ -11292,6 +11298,7 @@
       job
       (& import-delta)
       (& import-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11313,6 +11320,7 @@
       job
       (& non-event-delta)
       (& non-event-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11332,6 +11340,7 @@
       job
       (& module-delta)
       (& module-paths)
+      cbi.compiler-builtin-id-fix-empty
       true)
     (test.assert-true
       (not (tc_core.macro-alias-cache-segmented-current? job 0))
@@ -11963,6 +11972,7 @@
           job
           (& marker-list)
           (& marker-paths)
+          cbi.compiler-builtin-id-fix-empty
           true))
       (tc_core.tc-lazy-import-stub-record-for-job! job m alias tgt false)
       (tc_core.macro-alias-cache-marker-finish! job patch m)
@@ -18731,6 +18741,126 @@
     (tc-free-names-hygienic-binder-ok?)
     "free-name analysis renders a hygienic binder through its session"))
 
+;; A context whose program is SOURCE, a module line and one declaration, loaded
+;; from PROVENANCE: only the stdlib's own is trusted (#12654).
+(define (tc-provenance-test-context
+  [pools : ast.AstNodePoolContext]
+  [state : tc_core.TcJobState]
+  [source : String]
+  [provenance : String]) : tc_core.TcContext
+  (match (parser.parse-ast-source-diagnostic "provenance.tl" (& source))
+    [(Err _) (io.panic "typecheck: provenance context source failed to parse")]
+    [(Ok program)
+      (let
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity 2)]
+        (for [_ (iterator.range 0 2)]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut paths)
+            "provenance.tl"
+            cbi.compiler-builtin-id-fix-empty
+            (ci.intern (string.copy (& provenance)))))
+        (match (csym.build-compiler-symbols-with-paths (& program) (& paths))
+          [(Err _) (io.panic "typecheck: provenance context symbols failed")]
+          [(Ok symbols)
+            (tc_core.tc-context-new-with-source-names-and-job-state
+              program
+              symbols
+              (csym.compiler-registries-empty)
+              ""
+              cbi.compiler-builtin-id-fix-empty
+              pools
+              (ci.intern-source-name-session-capture-active-handle)
+              state)]))]))
+
+;; CTX after SOURCE, loaded from PROVENANCE, was appended to its symbol table.
+(define (tc-provenance-test-context-append
+  [ctx : tc_core.TcContext]
+  [pools : ast.AstNodePoolContext]
+  [state : tc_core.TcJobState]
+  [source : String]
+  [provenance : String]) : tc_core.TcContext
+  (match (parser.parse-ast-source-diagnostic "appended.tl" (& source))
+    [(Err _) (io.panic "typecheck: appended source failed to parse")]
+    [(Ok program)
+      (let
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity 2)]
+        (for [_ (iterator.range 0 2)]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut paths)
+            "appended.tl"
+            cbi.compiler-builtin-id-fix-empty
+            (ci.intern (string.copy (& provenance)))))
+        (match program
+          [(Program decls)
+            (match (csym.compiler-symbols-insert-decls
+              (tc_core.tc-context-symbols-view ctx)
+              (& (deref decls))
+              (& paths)
+              cbi.compiler-builtin-id-fix-empty)
+              [(Err _) (io.panic "typecheck: appended symbols failed")]
+              [(Ok symbols)
+                (tc_core.tc-context-new-with-source-names-and-job-state
+                  (tc_core.tc-context-program ctx)
+                  symbols
+                  (csym.compiler-registries-empty)
+                  ""
+                  cbi.compiler-builtin-id-fix-empty
+                  pools
+                  (ci.intern-source-name-session-capture-active-handle)
+                  state)])]))]))
+
+(test
+  stdlib-module-state-sees-late-declaration
+  (let
+    [_init : unit (cbi.compiler-builtin-initialize-for-parse!)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [_embedded : unit
+      (cload.compiler-load-note-embedded-module! "stdlib/string.tl")]
+    [stdlib : String
+      (cload.compiler-load-embedded-stdlib-provenance-path "stdlib/string.tl")]
+    [module : i64 cbi.compiler-builtin-id-fix-stdlib_dot_string]
+    [real : i64 cbi.compiler-builtin-id-string-length]
+    [mine : i64 (ci.intern "mine")]
+    [missing : i64 (ci.intern "no-such-name")]
+    [first : tc_core.TcContext
+      (tc-provenance-test-context
+        pools
+        state
+        "(module stdlib.string)\n(define (string-length [n : i64]) : i64 n)"
+        (string.copy (& stdlib)))]
+    [asked : i64 (tc_core.tc-stdlib-module-state first module missing)]
+    [second : tc_core.TcContext
+      (tc-provenance-test-context-append
+        first
+        pools
+        state
+        "(module stdlib.string)\n(define (also [n : i64]) : i64 n)"
+        (string.copy (& stdlib)))]
+    [grown : i64 (tc_core.tc-stdlib-module-state second module missing)]
+    [third : tc_core.TcContext
+      (tc-provenance-test-context-append
+        second
+        pools
+        state
+        "(module stdlib.string)\n(define (mine [n : i64]) : i64 n)"
+        "app/emit.tl")]
+    (test.assert-i64-eq asked 1 "the stdlib's module")
+    (test.assert-i64-eq grown 1 "the stdlib's module after its own declaration")
+    (test.assert-i64-eq
+      (tc_core.tc-stdlib-module-state third module missing)
+      -1
+      "a foreign declaration makes the module foreign")
+    (test.assert-i64-eq
+      (tc_core.tc-stdlib-module-state third module real)
+      1
+      "the stdlib's declaration stays the stdlib's")
+    (test.assert-i64-eq
+      (tc_core.tc-stdlib-module-state third module mine)
+      -1
+      "the added declaration is foreign")))
+
 ;; A signature's arena brand (#8449): the lifetime an arena owner parameter
 ;; binds, by value or behind `&`, brands its `(in r T)` parameters. The call
 ;; slice takes such a parameter as an owned value of that arena.
@@ -18742,7 +18872,20 @@
       (unsafe
         (ast.ast-node-pool-context-install! pools))]
     [_reader : unit (ast.ast-node-pool-reader-use! pools)]
-    [ctx : tc_core.TcContext (tc-selected-test-context pools)]
+    [_embedded : unit
+      (cload.compiler-load-note-embedded-module! "stdlib/arena.tl")]
+    [ctx : tc_core.TcContext
+      (tc-provenance-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(module stdlib.arena)\n(defstruct Arena (handle i64))"
+        (cload.compiler-load-embedded-stdlib-provenance-path "stdlib/arena.tl"))]
+    [impostor : tc_core.TcContext
+      (tc-provenance-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(module stdlib.arena)\n(defstruct Arena (handle i64))"
+        "stdlib/arena.tl")]
     [brand : i64 (ci.intern "selected-signature-brand")]
     [borrow : i64 (ci.intern "selected-signature-borrow")]
     [brands : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
@@ -18774,7 +18917,10 @@
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [referenced : (__tl_dyn-array i64)
       (tc_core.tc-selected-signature-arena-regions ctx (& by-reference))]
+    [untrusted : (__tl_dyn-array i64)
+      (tc_core.tc-selected-signature-arena-regions impostor (& by-value))]
     (and
+      (= (array-length untrusted) 0)
       (= (array-length regions) 1)
       (= (array-ref regions 0) brand)
       (= (array-length referenced) 1)
@@ -23464,7 +23610,7 @@
     [user-a : i64 (ci.intern "ordinary_user_fn_alpha")]
     [user-b : i64 (ci.intern "ordinary_user_fn_beta")]
     [comptime-type-info-id : i64 (ci.intern "comptime/type-info")]
-    [stdlib-string-len-id : i64 (ci.intern "stdlib/string/string-length")]
+    [stdlib-string-len-id : i64 (ci.intern "stdlib.string/string-length")]
     [slice-id : i64 (ci.intern "slice-view")]
     [atomic-id : i64 (ci.intern "atomic-load")]
     [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
@@ -23533,16 +23679,15 @@
           (ptr-read (ptr-offset words 2)))]
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_embedded : unit
+        (cload.compiler-load-note-embedded-module! "stdlib/string.tl")]
       [ctx : tc_core.TcContext
-        (tc_core.tc-context-new-with-source-names-and-job-state
-          (ast.ast-program (ast.ast-decl-list-new))
-          (csym.compiler-symbols-empty)
-          (csym.compiler-registries-empty)
-          ""
-          cbi.compiler-builtin-id-fix-empty
+        (tc-provenance-test-context
           pools
-          (ci.intern-source-name-session-capture-active-handle)
-          state)]
+          state
+          "(module stdlib.string)\n(define (string-length [text : (& text str)]) : i64 0)"
+          (cload.compiler-load-embedded-stdlib-provenance-path
+            "stdlib/string.tl"))]
       [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
       [comptime-info : tc_core.TcCallBuiltinName
         (tc_core.tc-call-builtin-name ctx env comptime-type-info-id 1)]
@@ -23553,13 +23698,13 @@
         "comptime/type-info is source-interned before filter build")
       (test.assert-true
         (< stdlib-string-len-id pool-len0)
-        "stdlib/string/string-length is source-interned before filter build")
+        "stdlib.string/string-length is source-interned before filter build")
       (test.assert-true
         (ci.intern-qualified? comptime-type-info-id)
         "comptime/type-info is slash-qualified")
       (test.assert-true
         (ci.intern-qualified? stdlib-string-len-id)
-        "stdlib/string/string-length is slash-qualified")
+        "stdlib.string/string-length is slash-qualified")
       (test.assert-i64-eq
         comptime-info.arm
         18
@@ -23567,7 +23712,7 @@
       (test.assert-i64-eq
         stdlib-len-info.arm
         2
-        "stdlib/string/string-length bypasses bare-name bloom filter and resolves to arm 2"))
+        "stdlib.string/string-length bypasses bare-name bloom filter and resolves to arm 2"))
     (let
       [late-id : i64 (ci.intern "volatile-store!")]
       [pool-len1 : i64

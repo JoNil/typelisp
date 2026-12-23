@@ -2091,7 +2091,8 @@
           state
           0
           4242
-          (Struct 8 8 publish-fields))]
+          (Struct 8 8 publish-fields)
+          (tc_core.tc-ctfe-pending-alias-none))]
       [ok : bool
         (and
           (> storage 0)
@@ -2180,13 +2181,15 @@
         state-a
         0
         101
-        (Struct 16 8 publish-fields-a))]
+        (Struct 16 8 publish-fields-a)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [_publish-b : unit
       (tc_core.tc-agg-layout-cache-store-for-state!
         state-b
         0
         202
-        (Struct 12 4 publish-fields-b))]
+        (Struct 12 4 publish-fields-b)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [storage-a : i64
       (tc_core.tc-agg-layout-cache-storage-arena-handle-value-for-state state-a)]
     [storage-b : i64
@@ -2237,7 +2240,8 @@
           state-a
           0
           303
-          (Struct 8 8 publish-reused-a))]
+          (Struct 8 8 publish-reused-a)
+          (tc_core.tc-ctfe-pending-alias-none))]
       (tc_core.tc-agg-layout-cache-storage-reset-for-state! state-b)
       (let
         [a-after-b-destroy? : bool
@@ -3927,7 +3931,8 @@
       "typecheck: cannot store region-tagged value into assignment; region value would escape")
     ;; in-arena inside the body keeps the body region unless its arena names an
     ;; owner region, as inside with-arena.
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
@@ -3943,7 +3948,8 @@
   (with-scratch (size (__tl_make-array i64 4))))")
     ;; The body region, not the enclosing with-arena's, tags a scratch
     ;; allocation, so it may still be passed to an ordinary function.
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (size [items : (__tl_dyn-array i64)]) : i64
   (array-length items))
@@ -4007,20 +4013,23 @@
 
 (define (compiler-typecheck-in-arena-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
     [scratch : Arena (arena-make)]
     (in-arena scratch (length (string.int->string 42)))))"))
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : (__tl_dyn-array i64)
   (let
     [scratch : Arena (arena-make)]
     (in-arena scratch (__tl_make-array i64 4))))")
       "typecheck: reference value would escape lexical scope")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : (Box String)
   (let
@@ -4031,7 +4040,8 @@
       "(define (main) : i64
   (in-arena true 1))"
       "typecheck: in-arena arena must be Arena")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : String
   (let
@@ -7428,7 +7438,8 @@
       [g : (-> unit) (lambda () : unit (set! n 1))]
       (begin (g) n))))"
       "typecheck: lambda cannot assign or mutably borrow captured binding `n`")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
@@ -7601,9 +7612,13 @@
             (& (array-ref names form))
             " index and bounds must have type i64")]
         [signed : String
-          (str_cat.str-cat (& message) ": expected i64, found i32")]
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found i32")]
         [unsigned : String
-          (str_cat.str-cat (& message) ": expected i64, found u32")]
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found u32")]
         [index-hint : String
           (str_cat.str-cat
             (& message)
@@ -7628,6 +7643,9 @@
             (compiler-typecheck-error-ok?
               (compiler-typecheck-spmd-range-source form "i64" "0" "u")
               (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "true")
+              (str_cat.str-cat (& message) ": expected i64, found bool"))
             (compiler-typecheck-error-ok?
               (compiler-typecheck-spmd-range-source form "u8" "0" "9")
               (str_cat.str-cat (& index-hint) "u8)`"))
@@ -8493,7 +8511,8 @@
 
 (define (compiler-typecheck-arena-unsafe-tests-ok?) : bool
   (and
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : i64
   (let
@@ -8509,22 +8528,26 @@
   (with-arena r
     (let [s : String (string.int->string 41)]
       (length s))))"))
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (arena-set! (arena-current)))")
       "typecheck: arena-set! requires unsafe context")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (arena-destroy (arena-current)))")
       "typecheck: arena-destroy requires unsafe context")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (arena-rewind (arena-mark)))")
       "typecheck: arena-rewind requires unsafe context")
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -8543,7 +8566,8 @@
     (arena-rewind 1)
     (arena-set! 2)
     (arena-destroy 3)))")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -8583,7 +8607,8 @@
     [owner : arena.Arena (arena.make)]
     (in-arena owner 42)))"
       "typecheck: in-arena arena must be Arena")
-    (compiler-typecheck-ok?
+    (compiler-typecheck-stdlib-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -8593,7 +8618,8 @@
       (arena-rewind mark)
       (arena-set! arena)
       (arena-destroy arena))))"))
-    (compiler-typecheck-error-ok?
+    (compiler-typecheck-stdlib-error-ok?
+      "stdlib/arena.tl"
       (compiler-typecheck-with-arena-source
         "(define (main) : unit
   (let
@@ -14354,6 +14380,61 @@
       (set! ok? false))
     ok?))
 
+;; Every hidden marker as a name a macro makes, in each position a name can
+;; take: the macro call is rejected before the name can mean anything (#12591).
+(define (compiler-typecheck-macro-made-markers-ok?) : bool
+  (let
+    [markers : svec.Vec (compiler-typecheck-hidden-marker-names)]
+    [positions : (Array String 12)
+      (array
+        "(define (,nm [x : i64]) : i64 x)"
+        "(define (g [,nm : i64]) : i64 42)"
+        "(define ,nm : i64 42)"
+        "(defstruct ,nm (x i64))"
+        "(defstruct S (,nm i64))"
+        "(defenum ,nm (A i64))"
+        "(defenum S (,nm i64))"
+        "(begin (module ,nm) (define (g) : i64 42))"
+        "(import stdlib.string as ,nm)"
+        "(define (g [x : (Ptr ,nm)]) : i64 42)"
+        "(defmacro (,nm [x : Expr]) : Expr x)"
+        "(extern (,nm) : i64)")]
+    [ok? : bool (> (svec.len (& markers)) 0)]
+    (for [position (iterator.range 0 (array-length positions))]
+      (for [index (iterator.range 0 (svec.len (& markers)))]
+        (let
+          [spelling : String
+            (str_cat.str-cat
+              "\\n"
+              (string.trim (& (svec.get (& markers) index ""))))]
+          [want : String
+            (str_cat.str-cat
+              "E0503:5:1:typecheck: macro makes a name that source cannot write: \""
+              (string.copy (& spelling))
+              "\"")]
+          [got : String
+            (compiler-typecheck-first-diagnostic-text
+              (str_cat.str-cat
+                "(import stdlib.comptime)
+(defmacro (mk [name : Expr]) : Decls
+  (let [nm : Expr (comptime.expr-var (comptime.expr-string-value name))]
+    `"
+                (string.copy (& (array-ref positions position)))
+                "))
+(mk \""
+                spelling
+                "\")
+(define (main) : i64 42)"))]
+          (unless
+            (string.eq got want)
+            (io.println
+              "macro-made name in position {} gives `{}`, not `{}`"
+              position
+              got
+              want)
+            (set! ok? false)))))
+    ok?))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -14377,6 +14458,9 @@
   (compiler-typecheck-self-test-diagnostics)
   (compiler-typecheck-self-test-models)
   (compiler-typecheck-self-test-builtins)
+  (if (compiler-typecheck-macro-made-markers-ok?)
+    unit
+    (io.panic "typecheck: macro-made hidden marker test failed"))
   (if (compiler-typecheck-hidden-markers-ok?)
     unit
     (io.panic "typecheck: hidden marker name test failed"))
