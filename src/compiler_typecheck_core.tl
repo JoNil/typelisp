@@ -137591,6 +137591,7 @@
   [declaration-id : i64]
   ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name-id : i64]
+  ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name : (& str)]
   [params : (& ast.AstMacroParamList)]
   [body : ast.AstExpr]
