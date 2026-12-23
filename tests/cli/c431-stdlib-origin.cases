@@ -1339,3 +1339,83 @@ run lsp < "{{dir}}/calls.in"
 exit 0
 stdout contains publishDiagnostics
 stdout not-contains "severity"
+
+# The dependency's code sees its own copies as the stdlib wherever it is
+# checked: in the application's build, in an editor, and in lint, which resets
+# its interns after a file with a finding to key.
+case c431-origin-dependency-own-modules
+opt 0
+cwd {{dir}}
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+sh mkdir -p "{{dir}}/dep/priv" && for m in runtime string vector; do sed "/^(test/,\$d" "{{root}}/stdlib/$m.tl" > "{{dir}}/dep/priv/$m.tl"; done; cp "{{root}}/stdlib/runtime.tl" "{{dir}}/dep/priv/runtime.tl"; echo ";; edited" >> "{{dir}}/dep/priv/string.tl"
+file dep/src/lib.tl
+(import stdlib.runtime)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector i64) as v)
+(define (add [comptime k : i64] [n : i64]) : i64
+  (let
+    [xs : v.Vec (v.new)]
+    (v.push-ref! (&mut xs) n)
+    (+
+      (v.get (& xs) 0 0)
+      (if (string-eq "ab" "ab") k 90)
+      (- (string.string-length (string-append "a" "b")) 2))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/other.tl
+(import dep.src.lib as dep)
+(defenum Result
+  (:must-use)
+  (Good i64))
+(define (make [n : i64]) : Result
+  (Good n))
+(define (other) : i64
+  (begin
+    (make 1)
+    (dep.add 1 1)))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import other)
+(define (main) : i64
+  (begin
+    (other.make 3)
+    (+ (other.other) (dep.add 2 38))))
+end-file
+file frames.sh
+set -eu
+root=$1
+main=$2
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/app\",\"capabilities\":{}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import dep.src.lib as dep) (define (main) : i64 $main)\"}}}"
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 42
+step source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+step editor
+sh sh "{{dir}}/frames.sh" "{{root-uri}}" "(dep.add 2 40)" > "{{dir}}/in"
+run lsp < "{{dir}}/in"
+exit 0
+stdout contains publishDiagnostics
+stdout not-contains "severity"
+step lint-generate
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint --manifest-path "{{dir}}/app/typelisp.pkg" --generate-baseline "{{dir}}/baseline"
+exit 0
+step lint-baseline
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint --manifest-path "{{dir}}/app/typelisp.pkg" --baseline "{{dir}}/baseline"
+exit 0
+stdout contains new=0 matched-debt=2 stale=0 ambiguous-or-unbaselineable=0 semantic-skipped=0

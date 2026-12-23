@@ -50816,21 +50816,35 @@
       [modules : tc_i64_i64_map.Map (deref index).modules]
       (tc_i64_i64_map.get-value-or (& modules) module-id -1))))
 
+;; Whether the source PROVENANCE names makes module MODULE-ID a stdlib module.
+;; For the helper names of a string or runtime module any stdlib root does, a
+;; dependency's too: they are builtins, and grant nothing. An arena module must
+;; be the program's own.
+(define (tc-stdlib-module-source?
+  [ctx : TcContext]
+  [module-id : i64]
+  [provenance : i64]) : bool
+  (or
+    (=
+      (tc-provider-id-for-provenance ctx provenance)
+      (cload.compiler-load-provider-stdlib))
+    (and
+      (!= module-id cbi.compiler-builtin-id-arena-module)
+      (ci.intern-renderable-id? provenance)
+      (cload.compiler-load-stdlib-provider-path? (& (ci.intern-str provenance))))))
+
 ;; Where the origin recorded for prebuilt module MODULE-ID says it comes from:
-;; 1 the stdlib, -1 elsewhere, 0 when it is not a prebuilt module.
+;; 1 a stdlib root, -1 elsewhere, 0 when it is not a prebuilt module.
 (define (tc-stdlib-hydrated-module-state [ctx : TcContext] [module-id : i64]) : i64
   (let
     [origin : i64 (tc-tli-hydrated-module-provenance-id ctx module-id)]
     (cond
       [(< origin 0) 0]
-      [(=
-          (tc-provider-id-for-provenance ctx origin)
-          (cload.compiler-load-provider-stdlib))
-        1]
+      [(tc-stdlib-module-source? ctx module-id origin) 1]
       [else -1])))
 
 ;; Where the declarations of stdlib.string, stdlib.runtime or stdlib.arena,
-;; whichever MODULE-ID is, come from: 1 all from the stdlib, -1 not all, 0 the
+;; whichever MODULE-ID is, come from: 1 all from a stdlib root, -1 not all, 0 the
 ;; module has none with a symbol. The symbols say so: a splice or a loaded
 ;; interface moves a declaration's place in the program, not its symbol. A
 ;; symbol table only grows, so a later question reads what was added since.
@@ -50868,7 +50882,10 @@
         (array-ref origins (+ slot 1))
         (if (and
           (>= (array-ref origins (+ slot 1)) 0)
-          (tc-stdlib-provided? ctx at))
+          (tc-stdlib-module-source?
+            ctx
+            module-id
+            (csym.compiler-symbols-provenance-id-at-index-or symbols at -1)))
           1
           -1))
       (set!
@@ -50895,8 +50912,8 @@
 
 ;; Where this program's module MODULE-ID, which has a stdlib module's name, comes
 ;; from: 1 the stdlib, -1 elsewhere, 0 the program has no such module. The
-;; module's value NAME-ID decides if there is one; without it, any foreign
-;; declaration makes the module foreign. A prebuilt interface loads only the
+;; module's value NAME-ID decides if there is one, by the program's own stdlib;
+;; without it, any foreign declaration makes the module foreign. A prebuilt interface loads only the
 ;; rows a program uses, so one without rows is known by the origin recorded for
 ;; it. Declarations without a symbol have no known origin.
 (define (tc-stdlib-module-state
@@ -50925,6 +50942,28 @@
       (if (and (= state 0) (tc-program-module? ctx module-id))
         -1
         state))))
+
+;; Whether an import of MODULE-ID, named `stdlib.string`, makes the bare string
+;; helpers visible: its `string-length`, else the whole module, is from a stdlib
+;; root.
+(define (tc-stdlib-string-module? [ctx : TcContext] [module-id : i64]) : bool
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        module-id
+        cbi.compiler-builtin-id-string-length
+        (csym.compiler-symbols-missing-handle))]
+    (if (csym.compiler-symbols-handle-found? handle)
+      (tc-stdlib-module-source?
+        ctx
+        module-id
+        (csym.compiler-symbols-provenance-id-at-index-or
+          symbols
+          (csym.compiler-symbol-handle-index handle)
+          -1))
+      (= (tc-stdlib-module-state ctx module-id -1) 1))))
 
 ;; Whether an import declared in module `target-module-id` matches `name`:
 ;; with `name` below 0, it imports a stdlib string module; otherwise it may
@@ -50977,12 +51016,7 @@
                             (=
                               import-module
                               cbi.compiler-builtin-id-fix-stdlib_dot_string)
-                            (=
-                              (tc-stdlib-module-state
-                                ctx
-                                import-module
-                                cbi.compiler-builtin-id-string-length)
-                              1))
+                            (tc-stdlib-string-module? ctx import-module))
                           (match kind
                             [(ast.AstImportKind.Module) false]
                             [(or (ast.AstImportKind.ModuleItem _)
@@ -54552,23 +54586,51 @@
               "#"
               (string.int->string name-id)))]))))
 
-;; Whether symbol INDEX comes from a stdlib root of the package whose code CTX
-;; checks. A dependency's own root is its stdlib, and no other package's: its
-;; `comptime` functions are checked where another package calls them.
-(define (tc-own-package-stdlib? [ctx : TcContext] [index : i64]) : bool
-  (let
-    [provenance : i64
-      (csym.compiler-symbols-provenance-id-at-index-or
-        (tc-context-symbols ctx)
-        index
-        -1)]
-    (and
-      (ci.intern-renderable-id? provenance)
-      (tc-provider-same?
-        (tc-context-provider-id ctx)
-        (tc-provider-id-for-provenance ctx provenance))
-      (cload.compiler-load-under-package-stdlib-root?
-        (& (ci.intern-str provenance))))))
+;; Whether the source PROVENANCE names lies under a stdlib root of the package
+;; whose code CTX checks. A dependency's own root is its stdlib, and no other
+;; package's; its code can be checked in a program that calls it.
+(define (tc-own-package-stdlib? [ctx : TcContext] [provenance : i64]) : bool
+  (and
+    (ci.intern-renderable-id? provenance)
+    (tc-provider-same?
+      (tc-context-provider-id ctx)
+      (tc-provider-id-for-provenance ctx provenance))
+    (let
+      [state : TcMacroState (tc-context-macro-state ctx)]
+      [answers : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-provider-cache)]
+      ;; Beside the providers, whose keys are not negative.
+      [key : i64 (- -2 provenance)]
+      [known : i64 (tc_i64_i64_map.get-value-or (& answers) key -1)]
+      (if (>= known 0)
+        (= known 1)
+        (let
+          [own? : bool
+            (cload.compiler-load-under-package-stdlib-root?
+              (& (ci.intern-str provenance)))]
+          (when
+            (tc_i64_i64_map.needs-grow? (&mut answers))
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+              (tc_i64_i64_map.grow! (&mut answers))))
+          (tc_i64_i64_map.insert-ref!
+            (&mut answers)
+            key
+            (if own?
+              1
+              0))
+          (tc-macro-walk-set! state macro-provider-cache answers)
+          own?)))))
+
+;; Whether the source PROVENANCE names is the stdlib of the code CTX checks: the
+;; program's, or its own package's.
+(define (tc-stdlib-of-code? [ctx : TcContext] [provenance : i64]) : bool
+  (or
+    (=
+      (tc-provider-id-for-provenance ctx provenance)
+      (cload.compiler-load-provider-stdlib))
+    (tc-own-package-stdlib? ctx provenance)))
 
 ;; Whether `stdlib.arena` was loaded from the stdlib of the code CTX checks. A
 ;; module that only has its name gets no arena treatment (#12654).
@@ -54580,9 +54642,12 @@
         cbi.compiler-builtin-id-arena-type
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
-      (let
-        [index : i64 (csym.compiler-symbol-handle-index handle)]
-        (or (tc-stdlib-provided? ctx index) (tc-own-package-stdlib? ctx index)))
+      (tc-stdlib-of-code?
+        ctx
+        (csym.compiler-symbols-provenance-id-at-index-or
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle)
+          -1))
       (= (tc-stdlib-module-state ctx cbi.compiler-builtin-id-arena-module -1) 1))))
 
 ;; MESSAGE, naming `--stdlib-root` when the program's `stdlib.arena` is a file
@@ -67212,7 +67277,9 @@
 (define (tc-private-intrinsic-admitted? [ctx : TcContext]) : bool
   (if tc-builtin-classify-runtime-private-intrinsic?
     true
-    (tc-private-intrinsic-provider-admitted? (tc-context-provider-id ctx))))
+    (or
+      (tc-private-intrinsic-provider-admitted? (tc-context-provider-id ctx))
+      (tc-own-package-stdlib? ctx (tc-context-provider-provenance-id ctx)))))
 
 (define (tc-private-intrinsic-unshadowed-id?
   [ctx : TcContext]
@@ -73169,14 +73236,12 @@
     "typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation"))
 
 (define (tc-sync-stdlib-declaration? [ctx : TcContext] [declared : i64]) : bool
-  (=
-    (tc-provider-id-for-provenance
-      ctx
-      (csym.compiler-symbols-provenance-id-at-index-or
-        (tc-context-symbols ctx)
-        declared
-        -1))
-    (cload.compiler-load-provider-stdlib)))
+  (tc-stdlib-of-code?
+    ctx
+    (csym.compiler-symbols-provenance-id-at-index-or
+      (tc-context-symbols ctx)
+      declared
+      -1)))
 
 ;; Whether the macro GENERATOR, spelled `module/name`, is one the stdlib
 ;; defines: its module and source decide, never what it generated (#12562).
@@ -73186,8 +73251,9 @@
     (and
       (ctfe_support.ctfe-string-prefix? generator "stdlib.")
       (> slash 0)
-      (=
-        (macro-hygiene-definition-provider-id
+      (tc-stdlib-of-code?
+        ctx
+        (macro-hygiene-definition-provenance-id
           ctx
           -1
           (ci.intern (string.substring generator 0 slash))
@@ -73195,8 +73261,7 @@
             (string.substring
               generator
               (+ slash 1)
-              (- (string.string-length generator) (+ slash 1)))))
-        (cload.compiler-load-provider-stdlib)))))
+              (- (string.string-length generator) (+ slash 1)))))))))
 
 ;; The macro that may declare a module named like `module`, or "" when any code
 ;; may; `stdlib.sort/vec` may add to a vector's. The checker trusts these module
@@ -127263,30 +127328,42 @@
   [macro-name-id : i64]) : i64
   (let
     [prov-id : i64
-      (if (>= declaration-id 0)
-        (csym.compiler-symbols-provenance-id-at-index-or
-          (tc-context-symbols ctx)
-          declaration-id
-          -1)
-        (let
-          [handle : i64
-            (csym.compiler-symbols-lookup-macro-in-module-id-or
-              (tc-context-symbols ctx)
-              definition-module-id
-              macro-name-id
-              (csym.compiler-symbols-missing-handle))]
-          (if (csym.compiler-symbols-handle-found? handle)
-            (csym.compiler-symbols-provenance-id-at-index-or
-              (tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle)
-              -1)
-            (macro-surface-call-decl-source-path-id
-              (tc-context-macro-state ctx)
-              definition-module-id
-              macro-name-id))))]
+      (macro-hygiene-definition-provenance-id
+        ctx
+        declaration-id
+        definition-module-id
+        macro-name-id)]
     (if (>= prov-id 0)
       (tc-provider-id-for-provenance ctx prov-id)
       (cload.compiler-load-provider-unknown))))
+
+;; The source that defines macro MACRO-NAME-ID, or below 0.
+(define (macro-hygiene-definition-provenance-id
+  [ctx : TcContext]
+  [declaration-id : i64]
+  [definition-module-id : i64]
+  [macro-name-id : i64]) : i64
+  (if (>= declaration-id 0)
+    (csym.compiler-symbols-provenance-id-at-index-or
+      (tc-context-symbols ctx)
+      declaration-id
+      -1)
+    (let
+      [handle : i64
+        (csym.compiler-symbols-lookup-macro-in-module-id-or
+          (tc-context-symbols ctx)
+          definition-module-id
+          macro-name-id
+          (csym.compiler-symbols-missing-handle))]
+      (if (csym.compiler-symbols-handle-found? handle)
+        (csym.compiler-symbols-provenance-id-at-index-or
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle)
+          -1)
+        (macro-surface-call-decl-source-path-id
+          (tc-context-macro-state ctx)
+          definition-module-id
+          macro-name-id)))))
 
 (define (macro-surface-call-decl-fill-in-module
   [expr-bases : i64]

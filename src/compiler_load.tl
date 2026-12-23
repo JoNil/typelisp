@@ -18777,7 +18777,9 @@
         (& compiler-load-active-session-state))]
     (if force-source
       (let
-        [own-roots : svec.Vec (compiler-load-session-stdlib-roots-snapshot)]
+        [own-roots : svec.Vec
+          (compiler-load-session-state-own-stdlib-roots
+            (& compiler-load-active-session-state))]
         [loaded : ResultCompilerLoadPackageDepImport
           (compiler-load-package-force-source-import
             resolved
@@ -24207,19 +24209,23 @@
     state
     (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback)))
 
-;: Snapshot the program's own stdlib roots noted on the active session as owned
-;: strings, so an intra-file intern reset can restore them without retaining
-;: pre-reset intern IDs.
+;: Snapshot the verified stdlib provider roots currently noted on the active
+;: session as owned strings, so an intra-file intern reset can restore them
+;: without retaining pre-reset intern IDs.
 (define (compiler-load-session-stdlib-roots-snapshot) : svec.Vec
-  (compiler-load-session-state-own-stdlib-roots
-    (& compiler-load-active-session-state)))
+  (compiler-load-root-list-copy
+    (&
+      (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)))
 
+;: The same for the program's own roots, which grant trust.
 (define (compiler-load-session-state-own-stdlib-roots
   [state : (& CompilerLoadSessionState)]) : svec.Vec
+  (compiler-load-root-list-copy
+    (& (compiler-load-session-data state).embedded-stdlib-provenance.own-roots)))
+
+(define (compiler-load-root-list-copy
+  [cell : (& (__tl_dyn-array (__tl_dyn-array String)))]) : svec.Vec
   (let
-    [cell
-      (&
-        (compiler-load-session-data state).embedded-stdlib-provenance.own-roots)]
     [count : i64 (array-length (& (array-ref cell 0)))]
     [out : svec.Vec (svec.with-capacity count)]
     (for [index (iterator.range 0 count)]
@@ -24228,8 +24234,8 @@
         (string.copy (& (array-ref (array-ref cell 0) index)))))
     out))
 
-;: Make ROOTS, taken before a dependency was read, STATE's own stdlib roots
-;: again: resolving the dependency's modules noted its roots as well.
+;: Make ROOTS, taken before a dependency was read or the interns were reset,
+;: STATE's own stdlib roots again.
 (define (compiler-load-session-state-set-own-stdlib-roots!
   [state : (& CompilerLoadSessionState)]
   [roots : (& svec.Vec)]) : unit
