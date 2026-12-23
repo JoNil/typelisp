@@ -873,6 +873,9 @@
     (unobserved (ir.compiler-debug-bindings-empty))]
   ;; A `--no-entry` program: its `main` is a library's own declaration.
   [no-entry : bool false]
+  ;; The name of the entry `typelisp test` generates, or -1. The file's own
+  ;; `main` is then an ordinary function.
+  [test-entry-name-id : i64 -1]
   [module-ownership-enabled : bool false]
   [module-ownership
     : LowerModuleOwnershipCell
@@ -6753,7 +6756,12 @@
   (if (lower-entry-main-id?
     (compiler-lower-state-from-name-cache names)
     logical-id)
-    source-id
+    (if (=
+      source-id
+      (compiler-lower-state-test-entry-name-id
+        (compiler-lower-state-from-name-cache names)))
+      cbi.compiler-builtin-id-fix-main
+      source-id)
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
 
 (define (lower-tl-alloc-symbol) : i64
@@ -7189,6 +7197,21 @@
     (string.eq module (lower-entry-main-module-current lower-state))
     (or (string.eq module "") (string.eq module "main"))))
 
+;; The source name of the function a program is entered through, or -1.
+(define (lower-entry-name-id [lower-state : CompilerLowerState]) : i64
+  (cond
+    [(compiler-lower-state-no-entry lower-state) -1]
+    [(>= (compiler-lower-state-test-entry-name-id lower-state) 0)
+      (compiler-lower-state-test-entry-name-id lower-state)]
+    [else cbi.compiler-builtin-id-fix-main]))
+
+(define (lower-entry-name [lower-state : CompilerLowerState]) : String
+  (let
+    [name-id : i64 (lower-entry-name-id lower-state)]
+    (if (< name-id 0)
+      ""
+      (compiler-lower-state-intern-str lower-state name-id))))
+
 (define (lower-decl-entry-main?
   [lower-state : CompilerLowerState]
   [entry-path : (& str)]
@@ -7196,8 +7219,7 @@
   [module : (& str)]
   [source-name : (& str)]) : bool
   (and
-    (not (compiler-lower-state-no-entry lower-state))
-    (string.eq source-name "main")
+    (string.eq source-name (lower-entry-name lower-state))
     (lower-entry-main-module-match? lower-state module)
     (lower-normalized-paths-equal? lower-state decl-path entry-path)))
 
@@ -7215,17 +7237,15 @@
     decl-path
     module
     source-name)
-    cbi.compiler-builtin-id-fix-main
+    (lower-entry-name-id lower-state)
     (lower-module-name-key-id-by-id module-id source-id)))
 
-;; Is LOGICAL-ID the entry `main` of an executable, the one declaration whose
-;; symbol is `main`? A module-less `main` has the same id in every program.
+;; Is LOGICAL-ID the entry of an executable, the one declaration whose symbol
+;; is `main`? A module-less `main` has the same id in every program.
 (define (lower-entry-main-id?
   [lower-state : CompilerLowerState]
   [logical-id : i64]) : bool
-  (and
-    (= logical-id cbi.compiler-builtin-id-fix-main)
-    (not (compiler-lower-state-no-entry lower-state))))
+  (= logical-id (lower-entry-name-id lower-state)))
 
 (define (lower-decl-entry-path?
   [lower-state : CompilerLowerState]
@@ -7356,11 +7376,13 @@
         unit
         (io.panic "lower: structural owner module name smoke failed")))))
 
-(define (lower-entry-main-decl? [decl : (& ast.AstDecl)]) : bool
+(define (lower-entry-main-decl?
+  [lower-state : CompilerLowerState]
+  [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _))
-      (= name cbi.compiler-builtin-id-fix-main)]
-    [(Unsafe inner-box) (lower-entry-main-decl? inner-box)]
+      (= name (lower-entry-name-id lower-state))]
+    [(Unsafe inner-box) (lower-entry-main-decl? lower-state inner-box)]
     [_ false]))
 
 (define (lower-entry-main-selection-for-program
@@ -7384,7 +7406,7 @@
               [_
                 (when
                   (and
-                    (lower-entry-main-decl? (& decl))
+                    (lower-entry-main-decl? lower-state (& decl))
                     (lower-normalized-paths-equal?
                       lower-state
                       (& (lower-decl-cursor-path paths cursor entry-path))
@@ -7433,13 +7455,11 @@
 (define (lower-entry-main-logical-id
   [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
-  (if (and
-    (not (compiler-lower-state-no-entry lower-state))
-    (lower_i64_i64_map.contains?
-      (& all-functions)
-      cbi.compiler-builtin-id-fix-main))
-    cbi.compiler-builtin-id-fix-main
-    -1))
+  (let
+    [name-id : i64 (lower-entry-name-id lower-state)]
+    (if (lower_i64_i64_map.contains? all-functions name-id)
+      name-id
+      -1)))
 
 (define (lower-decl-package-symbol?
   [lower-state : CompilerLowerState]
@@ -48127,7 +48147,7 @@
                     (when
                       (and
                         (not has-entry-main)
-                        (lower-entry-main-decl? decl)
+                        (lower-entry-main-decl? lower-state decl)
                         (let
                           [decl-path : String
                             (lower-decl-path-at paths index entry-path)]
@@ -48136,7 +48156,7 @@
                             entry-path
                             (& decl-path)
                             (& cur-module)
-                            "main")))
+                            (lower-entry-name lower-state))))
                       (set! has-entry-main true))))])))
         (if (or (not has-entry-main) has-export has-unsafe-hydrated-runtime)
           true
@@ -79134,7 +79154,7 @@
                           [_entry : unit
                             (when
                               (and
-                                (= logical-id cbi.compiler-builtin-id-fix-main)
+                                (lower-entry-main-id? lower-state logical-id)
                                 (or
                                   (> params.len 0)
                                   (not (ast.ast-type-entry-result? (& ret)))))

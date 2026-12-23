@@ -2529,18 +2529,6 @@
             selfhost-lint-cfg-shift-production-only))])
     shift))
 
-(define (selfhost-lint-program-has-main? [program : (& program ast.AstProgram)]) : bool
-  (match program
-    [(Program decls-box)
-      (let
-        [decls : (& program ast.AstDeclList) (& (deref decls-box))]
-        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-          (when
-            (tltest.tltest-main-decl?
-              (ast.ast-decl-list-ref-borrowed decls index))
-            (return true)))
-        false)]))
-
 ;: Whether the package has a test-only dependency active for this target, so
 ;: its normal view resolves fewer imports than the test view.
 (define (selfhost-lint-context-test-only-deps?
@@ -2869,14 +2857,13 @@
                 propagation
                 coverage
                 reborrow)]
-            ;; The test phase sees every declaration but `main` and code that
-            ;; `test` deselects; with neither and one dependency view, or for
-            ;; test material, it is the only check.
+            ;; The test phase sees every declaration but code that `test`
+            ;; deselects; without any and with one dependency view, or for test
+            ;; material, it is the only check.
             [(not
                 (and
                   production-source?
                   (or
-                    (selfhost-lint-program-has-main? (& program))
                     (selfhost-lint-context-test-only-deps? context)
                     (!=
                       (bit-and
@@ -2908,8 +2895,8 @@
                   propagation
                   coverage
                   reborrow))]
-            ;; `main`, `test`-deselected code or a production import the test
-            ;; view would hide: the production check, then the test phase. The source-position
+            ;; `test`-deselected code or a production import the test view
+            ;; would hide: the production check, then the test phase. The source-position
             ;; collectors and unused-unsafe run in the test phase, as before.
             [else
               (selfhost-lint-with-test-phase

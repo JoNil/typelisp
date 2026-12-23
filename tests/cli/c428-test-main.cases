@@ -1,0 +1,175 @@
+# `typelisp test` enters a program through its own generated function, so a
+# file's `main` is an ordinary function there (SPEC 4.2). It used to be dropped,
+# and a call to it reached the harness entry instead (#12676).
+do none
+target -
+opt 0 2
+
+# Called from a test and through a helper, used as a value, calling itself, and
+# next to an imported module's `main`.
+case c428-test-file-main
+file helper.tl
+(module helper)
+(define (main [x : i64]) : i64 (+ x 100))
+end-file
+file a.tl
+(import stdlib.io)
+(import helper)
+(define calls : i64 0)
+(define (main) : i64
+  (begin
+    (+= calls 1)
+    (if (< calls 3)
+      (main)
+      7)))
+(define (through) : i64 (+ (main) 1))
+(define (apply [f : (-> i64)]) : i64 (f))
+(define (expect [got : i64] [want : i64]) : unit
+  (if (= got want) unit (io.panic "wrong main")))
+(test direct (expect (main) 7))
+(test through-helper (expect (through) 8))
+(test as-value (expect (apply main) 7))
+(test imported (expect (helper.main 1) 101))
+end-file
+step prebuilt
+run test "{{dir}}/a.tl" --target {{host-target}} --opt-level {{opt}}
+stderr contains 4 passed; 0 failed
+step prebuilt-in-process
+run test "{{dir}}/a.tl" --isolation in-process --target {{host-target}} --opt-level {{opt}}
+stderr contains 4 passed; 0 failed
+step source
+run test "{{dir}}/a.tl" --no-prebuilt-stdlib --target {{host-target}} --opt-level {{opt}}
+stderr contains 4 passed; 0 failed
+step source-in-process
+run test "{{dir}}/a.tl" --isolation in-process --no-prebuilt-stdlib --target {{host-target}} --opt-level {{opt}}
+stderr contains 4 passed; 0 failed
+step check
+run test "{{dir}}/a.tl" --check --target {{host-target}}
+step list
+run test "{{dir}}/a.tl" --list
+stdout contains as-value
+step run
+run run "{{dir}}/a.tl" --target {{host-target}} --opt-level {{opt}}
+exit 7
+
+# Its type is its own, in a named module and in one called `main` too. A file
+# without a `main` still gets its entry. A combined harness holds all of them.
+case c428-test-main-signatures
+file params.tl
+(module params)
+(import stdlib.io)
+(import stdlib.string)
+(define (main [x : i64] [name : (& str)]) : String
+  (if (> x 0) (string.copy name) ""))
+(test params (if (string.eq (& (main 1 "yes")) "yes") unit (io.panic "wrong main")))
+end-file
+file named.tl
+(module main)
+(import stdlib.io)
+(define (main) : bool true)
+(test named (if (main) unit (io.panic "wrong main")))
+end-file
+file returns-unit.tl
+(module returns_unit)
+(import stdlib.io)
+(define seen : i64 0)
+(define (main) (set! seen 5))
+(test returns-unit
+  (main)
+  (if (= seen 5) unit (io.panic "wrong main")))
+end-file
+file none.tl
+(module none)
+(test none unit)
+end-file
+sh printf '%s\n' "{{dir}}/params.tl" "{{dir}}/named.tl" "{{dir}}/returns-unit.tl" "{{dir}}/none.tl" > "{{dir}}/inputs.txt"
+step batch
+run test --batch "{{dir}}/inputs.txt" --target {{host-target}} --opt-level {{opt}}
+stdout contains TypeLisp test batch passed: 4 test(s) in 4 file(s)
+step batch-check
+run test --check --batch "{{dir}}/inputs.txt" --target {{host-target}}
+step combined
+run test --batch "{{dir}}/inputs.txt" --combined --target {{host-target}} --opt-level {{opt}}
+stdout contains TypeLisp test batch passed: 4 test(s) in 4 file(s)
+stderr not-contains --combined fallback
+step combined-in-process
+run test --batch "{{dir}}/inputs.txt" --combined --isolation in-process --target {{host-target}} --opt-level {{opt}}
+stdout contains TypeLisp test batch passed: 4 test(s) in 4 file(s)
+stderr not-contains --combined fallback
+
+# Package tests: the package's `main` and its dependency's.
+case c428-test-package-main
+file lib/typelisp.pkg
+(package (name "c428lib") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file lib/src/lib.tl
+(define (main [x : i64]) : i64 (+ x 1))
+(define (twice [x : i64]) : i64 (* 2 (main x)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib "../lib")))
+end-file
+file app/src/main.tl
+(import stdlib.io)
+(import lib.src.lib as lib)
+(define (main) : i64 (lib.twice 5))
+(define (expect [got : i64] [want : i64]) : unit
+  (if (= got want) unit (io.panic "wrong main")))
+(test own (expect (main) 12))
+(test dependency (expect (lib.main 2) 3))
+(test dependency-helper (expect (lib.twice 2) 6))
+end-file
+step prebuilt
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains package tests passed: 3 test(s)
+step prebuilt-in-process
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --isolation in-process --target {{host-target}} --opt-level {{opt}}
+stdout contains package tests passed: 3 test(s)
+step source
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --target {{host-target}} --opt-level {{opt}}
+stdout contains package tests passed: 3 test(s)
+step check
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --check --target {{host-target}}
+step list
+run test --manifest-path "{{dir}}/app/typelisp.pkg" --list
+stdout contains dependency-helper
+
+# No source name reaches the harness entry, and a wrong use of `main` is
+# reported where it is written.
+case c428-test-main-misuse
+file args.tl
+(define (main) : i64 7)
+(test args
+  (main 1)
+  unit)
+end-file
+file entry.tl
+(test entry
+  (__typelisp_test_entry)
+  unit)
+end-file
+file own.tl
+(import stdlib.io)
+(define (__typelisp_test_entry) : i64 7)
+(test own (if (= (__typelisp_test_entry) 7) unit (io.panic "wrong function")))
+end-file
+file missing.tl
+(test missing
+  (main)
+  unit)
+end-file
+step args
+run test "{{dir}}/args.tl" --target {{host-target}}
+exit 2
+stderr contains /args.tl:3:
+step entry
+run test "{{dir}}/entry.tl" --target {{host-target}}
+exit 2
+stderr contains /entry.tl:2:
+step missing
+run test "{{dir}}/missing.tl" --target {{host-target}}
+exit 2
+stderr contains /missing.tl:2:
+step own
+run test "{{dir}}/own.tl" --target {{host-target}}
+stderr contains 1 passed; 0 failed
