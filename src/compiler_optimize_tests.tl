@@ -47,15 +47,6 @@
 (define opt-test-representations : ir.CompilerIrRepresentationIndex
   (ir.compiler-ir-representation-index-empty))
 
-;; Whole-program entries arm the checked tier; a fixture must restore the
-;; caller's mode so later band-only and explicitly armed probes stay distinct.
-(defmacro (with-test-inline-mode [body : comptime.Expr]) : comptime.Expr
-  `(let
-    [armed : bool opt.opt-inline-checked-active?]
-    [result ,body]
-    (opt.opt-inline-checked-set-active! armed)
-    result))
-
 ;; Storage adoption consumes a private completed value at the original copy.
 ;; Each refusal changes one proof obligation; expectations compare the complete
 ;; instruction sequence, preserving initialization, unrelated effects and uses.
@@ -2093,40 +2084,128 @@
 (define (opt-test-optimize-program-with-level
   [program : ir.CompilerIrProgram]
   [level : i64]) : ir.CompilerIrProgram
-  (match (with-test-inline-mode
-    (opt.optimize-program-with-spans-and-level
-      (& program)
-      (ir.compiler-source-spans-empty)
-      level))
+  (match (opt.optimize-program-with-spans-and-level
+    (& program)
+    (ir.compiler-source-spans-empty)
+    level)
     [(Program optimized _) optimized]))
+
+(define (opt-test-inline-census [index : (& opt.OptFunctionIndex)]) : opt.OptInlineCensus
+  (opt.opt-inline-census-build
+    index
+    (__tl_make-array bool 0)
+    (& (ir.compiler-ir-extern-seq-empty))))
+
+(define (opt-test-inline-policy [scale : i64]) : opt.OptInlineCensus
+  (let
+    [index (opt.opt-function-index-build (ir.compiler-ir-function-seq-empty))]
+    [census (opt-test-inline-census (& index))]
+    (set! census.icache-scale scale)
+    census))
 
 (test
   whole-program-fixture-restores-inline-mode
   (let
-    [previous : bool opt.opt-inline-checked-active?]
-    (for [mode (iterator.range 0 2)]
-      (let
-        [armed : bool (= mode 1)]
-        (opt.opt-inline-checked-set-active! armed)
-        (let
-          [_optimized : ir.CompilerIrProgram
-            (opt-test-optimize-program-with-level
-              (opt-spans-program (irt.instrs "return 0"))
-              2)]
-          (test.assert-bool-eq
-            opt.opt-inline-checked-active?
-            armed
-            "whole-program fixtures restore the caller's inliner mode"))))
-    (opt.opt-inline-checked-set-active! false)
-    (test.assert-true
-      (compiler-optimize-inline-shared-accessor-call-free-ok?)
-      "a full-program fixture does not arm a later band-only fixture")
-    (opt.opt-inline-checked-set-active! previous)))
+    [a
+      (opt.opt-function-index-build
+        (ir.compiler-ir-function-seq1
+          (irt.func
+            "function @left(x=%0:i64) -> i64 vars 2 {
+        entry:
+          %1 = add %0, 1 : i64
+          return %1
+        }")))]
+    [b
+      (opt.opt-function-index-build
+        (ir.compiler-ir-function-seq1
+          (irt.func
+            "function @right() -> i64 vars 0 cold {
+        entry:
+          return 0
+        }")))]
+    [outer
+      (opt.opt-inline-census-build
+        (& a)
+        (__tl_make-array true)
+        (& (ir.compiler-ir-extern-seq-empty)))]
+    [inner (opt-test-inline-census (& b))]
+    [scratch (arena.make)]
+    [left (opt.opt-function-name (& (array-ref a.values 0)))]
+    [right (opt.opt-function-name (& (array-ref b.values 0)))]
+    (set! outer.checked? true)
+    (set! outer.library-mode? true)
+    (set! outer.icache-scale 8)
+    (set! inner.optimize-for-size true)
+    (opt.opt-inline-callee-summaries-freeze! (&mut outer) (& a))
+    (test.assert-false
+      (opt.opt-inline-callee-summary-slot-live? (& inner) 0)
+      "the other program has no frozen rows yet")
+    (let
+      [graph (opt.opt-callgraph-build (& a))]
+      [scc (opt.opt-scc-compute (& graph))]
+      [spans (ir.compiler-source-spans-empty)]
+      [inputs (opt.OptInlineSpanInputs (& a) (& outer) (& scc) (& spans))]
+      [fallback (make-array opt.OptInlineCalleeSummary 1)]
+      [row
+        (opt.opt-inline-callee-summary-at
+          (& inputs)
+          -1
+          left
+          (& (array-ref a.values 0))
+          (&mut (array-ref fallback 0)))]
+      (test.assert-true
+        (and row.tailrec-converted? (= row.name-id left) (= row.version 0))
+        "a missing slot recovers the original refusal by name"))
+    (opt.opt-inline-callee-summaries-freeze! (&mut inner) (& b))
+    (opt.opt-inline-callee-summary-refresh!
+      scratch
+      (&mut outer)
+      0
+      (& (array-ref a.values 0)))
+    (arena.destroy-safe! scratch)
+    (let
+      [_optimized
+        (opt-test-optimize-program-with-level
+          (opt-spans-program (irt.instrs "return 0"))
+          2)]
+      [first (& (array-ref outer.summaries 0))]
+      [second (& (array-ref inner.summaries 0))]
+      (test.assert-true
+        (and
+          outer.checked?
+          outer.library-mode?
+          (= outer.icache-scale 8)
+          (not outer.optimize-for-size)
+          (= (opt_i64_i64_map.len (& outer.cold-callees)) 0)
+          (= first.name-id left)
+          first.tailrec-converted?
+          (= first.version 1)
+          (= first.instr-count 1))
+        "refresh keeps the outer program's version, conversion and policy")
+      (test.assert-true
+        (and
+          (not inner.checked?)
+          (not inner.library-mode?)
+          (= inner.icache-scale 0)
+          inner.optimize-for-size
+          (opt_i64_i64_map.contains? (& inner.cold-callees) right)
+          second.cold?
+          (= second.name-id right)
+          (not second.tailrec-converted?)
+          (= second.version 0)
+          (= second.instr-count 0)
+          (not (opt.opt-inline-callee-summary-slot-live? (& inner) -1))
+          (not (opt.opt-inline-callee-summary-slot-live? (& inner) 1)))
+        "a computed zero-cost row differs from an absent slot")
+      (test.assert-true
+        (compiler-optimize-inline-shared-accessor-call-free-ok?)
+        "a full-program fixture does not arm a later band-only fixture"))))
 
 ;; The inline stage with no optimizer-input arena: final bodies escape into the
 ;; current arena, as they do for every caller that is not the level-2 program
 ;; optimizer.
 (define (opt-test-inline-program-with-spans
+  [checked? : bool]
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]
@@ -2141,7 +2220,9 @@
         (opt.opt-inline-input-new
           (&mut input)
           (& retain)
-          (__tl_make-array i64 0)))
+          (__tl_make-array i64 0)
+          checked?
+          false))
       type-segment-bases
       (& (ir.compiler-ir-global-seq-empty))
       functions
@@ -2151,10 +2232,12 @@
       (& (opt.opt-call-inputs (& opt-test-representations))))))
 
 (define (opt-test-inline-program-functions
+  [checked? : bool]
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]
   [level : i64]) : ir.CompilerIrFunctionSeq
   (match (opt-test-inline-program-with-spans
+    checked?
     (ast.ast-node-pool-reader-context-current)
     type-segment-bases
     functions
@@ -4136,11 +4219,10 @@
         (opt-test-span-symbol "main")
         (& live)
         (opt-test-span 31 5))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-spans-program instrs))
-        spans
-        1))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-spans-program instrs))
+      spans
+      1)
       [(Program _ optimized-spans)
         (and
           (= (ir.compiler-source-spans-instr-count (& optimized-spans)) 1)
@@ -4170,11 +4252,10 @@
         (opt-test-span-symbol "main")
         (& folded)
         (opt-test-span 41 7))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-spans-program instrs))
-        spans
-        2))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-spans-program instrs))
+      spans
+      2)
       [(Program _ optimized-spans)
         (opt-span-lookup-ok?
           optimized-spans
@@ -4204,11 +4285,10 @@
         (opt-test-span-symbol "main")
         (& second)
         (opt-test-span 61 11))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-spans-program-with-frame instrs 5))
-        spans
-        2))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-spans-program-with-frame instrs 5))
+      spans
+      2)
       [(Program optimized optimized-spans)
         (and
           (opt-span-lookup-ok?
@@ -4236,11 +4316,10 @@
         (ir.clone-compiler-ir-instr (& producer))
         (ir.clone-compiler-ir-instr (& addr))
         (irt.instr "return 42"))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-spans-program instrs))
-        (opt-spans-base true)
-        1))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-spans-program instrs))
+      (opt-spans-base true)
+      1)
       [(Program optimized _)
         (and
           (= (opt-count-exact-instr-program optimized producer) 0)
@@ -4321,11 +4400,10 @@
         (opt-test-span 81 15))]
     [cloned-call : ir.CompilerIrInstr
       (ir.ir-call 1 symbols.opaque (One (I64 7)) (I64))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-inline-span-program symbols))
-        spans
-        2))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-inline-span-program symbols))
+      spans
+      2)
       [(Program _ optimized-spans)
         (and
           (opt-span-lookup-ok?
@@ -4353,11 +4431,10 @@
         (opt-test-span 91 17))]
     [cloned-call : ir.CompilerIrInstr
       (ir.ir-call 1 symbols.opaque (One (I64 7)) (I64))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-inline-span-program symbols))
-        spans
-        2))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-inline-span-program symbols))
+      spans
+      2)
       [(Program _ optimized-spans)
         (opt-span-lookup-ok?
           optimized-spans
@@ -4382,6 +4459,7 @@
     [phi : ir.CompilerIrInstr
       (irt.instr "%0 = phi [%1, i0.then], [42, i0.else] : i64")]
     (match (opt-test-inline-program-with-spans
+      false
       (ast.ast-node-pool-reader-context-current)
       (ast.ast-node-pool-reader-type-segment-bases)
       (opt-inline-branch-functions symbols)
@@ -4472,6 +4550,7 @@
     [source-label : i64 (ir.compiler-ir-label "mb_ok")]
     [ok : bool
       (match (opt-test-inline-program-with-spans
+        false
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
@@ -4643,6 +4722,7 @@
           (ast.ast-node-pool-context-new-with-capacities 4 16)))]
     [inlined : opt.OptInlineSpanProgram
       (opt-test-inline-program-with-spans
+        false
         job
         bases
         functions
@@ -4760,7 +4840,9 @@
           (opt.opt-inline-input-new
             (&mut input)
             (& retain)
-            (__tl_make-array i64 0)))
+            (__tl_make-array i64 0)
+            false
+            false))
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
         (opt-input-arena-functions)
@@ -4973,7 +5055,9 @@
           (opt.opt-inline-input-new
             (&mut input)
             (& retain)
-            (__tl_make-array i64 0)))
+            (__tl_make-array i64 0)
+            false
+            false))
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (ir.compiler-ir-global-seq-empty))
         (opt-input-arena-functions)
@@ -5210,15 +5294,14 @@
         (ir.compiler-ir-clone-function-seq pools (& functions)))]
     [function-count : i64 functions.len]
     [control : ir.CompilerIrProgram
-      (match (with-test-inline-mode
-        (opt.optimize-program
-          (Program
-            (ir.compiler-ir-global-seq-empty)
-            functions
-            (ir.compiler-ir-extern-seq-empty)
-            (ir.CompilerIrReturnStorageAuthority.None))
-          (ir.compiler-source-spans-empty)
-          (opt.optimize-request pools level)))
+      (match (opt.optimize-program
+        (Program
+          (ir.compiler-ir-global-seq-empty)
+          functions
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))
+        (ir.compiler-source-spans-empty)
+        (opt.optimize-request pools level))
         [(Program result _) result])]
     [state : OptInputRetirementTestState
       (OptInputRetirementTestState (__tl_make-array source) (__tl_make-array 0))]
@@ -5232,18 +5315,17 @@
             (cast (ptr->int (ptr-addr-of state)) : i64))
           opt-test-retire-input!
           opt-test-release-no-chunk!)))
-    (match (with-test-inline-mode
-      (opt.optimize-program
-        (Program
-          (ir.compiler-ir-global-seq-empty)
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle source))
-            (ir.compiler-ir-clone-function-seq pools (& source-functions)))
-          (ir.compiler-ir-extern-seq-empty)
-          (ir.CompilerIrReturnStorageAuthority.None))
-        (ir.compiler-source-spans-empty)
-        request))
+    (match (opt.optimize-program
+      (Program
+        (ir.compiler-ir-global-seq-empty)
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle source))
+          (ir.compiler-ir-clone-function-seq pools (& source-functions)))
+        (ir.compiler-ir-extern-seq-empty)
+        (ir.CompilerIrReturnStorageAuthority.None))
+      (ir.compiler-source-spans-empty)
+      request)
       [(Program result _)
         (test.assert-i64-eq
           (array-ref state.calls 0)
@@ -5410,15 +5492,14 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [chunks : i64 (- (array-length bounds) 1)]
     [control : ir.CompilerIrProgram
-      (match (with-test-inline-mode
-        (opt.optimize-program
-          (Program
-            (ir.compiler-ir-global-seq-empty)
-            (ir.compiler-ir-clone-function-seq pools (& functions))
-            (ir.compiler-ir-extern-seq-empty)
-            (ir.CompilerIrReturnStorageAuthority.None))
-          (ir.compiler-source-spans-empty)
-          (opt.optimize-request pools 2)))
+      (match (opt.optimize-program
+        (Program
+          (ir.compiler-ir-global-seq-empty)
+          (ir.compiler-ir-clone-function-seq pools (& functions))
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))
+        (ir.compiler-source-spans-empty)
+        (opt.optimize-request pools 2))
         [(Program result _) result])]
     [state : OptInputChunkTestState (opt-test-input-chunk-state-new chunks)]
     [input : ir.CompilerIrFunctionSeq
@@ -5436,15 +5517,14 @@
       (if valid?
         bounds
         (__tl_make-array 0 2 5)))
-    (match (with-test-inline-mode
-      (opt.optimize-program
-        (Program
-          (ir.compiler-ir-global-seq-empty)
-          input
-          (ir.compiler-ir-extern-seq-empty)
-          (ir.CompilerIrReturnStorageAuthority.None))
-        (ir.compiler-source-spans-empty)
-        request))
+    (match (opt.optimize-program
+      (Program
+        (ir.compiler-ir-global-seq-empty)
+        input
+        (ir.compiler-ir-extern-seq-empty)
+        (ir.CompilerIrReturnStorageAuthority.None))
+      (ir.compiler-source-spans-empty)
+      request)
       [(Program result _)
         (for [chunk (iterator.range 0 chunks)]
           (test.assert-i64-eq
@@ -5520,7 +5600,8 @@
   [reason : String]) : unit
   (let
     [output (opt.opt-optimizer-input-new 0 0)]
-    [input (opt.opt-inline-input-new (&mut output) retirement bounds)]
+    [input
+      (opt.opt-inline-input-new (&mut output) retirement bounds false false)]
     (opt.opt-inline-input-names! (&mut input) functions)
     (test.assert-false
       (opt.opt-inline-input-chunks-begin! (&mut input) index)
@@ -5554,7 +5635,9 @@
       (opt.opt-inline-input-new
         (&mut output)
         (& retire)
-        (__tl_make-array 0 3 4))]
+        (__tl_make-array 0 3 4)
+        false
+        false)]
     (opt-test-input-chunks-refused
       (& (opt.OptInputRetirement.Retain))
       (__tl_make-array 0 2 4)
@@ -5640,7 +5723,8 @@
         opt-test-retire-input-chunks!
         opt-test-release-input-chunk!)]
     [output (opt.opt-optimizer-input-new 0 0)]
-    [input (opt.opt-inline-input-new (&mut output) (& retire) bounds)]
+    [input
+      (opt.opt-inline-input-new (&mut output) (& retire) bounds false false)]
     (opt.opt-inline-input-names! (&mut input) (& source))
     (test.assert-true
       (opt.opt-inline-input-chunks-begin! (&mut input) (& index))
@@ -5793,6 +5877,7 @@
     (let
       [input-rows : i64 (ir.compiler-source-spans-instr-count (& spans))]
       (match (opt-test-inline-program-with-spans
+        false
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         functions
@@ -5827,11 +5912,10 @@
         (opt-test-span-symbol "main")
         (& call)
         (opt-test-span 101 19))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-spans-program instrs))
-        spans
-        2))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-spans-program instrs))
+      spans
+      2)
       [(Program _ optimized-spans)
         (opt-span-lookup-ok?
           optimized-spans
@@ -5871,11 +5955,10 @@
         (opt-span-lookup-ok? spans (opt-test-symbol "main") pack 111 21)
         (opt-span-lookup-ok? spans (opt-test-symbol "main") word 121 23)
         (opt-span-lookup-missing? spans (opt-test-symbol "main") (& tail)))]
-    (match (with-test-inline-mode
-      (opt.optimize-program-with-spans-and-level
-        (& (opt-spans-program instrs))
-        spans
-        0))
+    (match (opt.optimize-program-with-spans-and-level
+      (& (opt-spans-program instrs))
+      spans
+      0)
       [(Program _ optimized-spans)
         (and
           before-ok?
@@ -16557,11 +16640,10 @@
         (ir.clone-compiler-ir-program (& program))
         2)]
     [defaulted : ir.CompilerIrProgram
-      (match (with-test-inline-mode
-        (opt.optimize-program-with-spans-and-level
-          (& program)
-          (ir.compiler-source-spans-empty)
-          (opt.compiler-optimize-default-level)))
+      (match (opt.optimize-program-with-spans-and-level
+        (& program)
+        (ir.compiler-source-spans-empty)
+        (opt.compiler-optimize-default-level))
         [(Program optimized _) optimized])]
     [fixed-program : ir.CompilerIrProgram
       (opt-test-program (opt-fixed-point-instrs))]
@@ -17403,6 +17485,7 @@
       (opt-cold-infer-test-cold?
         (&
           (opt-test-inline-program-functions
+            false
             (ast.ast-node-pool-reader-type-segment-bases)
             functions
             level))
@@ -17787,6 +17870,7 @@
   (let
     [symbols : OptInlineFrameTestSymbols (opt-inline-frame-test-symbols)]
     (opt-test-inline-program-functions
+      false
       (ast.ast-node-pool-reader-type-segment-bases)
       (opt-inline-frame-functions symbols)
       level)))
@@ -18590,6 +18674,7 @@
         (ir.compiler-ir-function-seq-empty))]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         functions
         2)]
@@ -18715,16 +18800,19 @@
   (let
     [absorbed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-conv-functions false)
         2)]
     [shared : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-conv-functions true)
         2)]
     [looped : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-convwalk-functions)
         2)]
@@ -18771,6 +18859,7 @@
     [symbols : OptInlineBoundsTestSymbols (opt-inline-bounds-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-large-functions symbols)
         2)]
@@ -18863,6 +18952,7 @@
   [first : ir.CompilerIrFunction]
   [second : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    false
     (ast.ast-node-pool-reader-type-segment-bases)
     (ir.compiler-ir-function-seq-prepend
       caller
@@ -18895,6 +18985,7 @@
   [extra1 : ir.CompilerIrFunction]
   [extra2 : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    false
     (ast.ast-node-pool-reader-type-segment-bases)
     (ir.compiler-ir-function-seq-prepend
       caller
@@ -18991,6 +19082,7 @@
     [symbols : OptInlineBoundsTestSymbols (opt-inline-bounds-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-functions symbols)
         2)]
@@ -19014,6 +19106,7 @@
     [symbols : OptInlineBoundsTestSymbols (opt-inline-bounds-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-twice-functions symbols)
         2)]
@@ -19045,6 +19138,7 @@
     [symbols : OptInlineBoundsTestSymbols (opt-inline-bounds-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-twice-functions symbols)
         2)]
@@ -19072,6 +19166,7 @@
       (opt-inline-bounds-test-symbols)]
     [accepted : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-functions
           accepted-symbols
@@ -19079,6 +19174,7 @@
         2)]
     [rejected : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-functions
           rejected-symbols
@@ -19113,11 +19209,13 @@
     [symbols : OptInlineBoundsTestSymbols (opt-inline-bounds-test-symbols)]
     [minimal : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-twice-functions symbols 1)
         2)]
     [boundary : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-twice-functions
           symbols
@@ -19125,6 +19223,7 @@
         2)]
     [leaf-call : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-call-functions symbols)
         2)]
@@ -19172,16 +19271,19 @@
     [symbols : OptInlineBoundsTestSymbols (opt-inline-bounds-test-symbols)]
     [char-program : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-char-functions symbols)
         2)]
     [owned-program : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-owned-functions symbols)
         2)]
     [ref-program : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-bounds-leaf-ref-functions)
         2)]
@@ -19221,6 +19323,7 @@
       (opt-inline-function-instrs
         (&
           (opt-test-inline-program-functions
+            false
             (ast.ast-node-pool-reader-type-segment-bases)
             (opt-inline-band-functions body const-args?)
             2))
@@ -19258,6 +19361,7 @@
     [symbols : OptInlineFrameTestSymbols (opt-inline-frame-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-multi-call-functions symbols)
         2)]
@@ -19280,6 +19384,7 @@
     [symbols : OptInlineFrameTestSymbols (opt-inline-frame-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-cascade-functions symbols)
         2)]
@@ -19298,6 +19403,7 @@
   (let
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-mutual-functions)
         2)]
@@ -19356,6 +19462,7 @@
     [symbols : OptInlineFrameTestSymbols (opt-inline-frame-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-pack-word-functions symbols)
         2)]
@@ -19507,16 +19614,19 @@
     [level2-symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [level0 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-repeated-predicate-functions level0-symbols)
         0)]
     [level1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-repeated-predicate-functions level1-symbols)
         1)]
     [level2 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-repeated-predicate-functions level2-symbols)
         2)]
@@ -19550,6 +19660,7 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-branch-functions symbols)
         2)]
@@ -19612,6 +19723,7 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-loop-functions symbols)
         2)]
@@ -19675,6 +19787,7 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-mb-bounds-caller symbols)
@@ -19853,6 +19966,7 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-switch-caller symbols)
@@ -19892,6 +20006,7 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-switch-caller symbols)
@@ -19956,21 +20071,25 @@
     [other-name : i64 (opt-test-symbol (string.copy (& other-text)))]
     [vm-opt2 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-switch-functions-named symbols vm-name)
         2)]
     [other-opt2 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-switch-functions-named symbols other-name)
         2)]
     [vm-opt1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-switch-functions-named symbols vm-name)
         1)]
     [other-opt1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-switch-functions-named symbols other-name)
         1)]
@@ -20071,6 +20190,7 @@
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-loop-site-function
@@ -20110,6 +20230,7 @@
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-switch-caller-named symbols callee-name)
@@ -20165,11 +20286,13 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [refused : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-cascade-program symbols (opt-inline-loop-site-entry-instrs))
         2)]
     [admitted : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-cascade-program
           symbols
@@ -20288,10 +20411,12 @@
     (__tl_make-array first second third)))
 
 (define (opt-inline-dup-optimized
+  [checked? : bool]
   [callers : (__tl_dyn-array i64)]
   [callee-name : i64]
   [leaf : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    checked?
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-inline-dup-caller-chain
       callers
@@ -20313,6 +20438,7 @@
     [callee-name : i64 symbols.inline-switch]
     [two : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-two-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-plain callee-name))]
@@ -20343,6 +20469,7 @@
     [mid-name : i64 symbols.inline-nonleaf]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-switch-caller-named symbols mid-name)
@@ -20409,13 +20536,12 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        true
         (opt-inline-dup-two-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-plain callee-name))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (and
       (>
         (opt.opt-inline-checked-boundary-cost 14)
@@ -20435,9 +20561,9 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     [banked : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-three-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-calling callee-name symbols.external-helper))]
@@ -20460,9 +20586,9 @@
             banked
             "inline_loop"
             "inline_switch")))]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        true
         (opt-inline-dup-three-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-calling callee-name symbols.external-helper))]
@@ -20487,7 +20613,6 @@
         (opt-inline-mb2-main-verified? armed "main")
         (opt-inline-mb2-main-verified? armed "inline_nonleaf")
         (opt-inline-mb2-main-verified? armed "inline_loop"))]
-    [_disarm-after : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       (+ (* 1000 armed-code) banked-code)
       (- 0 1))))
@@ -20551,9 +20676,9 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-nested-loop-site-function symbols.main callee-name)
@@ -20579,7 +20704,6 @@
         (opt-inline-mb2-main-verified? armed "main")
         (opt-inline-mb2-main-verified? armed "inline_nonleaf")
         (opt-inline-mb2-main-verified? armed "inline_switch"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       code
       (- 0 1))))
@@ -20678,6 +20802,7 @@
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-multiblock-tail-site-indirect-functions symbols)
         2)]
@@ -20774,9 +20899,9 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-tail-site-loop-function symbols.main callee-name)
@@ -20794,7 +20919,6 @@
         (opt-inline-mb2-main-verified? armed "main")
         (opt-inline-mb2-main-verified? armed "inline_nonleaf")
         (opt-inline-mb2-main-verified? armed "inline_switch"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       code
       (- 0 1))))
@@ -20880,9 +21004,9 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-checked-hot-driver-function
@@ -20905,7 +21029,6 @@
         (opt-inline-mb2-main-verified? armed "inline_nonleaf")
         (opt-inline-mb2-main-verified? armed "inline_loop")
         (opt-inline-mb2-main-verified? armed "inline_switch"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       code
       (- 0 1))))
@@ -21271,14 +21394,14 @@
   (let
     [refs : opt.OptInlineRefs (opt.OptInlineRefs 0 0 0 0 0)]
     [blocks : i64 (opt.opt-inline-cost-block-fuel)]
-    [cap : i64 (/ (opt.opt-inline-static-max-caller-blocks true) blocks)]
+    [cap : i64 (/ (opt.opt-inline-static-max-caller-blocks 0 true) blocks)]
     (for [i (iterator.range 0 (+ cap 2))]
       (opt.opt-inline-census-note-ref! (&mut refs) 0 0))
     (opt.opt-inline-census-note-ref! (&mut refs) 1 0)
     (test.assert-i64-eq refs.total (+ cap 3) "the full census is preserved")
     (test.assert-i64-eq refs.peak (+ cap 2) "the largest caller group survives")
     (test.assert-i64-eq
-      (opt.opt-inline-predicate-copies (& refs) blocks)
+      (opt.opt-inline-predicate-copies 0 (& refs) blocks)
       (+ cap 1)
       "only the busiest caller's excess is discounted")))
 
@@ -21294,10 +21417,11 @@
         [summary (opt-inline-large-test-summary 0 instrs 8 0 false)]
         [credit (opt.opt-inline-literal-credit-limit instrs)]
         [copies
-          (opt.opt-inline-predicate-copies (& refs) (+ summary.block-count 1))]
+          (opt.opt-inline-predicate-copies 0 (& refs) (+ summary.block-count 1))]
         (test.assert-true
           (not
             (opt.opt-inline-static-site-budget-ok?
+              0
               (& summary)
               copies
               (& (opt.OptInlineSiteProfile 1 0 0 64))
@@ -21328,7 +21452,12 @@
          done:
            return true
          }")]
-    [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
+    [summary
+      (opt.opt-inline-callee-summary-compute
+        (& (opt-test-inline-policy 0))
+        (& callee)
+        false
+        0)]
     [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
     [small-budget (opt.opt-inline-budget)]
     [small-facts
@@ -21336,8 +21465,6 @@
         (&mut small-budget)
         1
         (opt-inline-pos-caller-name)
-        false
-        false
         (& small))]
     [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
     [args
@@ -21350,6 +21477,7 @@
       (& args))
     (test.assert-true
       (opt.opt-inline-short-predicate?
+        0
         (&mut small-facts)
         (& small)
         base
@@ -21380,8 +21508,6 @@
           (&mut large-budget)
           1
           (opt-inline-pos-caller-name)
-          false
-          false
           (& large))]
       (opt.opt-inline-checked-record-literals!
         (&mut large-facts)
@@ -21390,6 +21516,7 @@
       (test.assert-true
         (not
           (opt.opt-inline-short-predicate?
+            0
             (&mut large-facts)
             (& large)
             base
@@ -21491,9 +21618,9 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 symbols.inline-switch]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-tail-only-site-function symbols.main callee-name literal?)
@@ -21504,7 +21631,6 @@
     [calls : i64
       (opt-count-direct-call-name-function-seq armed "main" "inline_switch")]
     [verified? : bool (opt-inline-mb2-main-verified? armed "main")]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       calls
       (- 0 1))))
@@ -21531,7 +21657,11 @@
         symbols.inline-switch
         symbols.external-helper)]
     [summary : opt.OptInlineCalleeSummary
-      (opt.opt-inline-callee-summary-compute (& forwarder) false 0)]
+      (opt.opt-inline-callee-summary-compute
+        (& (opt-test-inline-policy 0))
+        (& forwarder)
+        false
+        0)]
     [budget (opt.opt-inline-budget)]
     [facts (opt-inline-test-context (&mut budget) 1)]
     [blocks (ir.compiler-ir-block-list-empty)]
@@ -21678,9 +21808,9 @@
 (define (compiler-optimize-inline-checked-rescan-self-test) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-rescan-chain-functions symbols)
         2)]
@@ -21702,7 +21832,6 @@
         (opt-inline-mb2-main-verified? armed "main")
         (opt-inline-mb2-main-verified? armed "inline_loop")
         (opt-inline-mb2-main-verified? armed "inline_nonleaf"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       code
       (- 0 1))))
@@ -21869,9 +21998,9 @@
 (define (compiler-optimize-inline-checked-absorb-rescan-self-test) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [armed : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-absorb-rescan-functions symbols)
         2)]
@@ -21892,7 +22021,6 @@
       (and
         (opt-inline-mb2-main-verified? armed "main")
         (opt-inline-mb2-main-verified? armed "inline_nonleaf"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       code
       (- 0 1))))
@@ -21943,8 +22071,6 @@
         (&mut budget)
         1
         symbols.main
-        false
-        false
         (& (ir.compiler-ir-block-list-empty)))]
     [cyclic : ir.CompilerIrBlockList
       (let
@@ -22045,18 +22171,12 @@
 
 ;; Isolate the copy budget for sites without literal credit.
 (define (opt-test-inline-budget?
+  [scale : i64]
   [summary : (& opt.OptInlineCalleeSummary)]
   [refs : i64]
-  [generation : i64]
-  [depth : i64]
-  [frequency : i64]
+  [site : (& opt.OptInlineSiteProfile)]
   [added-instrs : i64]) : bool
-  (opt.opt-inline-static-site-budget-ok?
-    summary
-    refs
-    (& (opt.OptInlineSiteProfile generation 0 depth frequency))
-    0
-    added-instrs))
+  (opt.opt-inline-static-site-budget-ok? scale summary refs site 0 added-instrs))
 
 (define (opt-inline-test-context
   [budget : (&mut budget opt.OptInlineBudget)]
@@ -22065,8 +22185,6 @@
     budget
     generation
     0
-    false
-    false
     (& (ir.compiler-ir-block-list-empty))))
 
 (define (opt-inline-test-select!
@@ -22076,6 +22194,7 @@
     [budget (opt.opt-inline-budget)]
     [facts (opt-inline-test-context (&mut budget) generation)]
     (opt.opt-inline-static-select-candidates!
+      (& (opt-test-inline-policy 0))
       (&mut facts)
       cands
       (array-length cands)
@@ -22111,6 +22230,7 @@
       [facts (opt-inline-test-context (&mut budget) 1)]
       [selected : i64
         (opt.opt-inline-static-select-candidates!
+          (& (opt-test-inline-policy 0))
           (&mut facts)
           (&mut cands)
           4
@@ -22121,7 +22241,7 @@
       [sel-c? : bool (opt.opt-inline-static-selected? (& facts) c 102 0)]
       [sel-d? : bool (opt.opt-inline-static-selected? (& facts) d 103 0)]
       (and
-        (< (opt.opt-inline-static-icache-scale) 4)
+        (< (opt.opt-inline-static-icache-scale 0) 4)
         (= selected 2)
         sel-a?
         sel-b?
@@ -22160,6 +22280,7 @@
       [facts (opt-inline-test-context (&mut budget) 1)]
       [selected : i64
         (opt.opt-inline-static-select-candidates!
+          (& (opt-test-inline-policy 0))
           (&mut facts)
           (&mut cands)
           5
@@ -22180,6 +22301,9 @@
           (not sel-blocks?))
         (return false))
       (let
+        [loop-64 (opt.OptInlineSiteProfile 1 0 1 64)]
+        [flat-9 (opt.OptInlineSiteProfile 1 0 0 9)]
+        [flat-8 (opt.OptInlineSiteProfile 1 0 0 8)]
         [s-leaf : opt.OptInlineCalleeSummary
           (opt.OptInlineCalleeSummary
             0
@@ -22210,13 +22334,13 @@
             false
             false)]
         [budget-copy-ok? : bool
-          (opt-test-inline-budget? (& s-leaf) 4 1 1 64 32)]
+          (opt-test-inline-budget? 0 (& s-leaf) 4 (& loop-64) 32)]
         [budget-copy-over? : bool
-          (opt-test-inline-budget? (& s-leaf) 100 1 1 64 32)]
+          (opt-test-inline-budget? 0 (& s-leaf) 100 (& loop-64) 32)]
         [budget-cold-d0-ok? : bool
-          (opt-test-inline-budget? (& s-leaf) 5 1 0 9 22)]
+          (opt-test-inline-budget? 0 (& s-leaf) 5 (& flat-9) 22)]
         [budget-cold-d0-reject? : bool
-          (opt-test-inline-budget? (& s-leaf) 10 1 0 8 10)]
+          (opt-test-inline-budget? 0 (& s-leaf) 10 (& flat-8) 10)]
         (and
           (opt.opt-inline-static-candidate-better? (& c-hi) (& c-lo))
           (not (opt.opt-inline-static-candidate-better? (& c-lo) (& c-hi)))
@@ -22243,12 +22367,12 @@
       (set!
         (array-ref cands i)
         (opt-inline-static-test-candidate a i i (- 1000 i) 2 8 6)))
-    (opt.opt-inline-callee-summaries-reset!)
     (let
       [budget (opt.opt-inline-budget)]
       [facts (opt-inline-test-context (&mut budget) 1)]
       [selected : i64
         (opt.opt-inline-static-select-candidates!
+          (& (opt-test-inline-policy 0))
           (&mut facts)
           (&mut cands)
           25
@@ -22276,6 +22400,7 @@
           site25-absent?
           (=
             (opt.opt-inline-static-select-candidates!
+              (& (opt-test-inline-policy 0))
               (&mut hot-facts)
               (&mut hot)
               36
@@ -22388,13 +22513,12 @@
             (ir.compiler-ir-function-seq-prepend
               cold-fn
               (ir.compiler-ir-function-seq-empty)))))]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         program
         2)]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     [surviving-calls : i64
       (opt-count-direct-call-name-function-seq
         optimized
@@ -22516,7 +22640,6 @@
     (set! (array-ref arr23 1) c23-1)
     (set! (array-ref arr24 0) c24-0)
     (set! (array-ref arr24 1) c24-1)
-    (opt.opt-inline-callee-summaries-reset!)
     (let
       [sel23 : i64 (opt-inline-test-select! 2 (&mut arr23))]
       [sel24 : i64 (opt-inline-test-select! 2 (&mut arr24))]
@@ -22785,14 +22908,12 @@
             (ir.clone-compiler-ir-function (& leaf))
             (ir.compiler-ir-function-seq-empty))]
         [index : opt.OptFunctionIndex (opt.opt-function-index-build seq)]
+        [census (opt-test-inline-census (& index))]
         [_freeze-os : unit
-          (opt.opt-inline-callee-summaries-freeze-for! (& index) true)]
-        [s-os : opt.OptInlineCalleeSummary
-          (opt.opt-inline-callee-summary-for
-            (& index)
-            symbols.inline-switch
-            (& leaf))]
-        [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
+          (begin
+            (set! census.optimize-for-size true)
+            (opt.opt-inline-callee-summaries-freeze! (&mut census) (& index)))]
+        [s-os (& (array-ref census.summaries 0))]
         (and
           (> pen60 0)
           (>= pen61 pen60)
@@ -22906,54 +23027,53 @@
       (opt-inline-hot-d0-test-summary a 32 1 1 true)]
     [s-2call : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 16 2 2 true)]
-    (opt.opt-inline-callee-summaries-reset!)
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-trap-leaf80))
+      (opt.opt-inline-checked-hot-d0-admit? 0 0 256 (& s-trap-leaf80))
       "acyclic trap-only leaf <=80 instrs admits at freq 256")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 255 (& s-trap-leaf80)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 255 (& s-trap-leaf80)))
       "acyclic leaf refuses at freq 255")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 1 256 (& s-trap-leaf80)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1 256 (& s-trap-leaf80)))
       "hot-d0 gate only applies at site-depth 0")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81))
+      (opt.opt-inline-checked-hot-d0-admit? 0 0 256 (& s-leaf81))
       "81-instr acyclic leaf admits at freq 256")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf128))
+      (opt.opt-inline-checked-hot-d0-admit? 0 0 256 (& s-leaf128))
       "acyclic leaf <=128 instrs admits at freq 256")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 255 (& s-leaf128)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 255 (& s-leaf128)))
       "128-instr acyclic leaf refuses at freq 255")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf129)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 1024 (& s-leaf129)))
       "129-instr acyclic leaf refuses at freq 1024")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop80))
+      (opt.opt-inline-checked-hot-d0-admit? 0 0 65536 (& s-loop80))
       "ultra-hot loop-bearing leaf <=80 instrs admits at freq 65536")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65535 (& s-loop80)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 65535 (& s-loop80)))
       "loop-bearing leaf refuses at freq 65535")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop81)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 65536 (& s-loop81)))
       "81-instr loop-bearing leaf refuses at freq 65536")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 64 (& s-guard8))
+      (opt.opt-inline-checked-hot-d0-admit? 0 0 64 (& s-guard8))
       "minimal <=8i cold-tail-guard 1-call callee admits at hot-d0 freq>=64")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 63 (& s-guard8)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 63 (& s-guard8)))
       "minimal <=8i cold-tail-guard 1-call callee refuses at hot-d0 freq<64")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-guard24))
+      (opt.opt-inline-checked-hot-d0-admit? 0 0 1024 (& s-guard24))
       "<=24i non-tail cold-tail-guard 1-call callee admits at hot-d0 freq>=1024")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-guard24)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 1023 (& s-guard24)))
       "<=24i non-tail cold-tail-guard 1-call callee refuses at hot-d0 freq<1024")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-large-1call)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 65536 (& s-large-1call)))
       "non-guard 1-call callee (>24 instrs) is refused at hot-d0")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-2call)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 0 65536 (& s-2call)))
       "multi-call callee is refused at hot-d0")))
 
 (test
@@ -23018,7 +23138,6 @@
         false
         false
         false)]
-    (opt.opt-inline-callee-summaries-reset!)
     (test.assert-true
       (=
         (opt.opt-inline-static-pressure-penalty
@@ -23082,7 +23201,6 @@
     [a (opt-inline-checked-seq-callee-a)]
     [cands (__tl_make-array opt.OptInlineStaticCandidate 2)]
     [budget (opt.opt-inline-budget)]
-    (opt.opt-inline-callee-summaries-reset!)
     (for [i (iterator.range 0 2)]
       (set!
         (array-ref cands i)
@@ -23097,6 +23215,7 @@
         "an unused budget allocates neither table")
       (test.assert-i64-eq
         (opt.opt-inline-static-select-candidates!
+          (& (opt-test-inline-policy 0))
           (&mut first)
           (&mut cands)
           2
@@ -23116,6 +23235,7 @@
         "rescan retains charges but no earlier decisions")
       (test.assert-i64-eq
         (opt.opt-inline-static-select-candidates!
+          (& (opt-test-inline-policy 0))
           (&mut second)
           (&mut cands)
           2
@@ -23160,13 +23280,12 @@
       (set!
         (array-ref hot-leaves i)
         (opt-inline-static-budget-cand a i 500 true 0 4096 0 25 2 7 false)))
-    (opt.opt-inline-callee-summaries-reset!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-instrs true)
+      (opt.opt-inline-static-max-caller-instrs 0 true)
       1600
       "compact specializing max-caller-instrs is 1600")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-instrs false)
+      (opt.opt-inline-static-max-caller-instrs 0 false)
       960
       "compact non-specializing max-caller-instrs remains 960")
     (test.assert-i64-eq
@@ -23204,7 +23323,12 @@
           "function @price(a=%0:i64, b=%1:i64) -> unit vars 4 {\nentry:\n"
           body
           "\n}"))]
-    [summary (opt.opt-inline-callee-summary-compute (& func) false 0)]
+    [summary
+      (opt.opt-inline-callee-summary-compute
+        (& (opt-test-inline-policy 0))
+        (& func)
+        false
+        0)]
     (test.assert-i64-eq summary.call-count 1 "one direct call")
     (test.assert-i64-eq
       summary.non-trap-call-count
@@ -23406,10 +23530,8 @@
       (match (irt.program
         "extern @runtime/bounds symbol \"tl_oob_abort\" : (-> never) abi c")
         [(Program _ _ externs _) (opt.opt-effect-links-install! (& externs))])]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [out : ir.CompilerIrFunctionSeq
-      (opt-test-inline-program-functions bases fns 2)]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+      (opt-test-inline-program-functions true bases fns 2)]
     (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
     (test.assert-i64-eq
       (opt-count-direct-call-name-function-seq
@@ -23470,6 +23592,15 @@
 (test
   inline-large-scale-budget-and-hot-d0-tiers
   (let
+    [loop-64 (opt.OptInlineSiteProfile 1 0 1 64)]
+    [flat-1024 (opt.OptInlineSiteProfile 1 0 0 1024)]
+    [flat-8192 (opt.OptInlineSiteProfile 1 0 0 8192)]
+    [loop-128 (opt.OptInlineSiteProfile 1 0 1 128)]
+    [loop-2048 (opt.OptInlineSiteProfile 1 0 1 2048)]
+    [flat-65536 (opt.OptInlineSiteProfile 1 0 0 65536)]
+    [loop-8 (opt.OptInlineSiteProfile 1 0 1 8)]
+    [loop-1024 (opt.OptInlineSiteProfile 1 0 1 1024)]
+    [rescan-1024 (opt.OptInlineSiteProfile 2 0 1 1024)]
     [a : i64 (opt-inline-checked-seq-callee-a)]
     [s-tiny5 : opt.OptInlineCalleeSummary
       (opt-inline-large-test-summary a 16 5 0 true)]
@@ -23487,7 +23618,6 @@
       (opt-inline-large-test-summary a 22 5 0 true)]
     [s-big-leaf : opt.OptInlineCalleeSummary
       (opt-inline-large-test-summary a 25 5 0 true)]
-    (opt.opt-inline-callee-summaries-reset!)
     (test.assert-true
       (opt.opt-inline-cap-exempt-leaf-summary? (& s-cap-leaf))
       "<=24i/<=5b/0-non-trap-call acyclic leaf is cap-exempt")
@@ -23495,126 +23625,122 @@
       (not (opt.opt-inline-cap-exempt-leaf-summary? (& s-big-leaf)))
       "25i acyclic leaf is not cap-exempt")
     (test.assert-true
-      (opt-test-inline-budget? (& s-cap-leaf) 200 1 1 64 22)
+      (opt-test-inline-budget? 0 (& s-cap-leaf) 200 (& loop-64) 22)
       "compact scale<4 exempts a cap-exempt leaf from copy-cap at depth>=1")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-big-leaf) 200 1 1 64 25))
+      (not (opt-test-inline-budget? 0 (& s-big-leaf) 200 (& loop-64) 25))
       "compact scale<4 copy-cap still bounds a 25i leaf at depth>=1")
-    (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-i64-eq
-      (opt.opt-inline-static-icache-scale)
+      (opt.opt-inline-static-icache-scale 262144)
       4
       "262144 instrs sets icache-scale to 4")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-callees)
+      (opt.opt-inline-static-max-callees 4)
       10
       "mid-scale (4..7) max-callees is 10")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-sites)
+      (opt.opt-inline-static-max-caller-sites 4)
       18
       "mid-scale (4..7) max-caller-sites is 18")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-instrs false)
+      (opt.opt-inline-static-max-caller-instrs 4 false)
       640
       "mid-scale (4..7) non-specializing max-caller-instrs is 640")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-vars)
+      (opt.opt-inline-static-max-caller-vars 4)
       1280
       "mid-scale (4..7) max-caller-vars is 1280")
-    (opt.opt-inline-static-set-program-instrs! 524288)
     (test.assert-i64-eq
-      (opt.opt-inline-static-icache-scale)
+      (opt.opt-inline-static-icache-scale 524288)
       8
       "524288 instrs sets icache-scale to 8")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-callees)
+      (opt.opt-inline-static-max-callees 8)
       6
       "large-scale (>=8) max-callees is 6")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-sites)
+      (opt.opt-inline-static-max-caller-sites 8)
       8
       "large-scale (>=8) max-caller-sites is 8")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-instrs false)
+      (opt.opt-inline-static-max-caller-instrs 8 false)
       256
       "large-scale (>=8) non-specializing max-caller-instrs is 256")
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-vars)
+      (opt.opt-inline-static-max-caller-vars 8)
       768
       "large-scale (>=8) max-caller-vars is 768")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-leaf56) 2 1 1 64 56))
+      (not (opt-test-inline-budget? 8 (& s-leaf56) 2 (& loop-64) 56))
       "large-scale (>=8) refuses a 56i 1-block leaf at depth>=1")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-tiny5))
+      (opt.opt-inline-checked-hot-d0-admit? 8 0 1024 (& s-tiny5))
       "scale>=4 admits <=5b/<=16i acyclic leaf at depth-0 freq>=1024")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-tiny5)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 8 0 1023 (& s-tiny5)))
       "scale>=4 refuses <=5b/<=16i acyclic leaf at depth-0 freq<1024")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 4096 (& s-med6)))
+      (not (opt.opt-inline-checked-hot-d0-admit? 8 0 4096 (& s-med6)))
       "scale>=4 refuses 6b acyclic leaf at depth 0")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 8192 (& s-guard))
+      (opt.opt-inline-checked-hot-d0-admit? 8 0 8192 (& s-guard))
       "scale>=4 admits cold-tail grow-guard at depth-0 freq>=8192")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-wrap))
+      (opt.opt-inline-checked-hot-d0-admit? 8 0 1024 (& s-wrap))
       "scale>=4 admits tiny 3b/<=14i 1-call wrapper at depth-0 freq>=1024")
     (test.assert-true
-      (opt-test-inline-budget? (& s-tiny5) 200 1 0 1024 16)
+      (opt-test-inline-budget? 8 (& s-tiny5) 200 (& flat-1024) 16)
       "scale>=4 budget admits high-ref <=5b/<=16i leaf at hot depth 0")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-med6) 8 1 0 8192 20))
+      (not (opt-test-inline-budget? 8 (& s-med6) 8 (& flat-8192) 20))
       "scale>=4 budget refuses 6b leaf at depth 0")
     (test.assert-true
-      (opt-test-inline-budget? (& s-med6) 8 1 1 64 20)
+      (opt-test-inline-budget? 8 (& s-med6) 8 (& loop-64) 20)
       "scale>=4 budget admits <=7b/<=24i leaf at depth>=1 with <=16 refs")
     (test.assert-true
-      (opt-test-inline-budget? (& s-guard) 64 1 1 128 20)
+      (opt-test-inline-budget? 8 (& s-guard) 64 (& loop-128) 20)
       "scale>=4 budget admits cold-tail grow-guard at depth>=1 freq>=128")
     (test.assert-true
-      (opt-test-inline-budget? (& s-guard) 256 1 1 128 20)
+      (opt-test-inline-budget? 8 (& s-guard) 256 (& loop-128) 20)
       "scale>=4 budget admits cold-tail grow-guard at refs<=256 depth>=1 freq>=128")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-guard) 300 1 1 128 20))
+      (not (opt-test-inline-budget? 8 (& s-guard) 300 (& loop-128) 20))
       "scale>=4 budget refuses warm cold-tail grow-guard when refs>256")
     (test.assert-true
-      (opt-test-inline-budget? (& s-guard) 300 1 1 2048 20)
+      (opt-test-inline-budget? 8 (& s-guard) 300 (& loop-2048) 20)
       "scale>=4 budget admits hot cold-tail grow-guard even when refs>256")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-guard) 300 1 0 8192 20))
+      (not (opt-test-inline-budget? 8 (& s-guard) 300 (& flat-8192) 20))
       "scale>=4 budget refuses refs>256 grow-guard at depth-0 freq<65536")
     (test.assert-true
-      (opt-test-inline-budget? (& s-guard) 300 1 0 65536 20)
+      (opt-test-inline-budget? 8 (& s-guard) 300 (& flat-65536) 20)
       "scale>=4 budget admits refs>256 grow-guard at depth-0 freq>=65536")
     (test.assert-true
-      (opt-test-inline-budget? (& s-wrap) 64 1 1 8 13)
+      (opt-test-inline-budget? 8 (& s-wrap) 64 (& loop-8) 13)
       "scale>=4 budget admits tiny 1-call wrapper at refs<=80 depth>=1")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-wrap) 85 1 1 8 13))
+      (not (opt-test-inline-budget? 8 (& s-wrap) 85 (& loop-8) 13))
       "scale>=4 budget refuses cold tiny 1-call wrapper when refs>80")
     (test.assert-true
-      (opt-test-inline-budget? (& s-wrap) 85 1 1 1024 13)
+      (opt-test-inline-budget? 8 (& s-wrap) 85 (& loop-1024) 13)
       "scale>=4 budget admits hot tiny 1-call wrapper even when refs>80 (order-independent)")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-wrap) 85 1 0 1024 13))
+      (not (opt-test-inline-budget? 8 (& s-wrap) 85 (& flat-1024) 13))
       "scale>=4 budget refuses refs>80 tiny 1-call wrapper at depth-0 freq<8192")
     (test.assert-true
-      (opt-test-inline-budget? (& s-wrap) 85 1 0 8192 13)
+      (opt-test-inline-budget? 8 (& s-wrap) 85 (& flat-8192) 13)
       "scale>=4 budget admits refs>80 tiny 1-call wrapper at depth-0 freq>=8192")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-loop) 10 1 1 64 24))
+      (not (opt-test-inline-budget? 8 (& s-loop) 10 (& loop-64) 24))
       "scale>=4 budget refuses multi-ref loop leaf at depth 1")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-tiny5) 2 2 1 1024 16))
+      (not (opt-test-inline-budget? 8 (& s-tiny5) 2 (& rescan-1024) 16))
       "scale>=8 budget stays capped at generation 1")
-    (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-true
-      (opt-test-inline-budget? (& s-tiny5) 2 2 1 1024 16)
+      (opt-test-inline-budget? 4 (& s-tiny5) 2 (& rescan-1024) 16)
       "mid-scale (4..7) budget allows generation 2")
-    (opt.opt-inline-callee-summaries-reset!)
     (test.assert-i64-eq
-      (opt.opt-inline-static-max-caller-instrs false)
+      (opt.opt-inline-static-max-caller-instrs 0 false)
       960
       "compact scale<4 budget remains untouched after reset")))
 
@@ -23622,6 +23748,11 @@
   inline-static-loop-pure-leaf-pressure-and-budgets
   (let
     [a : i64 (opt-inline-checked-seq-callee-a)]
+    [loop-64 (opt.OptInlineSiteProfile 1 0 1 64)]
+    [flat-8 (opt.OptInlineSiteProfile 1 0 0 8)]
+    [flat-1024 (opt.OptInlineSiteProfile 1 0 0 1024)]
+    [rescan-64 (opt.OptInlineSiteProfile 2 0 1 64)]
+    [loop-512 (opt.OptInlineSiteProfile 1 0 1 512)]
     [s-pure56 : opt.OptInlineCalleeSummary
       (opt-inline-large-test-summary a 56 1 0 true)]
     [s-pure77 : opt.OptInlineCalleeSummary
@@ -23748,7 +23879,6 @@
         false
         false
         false)]
-    (opt.opt-inline-callee-summaries-reset!)
     (test.assert-true
       (opt.opt-inline-loop-pure-leaf-summary? (& s-pure56))
       "56i single-block call-free pure leaf qualifies")
@@ -23778,50 +23908,47 @@
       "sret body is rejected")
     ;; Compact scale<4: admits high-ref in-loop pure leaf, refuses depth-0 cold & non-pure bodies
     (test.assert-true
-      (opt-test-inline-budget? (& s-pure56) 400 1 1 64 56)
+      (opt-test-inline-budget? 0 (& s-pure56) 400 (& loop-64) 56)
       "compact scale admits high-ref in-loop single-block pure leaf")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-pure56) 400 1 0 8 56))
+      (not (opt-test-inline-budget? 0 (& s-pure56) 400 (& flat-8) 56))
       "compact scale refuses depth-0 cold multi-ref pure leaf")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-multiblk) 400 1 1 64 56))
+      (not (opt-test-inline-budget? 0 (& s-multiblk) 400 (& loop-64) 56))
       "compact scale refuses high-ref multi-block body in-loop")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-call) 400 1 1 64 56))
+      (not (opt-test-inline-budget? 0 (& s-call) 400 (& loop-64) 56))
       "compact scale refuses high-ref call-carrying body in-loop")
     ;; Mid scale (4..7): admits gen-1 in-loop pure leaf with high refs, refuses depth-0, non-pure, gen-2
-    (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-true
-      (opt-test-inline-budget? (& s-pure56) 500 1 1 64 56)
+      (opt-test-inline-budget? 4 (& s-pure56) 500 (& loop-64) 56)
       "mid-scale admits 56i pure leaf in-loop with 500 refs in gen 1")
     (test.assert-true
-      (opt-test-inline-budget? (& s-pure77) 692 1 1 64 77)
+      (opt-test-inline-budget? 4 (& s-pure77) 692 (& loop-64) 77)
       "mid-scale admits 77i pure leaf in-loop with 692 refs in gen 1")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-pure56) 500 1 0 8 56))
+      (not (opt-test-inline-budget? 4 (& s-pure56) 500 (& flat-8) 56))
       "mid-scale refuses depth-0 cold multi-ref pure leaf")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-pure56) 500 1 0 1024 56))
+      (not (opt-test-inline-budget? 4 (& s-pure56) 500 (& flat-1024) 56))
       "mid-scale refuses depth-0 multi-ref 56i pure leaf even at freq=1024")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-multiblk) 500 1 1 64 56))
+      (not (opt-test-inline-budget? 4 (& s-multiblk) 500 (& loop-64) 56))
       "mid-scale refuses multi-block 56i body in-loop")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-call) 500 1 1 64 56))
+      (not (opt-test-inline-budget? 4 (& s-call) 500 (& loop-64) 56))
       "mid-scale refuses call-carrying 56i body in-loop")
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-pure56) 500 2 1 64 56))
+      (not (opt-test-inline-budget? 4 (& s-pure56) 500 (& rescan-64) 56))
       "mid-scale refuses high-ref 56i pure leaf in rescan gen 2")
     ;; Large scale (>=8): refuses modest freq=64, admits hot inner loop freq>=512 in gen 1
-    (opt.opt-inline-static-set-program-instrs! 524288)
     (test.assert-true
-      (not (opt-test-inline-budget? (& s-pure56) 500 1 1 64 56))
+      (not (opt-test-inline-budget? 8 (& s-pure56) 500 (& loop-64) 56))
       "large-scale refuses 56i pure leaf at freq=64")
     (test.assert-true
-      (opt-test-inline-budget? (& s-pure56) 500 1 1 512 56)
+      (opt-test-inline-budget? 8 (& s-pure56) 500 (& loop-512) 56)
       "large-scale admits 56i pure leaf at hot inner loop freq>=512 in gen 1")
     ;; Live-pressure cap in selection refuses high-pressure callers (>24) while admitting low-pressure ones
-    (opt.opt-inline-static-set-program-instrs! 262144)
     (let
       [budget (opt.opt-inline-budget)]
       [facts (opt-inline-test-context (&mut budget) 1)]
@@ -23835,6 +23962,7 @@
       (set! (array-ref cands 1) c-hi)
       (test.assert-i64-eq
         (opt.opt-inline-static-select-candidates!
+          (& (opt-test-inline-policy 4))
           (&mut facts)
           (&mut cands)
           2
@@ -23863,8 +23991,7 @@
           2)]
       (test.assert-true
         (>= pen 8)
-        "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))
-    (opt.opt-inline-callee-summaries-reset!)))
+        "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))))
 
 (define (opt-test-pure-leaf-chain-ir [name : (& str)] [steps : i64]) : ir.CompilerIrFunction
   (let
@@ -24026,10 +24153,12 @@
       (opt-test-hi-pressure-loop-ir "pl_hi_pressure_loop" "pure_leaf_66" 20)]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     ;; Verify summary live-pressure is computed (not 0) for 66i pure leaf at scale>=4.
-    [_scale4 : unit (opt.opt-inline-static-set-program-instrs! 262144)]
     [s-at-4 : opt.OptInlineCalleeSummary
-      (opt.opt-inline-callee-summary-compute (& pure-leaf) false 0)]
-    [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
+      (opt.opt-inline-callee-summary-compute
+        (& (opt-test-inline-policy 4))
+        (& pure-leaf)
+        false
+        0)]
     [fns : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
         hi-loop-caller
@@ -24040,10 +24169,8 @@
             (ir.compiler-ir-function-seq-prepend
               pure-leaf
               (ir.compiler-ir-function-seq-empty)))))]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [out : ir.CompilerIrFunctionSeq
-      (opt-test-inline-program-functions bases fns 2)]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+      (opt-test-inline-program-functions true bases fns 2)]
     (test.assert-true
       (> s-at-4.live-pressure 0)
       "scale>=4 summary computes nonzero live-pressure for 66i single-block pure leaf")
@@ -24269,7 +24396,6 @@
            %3 = call ext_grow(%0) : i64
            return %3
          }")]
-    (opt.opt-inline-callee-summaries-reset!)
     (match (& local-alloc-fn)
       [(Function _ _ ret _ blocks _ _)
         (test.assert-true
@@ -24283,18 +24409,18 @@
     (test.assert-true
       (not
         (opt.opt-inline-callee-ok?
+          (& (opt-test-inline-policy 0))
           (& local-alloc-fn)
           999999
           (& opt-test-representations)))
       "1-block local-alloc callee stays refused by opt-inline-callee-ok? at scale<4")
-    (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-true
       (opt.opt-inline-callee-ok?
+        (& (opt-test-inline-policy 4))
         (& local-alloc-fn)
         999999
         (& opt-test-representations))
       "1-block local-alloc callee is admitted by opt-inline-callee-ok? at scale>=4")
-    (opt.opt-inline-callee-summaries-reset!)
     (match (& param-addrof-fn)
       [(Function _ _ ret _ blocks _ _)
         (test.assert-true
@@ -24383,7 +24509,7 @@
     (opt.opt-inline-pre-cleanup-scan!
       (&mut fns)
       bases
-      false
+      (&mut (__tl_make-array bool 0))
       scratch
       (&mut scan))
     (arena.destroy-safe! scratch)
@@ -24608,23 +24734,24 @@
 (define (compiler-optimize-inline-static-order-independence-self-test) : i64
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [r0 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         bases
         (opt-inline-order-program-make 0)
         2)]
     [r1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         bases
         (opt-inline-order-program-make 1)
         2)]
     [r2 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         bases
         (opt-inline-order-program-make 2)
         2)]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (cond
       [(not
           (=
@@ -25054,8 +25181,6 @@ tailcall pos_other() : i64"))]
         (&mut budget)
         1
         (opt-inline-pos-caller-name)
-        false
-        false
         (& blocks))]
     (set! facts.site.label (ir.compiler-ir-label (& name)))
     (opt.opt-inline-checked-position-class (&mut facts) (& blocks) position)))
@@ -25641,9 +25766,9 @@ tailcall pos_other() : i64"))]
   (let
     [leaf-name : i64 (opt-inline-inl9-leaf-name)]
     [cyclic? : bool (= mode 1)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (irt.func
@@ -25682,7 +25807,6 @@ tailcall pos_other() : i64"))]
         (opt-inline-mb2-main-verified? optimized "inl9_driver")
         (opt-inline-mb2-main-verified? optimized "inl9_dispatch")
         (opt-inline-mb2-main-verified? optimized "inl9_leaf"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       dispatch-calls
       (- 0 1))))
@@ -25744,9 +25868,9 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [callee-name : i64 (opt-inline-inl8-leaf-name)]
     [loop? : bool (= mode 1)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (irt.func
@@ -25799,7 +25923,6 @@ tailcall pos_other() : i64"))]
         (opt-inline-mb2-main-verified? optimized "inl8_holder")
         (opt-inline-mb2-main-verified? optimized "inl8_wrapper")
         (opt-inline-mb2-main-verified? optimized "inl8_leaf"))]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     (if verified?
       (+ (* 10 holder-calls) wrapper-calls)
       (- 0 1))))
@@ -26085,13 +26208,12 @@ tailcall pos_other() : i64"))]
 (define (opt-inline-checked-depth0-self-test [mode : i64]) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-checked-depth0-program symbols mode)
         2)]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     [holder-calls : i64
       (opt-count-direct-call-name-function-seq
         optimized
@@ -26123,23 +26245,19 @@ tailcall pos_other() : i64"))]
           (ir.clone-compiler-ir-function (& leaf))
           (ir.compiler-ir-function-seq-empty)))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build seq)]
-    [_freeze : unit (opt.opt-inline-callee-summaries-freeze! (& index))]
-    [s0 : opt.OptInlineCalleeSummary
-      (opt.opt-inline-callee-summary-for
-        (& index)
-        symbols.inline-switch
-        (& leaf))]
-    [v0 : i64
+    [census (opt-test-inline-census (& index))]
+    [_freeze : unit
+      (opt.opt-inline-callee-summaries-freeze! (&mut census) (& index))]
+    [slot
       (match (opt.opt-function-index-slot (& index) symbols.inline-switch)
-        [(Some slot)
-          (let
-            [before : i64 (opt.opt-inline-callee-summary-version-at slot)]
-            (opt.opt-inline-callee-summary-refresh! slot (& leaf))
-            (- (opt.opt-inline-callee-summary-version-at slot) before))]
-        [(None) 0])]
+        [(Some found) found]
+        [(None) (return false)])]
+    [s0 (& (array-ref census.summaries slot))]
+    [before s0.version]
+    [shape? (and (> s0.block-count 0) (> s0.instr-count 0) (not s0.acyclic?))]
     [pen-low : i64
       (opt.opt-inline-static-pressure-penalty
-        (& s0)
+        s0
         8
         40
         false
@@ -26150,7 +26268,7 @@ tailcall pos_other() : i64"))]
         2)]
     [pen-high : i64
       (opt.opt-inline-static-pressure-penalty
-        (& s0)
+        s0
         8
         40
         false
@@ -26159,13 +26277,18 @@ tailcall pos_other() : i64"))]
         0
         false
         2)]
-    [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
+    (let
+      [scratch (arena.make)]
+      (opt.opt-inline-callee-summary-refresh!
+        scratch
+        (&mut census)
+        slot
+        (& leaf))
+      (arena.destroy-safe! scratch))
     (and
-      (= s0.version 0)
-      (> s0.block-count 0)
-      (> s0.instr-count 0)
-      (not s0.acyclic?)
-      (= v0 1)
+      (= before 0)
+      shape?
+      (= (array-ref census.summaries slot).version 1)
       (> pen-high pen-low))))
 
 ;; --- INL-1: the call graph's synthetic entry counts --------------------------
@@ -26288,7 +26411,7 @@ tailcall pos_other() : i64"))]
   [name : i64]) : i64
   (let
     [index (opt.opt-function-index-build functions)]
-    [census (opt.opt-inline-census-build (& index))]
+    [census (opt-test-inline-census (& index))]
     (opt-test-inline-synth-build! (& index) (&mut census))
     (opt.opt-inline-synth-for-name (& index) (& census) name)))
 
@@ -26298,7 +26421,7 @@ tailcall pos_other() : i64"))]
 (define (compiler-optimize-inline-synth-chain-ok?) : bool
   (let
     [index (opt.opt-function-index-build (opt-inline-synth-chain-program))]
-    [census (opt.opt-inline-census-build (& index))]
+    [census (opt-test-inline-census (& index))]
     [_build (opt-test-inline-synth-build! (& index) (&mut census))]
     [weight (opt.opt-inline-census-depth-weight 1)]
     [wrap (opt-test-symbol "synth_wrap")]
@@ -26337,7 +26460,7 @@ tailcall pos_other() : i64"))]
   inline-synth-census-isolation
   (let
     [outer (opt.opt-function-index-build (opt-inline-synth-chain-program))]
-    [live (opt.opt-inline-census-build (& outer))]
+    [live (opt-test-inline-census (& outer))]
     [wrap (opt-test-symbol "synth_wrap")]
     [count (opt.opt-function-index-count (& outer))]
     [scratch (arena.make)]
@@ -26380,7 +26503,7 @@ tailcall pos_other() : i64"))]
           scratch
           (let
             [index (opt.opt-function-index-build functions)]
-            [census (opt.opt-inline-census-build (& index))]
+            [census (opt-test-inline-census (& index))]
             (test.assert-true
               (not (opt.opt-inline-synth-ready? (& census)))
               "another program's counts do not arm this census")
@@ -26631,13 +26754,12 @@ tailcall pos_other() : i64"))]
 (define (opt-inline-checked-cheap-tier-self-test) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
-    [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        true
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-checked-cheap-program symbols)
         2)]
-    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
     [leaf-calls : i64
       (opt-count-direct-call-name-functions
         (& optimized)
@@ -26652,6 +26774,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-two-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-calling callee-name symbols.external-helper))]
@@ -26913,6 +27036,7 @@ tailcall pos_other() : i64"))]
 
 (define (opt-inline-wide-optimized [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    false
     (ast.ast-node-pool-reader-type-segment-bases)
     functions
     2))
@@ -27141,6 +27265,7 @@ tailcall pos_other() : i64"))]
   [mid : ir.CompilerIrFunction]
   [leaf : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    false
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-inline-narrow-site-program symbols mid leaf)
     2))
@@ -28176,6 +28301,7 @@ tailcall pos_other() : i64"))]
         leaf
         (ir.compiler-ir-function-seq-empty))]
     (opt-test-inline-program-functions
+      false
       (ast.ast-node-pool-reader-type-segment-bases)
       (if in-loop?
         (opt-inline-dup-caller-chain names callee-name tail)
@@ -28295,6 +28421,7 @@ tailcall pos_other() : i64"))]
 
 (define (opt-inline-dominant-optimized [callee-name : i64] [count : i64]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    false
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-inline-shared-flat-caller-chain
       (opt-inline-dominant-caller-names-from 0 count)
@@ -28329,6 +28456,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [refused : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-shared-flat-caller-chain
           (opt-inline-dominant-caller-names-from 0 64)
@@ -28564,6 +28692,7 @@ tailcall pos_other() : i64"))]
   [nested? : bool]
   [leaf : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
   (opt-test-inline-program-functions
+    false
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-inline-depth-caller-chain
       (opt-inline-dominant-caller-names-from 0 2)
@@ -28841,6 +28970,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-two-caller-names symbols)
         callee-name
         (opt-inline-chain-leaf callee-name 5 0))]
@@ -28855,6 +28985,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-two-caller-names symbols)
         callee-name
         (opt-inline-chain-leaf callee-name 5 4))]
@@ -28874,6 +29005,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-three-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-plain callee-name))]
@@ -28907,6 +29039,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-three-caller-names symbols)
         callee-name
         (opt-inline-dup-leaf-calling callee-name symbols.external-helper))]
@@ -28962,6 +29095,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-three-caller-names symbols)
         callee-name
         (opt-inline-hot-loop-big-leaf callee-name))]
@@ -29007,6 +29141,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-dup-three-caller-names symbols)
         callee-name
         (opt-inline-hot-loop-mid-leaf callee-name))]
@@ -29122,6 +29257,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-hot-loop-big-caller-chain
           (opt-inline-dup-three-caller-names symbols)
@@ -29258,6 +29394,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-recursive-caller-chain
           (opt-inline-shared-caller-names symbols 3)
@@ -29292,31 +29429,17 @@ tailcall pos_other() : i64"))]
     ;; Interleave three walks with the same symbol but different bodies.
     [flat-budget (opt.opt-inline-budget)]
     [flat
-      (opt.opt-inline-context
-        (&mut flat-budget)
-        1
-        symbols.main
-        false
-        false
-        (& flat-blocks))]
+      (opt.opt-inline-context (&mut flat-budget) 1 symbols.main (& flat-blocks))]
     [recursive-budget (opt.opt-inline-budget)]
     [recursive
       (opt.opt-inline-context
         (&mut recursive-budget)
         1
         symbols.main
-        false
-        false
         (& recursive-blocks))]
     [loop-budget (opt.opt-inline-budget)]
     [loop
-      (opt.opt-inline-context
-        (&mut loop-budget)
-        1
-        symbols.main
-        false
-        false
-        (& loop-blocks))]
+      (opt.opt-inline-context (&mut loop-budget) 1 symbols.main (& loop-blocks))]
     (set! loop.site.label (ir.compiler-ir-label "body"))
     (and
       (opt.opt-inline-caller-loop-free? (&mut flat) (& flat-blocks))
@@ -29397,6 +29520,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-hot-loop-cold-site-chain
           (opt-inline-dup-three-caller-names symbols)
@@ -29470,6 +29594,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (Function
@@ -29515,6 +29640,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-hot-loop-one-caller-names symbols)
         callee-name
         (opt-inline-hot-loop-mid-leaf callee-name))]
@@ -29532,6 +29658,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-hot-loop-one-caller-names symbols)
         callee-name
         (opt-inline-hot-loop-big-leaf callee-name))]
@@ -29570,6 +29697,7 @@ tailcall pos_other() : i64"))]
     [callee-name : i64 symbols.inline-switch]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-inline-dup-optimized
+        false
         (opt-inline-hot-loop-one-caller-names symbols)
         callee-name
         (opt-inline-hot-loop-mid-leaf-calling
@@ -29644,6 +29772,7 @@ tailcall pos_other() : i64"))]
         (opt-test-span 181 35))]
     [code : i64
       (match (opt-test-inline-program-with-spans
+        false
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-switch-functions-named symbols callee-name)
@@ -29744,6 +29873,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-costly-switch-caller symbols)
@@ -29811,6 +29941,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-mut-param-functions symbols)
         2)]
@@ -29865,6 +29996,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-caller-phi-loop-functions symbols)
         2)]
@@ -29972,6 +30104,7 @@ tailcall pos_other() : i64"))]
       (ir.ir-call 1 symbols.external-helper Nil (I64))]
     [ok : bool
       (match (opt-test-inline-program-with-spans
+        false
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-nonleaf-functions symbols)
@@ -30044,6 +30177,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%1 = call stdlib/io.tl::stdlib.io/panic() : i64")]
     [ok : bool
       (match (opt-test-inline-program-with-spans
+        false
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-nonleaf-functions-named symbols panic-name)
@@ -30121,6 +30255,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.compiler-ir-function-seq-prepend
           (opt-inline-chain-main symbols)
@@ -30159,6 +30294,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-nonleaf-functions symbols)
         2)]
@@ -30261,6 +30397,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-call-functions symbols)
         2)]
@@ -30293,6 +30430,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-call-indirect-functions symbols)
         2)]
@@ -30317,11 +30455,13 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [once : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-call-functions symbols)
         2)]
     [twice : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.clone-compiler-ir-function-seq (& once))
         2)]
@@ -30403,7 +30543,7 @@ tailcall pos_other() : i64"))]
 
 ;; A one-block body whose tail call names the callee itself: the self-recursion
 ;; the tail-recursion-to-loop pass owns. INL-11 runs that pass over every
-;; function BEFORE the whole-program inline stage (opt-tailrec-function-seq!),
+;; function BEFORE the whole-program inline stage (opt-inline-pre-cleanup-program!),
 ;; so the inliner meets this body as the loop it becomes -- a jump back to its
 ;; own entry, no tail call left -- and refuses it by shape (an exitless loop
 ;; has no return to splice).
@@ -30482,6 +30622,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-single-block-tail-call-functions symbols)
         2)]
@@ -30516,6 +30657,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-single-block-tail-call-functions symbols)
         1)]
@@ -30543,6 +30685,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-single-block-tail-call-indirect-functions symbols)
         2)]
@@ -30568,6 +30711,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-single-block-self-tail-call-functions symbols)
         2)]
@@ -30611,6 +30755,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-single-block-tail-call-to-caller-functions symbols)
         2)]
@@ -30776,6 +30921,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-site-return-functions symbols)
         2)]
@@ -30816,6 +30962,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-site-tail-functions symbols)
         2)]
@@ -30865,6 +31012,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-site-indirect-functions symbols)
         2)]
@@ -30893,7 +31041,7 @@ tailcall pos_other() : i64"))]
       [(No) false])))
 
 ;; (d) The self-recursive tail site is a back edge before the inliner runs
-;; (INL-11: opt-tailrec-function-seq! precedes the whole-program walk). The
+;; (INL-11: opt-inline-pre-cleanup-program! precedes the whole-program walk). The
 ;; callee keeps its `Mov`, its tail call to itself has become a jump to its own
 ;; entry behind the rewrite's preheader, and no site was taken: had one been,
 ;; the body would hold a second copy of the `Mov`.
@@ -30902,6 +31050,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-site-self-recursive-functions symbols)
         2)]
@@ -30939,6 +31088,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-site-mutual-functions symbols)
         2)]
@@ -30979,6 +31129,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-tail-site-return-functions symbols)
         1)]
@@ -31057,6 +31208,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-repeated-nonleaf-predicate-functions symbols)
         2)]
@@ -31078,7 +31230,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineFrameTestSymbols (opt-inline-frame-test-symbols)]
     [functions : ir.CompilerIrFunctionSeq (opt-inline-frame-functions symbols)]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
+    [census : opt.OptInlineCensus (opt-test-inline-census index)]
     (and
       (= (opt.opt-inline-census-refcount index census symbols.inline-add) 1)
       (not
@@ -31095,7 +31247,7 @@ tailcall pos_other() : i64"))]
     [functions : ir.CompilerIrFunctionSeq
       (opt-inline-known-indirect-functions symbols)]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
+    [census : opt.OptInlineCensus (opt-test-inline-census index)]
     (and
       (opt.opt-inline-census-address-taken? index census symbols.inline-add)
       (not
@@ -31348,6 +31500,7 @@ tailcall pos_other() : i64"))]
         (deref (& source-ty)))]
     [private-level1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-private-memory-test-functions
           private-caller-name
@@ -31356,6 +31509,7 @@ tailcall pos_other() : i64"))]
         1)]
     [private-level2 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-private-memory-test-functions
           private-caller-name
@@ -31364,6 +31518,7 @@ tailcall pos_other() : i64"))]
         2)]
     [source-level1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-private-memory-test-functions
           source-caller-name
@@ -31401,6 +31556,7 @@ tailcall pos_other() : i64"))]
                       (& private-params))
                     (not
                       (opt.opt-inline-callee-ok?
+                        (& (opt-test-inline-policy 0))
                         private-callee
                         private-caller-name
                         (& opt-test-representations)))
@@ -31413,6 +31569,7 @@ tailcall pos_other() : i64"))]
                         (& (opt-inline-private-memory-test-body))
                         (& opt-test-representations)))
                     (opt.opt-inline-callee-ok?
+                      (& (opt-test-inline-policy 0))
                       source-callee
                       source-caller-name
                       (& opt-test-representations))
@@ -31844,6 +32001,7 @@ tailcall pos_other() : i64"))]
     [caller-name : i64 (opt-test-symbol "alloc_sret_main")]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-alloc-sret-functions caller-name callee-name)
         2)]
@@ -31872,6 +32030,7 @@ tailcall pos_other() : i64"))]
     [symbols : OptInlineFrameTestSymbols (opt-inline-frame-test-symbols)]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-frame-functions symbols)
         2)]
@@ -31886,6 +32045,7 @@ tailcall pos_other() : i64"))]
       (opt-devirt-known-function-function (opt-devirt-local-alias-caller true))]
     [devirt-inlined : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-known-indirect-functions symbols)
         2)]
@@ -32843,13 +33003,18 @@ tailcall pos_other() : i64"))]
   tailrec-frame-refusal-preserves-inline-policy
   (let
     [input : ir.CompilerIrFunction (opt-tailrec-frame-test-function 0)]
-    [functions : ir.CompilerIrFunctionSeq
-      (opt.opt-tailrec-function-seq!
+    [converted (__tl_make-array bool 1)]
+    [functions
+      (opt.opt-inline-pre-cleanup-program!
+        (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq1 (ir.clone-compiler-ir-function (& input))))]
+        (ir.compiler-ir-function-seq1 (ir.clone-compiler-ir-function (& input)))
+        2
+        (&mut converted))]
     [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
     (test.assert-true
       (opt.opt-inline-tailrec-converted-slot?
+        (& converted)
         (& index)
         (opt.opt-function-name (& input)))
       "the original frame-refused self tail call retains its inliner refusal")))
@@ -32927,11 +33092,10 @@ tailcall pos_other() : i64"))]
         [before : ast.AstNodePoolContext
           (ast.ast-node-pool-reader-context-current)]
         [optimized : opt.CompilerOptimizedProgram
-          (with-test-inline-mode
-            (opt.optimize-program
-              program
-              (ir.compiler-source-spans-empty)
-              request))]
+          (opt.optimize-program
+            program
+            (ir.compiler-source-spans-empty)
+            request)]
         [after : ast.AstNodePoolContext
           (ast.ast-node-pool-reader-context-current)]
         (test.assert-i64-eq
@@ -33063,25 +33227,24 @@ tailcall pos_other() : i64"))]
                 (cast (ptr->int (ptr-addr-of state)) : i64))
               opt-test-retire-input!
               opt-test-release-no-chunk!))
-          (match (with-test-inline-mode
-            (if supplied?
-              (let
-                [representations : ir.CompilerIrRepresentationIndex
-                  (ir.compiler-ir-representation-index-with-authority
-                    pools
-                    request.interns
-                    -1
-                    (& program)
-                    (ir.compiler-ir-representation-index-empty))]
-                (opt.optimize-program-with-representations
-                  program
-                  (ir.compiler-source-spans-empty)
-                  request
-                  (& representations)))
-              (opt.optimize-program
+          (match (if supplied?
+            (let
+              [representations : ir.CompilerIrRepresentationIndex
+                (ir.compiler-ir-representation-index-with-authority
+                  pools
+                  request.interns
+                  -1
+                  (& program)
+                  (ir.compiler-ir-representation-index-empty))]
+              (opt.optimize-program-with-representations
                 program
                 (ir.compiler-source-spans-empty)
-                request)))
+                request
+                (& representations)))
+            (opt.optimize-program
+              program
+              (ir.compiler-source-spans-empty)
+              request))
             [(Program result _)
               (test.assert-i64-eq
                 (array-ref state.calls 0)
@@ -86102,6 +86265,7 @@ exit:
     [cursor : i64 symbols.cursor]
     [optimized : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
+        false
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-inline-store-functions symbols)
         2)]
@@ -90355,20 +90519,18 @@ exit:
     [prev-prod : opt.CompilerOptDebugScope
       (opt.compiler-opt-debug-enter! session false "" false)]
     [prod : opt.CompilerOptimizedProgram
-      (with-test-inline-mode
-        (opt.optimize-program
-          (ir.clone-compiler-ir-program (& program))
-          (ir.compiler-source-spans-empty)
-          (opt.optimize-request pools 2)))]
+      (opt.optimize-program
+        (ir.clone-compiler-ir-program (& program))
+        (ir.compiler-source-spans-empty)
+        (opt.optimize-request pools 2))]
     [_leave-prod : unit (opt.compiler-opt-debug-leave! prev-prod)]
     [prev-ver : opt.CompilerOptDebugScope
       (opt.compiler-opt-debug-enter! session false "" true)]
     [ver : opt.CompilerOptimizedProgram
-      (with-test-inline-mode
-        (opt.optimize-program
-          program
-          (ir.compiler-source-spans-empty)
-          (opt.optimize-request pools 2)))]
+      (opt.optimize-program
+        program
+        (ir.compiler-source-spans-empty)
+        (opt.optimize-request pools 2))]
     [_leave-ver : unit (opt.compiler-opt-debug-leave! prev-ver)]
     (match prod
       [(Program prod-prog _)
@@ -92696,7 +92858,11 @@ return
     [caller-uses-before : i64
       (opt-ds-test-global-uses (& inline-module) symbols.main symbols.read)]
     [inlined : ir.CompilerIrFunctionSeq
-      (opt-test-inline-program-functions type-segment-bases inline-module 2)]
+      (opt-test-inline-program-functions
+        false
+        type-segment-bases
+        inline-module
+        2)]
     [inlined-pruned : opt.OptPrunedProgram
       (opt.opt-prune-unreachable-program
         type-segment-bases
@@ -92826,7 +92992,9 @@ return
             (opt.opt-inline-input-new
               (&mut input)
               (& retain)
-              (__tl_make-array i64 0)))
+              (__tl_make-array i64 0)
+              false
+              false))
           bases
           (& globals)
           functions
@@ -98469,7 +98637,9 @@ i0.cont:
         (opt.opt-inline-input-new
           (&mut input)
           (& retain)
-          (__tl_make-array i64 0)))
+          (__tl_make-array i64 0)
+          false
+          false))
       (ast.ast-node-pool-reader-type-segment-bases)
       globals
       functions
@@ -98486,7 +98656,6 @@ i0.cont:
   ;; reuse i1 for inline_nonleaf.
   (let
     [chain (opt-inline-rescan-chain-functions (opt-inline-multi-test-symbols))]
-    [active? opt.opt-inline-checked-active?]
     (set!
       (array-ref chain.slots 0)
       (irt.func
@@ -98506,10 +98675,10 @@ i0.cont:
            %6 = call identity(%4) : i64
            return %6
          }"))
-    (opt.opt-inline-checked-set-active! true)
     (let
       [result
         (opt-test-inline-program-functions
+          true
           (ast.ast-node-pool-reader-type-segment-bases)
           (ir.compiler-ir-function-seq-prepend
             (irt.func
@@ -98519,7 +98688,6 @@ i0.cont:
                        }")
             chain)
           2)]
-      (opt.opt-inline-checked-set-active! active?)
       (match (opt-function-seq-find (& result) "main")
         [(Some main)
           (let
@@ -98558,6 +98726,7 @@ i0.cont:
       (let
         [result
           (opt-test-inline-program-functions
+            false
             (ast.ast-node-pool-reader-type-segment-bases)
             functions
             1)]
@@ -99276,9 +99445,19 @@ i0.cont:
             three-b
             (ir.compiler-ir-function-seq-empty))))]
     [os-out : ir.CompilerIrFunctionSeq
-      (opt.opt-inline-pre-cleanup-program! pools bases os-seq 3 false)]
+      (opt.opt-inline-pre-cleanup-program!
+        pools
+        bases
+        os-seq
+        3
+        (&mut (__tl_make-array bool 0)))]
     [o2-out : ir.CompilerIrFunctionSeq
-      (opt.opt-inline-pre-cleanup-program! pools bases o2-seq 2 false)]
+      (opt.opt-inline-pre-cleanup-program!
+        pools
+        bases
+        o2-seq
+        2
+        (&mut (__tl_make-array bool 0)))]
     [os-small-ir : String (opt-test-render-func (& (array-ref os-out.slots 1)))]
     [o2-small-ir : String (opt-test-render-func (& (array-ref o2-out.slots 1)))]
     (test.assert-false
@@ -99316,9 +99495,13 @@ i0.cont:
       (ir.compiler-ir-function-seq-prepend
         rec-fn
         (ir.compiler-ir-function-seq-empty))]
+    [converted (__tl_make-array bool seq.len)]
     [out : ir.CompilerIrFunctionSeq
-      (opt.opt-inline-pre-cleanup-program! pools bases seq 2 true)]
+      (opt.opt-inline-pre-cleanup-program! pools bases seq 2 (&mut converted))]
     [ir-text : String (opt-test-render-func (& (array-ref out.slots 0)))]
+    (test.assert-true
+      (array-ref converted 0)
+      "the prepass records the converted slot")
     (test.assert-false
       (string.contains (& ir-text) "tailcall pc_fused_tail")
       "fused prepass rewrites self tail call even below 262144-instr floor")))
@@ -99657,7 +99840,9 @@ i0.cont:
         (opt.opt-inline-input-new
           (&mut input)
           (& retain)
-          (__tl_make-array i64 0)))
+          (__tl_make-array i64 0)
+          false
+          false))
       (ast.ast-node-pool-reader-type-segment-bases)
       globals
       functions
@@ -100682,12 +100867,11 @@ i0.cont:
     [(Program _ functions _ _)
       (let
         [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-        [census : opt.OptInlineCensus (opt.opt-inline-census-build (& index))]
+        [census : opt.OptInlineCensus (opt-test-inline-census (& index))]
         [big-caller-id : i64 (opt-test-symbol "big_caller")]
         [tiny-wrapper-id : i64 (opt-test-symbol "tiny_wrapper")]
         [big-leaf-id : i64 (opt-test-symbol "big_loop_leaf")]
         [small-leaf-id : i64 (opt-test-symbol "small_loop_leaf")]
-        (opt.opt-inline-callee-summaries-reset!)
         (match (opt.opt-function-index-slot (& index) big-caller-id)
           [(Some bc-slot)
             (match (& (array-ref index.values bc-slot))
@@ -100705,8 +100889,6 @@ i0.cont:
                               (&mut budget)
                               1
                               big-caller-id
-                              false
-                              false
                               bc-blocks)]
                           [admit-big : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
@@ -100725,7 +100907,9 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-static-set-program-instrs! 0)
+                          (set!
+                            census.icache-scale
+                            (opt.opt-inline-static-icache-scale 0))
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
@@ -100734,7 +100918,9 @@ i0.cont:
                               (& admit-big)
                               bl-blocks)
                             "scale<4 admits big loop leaf into large loop-free caller")
-                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (set!
+                            census.icache-scale
+                            (opt.opt-inline-static-icache-scale 262144))
                           (test.assert-true
                             (not
                               (opt.opt-inline-hot-loop-leaf-ok?
@@ -100758,8 +100944,6 @@ i0.cont:
                               (&mut budget)
                               1
                               big-caller-id
-                              false
-                              false
                               bc-blocks)]
                           [admit-small : (opt.OptInlineAdmitCtx bc-blocks)
                             (opt.OptInlineAdmitCtx
@@ -100778,7 +100962,9 @@ i0.cont:
                               false
                               false
                               bc-blocks)]
-                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (set!
+                            census.icache-scale
+                            (opt.opt-inline-static-icache-scale 262144))
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
@@ -100807,8 +100993,6 @@ i0.cont:
                               (&mut budget)
                               1
                               tiny-wrapper-id
-                              false
-                              false
                               tw-blocks)]
                           [admit-tiny : (opt.OptInlineAdmitCtx tw-blocks)
                             (opt.OptInlineAdmitCtx
@@ -100827,7 +101011,9 @@ i0.cont:
                               false
                               false
                               tw-blocks)]
-                          (opt.opt-inline-static-set-program-instrs! 262144)
+                          (set!
+                            census.icache-scale
+                            (opt.opt-inline-static-icache-scale 262144))
                           (test.assert-true
                             (opt.opt-inline-hot-loop-leaf-ok?
                               (& index)
@@ -100837,8 +101023,7 @@ i0.cont:
                               bl-blocks)
                             "scale>=4 preserves loop leaf in tiny <8b/<40i loop-free wrapper"))])]
                   [(None) (test.assert-true false "big_loop_leaf slot missing")])])]
-          [(None) (test.assert-true false "tiny_wrapper slot missing")])
-        (opt.opt-inline-callee-summaries-reset!))]))
+          [(None) (test.assert-true false "tiny_wrapper slot missing")]))]))
 
 (test
   inline-icache-scale-single-block-in-loop-zero-gates
@@ -100965,7 +101150,7 @@ i0.cont:
         [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
         [graph : opt.OptCallGraph (opt.opt-callgraph-build (& index))]
         [scc-result : opt.OptSccResult (opt.opt-scc-compute (& graph))]
-        [census : opt.OptInlineCensus (opt.opt-inline-census-build (& index))]
+        [census : opt.OptInlineCensus (opt-test-inline-census (& index))]
         [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
         [caller-id : i64 (opt-test-symbol "caller")]
         [const8-vals : (__tl_dyn-array ir.CompilerIrValue)
@@ -100983,7 +101168,6 @@ i0.cont:
               (ir.CompilerIrCallArgsTwo
                 (ir.CompilerIrValue.Var 0)
                 (ir.CompilerIrValue.Var 1))))]
-        (opt.opt-inline-callee-summaries-reset!)
         (match (opt.opt-function-index-slot (& index) caller-id)
           [(Some cslot)
             (match (& (array-ref index.values cslot))
@@ -100991,13 +101175,7 @@ i0.cont:
                 (let
                   [budget (opt.opt-inline-budget)]
                   [facts
-                    (opt.opt-inline-context
-                      (&mut budget)
-                      1
-                      caller-id
-                      false
-                      false
-                      cblocks)]
+                    (opt.opt-inline-context (&mut budget) 1 caller-id cblocks)]
                   [site-ctx
                     (opt.OptInlineSpanSiteCtx
                       (&mut facts)
@@ -101019,7 +101197,9 @@ i0.cont:
                         [callee (& (array-ref index.values slot))]
                         (match callee
                           [(Function cname _ cret cvars cblocks _ _)
-                            (opt.opt-inline-static-set-program-instrs! 0)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 0))
                             (test.assert-true
                               (opt.opt-inline-single-block-site-admitted?
                                 (opt.OptInlineSpanInputs
@@ -101038,7 +101218,9 @@ i0.cont:
                                 cret
                                 (&mut site-ctx))
                               "scale<4 admits >20i const-arg single-block callee")
-                            (opt.opt-inline-static-set-program-instrs! 262144)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 262144))
                             (test.assert-true
                               (not
                                 (opt.opt-inline-single-block-site-admitted?
@@ -101068,7 +101250,9 @@ i0.cont:
                         [callee (& (array-ref index.values slot))]
                         (match callee
                           [(Function cname _ cret cvars cblocks _ _)
-                            (opt.opt-inline-static-set-program-instrs! 0)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 0))
                             (test.assert-true
                               (opt.opt-inline-single-block-site-admitted?
                                 (opt.OptInlineSpanInputs
@@ -101087,7 +101271,9 @@ i0.cont:
                                 cret
                                 (&mut site-ctx))
                               "scale<4 admits >8i non-trap call single-block callee")
-                            (opt.opt-inline-static-set-program-instrs! 262144)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 262144))
                             (test.assert-true
                               (not
                                 (opt.opt-inline-single-block-site-admitted?
@@ -101117,7 +101303,9 @@ i0.cont:
                         [callee (& (array-ref index.values slot))]
                         (match callee
                           [(Function cname _ cret cvars cblocks _ _)
-                            (opt.opt-inline-static-set-program-instrs! 262144)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 262144))
                             (test.assert-true
                               (opt.opt-inline-single-block-site-admitted?
                                 (opt.OptInlineSpanInputs
@@ -101146,7 +101334,9 @@ i0.cont:
                         [callee (& (array-ref index.values slot))]
                         (match callee
                           [(Function cname _ cret cvars cblocks _ _)
-                            (opt.opt-inline-static-set-program-instrs! 0)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 0))
                             (test.assert-true
                               (opt.opt-inline-single-block-site-admitted?
                                 (opt.OptInlineSpanInputs
@@ -101165,7 +101355,9 @@ i0.cont:
                                 cret
                                 (&mut site-ctx))
                               "scale<4 admits >12i bounds-leaf single-block callee")
-                            (opt.opt-inline-static-set-program-instrs! 262144)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 262144))
                             (test.assert-true
                               (not
                                 (opt.opt-inline-single-block-site-admitted?
@@ -101196,7 +101388,9 @@ i0.cont:
                         [callee (& (array-ref index.values slot))]
                         (match callee
                           [(Function cname _ cret cvars cblocks _ _)
-                            (opt.opt-inline-static-set-program-instrs! 262144)
+                            (set!
+                              census.icache-scale
+                              (opt.opt-inline-static-icache-scale 262144))
                             (test.assert-true
                               (opt.opt-inline-single-block-site-admitted?
                                 (opt.OptInlineSpanInputs
@@ -101216,8 +101410,7 @@ i0.cont:
                                 (&mut site-ctx))
                               "scale>=4 preserves call-free getter at in-loop=0")]))]
                     [(None) (test.assert-true false "pure_getter slot missing")]))])]
-          [(None) (test.assert-true false "caller slot missing")])
-        (opt.opt-inline-callee-summaries-reset!))]))
+          [(None) (test.assert-true false "caller slot missing")]))]))
 
 (test
   inline-icache-scale-tiny-multi-call
@@ -101264,13 +101457,13 @@ i0.cont:
         [index (opt.opt-function-index-build functions)]
         [calls (opt.opt-callgraph-build-with (& index) true)]
         [scc (opt.opt-scc-compute (& calls))]
-        [census (opt.opt-inline-census-build (& index))]
+        [census (opt-test-inline-census (& index))]
         [spans (ir.compiler-source-spans-empty)]
-        [armed? opt.opt-inline-checked-active?]
+        (opt.opt-inline-callee-summaries-freeze! (&mut census) (& index))
         (for [scale (iterator.range 3 5)]
-          (opt.opt-inline-checked-set-active! false)
-          (opt.opt-inline-callee-summaries-freeze! (& index))
-          (opt.opt-inline-static-set-program-instrs! (* scale 65536))
+          (set!
+            census.icache-scale
+            (opt.opt-inline-static-icache-scale (* scale 65536)))
           (let
             [result
               (opt.opt-inline-function-with-spans
@@ -101282,8 +101475,6 @@ i0.cont:
                 (array-ref scc.scc-of 0)
                 (ir.compiler-source-spans-empty)
                 (& opt-test-representations))]
-            (opt.opt-inline-callee-summaries-reset!)
-            (opt.opt-inline-checked-set-active! armed?)
             (match (match (& result)
               [(Rewritten fn _) fn]
               [(Unchanged fn _) fn])
@@ -112242,14 +112433,15 @@ return %3"]
             (& (irt.instr "%18 = div %8, %2 : i64"))
             314
             (opt-test-span 19 5))]
-        (opt.opt-inline-checked-set-active! true)
         (match (opt.opt-inline-program-functions-with-spans
           (ast.ast-node-pool-reader-context-current)
           (&mut
             (opt.opt-inline-input-new
               (&mut input)
               (& retain)
-              (__tl_make-array i64 0)))
+              (__tl_make-array i64 0)
+              true
+              false))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& globals)
           functions
@@ -112344,13 +112536,9 @@ return %3"]
                         1))
                     "only committed traps"))])]))]))
 
-(test
-  inline-hot-wide-scratch
-  (with-test-inline-mode (opt-inline-hot-check false "wide" 0)))
+(test inline-hot-wide-scratch (opt-inline-hot-check false "wide" 0))
 
-(test
-  inline-hot-result-copies
-  (with-test-inline-mode (opt-inline-hot-check true "pair" 0)))
+(test inline-hot-result-copies (opt-inline-hot-check true "pair" 0))
 
 (test
   inline-hot-refusals
@@ -112372,17 +112560,17 @@ return %3"]
         "small")]
     [pairs (array "alias" "split" "miss")]
     (for [mode (& wide)]
-      (with-test-inline-mode (opt-inline-hot-check false mode 1)))
+      (opt-inline-hot-check false mode 1))
     (for [mode (& pairs)]
-      (with-test-inline-mode (opt-inline-hot-check true mode 2)))))
+      (opt-inline-hot-check true mode 2))))
 
 (test
   inline-hot-cumulative-growth
   ;; One more variable per copy crosses the final 3072 limit. Both pairs
   ;; pass the raw copy budget, and the separate guard must stay inlined.
-  (with-test-inline-mode (opt-inline-hot-check true "near" 0))
-  (with-test-inline-mode (opt-inline-hot-check true "over" 2))
-  (with-test-inline-mode (opt-inline-hot-check true "raw" 2)))
+  (opt-inline-hot-check true "near" 0)
+  (opt-inline-hot-check true "over" 2)
+  (opt-inline-hot-check true "raw" 2))
 
 ;; A runtime entry can survive reachability even when all its explicit
 ;; calls are gone. Use both module separators at opposite ends of this edge.
@@ -112404,12 +112592,12 @@ return %3"]
         (if driver?
           (string.replace text "drive" (string.copy (& owner)))
           (string.replace text "payload" (string.copy (& target))))))
-    (opt.opt-inline-checked-set-active! true)
     (match (irt.program text)
       [(Program _ functions _ _)
         (let
           [result
             (opt-test-inline-program-functions
+              true
               (ast.ast-node-pool-reader-type-segment-bases)
               functions
               2)]
@@ -112422,8 +112610,8 @@ return %3"]
 
 (test
   inline-hot-runtime-roots
-  (with-test-inline-mode (opt-inline-hot-runtime-root false))
-  (with-test-inline-mode (opt-inline-hot-runtime-root true)))
+  (opt-inline-hot-runtime-root false)
+  (opt-inline-hot-runtime-root true))
 
 ;; A suppressed, untraced trial can share the verdict for a final callee.
 ;; Traced trials must leave the first visible refusal for the committed walk.
