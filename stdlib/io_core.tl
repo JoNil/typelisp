@@ -417,11 +417,17 @@
 ;: Linux futex on the 32-bit word at `addr`. With `op` 0, block while the word
 ;: still equals `value`; spurious returns are fine, since every caller rechecks
 ;: its condition. With `op` 1, wake up to `value` threads parked on the word.
+;: Windows never calls it, but a build that keeps every function compiles it.
 (unsafe
+  ;; lint-allow: unused-variable -- Linux-only syscall parameter
   (define (io-linux-futex [addr : i64] [op : i64] [value : i64]) : unit
-    (unsafe
-      (syscall 202 addr op value 0 0 0))
-    unit))
+    (cfg
+      windows
+      unit
+      (begin
+        (unsafe
+          (syscall 202 addr op value 0 0 0))
+        unit))))
 
 ;: Acquire the lock in `word`, sleeping in the kernel while another thread holds
 ;: it, for however long that is. The word is 0 when free, 1 when held and 2 when
