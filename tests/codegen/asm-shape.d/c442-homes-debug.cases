@@ -1,0 +1,32 @@
+# An address-taken local lives in frame storage, and debug information says so:
+# the sidecar locates it at an address, and DWARF does not give a parameter that
+# moved the register of its entry value, which would show a stale value.
+
+do none
+target linux-x86_64
+opt -
+
+case debug-home-of-address-taken-local
+file home.tl
+(define (bump [p : (MutPtr i64)]) : unit
+  (unsafe
+    (ptr-write! p 77)))
+(define (moved [n : i64] [keep : i64]) : i64
+  (let [local : i64 (+ n 1)]
+    (bump (unsafe (ptr-addr-of n)))
+    (bump (unsafe (ptr-addr-of local)))
+    (+ n (+ local keep))))
+(define (main) : i64
+  (moved 5 6))
+end-file
+cwd .
+step sidecar
+exec "{{compiler}}" compile home.tl --dump-ir --debug --opt-level 0 --target {{target}} --stdlib-root "{{root}}/stdlib" -o home.ir
+stderr empty
+sh awk '/^  binding .* name=(n|keep|local) /{id=$2; split($4,name,"=")} /^  location /&&$2==id{print name[2], $4}' "{{dir}}/home.ir" > "{{dir}}/locations"
+sh printf 'n address\nkeep value\nlocal address\n' | cmp - "{{dir}}/locations"
+step dwarf
+exec "{{compiler}}" compile home.tl --debug --opt-level 0 --target {{target}} --stdlib-root "{{root}}/stdlib" -o home.s
+stderr empty
+sh grep -c '^    .tl_dwarf_parameter -2, 0, 0, 0, "n"$' "{{dir}}/home.s"
+sh grep -c '^    .tl_dwarf_parameter [0-9]*, -\{0,1\}[1-9][0-9]*, 0, 0, "keep"$' "{{dir}}/home.s"

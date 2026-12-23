@@ -3043,17 +3043,17 @@
 (define (main) : i64 (+ (staged-pair (Pair 1 41) 2) (staged-scalar 1)))"))
     [(Some functions)
       (test.assert-i64-eq
-        (lower-test-count functions "staged-pair" (HomeAddrOf))
-        1
-        "only the unrelated raw-addressed local has its own slot exposed")
+        (lower-test-count functions "staged-pair" (AddrOf))
+        2
+        "the unrelated raw-addressed local has a home, and the exclusive borrow a copy")
       (test.assert-i64-eq
-        (lower-test-count functions "late-acyclic-pair" (HomeAddrOf))
+        (lower-test-count functions "late-acyclic-pair" (AddrOf))
         1
         "an acyclic later raw address cannot affect earlier reads")
       (test.assert-i64-eq
-        (lower-test-count functions "post-acyclic-pair" (HomeAddrOf))
-        3
-        "incremental marks still materialize reads after an emitted address")
+        (lower-test-count functions "post-acyclic-pair" (AddrOf))
+        1
+        "every read after an emitted address uses the one home")
       (test.assert-i64-eq
         (lower-test-snapshot-before-effect
           functions
@@ -3498,7 +3498,7 @@
                 (lower-test-ssa-verifies? (& program) "count-loop")
                 (= (lower-test-count functions "small-set" (AddrOf)) 0)
                 (lower-test-ssa-verifies? (& program) "small-set")
-                (>= (lower-test-count functions "pinned-set" (AddrOf)) 2)
+                (= (lower-test-count functions "pinned-set" (AddrOf)) 1)
                 (>= (lower-test-count functions "pinned-set" (StorePtr)) 1))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -6030,7 +6030,6 @@
 ;; own lower-test-instr-K-count predicate.
 (defenum LowerTestInstr
   (AddrOf)
-  (HomeAddrOf)
   (Alloc)
   (Binop)
   (Bitcast)
@@ -6071,10 +6070,6 @@
   [kind : LowerTestInstr]) : i64
   (match kind
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
-    [(HomeAddrOf)
-      (match instr
-        [(AddrOf _ _ 0) 1]
-        [_ 0])]
     [(Alloc) (lower-test-instr-alloc-count instr)]
     [(Binop) (lower-test-instr-binop-count instr)]
     [(Bitcast) (lower-test-instr-bitcast-count instr)]

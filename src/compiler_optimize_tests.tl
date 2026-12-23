@@ -32315,7 +32315,8 @@ tailcall pos_other() : i64"))]
     (str_cat.str-cat
       "function @array_tail(output=%0:u64, depth=%1:i64, seed=%2:u64) -> u64 vars 12 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 3) result u64 params (u64 i64 u64) source (-> i64 u64 (Array i64 3)) {\nentry:\n"
       (cond
-        [(= mode 2) "%10 = addr_of %2\n"]
+        [(= mode 2)
+          "%9 = alloc u64\n%10 = addr_of %9 storage 1\nstore_ptr %10, %2 : u64\n"]
         [(= mode 8) "%10 = gep %0, 0 : u8\n"]
         [(= mode 9) "store_ptr %2, %0 : u64\n"]
         [else ""])
@@ -32370,6 +32371,127 @@ tailcall pos_other() : i64"))]
             (& interns)
             -1
             (& claims))))]))
+
+;; The error the address-taken rule gives a function of `body`, or "" when it
+;; holds.
+(define (opt-verify-taken-test [body : (& str)]) : String
+  (match (opt.opt-verify-address-taken
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @taken(x=%0:i64, p=%1:u64) -> i64 vars 8 {\nentry:\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-address-taken-storage
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\nstore_ptr %3, %0 : i64\n%4 = load %3 : i64\nreturn %4\n")
+    ""
+    "storage reached through its address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%3 = addr_of %2 storage 1\n%4 = add %2, 1 : i64\nreturn %4\n")
+    "optimizer verify: address-taken var %2 is read as a value"
+    "a direct read")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov %0 : i64\n%3 = addr_of %2 storage 1\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined as a value"
+    "storage no alloc defines")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = alloc i64\n%2 = alloc i64\n%3 = addr_of %2 storage 1\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined twice"
+    "a second definition"))
+
+(test
+  opt-verify-address-taken-lent
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov %0 : i64\n%3 = addr_of %2\n%4 = load %3 : i64\n%5 = add %2, %4 : i64\nreturn %5\n")
+    ""
+    "a lent value is an ordinary operand")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\n%4 = load %3 : i64\nreturn %4\n")
+    ""
+    "a parameter has one definition")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%2 = mov 1 : i64\n%3 = addr_of %2\n%2 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is defined twice"
+    "a redefined value")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\n%0 = mov 2 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is defined twice"
+    "a redefined parameter")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %0\nstore_ptr %3, 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    "a store through the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = addr_of %0\n%4 = gep %3, 0 : u8\n%5 = mov %4 : u64\nstore_ptr %5, 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %0 is lent, but written through its address"
+    "a store through a copy of a gep of the address")
+  (test.assert-string-eq
+    (opt-verify-taken-test "%3 = addr_of %2\n%2 = mov 1 : i64\nreturn 0\n")
+    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
+    "an address above the definition in one block")
+  (test.assert-string-eq
+    (opt-verify-taken-test
+      "%3 = addr_of %2\njump loop\nloop:\n%2 = mov %0 : i64\n%4 = load %3 : i64\n%5 = lt %4, 9 : i64\nbranch %5, loop, done\ndone:\nreturn %4\n")
+    "optimizer verify: address-taken var %2 is lent where its definition does not dominate"
+    "an address hoisted out of the loop that defines the value"))
+
+;; `last` borrows its parameter on the way out only, and its self tail call
+;; gives the parameter a new value: the loop joins both in one phi, and the
+;; address names it. `same` passes the parameter on, so nothing is joined.
+(define (opt-tailrec-lent-test [argument : (& str)]) : ir.CompilerIrFunction
+  (opt.opt-tailrec-function
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (irt.func
+      (str_cat.str-cat
+        "function @last(x=%0:i64, n=%1:i64) -> i64 vars 8 {\nentry:\n%2 = gt %1, 0 : i64\nbranch %2, more, done\nmore:\n%3 = sub %1, 1 : i64\n%4 = add %0, %1 : i64\ntailcall last("
+        argument
+        ", %3) : i64\ndone:\n%5 = addr_of %0\n%6 = load %5 : i64\nreturn %6\n}"))))
+
+(define (opt-tailrec-lent-phis [func : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [count : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (for [block (ir.compiler-ir-block-list-view blocks)]
+          (match block
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                  [(Phi _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+;; The phis `tailrec` gives the function whose call passes `argument`, once
+;; what it made keeps the address-taken rule.
+(define (opt-tailrec-lent-joined [argument : (& str)]) : i64
+  (let
+    [func : ir.CompilerIrFunction (opt-tailrec-lent-test argument)]
+    (match (opt.opt-verify-address-taken (& func))
+      [(Ok) unit]
+      [(Err reason) (io.panic reason)])
+    (opt-tailrec-lent-phis (& func))))
+
+(test
+  tailrec-keeps-one-definition-of-a-lent-parameter
+  (test.assert-i64-eq (opt-tailrec-lent-joined "%4") 1 "a new value")
+  (test.assert-i64-eq (opt-tailrec-lent-joined "%1") 1 "another parameter")
+  (test.assert-i64-eq (opt-tailrec-lent-joined "7") 1 "a constant")
+  (test.assert-i64-eq
+    (opt-tailrec-lent-joined "%0")
+    0
+    "every site passes the parameter on"))
 
 (test
   tailrec-fixed-array-result

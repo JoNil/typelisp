@@ -1,0 +1,34 @@
+# A local with one definition whose address only shared borrows take stays a
+# value: it has no home, so nothing is loaded or stored for it. A second
+# definition, or an address that is not a shared borrow, gives it a home, and a
+# read loads it.
+
+do none
+target linux-x86_64
+opt -
+
+case shared-borrow-keeps-local-a-value
+file homes.tl
+(import stdlib.string)
+(define (size [s : (& s str)]) : i64
+  (string.string-length s))
+(define (take [s : String]) : i64
+  (string.string-length s))
+(define (shared [s : String]) : i64
+  (+ (size (& s)) (take s)))
+(define (redefined [s : String]) : i64
+  (let [before : i64 (size (& s))]
+    (set! s "again")
+    (+ before (take s))))
+(define (raw [s : String]) : i64
+  (let [before : i64 (size (& s))]
+    (unsafe (ptr-write! (ptr-addr-of s) "again"))
+    (+ before (take s))))
+(define (main) : i64
+  (+ (shared "one") (+ (redefined "one") (raw "one"))))
+end-file
+cwd .
+exec "{{compiler}}" compile homes.tl --dump-ir --verify-ir --opt-level 0 --target {{target}} --stdlib-root "{{root}}/stdlib" -o homes.ir
+stderr empty
+sh awk '/^function /{name=$2; sub(/^.*::/,"",name); sub(/\(.*/,"",name)} / = load /{loads[name]++} / store_ptr /{stores[name]++} END{print "shared", loads["shared"]+0, stores["shared"]+0; print "redefined", loads["redefined"]+0, stores["redefined"]+0; print "raw", loads["raw"]+0, stores["raw"]+0}' "{{dir}}/homes.ir" > "{{dir}}/homes.txt"
+sh printf 'shared 0 0\nredefined 2 4\nraw 2 4\n' | cmp - "{{dir}}/homes.txt"
