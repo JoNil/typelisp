@@ -1,0 +1,210 @@
+# A call has the declaration its name denotes, however many names the entry
+# module has (#12841). The checker keeps a filter of the entry module's names
+# with 4096 buckets on the low bits of a name's ID, and a filter hit alone once
+# decided what a call from another module meant. Each program gets 4200 unused
+# definitions: new names get consecutive IDs, so they put a name in every bucket
+# whatever the IDs are, and every call of the generated module is a hit.
+do none
+opt -
+target -
+
+case entry-names-fill-filter
+file hook.tl
+(import stdlib.debug)
+(import stdlib.format)
+(import stdlib.string)
+
+(defstruct Tagged (n i64))
+(defstruct HasHook (item Tagged))
+(unsafe
+  (define (debug-Tagged
+    [value : (& v Tagged)]
+    [sink : (&mut s format.Formatter)]
+    [context : format.DebugContext]) : format.FormatResult
+    (format.debug-child! sink context value.n)
+    (format.formatter-result sink)))
+(import (stdlib.debug.derive HasHook) as has-hook)
+
+(define (main) : i64
+  42)
+end-file
+file length.tl
+
+(import stdlib.comptime)
+
+(defstruct Owner (n i64))
+(define (length [text : (& s str)]) : i64
+  42)
+(defmacro (user [T : type]) : Module
+  `(begin
+    (module entry.generated.user)
+    (define at-compile-time : i64
+      (comptime (,(comptime.module-value-expr (type-nominal-module T) "length") "abc")))
+    (define (use) : i64
+      at-compile-time)))
+(import (user Owner) as user)
+
+(define (main) : i64
+  (user.use))
+end-file
+file freed.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.comptime)
+
+(defstruct Owner (n i64))
+(define (string-ref [owner : arena.Arena]) : arena.Arena
+  owner)
+(defmacro (user [T : type]) : Module
+  `(begin
+    (module entry.generated.user)
+    (import stdlib.arena)
+    (import stdlib.string)
+    (define (use) : i64
+      (let
+        [owner (arena.make)]
+        [handle (,(comptime.module-value-expr (type-nominal-module T) "string-ref") owner)]
+        [text : String (in-arena handle (string.append "for" "ward"))]
+        (arena.destroy-safe! owner)
+        (string.string-length text)))))
+(import (user Owner) as user)
+
+(define (main) : i64
+  (user.use))
+end-file
+file holder.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.comptime)
+
+(defstruct Owner (n i64))
+(defstruct Holder
+  (a arena.Arena)
+  (n i64))
+(define (string-ref [a : arena.Arena]) : Holder
+  (Holder a 1))
+(define (keep [h : (& Holder)]) : String
+  (in-arena h.a (string.append "ab" "cd")))
+(defmacro (user [T : type]) : Module
+  `(begin
+    (module entry.generated.user)
+    (import stdlib.arena)
+    (import stdlib.string)
+    (define (use) : i64
+      (let
+        [o (arena.make)]
+        [h (,(comptime.module-value-expr (type-nominal-module T) "string-ref") o)]
+        [t (,(comptime.module-value-expr (type-nominal-module T) "keep") (& h))]
+        (arena.destroy-safe! o)
+        (string.string-length (string.append t "x"))))))
+(import (user Owner) as user)
+
+(define (main) : i64
+  (user.use))
+end-file
+file global.tl
+(import stdlib.string)
+(import stdlib.comptime)
+
+(defstruct Owner (n i64))
+(defenum Slot
+  (Text String)
+  (Number i64))
+(define held : Slot
+  (Slot.Text "still borrowed"))
+(define (string-ref) : unit
+  (set! held (Slot.Number 9)))
+(defmacro (user [T : type]) : Module
+  `(begin
+    (module entry.generated.user)
+    (import stdlib.string)
+    (define (use) : i64
+      (match (& held)
+        [(Slot.Text text)
+          (begin
+            (,(comptime.module-value-expr (type-nominal-module T) "string-ref"))
+            (string.string-length text))]
+        [(Slot.Number n) n]))))
+(import (user Owner) as user)
+
+(define (main) : i64
+  (user.use))
+end-file
+sh awk 'BEGIN { for (i = 0; i < 4200; i++) print "(define fill-" i " : i64 0)" }' > "{{dir}}/fill"
+sh cat "{{dir}}/fill" | tee -a "{{dir}}/hook.tl" "{{dir}}/length.tl" "{{dir}}/freed.tl" "{{dir}}/holder.tl" "{{dir}}/global.tl" > /dev/null
+step hook-check-prebuilt
+run check "{{dir}}/hook.tl"
+exit 0
+step hook-run-prebuilt
+run run "{{dir}}/hook.tl"
+exit 42
+step length-check-prebuilt
+run check "{{dir}}/length.tl"
+exit 1
+stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
+step length-build-prebuilt
+run build "{{dir}}/length.tl" -o "{{dir}}/length"
+exit 1
+stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
+step freed-check-prebuilt
+run check "{{dir}}/freed.tl"
+exit 1
+stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
+step freed-build-prebuilt
+run build "{{dir}}/freed.tl" -o "{{dir}}/freed"
+exit 1
+stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
+step holder-check-prebuilt
+run check "{{dir}}/holder.tl"
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step holder-build-prebuilt
+run build "{{dir}}/holder.tl" -o "{{dir}}/holder"
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step global-check-prebuilt
+run check "{{dir}}/global.tl"
+exit 1
+stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
+step global-build-prebuilt
+run build "{{dir}}/global.tl" -o "{{dir}}/global"
+exit 1
+stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
+step hook-check-source
+run check "{{dir}}/hook.tl" --no-prebuilt-stdlib
+exit 0
+step hook-run-source
+run run "{{dir}}/hook.tl" --no-prebuilt-stdlib
+exit 42
+step length-check-source
+run check "{{dir}}/length.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
+step length-build-source
+run build "{{dir}}/length.tl" -o "{{dir}}/length" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
+step freed-check-source
+run check "{{dir}}/freed.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
+step freed-build-source
+run build "{{dir}}/freed.tl" -o "{{dir}}/freed" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
+step holder-check-source
+run check "{{dir}}/holder.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step holder-build-source
+run build "{{dir}}/holder.tl" -o "{{dir}}/holder" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step global-check-source
+run check "{{dir}}/global.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
+step global-build-source
+run build "{{dir}}/global.tl" -o "{{dir}}/global" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed

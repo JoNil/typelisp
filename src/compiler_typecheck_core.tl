@@ -20620,7 +20620,7 @@
     [(= key -2) -2]
     [(< key 0) (csym.compiler-symbols-missing-handle)]
     ;; An entry-module binding a named module cannot see resolves to KEY alone.
-    [(and (!= key name) (tc-entry-hidden-filter-hit? name))
+    [(and (!= key name) (tc-entry-hidden-contains? name))
       (tc-callee-symbol-handle ctx key)]
     [else (tc-declared-symbol-handle ctx name key)]))
 
