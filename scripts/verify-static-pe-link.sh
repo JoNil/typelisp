@@ -532,7 +532,7 @@ mkdir -p "$ORDER"
 order_library() {
     printf '%s' "$2" > "$ORDER/$1.c"
     clang-cl --target=x86_64-pc-windows-msvc -nologo -c -O2 -GS- -Zl "$ORDER/$1.c" "-Fo$ORDER/$1.obj"
-    llvm-ar --format=coff rcsD "$ORDER/$1.lib" "$ORDER/$1.obj"
+    write_coff_archive "" "$ORDER" "$1.lib" "$1.obj"
 }
 order_library first 'int f(void) { return 42; }'
 order_library second 'int f(void) { return 7; }'
