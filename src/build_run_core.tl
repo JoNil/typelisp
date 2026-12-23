@@ -35,7 +35,6 @@
 (import linker_elf_static as static_elf)
 (import compiler_opt_level as opt_level)
 (import linker_pe_static as static_pe)
-(import (vector.vector static_pe.LinkArchive core) as pe_archives)
 (import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
 (import linker_static_graph as link_graph)
@@ -1726,10 +1725,11 @@
           [_ unit])))
     ""))
 
-;; What the internal PE linker takes, and why the host linker links instead, or
-;; "".
+;; What the internal PE linker takes, whether a user's native library is among
+;; the archives, and why the host linker links instead, or "".
 (defstruct SourceToolPeInputs
-  (archives pe_archives.Vec)
+  (archives process.ProcessStringList)
+  (native bool)
   (resources process.ProcessStringList)
   (reason String))
 
@@ -1742,7 +1742,7 @@
   (:cold) : SourceToolPeInputs
   (let
     [dirs : cli_svec.Vec (nlf.native-link-search-paths rows)]
-    [archives : pe_archives.Vec (pe_archives.new)]
+    [archives : cli_svec.Vec (cli_svec.new)]
     [resources : cli_svec.Vec (cli_svec.new)]
     [reason : String ""]
     [host : String ""]
@@ -1765,20 +1765,16 @@
               [path : String (source-tool-pe-library-path (& dirs) (& value))]
               (if (string.eq (& path) "")
                 (set! host (str_cat.str-cat "native library: " value))
-                (pe_archives.push-ref!
-                  (&mut archives)
-                  (static_pe.LinkArchive path true))))]
-          [(Archive)
-            (pe_archives.push-ref!
-              (&mut archives)
-              (static_pe.LinkArchive value false))]
+                (cli_svec.push-ref! (&mut archives) path)))]
+          [(Archive) (cli_svec.push-ref! (&mut archives) value)]
           [(WindowsResource) (cli_svec.push-ref! (&mut resources) value)]
           [(RawArg)
             (set! host (str_cat.str-cat "native linker argument: " value))]
           [_ unit])
         (when (string.eq (& reason) "") (set! reason host))))
     (SourceToolPeInputs
-      archives
+      (process.args-from-string-vec (& archives))
+      (nlf.native-link-has? rows (nlf.NativeLinkKind.Library))
       (process.args-from-string-vec (& resources))
       reason)))
 
@@ -2200,6 +2196,7 @@
                       (& native.archives)
                       (& native.resources)
                       (& manifest-request)
+                      native.native
                       (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
                       (source-tool-explaining? (& link-inputs))))
@@ -2224,6 +2221,7 @@
                       (& native.archives)
                       (& native.resources)
                       (& manifest-request)
+                      native.native
                       (source-tool-explaining? (& link-inputs))
                       (& (source-tool-fs-basename (& bin-path)))))
                     [(NeedsHost why)

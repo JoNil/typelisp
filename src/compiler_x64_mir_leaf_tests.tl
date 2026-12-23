@@ -28,7 +28,6 @@
 (import linker_elf_static as elf_link)
 (import linker_pe_manifest as manifest)
 (import linker_pe_static as pe_link)
-(import (vector.vector pe_link.LinkArchive core) as pe_archives)
 (import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.cpu)
@@ -7711,9 +7710,10 @@ ok:
           (if win?
             (match (pe_link.link
               (& obj)
-              (& (pe_archives.new))
+              (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))
+              false
               false
               "imports.exe").result
               [(Linked _) unit]

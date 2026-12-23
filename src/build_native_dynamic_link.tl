@@ -536,8 +536,7 @@
     (or
       (suffix? arg ".o")
       (suffix? arg ".a")
-      (suffix? arg ".so")
-      (string.contains arg ".so."))))
+      (nlf.native-link-shared-object? arg))))
 
 ;; The program object has no input bytes until assembly. Its position,
 ;; unlike its staging path, is fixed before the package checks freshness.

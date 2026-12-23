@@ -28,7 +28,6 @@
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector policy.PackageExport core) as packages)
-(import (vector.vector linker.LinkArchive core) as pe_archives)
 (import (vector.vector drectve.CoffDirectiveRecord core) as records)
 
 (include-bin object-bytes "fixtures/pe_exports_amd64/exports.bin")
@@ -99,9 +98,10 @@
   [table : (&mut ex.ExportTable)]) : Outcome
   (match (linker.link-with-exports
     object
-    (& (pe_archives.new))
+    (& (process.args-empty))
     (& (process.args-empty))
     (& (mf.none))
+    false
     false
     rebase
     sources

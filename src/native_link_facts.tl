@@ -122,11 +122,15 @@
   [kind : (& NativeLinkKind)]) : bool
   (= (native-link-kind-tag (& fact.kind)) (native-link-kind-tag kind)))
 
+;; Whether `value` names a shared object, as `libx.so` and `libx.so.1` do.
+(define (native-link-shared-object? [value : (& str)]) : bool
+  (string.contains (str_cat.str-cat value ".") ".so."))
+
 ;; The rows of `facts` in `order` that link. A repeated library, search path or
 ;; archive links once, at its first place, as does a raw argument repeated in
 ;; its scope: another scope's copy may be half of a pair. `--as-needed` holds
-;; for the inputs after it, so a switch of it always stays, and a library so
-;; far linked only as needed links again where it is not.
+;; for the inputs after it, so a switch of it always stays, and a library or
+;; shared object so far linked only as needed links again where it is not.
 (define (native-link-linked
   [facts : (& NativeLinkFacts)]
   [order : (& ints.Vec)]) : NativeLinkFacts
@@ -152,32 +156,34 @@
             ":"
             scope
             value)]
+        [new? : bool (not (value_set.contains-borrowed? (& seen) (& key)))]
+        [raw? : bool (native-link-kind? fact (& (RawArg)))]
+        [switch? : bool
+          (and
+            raw?
+            (string.eq
+              value
+              (if as-needed
+                "-Wl,--no-as-needed"
+                "-Wl,--as-needed")))]
         [again? : bool
-          (match (& fact.kind)
-            [(RawArg)
-              (string.eq
-                value
-                (if as-needed
-                  "-Wl,--no-as-needed"
-                  "-Wl,--as-needed"))]
-            [(Library)
-              (and
-                (not as-needed)
-                (value_set.contains-borrowed? (& optional) value))]
-            [_ false])]
-        (match (& fact.kind)
-          [(RawArg) (when again? (set! as-needed (not as-needed)))]
-          [(Library)
-            (cond
-              [again? (value_set.remove-borrowed! optional value)]
-              [(and
-                  as-needed
-                  (not (value_set.contains-borrowed? (& seen) (& key))))
-                (value_set.insert! optional (string.copy value))]
-              [else unit])]
-          [_ unit])
+          (or
+            switch?
+            (and
+              (not as-needed)
+              (value_set.contains-borrowed? (& optional) (& key))))]
+        (when switch? (set! as-needed (not as-needed)))
+        (when again? (value_set.remove-borrowed! optional (& key)))
         (when
-          (or again? (not (value_set.contains-borrowed? (& seen) (& key))))
+          (and
+            as-needed
+            new?
+            (or
+              (native-link-kind? fact (& (Library)))
+              (and raw? (native-link-shared-object? value))))
+          (value_set.insert! optional (string.copy (& key))))
+        (when
+          (or again? new?)
           (value_set.insert! seen key)
           (fact_vec.push-ref! (&mut out.rows) (clone-native-link-fact fact)))))
     out))
