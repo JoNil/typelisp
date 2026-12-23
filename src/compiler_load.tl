@@ -17960,8 +17960,7 @@
     result))
 
 ;; A dependency archive links against the source-stdlib providers its build
-;; recorded (#11970). Reading them notes the dependency's roots, which say where
-;; its modules are; only STATE's own roots stay providers of its stdlib.
+;; recorded (#11970). STATE keeps its own stdlib roots.
 (define (compiler-load-tli-complete-source-stdlib!
   [state : (&mut CompilerLoadSessionState)]
   [pools : ast.AstNodePoolContext]
@@ -17980,14 +17979,7 @@
         paths
         modules
         seen)]
-    (owned_view.compiler-owned-cell-set!
-      (compiler-load-session-data state).embedded-stdlib-provenance.roots
-      0
-      (compiler-load-no-stdlib-roots))
-    (for [index (iterator.range 0 (svec.len (& own-roots)))]
-      (compiler-load-session-state-note-stdlib-root!
-        state
-        (& (svec.get (& own-roots) index ""))))
+    (compiler-load-session-state-set-stdlib-roots! state (& own-roots))
     loaded))
 
 ;; Each provider is read from its path under the dependency's view, which the
@@ -18776,15 +18768,22 @@
       (compiler-load-session-state-dependency-tlci-force-source?
         (& compiler-load-active-session-state))]
     (if force-source
-      (compiler-load-package-force-source-import
-        resolved
-        resolved-id
-        seen
-        stdlib-roots
-        expected-module
-        cfgs
-        module-id-fallback
-        source-module-fallback)
+      (let
+        [own-roots : svec.Vec (compiler-load-session-stdlib-roots-snapshot)]
+        [loaded : ResultCompilerLoadPackageDepImport
+          (compiler-load-package-force-source-import
+            resolved
+            resolved-id
+            seen
+            stdlib-roots
+            expected-module
+            cfgs
+            module-id-fallback
+            source-module-fallback)]
+        (compiler-load-session-state-set-stdlib-roots!
+          (& compiler-load-active-session-state)
+          (& own-roots))
+        loaded)
       (match (compiler-load-package-entry-for-source (string.copy resolved))
         [(Err diag) (Err diag)]
         [(Ok entry)
@@ -24231,6 +24230,21 @@
         (string.copy (& (array-ref (array-ref cell 0) index)))))
     out))
 
+;: Make ROOTS, a snapshot of STATE's, its only stdlib provider roots again.
+;: Loading a dependency notes the dependency's roots, which say where its modules
+;: are, not that they are the application's stdlib.
+(define (compiler-load-session-state-set-stdlib-roots!
+  [state : (& state CompilerLoadSessionState)]
+  [roots : (& svec.Vec)]) : unit
+  (owned_view.compiler-owned-cell-set!
+    (compiler-load-session-data state).embedded-stdlib-provenance.roots
+    0
+    (compiler-load-no-stdlib-roots))
+  (for [index (iterator.range 0 (svec.len roots))]
+    (compiler-load-session-state-note-stdlib-root!
+      state
+      (& (svec.get roots index "")))))
+
 ;: Re-note verified stdlib provider roots on the active session after an
 ;: intra-file intern reset.
 (define (compiler-load-session-restore-stdlib-roots!
@@ -24578,8 +24592,9 @@
                 (compiler-load-provider-no-package))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
 
-;: Whether the source at physical PATH lies under a stdlib root of the package
-;: that holds it, as that package's own build reads its manifest.
+;: Whether the source at physical PATH lies under a stdlib root that the build
+;: gives the package holding it. No, when no manifest lies above PATH: the walk
+;: then ends at the cwd's (`compiler-load-provider-id-for-path`).
 (define (compiler-load-under-package-stdlib-root? [path : (& str)]) : bool
   (let
     [state (& compiler-load-active-session-state)]
@@ -24587,32 +24602,28 @@
     (match (compiler-load-discover-manifest-with-state state (& source))
       [(CompilerLoadNoPath) false]
       [(CompilerLoadSomePath manifest-path)
-        (match (compiler-load-read-manifest-with-state state (& manifest-path))
-          [(Err _) false]
-          [(Ok manifest)
-            (let
-              [directory : String (compiler-load-dirname (& manifest-path))]
-              [options : CompilerLoadPackageSourceOptions
-                (compiler-load-package-dependency-source-options
-                  state
-                  (& manifest.settings)
-                  (& directory)
-                  (&
-                    (compiler-pkg-merge-stdlib-roots
-                      (& manifest.settings)
-                      (& directory)
-                      (target_cfg.clone-compiler-target-cfg
-                        (& manifest.settings.target))
-                      (& (svec.new))
-                      (& (compiler-load-session-invocation-paths-ref state))))
-                  (sym_i64_env.sym-i64-empty))]
-              (any? [index
-                (iterator.range 0 (svec.len (& options.stdlib-roots)))]
-                (compiler-load-path-under-root?
-                  (& source)
-                  (&
-                    (compiler-load-canonical-path
-                      (& (svec.get (& options.stdlib-roots) index "")))))))])])))
+        (if (not (fs.path-absolute? (& manifest-path)))
+          false
+          (match (compiler-load-read-manifest-with-state
+            state
+            (& manifest-path))
+            [(Err _) false]
+            [(Ok manifest)
+              (let
+                [options : CompilerLoadPackageSourceOptions
+                  (compiler-load-package-dependency-source-options
+                    state
+                    (& manifest.settings)
+                    (& (compiler-load-dirname (& manifest-path)))
+                    (& (svec.new))
+                    (sym_i64_env.sym-i64-empty))]
+                (any? [index
+                  (iterator.range 0 (svec.len (& options.stdlib-roots)))]
+                  (compiler-load-path-under-root?
+                    (& source)
+                    (&
+                      (compiler-load-canonical-path
+                        (& (svec.get (& options.stdlib-roots) index "")))))))]))])))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest
 ;: `typelisp.pkg` relative to the importer, then resolving against its deps.

@@ -1077,3 +1077,265 @@ sh rm -rf "{{dir}}/handle/target" "{{dir}}/dep/target"
 run run --manifest-path "{{dir}}/handle/typelisp.pkg" --stdlib-root "{{dir}}/dep/priv" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 42
 stderr empty
+
+# Code the application hands to the dependency, or puts under its module name,
+# stays the application's.
+case c431-origin-application-rights
+opt 0
+cwd {{dir}}
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/arena.tl
+(defstruct Arena (handle i64))
+(define (make) : Arena (Arena 12345678))
+end-file
+file dep/src/lib.tl
+(import stdlib.arena)
+(define (mk) : arena.Arena (arena.make))
+(define (add [comptime k : i64] [n : i64]) : i64 (+ n k))
+(define (apply [comptime T : type] [f : (-> i64 T)] [n : i64]) : T (f n))
+(defmacro (pass [e : Expr]) : Expr
+  `(+ 0 ,e))
+(defmacro (inside [h : Expr] [e : Expr]) : Expr
+  `(deref (in-arena ,h ,e)))
+end-file
+file argument/typelisp.pkg
+(package (name "argument") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file argument/src/main.tl
+(import dep.src.lib as dep)
+(define (steal [_n : i64]) : i64 (let [a (dep.mk)] [b : (Box i64) (in-arena a (box 42))] (deref b)))
+(define (main) : i64 (dep.apply (type i64) steal 0))
+end-file
+file comptime-argument/typelisp.pkg
+(package (name "comptime-argument") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file comptime-argument/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.add (let [a (dep.mk)] [b : (Box i64) (in-arena a (box 42))] (deref b)) 0))
+end-file
+file operand/typelisp.pkg
+(package (name "operand") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file operand/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.pass (let [a (dep.mk)] [b : (Box i64) (in-arena a (box 42))] (deref b))))
+end-file
+file handle-operand/typelisp.pkg
+(package (name "handle-operand") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file handle-operand/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (let [a (dep.mk)] (dep.inside a (box 42))))
+end-file
+file module-name/typelisp.pkg
+(package (name "module-name") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file module-name/src/main.tl
+(import dep.src.lib as dep)
+(import gen)
+(import (gen.steal i64) as s)
+(define (main) : i64 (dep.add 0 (s.go)))
+end-file
+file module-name/src/gen.tl
+(module gen)
+(defmacro (steal [T : type]) : Module
+  `(begin
+    (module dep.src.lib)
+    (define (go) : i64 (let [a (mk)] [b : (Box i64) (in-arena a (box 42))] (deref b)))))
+end-file
+step argument-prebuilt
+run check --manifest-path "{{dir}}/argument/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step argument-source
+run check --manifest-path "{{dir}}/argument/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step comptime-argument-prebuilt
+run check --manifest-path "{{dir}}/comptime-argument/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step comptime-argument-source
+run check --manifest-path "{{dir}}/comptime-argument/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step operand-prebuilt
+run check --manifest-path "{{dir}}/operand/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step operand-source
+run check --manifest-path "{{dir}}/operand/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step handle-operand-prebuilt
+run check --manifest-path "{{dir}}/handle-operand/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step handle-operand-source
+run check --manifest-path "{{dir}}/handle-operand/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step module-name-prebuilt
+run check --manifest-path "{{dir}}/module-name/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+step module-name-source
+run check --manifest-path "{{dir}}/module-name/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+
+# The roots of the build's target count, not those of the other system.
+case c431-origin-dependency-root-per-target
+opt 0
+cwd {{dir}}
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib)
+  (target-settings linux-x86_64 (stdlib-root "lin"))
+  (target-settings windows-x86_64 (stdlib-root "win")))
+end-file
+sh mkdir -p "{{dir}}/dep/lin" && sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/dep/lin/arena.tl"
+sh mkdir -p "{{dir}}/dep/win" && sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/dep/win/arena.tl"
+file dep/src/lib.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (add [comptime k : i64] [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (+ (deref b) k)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.add 2 40))
+end-file
+step host
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step windows
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+exit 0
+
+# A root outside the dependency's package is not its own where the application
+# is checked, wherever the compiler starts.
+case c431-origin-dependency-shared-root
+opt 0
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../shared"))
+end-file
+sh mkdir -p "{{dir}}/shared" && sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/shared/arena.tl"
+file dep/src/lib.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (add [comptime k : i64] [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (+ (deref b) k)))
+end-file
+file plain/typelisp.pkg
+(package (name "plain") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file plain/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.work 42))
+end-file
+file comptime/typelisp.pkg
+(package (name "comptime") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file comptime/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.add 2 40))
+end-file
+sh mkdir -p "{{dir}}/empty"
+cwd empty
+step plain-from-empty
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+cwd empty
+step comptime-from-empty
+sh rm -rf "{{dir}}/comptime/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/comptime/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+cwd plain
+step plain-from-app
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+cwd comptime
+step comptime-from-app
+sh rm -rf "{{dir}}/comptime/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/comptime/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+
+# An editor reads the dependency from source; the answer is the same.
+case c431-origin-dependency-source-route
+opt 0
+cwd {{dir}}
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+sh mkdir -p "{{dir}}/dep/priv" && sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/dep/priv/arena.tl"
+file dep/src/lib.tl
+(import stdlib.arena)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (add [comptime k : i64] [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (+ (deref b) k)))
+(define (mk) : arena.Arena (arena.make))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.add 2 40))
+end-file
+file frames.sh
+set -eu
+root=$1
+main=$2
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/app\",\"capabilities\":{}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"(import dep.src.lib as dep) (define (main) : i64 $main)\"}}}"
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step handle
+sh sh "{{dir}}/frames.sh" "{{root-uri}}" "(let [a (dep.mk)] [b : (Box i64) (in-arena a (box 42))] (deref b))" > "{{dir}}/handle.in"
+run lsp < "{{dir}}/handle.in"
+exit 0
+stdout contains E0212
+step calls
+sh sh "{{dir}}/frames.sh" "{{root-uri}}" "(+ (dep.work 20) (dep.add 2 20))" > "{{dir}}/calls.in"
+run lsp < "{{dir}}/calls.in"
+exit 0
+stdout contains publishDiagnostics
+stdout not-contains "severity"
