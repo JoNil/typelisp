@@ -14369,8 +14369,9 @@
 ;; allocation-layer rule the optimizer's load-CSE alias model already trusts
 ;; (`opt-load-entry-survives-store-location?`): an ELEMENT store -- a store
 ;; through an address derived from a data pointer that was itself LOADED out of
-;; a descriptor word -- writes array/string payload, and an element store can
-;; never name a global cell (the `GlobalField` arm of the same optimizer rule).
+;; a descriptor word -- writes array/string payload, and that is never the cell
+;; of a one-word global. A slice does not count: it can view an array in an
+;; inline global (#12722).
 ;;
 ;; Anything else that may write memory -- a field/unclassified `StorePtr`, a
 ;; `Store g`, `CopyBytes`, an `Alloc`, a call whose summary is not pure or
