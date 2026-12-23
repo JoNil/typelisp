@@ -4258,6 +4258,57 @@
           (load.clone-compiler-pkg-manifest manifest)
           (load.compiler-pkg-deps-from-list resolved.deps))))))
 
+;; Resolve again once the dependency worker is done: under its policy, and from
+;; the lock it wrote rather than the one MANIFEST was read with, so a branch or
+;; tag keeps the commit the worker built.
+(define (build-package-resolve-after-worker
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : ResultBuildManifest
+  (set!
+    paths.package-policy
+    (pkg_policy.package-policy-after-worker (& paths.package-policy)))
+  (set!
+    manifest.lock-input
+    (package_lock_core.package-edit-read-file
+      (build-package-lock-path
+        (load.compiler-load-dirname (string.copy (& manifest-path))))))
+  (build-package-resolve-manifest-deps
+    paths
+    manifest-path
+    (& manifest)
+    context
+    target))
+
+(define (build-package-fetched-deps
+  [paths : cli_option.CompilerInvocationPaths]
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : build_run_core.ResultSourceToolPackageDeps
+  (match (build-package-resolve-after-worker
+    (&mut paths)
+    (build-package-normalize-manifest-path manifest-path)
+    manifest
+    context
+    target)
+    [(Ok resolved) (Ok resolved.deps)]
+    [(Err failure)
+      (when
+        (events.machine?)
+        (build-package-print-failure failure)
+        (return
+          (Err (InvocationFailure "failed to build package dependencies"))))
+      (Err (Reported (build-package-render-failure failure)))]))
+
+(define (build-package-builder)
+  (:cold) : build_run_core.SourceToolPackageBuilder
+  (build_run_core.SourceToolPackageBuilder build-package-fetched-deps))
+
 (define (build-package-normalize-manifest-path [manifest-path : String])
   (:cold) : String
   (load.compiler-load-normalize-path manifest-path))

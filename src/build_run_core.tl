@@ -4070,6 +4070,25 @@
         (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
   1)
 
+;; The active dependencies of a package, each at the directory that holds it.
+(defenum ResultSourceToolPackageDeps
+  (:must-use)
+  (Ok load.CompilerPkgDeps)
+  (Err SourceToolDependencyWorkerFailure))
+
+;; What a package command needs of the builder: `fetched-deps` finds the
+;; checkouts the dependency worker fetched, as `build` does. The builder imports
+;; this module, so `main` hands it to each command.
+(defstruct SourceToolPackageBuilder
+  (fetched-deps
+    (->
+      cli_option.CompilerInvocationPaths
+      String
+      load.CompilerPkgManifest
+      package_dep_core.PackageDepContext
+      target_cfg.CompilerTargetCfg
+      ResultSourceToolPackageDeps)))
+
 ;; Whether a package consumer needs its dependency worker: to build active
 ;; dependencies, or, under `--locked`, `--frozen`, or `--update-lock`, to check
 ;; or maintain the lock when the package declares a remote dependency or has a
@@ -4094,6 +4113,39 @@
         (load.compiler-load-github-dependency-path? (& dep.path))
         (return true))))
   false)
+
+;; Build the active dependencies of MANIFEST in the worker, and return them.
+;; Inactive remote ones need no checkout, so they start no second resolution.
+(define (source-tool-build-package-deps!
+  [manifest-path : (& str)]
+  [target : target_cfg.CompilerTargetCfg]
+  [context : package_dep_core.PackageDepContext]
+  [options : (& cli_option.CliCompileOptions)]
+  [manifest : (& load.CompilerPkgManifest)]
+  [builder : (& SourceToolPackageBuilder)])
+  (:cold) : ResultSourceToolPackageDeps
+  (match (source-tool-build-package-deps-only!
+    manifest-path
+    (target_cfg.clone-compiler-target-cfg (& target))
+    (package_dep_core.clone-package-dep-context (& context))
+    options
+    manifest)
+    [(Err failure) (Err failure)]
+    [(Ok)
+      (let
+        [active : load.CompilerPkgDeps
+          (source-tool-package-deps-view
+            (& manifest.deps)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target)))]
+        (if (source-tool-declares-remote? (& active.ordered))
+          (builder.fetched-deps
+            (cli_option.clone-compiler-invocation-paths (& options.paths))
+            (string.copy manifest-path)
+            (load.clone-compiler-pkg-manifest manifest)
+            context
+            target)
+          (Ok active)))]))
 
 ;; Enter the session of a package graph and settle its one stdlib: the root
 ;; manifest, first in MANIFESTS, adds its stdlib roots for every package. When
