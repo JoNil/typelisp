@@ -1,0 +1,4 @@
+# A narrow ptr-offset offset is extended by its own signedness before it is scaled (#12587).
+# tests/spmd/simd.d/c439-narrow-ptr-offset.cases also runs the source at -Os.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+narrow_ptr_offset|all|0,1,2|tests/integration/narrow_ptr_offset.tl|42|-|-|stdlib/io.tl stdlib/string.tl|-

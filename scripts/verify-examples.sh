@@ -24,6 +24,7 @@ gate_require_compiler
 expected_exit() {
     case "$1" in
         arena_lifetimes) echo 42 ;;
+        buffered_io) echo 0 ;;
         calc) echo 14 ;;
         char_literals) echo 64 ;;
         cli_events) echo 1 ;;
@@ -44,6 +45,7 @@ expected_exit() {
 expected_stdout() {
     case "$1" in
         arena_lifetimes) printf '%s\n' 'arena lifetime score: 42' ;;
+        buffered_io) printf '%s\n' '1: first' '2: ' '3: last' ;;
         calc) printf '%s\n' 'calculator result: 14' ;;
         char_literals) printf '%s\n' 'character literal code sum: 64' ;;
         cli_events) printf '%s\n' 'target/libexample.a' ;;

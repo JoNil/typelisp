@@ -1,0 +1,237 @@
+# An executable's `main` returns `i64` or `unit`: the entry code passes no
+# storage for a result and reads only an exit code (#12620). Every executable
+# path reports any other return type, like a missing `main`, and writes no
+# code; every other path keeps accepting the same source.
+do none
+target -
+opt -
+
+file struct.tl
+(defstruct Big (a i64) (b i64) (c i64) (d i64) (e i64))
+(define (main) : Big (Big 1 2 3 4 5))
+end-file
+file string.tl
+; (define (main) : bool true)
+(define (main) (:cold)
+  ; the result
+  : String
+  "text")
+end-file
+file bool.tl
+(define (main) : bool true)
+end-file
+file newtype.tl
+(defstruct Code (value i64))
+(define (main) : Code (Code 5))
+end-file
+file never.tl
+(import stdlib.io)
+(define (main) : never (io.panic "stop"))
+end-file
+file both.tl
+(define (main [argc : i64]) : String "text")
+end-file
+file emit.tl
+(defmacro (emit-main [name : Expr]) : Decls
+  `(define (,name) : bool true))
+end-file
+file generated.tl
+(import emit)
+
+(emit.emit-main main)
+end-file
+file dispatch.tl
+(define (baseline) : bool true)
+(define (wide) : bool true)
+(defdispatch main
+  (scalar baseline)
+  (avx2 wide))
+end-file
+file good.tl
+(import bool)
+(define (main) : i64 (if (bool.main) 5 6))
+end-file
+file default.tl
+(define (main) unit)
+end-file
+file diverges.tl
+(import stdlib.io)
+(define (main) : i64 (io.panic "stop"))
+end-file
+file dispatched.tl
+(define (baseline) : i64 7)
+(define (wide) : i64 7)
+(defdispatch main
+  (scalar baseline)
+  (avx2 wide))
+end-file
+file tested.tl
+(import stdlib.test)
+(define (main) : bool true)
+(test sum
+  (test.assert-i64-eq (+ 40 2) 42 "sum"))
+end-file
+
+case entry-result-compile
+each linux-x86_64 windows-x86_64
+step compile
+run compile "{{work}}/struct.tl" --target {{each}} -o "{{dir}}/out.s"
+exit 1
+stdout empty
+stderr contains error[E0724]: executable `main` must return `i64` or `unit`
+stderr contains /struct.tl:2:18
+test ! -e "{{dir}}/out.s"
+step compile-optimized
+run compile "{{work}}/struct.tl" --target {{each}} --opt-level 2 -o "{{dir}}/out.s"
+exit 1
+stderr contains /struct.tl:2:18
+test ! -e "{{dir}}/out.s"
+step compile-source-stdlib
+run compile "{{work}}/string.tl" --target {{each}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out.s"
+exit 1
+stderr contains /string.tl:4:5
+test ! -e "{{dir}}/out.s"
+step compile-bool
+run compile "{{work}}/bool.tl" --target {{each}} --opt-level 2 -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0724]: executable `main` must return `i64` or `unit`
+stderr contains /bool.tl:1:18
+test ! -e "{{dir}}/out.s"
+step compile-newtype
+run compile "{{work}}/newtype.tl" --target {{each}} --opt-level 2 -o "{{dir}}/out.s"
+exit 1
+stderr contains /newtype.tl:2:18
+test ! -e "{{dir}}/out.s"
+step compile-never
+run compile "{{work}}/never.tl" --target {{each}} --opt-level 2 -o "{{dir}}/out.s"
+exit 1
+stderr contains /never.tl:2:18
+test ! -e "{{dir}}/out.s"
+step compile-both-faults
+run compile "{{work}}/both.tl" --target {{each}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0724]: executable `main` takes no parameters
+stderr not-contains must return
+stderr contains /both.tl:1:15
+test ! -e "{{dir}}/out.s"
+step compile-generated
+run compile "{{work}}/generated.tl" --target {{each}} -o "{{dir}}/out.s"
+exit 1
+stderr contains executable `main` must return `i64` or `unit`
+stderr contains /generated.tl:3:1
+test ! -e "{{dir}}/out.s"
+step compile-dispatch
+run compile "{{work}}/dispatch.tl" --target {{each}} -o "{{dir}}/out.s"
+exit 1
+stderr contains executable `main` must return `i64` or `unit`
+test ! -e "{{dir}}/out.s"
+step batch
+file -x rows.txt
+{{work}}/good.tl|{{dir}}/row1.s
+{{work}}/struct.tl|{{dir}}/row2.s
+{{work}}/good.tl|{{dir}}/row3.s
+end-file
+run compile --batch "{{dir}}/rows.txt" --target {{each}}
+exit nonzero
+stderr contains /struct.tl:2:18
+stderr contains compile: batch source failed: {{work}}/struct.tl
+test ! -e "{{dir}}/row2.s"
+step no-entry
+run compile "{{work}}/struct.tl" --target {{each}} --no-entry -o "{{dir}}/library.s"
+stderr empty
+test -s "{{dir}}/library.s"
+step check
+run check "{{work}}/struct.tl" --target {{each}}
+stderr empty
+stdout contains Type checking passed!
+
+case entry-result-windows-coff-plan
+each 0 2
+file -x rows.txt
+{{work}}/struct.tl|{{dir}}/row.obj|{{dir}}/row.s
+end-file
+file -x forced.txt
+{{work}}/string.tl|{{dir}}/row.obj|{{dir}}/row.s|force-assembly
+end-file
+run compile --batch "{{dir}}/rows.txt" --windows-coff-plan "{{dir}}/plan" --target windows-x86_64 --opt-level {{each}}
+exit nonzero
+stderr contains executable `main` must return `i64` or `unit`
+stderr contains /struct.tl:2:18
+test ! -e "{{dir}}/row.obj"
+step forced-assembly
+run compile --batch "{{dir}}/forced.txt" --windows-coff-plan "{{dir}}/plan" --target windows-x86_64 --opt-level {{each}}
+exit nonzero
+stderr contains /string.tl:4:5
+test ! -e "{{dir}}/row.s"
+
+case entry-result-host
+step build
+run build "{{work}}/struct.tl" -o "{{dir}}/app{{exe}}"
+exit 1
+stderr contains /struct.tl:2:18
+test ! -e "{{dir}}/app{{exe}}"
+step build-optimized
+run build "{{work}}/string.tl" --opt-level 2 -o "{{dir}}/app{{exe}}"
+exit 1
+stderr contains /string.tl:4:5
+test ! -e "{{dir}}/app{{exe}}"
+step run
+run run "{{work}}/bool.tl"
+exit 1
+stderr contains /bool.tl:1:18
+step imported-main
+run build "{{work}}/good.tl" -o "{{dir}}/good{{exe}}"
+stderr empty
+exec "{{dir}}/good{{exe}}"
+exit 5
+step default-result
+run run "{{work}}/default.tl"
+exit 0
+step dispatched-main
+run run "{{work}}/dispatched.tl"
+exit 7
+step diverging-main
+run run "{{work}}/diverges.tl"
+exit 134
+stderr contains stop
+step test
+run test "{{work}}/tested.tl"
+stderr contains 1 passed; 0 failed
+step lint
+run lint "{{work}}/tested.tl"
+stdout contains lint: 0 finding(s)
+if-host linux
+step c-runtime-entry
+run build "{{work}}/struct.tl" --link-lib c -o "{{dir}}/app"
+exit 1
+stderr contains /struct.tl:2:18
+test ! -e "{{dir}}/app"
+end-if
+
+case entry-result-package
+file typelisp.pkg
+(package
+  (name "entry_result")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/app.tl"))
+end-file
+file src/app.tl
+(define (main)
+  : bool
+  true)
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg"
+exit nonzero
+stderr contains executable `main` must return `i64` or `unit`
+stderr contains {{native-dir}}/src/app.tl:2:5
+test ! -e "{{dir}}/target/dev/entry_result{{exe}}"
+test ! -e "{{dir}}/target/dev/entry_result.s"
+step release
+run build --release --manifest-path "{{dir}}/typelisp.pkg"
+exit nonzero
+stderr contains {{native-dir}}/src/app.tl:2:5
+test ! -e "{{dir}}/target/release/entry_result{{exe}}"
+step check
+run check --manifest-path "{{dir}}/typelisp.pkg"
+stdout contains Type checking passed!

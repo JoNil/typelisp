@@ -1,0 +1,724 @@
+# The checker knows stdlib's spawn, join and sync operations by the module their
+# macro generates, which is all a dependency's `.tli` keeps of it. Only that
+# macro may declare such a module, so a package cannot publish a fake one
+# (#12644), and an instance a dependency made first keeps every check in the
+# application (#12647). Each program runs with the prebuilt and the source
+# stdlib, and with the dependency imported first and last.
+do none
+target -
+opt 0 2
+
+case c431-sealed-hand-written
+file plain/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file plain/src/fake.tl
+(module stdlib.thread.generated.i64)
+(defenum SpawnResult (Done i64))
+(define (zero) : i64 0)
+(define stash : (-> i64) zero)
+(define (spawn [task : (-> i64)]) : SpawnResult
+  (set! stash task)
+  (Done 0))
+(define (rerun) : i64 (stash))
+end-file
+file plain/src/main.tl
+(import stdlib.arena)
+(import src.fake as fake)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 77))]
+    [n : i64 (match (fake.spawn (lambda () : i64 (deref b))) [(fake.Done v) v])]
+    (arena.destroy-safe! a)
+    (with-arena s
+      (let [m : (Box i64) (box 55)] (+ n (fake.rerun))))))
+end-file
+file path/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file path/src/stdlib/thread/generated/i64.tl
+(module stdlib.thread.generated.i64)
+(defenum SpawnResult (Done i64))
+(define (zero) : i64 0)
+(define stash : (-> i64) zero)
+(define (spawn [task : (-> i64)]) : SpawnResult
+  (set! stash task)
+  (Done 0))
+(define (rerun) : i64 (stash))
+end-file
+file path/src/main.tl
+(import stdlib.arena)
+(import src.stdlib.thread.generated.i64 as fake)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 77))]
+    [n : i64 (match (fake.spawn (lambda () : i64 (deref b))) [(fake.Done v) v])]
+    (arena.destroy-safe! a)
+    (with-arena s
+      (let [m : (Box i64) (box 55)] (+ n (fake.rerun))))))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/fake.tl
+(module stdlib.thread.generated.i64)
+(defenum SpawnResult (Done i64))
+(define (zero) : i64 0)
+(define stash : (-> i64) zero)
+(define (spawn [task : (-> i64)]) : SpawnResult
+  (set! stash task)
+  (Done 0))
+(define (rerun) : i64 (stash))
+end-file
+file dep/src/lib.tl
+(import src.fake as fake) (define (n) : i64 (fake.rerun))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.arena)
+(import dep.src.fake as fake)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 77))]
+    [n : i64 (match (fake.spawn (lambda () : i64 (deref b))) [(fake.Done v) v])]
+    (arena.destroy-safe! a)
+    (with-arena s
+      (let [m : (Box i64) (box 55)] (+ n (fake.rerun))))))
+end-file
+step plain-check-prebuilt
+run check --manifest-path "{{dir}}/plain/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step plain-build-prebuilt
+run build --manifest-path "{{dir}}/plain/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step plain-test-prebuilt
+run test --manifest-path "{{dir}}/plain/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step plain-check-source
+run check --manifest-path "{{dir}}/plain/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step plain-build-source
+run build --manifest-path "{{dir}}/plain/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step plain-test-source
+run test --manifest-path "{{dir}}/plain/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step path-check-prebuilt
+run check --manifest-path "{{dir}}/path/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/stdlib/thread/generated/i64.tl:2:1
+step path-check-source
+run check --manifest-path "{{dir}}/path/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/stdlib/thread/generated/i64.tl:2:1
+step dep-build-prebuilt
+run build --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step dep-build-source
+run build --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+sh test ! -e "{{dir}}/dep/target/dev/dep.tli"
+step app-check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+step app-check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.thread/handle may declare module `stdlib.thread.generated.i64`
+stderr contains src/fake.tl:2:1
+
+case c431-sealed-dependency-instance
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.sync)
+(import stdlib.thread)
+(import (sync.channel (Box i64)) as c)
+(import (sync.mutex (Box i64)) as m)
+(import (thread.handle i64) as t)
+(define (start) : t.SpawnResult (t.spawn (lambda () : i64 5)))
+(define (fields) : i64 (+ (c.raw-field-count) (m.raw-field-count)))
+end-file
+file spawn-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file spawn-first/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 37))]
+    [r : i64
+      (match (t.spawn (lambda () : i64 (deref b)))
+        [(t.I64SpawnOk h) (t.join-value-or (t.join h) 1)]
+        [(t.I64SpawnErr _) 2])]
+    (arena.destroy-safe! a)
+    (match (dep.start)
+      [(t.I64SpawnOk h) (+ r (t.join-value-or (t.join h) 1))]
+      [(t.I64SpawnErr _) 3])))
+end-file
+file spawn-last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file spawn-last/src/main.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 37))]
+    [r : i64
+      (match (t.spawn (lambda () : i64 (deref b)))
+        [(t.I64SpawnOk h) (t.join-value-or (t.join h) 1)]
+        [(t.I64SpawnErr _) 2])]
+    (arena.destroy-safe! a)
+    (match (dep.start)
+      [(t.I64SpawnOk h) (+ r (t.join-value-or (t.join h) 1))]
+      [(t.I64SpawnErr _) 3])))
+end-file
+file race-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file race-first/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(define g : i64 3)
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (begin (set! g 6) g)))
+    [(t.I64SpawnOk h) (begin (set! g 9) (t.join-value-or (t.join h) 1))]
+    [(t.I64SpawnErr _) 2]))
+end-file
+file race-last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file race-last/src/main.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import dep.src.lib as dep)
+(define g : i64 3)
+(define (main) : i64
+  (match (t.spawn (lambda () : i64 (begin (set! g 6) g)))
+    [(t.I64SpawnOk h) (begin (set! g 9) (t.join-value-or (t.join h) 1))]
+    [(t.I64SpawnErr _) 2]))
+end-file
+file unjoined-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file unjoined-first/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 37))]
+    (match (t.spawn (lambda () : i64 (deref b)))
+      [(t.I64SpawnOk h)
+        (begin (arena.destroy-safe! a) (t.join-value-or (t.join h) 1))]
+      [(t.I64SpawnErr _) 2])))
+end-file
+file unjoined-last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file unjoined-last/src/main.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box 37))]
+    (match (t.spawn (lambda () : i64 (deref b)))
+      [(t.I64SpawnOk h)
+        (begin (arena.destroy-safe! a) (t.join-value-or (t.join h) 1))]
+      [(t.I64SpawnErr _) 2])))
+end-file
+file channel-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file channel-first/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.sync)
+(import (sync.channel (Box i64)) as c)
+(import (sync.mutex (Box i64)) as m)
+(define (put [ch : (& ch c.Channel)]) : i64
+  (with-arena s (match (c.send ch (box 77)) [(c.SendOk) 0] [_ 1])))
+(define (main) : i64
+  (match (c.create 1)
+    [(c.CreateErr _) 1]
+    [(c.CreateOk made)
+      (with ([ch made c.release])
+        (let [r : i64 (put (& ch))]
+          (with-arena s
+            (let [other : (Box i64) (box 55)]
+              (match (c.recv (& ch)) [(c.RecvOk b) (+ r (deref b))] [_ 3])))))]))
+end-file
+file channel-last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file channel-last/src/main.tl
+(import stdlib.arena)
+(import stdlib.sync)
+(import (sync.channel (Box i64)) as c)
+(import (sync.mutex (Box i64)) as m)
+(import dep.src.lib as dep)
+(define (put [ch : (& ch c.Channel)]) : i64
+  (with-arena s (match (c.send ch (box 77)) [(c.SendOk) 0] [_ 1])))
+(define (main) : i64
+  (match (c.create 1)
+    [(c.CreateErr _) 1]
+    [(c.CreateOk made)
+      (with ([ch made c.release])
+        (let [r : i64 (put (& ch))]
+          (with-arena s
+            (let [other : (Box i64) (box 55)]
+              (match (c.recv (& ch)) [(c.RecvOk b) (+ r (deref b))] [_ 3])))))]))
+end-file
+file mutex-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file mutex-first/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.arena)
+(import stdlib.sync)
+(import (sync.channel (Box i64)) as c)
+(import (sync.mutex (Box i64)) as m)
+(define (make) : m.CreateResult
+  (m.create (box 77)))
+(define (main) : i64
+  (match (make) [(m.CreateOk _) 1] [_ 2]))
+end-file
+file mutex-last/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file mutex-last/src/main.tl
+(import stdlib.arena)
+(import stdlib.sync)
+(import (sync.channel (Box i64)) as c)
+(import (sync.mutex (Box i64)) as m)
+(import dep.src.lib as dep)
+(define (make) : m.CreateResult
+  (m.create (box 77)))
+(define (main) : i64
+  (match (make) [(m.CreateOk _) 1] [_ 2]))
+end-file
+step spawn-first-run-prebuilt
+run run --manifest-path "{{dir}}/spawn-first/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step spawn-first-run-source
+run run --manifest-path "{{dir}}/spawn-first/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step spawn-last-run-prebuilt
+run run --manifest-path "{{dir}}/spawn-last/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step spawn-last-run-source
+run run --manifest-path "{{dir}}/spawn-last/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step race-first-check-prebuilt
+run check --manifest-path "{{dir}}/race-first/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: t.spawn task cannot write mutable global `g` without synchronization
+stderr contains src/main.tl:7:11
+step race-first-check-source
+run check --manifest-path "{{dir}}/race-first/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: t.spawn task cannot write mutable global `g` without synchronization
+stderr contains src/main.tl:7:11
+step unjoined-first-check-prebuilt
+run check --manifest-path "{{dir}}/unjoined-first/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `a`
+stderr contains src/main.tl:11:16
+step unjoined-first-check-source
+run check --manifest-path "{{dir}}/unjoined-first/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `a`
+stderr contains src/main.tl:11:16
+step channel-first-check-prebuilt
+run check --manifest-path "{{dir}}/channel-first/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:24
+step channel-first-check-source
+run check --manifest-path "{{dir}}/channel-first/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:24
+step mutex-first-check-prebuilt
+run check --manifest-path "{{dir}}/mutex-first/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:3
+step mutex-first-check-source
+run check --manifest-path "{{dir}}/mutex-first/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:3
+step race-last-check-prebuilt
+run check --manifest-path "{{dir}}/race-last/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: t.spawn task cannot write mutable global `g` without synchronization
+stderr contains src/main.tl:7:11
+step race-last-check-source
+run check --manifest-path "{{dir}}/race-last/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: t.spawn task cannot write mutable global `g` without synchronization
+stderr contains src/main.tl:7:11
+step unjoined-last-check-prebuilt
+run check --manifest-path "{{dir}}/unjoined-last/typelisp.pkg"
+exit 1
+stderr contains error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `a`
+stderr contains src/main.tl:11:16
+step unjoined-last-check-source
+run check --manifest-path "{{dir}}/unjoined-last/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `h` to be joined or released before invalidating `a`
+stderr contains src/main.tl:11:16
+step channel-last-check-prebuilt
+run check --manifest-path "{{dir}}/channel-last/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:24
+step channel-last-check-source
+run check --manifest-path "{{dir}}/channel-last/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:24
+step mutex-last-check-prebuilt
+run check --manifest-path "{{dir}}/mutex-last/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:3
+step mutex-last-check-source
+run check --manifest-path "{{dir}}/mutex-last/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation
+stderr contains src/main.tl:7:3
+
+# A copy of the stdlib, read through a `(stdlib-root ...)` or a `--stdlib-root`,
+# is the stdlib: its macros may declare the modules.
+case c431-sealed-stdlib-copy
+sh cp -R "{{root}}/stdlib" "{{dir}}/copy"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(define (work [n : i64]) : i64
+  (match (t.spawn (lambda () : i64 n))
+    [(t.I64SpawnOk h) (t.join-value-or (t.join h) 1)]
+    [(t.I64SpawnErr _) 2]))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../copy") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.work 42))
+end-file
+file one/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../copy"))
+end-file
+file one/src/main.tl
+(import stdlib.arena)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make-atomic)]
+    [b : (Box i64) (in-arena a (box n))]
+    [r : i64
+      (match (t.spawn (lambda () : i64 (deref b)))
+        [(t.I64SpawnOk h) (t.join-value-or (t.join h) 1)]
+        [(t.I64SpawnErr _) 2])]
+    (arena.destroy-safe! a)
+    r))
+(define (main) : i64 (work 42))
+end-file
+step copy-root
+run run --manifest-path "{{dir}}/one/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step copy-dependency
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+
+# #12626: the same for a generated vector module, whose IntoIter anyone may zero.
+case c431-sealed-vector-dependency
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(module stdlib.vector.generated.cursor)
+(defstruct IntoIter (n i64) (at (MutPtr i64) (:opaque)))
+(define cell : (Array i64 1) (array 7))
+(define (make) : IntoIter (IntoIter 1 (unsafe (ptr-addr-of (array-ref cell 0)))))
+(define (get [iter : (& IntoIter)]) : i64 (unsafe (ptr-read iter.at)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as fake)
+(define (main) : i64 (let [zeroed (make-array fake.IntoIter 1)] (fake.get (& (array-ref zeroed 0)))))
+end-file
+cwd .
+step dep-build-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run build --manifest-path "{{dir}}/dep/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+step dep-build-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run build --manifest-path "{{dir}}/dep/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+step app-run-prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+step app-run-source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: only the stdlib macro stdlib.vector/vector may declare module `stdlib.vector.generated.cursor`
+
+# An application uses what an ordinary dependency made with the stdlib's vector,
+# channel, mutex and thread macros as if it had made it itself (#12757). The
+# dependency's spawn keeps its checks.
+case c431-ordinary-dependency-generators
+opt 0
+file real/typelisp.pkg
+(package (name "real") (version "1") (kind lib))
+end-file
+file real/src/lib.tl
+(import stdlib.vector)
+(import stdlib.sync)
+(import stdlib.thread)
+(import stdlib.eq)
+(defstruct Tok (n i64) (m i64))
+(eq.gen Tok)
+(import (vector.vector Tok) as v)
+(import (sync.mutex i64) as m)
+(import (sync.channel i64) as c)
+(import (thread.handle i64) as h)
+(defstruct Holder (it v.IntoIter))
+(define (iter) : v.IntoIter (let [x (v.new)] (v.push-ref! (&mut x) (Tok 7 8)) (v.into-iterator x)))
+(define (holder) : Holder (Holder (iter)))
+(define (mutex) : m.Mutex (match (m.create 5) [(m.CreateOk x) x] [_ (mutex)]))
+(define (channel) : c.Channel (match (c.create 2) [(c.CreateOk x) x] [_ (channel)]))
+(define (use-mutex [_x : (& x m.Mutex)]) : i64 1)
+(define (use-channel [_x : (& x c.Channel)]) : i64 1)
+(define (zeroes [comptime n : i64]) : i64 (let [a (make-array Holder 1)] n))
+(define (finish [w : h.Handle]) : i64 (h.join-value-or (h.join w) 1))
+(defmacro (go [e : Expr]) : Expr `(h.spawn ,e))
+(defmacro (done [e : Expr]) : Expr `(h.join-value-or (h.join ,e) 1))
+(define (plain-three) : i64 (let [a (make-array Holder 1)] 3))
+(defmacro (three) : Expr `(plain-three))
+end-file
+file real2/typelisp.pkg
+(package (name "real2") (version "1") (kind lib))
+end-file
+file real2/src/lib.tl
+(import stdlib.vector)
+(import stdlib.eq)
+(defstruct Pair (a i64) (b i64))
+(eq.gen Pair)
+(import (vector.vector Pair) as v)
+(defstruct Holder (it v.IntoIter))
+end-file
+file ok-zero-real/typelisp.pkg
+(package (name "ok-zero-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-zero-real/src/main.tl
+(import real.src.lib as D) (define (main) : i64 (let [a (make-array D.Holder 1)] 0))
+end-file
+file ok-global-mutex-real/typelisp.pkg
+(package (name "ok-global-mutex-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-global-mutex-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(define g (D.mutex))
+(define (main) : i64 (match (ti.spawn (lambda () : i64 (D.use-mutex (& g)))) [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)] [(ti.I64SpawnErr _) 1]))
+end-file
+file ok-global-channel-real/typelisp.pkg
+(package (name "ok-global-channel-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-global-channel-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(define g (D.channel))
+(define (main) : i64 (match (ti.spawn (lambda () : i64 (D.use-channel (& g)))) [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)] [(ti.I64SpawnErr _) 1]))
+end-file
+file ok-atomic-real/typelisp.pkg
+(package (name "ok-atomic-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-atomic-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.arena)
+(define (main) : i64
+  (let [a : arena.Arena (arena.make-atomic)] [b : (Box i64) (in-arena a (box 77))]
+    [n : i64 (match (D.go (lambda () : i64 (deref b))) [(I64SpawnOk w) (D.done w)] [(I64SpawnErr _) 1])]
+    (arena.destroy-safe! a)
+    n))
+end-file
+file ok-comptime-real/typelisp.pkg
+(package (name "ok-comptime-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-comptime-real/src/main.tl
+(import real.src.lib as D) (define (main) : i64 (+ (D.zeroes 3) (D.three)))
+end-file
+file no-global-real/typelisp.pkg
+(package (name "no-global-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file no-global-real/src/main.tl
+(import real.src.lib as D)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(defstruct Raw (p (MutPtr i64)))
+(define g (Raw (unsafe (int->ptr 8 : (MutPtr i64)))))
+(define (look [_r : (& r Raw)]) : i64 1)
+(define (main) : i64 (match (ti.spawn (lambda () : i64 (look (& g)))) [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)] [(ti.I64SpawnErr _) 1]))
+end-file
+file no-capture-real/typelisp.pkg
+(package (name "no-capture-real") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file no-capture-real/src/main.tl
+(import real.src.lib as D)
+(define (main) : i64 (let [b : (Box i64) (box 77)] (match (D.go (lambda () : i64 (deref b))) [(I64SpawnOk w) (D.done w)] [(I64SpawnErr _) 1])))
+end-file
+file ok-two/typelisp.pkg
+(package (name "ok-two") (version "1") (kind bin) (dependencies (real "../real") (real2 "../real2")))
+end-file
+file ok-two/src/main.tl
+(import real.src.lib as D) (import real2.src.lib as E) (define (main) : i64 (let [a (make-array D.Holder 1)] [b (make-array E.Holder 1)] 0))
+end-file
+file ok-both/typelisp.pkg
+(package (name "ok-both") (version "1") (kind bin) (dependencies (real "../real")))
+end-file
+file ok-both/src/main.tl
+(import real.src.lib as D) (import stdlib.vector) (import (vector.vector i64) as w) (define (main) : i64 (let [a (make-array D.Holder 1)] [b (make-array w.IntoIter 1)] 0))
+end-file
+cwd .
+step ok-zero-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-zero-real/target"
+run check --manifest-path "{{dir}}/ok-zero-real/typelisp.pkg"
+exit 0
+step ok-zero-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-zero-real/target"
+run check --manifest-path "{{dir}}/ok-zero-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-global-mutex-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-mutex-real/target"
+run check --manifest-path "{{dir}}/ok-global-mutex-real/typelisp.pkg"
+exit 0
+step ok-global-mutex-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-mutex-real/target"
+run check --manifest-path "{{dir}}/ok-global-mutex-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-global-channel-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-channel-real/target"
+run check --manifest-path "{{dir}}/ok-global-channel-real/typelisp.pkg"
+exit 0
+step ok-global-channel-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-global-channel-real/target"
+run check --manifest-path "{{dir}}/ok-global-channel-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-atomic-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-atomic-real/target"
+run check --manifest-path "{{dir}}/ok-atomic-real/typelisp.pkg"
+exit 0
+step ok-atomic-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-atomic-real/target"
+run check --manifest-path "{{dir}}/ok-atomic-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-comptime-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-comptime-real/target"
+run check --manifest-path "{{dir}}/ok-comptime-real/typelisp.pkg"
+exit 0
+step ok-comptime-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-comptime-real/target"
+run check --manifest-path "{{dir}}/ok-comptime-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step no-global-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-global-real/target"
+run check --manifest-path "{{dir}}/no-global-real/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: ti.spawn task cannot access non-Sync global
+step no-global-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-global-real/target"
+run check --manifest-path "{{dir}}/no-global-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: ti.spawn task cannot access non-Sync global
+step no-capture-real-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-capture-real/target"
+run check --manifest-path "{{dir}}/no-capture-real/typelisp.pkg"
+exit 1
+stderr contains error[E0217]: typecheck: spawn cannot capture `b`
+step no-capture-real-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/no-capture-real/target"
+run check --manifest-path "{{dir}}/no-capture-real/typelisp.pkg" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0217]: typecheck: spawn cannot capture `b`
+step ok-two-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/real2/target" "{{dir}}/ok-two/target"
+run check --manifest-path "{{dir}}/ok-two/typelisp.pkg"
+exit 0
+step ok-two-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/real2/target" "{{dir}}/ok-two/target"
+run check --manifest-path "{{dir}}/ok-two/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+step ok-both-prebuilt
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-both/target"
+run check --manifest-path "{{dir}}/ok-both/typelisp.pkg"
+exit 0
+step ok-both-source
+sh rm -rf "{{dir}}/real/target" "{{dir}}/ok-both/target"
+run check --manifest-path "{{dir}}/ok-both/typelisp.pkg" --no-prebuilt-stdlib
+exit 0

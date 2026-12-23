@@ -107,6 +107,26 @@ SRC
     execute "$RUN/hydrated.exe"
 }
 
+# Reading stdin takes the stdin lock, whose imports the internal linker has to
+# know: with every host linker denied there is no fallback.
+check_stdin() {
+    cat > "$RUN/stdin.tl" <<'SRC'
+(import stdlib.byte_buf)
+(import stdlib.io)
+(define (main) : i64
+  (let
+    [total : i64 0]
+    (while (not (io.stdin-at-eof?))
+      (let
+        [line : byte_buf.ByteBuf (io.read-stdin-line)]
+        (set! total (+ (* total 10) (byte_buf.len (& line))))))
+    total))
+SRC
+    build stdin "$RUN/stdin.tl" --no-prebuilt-stdlib -o "$RUN/stdin.exe"
+    printf 'four\nto' > "$RUN/stdin.in"
+    execute "$RUN/stdin.exe" < "$RUN/stdin.in"
+}
+
 # Keep both generations ordered while overlapping them with the independent
 # jobs. Each package, binary and event stream has one writer.
 check_generations() (
@@ -137,6 +157,7 @@ bounded_pool_run_job() {
         case "$1" in
             main | again) build "$1" tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/$1.exe" ;;
             package) check_package ;;
+            stdin) check_stdin ;;
             debug-a | debug-b) check_debug "$1" ;;
             debug-o2) check_debug "$1" --opt-level 2 ;;
             debug-package)
@@ -162,7 +183,7 @@ if [ "$build_sysroot" = 1 ]; then
 elif [ -n "$sysroot" ]; then
     printf '%s\n' 'hydrated|512' >> "$PE_QUEUE"
 fi
-printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' \
+printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' 'stdin|256' \
     'debug-a|256' 'debug-b|256' 'debug-o2|256' 'debug-package|512' >> "$PE_QUEUE"
 bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
 bounded_pool_start "$RUN/pool" 4
@@ -522,6 +543,51 @@ grep -F 'Chained {' "$RUN/unwind.records" >/dev/null
 grep -F 'ExceptionHandler (0x1)' "$RUN/unwind.records" >/dev/null
 execute "$RUN/unwind.exe"
 cmp "$RUN/main.exe" "$RUN/again.exe"
+
+# Native libraries link in the order they are named (#7421, SPEC 4.6): the first
+# that defines a symbol supplies it, as in lld-link's link of the same inputs. A
+# later library's member that defines it again is a duplicate, which the
+# internal linker leaves to the host linker. A compiled `.res` file named as the
+# first library never shifts the archive that the explanation or error names.
+ORDER="$RUN/order"
+mkdir -p "$ORDER"
+order_library() {
+    printf '%s' "$2" > "$ORDER/$1.c"
+    clang-cl --target=x86_64-pc-windows-msvc -nologo -c -O2 -GS- -Zl "$ORDER/$1.c" "-Fo$ORDER/$1.obj"
+    write_coff_archive "" "$ORDER" "$1.lib" "$1.obj"
+}
+order_library first 'int f(void) { return 42; }'
+order_library second 'int f(void) { return 7; }'
+order_library both 'int f(void) { return 42; } int g(void) { return 0; }'
+printf '%s\n' '(extern (f) : i32)' '(define (main) : i64 (cast (f) : i64))' > "$ORDER/f.tl"
+printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
+    '(define (main) : i64 (cast (+ (g) (f)) : i64))' > "$ORDER/fg.tl"
+{ printf '\0\0\0\0\040\0\0\0\377\377\0\0\377\377\0\0'; head -c 16 /dev/zero; } > "$ORDER/resource.lib"
+for libraries in 'first second' 'second first' 'both second'; do
+    winner=${libraries% *}
+    program=f
+    [ "$winner" != both ] || program=fg
+    build "order-$winner" "$ORDER/$program.tl" --no-prebuilt-stdlib --link-search "$ORDER" \
+        --link-lib resource --link-lib "$winner" --link-lib "${libraries#* }" \
+        --link-explain "$ORDER/$winner.txt" -o "$ORDER/$winner.exe"
+    grep -F "$winner.lib member" "$ORDER/$winner.txt" | grep -F 'for `f`: loaded' >/dev/null ||
+        { cat "$ORDER/$winner.txt" >&2; exit 1; }
+    [ "$winner" = second ] || execute "$ORDER/$winner.exe"
+done
+printf '    .globl _tl_start\n_tl_start:\n    jmp f\n' > "$ORDER/start.s"
+"$TL" assemble "$ORDER/start.s" -o "$ORDER/start.obj" --target windows-x86_64
+lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no \
+    "$ORDER/start.obj" "$ORDER/second.lib" "$ORDER/first.lib" "-out:$ORDER/lld.exe" "-map:$ORDER/lld.map"
+grep -F 'second.obj' "$ORDER/lld.map" >/dev/null
+if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$ORDER/fg.tl" --target windows-x86_64 \
+    --no-prebuilt-stdlib --link-search "$ORDER" --link-lib resource --link-lib second --link-lib both \
+    -o "$ORDER/duplicate.exe" 2> "$ORDER/duplicate.log"; then
+    echo 'A symbol two native libraries define linked.' >&2
+    exit 1
+fi
+for text in 'duplicate symbol: "f"' 'first defined in second.lib member 2, again in both.lib member 2'; do
+    grep -F "$text" "$ORDER/duplicate.log" >/dev/null || { cat "$ORDER/duplicate.log" >&2; exit 1; }
+done
 
 # Windows resources merge with no resource compiler, converter or manifest
 # tool in the link. llvm-rc compiles the `.res` inputs; the fixture object

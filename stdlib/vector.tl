@@ -162,7 +162,10 @@
       (if (type-cleanup-owning? T)
         (type-cleanup-function T)
         "")]
-    [cleanup-function-expr : Expr (expr-var cleanup-function)]
+    [cleanup-function-expr : Expr
+      (if cleanup-owning
+        (expr-var cleanup-function)
+        `unit)]
     ;; Classify whether `T` is shallowly Copy so `get` can use a zero-overhead
     ;; safe read for Copy types and explicit deep cloning (or omission in core
     ;; mode when uncloneable) for move-only types, preventing `&Vec -> T`
@@ -472,10 +475,6 @@
                   (set! v.state.live (__tl_make-array bool 0))
                   (cleanup-vec v)
                   (IntoIter state-ptr))))
-            ;; Logical state for future generated observers such as Debug. The
-            ;; count exposes no T storage; an observer that is generated inside
-            ;; this module must still read the opaque state and check `live`
-            ;; before touching a remaining slot.
             (define (into-remaining-len [iter : (& iter IntoIter)]) : i64
               (if (unsafe
                 (into-iter-state-null? iter.state))
@@ -485,6 +484,27 @@
                     (unsafe
                       (ptr-read iter.state))]
                   (- state.len state.index))))
+            ;; The elements left to yield, for Debug; every one is still live.
+            (define (into-view [iter : (& iter IntoIter)]) : (& iter (Slice ,T))
+              (let
+                [empty : (__tl_dyn-array IntoIterState)
+                  (__tl_make-array
+                    IntoIterState
+                    (if (= (into-remaining-len iter) 0)
+                      1
+                      0))]
+                [state-ptr : (MutPtr IntoIterState)
+                  (if (= (array-length empty) 0)
+                    iter.state
+                    (unsafe
+                      (__tl_array-data empty)))]
+                [rest : (& iter IntoIterState)
+                  (unsafe
+                    (ptr-read
+                      (ptr-cast
+                        (ptr-addr-of state-ptr)
+                        : (Ptr (& iter IntoIterState)))))]
+                (slice-view (& rest.slots) rest.index (- rest.len rest.index))))
             (define (into-next [iter : (&mut state IntoIter)]) : IntoNext
               (if (unsafe
                 (into-iter-state-null? iter.state))
@@ -516,9 +536,11 @@
           (module ,module-name)
           ;; Only constructed elements enter storage. The liveness bitmap is the
           ;; single source of truth for cleanup after consuming extraction.
+          ;; Opaque, as is `Vec.state`: code that could write a liveness bit or
+          ;; a slot could take one element twice (#12562).
           (defstruct SlotState
-            (slots (__tl_dyn-array ,T))
-            (live (__tl_dyn-array bool)))
+            (slots (__tl_dyn-array ,T) (:opaque))
+            (live (__tl_dyn-array bool) (:opaque)))
           (define (cleanup-slot-state [state : SlotState]) : unit
             (let
               [index : i64 0]
@@ -535,19 +557,17 @@
                       (set! index (+ index 1)))))
                 unit)))
           ;; `spare` owns the unused words that follow the last element, so growth
-          ;; is geometric although `slots` never spans an unconstructed `T`. The
-          ;; fields are public, but a dynamic array is move-only and safe code
-          ;; cannot make one over bytes it does not own: whoever holds `spare`
-          ;; owns its words. A push therefore trusts no recorded capacity. It
-          ;; takes words from `spare` only when they start where `slots` ends,
-          ;; and otherwise, such as after a field was replaced, copies the
+          ;; is geometric although `slots` never spans an unconstructed `T`. A
+          ;; push trusts no recorded capacity: it takes words from `spare` only
+          ;; when they start where `slots` ends, and otherwise copies the
           ;; elements to a new block. `push-slot!` never lets the two overlap.
+          ;; The helpers that write them are unsafe, as the arrays are opaque.
           (defstruct Vec
             (:cleanup cleanup-vec)
-            (state SlotState (:cleanup cleanup-slot-state))
+            (state SlotState (:cleanup cleanup-slot-state) (:opaque))
             (len i64)
             (capacity i64)
-            (spare (__tl_dyn-array u64)))
+            (spare (__tl_dyn-array u64) (:opaque)))
           (defstruct Block
             (slots (__tl_dyn-array ,T))
             (spare (__tl_dyn-array u64)))
@@ -572,90 +592,94 @@
               (ptr->int (ptr-offset (int->ptr (cast 0 : u64) : (Ptr ,T)) count))))
           (define (slot-words [count : i64]) : i64
             (cast (/ (+ (slot-bytes count) 7) 8) : i64))
-          (define (push-slot! [v : (&mut v Vec)] [value : ,T]) : unit
-            (let
-              [count : i64 (array-length v.state.slots)]
-              [used : i64 (slot-words count)]
-              [need : i64 (- (slot-words (+ count 1)) used)]
-              [free : i64 (array-length v.spare)]
-              [data : u64
-                (unsafe
-                  (ptr->int (__tl_array-data v.state.slots)))]
-              (begin
-                (if (if (if (> count 0)
-                  (>= free need)
-                  false)
-                  (=
-                    (unsafe
-                      (ptr->int (__tl_array-data v.spare)))
-                    (+ data (cast (* used 8) : u64)))
-                  false)
-                  unit
-                  (let
-                    [words : i64
-                      (slot-words
-                        (if (< count 1)
-                          2
-                          (+ count count)))]
-                    [block : (__tl_dyn-array u64) (__tl_make-array u64 words)]
-                    (begin
+          (unsafe
+            (define (push-slot! [v : (&mut v Vec)] [value : ,T]) : unit
+              (let
+                [count : i64 (array-length v.state.slots)]
+                [used : i64 (slot-words count)]
+                [need : i64 (- (slot-words (+ count 1)) used)]
+                [free : i64 (array-length v.spare)]
+                [data : u64
+                  (unsafe
+                    (ptr->int (__tl_array-data v.state.slots)))]
+                (begin
+                  (if (if (if (> count 0)
+                    (>= free need)
+                    false)
+                    (=
                       (unsafe
-                        (stdlib.vector.vector-copy-bytes!
-                          (ptr-cast (__tl_array-data block) : (MutPtr u8))
-                          (ptr-cast (__tl_array-data v.state.slots) : (Ptr u8))
-                          (cast (slot-bytes count) : i64)))
-                      (set!
-                        data
+                        (ptr->int (__tl_array-data v.spare)))
+                      (+ data (cast (* used 8) : u64)))
+                    false)
+                    unit
+                    (let
+                      [words : i64
+                        (slot-words
+                          (if (< count 1)
+                            2
+                            (+ count count)))]
+                      [block : (__tl_dyn-array u64) (__tl_make-array u64 words)]
+                      (begin
                         (unsafe
-                          (ptr->int (__tl_array-data block))))
-                      (set! free (- words used))
-                      ;; The region checker sees the allocation reach `v` here.
-                      (set! v.spare block))))
-                (let
-                  [next : Block
-                    (unsafe
-                      (split-block
-                        data
-                        (+ count 1)
-                        (+ data (cast (* (+ used need) 8) : u64))
-                        (- free need)))]
-                  ;; The replaced descriptor's elements live on in the new one,
-                  ;; so it is dropped without cleanup.
-                  [_old : SlotState
-                    (SlotState
-                      (stdlib.vector.swap-place! v.state.slots next.slots)
-                      (__tl_make-array))]
-                  (begin
-                    (set! v.spare next.spare)
-                    (unsafe
-                      (ptr-write!
-                        (ptr-offset (__tl_array-data v.state.slots) count)
-                        value)))))))
+                          (stdlib.vector.vector-copy-bytes!
+                            (ptr-cast (__tl_array-data block) : (MutPtr u8))
+                            (ptr-cast
+                              (__tl_array-data v.state.slots)
+                              : (Ptr u8))
+                            (cast (slot-bytes count) : i64)))
+                        (set!
+                          data
+                          (unsafe
+                            (ptr->int (__tl_array-data block))))
+                        (set! free (- words used))
+                        ;; The region checker sees the allocation reach `v` here.
+                        (set! v.spare block))))
+                  (let
+                    [next : Block
+                      (unsafe
+                        (split-block
+                          data
+                          (+ count 1)
+                          (+ data (cast (* (+ used need) 8) : u64))
+                          (- free need)))]
+                    ;; The replaced descriptor's elements live on in the new one,
+                    ;; so it is dropped without cleanup.
+                    [_old : SlotState
+                      (SlotState
+                        (stdlib.vector.swap-place! v.state.slots next.slots)
+                        (__tl_make-array))]
+                    (begin
+                      (set! v.spare next.spare)
+                      (unsafe
+                        (ptr-write!
+                          (ptr-offset (__tl_array-data v.state.slots) count)
+                          value))))))))
           ;; Marks slot `index` live. Bitmap entries past the last slot are
           ;; false or, when forged, out of `slots`' bounds: no take reads them.
-          (define (push-live! [v : (&mut v Vec)] [index : i64]) : unit
-            (let
-              [old : i64 (array-length v.state.live)]
-              (begin
-                (if (< index old)
-                  unit
-                  (let
-                    [bigger : (__tl_dyn-array bool)
-                      (__tl_make-array
-                        bool
-                        (+
-                          index
-                          (if (< index 8)
-                            8
-                            index)))]
-                    (begin
-                      (unsafe
-                        (stdlib.vector.vector-copy-bytes!
-                          (ptr-cast (__tl_array-data bigger) : (MutPtr u8))
-                          (ptr-cast (__tl_array-data v.state.live) : (Ptr u8))
-                          old))
-                      (set! v.state.live bigger))))
-                (set! (array-ref v.state.live index) true))))
+          (unsafe
+            (define (push-live! [v : (&mut v Vec)] [index : i64]) : unit
+              (let
+                [old : i64 (array-length v.state.live)]
+                (begin
+                  (if (< index old)
+                    unit
+                    (let
+                      [bigger : (__tl_dyn-array bool)
+                        (__tl_make-array
+                          bool
+                          (+
+                            index
+                            (if (< index 8)
+                              8
+                              index)))]
+                      (begin
+                        (unsafe
+                          (stdlib.vector.vector-copy-bytes!
+                            (ptr-cast (__tl_array-data bigger) : (MutPtr u8))
+                            (ptr-cast (__tl_array-data v.state.live) : (Ptr u8))
+                            old))
+                        (set! v.state.live bigger))))
+                  (set! (array-ref v.state.live index) true)))))
           (define (slots [v : (& v Vec)]) : (& v (__tl_dyn-array ,T))
             (& v.state.slots))
           (define (len [v : (& v Vec)]) : i64
@@ -721,8 +745,10 @@
                     (stdlib.checked_size.add index 1)
                     (set! v.capacity next-capacity))
                   unit)
-                (push-slot! v value)
-                (push-live! v (- (array-length v.state.slots) 1))
+                (unsafe
+                  (push-slot! v value))
+                (unsafe
+                  (push-live! v (- (array-length v.state.slots) 1)))
                 (set! v.len (+ index 1)))))
           (define (push-owned [v : Vec] [value : ,T]) : Vec
             (begin
@@ -982,9 +1008,11 @@
                   ;; Consuming iteration owns the moved backing storage. The bitmap
                   ;; records which live-prefix slots still own values, so each Item
                   ;; can move exactly once through private `__tl_array-take!`.
+                  ;; The opaque fields keep safe code from restoring a cleared
+                  ;; bit and taking the slot again (#12562).
                   (defstruct ,into-iter-name
-                    (slots (__tl_dyn-array ,T))
-                    (live (__tl_dyn-array bool))
+                    (slots (__tl_dyn-array ,T) (:opaque))
+                    (live (__tl_dyn-array bool) (:opaque))
                     (len i64)
                     (index i64))
                   (defenum ,into-next-name
@@ -1057,6 +1085,23 @@
                       [live : (__tl_dyn-array bool) (into-live-slots len)]
                       [slots : (__tl_dyn-array ,T) v.slots]
                       (,into-iter-name slots live len 0)))
+                  ;; The elements left to yield, for Debug. `index` is public, so
+                  ;; a rewound one may reach slots already moved out: the view
+                  ;; starts after the last of them.
+                  (define (into-view [iter : (& iter ,into-iter-name)]) : (&
+                      iter
+                      (Slice ,T))
+                    (let
+                      [start : i64 iter.index]
+                      [scan : i64 iter.index]
+                      (begin
+                        (while (< scan iter.len)
+                          (begin
+                            (set! scan (+ scan 1))
+                            (if (array-ref iter.live (- scan 1))
+                              unit
+                              (set! start scan))))
+                        (slice-view (& iter.slots) start (- iter.len start)))))
                   (define (into-next [iter : (&mut state ,into-iter-name)]) : ,into-next-name
                     (let
                       [index : i64 iter.index]

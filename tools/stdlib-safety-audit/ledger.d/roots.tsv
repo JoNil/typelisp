@@ -165,6 +165,7 @@ call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function:stdlib.vector.generated.struct_0_11_LedgerToken/len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	extern:stdlib.vector/vector-copy-bytes!
@@ -313,6 +314,7 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-nu
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iterator	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-iterator	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-remaining-len	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-view	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	is-empty?	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	iterator	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	iterator-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -320,10 +322,10 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function	tools
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-owned	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-bytes	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-words	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -798,6 +800,17 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remainin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:if
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:ptr-read
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:-
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:=
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_array-data
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_make-array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:array-length
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-addr-of
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-read
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:slice-view
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	surface:<=
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	surface:+
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	surface:>=
@@ -831,6 +844,7 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	sur
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
@@ -2373,6 +2387,19 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:ptr->int
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:=
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:array-length
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	surface:<=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	surface:__tl_make-array
@@ -2643,6 +2670,7 @@ scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-nul
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iterator	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iterator
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut
@@ -2757,6 +2785,7 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	present
@@ -2929,6 +2958,7 @@ call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/cleanup-into-iter-state	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?
+call	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function:stdlib.vector.generated.struct_0_11_LedgerToken/len
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function:stdlib.vector.generated.struct_0_11_LedgerToken/with-capacity
 call	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	extern:stdlib.vector/vector-copy-bytes!
@@ -3077,6 +3107,7 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-nu
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iterator	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-iterator	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-remaining-len	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	into-view	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	is-empty?	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	iterator	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	iterator-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -3084,10 +3115,10 @@ decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/len	function	tools
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/next-mut	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	next-mut	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-live!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-owned	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
-decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
+decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	function	tools/stdlib-safety-audit/roots.tl	39	1	unsafe	stdlib.vector/vector	push-slot!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-bytes	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
 decl	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-words	function	tools/stdlib-safety-audit/roots.tl	39	1	ordinary	stdlib.vector/vector	slot-words	stdlib.vector:stdlib.vector/vector(type_struct_0_11_LedgerToken)
@@ -3562,6 +3593,17 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remainin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:if
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:ptr-read
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:unsafe
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:-
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:=
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_array-data
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_make-array
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:array-length
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-addr-of
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-cast
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-read
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:slice-view
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	surface:<=
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	surface:+
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/next	surface:>=
@@ -3595,6 +3637,7 @@ operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	sur
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:array-length
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:*
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:+
 operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	surface:-
@@ -5111,6 +5154,19 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:ptr->int
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:-
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:=
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:array-length
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr->int
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-addr-of
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-cast
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	surface:<=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/new	surface:__tl_make-array
@@ -5381,6 +5437,7 @@ scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-nul
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iterator	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iterator
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len
+scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?	function:stdlib.vector.generated.struct_0_11_LedgerToken/is-empty?
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator
 scc	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut	function:stdlib.vector.generated.struct_0_11_LedgerToken/iterator-mut
@@ -5495,6 +5552,7 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	present

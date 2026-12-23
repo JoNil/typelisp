@@ -337,7 +337,8 @@ shared: ret
       "COFF archive indexed")
     (libraries.push-ref!
       (&mut libs.files)
-      (pe.Library path (string.copy (& data))))
+      (pe.Library (string.copy (& path)) (string.copy (& data))))
+    (explain.file! (&mut g.explain) (& path))
     (test.assert-string-eq
       (&
         (status-text

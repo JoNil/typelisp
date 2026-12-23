@@ -3530,7 +3530,8 @@
         (operand-var 10)
         4
         (compiler_ir_types.compiler-ir-switch-case-seq2 (Case 0 70) (Case 1 71))
-        72)]
+        72
+        (compiler_ir_types.ir-type-pack (I64)))]
     [(= index 54)
       (TotalEnumSwitch
         (operand-var 10)
@@ -3662,7 +3663,7 @@
     [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch _ _ _) 47]
     [(compiler_ir_types.CompilerIrInstr.Return _) 48]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) 52]
-    [(compiler_ir_types.CompilerIrInstr.Switch _ _ _ _) 53]
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ _ _ _) 53]
     [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) 54]
     [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) 16]
     [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) 55]
@@ -3724,7 +3725,7 @@
     [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Return _) true]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) true]
-    [(compiler_ir_types.CompilerIrInstr.Switch _ _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) true]
     [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) true]
@@ -4591,7 +4592,8 @@
         (compiler_ir_types.compiler-ir-switch-case-seq2
           (Case 1 (compiler_ir_types.compiler-ir-label "one"))
           (Case 2 (compiler_ir_types.compiler-ir-label "two")))
-        (compiler_ir_types.compiler-ir-label "default"))
+        (compiler_ir_types.compiler-ir-label "default")
+        (compiler_ir_types.ir-type-pack (I64)))
       ControlFlow)
     (compiler-ir-effect-is? (Return (Some (I64 0))) ControlFlow)))
 
@@ -4953,10 +4955,15 @@
         (Case 4 (compiler_ir_types.compiler-ir-label "four"))
         (Case 5 (compiler_ir_types.compiler-ir-label "five")))]
     [instr : compiler_ir_types.CompilerIrInstr
-      (Switch (Var 9) 4 cases (compiler_ir_types.compiler-ir-label "other"))]
+      (Switch
+        (Var 9)
+        4
+        cases
+        (compiler_ir_types.compiler-ir-label "other")
+        (compiler_ir_types.ir-type-pack (I64)))]
     (compiler-ir-renders-as?
       instr
-      "  switch %9 base 4 [4:four, 5:five] default other")))
+      "  switch %9 base 4 [4:four, 5:five] default other : i64")))
 
 ;; Span entries are flat records: an array slot holds exactly the fields, with
 ;; no outer variant tag (a function entry 32 bytes, an instruction entry 48).
@@ -5755,8 +5762,9 @@
             (I64 0)
             0
             (compiler_ir_types.clone-compiler-ir-switch-case-seq (& cases))
-            (compiler_ir_types.compiler-ir-label "default")))
-          [(Switch _ _ cloned-cases _) cloned-cases]
+            (compiler_ir_types.compiler-ir-label "default")
+            (compiler_ir_types.ir-type-pack (I64))))
+          [(Switch _ _ cloned-cases _ _) cloned-cases]
           [_ (compiler-ir-switch-case-seq-empty)])]
       (and
         (= (compiler_ir_types.compiler-ir-switch-case-seq-count cases) 2)
@@ -6540,7 +6548,7 @@
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
     [(VectorBinOp p) p.dst]
     [(VectorUnOp p) p.dst]
@@ -6829,7 +6837,8 @@
           v0
           0
           (compiler-ir-switch-case-seq-empty)
-          lbl)
+          lbl
+          (compiler_ir_types.ir-type-pack (I64)))
         -1
         -777)
       (compiler-ir-smoke-dst-or-check

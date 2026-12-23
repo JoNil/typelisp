@@ -529,12 +529,12 @@ verify_shape() {
         } else {
             # --- GCM + GHASH + Secret primitives ---
             add_spec(K "tree_bang", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, K "wipe_chunks_bang", is_win ? "__chkstk" : "")
-            add_spec(G "construct_key", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "construct_key_operation," K "tree_bang", "")
             add_spec(G "seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal_operation," K "tree_bang", "")
             if (is_opt1) {
                 add_spec(A "close_raw_key", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, S "close_fixed", "")
                 add_spec(A "encrypt_composed_128_bang", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
                 add_spec(G "close", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "close_128," S "close_fixed", "")
+                add_spec(G "construct_key", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "construct_key_operation," K "tree_bang", "")
                 add_spec(G "construct_key_operation", 3, 0, -1, 0, 0, 0, 0, "none", 0, 0,
                     A "check_fixed," A "close_128," A "close_raw_key," A "construct_128," A "encrypt_composed_128_bang," S "close_fixed," S "fixed_zero", "")
                 add_spec(G "counter_bang", 4, 2, -1, 0, 0, 1, 0, "str", 1, 1, "", "@abort:oob,@abort:shift")
@@ -574,8 +574,10 @@ verify_shape() {
                 }
             } else {
                 add_spec(G "close", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, S "storage_close", "")
-                add_spec(G "construct_key_operation", 7, 0, -1, 0, 0, 0, 0, "none", 0, 0,
-                    A "check_fixed," A "encrypt_checked_bang," A "expand_bang," S "bytes_set_length_bang," S "fixed_zero," S "next_generation," S "storage_close," S "storage_live_question," S "storage_new", "")
+                # construct_key_operation is inlined here; audit_function also
+                # requires every return of the merged body to follow the scrub.
+                add_spec(G "construct_key", 7, 0, -1, 0, 0, 0, 0, "none", 0, 0,
+                    A "check_fixed," A "encrypt_checked_bang," A "expand_bang," K "tree_bang," S "bytes_set_length_bang," S "fixed_zero," S "next_generation," S "storage_close," S "storage_live_question," S "storage_new", "")
                 add_spec(G "gctr_bang", 13, 6, -1, 0, 0, 1, 0, "str", 16, 4,
                     A "encrypt_checked_bang,tl_abort_string", "@abort:shift,@abort:oob")
                 # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
@@ -801,7 +803,7 @@ verify_shape() {
                             in_open_tag_win, open_tag_cmp16, open_tag_back, open_tag_early_jcc,
                             seen_lbl, open_tag_lbl, calls_seen, call_seq, call_n,
                             allowed, req_arr, opt_arr, n, i, c, status, A, G, H, S, K, B,
-                            is_open_opt2) {
+                            is_open_opt2, is_ctor_opt2, scrubbed, bare_exits, exits, jumps) {
         A = "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_"
         G = "_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_"
         H = "_tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_"
@@ -810,6 +812,10 @@ verify_shape() {
         B = "_tl_stdlib_byte_buf_stdlib_byte_buf_"
 
         is_open_opt2 = (family == "gcm" && opt == "2" && ((target == "linux-x86_64" && sym == "gcm_audit_open") || (target == "windows-x86_64" && sym == "gcm_audit_open$typelisp")))
+
+        is_ctor_opt2 = (family == "gcm" && opt == "2" && sym == G "construct_key")
+        scrubbed = 0; bare_exits = 0; exits = 0
+        delete jumps
 
         path = work "/" sym ".resolved"
         jcc = 0; jmp_local = 0; back_br = 0; loops = 0; setcc = 0; cmov = 0
@@ -828,6 +834,7 @@ verify_shape() {
             if (line ~ /^[^[:space:]]+:$/) {
                 lbl = substr(line, 1, length(line) - 1)
                 seen_lbl[lbl] = 1
+                scrubbed = 0
                 if (in_open_tag_win) open_tag_lbl[lbl] = 1
                 continue
             }
@@ -842,6 +849,19 @@ verify_shape() {
                 sub(/[[:space:]]+$/, "", ops)
             } else {
                 ops = ""
+            }
+
+            # A return is scrubbed when tree_bang is the last call before it and
+            # no label lets another path in between. A tail jump is a return, and
+            # so is any jump that does not land on a label of this body.
+            if (op ~ /^(ret|jmp)q?$/ && ops !~ /^\./) {
+                exits++
+                if (!scrubbed || op !~ /^ret/) bare_exits++
+            } else if (op ~ /^(j[a-z]+|loop[a-z]*)$/) {
+                jumps[ops] = 1
+            }
+            if (op ~ /^(callq?|j[a-z]+|loop[a-z]*)$/) {
+                scrubbed = (op ~ /^call/ && ops !~ /^\*/ && norm_call(ops) == K "tree_bang")
             }
 
             if (op ~ /^jmpq?$/) {
@@ -1014,12 +1034,16 @@ verify_shape() {
         }
 
         # Mandatory wipe, loop-bound, and verify-before-decrypt ordering checks.
-        if (opt == "2" && (sym == A "construct_schedule" || sym == G "construct_key_operation")) {
+        if (opt == "2" && (sym == A "construct_schedule" || sym == G "construct_key")) {
             if (calls_seen[S "next_generation"] != 1) {
                 fail(sym ": expected exactly one direct next_generation call")
             }
             audit_constructor_generation(sym, S "next_generation")
             check_order(sym, call_seq, call_n, S "next_generation," S "storage_new," A "expand_bang")
+        }
+        for (lbl in jumps) if (!(lbl in seen_lbl)) bare_exits++
+        if (is_ctor_opt2 && (exits < 1 || bare_exits > 0)) {
+            fail(sym ": returns without a final stack scrub count=" bare_exits)
         }
         if (sym == A "cipher_bang") {
             check_order(sym, call_seq, call_n, A "sub_bytes_bang," A "squeeze_bang," S "wipe_words_bang," K "block_bang")
@@ -1294,12 +1318,6 @@ _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_close:
     .size _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_close, . - _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_close
     .globl _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key
 _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:
-    call _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation
-    call _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang
-    ret
-    .size _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key, . - _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key
-    .globl _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation
-_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation:
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
     leaq 512(%rsp), %rbp
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
@@ -1320,8 +1338,9 @@ _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation:
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_fixed_zero
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_live_question
+    call _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang
     ret
-    .size _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation, . - _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation
+    .size _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key, . - _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key
     .globl _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_gctr_bang
 _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_gctr_bang:
     leaq .L_tl_str_l28_874630466_516989515(%rip), %rdi
@@ -1847,14 +1866,14 @@ EOF
     sed "/call $gen$/d" "$work/aes.s" > "$work/m-gen-missing.s"
     expect_reject missing-generation-call aes "$work/m-gen-missing.s" "construct_schedule: missing required call target $gen"
     sed "s/call $gen$/call unverified_generation/" "$work/gcm.s" > "$work/m-gen-wrong.s"
-    expect_reject wrong-generation-call gcm "$work/m-gen-wrong.s" "construct_key_operation: unauthorized call target unverified_generation"
+    expect_reject wrong-generation-call gcm "$work/m-gen-wrong.s" "construct_key: unauthorized call target unverified_generation"
     awk -v gen="$gen" '$2 == gen && $1 == "call" { print } { print }' "$work/aes.s" > "$work/m-gen-extra-call.s"
     expect_reject repeated-generation-call aes "$work/m-gen-extra-call.s" "construct_schedule: expected exactly one direct next_generation call"
     awk '
-        /_construct_key_operation:$/ { print; print "    movq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %r8"; next }
+        /_construct_key:$/ { print; print "    movq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %r8"; next }
         { print }
     ' "$work/gcm.s" > "$work/m-gen-extra-access.s"
-    expect_reject direct-counter-access gcm "$work/m-gen-extra-access.s" "construct_key_operation: disallowed RIP-relative operand"
+    expect_reject direct-counter-access gcm "$work/m-gen-extra-access.s" "construct_key: disallowed RIP-relative operand"
     awk -v gen="$gen" '/_cipher_bang:$/ { print; print "    call " gen; next } { print }' "$work/aes.s" > "$work/m-gen-in-round.s"
     expect_reject generation-call-in-round aes "$work/m-gen-in-round.s" "cipher_bang: unauthorized call target $gen"
     sed "s/lock xaddq %rax, (%rdi)/addq %rax, (%rdi)/" "$work/aes.s" > "$work/m-gen-racy.s"
@@ -1867,12 +1886,27 @@ EOF
     sed 's/movq %rbx, %rsi$/movq $1, %rsi/' "$work/aes.s" > "$work/m-gen-arg.s"
     expect_reject generation-argument-clobbered aes "$work/m-gen-arg.s" "construct_schedule: generation ticket does not reach storage and the retained handle"
     sed 's/movq %r8, 16(%rbp)$/movq $1, 16(%rbp)/' "$work/gcm.s" > "$work/m-gen-handle.s"
-    expect_reject generation-handle-clobbered gcm "$work/m-gen-handle.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
-    sed '/_construct_key_operation:$/,/^\.L_gcm_ctor\.cont:/s/32(%rsp)/520(%rsp)/g' "$work/gcm.s" > "$work/m-gen-spill-overlap.s"
-    expect_reject generation-spill-overlaps-storage gcm "$work/m-gen-spill-overlap.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
+    expect_reject generation-handle-clobbered gcm "$work/m-gen-handle.s" "construct_key: generation ticket does not reach storage and the retained handle"
+    sed '/_construct_key:$/,/^\.L_gcm_ctor\.cont:/s/32(%rsp)/520(%rsp)/g' "$work/gcm.s" > "$work/m-gen-spill-overlap.s"
+    expect_reject generation-spill-overlaps-storage gcm "$work/m-gen-spill-overlap.s" "construct_key: generation ticket does not reach storage and the retained handle"
+
+    # The inlined constructor scrubs last on every path that returns.
+    scrub=_tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang
+    ctor='/_construct_key:$/,/\.size .*_construct_key,/'
+    sed "${ctor}{/call $scrub$/d;}" "$work/gcm.s" > "$work/m-ctor-no-scrub.s"
+    expect_reject missing-constructor-scrub gcm "$work/m-ctor-no-scrub.s" "construct_key: missing required call target $scrub"
+    sed "${ctor}s/^\.L_gcm_ctor\.cont:$/&\n    jne .L_gcm_ctor.live\n    ret\n.L_gcm_ctor.live:/" "$work/gcm.s" > "$work/m-ctor-early-ret.s"
+    expect_reject constructor-return-before-scrub gcm "$work/m-ctor-early-ret.s" "construct_key: returns without a final stack scrub count=1"
+    sed "${ctor}s/^    call $scrub$/    jne .L_gcm_ctor.out\n&\n.L_gcm_ctor.out:/" "$work/gcm.s" > "$work/m-ctor-skip-scrub.s"
+    expect_reject constructor-branch-around-scrub gcm "$work/m-ctor-skip-scrub.s" "construct_key: returns without a final stack scrub count=1"
+    sed "${ctor}s/^    call $scrub$/&\n    call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close/" "$work/gcm.s" > "$work/m-ctor-late-close.s"
+    expect_reject constructor-call-after-scrub gcm "$work/m-ctor-late-close.s" "construct_key: returns without a final stack scrub count=1"
+
+    sed "${ctor}s/^\.L_gcm_ctor\.cont:$/&\n    jne _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close/" "$work/gcm.s" > "$work/m-ctor-jcc-exit.s"
+    expect_reject constructor-conditional-tail-exit gcm "$work/m-ctor-jcc-exit.s" "construct_key: returns without a final stack scrub count=1"
 
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (8 positive/benign controls + 53 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (8 positive/benign controls + 58 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then

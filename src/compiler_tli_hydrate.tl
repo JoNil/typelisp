@@ -1243,6 +1243,8 @@
   (arena-call-set-base i64)
   ;; The slot of each projected record's `assumed-call-set`.
   (arena-assumed tli_i64_vec.Vec)
+  ;; Every projected record's `borrowed-calls`, as slots of the facts' sets.
+  (borrowed-calls tli_i64_vec.Vec)
   ;; Every projected record's `global-write-sets`, each symbol interned once,
   ;; and the slot of row 0 of the record being projected.
   (write-sets write_set_vec.Vec)
@@ -1278,6 +1280,7 @@
     (call_type_vec.new)
     (archive_symbols_vec.new)
     0
+    (tli_i64_vec.new)
     (tli_i64_vec.new)
     (write_set_vec.new)
     0))
@@ -2703,15 +2706,9 @@
             abi
             (intern.intern-id-from-renderable archive-sym-id)
             (tli-hydrate-link-inputs (& row.extern-link-inputs))
-            (+
-              (ast.ast-extern-metadata-flags
-                false
-                (string.eq (& archive-sym) (& row.name)))
-              ;; The library global has a runtime initializer, so a
-              ;; memory-class value is stored inline in its cell.
-              (if (and (not row.is-extern) (!= (bit-and row.flags 4) 0))
-                ast.ast-extern-metadata-flag-runtime-cell
-                0))
+            (ast.ast-extern-metadata-flags
+              false
+              (string.eq (& archive-sym) (& row.name)))
             (ast.AstImportedSpmdMetadata.No))]
         [decl : ast.AstDecl
           (tli-hydrate-wrap-unsafe
@@ -2969,7 +2966,16 @@
             (TliHydratedGlobalWrite
               (tli-hydrate-name (& (array-ref (deref set) k).symbol))
               (array-ref (deref set) k).flags)))
-        (write_set_vec.push-ref! (&mut facts.write-sets) out)))))
+        (write_set_vec.push-ref! (&mut facts.write-sets) out)))
+    (for [i (iterator.range 0 (array-length record.borrowed-calls))]
+      (let
+        [slot (array-ref record.borrowed-calls i)]
+        (tli_i64_vec.push-ref!
+          (&mut facts.borrowed-calls)
+          (cond
+            [(< slot 0) -1]
+            [(= (% i 2) 0) (+ facts.write-set-base slot)]
+            [else (+ facts.arena-call-set-base slot)]))))))
 
 (define (tli-demand-cleanup!
   [facts : (&mut TliHydratedFacts)]
@@ -3231,6 +3237,8 @@
   (directory codec.TliDirectory)
   (cfg-digest (Array u8 32))
   (cfg-names (__tl_dyn-array String))
+  ;; The stdlib roots a package was built with; an extra TLI has the session's.
+  (stdlib-roots tli_svec.Vec)
   (records (__tl_dyn-array tli.TliModuleRecord))
   (record-decoded (__tl_dyn-array bool))
   (owned-bytes-cell (__tl_dyn-array i64))
@@ -3238,6 +3246,11 @@
   (base-gid i64))
 
 (import (vector.vector TliMultiBundle core) as tli_bundle_vec)
+
+;; A stdlib module no catalog holds, and the bundle that imports it.
+(defstruct TliSourceStdlibImport
+  (module-name String)
+  (bundle i64))
 
 (defstruct TliMultiCatalog
   (root-arena i64)
@@ -3250,7 +3263,7 @@
   (states tli_i64_vec.Vec)
   (startup-order tli_i64_vec.Vec)
   (projected-cursor i64)
-  (pending-source-stdlib tli_svec.Vec)
+  (pending-source-stdlib (__tl_dyn-array TliSourceStdlibImport))
   (failed bool))
 
 (define (tli-hydrate-digest-zero? [digest : (& (Array u8 32))]) : bool
@@ -3273,7 +3286,7 @@
       (tli_i64_vec.new)
       (tli_i64_vec.new)
       0
-      (tli_svec.new)
+      (__tl_make-array TliSourceStdlibImport 0)
       false)))
 
 ;; The active cfg names a bundle was opened under, owned by the catalog arena.
@@ -3370,6 +3383,7 @@
             directory
             (deref cfg-digest)
             (tli-hydrate-cfg-names cfgs)
+            (tli_svec.new)
             records
             record-decoded
             owned-bytes-cell
@@ -3759,21 +3773,18 @@
 
 (define (tli-multi-push-pending-source-stdlib!
   [multi : (&mut TliMultiCatalog)]
-  [module-name : (& str)]) : unit
-  (let
-    [count : i64 (tli_svec.len (& multi.pending-source-stdlib))]
-    (for [i (iterator.range 0 count)]
-      (when
-        (string.eq
-          (& (array-ref multi.pending-source-stdlib.slots i))
-          module-name)
-        (return unit)))
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle multi.root-arena))
-      (tli_svec.push-ref!
-        (&mut multi.pending-source-stdlib)
-        (string.copy module-name)))))
+  [module-name : (& str)]
+  [bundle : i64]) : unit
+  (for [item (& multi.pending-source-stdlib)]
+    (when
+      (and (= item.bundle bundle) (string.eq (& item.module-name) module-name))
+      (return unit)))
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle multi.root-arena))
+    (__tl_array-push!
+      multi.pending-source-stdlib
+      (TliSourceStdlibImport (string.copy module-name) bundle))))
 
 (define (tli-multi-catalog-hydrate-gid!
   [multi : (&mut TliMultiCatalog)]
@@ -3922,12 +3933,10 @@
                     (not multi.has-stdlib-bundle)
                     (tli-hydrate-digest-zero? (& imp-sha))))
                   (begin
-                    ;; A package records the source providers it read (#11970).
-                    (when
-                      (string.eq
-                        (& (array-ref multi.bundles.slots b-idx).package-root)
-                        "")
-                      (tli-multi-push-pending-source-stdlib! multi (& imp-name)))
+                    (tli-multi-push-pending-source-stdlib!
+                      multi
+                      (& imp-name)
+                      b-idx)
                     (+= (array-ref next-edge.slots top) 1))
                   (return
                     (tli-catalog-fail!

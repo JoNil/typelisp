@@ -64,7 +64,7 @@ duplicate rows.
 | E0401 | package | cannot read package manifest | manifest loader | `compiler-load-capture-manifest-input`; command discovery in build, run, clean and config show; `compiler-load-package-entry-manifest-missing` | detailed |
 | E0402 | package | malformed package manifest | manifest loader | `compiler-load-manifest-source-error-diagnostic` and `compiler-load-manifest-form-error` | detailed |
 | E0403 | package | invalid package manifest | manifest loader | `compiler-load-manifest-setting-error`, `compiler-load-manifest-setting-expected`, `compiler-load-manifest-validation-diagnostic` | detailed |
-| E0404 | package | package dependency violates policy | package dependency graph | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`; the acquired-manifest guards in `build-package-resolve-manifest-deps` and `build-package-graph-add-node` | detailed |
+| E0404 | package | package dependency violates policy | package dependency graph | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`; the acquired-manifest guards in `build-package-resolve-manifest-deps` and `build-package-graph-add-node`; `compiler-pkg-dependency-stdlib-root-diagnostic` | detailed |
 | E0405 | package | invalid package dependency graph | package dependency graph | `build-parse-git-dependency`, `build-package-resolve-deps-with-lock`, `build-package-load-dep-node`, `build-package-emit-graph-nodes-parallel-loop` | detailed |
 | E0406 | package | invalid package lockfile | package lock | `build-load-package-lock` parse arm; `build-resolve-github-dependency-without-lock` when constructing a lock entry | detailed |
 | E0407 | package | package lock does not match manifest | package lock | `build-resolve-github-dependency` missing/stale arms; `build-package-lock-policy-check` graph comparison | detailed |
@@ -84,7 +84,7 @@ duplicate rows.
 | E0722 | backend | raw syscall requires Linux | target instruction emission | compiler-backend-emit-syscall | detailed |
 | E0723 | backend | raw thread creation in a shared object | Linux shared-object code model | compiler-backend-shared-object-thread-diagnostic for calls and symbol addresses | detailed |
 | E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |
-| E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-has-extern? and compiler-backend-pic-asm | detailed |
+| E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-extern and compiler-backend-pic-asm | detailed |
 | E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-lowered | detailed |
 | E0801 | link | undefined native symbol | static ELF symbol resolution | graph.check-defined! after static ELF boundary planning, reported by source-tool-static-link-error | detailed |
 | E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and COFF COMDAT/weak-alias selection in linker_coff_resolve_core, reported by source-tool-static-link-error | detailed |
@@ -224,7 +224,7 @@ operation failed. The construction site selects each code from that cause.
 | E0401 | `compiler-load-capture-manifest-input` read branch, `compiler-load-parse-manifest-source` hash branch and `compiler-load-package-entry-manifest-missing`; `compiler-load-missing-package-manifest-diagnostic` for implicit discovery in build, run, clean and config show |
 | E0402 | `compiler-load-manifest-source-error-diagnostic` for lexer/reader errors, including truncated forms; `compiler-load-manifest-form-error` for an invalid outer form |
 | E0403 | `compiler-load-manifest-setting-error` and `compiler-load-manifest-setting-expected` for fields, duplicates, values, and field help; `compiler-load-manifest-validation-diagnostic` for entry/kind inference failures |
-| E0404 | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`, `build-package-resolve-manifest-deps` and `build-package-graph-add-node` |
+| E0404 | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`, `build-package-resolve-manifest-deps`, `build-package-graph-add-node` and `compiler-pkg-dependency-stdlib-root-diagnostic` for a dependency that sets `stdlib-root` |
 | E0405 | `build-parse-git-dependency` normalized declaration checks, `build-package-resolve-deps-with-lock` inconsistent resolved aliases, `build-package-load-dep-node` binary supplier rejection, `build-package-emit-graph-nodes-parallel-loop` no-progress guard |
 | E0406 | `build-load-package-lock` parse/validation branch and `build-resolve-github-dependency-without-lock` lock-entry construction |
 | E0407 | `build-resolve-github-dependency` missing and stale locked entries; `build-package-lock-policy-check` compares the resolved graph with the whole lock |

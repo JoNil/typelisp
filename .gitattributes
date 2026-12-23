@@ -68,19 +68,22 @@ tests/fixtures/pe-resources/*.in binary
 tests/fixtures/native-link/*.in binary
 tests/fixtures/native-link/*.expected text eol=lf
 tests/fixtures/external-link-plan/*.expected text eol=lf
+tests/fixtures/native-link-lower/*.expected text eol=lf
 
 # Stack-residue mutation recipes are SHA256-pinned on both native hosts.
 tests/fixtures/crypto-aes/stack-residue-mutants.tsv text eol=lf
 tests/fixtures/crypto-aes/stack-residue-mutants.sha256 text eol=lf
 
-# Per-benchmark manifests, C provenance records, and PR instruction declarations stay LF.
+# Per-benchmark manifests and PR instruction declarations stay LF.
 perf/benchmarks/*.tsv text eol=lf
-perf/benchmarks/*.provenance.json text eol=lf
 perf/insn-exec-declarations/*.tsv text eol=lf
 
 # Format-conformance metadata is LF and runtime oracles compare raw bytes.
 tests/FORMAT_CONFORMANCE.md text eol=lf
 tests/cli/format-conformance.cases text eol=lf
+tests/cli/c428-library-main.cases text eol=lf
+tests/cli/c428-pic-entry.cases text eol=lf
+tests/cli/c428-test-main.cases text eol=lf
 tests/format_conformance/manifest.tsv text eol=lf
 tests/format_conformance/property/* text eol=lf
 tests/format_conformance/runtime/*.expected binary

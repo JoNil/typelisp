@@ -518,7 +518,7 @@
        left:
          jump join
        right:
-         switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3
+         switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3 : i64
        s0:
          jump join
        s1:
@@ -1316,6 +1316,72 @@
           3)
         (compiler-reg-call-hole-return?
           (ir.compiler-ir-instr-seq-borrow join 4))))))
+
+;; The phis of a swap (#12675): `%3` reads `%2` on the back edge and nothing else
+;; in the loop does, while the phi above it defines `%2` again. The read is part
+;; of `latch`'s exit, so both values need their register back after `call f`.
+;; `%6` crosses no call and keeps a caller-saved home.
+(cfg
+  test
+  (define (compiler-reg-call-hole-swap-function) : ir.CompilerIrFunction
+    (irt.func
+      "function @call_hole_swap(a=%0:i64, b=%1:i64) -> i64 vars 9 {
+       entry:
+         jump head
+       head:
+         %2 = phi [%3, latch], [%0, entry] : i64
+         %3 = phi [%2, latch], [%1, entry] : i64
+         %4 = phi [%7, latch], [0, entry] : i64
+         %5 = lt %4, 4 : i64
+         branch %5, arm, exit
+       arm:
+         %8 = call f() : i64
+         jump latch
+       latch:
+         %6 = mul %4, %4 : i64
+         %7 = add %4, %6 : i64
+         jump head
+       exit:
+         return %2
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-call-hole-swap-ok?) : bool
+    (and
+      (all? [var (iterator.range 2 4)]
+        (let
+          [arm : ir.CompilerIrInstrSeq
+            (compiler-reg-call-hole-test-block
+              (&
+                (compiler-reg-call-hole-test-rewrite
+                  (compiler-reg-call-hole-swap-function)
+                  (compiler-reg-call-hole-test-selection var)
+                  1))
+              2)]
+          (and
+            ;; store, call, reload, jump
+            (= (ir.compiler-ir-instr-seq-count arm) 4)
+            (compiler-reg-cold-call-test-mov?
+              (ir.compiler-ir-instr-seq-borrow arm 0)
+              9
+              var)
+            (compiler-reg-call-hole-call?
+              (ir.compiler-ir-instr-seq-borrow arm 1))
+            (compiler-reg-cold-call-test-mov?
+              (ir.compiler-ir-instr-seq-borrow arm 2)
+              var
+              9))))
+      (let
+        [func : ir.CompilerIrFunction (compiler-reg-call-hole-swap-function)]
+        [plan : reg.CompilerRegPlan
+          (compiler-reg-plan-function-scalar (& func))]
+        (match (reg.compiler-reg-assignment-lookup
+          (reg.compiler-reg-plan-assignments (& plan))
+          6)
+          [(Some (Register home))
+            (not (reg.compiler-reg-call-hole-callee-saved-reg? Linux home))]
+          [_ false])))))
 
 ;; A redefinition of the value between two crossings takes the carrier's claim
 ;; away even though the two crossings sit in different blocks, so the second
@@ -3625,9 +3691,9 @@
       [blocks : ir.CompilerIrBlockList
         (irt.blocks
           "sw:
-           switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3
+           switch %0 base 3 [0:s0, 1:s1, 2:s2] default s3 : i64
          shared:
-           switch %0 base 2 [0:s0, 1:s3] default s3
+           switch %0 base 2 [0:s0, 1:s3] default s3 : i64
          br:
            branch %0, s0, s1")]
       [seq (live.compiler-live-ir-block-list-to-seq (& blocks))]
@@ -5402,7 +5468,7 @@
              %3 = phi [0, pre], [%6, latch] : i64
              %4 = add %2, %2 : i64
              %5 = add %4, %2 : i64
-             switch %3 base 2 [0:exit, 1:latch] default latch
+             switch %3 base 2 [0:exit, 1:latch] default latch : i64
            latch:
              %6 = add %3, %5 : i64
              jump header
@@ -10402,7 +10468,7 @@
   (irt.blocks
     "entry:
        bounds_check %0, 8 message \"ok\"
-       switch %0 base 1 [] default other
+       switch %0 base 1 [] default other : i64
        %1 = safe_mod %0, %1 : i64
        %1 = mod %0, 7 : i64"))
 
@@ -17488,6 +17554,7 @@
     (cfg test (compiler-reg-call-hole-rewrite-shape-ok?) true)
     (cfg test (compiler-reg-call-hole-cross-block-ok?) true)
     (cfg test (compiler-reg-call-hole-join-ok?) true)
+    (cfg test (compiler-reg-call-hole-swap-ok?) true)
     (cfg test (compiler-reg-call-hole-redef-ok?) true)
     (cfg test (compiler-reg-call-hole-flow-conservative-ok?) true)
     (cfg test (compiler-reg-call-hole-drop-ok?) true)
@@ -24347,13 +24414,13 @@
         (irt.func
           "function @wide_switch(x=%0:i64) -> i64 vars 2 {
            s0:
-             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:s3, 4:b0, 5:b1, 6:b2, 7:b3, 8:b4] default b5
+             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:s3, 4:b0, 5:b1, 6:b2, 7:b3, 8:b4] default b5 : i64
            s1:
-             switch %0 base 0 [0:s0, 1:s2, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b6
+             switch %0 base 0 [0:s0, 1:s2, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b6 : i64
            s2:
-             switch %0 base 0 [0:s0, 1:s1, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b7
+             switch %0 base 0 [0:s0, 1:s1, 2:s3, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b7 : i64
            s3:
-             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b8
+             switch %0 base 0 [0:s0, 1:s1, 2:s2, 3:b0, 4:b1, 5:b2, 6:b3, 7:b4, 8:b5] default b8 : i64
            b0:
              return 0
            b1:
@@ -24427,34 +24494,6 @@
                 (> nest.back-count 0)
                 order-ok?)
               "loop-nest fill-succ geometric growth preserves exact edge count and order"))]))
-    ;; 3. `compiler-reg-invariant-facts-build` u8/bool/uninit stability checks.
-    (let
-      [func : ir.CompilerIrFunction
-        (irt.func
-          "function @inv_stable(x=%0:i64) -> i64 vars 5 {
-           entry:
-             %1 = mov 1 : i64
-             %3 = mov 2 : i64
-             jump loop
-           loop:
-             %2 = phi [%1, entry], [%4, loop] : i64
-             %3 = add %2, 1 : i64
-             %4 = add %2, %3 : i64
-             branch %0, loop, exit
-           exit:
-             return %4
-           }")]
-      [facts : reg.CompilerRegInvariantFacts
-        (reg.compiler-reg-invariant-facts-build
-          (& func)
-          (compiler-reg-function-var-types func))]
-      (test.assert-true
-        (and
-          (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 1)))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 2))))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 3))))
-          (not (reg.compiler-reg-invariant-stable-base? (& facts) (& (Var 99)))))
-        "invariant-facts bool/uninit stable-base distinguishes single-def, phi, multi-def, and oob"))
     (test.assert-true
       (and
         (compiler-reg-test-dirty-interval-capacity-ok?

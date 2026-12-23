@@ -1,0 +1,6 @@
+path	required	advisory	reason
+tests/cli/c431-stdlib-origin.cases	stage2-c431-stdlib-origin	@corpus	Stdlib module origin cases.
+stdlib/arena.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases open this file as the root.
+stdlib/sync.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases open this file as the root.
+stdlib/thread.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases open this file as the root.
+tests/safety/stdlib_origin/string_alias_ok.tl	stage2-c431-stdlib-origin	@corpus	The stdlib module origin cases run this program.

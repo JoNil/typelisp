@@ -41,7 +41,7 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 767. 671 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 758. 662 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
@@ -993,10 +993,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.env/linux-entry-addr` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.env/linux-environ` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.env/linux-futex-wait` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.env/linux-futex-wake-all` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.env/linux-lock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
@@ -2154,6 +2150,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/stderr-write-line` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
+- `function:stdlib.io/stdin-hold!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
 - `function:stdlib.io/stdin-read-bytes` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/stdin-read-line` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
@@ -2245,6 +2243,12 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.io_core/io-file-states-ptr` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io_core/io-file-table-init!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io_core/io-linux-futex` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io_core/io-word-lock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io_core/io-word-unlock!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.json/char-code` (safe-wrapper, submitted). Applicability: G1.
 
@@ -4822,7 +4826,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
     [(Call _ name _ _) (compiler-ir-direct-call-effect-id name)]
     [(or (BoundsCheck _ _ _) (TailCall _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       ControlFlow]))
 ```
 
@@ -4851,7 +4855,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
          (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
          (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       None]))
 ```
@@ -4918,6 +4922,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "rotate_ssa") (Shared)]
       [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
       [(string.eq pass "induction") (Taint)]
+      [(string.eq pass "counted_version") (Taint)]
       [(string.eq pass "flag_exit") (Taint)]
       [(string.eq pass "fill_call") (Taint)]
       [(string.eq pass "copy_call") (Taint)]

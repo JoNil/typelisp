@@ -1036,6 +1036,7 @@
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
   (debug-types CompilerBackendDebugTypes)
+  (entry-span compiler_ir_types.CompilerMaybeSourceSpan)
   ;; Direct %rsp FPO operand cache (owned by lazy-table-arena, invalidated by slot-cache-epoch).
   (rsp-offset-cache-values (__tl_dyn-array String))
   (rsp-offset-cache-epochs (__tl_dyn-array i64))
@@ -1276,6 +1277,7 @@
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
         (CompilerBackendDebugTypes.None)
+        compiler_ir_types.CompilerMaybeSourceSpan.No
         (__tl_make-array String 0)
         (__tl_make-array i64 0)
         0))
@@ -1458,14 +1460,6 @@
       (deref (compiler-backend-state-ptr state)).startup-init-symbols
       symbols)))
 
-(define (compiler-backend-state-private-global?
-  [state : CompilerBackendState]
-  [id : i64]) : bool
-  (ci.intern-compat-state-generated-role-symbol?
-    (& (compiler-backend-state-intern state))
-    id
-    (ci.intern-generated-symbol-role-nullary-enum-object)))
-
 (define (compiler-backend-state-set-shared-object-code-model!
   [state : CompilerBackendState]
   [shared-object : bool]) : unit
@@ -1604,6 +1598,17 @@
       [data (compiler-backend-state-ptr state)]
       (set! (deref data).debug-formals formals)
       (set! (deref data).debug-types types))))
+
+;; Where the program's `main` breaks the entry rules, if lowering knows.
+(define (compiler-backend-state-set-entry-span!
+  [state : CompilerBackendState]
+  [span : compiler_ir_types.CompilerMaybeSourceSpan]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).entry-span span)))
+
+(define (compiler-backend-state-entry-span [state : CompilerBackendState]) : compiler_ir_types.CompilerMaybeSourceSpan
+  (unsafe
+    (deref (compiler-backend-state-view state)).entry-span))
 
 (define (compiler-backend-state-debug-types [state : CompilerBackendState]) : CompilerBackendDebugTypes
   (unsafe

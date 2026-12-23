@@ -203,6 +203,7 @@ decl	function:stdlib.vector.generated.i64/grow	function	stdlib/random.tl	33	1	or
 decl	function:stdlib.vector.generated.i64/into-iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-live-slots	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-live-slots	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-next	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-next	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	function:stdlib.vector.generated.i64/into-view	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-view	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/is-empty?	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	is-empty?	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator-mut	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator-mut	stdlib.vector:stdlib.vector/vector(type_i64)
@@ -369,6 +370,14 @@ operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 operation	function:stdlib.vector.generated.i64/into-next	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:+
+operation	function:stdlib.vector.generated.i64/into-view	surface:-
+operation	function:stdlib.vector.generated.i64/into-view	surface:<
+operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+operation	function:stdlib.vector.generated.i64/into-view	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+operation	function:stdlib.vector.generated.i64/into-view	surface:while
 operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 operation	function:stdlib.vector.generated.i64/last	surface:-
 operation	function:stdlib.vector.generated.i64/map-build-from	surface:+
@@ -437,7 +446,6 @@ reaches-operation	function:stdlib.random/bounded	surface:<=
 reaches-operation	function:stdlib.random/bounded	surface:=
 reaches-operation	function:stdlib.random/bounded	surface:>
 reaches-operation	function:stdlib.random/bounded	surface:if
-reaches-operation	function:stdlib.random/from-system	surface:!=
 reaches-operation	function:stdlib.random/from-system	surface:%
 reaches-operation	function:stdlib.random/from-system	surface:+
 reaches-operation	function:stdlib.random/from-system	surface:-
@@ -524,7 +532,6 @@ reaches-operation	function:stdlib.random/system-seed	surface:ptr-write!
 reaches-operation	function:stdlib.random/system-seed	surface:syscall
 reaches-operation	function:stdlib.random/system-seed	surface:try
 reaches-operation	function:stdlib.random/system-seed	surface:unsafe
-reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:!=
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:+
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:-
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:<
@@ -548,7 +555,6 @@ reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:strin
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-bounded-error	surface:while
-reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:!=
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:+
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:-
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:<
@@ -569,7 +575,6 @@ reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:string-l
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-bounded-ok	surface:while
-reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:!=
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:%
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:*
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:+
@@ -593,7 +598,6 @@ reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:strin
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-bounded-range	surface:while
-reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:!=
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:+
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:-
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:<
@@ -612,7 +616,6 @@ reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:string-lengt
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-i64-eq	surface:while
-reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:!=
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:+
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:-
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:<
@@ -635,7 +638,6 @@ reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:str
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-owned-string-eq	surface:while
-reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:!=
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:%
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:*
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:+
@@ -658,7 +660,6 @@ reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:s
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-sequence-from-one	surface:while
-reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:!=
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:+
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:-
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:<
@@ -678,7 +679,6 @@ reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:s
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-system-seed-error	surface:while
-reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:!=
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:+
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:-
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:<
@@ -698,7 +698,6 @@ reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:stri
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-system-seed-ok	surface:while
-reaches-operation	function:stdlib.random/test-assert-true	surface:!=
 reaches-operation	function:stdlib.random/test-assert-true	surface:+
 reaches-operation	function:stdlib.random/test-assert-true	surface:-
 reaches-operation	function:stdlib.random/test-assert-true	surface:<
@@ -717,7 +716,6 @@ reaches-operation	function:stdlib.random/test-assert-true	surface:string-length
 reaches-operation	function:stdlib.random/test-assert-true	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-true	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-true	surface:while
-reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:!=
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:+
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:-
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:<
@@ -741,7 +739,6 @@ reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:stri
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:syscall
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:unsafe
 reaches-operation	function:stdlib.random/test-assert-weighted-error	surface:while
-reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:!=
 reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:+
 reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:-
 reaches-operation	function:stdlib.random/test-assert-weighted-ok	surface:<
@@ -1065,6 +1062,14 @@ reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:+
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:-
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:<
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:-
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:<
@@ -1257,6 +1262,7 @@ scc	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i
 scc	function:stdlib.vector.generated.i64/into-iterator	function:stdlib.vector.generated.i64/into-iterator
 scc	function:stdlib.vector.generated.i64/into-live-slots	function:stdlib.vector.generated.i64/into-live-slots
 scc	function:stdlib.vector.generated.i64/into-next	function:stdlib.vector.generated.i64/into-next
+scc	function:stdlib.vector.generated.i64/into-view	function:stdlib.vector.generated.i64/into-view
 scc	function:stdlib.vector.generated.i64/is-empty?	function:stdlib.vector.generated.i64/is-empty?
 scc	function:stdlib.vector.generated.i64/iterator	function:stdlib.vector.generated.i64/iterator
 scc	function:stdlib.vector.generated.i64/iterator-mut	function:stdlib.vector.generated.i64/iterator-mut
@@ -1540,6 +1546,7 @@ decl	function:stdlib.vector.generated.i64/grow	function	stdlib/random.tl	33	1	or
 decl	function:stdlib.vector.generated.i64/into-iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-live-slots	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-live-slots	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-next	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-next	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	function:stdlib.vector.generated.i64/into-view	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-view	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/is-empty?	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	is-empty?	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator-mut	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator-mut	stdlib.vector:stdlib.vector/vector(type_i64)
@@ -1716,6 +1723,14 @@ operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 operation	function:stdlib.vector.generated.i64/into-next	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:+
+operation	function:stdlib.vector.generated.i64/into-view	surface:-
+operation	function:stdlib.vector.generated.i64/into-view	surface:<
+operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+operation	function:stdlib.vector.generated.i64/into-view	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+operation	function:stdlib.vector.generated.i64/into-view	surface:while
 operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 operation	function:stdlib.vector.generated.i64/last	surface:-
 operation	function:stdlib.vector.generated.i64/map-build-from	surface:+
@@ -2459,6 +2474,14 @@ reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:+
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:-
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:<
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:-
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:<
@@ -2656,6 +2679,7 @@ scc	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i
 scc	function:stdlib.vector.generated.i64/into-iterator	function:stdlib.vector.generated.i64/into-iterator
 scc	function:stdlib.vector.generated.i64/into-live-slots	function:stdlib.vector.generated.i64/into-live-slots
 scc	function:stdlib.vector.generated.i64/into-next	function:stdlib.vector.generated.i64/into-next
+scc	function:stdlib.vector.generated.i64/into-view	function:stdlib.vector.generated.i64/into-view
 scc	function:stdlib.vector.generated.i64/is-empty?	function:stdlib.vector.generated.i64/is-empty?
 scc	function:stdlib.vector.generated.i64/iterator	function:stdlib.vector.generated.i64/iterator
 scc	function:stdlib.vector.generated.i64/iterator-mut	function:stdlib.vector.generated.i64/iterator-mut

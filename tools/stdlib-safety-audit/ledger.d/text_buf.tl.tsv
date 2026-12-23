@@ -335,7 +335,6 @@ reaches-operation	function:stdlib.text_buf/append-buffer	surface:string-from-byt
 reaches-operation	function:stdlib.text_buf/append-buffer	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/append-buffer	surface:unsafe
 reaches-operation	function:stdlib.text_buf/append-buffer	surface:while
-reaches-operation	function:stdlib.text_buf/append-char	surface:!=
 reaches-operation	function:stdlib.text_buf/append-char	surface:*
 reaches-operation	function:stdlib.text_buf/append-char	surface:+
 reaches-operation	function:stdlib.text_buf/append-char	surface:-
@@ -396,7 +395,6 @@ reaches-operation	function:stdlib.text_buf/append-int	surface:string-length
 reaches-operation	function:stdlib.text_buf/append-int	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/append-int	surface:unsafe
 reaches-operation	function:stdlib.text_buf/append-int	surface:while
-reaches-operation	function:stdlib.text_buf/char-string	surface:!=
 reaches-operation	function:stdlib.text_buf/char-string	surface:+
 reaches-operation	function:stdlib.text_buf/char-string	surface:-
 reaches-operation	function:stdlib.text_buf/char-string	surface:<

@@ -409,10 +409,8 @@
   (gl-id-to-idx i64_map.Map)
   (ex-id-to-idx i64_map.Map)
   (fn-skip (__tl_dyn-array bool))
-  (gl-private (__tl_dyn-array bool))
   (gl-literal (__tl_dyn-array bool))
-  ;; The global's cell is its inline aggregate, so a body's read of it is the
-  ;; symbol's address.
+  ;; The global's cell is its inline aggregate.
   (gl-inline (__tl_dyn-array bool))
   (fn-link-syms (__tl_dyn-array String))
   (gl-link-syms (__tl_dyn-array String)))
@@ -493,16 +491,11 @@
     [sid : i64 (ir.compiler-ir-symbol-id sym-id)]
     (match (i64_map.get (& tables.gl-id-to-idx) sid)
       [(LookupFound gidx)
-        (if (array-ref tables.gl-private gidx)
-          (begin
-            (unless (array-ref tables.gl-literal gidx) (set! st.ok? false))
-            (ir.compiler-ir-symbol-text sym-id))
-          (begin
-            (unless
-              (i64_map.contains? (& st.ref-gls-seen) gidx)
-              (i64_map.insert-ref! (&mut st.ref-gls-seen) gidx 1)
-              (i64_vec.push-ref! (&mut st.ref-gls) gidx))
-            (string.copy (& (array-ref tables.gl-link-syms gidx)))))]
+        (unless
+          (i64_map.contains? (& st.ref-gls-seen) gidx)
+          (i64_map.insert-ref! (&mut st.ref-gls-seen) gidx 1)
+          (i64_vec.push-ref! (&mut st.ref-gls) gidx))
+        (string.copy (& (array-ref tables.gl-link-syms gidx)))]
       [(LookupMissing)
         (match (i64_map.get (& tables.fn-id-to-idx) sid)
           [(LookupFound fidx)
@@ -533,6 +526,9 @@
 
 ;; A consumer sees this library's cells through word-storage externs, so a
 ;; read of an inline cell travels as its address (the same value it has here).
+;; A literal global travels with its storage as a compact global, so its reads
+;; stay reads: one address operand would count as an escape and cost the whole
+;; consumer its facts about globals.
 (define (tli-ir-enc-inline-cell?
   [tables : (& TliIrEncodeTables)]
   [whole-externs : (& ir.CompilerIrExternSeq)]
@@ -540,7 +536,10 @@
   (let
     [sid : i64 (ir.compiler-ir-symbol-id sym-id)]
     (match (i64_map.get (& tables.gl-id-to-idx) sid)
-      [(LookupFound gidx) (array-ref tables.gl-inline gidx)]
+      [(LookupFound gidx)
+        (and
+          (array-ref tables.gl-inline gidx)
+          (not (array-ref tables.gl-literal gidx)))]
       [(LookupMissing)
         (match (i64_map.get (& tables.ex-id-to-idx) sid)
           [(LookupFound eidx)
@@ -885,7 +884,10 @@
         (tli-ir-enc-value! tables interns st whole-externs v)
         idx
         (tli-compact-type-from-ast pools interns ty))]
-    [(ir.CompilerIrInstr.Switch v def-lbl cases disc-bytes)
+    [(ir.CompilerIrInstr.Switch v def-lbl cases disc-bytes ty)
+      ;; The wire form has no index type: a decoded Switch dispatches on i64.
+      ;; Only the optimizer states another, after bodies are encoded.
+      (unless (ir.ir-type-i64-or-u64? ty) (set! st.ok? false))
       (let
         [n : i64 (ir.compiler-ir-switch-case-seq-count cases)]
         [out : (__tl_dyn-array tli.TliCompactSwitchCase)
@@ -1169,8 +1171,7 @@
   [whole-externs : (& ir.CompilerIrExternSeq)]
   [fn-skip : (& (__tl_dyn-array bool))]
   [fn-link-syms : (& (__tl_dyn-array String))]
-  [gl-link-syms : (& (__tl_dyn-array String))]
-  [gl-private : (& (__tl_dyn-array bool))]) : unit
+  [gl-link-syms : (& (__tl_dyn-array String))]) : unit
   (let
     [fn-count : i64 whole-functions.len]
     [gl-count : i64 whole-globals.len]
@@ -1191,7 +1192,6 @@
     [ex-id-to-idx : i64_map.Map (i64_map.with-capacity (* (+ ex-count 1) 2))]
     [fn-skip-copy : (__tl_dyn-array bool) (__tl_make-array bool fn-count)]
     [fn-links-copy : (__tl_dyn-array String) (__tl_make-array String fn-count)]
-    [gl-priv-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-lit-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-inline-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-links-copy : (__tl_dyn-array String) (__tl_make-array String gl-count)]
@@ -1227,7 +1227,6 @@
               (ir.compiler-ir-symbol-id ename)
               i))]))
     (for [i (iterator.range 0 gl-count)]
-      (set! (array-ref gl-priv-copy i) (array-ref (deref gl-private) i))
       (set!
         (array-ref gl-links-copy i)
         (string.copy (& (array-ref (deref gl-link-syms) i))))
@@ -1258,9 +1257,7 @@
                   (set! (array-ref gl-lit-copy i) true)
                   (let
                     [gsym : String
-                      (if (array-ref gl-priv-copy i)
-                        (ir.compiler-ir-symbol-text gl-name)
-                        (string.copy (& (array-ref gl-links-copy i))))]
+                      (string.copy (& (array-ref gl-links-copy i)))]
                     [gval : tli.TliCompactValue
                       (match gl-init
                         [(ir.CompilerIrValue.I64 n) (tli.TliCompactValue.I64 n)]
@@ -1298,7 +1295,6 @@
           gl-id-to-idx
           ex-id-to-idx
           fn-skip-copy
-          gl-priv-copy
           gl-lit-copy
           gl-inline-copy
           fn-links-copy
@@ -2230,7 +2226,8 @@
           (tli-compact-dec-value v)
           (tli-compact-dec-label def)
           (ir.compiler-ir-switch-case-seq-of slots n)
-          b))]
+          b
+          (ir.ir-type-pack (I64))))]
     [(tli.TliCompactInstr.TotalEnumSwitch v def cases b trap)
       (let
         [n : i64 (array-length cases)]
@@ -2331,13 +2328,19 @@
 (define (tli-compact-global-to-ir
   [pools : ast.AstNodePoolContext]
   [g : (& tli.TliCompactGlobal)]) : ir.CompilerIrGlobal
-  ;; Only never-written literal globals travel as compact globals, and a
-  ;; literal cell is one word.
-  (ir.CompilerIrGlobal.Global
-    (tli-compact-dec-symbol (& g.symbol))
-    (tli-compact-type-to-ast pools (& g.ty))
-    (tli-compact-dec-value (& g.init))
-    (ir.CompilerIrGlobalStorage.Word)))
+  ;; Only never-written literal globals travel as compact globals. Static data is
+  ;; its cell, which the backend aligns to at least 8, more than any element that
+  ;; static data can hold; every other literal is one word.
+  (let
+    [value : ir.CompilerIrValue (tli-compact-dec-value (& g.init))]
+    [size : i64 (ir.compiler-ir-static-value-size (& value))]
+    (ir.CompilerIrGlobal.Global
+      (tli-compact-dec-symbol (& g.symbol))
+      (tli-compact-type-to-ast pools (& g.ty))
+      value
+      (if (> size 0)
+        (ir.CompilerIrGlobalStorage.Inline size 8)
+        (ir.CompilerIrGlobalStorage.Word)))))
 
 ;; --- Consumer: O1/O2 compact_ir hydration into CompilerIrProgram ---
 (defstruct TliStartupInitDep
@@ -2426,6 +2429,13 @@
 (define (tli-compact-scan-wire-body-globals!
   [body : (& tli.TliCompactIrBody)]
   [gl-syms : (&mut str_map.Map)]) : unit
+  ;; The extern references name every public global of the body, also one in an
+  ;; instruction the operand walk below skips. Such a global must be found: its
+  ;; extern is a word cell, and only its compact global says it is inline.
+  (for [ref (& body.extern-refs)]
+    (match (& ref.ty)
+      [(tli.TliType.Func _ _) unit]
+      [_ (str_map.insert-ref! gl-syms (string.copy (& ref.symbol)) 1)]))
   (for [bi (iterator.range 0 (array-length body.blocks))]
     (let
       [icount : i64 (array-length (array-ref body.blocks bi).instrs)]
@@ -3301,6 +3311,9 @@
                 [added-gls : i64 0]
                 [added-exs : i64 0]
                 [body-ref-globals : str_map.Map (str_map.with-capacity 32)]
+                ;; Inline bytes of each injected global. Its definition stays in
+                ;; the archive, so the backend knows it by its extern alone.
+                [inline-cells : i64_map.Map (i64_map.with-capacity 16)]
                 (for [i (iterator.range 0 functions.len)]
                   (ir.compiler-ir-function-builder-push!
                     (&mut fn-builder)
@@ -3506,11 +3519,27 @@
                                         (& (array-ref cglobals gi).symbol))]
                                     (unless
                                       (i64_map.contains? (& defined-gls) gid)
-                                      (ir.compiler-ir-global-builder-push!
-                                        (&mut gl-builder)
-                                        (tli-compact-global-to-ir
-                                          pools
-                                          (& (array-ref cglobals gi))))
+                                      (let
+                                        [global : ir.CompilerIrGlobal
+                                          (tli-compact-global-to-ir
+                                            pools
+                                            (& (array-ref cglobals gi)))]
+                                        (match (& global)
+                                          [(ir.CompilerIrGlobal.Global
+                                              _
+                                              _
+                                              _
+                                              (ir.CompilerIrGlobalStorage.Inline
+                                                size
+                                                _))
+                                            (i64_map.insert-ref!
+                                              (&mut inline-cells)
+                                              gid
+                                              size)]
+                                          [_ unit])
+                                        (ir.compiler-ir-global-builder-push!
+                                          (&mut gl-builder)
+                                          global))
                                       (+= added-gls 1)
                                       (i64_map.insert-ref!
                                         (&mut defined-gls)
@@ -3592,6 +3621,11 @@
                             (i64_map.contains?
                               (& avail-names)
                               (ir.compiler-ir-symbol-id nid))]
+                          [inline-size : i64
+                            (i64_map.get-value-or
+                              (& inline-cells)
+                              (ir.compiler-ir-symbol-id nid)
+                              0)]
                           (ir.compiler-ir-extern-builder-push!
                             (&mut final-ex-builder)
                             (ir.CompilerIrExtern.Extern
@@ -3605,7 +3639,11 @@
                               prov
                               storage
                               avail?
-                              cell
+                              (if (> inline-size 0)
+                                (ir.CompilerIrGlobalStorage.Inline
+                                  inline-size
+                                  8)
+                                cell)
                               cold?)))]))
                   (let
                     [final-globals : ir.CompilerIrGlobalSeq
@@ -3702,9 +3740,15 @@
                                         [gw-ids : (__tl_dyn-array i64)
                                           (__tl_make-array i64 gw-len)]
                                         (for [wi (iterator.range 0 gw-len)]
-                                          (set!
-                                            (array-ref gw-ids wi)
-                                            (array-ref row.global-writes wi).symbol-id))
+                                          (let
+                                            [w (array-ref row.global-writes wi)]
+                                            (set!
+                                              (array-ref gw-ids wi)
+                                              (if (=
+                                                (cast w.flags : i64)
+                                                tli.tli-global-read-only)
+                                                -1
+                                                w.symbol-id))))
                                         (ext_sum_vec.push-ref!
                                           (&mut sum-vec)
                                           (opt.OptExternalFnSummary

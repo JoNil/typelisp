@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c431-generated-seal.cases	stage2-c431-generated-seal	@corpus	Generated collection seal across packages.

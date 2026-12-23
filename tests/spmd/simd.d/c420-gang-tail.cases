@@ -344,12 +344,42 @@ file c420_commit_bounds.tl
 (define (main) : i64 (c420_commit.run 20))
 end-file
 
+file c420_commit_broadcast.tl
+(define (add [s : (& (Slice i64))] [d : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i)
+      (+ (spmd-broadcast (array-ref d i) 0) (spmd-broadcast (array-ref s i) 0)))))
+(define (main) : i64
+  (let [s (make-array i64 1)] [d (make-array i64 32)]
+    (add (& s) (&mut d) 16)
+    0))
+end-file
+
 case c420-gang-tail-model
 source tests/spmd/c420_gang_tail.tl
 mode scalar sse2 avx2 avx512
 exit 42
 in stderr
 empty
+
+case c420-gang-tail-shuffle-self
+source tests/spmd/c420_gang_tail_shuffle_self.tl
+mode scalar avx2 avx512
+exit 42
+in stderr
+empty
+
+# SSE2 has no plan for a shuffle or a gather, and an overlapping loop that
+# observes the gang must not run one lane at a time (#12426).
+case c420-gang-tail-shuffle-self-sse2
+source tests/spmd/c420_gang_tail_shuffle_self.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order
+contains the overlapping read is here
 
 case c420-view8-trap
 source {{work}}/c420_view8.tl
@@ -472,10 +502,20 @@ empty
 
 case c420-alias-shuffle-inactive
 source {{work}}/c420_alias_shuffle.tl
-mode scalar sse2
+mode scalar
 exit 134
 in stderr
 contains array index out of bounds
+
+case c420-alias-shuffle-sse2
+source {{work}}/c420_alias_shuffle.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order
+contains the overlapping read is here
 
 case c420-gather-scalar-order
 source {{work}}/c420_gather_order.tl
@@ -594,14 +634,14 @@ contains array index out of bounds
 
 case c420-width-last-i32-5
 source {{work}}/c420_width_last_i32_5.tl
-mode scalar sse2
+mode scalar
 exit 5
 in stderr
 empty
 
 case c420-width-last-i32-5-trap
 source {{work}}/c420_width_last_i32_5.tl
-mode avx2 avx512
+mode sse2 avx2 avx512
 exit 134
 in stderr
 contains array index out of bounds
@@ -650,28 +690,28 @@ empty
 
 case c420-width-last-f32-5
 source {{work}}/c420_width_last_f32_5.tl
-mode avx2
+mode sse2 avx2
 exit 5
 in stderr
 empty
 
 case c420-width-last-f32-5-trap
 source {{work}}/c420_width_last_f32_5.tl
-mode scalar sse2 avx512
+mode scalar avx512
 exit 134
 in stderr
 contains array index out of bounds
 
 case c420-width-last-f32-16
 source {{work}}/c420_width_last_f32_16.tl
-mode avx2 avx512
+mode sse2 avx2 avx512
 exit 13
 in stderr
 empty
 
 case c420-width-last-f32-16-trap
 source {{work}}/c420_width_last_f32_16.tl
-mode scalar sse2
+mode scalar
 exit 134
 in stderr
 contains array index out of bounds
@@ -685,13 +725,43 @@ empty
 
 case c420-commit-shift
 source {{work}}/c420_commit_shift.tl
-mode scalar sse2 avx2 avx512
+mode scalar avx2 avx512
 exit 129
 in stderr
 contains shift count out of range
 
+case c420-commit-shift-sse2
+source {{work}}/c420_commit_shift.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order
+contains the overlapping read is here
+
 case c420-commit-bounds
 source {{work}}/c420_commit_bounds.tl
+mode scalar avx2 avx512
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-commit-bounds-sse2
+source {{work}}/c420_commit_bounds.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order
+contains the overlapping read is here
+
+# SSE2 also stores a staged gang before the next gang's first lane, which here
+# reads past the one-element source. No SSE2 plan has a shift, so all of its traps
+# are bounds traps and none can depend on what the first gang stored.
+case c420-commit-broadcast
+source {{work}}/c420_commit_broadcast.tl
 mode scalar sse2 avx2 avx512
 exit 134
 in stderr

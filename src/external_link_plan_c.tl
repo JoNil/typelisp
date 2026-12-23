@@ -128,7 +128,7 @@
             [(n.FileInput path)
               (match path.kind
                 [(n.ObjectFile)
-                  (plan.file! (&mut step) (& request.roots) path ordinal)]
+                  (plan.file! (&mut step) (& request.roots) path ordinal false)]
                 [_
                   (plan.reject
                     (plan.UnsupportedEvent)
@@ -200,7 +200,8 @@
       (plan.arg! (&mut step) "-o")
       (plan.arg! (&mut step) output)
       (let
-        [checked : plan.ExternalCheck (plan.file! (&mut step) roots source -1)]
+        [checked : plan.ExternalCheck
+          (plan.file! (&mut step) roots source -1 false)]
         (planned step checked)))))
 
 ;: Render one C-runtime link or archive, or a freestanding GNU/Linux archive. The request's single profile must

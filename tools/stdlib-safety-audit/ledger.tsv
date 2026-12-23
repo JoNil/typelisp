@@ -309,16 +309,14 @@ coverage	enum:stdlib.time/ResultTimeMs	unreviewed
 coverage	enum:stdlib.time/ResultTimeUnit	unreviewed
 coverage	enum:stdlib.time/TimeError	unreviewed
 coverage	extern:stdlib.checked_size/size-abort	unreviewed
-coverage	extern:stdlib.format/format-arena-current	unreviewed
-coverage	extern:stdlib.format/format-arena-destroy	unreviewed
-coverage	extern:stdlib.format/format-arena-make	unreviewed
-coverage	extern:stdlib.format/format-arena-set	unreviewed
 coverage	extern:stdlib.fs/fs-win-wide-char-to-multi-byte	unreviewed
 coverage	extern:stdlib.io/io-win-are-file-apis-ansi	unreviewed
+coverage	extern:stdlib.io/io-win-create-semaphore	unreviewed
 coverage	extern:stdlib.io/io-win-get-file-attributes-wide	unreviewed
 coverage	extern:stdlib.io/io-win-get-full-path-name	unreviewed
 coverage	extern:stdlib.io/io-win-multi-byte-to-wide-char	unreviewed
-coverage	extern:stdlib.io/io-win-sleep	unreviewed
+coverage	extern:stdlib.io/io-win-release-semaphore	unreviewed
+coverage	extern:stdlib.io/io-win-wait	unreviewed
 coverage	extern:stdlib.process_harness/close-handle	unreviewed
 coverage	extern:stdlib.process_harness/create-mapping	unreviewed
 coverage	extern:stdlib.process_harness/map-section-view	unreviewed
@@ -503,11 +501,6 @@ coverage	function:stdlib.format/format-borrowed-display-length	unreviewed
 coverage	function:stdlib.format/formatter-cell	unreviewed
 coverage	function:stdlib.format/formatter-unreachable-write-raw	unreviewed
 coverage	function:stdlib.format/formatter-writer	unreviewed
-coverage	function:stdlib.format/print-sink	unreviewed
-coverage	function:stdlib.format/print-sink-append!	unreviewed
-coverage	function:stdlib.format/print-sink-finish!	unreviewed
-coverage	function:stdlib.format/print-sink-flush!	unreviewed
-coverage	function:stdlib.format/print-sink-open!	unreviewed
 coverage	function:stdlib.fs/file-kind-directory?	unreviewed
 coverage	function:stdlib.fs/file-kind-other?	unreviewed
 coverage	function:stdlib.fs/file-kind-regular?	unreviewed
@@ -758,9 +751,6 @@ coverage	function:stdlib.io/open-read-flags	unreviewed
 coverage	function:stdlib.io/open-write-append-flags	unreviewed
 coverage	function:stdlib.io/open-write-create-new-flags	unreviewed
 coverage	function:stdlib.io/open-write-truncate-flags	unreviewed
-coverage	function:stdlib.io/print-check	unreviewed
-coverage	function:stdlib.io/print-lock-futex	unreviewed
-coverage	function:stdlib.io/print-lock-wait	unreviewed
 coverage	function:stdlib.io/result-bool-error-or	unreviewed
 coverage	function:stdlib.io/result-bool-ok?	unreviewed
 coverage	function:stdlib.io/result-bool-value-or	unreviewed
@@ -775,9 +765,11 @@ coverage	function:stdlib.io/result-unit-error-or	unreviewed
 coverage	function:stdlib.io/result-unit-ok?	unreviewed
 coverage	function:stdlib.io/status-expected-absence?	unreviewed
 coverage	function:stdlib.io/stdin-at-eof?	unreviewed
-coverage	function:stdlib.io/stdin-eof?	unreviewed
+coverage	function:stdlib.io/stdin-fill-locked!	unreviewed
 coverage	function:stdlib.io/stdin-read-buffer	unreviewed
 coverage	function:stdlib.io/stdin-read-eof?	unreviewed
+coverage	function:stdlib.io/stdin-read-locked!	unreviewed
+coverage	function:stdlib.io/stdin-take-locked!	unreviewed
 coverage	function:stdlib.io/stdout-flush	unreviewed
 coverage	function:stdlib.io/windows-create-file	unreviewed
 coverage	function:stdlib.io/windows-device-path?	unreviewed
@@ -1478,6 +1470,7 @@ coverage	function:stdlib.time/unavailable	unreviewed
 coverage	function:stdlib.time/windows-sleep-chunk-ms	unreviewed
 coverage	function:stdlib.time/windows-sleep-complete?	unreviewed
 coverage	function:stdlib.time/windows-sleep-remainder-ticks	unreviewed
+coverage	function:stdlib.vector.generated.String/into-view	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	unreviewed
 coverage	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	unreviewed
@@ -1502,6 +1495,8 @@ coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMem
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	unreviewed
+coverage	function:stdlib.vector.generated.i64/into-view	unreviewed
+coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-view	unreviewed
 coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-live!	unreviewed
 coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-slot!	unreviewed
 coverage	function:stdlib.vector.generated.struct_0_11_LedgerToken/slot-bytes	unreviewed
@@ -1521,8 +1516,13 @@ coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
 coverage	macro:stdlib.format/debug-unordered!	unreviewed
 coverage	macro:stdlib.format/debug-unordered-fragment!	unreviewed
-coverage	macro:stdlib.format/format-prepare-print-plan!	unreviewed
-coverage	macro:stdlib.format/format-print-dispatch!	unreviewed
+coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
+coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
+coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed
+coverage	macro:stdlib.format/format-stream-owner-for-writer!	unreviewed
+coverage	macro:stdlib.format/format-stream-piece-at-resolved!	unreviewed
+coverage	macro:stdlib.format/format-value-for-writer	unreviewed
+coverage	macro:stdlib.format/format-write-literal-pieces	unreviewed
 coverage	macro:stdlib.format/format-writer-hook-probe	unreviewed
 coverage	macro:stdlib.fs/path-join-fold	unreviewed
 coverage	macro:stdlib.fs/path-join-many	unreviewed
@@ -1579,7 +1579,6 @@ coverage	struct:stdlib.format/DebugStruct	unreviewed
 coverage	struct:stdlib.format/DebugTuple	unreviewed
 coverage	struct:stdlib.format/FormatOptions	unreviewed
 coverage	struct:stdlib.format/Formatter	unreviewed
-coverage	struct:stdlib.format/PrintSink	unreviewed
 coverage	struct:stdlib.fs/FsFileIdentity	unreviewed
 coverage	struct:stdlib.fs/FsFileLock	unreviewed
 coverage	struct:stdlib.fs/FsFileMetadataProbe	unreviewed
@@ -1629,6 +1628,7 @@ coverage	struct:stdlib.fs_rooted_windows/Status	unreviewed
 coverage	struct:stdlib.io/BigNum	unreviewed
 coverage	struct:stdlib.io/FileHandle	unreviewed
 coverage	struct:stdlib.io/FileRead	unreviewed
+coverage	struct:stdlib.io/StdinBuffer	unreviewed
 coverage	struct:stdlib.io/StdinRead	unreviewed
 coverage	struct:stdlib.io_caller_result/ReadFileOrResult	unreviewed
 coverage	struct:stdlib.iterator/I64Range	unreviewed
@@ -1893,9 +1893,8 @@ coverage	value:stdlib.io/io-status-not-found	unreviewed
 coverage	value:stdlib.io/io-status-ok	unreviewed
 coverage	value:stdlib.io/io-status-permission-denied	unreviewed
 coverage	value:stdlib.io/io-status-unsupported	unreviewed
-coverage	value:stdlib.io/io-stdin-eof-state	unreviewed
 coverage	value:stdlib.io/io-windows-error-index	unreviewed
-coverage	value:stdlib.io/print-lock-word	unreviewed
+coverage	value:stdlib.io/stdin-buffer	unreviewed
 coverage	value:stdlib.io/windows-extended-path-max-units	unreviewed
 coverage	value:stdlib.io_core/io-file-busy	unreviewed
 coverage	value:stdlib.io_core/io-file-eofs-addr	unreviewed
@@ -3078,12 +3077,6 @@ evidence	function:stdlib.env/linux-entry-addr	untrusted-input	-	-
 evidence	function:stdlib.env/linux-environ	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
 evidence	function:stdlib.env/linux-environ	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
 evidence	function:stdlib.env/linux-environ	memory-validity	-	-
-evidence	function:stdlib.env/linux-futex-wait	abi-callback	-	-
-evidence	function:stdlib.env/linux-futex-wait	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
-evidence	function:stdlib.env/linux-futex-wait	memory-validity	-	-
-evidence	function:stdlib.env/linux-futex-wake-all	abi-callback	-	-
-evidence	function:stdlib.env/linux-futex-wake-all	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
-evidence	function:stdlib.env/linux-futex-wake-all	memory-validity	-	-
 evidence	function:stdlib.env/linux-lock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
 evidence	function:stdlib.env/linux-lock!	resource-state	-	-
 evidence	function:stdlib.env/linux-mutate!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
@@ -3455,6 +3448,8 @@ evidence	function:stdlib.format/format-u64-radix-digit-count	untrusted-input	fix
 evidence	function:stdlib.format/format-width-count-runtime	untrusted-input	-	-
 evidence	function:stdlib.format/format-write-fill!	aliasing	-	-
 evidence	function:stdlib.format/format-write-fill!	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+evidence	function:stdlib.format/format-write-layout!	abi-callback	-	-
+evidence	function:stdlib.format/format-write-layout!	lifetime-ownership	-	-
 evidence	function:stdlib.format/formatter-borrow	aliasing	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
 evidence	function:stdlib.format/formatter-borrow	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
 evidence	function:stdlib.format/formatter-result	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (ok? initial-result)	fixture|tests/integration/format_writer_contracts.tl|          (min-error? (format.formatter-result (& sink))))))))
@@ -3468,9 +3463,6 @@ evidence	function:stdlib.format/formatter-resume!	resource-state	fixture|tests/i
 evidence	function:stdlib.format/formatter-status-at	lifetime-ownership	-	-
 evidence	function:stdlib.format/formatter-status-at	memory-validity	-	-
 evidence	function:stdlib.format/formatter-status-at	resource-state	-	-
-evidence	function:stdlib.format/formatter-write-home!	abi-callback	-	-
-evidence	function:stdlib.format/formatter-write-home!	lifetime-ownership	-	-
-evidence	function:stdlib.format/formatter-write-home!	memory-validity	-	-
 evidence	function:stdlib.format/formatter-write-raw!	abi-callback	fixture|tests/integration/format_writer_contracts.tl|              (= raw.status -9223372036854775808)	fixture|tests/integration/format_debug_failure.tl|          (unless (and (= status 77) (= write-calls i)) (return false))])
 evidence	function:stdlib.format/formatter-write-raw!	aliasing	-	-
 evidence	function:stdlib.format/formatter-write-raw!	lifetime-ownership	-	-
@@ -4551,9 +4543,15 @@ evidence	function:stdlib.io/file-write	resource-state	inline|stdlib/io.tl|io-fil
 evidence	function:stdlib.io/file-write-status	data-race-ordering	-	-
 evidence	function:stdlib.io/file-write-status	memory-validity	-	-
 evidence	function:stdlib.io/file-write-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+evidence	function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
+evidence	function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
 evidence	function:stdlib.io/format-stderr-write-raw	lifetime-ownership	-	-
 evidence	function:stdlib.io/format-stderr-write-raw	memory-validity	-	-
 evidence	function:stdlib.io/format-stderr-write-raw	resource-state	-	-
+evidence	function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
+evidence	function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
+evidence	function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
+evidence	function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
 evidence	function:stdlib.io/format-stdout-write-raw	lifetime-ownership	-	-
 evidence	function:stdlib.io/format-stdout-write-raw	memory-validity	-	-
 evidence	function:stdlib.io/format-stdout-write-raw	resource-state	-	-
@@ -4674,6 +4672,10 @@ evidence	function:stdlib.io/stderr-write	resource-state	-	-
 evidence	function:stdlib.io/stderr-write-line	lifetime-ownership	-	-
 evidence	function:stdlib.io/stderr-write-line	memory-validity	-	-
 evidence	function:stdlib.io/stderr-write-line	resource-state	-	-
+evidence	function:stdlib.io/stdin-hold!	abi-callback	-	-
+evidence	function:stdlib.io/stdin-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+evidence	function:stdlib.io/stdin-hold!	memory-validity	-	-
+evidence	function:stdlib.io/stdin-hold!	resource-state	-	-
 evidence	function:stdlib.io/stdin-read-bytes	data-race-ordering	-	-
 evidence	function:stdlib.io/stdin-read-bytes	memory-validity	-	-
 evidence	function:stdlib.io/stdin-read-bytes	resource-state	-	-
@@ -4733,17 +4735,12 @@ evidence	function:stdlib.io/write-print-f32	resource-state	-	-
 evidence	function:stdlib.io/write-print-f64	lifetime-ownership	-	-
 evidence	function:stdlib.io/write-print-f64	memory-validity	-	-
 evidence	function:stdlib.io/write-print-f64	resource-state	-	-
-evidence	function:stdlib.io/write-print-parts	lifetime-ownership	-	-
-evidence	function:stdlib.io/write-print-parts	memory-validity	-	-
-evidence	function:stdlib.io/write-print-parts	resource-state	-	-
 evidence	function:stdlib.io/write-print-piece	lifetime-ownership	-	-
 evidence	function:stdlib.io/write-print-piece	memory-validity	-	-
 evidence	function:stdlib.io/write-print-piece	resource-state	-	-
 evidence	function:stdlib.io/write-print-signed	lifetime-ownership	-	-
 evidence	function:stdlib.io/write-print-signed	memory-validity	-	-
 evidence	function:stdlib.io/write-print-signed	resource-state	-	-
-evidence	function:stdlib.io/write-print-text	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
-evidence	function:stdlib.io/write-print-text	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
 evidence	function:stdlib.io/write-print-unsigned	lifetime-ownership	-	-
 evidence	function:stdlib.io/write-print-unsigned	memory-validity	-	-
 evidence	function:stdlib.io/write-print-unsigned	resource-state	-	-
@@ -4804,6 +4801,17 @@ evidence	function:stdlib.io_core/io-file-states-ptr	memory-validity	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 evidence	function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 evidence	function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
+evidence	function:stdlib.io_core/io-linux-futex	abi-callback	-	-
+evidence	function:stdlib.io_core/io-linux-futex	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
+evidence	function:stdlib.io_core/io-linux-futex	memory-validity	-	-
+evidence	function:stdlib.io_core/io-word-lock!	abi-callback	-	-
+evidence	function:stdlib.io_core/io-word-lock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+evidence	function:stdlib.io_core/io-word-lock!	memory-validity	-	-
+evidence	function:stdlib.io_core/io-word-lock!	resource-state	-	-
+evidence	function:stdlib.io_core/io-word-unlock!	abi-callback	-	-
+evidence	function:stdlib.io_core/io-word-unlock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+evidence	function:stdlib.io_core/io-word-unlock!	memory-validity	-	-
+evidence	function:stdlib.io_core/io-word-unlock!	resource-state	-	-
 evidence	function:stdlib.json/char-code	untrusted-input	fixture|tests/integration/format_json_scalar_contract.tl|        (unless (= (json.char-code c) code) (return 1))	fixture|tests/integration/format_json_scalar_contract.tl|    (unless (= (json.char-code (cast 255 : char)) 255) (return 9))
 evidence	function:stdlib.json/char-code-at	memory-validity	-	-
 evidence	function:stdlib.json/char-code-at	untrusted-input	-	-
@@ -7548,13 +7556,12 @@ evidence	macro:stdlib.format/format-materialize-at!	lifetime-ownership	fixture|t
 evidence	macro:stdlib.format/format-materialize-at!	memory-validity	-	-
 evidence	macro:stdlib.format/format-materialize-at!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
 evidence	macro:stdlib.format/format-parse	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
-evidence	macro:stdlib.format/format-print-plan!	lifetime-ownership	-	-
-evidence	macro:stdlib.format/format-print-plan!	untrusted-input	-	-
-evidence	macro:stdlib.format/format-print-stream!	abi-callback	-	-
-evidence	macro:stdlib.format/format-print-stream!	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	abi-callback	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	untrusted-input	-	-
+evidence	macro:stdlib.format/format-stream-plan!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
+evidence	macro:stdlib.format/format-stream-plan!	lifetime-ownership	-	-
+evidence	macro:stdlib.format/format-stream-plan!	untrusted-input	-	-
 evidence	macro:stdlib.format/format-stream-value-at!	abi-callback	-	-
 evidence	macro:stdlib.format/format-stream-value-at!	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-stream-value-at!	untrusted-input	-	-
@@ -7678,12 +7685,17 @@ evidence	macro:stdlib.io/print-positional-to-fd	resource-state	-	-
 evidence	macro:stdlib.io/print-to-fd	abi-callback	-	-
 evidence	macro:stdlib.io/print-to-fd	lifetime-ownership	-	-
 evidence	macro:stdlib.io/print-to-fd	resource-state	-	-
+evidence	macro:stdlib.io/print-to-fd-resolved	abi-callback	-	-
+evidence	macro:stdlib.io/print-to-fd-resolved	lifetime-ownership	-	-
+evidence	macro:stdlib.io/print-to-fd-resolved	untrusted-input	-	-
 evidence	macro:stdlib.io/println	abi-callback	-	-
 evidence	macro:stdlib.io/println	lifetime-ownership	-	-
 evidence	macro:stdlib.io/println	resource-state	-	-
 evidence	macro:stdlib.io/println-to-fd	abi-callback	-	-
 evidence	macro:stdlib.io/println-to-fd	lifetime-ownership	-	-
 evidence	macro:stdlib.io/println-to-fd	resource-state	-	-
+evidence	macro:stdlib.io/println-to-fd-resolved	abi-callback	-	-
+evidence	macro:stdlib.io/println-to-fd-resolved	lifetime-ownership	-	-
 evidence	macro:stdlib.json/checked-live-prefix-length	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
 evidence	macro:stdlib.json/checked-live-prefix-length	untrusted-input	-	-
 evidence	macro:stdlib.json/decode-bool	abi-callback	-	-
@@ -8445,8 +8457,6 @@ proof	function:stdlib.env/linux-control-create	unsafe-public-api	blocked	A proce
 proof	function:stdlib.env/linux-control-slot	unsafe-public-api	blocked	Initialization has published the address of three contiguous i64 words.	Compute the address of the requested control word without checking its index.	Choose one of the defined lock, environment or gate slots and use the synchronization protocol for that word.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-entry-addr	unsafe-public-api	blocked	Name and value are representable as one NAME=value entry with terminator.	Construct the combined bytes in the active arena and return the entry address for a new immutable table.	Allocate in process-lifetime storage, validate both fields and keep the entry immutable after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-environ	unsafe-public-api	blocked	Linux runtime environment has been initialized.	Return one null-terminated table from initial storage or an atomically published replacement.	Treat the complete table and entries as immutable process-lifetime storage. Use one snapshot per traversal.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.env/linux-futex-wait	unsafe-public-api	blocked	The publication lock has process-lifetime storage.	Syscall 202 parks or wakes waiters. The lock loop must recheck the atomic word after any wake or interruption.	Retain an aligned process-live lock word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.env/linux-futex-wake-all	unsafe-public-api	blocked	The publication lock has process-lifetime storage.	Syscall 202 parks or wakes waiters. The lock loop must recheck the atomic word after any wake or interruption.	Retain an aligned process-live lock word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-lock!	unsafe-public-api	blocked	Linux control block is initialized.	Acquire exclusive mutation authority and wait on contention.	Acquire once per critical section. Release on the same thread, without intervening blocking or recursive acquisition.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-mutate!	safe-wrapper	blocked	Borrow name and value for a Linux mutation.	Validate inputs before locking, rebuild in the persistent arena, restore the active arena, then release the lock.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.env/linux-nonmatching-count	unsafe-public-api	blocked	A live terminated environment table and a borrowed name.	Count entries with other names for sizing the replacement table.	Ensure the table ends with a null pointer and all entries remain readable through their terminators.	JoNil-Botta/typelisp#7468
@@ -8597,12 +8607,12 @@ proof	function:stdlib.format/format-u64-radix-core	safe-wrapper	blocked	Supporte
 proof	function:stdlib.format/format-u64-radix-digit-count	safe-wrapper	blocked	Shift is 1, 3 or 4.	Count the minimal digits needed for one power-of-two radix value. The legal shifts terminate within 64 digits. The standalone entry has no shift-domain guard.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-width-count-runtime	safe-wrapper	blocked	Signed dynamic count.	Return a nonnegative count or abort before using it as a layout size.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-write-fill!	unsafe-public-api	blocked	Writable destination interval with representable start and count.	Fill exactly count bytes with the fill byte.	Establish capacity, exclusive access and nonnegative offsets before the call.	JoNil-Botta/typelisp#7467
+proof	function:stdlib.format/format-write-layout!	safe-wrapper	blocked	A live Formatter, a synchronous borrowing writer, scoped text and layout options.	Write the original or replacement exactly once while its storage is live. Prove that the callback does not retain the loan and preserves status.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/formatter-borrow	safe-wrapper	submitted	Live exclusive borrow of an initialized Formatter.	Returns the exclusive reference to the same Formatter with the input lifetime and leaves the stored state unchanged.	-	-
 proof	function:stdlib.format/formatter-result	safe-wrapper	submitted	Live shared borrow of an initialized Formatter.	Returns FormatOk for zero status or FormatErr with the exact nonzero status. The result contains no reference to the Formatter.	-	-
 proof	function:stdlib.format/formatter-result-at	unsafe-public-api	blocked	Initialized formatter cell.	Map its status to FormatOk or FormatErr.	Supply the aligned address of a readable formatter through the status load.	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/formatter-resume!	safe-wrapper	submitted	Live exclusive borrow of an initialized Formatter and a typed replacement Formatter.	Replaces the selected Formatter's callback, context and status and returns the replacement status without calling the callback.	-	-
 proof	function:stdlib.format/formatter-status-at	unsafe-public-api	blocked	Initialized formatter cell.	Read the current status field.	Supply the aligned address of a readable formatter through the field load.	JoNil-Botta/typelisp#7467
-proof	function:stdlib.format/formatter-write-home!	safe-wrapper	blocked	A live exclusive Formatter whose home is zero or a registry token.	Append to the leased sink while the Formatter keeps its first callback. Otherwise flush the sink before the replacement callback runs. A stale token falls back to the callback. The lease and the raw cell access remain open.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/formatter-write-raw!	safe-wrapper	blocked	Live exclusive Formatter borrow, owned data String and a callback valid for its supplied context.	Skips empty writes and writes after a nonzero status. Otherwise passes the owned String and context to the callback and retains a nonzero result.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/formatter-write-raw-at!	unsafe-public-api	blocked	Live formatter cell and matching writer context.	Skip empty data and preserve the first failing callback status.	Keep the cell exclusively accessible across synchronous dispatch and match the callback with its live context.	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/formatter-write-string!	safe-wrapper	blocked	Live exclusive Formatter borrow, owned text String and a callback valid for its supplied context.	Skips empty writes and writes after a nonzero status. Otherwise passes the owned String and context to the callback and retains a nonzero result.	-	JoNil-Botta/typelisp#7467
@@ -8979,7 +8989,10 @@ proof	function:stdlib.io/file-read-chunk-status	unsafe-public-api	blocked	Slot i
 proof	function:stdlib.io/file-seek	unsafe-public-api	blocked	A currently open original file and an absolute offset.	On successful seek clear EOF and cached-read readiness. Return an error if the seek fails.	Keep the original slot continuously owned and exclude close, reuse and racing access for the call.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the FileHandle and the input bytes.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write-status	unsafe-public-api	blocked	Slot table is initialized and contents remain borrowed for the entire write.	Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.	Keep the slot in its original writable incarnation until the write finishes.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stderr-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 2. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stderr-write-raw	safe-wrapper	blocked	Keep standard error writable during the call.	Borrow data for the fd 2 write and return its status, including failure after partial output.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stdio-write-piece!	safe-wrapper	blocked	The caller supplies the descriptor, a live exclusive Formatter and live borrowed bytes for the synchronous write.	Skip empty pieces and preserve a prior error. Otherwise store the complete-write routine’s status for stderr when fd is 2 or stdout for every other fd.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stdout-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 1. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stdout-write-raw	safe-wrapper	blocked	Keep standard output writable during the call.	Borrow data for the fd 1 write and return its status, including failure after partial output.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-write-raw-FileHandle	safe-wrapper	blocked	The integer context must identify the formatter's original writable file, and the borrowed String must remain live through the call.	Pass the String's byte view to file-write-status. One slot acquisition covers mode lookup and the descriptor write, and the sink returns the write status.	Retain writer authority and original file identity across formatter use, including between separate writes.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/invalid-path-error	safe-wrapper	submitted	Supply a valid borrowed string, including a zero-length or interior view. The result belongs to the active arena.	Copy exactly the view length from offset zero of that view. No pointer into the source escapes in the owned diagnostic path.	-	-
@@ -9020,13 +9033,14 @@ proof	function:stdlib.io/read-fd-to-byte-buf	unsafe-public-api	blocked	Caller ha
 proof	function:stdlib.io/read-file	safe-wrapper	blocked	Supply an owned path.	Return the owned byte payload on success and panic on read failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/read-file-or	safe-wrapper	blocked	Provide a live path view and an owned fallback.	Return the contents on success or the fallback on a read error.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/read-file-status	safe-wrapper	blocked	Path bytes survive open of the read-only descriptor.	Probe one byte, close an acquired descriptor and return open or read status. A successful probe does not establish close success.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/read-stdin-bytes	safe-wrapper	blocked	Supply a nonnegative byte count representable by the underlying read interface.	Collect only the initialized prefix across short reads, mark EOF on a positive request returning zero, preserve EOF on a zero request and panic on error.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/read-stdin-line	safe-wrapper	blocked	The caller must coordinate stdin consumption and observation of the shared EOF flag.	The owned prefix and post-read EOF are separate. A short read and EOF are distinct events.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/read-stdin-bytes	safe-wrapper	blocked	Supply a nonnegative byte count.	Return the owned prefix of one locked stdin-read-bytes call without its EOF flag.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/read-stdin-line	safe-wrapper	blocked	Nothing buffered means the call blocks until input or its end arrives.	Return the owned line of one locked stdin-read-line call without its EOF flag.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/set-error-code	safe-wrapper	blocked	Supply a signed error value.	Publish it for the calling thread independently of the current allocation arena.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stderr-write	safe-wrapper	blocked	The borrowed byte view is live throughout the write.	Write to the designated standard stream and exit 134 on nonzero status.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stderr-write-line	safe-wrapper	blocked	The borrowed data must remain valid through the stderr payload write.	After payload completion, write a separate LF to fd 2. Terminating on a later failure cannot undo the payload.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/stdin-read-bytes	safe-wrapper	blocked	Serialize use of the shared stdin cursor and EOF flag.	Pair the owned read prefix with the post-read EOF flag.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/stdin-read-line	safe-wrapper	blocked	Serialize use of the shared stdin cursor and EOF flag.	Pair the owned read prefix with the post-read EOF flag.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-hold!	unsafe-public-api	blocked	The lock and semaphore fields are changed only by this function.	Acquire or release exclusive use of the stdin buffer. Linux uses the futex word lock. Windows counts holder and waiters in the lock word, and under contention waits on or posts one counting semaphore that is published by compare-and-swap and never closed. A failed semaphore call panics.	Acquire once, never recursively, and release once on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-read-bytes	safe-wrapper	blocked	Supply a nonnegative byte count. The call blocks until that many bytes or the end of input arrive.	Hold the stdin lock for the whole read. Collect only the initialized prefix, from the shared buffer or straight from the host, and pair it with EOF for a short read or, on a zero request, the sticky state. Release the lock before a panic on a host error.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-read-line	safe-wrapper	blocked	Nothing buffered means the call blocks until input or its end arrives.	Hold the stdin lock for the whole line. Return an owned copy of the bytes before the newline, paired with EOF only when no newline ended the line. Release the lock before a panic on a host error.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdout-write	safe-wrapper	blocked	The borrowed byte view is live throughout the write.	Write to the designated standard stream and exit 134 on nonzero status.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdout-write-line	safe-wrapper	blocked	The borrowed data must remain valid through the stdout payload write.	After payload completion, write a separate LF to fd 1. Terminating on a later failure cannot undo the payload.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/string-const-ptr	safe-wrapper	blocked	Borrowed string storage is live for this call.	Return the byte address with no new allocation or terminator guarantee. Any later raw read needs the original storage and view length.	-	JoNil-Botta/typelisp#7468
@@ -9045,10 +9059,8 @@ proof	function:stdlib.io/write-print-bool	safe-wrapper	blocked	Keep fd writable 
 proof	function:stdlib.io/write-print-char	safe-wrapper	blocked	Keep fd writable through any requested newline.	Format the scalar into a String, borrow it for write-print-piece and terminate on output failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-print-f32	safe-wrapper	blocked	Keep fd writable through any requested newline.	Format the scalar into a String, borrow it for write-print-piece and terminate on output failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-print-f64	safe-wrapper	blocked	Keep fd writable through any requested newline.	Format the scalar into a String, borrow it for write-print-piece and terminate on output failure.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/write-print-parts	safe-wrapper	blocked	Live borrowed pieces whose summed lengths fit in memory. Keep fd writable during the call.	Copy the pieces in order into a 256-byte stack buffer, or for a longer line into a private arena that the call destroys, and write them once. Terminate on failure. The raw copies and the arena switch remain open.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/write-print-piece	safe-wrapper	blocked	The stream must remain writable through the complete borrowed piece and optional line terminator.	Join the line terminator through write-print-parts, which writes once and repeats only after a partial write. The writer terminates on failure, which can leave a partial line visible.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/write-print-piece	safe-wrapper	blocked	The stream must remain writable through the complete borrowed piece and optional line terminator.	The writer terminates on failure. Separate payload and newline writes can leave a partial line visible.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-print-signed	safe-wrapper	blocked	Keep fd writable through any requested newline.	Format the scalar into a String, borrow it for write-print-piece and terminate on output failure.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/write-print-text	safe-wrapper	blocked	Keep fd writable during the call. The caller holds no print lock.	Write the borrowed text under the print lock and return the first host status. Nothing under the lock can print or format.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-print-unsigned	safe-wrapper	blocked	Keep fd writable through any requested newline.	Format the scalar into a String, borrow it for write-print-piece and terminate on output failure.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/write-string-fd-status	unsafe-public-api	blocked	The borrowed string contains the bytes to send to a writable descriptor.	Feed string data and its byte length to the complete-write routine. A short write requires retaining the suffix.	Preserve string storage and descriptor identity through all retries.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_caller_result/read-file-or-borrowed-result	safe-wrapper	blocked	Fallback text is borrowed for the result lifetime.	Retain the fallback view, initialize owned text to empty and clear is-owned.	-	JoNil-Botta/typelisp#7468
@@ -9071,6 +9083,9 @@ proof	function:stdlib.io_core/io-file-modes-ptr	unsafe-public-api	blocked	Initia
 proof	function:stdlib.io_core/io-file-ptr-addr	unsafe-public-api	blocked	The byte pointer identifies the table allocation that will be retained.	Convert its address to u64 for storage in the global table registry. The integer does not keep the backing allocation alive.	Retain the table allocation independently and reconstruct only a correctly aligned pointer to the original live storage.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-states-ptr	unsafe-public-api	blocked	Initialization published the persistent slot-state table address.	Reconstitute the i64 pointer to the slot-state words.	Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-table-init!	safe-wrapper	blocked	First use, initialization in progress, or already published tables.	One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-linux-futex	unsafe-public-api	blocked	The word has process-lifetime storage.	Syscall 202 parks on or wakes the word, selected by op. The caller must recheck the atomic word after any wake or interruption.	Retain an aligned process-live word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-word-lock!	unsafe-public-api	blocked	Aligned zero-initialized i64 word used only by io-word-lock! and io-word-unlock!, on Linux.	Acquire the word exclusively. A waiter sleeps on the futex for as long as the holder keeps it.	Keep the word live for every user, never lock recursively and release on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-word-unlock!	unsafe-public-api	blocked	Current thread holds the word from io-word-lock!.	Release the word and wake one parked waiter when there may be any.	Finish every access to the protected state first and release once.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.json/char-code	safe-wrapper	submitted	A char value.	Widen the char to i64 without reading storage.	-	-
 proof	function:stdlib.json/char-code-at	safe-wrapper	blocked	Readable byte at the specified index.	Return the indexed byte as a character code.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.json/char-code-eq-at	safe-wrapper	blocked	Nonnegative cursor in a readable string or at end.	Test the indexed byte when present, returning false at end.	-	JoNil-Botta/typelisp#7467
@@ -10012,9 +10027,8 @@ proof	macro:stdlib.format/format-expand-arguments-finish	safe-wrapper	blocked	We
 proof	macro:stdlib.format/format-expand-call	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and bind one direct format operand before continuing expansion. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-materialize-at!	safe-wrapper	blocked	Checked renderer and live operands for synchronous use.	Register the local sink, run the renderer, unregister it and materialize the initialized prefix only after successful status.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-parse	safe-wrapper	blocked	Literal template and argument carrier.	Parse selectors, counts and captures into a plan or issue a compile-time diagnostic.	-	JoNil-Botta/typelisp#7467
-proof	macro:stdlib.format/format-print-plan!	safe-wrapper	blocked	A bound print plan, its target, the operand names and corresponding hook witnesses in scope.	Render each value and pass all pieces and the line end to the target writer when no operand can receive the live Formatter. Otherwise stream every piece in order through format-print-stream!. Tuple classification, evaluation count, hygienic binding and selected generated calls remain open on source and native expansion.	-	JoNil-Botta/typelisp#7467
-proof	macro:stdlib.format/format-print-stream!	safe-wrapper	blocked	A target and plan pieces, or one retained Arguments variable, in scope.	Keep the PrintSink cell in place and live from registration to print-sink-finish!, and pass the final Formatter status to it. Prove the generated address, token and borrow.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-direct-owner-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Resolve and invoke a nominal owner's direct formatter hook when available. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
+proof	macro:stdlib.format/format-stream-plan!	safe-wrapper	blocked	A bound stream plan with its Formatter, borrowed piece writer, operand names and corresponding hook witnesses in scope.	Stream every plan piece in order. Use the borrowed writer through the first possible hook and the live Formatter for subsequent pieces. Tuple classification, evaluation count, hygienic binding and selected generated calls remain open on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and stream one value through an exclusive Formatter reference. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at-default-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream one default-display value, preferring its canonical direct hook. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream one value through the same conversion path used by `format`. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
@@ -10052,12 +10066,14 @@ proof	macro:stdlib.io/eprint	safe-wrapper	blocked	Expansion must select the matc
 proof	macro:stdlib.io/eprintln	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-default-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
-proof	macro:stdlib.io/print-dispatch	safe-wrapper	blocked	A literal line end for one write, or a callback that accepts each live piece.	Forward template and operands in caller scope to format dispatch. Exit with status 134 on a formatter error.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/print-dispatch	safe-wrapper	blocked	The raw and optional borrowed writer accept the selected stream and live pieces.	Forward template and operands in caller scope to format dispatch. Exit with status 134 on a formatter error.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-format	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-positional-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/print-to-fd-resolved	safe-wrapper	blocked	A caller-scoped allocation expression and the selected raw and optional borrowed stdio adapters.	Check the allocation type even for plain literals. Only bypass parsing for zero-argument literals without braces. Use the explicit borrowed adapter when rendering is arena-scoped, or the compact owned route otherwise. Prove the scoped choice and generated calls.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/println-to-fd-resolved	safe-wrapper	blocked	A descriptor and compatible writer expressions in the original call context.	Pass the explicit writers and allocation witness into the newline printing expansion. Prove operand forwarding and writer identity.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.json/checked-live-prefix-length	safe-wrapper	blocked	Length and capacity expressions describe the same storage.	Evaluate each once and return the validated count or abort before indexing.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.json/decode-bool	safe-wrapper	blocked	Boolean value to encode or strategy value to decode.	Map boolean payloads through JsonBool and fail decoding on the wrong kind.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.json/decode-float	safe-wrapper	blocked	Reflected f32 or f64 field type.	Select source-width number hooks and return only representable finite decoded values.	-	JoNil-Botta/typelisp#7467

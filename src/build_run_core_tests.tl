@@ -16,6 +16,7 @@
 (import stdlib.test)
 (import build_run_core as build_run)
 (import native_link_facts as nlf)
+(import native_link_lower as native_lower)
 (import linker_pe_manifest as pe_manifest)
 (import compiler_load as load)
 (import package_policy_core as pkg_policy)
@@ -61,22 +62,67 @@
     value
     (nlf.NativeLinkOrigin.Undeclared)))
 
+(define (source-tool-link-test-linked
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& build_run.SourceToolNativeLink)]) : nlf.NativeLinkFacts
+  (match (build_run.source-tool-check-link-inputs target inputs)
+    [(Ok) (build_run.source-tool-link-rows inputs)]
+    [(Err why) (io.panic why)]))
+
+;; The values of `kind` a link takes, in link order.
+(define (source-tool-link-test-values
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& build_run.SourceToolNativeLink)]
+  [kind : nlf.NativeLinkKind]) : process.ProcessStringList
+  (let
+    [rows : nlf.NativeLinkFacts (source-tool-link-test-linked target inputs)]
+    [out : cli_svec.Vec (cli_svec.new)]
+    (for [row (& rows.rows)]
+      (when
+        (nlf.native-link-kind? row (& kind))
+        (cli_svec.push-ref! (&mut out) (string.copy (& row.value)))))
+    (process.args-from-string-vec (& out))))
+
 (define (source-tool-link-inputs-eq?
   [left : build_run.SourceToolNativeLink]
   [right : build_run.SourceToolNativeLink]) : bool
   (and
     (source-tool-string-list-eq?
-      (build_run.source-tool-link-inputs-libs left)
-      (build_run.source-tool-link-inputs-libs right))
+      (source-tool-link-test-values
+        (Linux)
+        (& left)
+        (nlf.NativeLinkKind.Library))
+      (source-tool-link-test-values
+        (Linux)
+        (& right)
+        (nlf.NativeLinkKind.Library)))
     (source-tool-string-list-eq?
-      (build_run.source-tool-link-inputs-search-dirs left)
-      (build_run.source-tool-link-inputs-search-dirs right))
+      (source-tool-link-test-values
+        (Linux)
+        (& left)
+        (nlf.NativeLinkKind.SearchPath))
+      (source-tool-link-test-values
+        (Linux)
+        (& right)
+        (nlf.NativeLinkKind.SearchPath)))
     (source-tool-string-list-eq?
-      (build_run.source-tool-link-inputs-raw-args left)
-      (build_run.source-tool-link-inputs-raw-args right))
+      (source-tool-link-test-values
+        (Linux)
+        (& left)
+        (nlf.NativeLinkKind.RawArg))
+      (source-tool-link-test-values
+        (Linux)
+        (& right)
+        (nlf.NativeLinkKind.RawArg)))
     (source-tool-string-list-eq?
-      (build_run.source-tool-link-inputs-archives left)
-      (build_run.source-tool-link-inputs-archives right))))
+      (source-tool-link-test-values
+        (Linux)
+        (& left)
+        (nlf.NativeLinkKind.Archive))
+      (source-tool-link-test-values
+        (Linux)
+        (& right)
+        (nlf.NativeLinkKind.Archive)))))
 
 (define (source-tool-link-inputs-dedupe-smoke-ok?) : bool
   (let
@@ -151,6 +197,10 @@
         "input.obj"
         "output.exe"
         (& (build_run.source-tool-link-inputs-empty))
+        (&
+          (source-tool-link-test-linked
+            (Windows)
+            (& (build_run.source-tool-link-inputs-empty))))
         false
         "")]
     (source-tool-string-list-contains?
@@ -164,6 +214,10 @@
         "input.obj"
         "output.exe"
         (& (build_run.source-tool-link-inputs-empty))
+        (&
+          (source-tool-link-test-linked
+            (Windows)
+            (& (build_run.source-tool-link-inputs-empty))))
         false
         "")]
     (source-tool-string-list-contains? linker-args "/Brepro")))
@@ -175,6 +229,10 @@
         "input.obj"
         "output.exe"
         (& (build_run.source-tool-link-inputs-empty))
+        (&
+          (source-tool-link-test-linked
+            (Windows)
+            (& (build_run.source-tool-link-inputs-empty))))
         true
         "app.pdb")]
     [release-args
@@ -182,6 +240,10 @@
         "input.obj"
         "output.exe"
         (& (build_run.source-tool-link-inputs-empty))
+        (&
+          (source-tool-link-test-linked
+            (Windows)
+            (& (build_run.source-tool-link-inputs-empty))))
         false
         "")]
     (and
@@ -281,35 +343,43 @@
     (nlf.NativeLinkKind.Archive)
     "wb.a"))
 
-;; Linux groups the dependency section so archives and libraries resolve in any
-;; order; without archives the command keeps its historical shape. Windows
-;; appends the archives after the raw arguments.
+;; Every input stays where the manifest has it. Linux groups the inputs so
+;; archives and libraries resolve in any order; without archives there is no
+;; group.
 (define (source-tool-link-dependency-rendering-smoke-ok?) : bool
   (let
     [inputs : build_run.SourceToolNativeLink
       (source-tool-dependency-section-inputs)]
     [linux : process.ProcessStringList
-      (build_run.source-tool-link-inputs-linux-args (& inputs))]
+      (build_run.source-tool-link-args
+        false
+        (& (source-tool-link-test-linked (Linux) (& inputs))))]
     [windows : process.ProcessStringList
-      (build_run.source-tool-link-inputs-windows-args (& inputs))]
+      (build_run.source-tool-link-args
+        true
+        (& (source-tool-link-test-linked (Windows) (& inputs))))]
     [no-archives : process.ProcessStringList
-      (build_run.source-tool-link-inputs-linux-args
+      (build_run.source-tool-link-args
+        false
         (&
-          (source-tool-link-test-add
-            (build_run.source-tool-link-inputs-empty)
-            (nlf.NativeLinkKind.Library)
-            "m")))]
+          (source-tool-link-test-linked
+            (Linux)
+            (&
+              (source-tool-link-test-add
+                (build_run.source-tool-link-inputs-empty)
+                (nlf.NativeLinkKind.Library)
+                "m")))))]
     [expected-linux : cli_svec.Vec (cli_svec.new)]
     [expected-windows : cli_svec.Vec (cli_svec.new)]
-    (cli_svec.push-ref! (&mut expected-linux) "-Lnative dir")
     (cli_svec.push-ref! (&mut expected-linux) "-Wl,--start-group")
     (cli_svec.push-ref! (&mut expected-linux) "-lm")
+    (cli_svec.push-ref! (&mut expected-linux) "-Lnative dir")
     (cli_svec.push-ref! (&mut expected-linux) "-Wl,--as-needed")
     (cli_svec.push-ref! (&mut expected-linux) "wa.a")
     (cli_svec.push-ref! (&mut expected-linux) "wb.a")
     (cli_svec.push-ref! (&mut expected-linux) "-Wl,--end-group")
-    (cli_svec.push-ref! (&mut expected-windows) "/LIBPATH:native dir")
     (cli_svec.push-ref! (&mut expected-windows) "m.lib")
+    (cli_svec.push-ref! (&mut expected-windows) "/LIBPATH:native dir")
     (cli_svec.push-ref! (&mut expected-windows) "-Wl,--as-needed")
     (cli_svec.push-ref! (&mut expected-windows) "wa.a")
     (cli_svec.push-ref! (&mut expected-windows) "wb.a")
@@ -339,19 +409,34 @@
       (build_run.source-tool-link-inputs-scoped (& kept) "")]
     (and
       (source-tool-string-list-eq?
-        (build_run.source-tool-link-inputs-libs (& kept))
+        (source-tool-link-test-values
+          (Linux)
+          (& kept)
+          (nlf.NativeLinkKind.Library))
         (process.args-single "m"))
       (source-tool-string-list-eq?
-        (build_run.source-tool-link-inputs-search-dirs (& kept))
+        (source-tool-link-test-values
+          (Linux)
+          (& kept)
+          (nlf.NativeLinkKind.SearchPath))
         (process.args-single "native dir"))
       (source-tool-string-list-eq?
-        (build_run.source-tool-link-inputs-archives (& kept))
+        (source-tool-link-test-values
+          (Linux)
+          (& kept)
+          (nlf.NativeLinkKind.Archive))
         (source-tool-test-strings2 "wa.a" "wb.a"))
       (source-tool-string-list-eq?
-        (build_run.source-tool-link-inputs-raw-args (& kept))
+        (source-tool-link-test-values
+          (Linux)
+          (& kept)
+          (nlf.NativeLinkKind.RawArg))
         (source-tool-test-strings2 "-Wl,--as-needed" "-Wl,--as-needed"))
       (source-tool-string-list-eq?
-        (build_run.source-tool-link-inputs-raw-args (& deduped))
+        (source-tool-link-test-values
+          (Linux)
+          (& deduped)
+          (nlf.NativeLinkKind.RawArg))
         (process.args-single "-Wl,--as-needed"))
       (=
         (nlf.native-link-facts-len
@@ -450,6 +535,28 @@
     archive-path)
     [(Ok names) names]
     [(Err message) (io.panic message)]))
+
+;; The files do not exist, so nothing was read.
+(test
+  source-tool-archive-member-limit-precedes-assembly
+  (let
+    [files : (__tl_dyn-array String)
+      (__tl_make-array String (+ native_lower.max-members 1))]
+    (for [i (iterator.range 0 (array-length files))]
+      (set! (array-ref files i) "missing.s"))
+    (match (build_run.source-tool-assemble-module-archive
+      Linux
+      "missing"
+      (& files)
+      "empty.s"
+      "missing.a")
+      [(Ok _) (test.assert-true false "one member too many")]
+      [(Err why)
+        (test.assert-true
+          (string.eq
+            (& why)
+            "Error: cannot archive: more than 8192 archive members")
+          why)])))
 
 ;; Both targets assemble package and module archives in process with identical
 ;; bytes across spaced output paths and no external tool invocation.
@@ -909,6 +1016,7 @@
           "input.obj"
           "output.exe"
           (& inputs)
+          (& (source-tool-link-test-linked (Windows) (& inputs)))
           false
           "")]
       [none-args : process.ProcessStringList
@@ -916,6 +1024,7 @@
           "input.obj"
           "output.exe"
           (& none-inputs)
+          (& (source-tool-link-test-linked (Windows) (& none-inputs)))
           false
           "")]
       (unless
@@ -1052,10 +1161,16 @@
       (test.assert-true
         (and
           (source-tool-string-list-eq?
-            (build_run.source-tool-link-inputs-libs (& inputs))
+            (source-tool-link-test-values
+              (Linux)
+              (& inputs)
+              (nlf.NativeLinkKind.Library))
             (source-tool-test-strings2 "z" "m"))
           (source-tool-string-list-eq?
-            (build_run.source-tool-link-inputs-raw-args (& inputs))
+            (source-tool-link-test-values
+              (Linux)
+              (& inputs)
+              (nlf.NativeLinkKind.RawArg))
             (process.args-single "-Wl,a")))
         "linker views"))))
 
@@ -1079,11 +1194,16 @@
     (test.assert-true
       (and
         (source-tool-string-list-eq?
-          (build_run.source-tool-link-inputs-raw-args (& both))
+          (source-tool-link-test-values
+            (Linux)
+            (& both)
+            (nlf.NativeLinkKind.RawArg))
           (source-tool-test-strings2 "-x" "-x"))
         (source-tool-string-list-eq?
-          (build_run.source-tool-link-inputs-raw-args
-            (& (build_run.source-tool-link-inputs-scoped (& both) "")))
+          (source-tool-link-test-values
+            (Linux)
+            (& (build_run.source-tool-link-inputs-scoped (& both) ""))
+            (nlf.NativeLinkKind.RawArg))
           (process.args-single "-x")))
       "raw argument scopes")))
 
@@ -1107,7 +1227,10 @@
         (& (build_run.source-tool-link-inputs-scoped (& right) "a0")))]
     (test.assert-true
       (source-tool-string-list-eq?
-        (build_run.source-tool-link-inputs-raw-args (& both))
+        (source-tool-link-test-values
+          (Linux)
+          (& both)
+          (nlf.NativeLinkKind.RawArg))
         (source-tool-test-strings2 "0b" "b"))
       "raw argument scope boundary")))
 
@@ -1120,15 +1243,69 @@
         (build_run.source-tool-link-inputs-empty)
         (nlf.NativeLinkKind.Archive)
         "libstdlib.a")]
+    [linked : nlf.NativeLinkFacts
+      (source-tool-link-test-linked (Linux) (& inputs))]
     (test.assert-true
       (and
         (build_run.source-tool-link-inputs-have-archives? (& inputs))
         (source-tool-string-list-eq?
-          (build_run.source-tool-link-inputs-archives (& inputs))
+          (source-tool-link-test-values
+            (Linux)
+            (& inputs)
+            (nlf.NativeLinkKind.Archive))
           (process.args-single "libstdlib.a"))
         (=
           (nlf.native-link-facts-len
             (& (nlf.native-link-declared (& inputs.facts))))
           0)
-        (not (build_run.source-tool-package-archive? (& inputs) "libstdlib.a")))
+        (string.eq
+          (&
+            (nlf.native-link-declared-by
+              (nlf.native-link-facts-ref (& linked) 0)))
+          ""))
       "hydrated archive")))
+
+;; A repeat of `--as-needed` links only where it switches the state, and a
+;; library or shared object linked as needed links again where it is not, as
+;; with GNU ld.
+(test
+  source-tool-link-rows-keep-as-needed-switches
+  (let
+    [inputs : build_run.SourceToolNativeLink
+      (build_run.source-tool-link-inputs-empty)]
+    [out : String ""]
+    (for [value
+      (array
+        "m"
+        "-Wl,--as-needed"
+        "m"
+        "-Wl,--as-needed"
+        "z"
+        "-Wl,--no-as-needed"
+        "z"
+        "z"
+        "-Wl,--as-needed"
+        "z"
+        "a.o"
+        "./b.so"
+        "-Wl,--no-as-needed"
+        "a.o"
+        "./b.so"
+        "./b.so")]
+      (set!
+        inputs
+        (source-tool-link-test-add
+          inputs
+          (if (= (string.string-length value) 1)
+            (nlf.NativeLinkKind.Library)
+            (nlf.NativeLinkKind.RawArg))
+          value)))
+    (let
+      [linked : nlf.NativeLinkFacts
+        (source-tool-link-test-linked (Linux) (& inputs))]
+      (for [row (& linked.rows)]
+        (set! out (str_cat.str-cat out (& row.value) " "))))
+    (test.assert-string-eq
+      (& out)
+      "m -Wl,--as-needed z -Wl,--no-as-needed z -Wl,--as-needed a.o ./b.so -Wl,--no-as-needed ./b.so "
+      "linked rows")))

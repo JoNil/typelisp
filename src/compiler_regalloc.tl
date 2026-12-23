@@ -6240,7 +6240,7 @@
       (when
         (!= tl fl)
         (compiler-reg-block-intervals-push-succ! idmap fl succ-ids))]
-    [(Switch _ _ cases default-label)
+    [(Switch _ _ cases default-label _)
       (compiler-reg-block-intervals-push-succ! idmap default-label succ-ids)
       (for [ci (iterator.range 0 cases.len)]
         (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
@@ -12497,7 +12497,7 @@
                           (array-ref targets (+ write 1))
                           (live.compiler-live-label-id-map-get ids true-label))
                         (+= write 2)))]
-                  [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                  [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                     (set!
                       write
                       (compiler-reg-loop-nest-fill-labels!
@@ -13264,7 +13264,7 @@
             (if (<= len 0)
               unit
               (match (ir.compiler-ir-instr-seq-borrow instrs (- len 1))
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                   (set! (array-ref splits index) 1)]
                 [_ unit])))]))))
 
@@ -14110,8 +14110,9 @@
 ;; allocation-layer rule the optimizer's load-CSE alias model already trusts
 ;; (`opt-load-entry-survives-store-location?`): an ELEMENT store -- a store
 ;; through an address derived from a data pointer that was itself LOADED out of
-;; a descriptor word -- writes array/string payload, and an element store can
-;; never name a global cell (the `GlobalField` arm of the same optimizer rule).
+;; a descriptor word -- writes array/string payload, and that is never the cell
+;; of a one-word global. A slice does not count: it can view an array in an
+;; inline global (#12722).
 ;;
 ;; Anything else that may write memory -- a field/unclassified `StorePtr`, a
 ;; `Store g`, `CopyBytes`, an `Alloc`, a call whose summary is not pure or
@@ -14130,29 +14131,10 @@
   (cast 2 : u8))
 
 (defstruct CompilerRegInvariantFacts
-  ;; A var whose VALUE is fixed for the whole activation: exactly one
-  ;; definition, and that definition is not a `Phi` (a phi is written once but
-  ;; holds a different value per iteration). Only such a var may be re-read as
-  ;; the base of a recomputed address.
-  (stable (__tl_dyn-array bool))
   ;; No instruction of this function can write a named global CELL, so a read of
   ;; one is invariant across the whole body (the per-function version of
   ;; `compiler-reg-global-frozen?`).
   (cells-clean bool))
-
-;; May a recomputed `gep BASE, K` re-read BASE here? A static address always
-;; may; a var only when its value cannot have changed since the original
-;; address was formed.
-(define (compiler-reg-invariant-stable-base?
-  [facts : (& CompilerRegInvariantFacts)]
-  [base : (& ir.CompilerIrValue)]) : bool
-  (match base
-    [(Var var)
-      (and
-        (>= var 0)
-        (< var (array-length facts.stable))
-        (array-ref facts.stable var))]
-    [_ true]))
 
 ;; A descriptor HANDLE: the pointer word a `(__tl_dyn-array T)` value is,
 ;; whose target is the {data, len} pair. `OptLoadLocField`'s `header?`.
@@ -14254,7 +14236,6 @@
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [addr-kinds : (&mut addr-kinds (__tl_dyn-array u8))]
   [addr-headers : (&mut addr-headers (__tl_dyn-array bool))]
-  [phi-defs : (&mut phi-defs (__tl_dyn-array bool))]
   [writes : (&mut writes (__tl_dyn-array i64))]) : unit
   (match instr
     [(Gep dst base offset _)
@@ -14320,10 +14301,6 @@
           [(Var b)
             (compiler-reg-invariant-copy-addr! addr-kinds addr-headers dst b)]
           [_ unit]))]
-    [(Phi dst _ _)
-      (when
-        (and (>= dst 0) (< dst (array-length phi-defs)))
-        (set! (array-ref phi-defs dst) true))]
     [(or (StorePtr addr _ ty) (StoreOwned addr _ ty))
       (let
         [element? : bool
@@ -14352,10 +14329,6 @@
             vars)]
         [addr-kinds : (__tl_dyn-array u8) (__tl_make-array u8 n)]
         [addr-headers : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [phi-defs : (__tl_dyn-array bool) (__tl_make-array bool n)]
-        [stable : (__tl_dyn-array bool)
-          (unsafe
-            (__tl_make-array-uninit bool n))]
         [writes : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [def-counts : (__tl_dyn-array i64)
           (compiler-reg-function-def-counts func)]
@@ -14374,15 +14347,8 @@
                     def-counts
                     (&mut addr-kinds)
                     (&mut addr-headers)
-                    (&mut phi-defs)
                     (&mut writes))))]))
-        (for [v (iterator.range 0 n)]
-          (set!
-            (array-ref stable v)
-            (and
-              (= (compiler-reg-invariant-array-at def-counts v) 1)
-              (not (array-ref phi-defs v)))))
-        (CompilerRegInvariantFacts stable (= (array-ref writes 0) 0)))]))
+        (CompilerRegInvariantFacts (= (array-ref writes 0) 0)))]))
 
 (define (compiler-reg-remat-status-candidate-add-instr!
   [def-status : (&mut def-status (__tl_dyn-array i64))]
@@ -16448,6 +16414,11 @@
 
 ;; E-1 CFG dataflow: forward MUST store-in, backward MAY reload-out (1 bit per
 ;; selected var, capped at `max-passes` with conservative degenerate fallback).
+;; A phi input is read on its incoming edge, so it belongs to the exit of that
+;; predecessor (`compiler-live-phi-out-build-seq!`, the rule edge-precise
+;; liveness uses) and to no point of the phi's own block. Read there as an
+;; ordinary use, it is lost when an earlier phi of the block defines the same
+;; value, as the phis of a swap do (#12675).
 (defstruct CompilerRegCallHoleFlow
   (count i64)
   (store-in (__tl_dyn-array i64))
@@ -16566,9 +16537,10 @@
   [b : i64]
   [cfg : (& cfg CompilerRegCallHoleCfg)]
   [ni : (& ni (__tl_dyn-array i64))]
+  [phi-reads : (& phi-reads (__tl_dyn-array i64))]
   [full : i64]) : i64
   (let
-    [acc : i64 0]
+    [acc : i64 (array-ref phi-reads b)]
     (for [e
       (iterator.range
         (array-ref cfg.succ-offsets b)
@@ -16623,6 +16595,15 @@
       [so : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
       [ni : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
       [ro : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+      [phi-out : (__tl_dyn-array live.CompilerLiveI64Set)
+        (__tl_make-array live.CompilerLiveI64Set n)]
+      [_any-phi? : bool
+        (live.compiler-live-phi-out-build-seq!
+          seq
+          (live.compiler-live-function-ids-borrow lv)
+          (&mut phi-out)
+          (&mut (__tl_make-array i64 n)))]
+      [phi-reads : (__tl_dyn-array i64) (__tl_make-array i64 n)]
       [pass : i64 0]
       [chg : bool true]
       (for [b (iterator.range 0 n)]
@@ -16658,7 +16639,10 @@
                       [db : i64
                         (reg-ch-bit (& v2b) (ir.compiler-ir-instr-dst ins))]
                       [nd : i64 (bit-xor full db)]
-                      [um : i64 (reg-ch-um ins (& v2b) sel sc (& ids))]
+                      [um : i64
+                        (match ins
+                          [(Phi _ _ _) 0]
+                          [_ (reg-ch-um ins (& v2b) sel sc (& ids))])]
                       (when
                         (and
                           (< idx last)
@@ -16692,6 +16676,9 @@
                   (set! (array-ref r-clob b) rc)
                   (set! (array-ref r-thru b) rt))))]))
       (for [i (iterator.range 0 n)]
+        (set!
+          (array-ref phi-reads i)
+          (reg-ch-lom (& (array-ref phi-out i)) sel sc))
         (set! (array-ref so i) full))
       (while (and chg (< pass 8))
         (set! chg false)
@@ -16728,7 +16715,7 @@
           [b : i64 (- n 1)]
           (while (>= b 0)
             (let
-              [ex : i64 (reg-ch-join b (& fcfg.cfg) (& ni) full)]
+              [ex : i64 (reg-ch-join b (& fcfg.cfg) (& ni) (& phi-reads) full)]
               [val : i64
                 (bit-or
                   (array-ref r-read b)
@@ -16748,7 +16735,7 @@
           (array-ref ro i)
           (if chg
             -1
-            (reg-ch-join i (& fcfg.cfg) (& ni) full))))
+            (reg-ch-join i (& fcfg.cfg) (& ni) (& phi-reads) full))))
       (CompilerRegCallHoleFlow n si ro))))
 
 ;; Occupancy-direct single-pass P3/P7 call-hole splitting.
@@ -19864,7 +19851,7 @@
         [(Jump t) (= t target-label)]
         [(or (Branch _ t f) (TotalEnumBranch _ t f))
           (or (= t target-label) (= f target-label))]
-        [(Switch _ _ cases default)
+        [(Switch _ _ cases default _)
           (and
             (= default target-label)
             (not (compiler-reg-loop-park-cases-name? (& cases) target-label)))]
@@ -20512,7 +20499,7 @@
             (if (< n 1)
               1
               n))]
-        [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
+        [(or (Switch _ _ cases _ _) (TotalEnumSwitch _ _ cases _ _))
           (let
             [n : i64 (+ cases.len 1)]
             (if (< n 1)
@@ -25359,8 +25346,8 @@
 ;; walk (compiler-backend-collect-program-collections-with-iag, a TOTAL match
 ;; over the IR that already visits every operand of every instruction of every
 ;; function AND every global initializer, so a new IR shape cannot silently
-;; escape it), and `known?` gates every answer: any path that reaches the
-;; allocator without that walk having run gets `false` (no cell is frozen).
+;; escape it), and the own cells are published only after that walk: any path
+;; that reaches the allocator without it finds no own cell, so none is frozen.
 ;;
 ;; That argument needs every writer to be in this program, so only a cell that no
 ;; other object can name qualifies: a package can change its own global in any
@@ -25371,11 +25358,8 @@
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
-(define compiler-reg-frozen-globals-known? : bool
-  false)
 
 (define (compiler-reg-frozen-globals-begin!) : unit
-  (set! compiler-reg-frozen-globals-known? false)
   (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity 8))
   (set! compiler-reg-nonfrozen-globals (reg_i64_i64_map.with-capacity 8)))
 
@@ -25388,12 +25372,10 @@
   [externs : (& ir.CompilerIrExternSeq)]) : unit
   (set!
     compiler-reg-own-globals
-    (ir.compiler-ir-own-cells globals functions externs))
-  (set! compiler-reg-frozen-globals-known? true))
+    (ir.compiler-ir-own-cells globals functions externs)))
 
 (define (compiler-reg-global-frozen? [name : i64]) : bool
   (and
-    compiler-reg-frozen-globals-known?
     (not compiler-reg-program-maps-suppressed?)
     (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)
     (not (reg_i64_i64_map.contains? (& compiler-reg-nonfrozen-globals) name))))
@@ -36070,7 +36052,7 @@
     ;; its words can retain a storage address after the tracked pointer dies.
     [(or (Alloc _ _) (AddrOf _ _ _) (Load _ _ _) (CopyBytes _ _ _)
          (LaneId _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _) (Jump _)
-         (Word _ _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
+         (Word _ _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       unit]
     [_
@@ -39968,8 +39950,13 @@
         storage-words)]
     ;; Only the selector can change. Keep the existing case storage, as the
     ;; var remap leaves labels alone.
-    [(Switch index base cases default-label)
-      (Switch (compiler-reg-remap-value remap index) base cases default-label)]
+    [(Switch index base cases default-label ty)
+      (Switch
+        (compiler-reg-remap-value remap index)
+        base
+        cases
+        default-label
+        ty)]
     [(TotalEnumSwitch index base cases default-label trap-label)
       (TotalEnumSwitch
         (compiler-reg-remap-value remap index)
@@ -41007,7 +40994,7 @@
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TailCall _ _ _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TailCall _ _ _)
          (TailCallIndirect _ _ _))
       true]
     [_ false]))
@@ -41114,7 +41101,7 @@
   (let
     [redirect? : bool
       (match (& instr)
-        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _)
+        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _ _)
              (TotalEnumSwitch _ _ _ _ _))
           true]
         [_ false])]
@@ -41132,12 +41119,13 @@
             cond
             (compiler-reg-loop-edit-subst-label le seq b t)
             (compiler-reg-loop-edit-subst-label le seq b f))]
-        [(Switch value width cases default)
+        [(Switch value width cases default ty)
           (Switch
             value
             width
             (compiler-reg-loop-edit-redirect-cases le seq b (& cases))
-            (compiler-reg-loop-edit-subst-label le seq b default))]
+            (compiler-reg-loop-edit-subst-label le seq b default)
+            ty)]
         [(TotalEnumSwitch value width cases default trap)
           (TotalEnumSwitch
             value
@@ -41866,7 +41854,8 @@
           (< dst (array-length candidates))
           (not (= (array-ref candidates dst) 2))
           (compiler-reg-remat-gep? base offset)
-          (compiler-reg-invariant-stable-base? facts (& base))
+          ;; A static base is a link-time address, which no store or loop trip
+          ;; can change, so recomputing it needs no further check.
           (compiler-reg-remat-gep-static? base offset))
           (set! (array-ref candidates dst) 1)
           unit)]
