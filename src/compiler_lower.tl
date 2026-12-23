@@ -38498,11 +38498,6 @@
   [result-ty : (& ast.AstType)]) : ResultLowerArgs
   (let
     [used : (Array i64 2) (make-array i64 2)]
-    ;; Win64 callees extend a narrow fixed argument themselves.
-    [extend-from : i64
-      (if (lower-mode-windows-c-abi? (lower-state-mode state))
-        fixed
-        0)]
     ;; A hidden result pointer is the first integer argument.
     (match (lower-c-abi-return-aggregate-class
       scope.ctx
@@ -38515,7 +38510,7 @@
       state
       (& args)
       (& types)
-      extend-from
+      fixed
       (&mut used)
       0
       -1)))
@@ -38528,12 +38523,34 @@
     [(Char) (Some (I8))]
     [_ (No)]))
 
+;; A scalar argument as the C callee reads it. C promotes a variadic `float` to
+;; `double` and a narrow integer to `int`. A fixed `f32` stays a single, and
+;; Win64 callees extend a narrow fixed argument themselves.
+(define (lower-c-abi-promoted-arg
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [variadic? : bool]) : LowerExpr
+  (match ty
+    [(F32)
+      (if variadic?
+        (lower-cast-value state value ty (F64))
+        (Expr state (deref value) (F32)))]
+    [_
+      (match (if (or
+        variadic?
+        (not (lower-mode-windows-c-abi? (lower-state-mode state))))
+        (lower-c-abi-narrow-type ty)
+        (ast.AstMaybeType.No))
+        [(Some narrow) (lower-cast-value state value (& narrow) (I32))]
+        [(No) (Expr state (deref value) (deref ty))])]))
+
 (define (lower-c-abi-args-as-at
   [scope : LowerExprScope]
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
-  [extend-from : i64]
+  [fixed : i64]
   [used : (&mut (Array i64 2))]
   [index : i64]
   [writes : i64]) : ResultLowerArgs
@@ -38578,19 +38595,18 @@
           [(Snapshot arg-state value later-writes)
             (match class
               [(No)
-                (match (match (if (>= index extend-from)
-                  (lower-c-abi-narrow-type (& arg-ty))
-                  (ast.AstMaybeType.No))
-                  [(Some narrow)
-                    (lower-cast-value arg-state (& value) (& narrow) (I32))]
-                  [(No) (Expr arg-state value arg-ty)])
+                (match (lower-c-abi-promoted-arg
+                  arg-state
+                  (& value)
+                  (& arg-ty)
+                  (>= index fixed))
                   [(Expr word-state word _)
                     (match (lower-c-abi-args-as-at
                       scope
                       word-state
                       args
                       types
-                      extend-from
+                      fixed
                       used
                       (+ index 1)
                       later-writes)
@@ -38629,7 +38645,7 @@
                       scalar-state
                       args
                       types
-                      extend-from
+                      fixed
                       used
                       (+ index 1)
                       later-writes)
@@ -38662,7 +38678,7 @@
                       slot-state
                       args
                       types
-                      extend-from
+                      fixed
                       used
                       (+ index 1)
                       later-writes)
@@ -38679,7 +38695,7 @@
                   arg-state
                   args
                   types
-                  extend-from
+                  fixed
                   used
                   (+ index 1)
                   later-writes)
@@ -38708,7 +38724,7 @@
                       copy-state
                       args
                       types
-                      extend-from
+                      fixed
                       used
                       (+ index 1)
                       later-writes)
