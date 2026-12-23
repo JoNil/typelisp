@@ -1,0 +1,634 @@
+# A callback given to a function that is not known where it is called must not
+# keep an arena's allocations (#12028, #12037): through a package dependency's
+# interface, with its source, and in one file. Each rejected program would read
+# freed memory or has a safe twin or rewrite below; each accepted one runs.
+# `mk.sh DIR NAME` lays out a program from `lib.tl`, `app.tl` and its own tail.
+do none
+target -
+opt -
+
+case strict-callbacks
+
+file mk.sh
+d=$1/$2
+mkdir -p "$d/dep/src" "$d/app/src"
+echo '(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$d/dep/typelisp.pkg"
+echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))' > "$d/app/typelisp.pkg"
+{ echo '(module dep.src.lib)'; echo '(import stdlib.arena)'; cat "$1/lib.tl"; } > "$d/dep/src/lib.tl"
+cat "$1/app.tl" "$d/main.tl" > "$d/app/src/main.tl"
+{ grep '^(import ' "$d/app/src/main.tl" | grep -v 'import dep'; cat "$1/lib.tl"; grep -v '^(import ' "$d/app/src/main.tl"; } | sed 's/L\.//g' > "$d/one.tl"
+end-file
+file lib.tl
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+(define (call [g : (-> unit)]) : unit (g))
+(define (twice [g : (-> unit)]) : unit (g) (g))
+(define (alias [f : (-> unit)]) : unit (let [s scoped] (s f)))
+(define (run [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (k f))
+(define (run2 [f : (-> unit)] [k : (-> (-> unit) unit)]) : unit (run f k))
+(defstruct Options (run (-> (-> unit) unit)) (tries i64))
+(defstruct Hook (f (-> unit)) (n i64))
+(define (hook-run [h : (& Hook)] [k : (-> (-> unit) unit)]) : unit (k h.f))
+(defenum Policy (Once) (Twice))
+(define (run-policy [p : Policy] [f : (-> unit)]) : unit (match p [(Once) (call f)] [(Twice) (twice f)]))
+end-file
+file app.tl
+(import stdlib.string)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import dep.src.lib as L)
+(defstruct K (text String) (n i64))
+(define kk : K (K "" 0))
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+(define (count) : unit (set! kk.n (+ kk.n 1)))
+(define (intact) : i64 (let [x (string.append "XXXX" "YYYYY")] (if (string.eq (& kk.text) "safe-text") 3 99)))
+end-file
+# A local alias of a function that runs its argument in an arena.
+file issue-12028/main.tl
+(define (main) : i64 (L.alias keep) (intact))
+end-file
+# Such a function given as a parameter.
+file issue-12037/main.tl
+(define (main) : i64 (L.run keep L.scoped) (intact))
+end-file
+# The same, one function further.
+file issue-12037-hop/main.tl
+(define (main) : i64 (L.run2 keep L.scoped) (intact))
+end-file
+# An alias in the program itself.
+file own-alias/main.tl
+(define (main) : i64 (let [s L.scoped] (s keep)) (intact))
+end-file
+# A runner stored in a struct.
+file runner-field/main.tl
+(define (main) : i64 (let [o (L.Options L.scoped 1)] (o.run keep)) (intact))
+end-file
+# A runner given as a parameter, in the program.
+file runner-parameter/main.tl
+(define (serve [around : (-> (-> unit) unit)] [next : (-> unit)]) : unit (around next))
+(define (main) : i64 (serve L.scoped keep) (intact))
+end-file
+# A runner chosen with `if`.
+file runner-if/main.tl
+(define (main) : i64 (let [r (if (= kk.n 0) L.scoped L.call)] (r keep)) (intact))
+end-file
+# A runner in an array.
+file runner-array/main.tl
+(define rs : (Array (-> (-> unit) unit) 2) (array L.call L.scoped))
+(define (main) : i64 ((array-ref rs 1) keep) (intact))
+end-file
+# A callback in an `Option`, given to a function that runs it in an arena: the error is at the call, not in the generated module.
+file option-map/main.tl
+(import stdlib.option)
+(import (option.option (-> unit)) as cb)
+(define (sm [f : (-> unit)]) : (-> unit) (L.scoped f) f)
+(define (main) : i64 (let [o (cb.map (cb.some keep) sm)] unit) (intact))
+end-file
+# A program's own generated helper.
+file generic-helper/main.tl
+(defmacro (gen [T0 : type]) : Module `(begin (module gen_m) (define (apply [k : (-> ,T0 unit)] [x : ,T0]) : unit (k x))))
+(import (gen (-> unit)) as gm)
+(define (main) : i64 (gm.apply L.scoped keep) (intact))
+end-file
+# A callback read from a struct and forwarded.
+file callback-field/main.tl
+(define (go [f : (-> unit)]) : unit (L.scoped f))
+(define (main) : i64 (let [h (L.Hook keep 1)] (go h.f)) (intact))
+end-file
+# A struct whose callback a dependency gives to its parameter.
+file hook-forward/main.tl
+(define (main) : i64 (let [h (L.Hook keep 1)] (L.hook-run (& h) L.scoped)) (intact))
+end-file
+# A forwarding function stored in a struct.
+file forwarder-field/main.tl
+(define (go [f : (-> unit)]) : unit (L.scoped f))
+(define (main) : i64 (let [o (L.Options go 1)] (o.run keep)) (intact))
+end-file
+# A forwarding function given as a runner.
+file forwarder-value/main.tl
+(define (go [f : (-> unit)]) : unit (L.scoped f))
+(define (main) : i64 (L.run keep go) (intact))
+end-file
+# A local lambda that forwards its parameter.
+file lambda-parameter/main.tl
+(define (main) : i64 (let [r (lambda ([f : (-> unit)]) : unit (L.scoped f))] (r count) (r keep)) (intact))
+end-file
+# A parameter that is assigned before it is forwarded.
+file assigned-parameter/main.tl
+(define (go [f : (-> unit)]) : unit (set! f keep) (L.scoped f))
+(define (main) : i64 (go count) (intact))
+end-file
+# A local that shadows the parameter.
+file shadowed-parameter/main.tl
+(define (go [f : (-> unit)]) : unit (let [f keep] (L.scoped f)))
+(define (main) : i64 (go count) (intact))
+end-file
+# Two forwarding functions, one harmless call.
+file two-hops/main.tl
+(define (go [f : (-> unit)]) : unit (L.scoped f))
+(define (go2 [f : (-> unit)]) : unit (go f))
+(define (main) : i64 (go2 count) (go2 keep) (intact))
+end-file
+# A callback that a lambda captures.
+file wrapped/main.tl
+(define (go [f : (-> unit)]) : unit (L.scoped (lambda () : unit (f))))
+(define (main) : i64 (go count) (go keep) (intact))
+end-file
+# A runner assigned in a later pass of the loop.
+file assigned-runner/main.tl
+(define (main) : i64 (let [s L.call] (for [i (iterator.range 0 2)] (s keep) (set! s L.scoped))) (intact))
+end-file
+# A runner assigned by its own argument.
+file assigned-in-argument/main.tl
+(define (main) : i64 (let [s L.call] (s (begin (set! s L.scoped) keep))) (intact))
+end-file
+# Copies of one macro name different runners.
+file macro-copies/main.tl
+(defmacro (with-runner [k : Expr]) : Expr `(let [s ,k] (s keep)))
+(define (main) : i64 (with-runner L.call) (with-runner L.scoped) (intact))
+end-file
+# A function that forwards part of its parameter is itself given to a function that is not known.
+file part-given-to-value/main.tl
+(define slot : (-> (-> unit) unit) L.scoped)
+(define (pass [h : (& L.Hook)]) : unit (slot h.f))
+(define (go [k : (-> (& L.Hook) unit)]) : unit (let [h (L.Hook keep 1)] (k (& h))))
+(define (main) : i64 (go pass) (intact))
+end-file
+# Accepted: safe twins, the rewrites, and values that stay known.
+file issue-12028-safe/main.tl
+(define (main) : i64 (L.alias count) (L.call keep) (intact))
+end-file
+file issue-12037-safe/main.tl
+(define (main) : i64 (L.run count L.scoped) (L.run2 count L.scoped) (L.call keep) (intact))
+end-file
+file forward-safe/main.tl
+(define (go [f : (-> unit)]) : unit (L.scoped f))
+(define (main) : i64 (go count) (L.call keep) (intact))
+end-file
+file known-alias/main.tl
+(define (main) : i64 (let [c L.call] [d c] (d keep)) (intact))
+end-file
+file known-lambda/main.tl
+(define (main) : i64 (let [r (lambda ([f : (-> unit)]) : unit (f) (f))] (r keep)) (intact))
+end-file
+file rewrite-enum/main.tl
+(define (main) : i64 (L.run-policy (L.Twice) keep) (intact))
+end-file
+file rewrite-if/main.tl
+(define (main) : i64 (if (= kk.n 0) (L.twice keep) (L.call keep)) (intact))
+end-file
+file rewrite-result/main.tl
+(define (fetch) : String (string.append "safe" "-text"))
+(define (load [f : (-> String)]) : unit (set! kk.text (f)))
+(define (main) : i64 (load fetch) (intact))
+end-file
+file rewrite-own-enum/main.tl
+(defenum Handler (Unset) (Set (-> unit)))
+(define (fire [h : (& Handler)]) : unit (match h [(Set g) (g)] [(Unset) unit]))
+(define (main) : i64 (let [h (Set keep)] (fire (& h))) (intact))
+end-file
+file handler-field/main.tl
+(define (main) : i64 (let [h (L.Hook keep 1)] (h.f)) (intact))
+end-file
+file option-some/main.tl
+(import stdlib.option)
+(import (option.option (-> unit)) as cb)
+(define (main) : i64 (match (cb.some keep) [(Some g) (g)] [None unit]) (intact))
+end-file
+file result-ok/main.tl
+(import stdlib.result)
+(import (result.result (-> unit) i64) as rs)
+(define (main) : i64 (match (rs.ok keep) [(Ok g) (g)] [(Err _) unit]) (intact))
+end-file
+file generic-helper-unused/main.tl
+(defmacro (gen [T0 : type]) : Module `(begin (module gen_m) (define (apply [k : (-> ,T0 unit)] [x : ,T0]) : unit (k x))))
+(import (gen (-> unit)) as gm)
+(define (main) : i64 (L.call keep) (intact))
+end-file
+file hook-forward-safe/main.tl
+(define (main) : i64 (let [h (L.Hook count 1)] (L.hook-run (& h) L.scoped)) (keep) (intact))
+end-file
+
+step issue-12028
+sh sh "{{dir}}/mk.sh" "{{dir}}" issue-12028
+run build --manifest-path "{{dir}}/issue-12028/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `alias`: the function may be called inside an arena scope
+
+step issue-12028-src
+run build --manifest-path "{{dir}}/issue-12028/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains cannot pass `keep` to `alias`: the function may be called inside an arena scope
+
+step issue-12028-one
+run build "{{dir}}/issue-12028/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `alias`: the function may be called inside an arena scope
+
+step issue-12037
+sh sh "{{dir}}/mk.sh" "{{dir}}" issue-12037
+run build --manifest-path "{{dir}}/issue-12037/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `run`: the function may be called inside an arena scope
+
+step issue-12037-src
+run build --manifest-path "{{dir}}/issue-12037/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains cannot pass `keep` to `run`: the function may be called inside an arena scope
+
+step issue-12037-one
+run build "{{dir}}/issue-12037/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `run`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step issue-12037-hop
+sh sh "{{dir}}/mk.sh" "{{dir}}" issue-12037-hop
+run build --manifest-path "{{dir}}/issue-12037-hop/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `run2`: the function may be called inside an arena scope
+
+step issue-12037-hop-src
+run build --manifest-path "{{dir}}/issue-12037-hop/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains cannot pass `keep` to `run2`: the function may be called inside an arena scope
+
+step issue-12037-hop-one
+run build "{{dir}}/issue-12037-hop/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `run2`: the function may be called inside an arena scope
+
+step own-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" own-alias
+run build --manifest-path "{{dir}}/own-alias/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step own-alias-one
+run build "{{dir}}/own-alias/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step runner-field
+sh sh "{{dir}}/mk.sh" "{{dir}}" runner-field
+run build --manifest-path "{{dir}}/runner-field/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-field-one
+run build "{{dir}}/runner-field/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-parameter
+sh sh "{{dir}}/mk.sh" "{{dir}}" runner-parameter
+run build --manifest-path "{{dir}}/runner-parameter/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `serve`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-parameter-one
+run build "{{dir}}/runner-parameter/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `serve`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-if
+sh sh "{{dir}}/mk.sh" "{{dir}}" runner-if
+run build --manifest-path "{{dir}}/runner-if/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-if-one
+run build "{{dir}}/runner-if/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-array
+sh sh "{{dir}}/mk.sh" "{{dir}}" runner-array
+run build --manifest-path "{{dir}}/runner-array/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step runner-array-one
+run build "{{dir}}/runner-array/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step option-map
+sh sh "{{dir}}/mk.sh" "{{dir}}" option-map
+run build --manifest-path "{{dir}}/option-map/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `map`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+stderr contains (let [o (cb.map (cb.some keep) sm)] unit)
+
+step option-map-one
+run build "{{dir}}/option-map/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `map`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+stderr contains (let [o (cb.map (cb.some keep) sm)] unit)
+
+step generic-helper
+sh sh "{{dir}}/mk.sh" "{{dir}}" generic-helper
+run build --manifest-path "{{dir}}/generic-helper/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `apply`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step generic-helper-one
+run build "{{dir}}/generic-helper/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `apply`: the function may be called inside an arena scope
+stderr contains ` passes it to a function value, which may be any function: call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step callback-field
+sh sh "{{dir}}/mk.sh" "{{dir}}" callback-field
+run build --manifest-path "{{dir}}/callback-field/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `go`: the function may be called inside an arena scope
+
+step callback-field-one
+run build "{{dir}}/callback-field/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `go`: the function may be called inside an arena scope
+
+step hook-forward
+sh sh "{{dir}}/mk.sh" "{{dir}}" hook-forward
+run build --manifest-path "{{dir}}/hook-forward/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `hook-run`: the function may be called inside an arena scope
+
+step hook-forward-one
+run build "{{dir}}/hook-forward/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `hook-run`: the function may be called inside an arena scope
+
+step forwarder-field
+sh sh "{{dir}}/mk.sh" "{{dir}}" forwarder-field
+run build --manifest-path "{{dir}}/forwarder-field/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step forwarder-field-one
+run build "{{dir}}/forwarder-field/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step forwarder-value
+sh sh "{{dir}}/mk.sh" "{{dir}}" forwarder-value
+run build --manifest-path "{{dir}}/forwarder-value/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `run`: the function may be called inside an arena scope
+
+step forwarder-value-one
+run build "{{dir}}/forwarder-value/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `run`: the function may be called inside an arena scope
+
+step lambda-parameter
+sh sh "{{dir}}/mk.sh" "{{dir}}" lambda-parameter
+run build --manifest-path "{{dir}}/lambda-parameter/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step lambda-parameter-one
+run build "{{dir}}/lambda-parameter/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step assigned-parameter
+sh sh "{{dir}}/mk.sh" "{{dir}}" assigned-parameter
+run build --manifest-path "{{dir}}/assigned-parameter/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step assigned-parameter-one
+run build "{{dir}}/assigned-parameter/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step shadowed-parameter
+sh sh "{{dir}}/mk.sh" "{{dir}}" shadowed-parameter
+run build --manifest-path "{{dir}}/shadowed-parameter/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step shadowed-parameter-one
+run build "{{dir}}/shadowed-parameter/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step two-hops
+sh sh "{{dir}}/mk.sh" "{{dir}}" two-hops
+run build --manifest-path "{{dir}}/two-hops/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `go2`: the function may be called inside an arena scope
+
+step two-hops-one
+run build "{{dir}}/two-hops/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `go2`: the function may be called inside an arena scope
+
+step wrapped
+sh sh "{{dir}}/mk.sh" "{{dir}}" wrapped
+run build --manifest-path "{{dir}}/wrapped/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `go`: the function may be called inside an arena scope
+
+step wrapped-one
+run build "{{dir}}/wrapped/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` to `go`: the function may be called inside an arena scope
+
+step assigned-runner
+sh sh "{{dir}}/mk.sh" "{{dir}}" assigned-runner
+run build --manifest-path "{{dir}}/assigned-runner/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step assigned-runner-one
+run build "{{dir}}/assigned-runner/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step assigned-in-argument
+sh sh "{{dir}}/mk.sh" "{{dir}}" assigned-in-argument
+run build --manifest-path "{{dir}}/assigned-in-argument/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step assigned-in-argument-one
+run build "{{dir}}/assigned-in-argument/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step macro-copies
+sh sh "{{dir}}/mk.sh" "{{dir}}" macro-copies
+run build --manifest-path "{{dir}}/macro-copies/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step macro-copies-one
+run build "{{dir}}/macro-copies/one.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep`
+
+step part-given-to-value
+sh sh "{{dir}}/mk.sh" "{{dir}}" part-given-to-value
+run build --manifest-path "{{dir}}/part-given-to-value/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step part-given-to-value-one
+run build "{{dir}}/part-given-to-value/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass `keep` here: the function called is not known and may run it inside an arena scope
+stderr contains call the function that runs it by name, or `match` on an enum with one variant for each choice
+
+step issue-12028-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" issue-12028-safe
+run run --manifest-path "{{dir}}/issue-12028-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step issue-12028-safe-src
+run run --manifest-path "{{dir}}/issue-12028-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+
+step issue-12028-safe-one
+run run "{{dir}}/issue-12028-safe/one.tl" --target {{host-target}}
+exit 3
+
+step issue-12037-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" issue-12037-safe
+run run --manifest-path "{{dir}}/issue-12037-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step issue-12037-safe-src
+run run --manifest-path "{{dir}}/issue-12037-safe/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+
+step issue-12037-safe-one
+run run "{{dir}}/issue-12037-safe/one.tl" --target {{host-target}}
+exit 3
+
+step forward-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" forward-safe
+run run --manifest-path "{{dir}}/forward-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step forward-safe-one
+run run "{{dir}}/forward-safe/one.tl" --target {{host-target}}
+exit 3
+
+step known-alias
+sh sh "{{dir}}/mk.sh" "{{dir}}" known-alias
+run run --manifest-path "{{dir}}/known-alias/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step known-alias-one
+run run "{{dir}}/known-alias/one.tl" --target {{host-target}}
+exit 3
+
+step known-lambda
+sh sh "{{dir}}/mk.sh" "{{dir}}" known-lambda
+run run --manifest-path "{{dir}}/known-lambda/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step known-lambda-one
+run run "{{dir}}/known-lambda/one.tl" --target {{host-target}}
+exit 3
+
+step rewrite-enum
+sh sh "{{dir}}/mk.sh" "{{dir}}" rewrite-enum
+run run --manifest-path "{{dir}}/rewrite-enum/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step rewrite-enum-one
+run run "{{dir}}/rewrite-enum/one.tl" --target {{host-target}}
+exit 3
+
+step rewrite-if
+sh sh "{{dir}}/mk.sh" "{{dir}}" rewrite-if
+run run --manifest-path "{{dir}}/rewrite-if/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step rewrite-if-one
+run run "{{dir}}/rewrite-if/one.tl" --target {{host-target}}
+exit 3
+
+step rewrite-result
+sh sh "{{dir}}/mk.sh" "{{dir}}" rewrite-result
+run run --manifest-path "{{dir}}/rewrite-result/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step rewrite-result-one
+run run "{{dir}}/rewrite-result/one.tl" --target {{host-target}}
+exit 3
+
+step rewrite-own-enum
+sh sh "{{dir}}/mk.sh" "{{dir}}" rewrite-own-enum
+run run --manifest-path "{{dir}}/rewrite-own-enum/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step rewrite-own-enum-one
+run run "{{dir}}/rewrite-own-enum/one.tl" --target {{host-target}}
+exit 3
+
+step handler-field
+sh sh "{{dir}}/mk.sh" "{{dir}}" handler-field
+run run --manifest-path "{{dir}}/handler-field/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step handler-field-one
+run run "{{dir}}/handler-field/one.tl" --target {{host-target}}
+exit 3
+
+step option-some
+sh sh "{{dir}}/mk.sh" "{{dir}}" option-some
+run run --manifest-path "{{dir}}/option-some/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step option-some-one
+run run "{{dir}}/option-some/one.tl" --target {{host-target}}
+exit 3
+
+step result-ok
+sh sh "{{dir}}/mk.sh" "{{dir}}" result-ok
+run run --manifest-path "{{dir}}/result-ok/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step result-ok-one
+run run "{{dir}}/result-ok/one.tl" --target {{host-target}}
+exit 3
+
+step generic-helper-unused
+sh sh "{{dir}}/mk.sh" "{{dir}}" generic-helper-unused
+run run --manifest-path "{{dir}}/generic-helper-unused/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step generic-helper-unused-one
+run run "{{dir}}/generic-helper-unused/one.tl" --target {{host-target}}
+exit 3
+
+step hook-forward-safe
+sh sh "{{dir}}/mk.sh" "{{dir}}" hook-forward-safe
+run run --manifest-path "{{dir}}/hook-forward-safe/app/typelisp.pkg" --target {{host-target}}
+exit 3
+
+step hook-forward-safe-one
+run run "{{dir}}/hook-forward-safe/one.tl" --target {{host-target}}
+exit 3

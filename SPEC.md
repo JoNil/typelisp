@@ -8004,6 +8004,7 @@ all it is given or holds. So these are rejected although they are safe:
 | An `arena.current` handle that a call inside a `with-escape` body stores outside it, though that arena outlives the body | the handle counts as an allocation of the active arena | pass the `with-escape` arena itself |
 | The same inside an `in-arena` over an arena the function did not make, such as a parameter or a field, or by a function called inside any `in-arena` | the handle counts as content the function was handed, or as an allocation of the active arena | make the arena in the function and call `arena.current` there |
 | A function of a package dependency that stores an arena handle through a `&mut` argument, called inside an arena scope, even an `arena.make` handle it made itself | its interface says that it stores through the argument, not what | make the call outside the scope, or keep the function in the calling package |
+| A callback that stores an allocation in a global, given to a function value, though no function it can be has an arena scope | which function runs is not known where it is called | call the function by name, or `match` on an enum with one variant for each choice |
 | A callback that stores an allocation in a global, passed inside an arena to an imported function or an indirect call that ignores it | the callee may call any callback it receives | pass it outside the arena or store a literal or scalar |
 | A dependency stores or returns a callback and can call an unrelated external function value under an arena | the interface cannot distinguish which stored or returned values reach that call | keep the callback in the calling package or store a literal or scalar |
 
@@ -8242,14 +8243,33 @@ of the values those checks assumed would store nothing, so the consuming
 program checks its own functions and lambdas of those types again, as one
 package does (E0205 at the function, #11694).
 
-The check can miss a parameter passed outside an arena to a local or global
-bound to a function, or to another function parameter (#12028, #12037).
-It can also miss a dependency's closure called under the application's own
-arena (#12044). The compiler reports the result once it has checked the
-whole program. The exemption for a call inside `unsafe` covers that call
-only. A function parameter passed in `(unsafe (scoped g))` is still followed,
-as in `(unsafe (with-arena z (g)))`.
-Calls outside every scoped arena are unaffected, so a helper that grows a
+A call whose callee is not known may run its arguments inside an arena scope,
+so a function, or a reference to one, passed to it is checked as if called
+under a scoped arena, even outside every arena (#12028, #12037). Not known is
+any function value: a parameter, a global, a field, an element, a result, or a
+local that `if` or `match` chooses. A local bound to a declared function or a
+lambda, directly or through other such locals, stays that function until it is
+assigned or mutably borrowed. A function parameter that the enclosing function
+passes on is checked at each call of that function instead. A function inside
+a struct, tuple, enum or array passed to a callee that is not known is checked
+only when the program calls a function of its type inside an arena scope.
+
+```lisp test=ignore name=unknown-callee-callback reason="rejected with E0205; pinned by tests/cli/public-c410-strict-callbacks.cases"
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(options.run keep)                ; rejected: `run` may be any function
+(match mode                       ; accepted: both functions are known
+  [(Once) (call keep)]
+  [(Twice) (twice keep)])
+```
+
+The check can miss a function value that a dependency passes, inside a struct,
+tuple or enum, to a callee that is not known, and one that a dependency holds
+but another one declares (#12790). It can also miss a dependency's closure
+called under the application's own arena (#12044). The compiler reports the
+result once it has checked the whole program. The exemption for a call inside
+`unsafe` covers that call only. A function parameter passed in
+`(unsafe (scoped g))` is still followed, as in `(unsafe (with-arena z (g)))`.
+Other calls outside every scoped arena are unaffected, so a helper that grows a
 caller's vector stays valid there.
 
 **Bare arena parameters (#8173):** inside a function, a bare `arena.Arena`
