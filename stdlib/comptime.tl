@@ -438,8 +438,8 @@
   body)
 
 ;: Give identifier text a fresh syntax identity for hygienic generated bindings.
-;: Within one macro expansion the same text names that same binding; another
-;: expansion's name is always a different one.
+;: Within one macro expansion the same text names that same binding. A local
+;: bound to it is not visible to any other expansion.
 (define (syntax-name-fresh [text : String]) : String
   text)
 
