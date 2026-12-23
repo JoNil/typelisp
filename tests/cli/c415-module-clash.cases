@@ -304,3 +304,181 @@ step absolute-run
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 1
 stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+
+# An import under an alias that is never used is skipped and brings no source:
+# the program is accepted in both orders. Every use of the module, whichever
+# way it is spelled, is still E0305 when the root's import comes last.
+case c415-module-clash-unused
+each dep-first root-first
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/util.tl"))
+end-file
+file dep/src/util.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file app/src/util.tl
+(module util)
+(define (two) : i64 3)
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/dep-first.tl
+(import dep.src.util as d) (import src.util as _mine) (cfg test (import stdlib.test))
+(define (main) : i64 (d.two))
+(test value (test.assert-i64-eq (main) 2 "value"))
+end-file
+file app/src/root-first.tl
+(import src.util as _mine) (import dep.src.util as d) (cfg test (import stdlib.test))
+(define (main) : i64 (d.two))
+(test value (test.assert-i64-eq (main) 2 "value"))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 0
+step build
+run build --manifest-path app/typelisp.pkg
+exit 0
+step run
+run run --manifest-path app/typelisp.pkg
+exit 2
+step absolute-run
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 2
+step test
+run test --manifest-path app/typelisp.pkg
+exit 0
+file lsp-frames.sh
+set -eu
+root=$1 name=$2
+text=$(sed 's/"/\\"/g' "$3" | tr '\n' ' ')
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/app\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/$name.tl\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{each}}" "{{dir}}/app/src/{{each}}.tl" > "{{dir}}/lsp.in"
+step lsp
+run lsp < "{{dir}}/lsp.in"
+exit 0
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout not-contains "code":"E
+
+case c415-module-clash-used
+each qualified canonical constant selected renamed wildcard macro type reflection generated macro-made other-module test-only
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/util.tl"))
+end-file
+file dep/src/util.tl
+(module util)
+(defstruct T (a i64))
+(define K : i64 2)
+(define (two) : i64 2)
+(defmacro (mac) : Expr `2)
+(defmacro (gen [T : type]) : Module `(begin (module util.made) (define (same [x : ,T]) : ,T x)))
+end-file
+file app/src/util.tl
+(module util)
+(defstruct T (a i64))
+(define K : i64 3)
+(define (two) : i64 3)
+(defmacro (mac) : Expr `3)
+(defmacro (gen [T : type]) : Module `(begin (module util.made) (define (same [x : ,T]) : ,T x)))
+end-file
+file app/src/user.tl
+(module user)
+(import src.util as u)
+(define (get) : i64 (u.two))
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/qualified.tl
+(import dep.src.util as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.two)) (mine.two)))
+end-file
+file app/src/canonical.tl
+(import dep.src.util as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.two)) (util.two)))
+end-file
+file app/src/constant.tl
+(import dep.src.util as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.two)) mine.K))
+end-file
+file app/src/selected.tl
+(import dep.src.util as d) (import src.util.two)
+(define (main) : i64 (+ (* 10 (d.two)) (two)))
+end-file
+file app/src/renamed.tl
+(import dep.src.util as d) (import src.util.two as other)
+(define (main) : i64 (+ (* 10 (d.two)) (other)))
+end-file
+file app/src/wildcard.tl
+(import dep.src.util as d) (import src.util.*)
+(define (main) : i64 (+ (* 10 (d.two)) (two)))
+end-file
+file app/src/macro.tl
+(import dep.src.util as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.two)) (mine.mac)))
+end-file
+file app/src/type.tl
+(import dep.src.util as d) (import src.util as mine)
+(defenum O (No) (Yes mine.T)) (define (open [x : O]) : i64 (match x [(No) 3] [(Yes _) 4]))
+(define (main) : i64 (+ (* 10 (d.two)) (open No)))
+end-file
+file app/src/reflection.tl
+(import dep.src.util as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.two)) (comptime (size-of (type mine.T)))))
+end-file
+file app/src/generated.tl
+(import dep.src.util as d) (import src.util as mine)
+(import (mine.gen i64) as g)
+(define (main) : i64 (+ (* 10 (d.two)) (g.same 3)))
+end-file
+file app/src/macro-made.tl
+(import dep.src.util as d) (import src.util as mine)
+(import stdlib.comptime as comptime) (defmacro (call) : Expr (let [f : Expr (comptime.expr-var (comptime.string-append "mine." "two"))] `(,f)))
+(define (main) : i64 (+ (* 10 (d.two)) (call)))
+end-file
+file app/src/other-module.tl
+(import dep.src.util as d) (import src.util as mine)
+(import src.user as user)
+(define (main) : i64 (+ (* 10 (d.two)) (user.get)))
+end-file
+file app/src/test-only.tl
+(import dep.src.util as d) (import src.util as mine)
+(cfg test (import stdlib.test)) (test two (test.assert-i64-eq (mine.two) 3 "two"))
+(define (main) : i64 (+ (* 10 (d.two)) 3))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+step build
+run build --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+file lsp-frames.sh
+set -eu
+root=$1 name=$2
+text=$(sed 's/"/\\"/g' "$3" | tr '\n' ' ')
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/app\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/$name.tl\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{each}}" "{{dir}}/app/src/{{each}}.tl" > "{{dir}}/lsp.in"
+step lsp
+run lsp < "{{dir}}/lsp.in"
+exit 0
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout contains "code":"E0305"

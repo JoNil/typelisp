@@ -19239,8 +19239,13 @@
                                   alias
                                   (& imported-decls))])]
                           (let
+                            ;; An unused import is skipped and brings no source.
+                            [clash-module : ast.AstMaybeModuleName
+                              (if preload-skip
+                                No
+                                validated-module)]
                             [own-clash : CompilerLoadIdentityClash
-                              (match validated-module
+                              (match clash-module
                                 [(Some module-id)
                                   (compiler-load-package-import-identity-clash
                                     resolved-id
