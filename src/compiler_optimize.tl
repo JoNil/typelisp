@@ -54024,8 +54024,9 @@
 ;; Post-fixpoint pass: strip redundant narrow->64 widening Casts feeding a
 ;; Switch when the source is proven sign/zero-normalized in 64-bit register
 ;; form; the Switch then states the narrow type. A TotalEnumSwitch dispatches
-;; on a 64-bit enum tag, which has no such Cast. Runs after the fixpoint loop and all late sweeps so no
-;; Load can later be promoted or forwarded into a dirty narrow Mov.
+;; on a 64-bit enum tag, which has no such Cast. Runs after the fixpoint loop
+;; and all late sweeps so no Load can later be promoted or forwarded into a
+;; dirty narrow Mov.
 (define (opt-switch-strip-redundant-casts-final-pass
   [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
