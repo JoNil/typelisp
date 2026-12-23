@@ -4055,9 +4055,11 @@ callee's contract.
 For function-head varargs declarations, the backend emits the extra platform
 call setup needed by the C ABI: SysV x86_64 sets `%al` to the vector-register
 argument count, and Windows x64 duplicates variadic floating-point register
-arguments into the corresponding integer argument registers. An 8- or 16-bit
-integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
-code reads back as `int`.
+arguments into the corresponding integer argument registers. Both tail forms
+promote as C does. An `f32` in the tail is passed as an `f64`, which C code reads
+back as `double`; a fixed `f32` parameter before the tail stays a single. An 8-
+or 16-bit integer, `bool` or `char` is promoted to a 32-bit integer, which C code
+reads back as `int`.
 
 When C hosts TypeLisp code, a library with a function that has
 `:export-symbol` or `:c-export` brings a constructor. It runs each of the

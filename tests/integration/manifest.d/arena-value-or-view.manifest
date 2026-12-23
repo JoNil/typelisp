@@ -1,0 +1,4 @@
+# Integration cases: a value in an arena, a view of arena storage and a raw read each bind the right storage (#12717).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+arena_value_or_view|all|0,1,2|tests/integration/arena_value_or_view.tl|42|-|-|-|-
+raw_read_storage|all|0,1,2|tests/integration/raw_read_storage.tl|42|-|-|-|-

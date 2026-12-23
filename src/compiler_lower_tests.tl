@@ -24288,6 +24288,76 @@
       0
       "unrelated deferred stdlib extern stays deferred on non-colliding package export")))
 
+(define (compiler-lower-bool-is? [result : lower.ResultLowerBool] [want : bool]) : bool
+  (match result
+    [(Ok got) (= got want)]
+    [(Err _) false]))
+
+;; `lower-view?` answers what the checker noted, a rewritten node has the answer
+;; of the one it replaces, and an expression without one is a value, but an error
+;; under `--verify-ir` (#12717). No expression gets a second answer, but a place's
+;; gives way to the answer of what is made of it.
+(define (compiler-lower-view-fact-ok?) : bool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        0
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [name : i64 (ci.intern "v")]
+    [view : i64 (ast.ast-node-pool-context-expr-push pools (Var name))]
+    [other : i64 (ast.ast-node-pool-context-expr-push pools (Var name))]
+    [borrow : i64 (ast.ast-node-pool-context-expr-push pools (Var name))]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (tc_core.tc-body-early-exit-facts-start-with-limit!
+      (tc_core.tc-context-body-state ctx)
+      8)
+    (let
+      [_view : bool (tc_core.tc-body-view-note! ctx view 1)]
+      [two? : bool (tc_core.tc-body-view-note! ctx view 2)]
+      [_other : bool (tc_core.tc-body-view-note! ctx other 2)]
+      ;; The place of `(& v)`, a view, and then the reference, a value.
+      [_place : bool (tc_core.tc-body-view-note! ctx borrow 3)]
+      [place? : bool
+        (compiler-lower-bool-is? (lower.lower-view-expr? ctx borrow) true)]
+      [_borrow : bool (tc_core.tc-body-view-note! ctx borrow 2)]
+      [rewritten : i64
+        (lower.lower-context-expr-push-rewrite ctx view (Var name))]
+      [quiet? : bool
+        (and
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx view) true)
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx rewritten) true)
+          place?
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx borrow) false)
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx other) false))]
+      [_verify : unit (tc_core.tc-job-state-set-verify-ir! job true)]
+      [missing? : bool
+        (match (lower.lower-view-expr? ctx other)
+          [(Ok _) false]
+          [(Err _) true])]
+      [_noted : bool (tc_core.tc-body-view-note! ctx other 2)]
+      [noted? : bool
+        (compiler-lower-bool-is? (lower.lower-view-expr? ctx other) false)]
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
+      (and quiet? missing? noted? (not two?)))))
+
+(test
+  compiler-lower-view-fact
+  (test.assert-true
+    (compiler-lower-view-fact-ok?)
+    "a view's answer reaches lowering, and a missing one is not a value"))
+
 (define (compiler-lower-checked-expr-type-fact-region-merge-ok?) : bool
   (let
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
