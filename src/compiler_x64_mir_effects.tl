@@ -188,7 +188,9 @@
     (bit-or (mir-instr-writes ins) (mir-instr-reads ins))))
 
 ;; The registers `ins`, no vector instruction, reads. The source of a zero idiom
-;; is one.
+;; is one. `dst` is none for a partial write, which keeps the rest of it: `setcc`,
+;; `sqrts*`, `cvt*2s*`, `movss` and `movsd` between registers. So `setcc` cannot
+;; join the leaf's `plain-op?` as it is.
 (define (mir-instr-reads [ins : (& mo.MirInstr)]) : i64
   (let
     [facts : i64 (facts-of ins)]

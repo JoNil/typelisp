@@ -17549,6 +17549,8 @@
                     (or
                       (= op mo.mir-op-lea-idx)
                       (= op mo.mir-op-lea-sym)
+                      ;; A narrower load writes all of `s` too, but renaming it
+                      ;; would change code.
                       (and
                         (>= w 4)
                         (or
@@ -17906,10 +17908,15 @@
               (or
                 (>= op mo.mir-op-count)
                 (!= (bit-and const-reset-ops (shl 1 op)) 0))]
-            ;; A multiply or divide writes only %rax and %rdx.
+            ;; A multiply or divide keeps the constants it does not overwrite.
             (when
               reset?
-              (set! kmask (pick (= op mo.mir-op-muldiv) (bit-and kmask -6) 0)))
+              (set!
+                kmask
+                (pick
+                  (= op mo.mir-op-muldiv)
+                  (bit-and kmask (bit-not writes))
+                  0)))
             (set!
               same
               (cond
@@ -17923,18 +17930,11 @@
               (= op mo.mir-op-call-sym)
               (= op mo.mir-op-call-helper)
               (= op mo.mir-op-call-r)
-              (= op mo.mir-op-call-m)
-              (= op mo.mir-op-sys)
-              (= op mo.mir-op-rep-stosq)
-              (= op mo.mir-op-atomic)
-              (= op mo.mir-op-muldiv)
-              (= op mo.mir-op-cxt)
-              (= op mo.mir-op-pop-r)
-              (= op mo.mir-op-leave))
+              (= op mo.mir-op-call-m))
               (begin
                 (set! z32 0)
                 (set! s32 0))
-              ;; What is left writes no general register but `dst`.
+              ;; Of what is left, all that adds a fact writes `dst` alone.
               (when
                 (!= writes 0)
                 (let

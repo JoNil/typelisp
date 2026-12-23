@@ -560,16 +560,28 @@
       missing
       "9/6 10/6 28/6 52/6 53/6 62/17 62/18 "
       "sub-ops without a form")
-    ;; The layout's print elsewhere: a call needs %rsp, the others nothing.
+    ;; The layout's print elsewhere: a call needs %rsp, the others nothing, and
+    ;; none writes. %rsp is as before once a call returns.
     (for [op (iterator.range 0 mo.mir-op-count)]
       (when
         (layout? op)
-        (test.assert-i64-eq
-          (fx.mir-instr-uses (& (mk op 8 0 1 2 3 0 0 0)))
-          (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-call-helper))
-            0x0010
-            0)
-          "layout")))))
+        (let
+          [ins : mo.MirInstr (mk op 8 0 1 2 3 0 0 0)]
+          [name : String
+            (cond
+              [(= op mo.mir-op-call-sym) "call-sym"]
+              [(= op mo.mir-op-call-helper) "call-helper"]
+              [else (str_cat.str-cat "opcode " (string.int->string op))])]
+          (test.assert-i64-eq
+            (fx.mir-instr-writes (& ins))
+            0
+            (str_cat.str-cat (string.copy (& name)) " writes"))
+          (test.assert-i64-eq
+            (fx.mir-instr-uses (& ins))
+            (if (string.is-string-prefix-at (& name) "call-" 0)
+              0x0010
+              0)
+            (str_cat.str-cat name " uses")))))))
 
 (test
   x64-mir-effects-vector-rows-match-printed-registers
