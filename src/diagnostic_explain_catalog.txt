@@ -999,7 +999,8 @@ Description:
     A dependency declaration broke a package policy. Static libraries
     cannot declare normal dependencies. A Git `rev` must be a full,
     lowercase hexadecimal object ID of 40 or 64 digits. Under `--offline`,
-    a tag or branch pin needs a matching typelisp.lock entry.
+    a tag or branch pin needs a matching typelisp.lock entry. Only the root
+    package may set `stdlib-root`; a dependency that sets it is rejected.
 
 Setup in an empty directory (shell):
     mkdir -p src
