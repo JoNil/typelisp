@@ -5320,7 +5320,7 @@
         (match (& row.operation)
           ;; A part moved out of a pattern's view is one too.
           [(typed.TypedOperation.MovePlace place)
-            (typed.typed-moved-view (& store) place (& type.value))]
+            (typed.typed-moved-view store place (& type.value))]
           [_ type.view]))]
     [_ 0]))
 
