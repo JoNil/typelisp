@@ -50319,12 +50319,14 @@
           (let
             [first-lowered
               (try
-                (lower-expr-id
+                (lower-expr-expected-id
                   (LowerExprScope
                     scope.ctx
                     (sym_i64_env.sym-i64-bind-id scope.env outer-id bounds.y0)
                     (tc_core.tc-bind-id scope.type-env outer-id (I64)))
                   s
+                  item.origin
+                  (& (I64))
                   item.origin))]
             [first-var : i64 0]
             [stride-var : i64 -1]
@@ -50348,9 +50350,11 @@
                 (let
                   [stride-lowered
                     (try
-                      (lower-expr-id
+                      (lower-expr-expected-id
                         (LowerExprScope scope.ctx scope.env scope.type-env)
                         s
+                        stride-expr-id
+                        (& (I64))
                         stride-expr-id))]
                   [guard-ok : i64 0]
                   (match stride-lowered
@@ -50687,7 +50691,6 @@
                     s
                     scope.env
                     scope.type-env
-                    (& (I64))
                     (lower-context-expr-get scope.ctx inlined-id)))
                   [(Views view-state view-env view-type-env)
                     (return
@@ -65683,11 +65686,8 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [index-ty : (& index-ty ast.AstType)]
   [body : ast.AstExpr]) : ResultLowerSpmdArrayViews
-  (if (and
-    (lower-mode-simd? (lower-state-mode state))
-    (lower-type-i64? (deref index-ty)))
+  (if (lower-mode-simd? (lower-state-mode state))
     (let
       [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
       [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
@@ -65873,7 +65873,8 @@
 
 ;; The expression id of index ID with the foreach index replaced by 0. Only
 ;; called on an index of coefficient 1, whose other leaves are literals and
-;; stable names.
+;; stable names, which are i64. Lower the result with an expected `i64`: the 0 can
+;; leave a part with literals alone, which would otherwise lower as `i32`.
 (define (lower-row-origin-expr
   [ctx : tc_core.TcContext]
   [index-id : i64]
@@ -66485,12 +66486,14 @@
         [item : LowerRowOrigin (array-ref plan.items item-index)]
         [origin
           (try
-            (lower-expr-id
+            (lower-expr-expected-id
               (LowerExprScope
                 binding.scope.ctx
                 binding.scope.env
                 binding.scope.type-env)
               s
+              item.origin
+              (& (I64))
               item.origin))]
         (match origin
           [(Expr origin-state origin-value _)
@@ -66660,7 +66663,6 @@
         state
         binding.scope.env
         binding.scope.type-env
-        (& index-ty)
         (lower-clone-ast-expr (& inlined-body))))
       [(Views view-state view-env view-type-env)
         (let

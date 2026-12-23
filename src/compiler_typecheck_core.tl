@@ -41428,9 +41428,24 @@
               (tc-type-render (deref index-ty))
               ")`")
             message))))
-    (try
-      (tc-spmd-expect-expr-id ctx env start-id (I64) (string.copy (& message))))
-    (tc-spmd-expect-expr-id ctx env end-id (I64) message)))
+    (for [bound-id (array start-id end-id)]
+      (let
+        [got : ast.AstType
+          (tc-resolve-type
+            ctx
+            (try (tc-expr-with-expected-or-actual-id ctx env bound-id (I64))))]
+        (try
+          (tc-expect
+            (& got)
+            (& (I64))
+            (tc-kind-message
+              (Spmd)
+              (if (tc-integer-type? got)
+                (str_cat.str-cat
+                  (& message)
+                  "; cast the bound, for example `(cast n : i64)`")
+                (string.copy (& message))))))))
+    Ok))
 
 (define (tc-spmd-lane-op-type
   [ctx : TcContext]
