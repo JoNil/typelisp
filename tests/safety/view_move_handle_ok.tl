@@ -15,7 +15,7 @@
   [_a : (& (arena.Arena x))]
   [b : (&mut x (H x))]
   [z : (in x (&mut x i64))]
-  [c : bool]) : i64
+  [c : bool]) : unit
   (match b.e
     [(Y p)
       (let
@@ -23,22 +23,16 @@
           (if c
             z
             p)]
-        (set! (deref y) 9)
-        (deref y))]
-    [(N) 0]))
+        (set! (deref y) 9))]
+    [(N) unit]))
 
-(define (move
-  [_a : (& (arena.Arena x))]
-  [b : (&mut x (H x))]
-  [z : (in x (&mut x i64))]) : i64
+(define (move [_a : (& (arena.Arena x))] [b : (&mut x (H x))]) : unit
   (match b.e
     [(Y p)
       (let
-        [y z]
-        (set! y p)
-        (set! (deref y) 3)
-        (deref y))]
-    [(N) 0]))
+        [y (box p)]
+        (set! (deref (deref y)) 9))]
+    [(N) unit]))
 
 (define (main) : i64
   42)
