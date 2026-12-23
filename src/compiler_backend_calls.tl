@@ -11510,7 +11510,7 @@
                   [(Jump target) (when (= target label) (return false))]
                   [(or (Branch _ t f) (TotalEnumBranch _ t f))
                     (when (or (= t label) (= f label)) (return false))]
-                  [(Switch _ _ cases default-label)
+                  [(Switch _ _ cases default-label _)
                     (when
                       (or
                         (= default-label label)

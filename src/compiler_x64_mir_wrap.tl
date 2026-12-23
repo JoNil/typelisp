@@ -142,7 +142,7 @@
                     2
                     1)]
                 [(TailCall _ _ _) 1]
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
+                [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
                 [_ 0]))
             (ir.compiler-ir-instr-labels-into! last (&mut to)))
           (while (< from.len to.len)

@@ -16569,7 +16569,7 @@
                       (&mut pending)
                       top
                       no))]
-                [(or (Switch _ _ cases default)
+                [(or (Switch _ _ cases default _)
                      (TotalEnumSwitch _ _ cases default _))
                   (set!
                     top
@@ -18704,9 +18704,28 @@
                               (Expr cast-state cast-value field-ty)])]
                         [_ (Expr shr-state shr-value field-ty)])])]))])))))
 
-;; OR one field value into the packed-word accumulator: mask it to its byte
-;; width (so a sign-extended source cannot bleed into neighbouring fields), shift
-;; it to its byte offset, and OR it into `acc`.
+;; `value` with every bit above the field's `size` bytes clear, so a
+;; sign-extended source cannot bleed into the neighbouring fields. The mask reads
+;; only the bits it keeps, so it takes a narrow integer as it is. A bool is not
+;; an integer operand and is widened instead.
+(define (lower-zero-extend-word-field
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [field-ty : (& ast.AstType)]
+  [size : i64]) : LowerExpr
+  (if (match value
+    [(Var _) (lower-type-bool? field-ty)]
+    [_ false])
+    (lower-emit-cast state value (& (Bool)) (U64))
+    (lower-emit-binop-borrowed
+      state
+      BitAnd
+      value
+      (& (I64 (lower-low-bits-mask size)))
+      (& (U64)))))
+
+;; OR one field value into the packed-word accumulator: clear it above its byte
+;; width, shift it to its byte offset, and OR it into `acc`.
 (define (lower-pack-word-field
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -18731,12 +18750,11 @@
               [masked : LowerExpr
                 (if (>= size 8)
                   (Expr bits-state bits-value (U64))
-                  (lower-emit-binop-borrowed
+                  (lower-zero-extend-word-field
                     bits-state
-                    BitAnd
                     bits-value
-                    (& (I64 (lower-low-bits-mask size)))
-                    (& (U64))))]
+                    field-ty
+                    size))]
               (match masked
                 [(Expr mask-state mask-value _)
                   (let
@@ -22812,21 +22830,28 @@
                                     (& resolved)))
                                   [(Expr field-state field-value _)
                                     ;; For a register-resident enum field the
-                                    ;; loaded value IS the tag word; for a memory
+                                    ;; loaded value IS the tag word, or a word
+                                    ;; pair that starts with it; for a memory
                                     ;; enum, or a field read in place, it is a
                                     ;; pointer to the field, so the tag is loaded
                                     ;; from offset 0. Dereferencing a
                                     ;; register-resident tag word would fault (it
                                     ;; is a small integer, not an address).
-                                    (match (if (and
-                                      (> field-words 0)
-                                      (not field-in-place?))
-                                      (Expr field-state field-value (I64))
-                                      (lower-load-at-offset
-                                        field-state
-                                        field-value
-                                        0
-                                        (& (I64))))
+                                    (match (cond
+                                      [(or (<= field-words 0) field-in-place?)
+                                        (lower-load-at-offset
+                                          field-state
+                                          field-value
+                                          0
+                                          (& (I64)))]
+                                      [(= field-words 1)
+                                        (Expr field-state field-value (I64))]
+                                      [else
+                                        (lower-emit-word
+                                          field-state
+                                          field-value
+                                          0
+                                          (& (I64)))])
                                       [(Expr tag-state tag-value _)
                                         (match (lower-state-alloc-var tag-state)
                                           [(Alloc eq-alloc eq-var)
@@ -62008,29 +62033,22 @@
         join-label)]
     (match (lower-emit-splat splat-state (& (Var word-var)) lanes lane-ty)
       [(Expr next-state splat-value _)
-        (if (lower-mode-avx512? (lower-state-mode next-state))
-          (match (lower-emit-splat next-state (& (I64 0)) lanes lane-ty)
-            [(Expr zero-state zero-value _)
-              (match (lower-emit-vector-compare
-                zero-state
-                (Ne)
-                (& splat-value)
-                zero-value
-                lanes
-                lane-ty)
-                [(Expr mask-state condition-mask _)
-                  (lower-emit-mask-binop
-                    mask-state
-                    (And)
-                    (& one-lane-mask)
-                    (& condition-mask)
-                    lanes)])])
-          (lower-emit-mask-binop
-            next-state
-            (And)
-            (& one-lane-mask)
-            (& splat-value)
-            lanes))])))
+        (match (lower-emit-splat next-state (& (I64 0)) lanes lane-ty)
+          [(Expr zero-state zero-value _)
+            (match (lower-emit-vector-compare
+              zero-state
+              (Ne)
+              (& splat-value)
+              zero-value
+              lanes
+              lane-ty)
+              [(Expr mask-state condition-mask _)
+                (lower-emit-mask-binop
+                  mask-state
+                  (And)
+                  (& one-lane-mask)
+                  (& condition-mask)
+                  lanes)])])])))
 
 ;; Reconstruct one payload field as a varying vector without adding a gather
 ;; opcode: load each active lane and select its splat into a one-lane mask.

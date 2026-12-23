@@ -1117,7 +1117,7 @@
            (UnOp _ _ (Var src) _) (Word _ (Var src) _ _) (Store _ (Var src) _)
            (Bitcast _ (Var src) _ _) (Splat _ (Var src) _ _)
            (Xgetbv _ (Var src)) (Load _ (Var src) _) (Branch (Var src) _ _)
-           (Switch (Var src) _ _ _) (TotalEnumSwitch (Var src) _ _ _ _)
+           (Switch (Var src) _ _ _ _) (TotalEnumSwitch (Var src) _ _ _ _)
            (TotalEnumBranch (Var src) _ _) (VectorReduce _ _ (Var src) _ _)
            (MaskNot _ (Var src) _) (MaskReduce _ _ (Var src) _)
            (Return (Some (Var src))))
@@ -1130,7 +1130,7 @@
               1)))]
       [(or (Mov _ _ _) (Cast _ _ _ _) (UnOp _ _ _ _) (Word _ _ _ _)
            (Store _ _ _) (Bitcast _ _ _ _) (Splat _ _ _ _) (Xgetbv _ _)
-           (Load _ _ _) (Branch _ _ _) (Switch _ _ _ _)
+           (Load _ _ _) (Branch _ _ _) (Switch _ _ _ _ _)
            (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
            (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _)
            (Return _))
@@ -1483,7 +1483,7 @@
                   (set! (array-ref items 0) true-label)
                   (set! (array-ref items 1) false-label)
                   (Dense items 2)))]
-            [(Switch _ _ cases default-label)
+            [(Switch _ _ cases default-label _)
               (compiler-live-switch-case-successors
                 (compiler-live-label-set-cons default-label Nil)
                 (& cases))]
@@ -1875,7 +1875,7 @@
               [(Jump target) (!= target label)]
               [(or (Branch _ t f) (TotalEnumBranch _ t f))
                 (and (!= t label) (!= f label))]
-              [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
+              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) false]
               [_ true])))])))
 
 (define (compiler-live-analyze-function [func : (& ir.CompilerIrFunction)]) : CompilerFunctionLiveness
