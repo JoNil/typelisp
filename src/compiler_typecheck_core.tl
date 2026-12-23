@@ -159291,7 +159291,7 @@
   [load-state : (& cload.CompilerLoadSessionState)]
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [job-state : TcJobState]
-  [program : (& ast.AstProgram)]
+  [program : (&mut ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
@@ -159313,11 +159313,29 @@
     false
     retain-global-call-effects))
 
+(define (tc-declaration-too-large
+  [pools : (& pools ast.AstNodePoolContext)]
+  [program : (& ast.AstProgram)]
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64])
+  (:cold) : cdiag.CompilerDiagnostic
+  (match program
+    [(Program decls)
+      (tc-typecheck-diag-with-path
+        pools
+        decls
+        index
+        (ast.ast-decl-list-ref-borrowed decls index)
+        (ast.ast-decl-path-list-get paths index "")
+        (cdiag.compiler-diagnostic-macro-tagged
+          (MacroDepth)
+          "macro expansion exceeded the node limit: nested macros that use an operand more than once double the code at every level"))]))
+
 (define (tc-typecheck-specialized-program-with-selected-lowering
   [load-state : (& cload.CompilerLoadSessionState)]
   [prefix-cache : (& TcPrefixSnapshotCacheState)]
   [job-state : TcJobState]
-  [program : (& ast.AstProgram)]
+  [program : (&mut ast.AstProgram)]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
@@ -159326,6 +159344,20 @@
   [intern-state : (&mut ci.InternCompatState)]
   [capture-lowering? : bool]
   [retain-global-call-effects : bool]) : ResultCompilerTypecheckChecked
+  ;; From here on facts are kept by expression id.
+  (let
+    [refused : i64 (ast.ast-program-unshare! pools program)]
+    (when
+      (>= refused 0)
+      (return
+        (Err
+          (cdiag.compiler-diagnostic-list-box-single
+            (box
+              (tc-declaration-too-large
+                (& pools)
+                (& (deref program))
+                (& paths)
+                refused)))))))
   (let
     [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     ;; Publish owner-generated IDs before the legacy body/typecheck state runs.
@@ -159377,7 +159409,7 @@
               (tc-typecheck-specialized-program-checked-bound
                 load-state
                 prefix-cache
-                program
+                (& (deref program))
                 paths
                 stdlib-roots
                 cache-scope
