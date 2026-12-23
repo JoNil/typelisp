@@ -3892,7 +3892,8 @@ Defines a named function.
   built as a library: a `staticlib` package, or `typelisp compile --no-entry`.
   Library, check, documentation, lint, format and no-entry (`--no-entry`,
   `--pic`) paths accept it and emit no entry symbol, and `typelisp test`
-  supplies its own private harness entry.
+  supplies its own private harness entry. A file's `main` is an ordinary
+  function there.
   An executable's `main` takes no parameters: those same commands reject one
   that declares any, at the first parameter, and a program reads its arguments
   with `arg-count` and `arg` from `stdlib.io`. They reject any other return
@@ -11173,6 +11174,12 @@ mutable, or valid for the requested type.
 - A raw pointer into memory reclaimed by `with-arena`/`tl_region_reset`
   becomes invalid when that region is reset. The typechecker does not track
   this for raw pointers.
+- A raw pointer obtained from a shared reference, directly or through casts,
+  offsets or copies, must never be used to write the borrowed value, including
+  its inline fields and elements, by any means: pointer writes, field places,
+  atomics, volatile writes or foreign code. The behavior is otherwise undefined,
+  also after the borrow has ended. To write, take the pointer with `ptr-addr-of`
+  or from `&mut`. Memory the value only points to is not covered.
 - Extern functions may return or accept raw pointers. The ABI contract is
   explicit in the signature but still unsafe: a `(Ptr T)` return may be null,
   dangling, misaligned, or point to fewer than `sizeof(T)` bytes unless the

@@ -2154,6 +2154,37 @@ parameters too; only functions with unproven candidates need that count.
 Stack-slot coloring can reuse an id for a dead address and a later pointer, so
 a single use alone does not prove that the use still denotes the address.
 
+An operand never reads memory a store can change. A local whose address is
+taken therefore has one of two forms, which lowering chooses once the body is
+complete (`lower-state-store-homes`):
+- Lent. One definition (a parameter counts as one), and only shared borrows take
+  the address. `addr_of d, v` (storage 0) says that `d` is the address of
+  read-only storage holding `v`'s value; `v` itself stays an ordinary operand.
+  Writing through a pointer made from a shared reference is not allowed.
+  `lower-lent-address` is the only producer: the form is closed by default.
+  Lent storage has one address but a new value whenever `v`'s definition runs, so
+  the address is no constant of a loop that holds the definition: the definition
+  dominates every `addr_of` of `v`, and a pass that moves one treats `v` as its
+  operand (LICM: `opt-bce-mb-loop-defines?`). `tailrec` joins a lent parameter's
+  values in a header phi instead of assigning it (`opt-tailrec-join-lent`).
+  Unswitching refuses a body with an `addr_of` and a loop value that an outside
+  `addr_of` names. Unrolling, rotation and bounds versioning have no such rule: they are safe for
+  this form only because of the taint gate below, which clones no loop that
+  reads or writes `v`. Region cloning renames values, not `addr_of` sources, so
+  removing the gate needs that first.
+- Home. Every other one, and any whose address, or that of a field or element,
+  `ptr-addr-of` gave out, also when it leaves as an integer. One `alloc` defines
+  the storage and only `addr_of` names it. Reads are `load`, writes `store_ptr`.
+  The type of an `alloc` is what the storage holds, so the home of a reference or
+  of a memory aggregate's address is a `u64` (`lower-home-storage-type`): the
+  value's own type would make the slot pass for the object it points to.
+A home's address exists from the entry block on. A tail call may still reuse the
+frame until a use captures that address
+(`compiler-ir-block-seq-note-escapes!`).
+`--verify-ir` rejects any other form after lowering and after every pass
+(`opt-verify-address-taken`). The rules below predate this; hand-written IR in
+tests can still contain what they guard.
+
 A local whose address is taken (`addr_of v` anywhere in the function) is
 memory, not a value: a store or call through the exposed address redefines it
 without naming it. No pass that forwards values by definition records a copy or

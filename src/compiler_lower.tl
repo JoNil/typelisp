@@ -873,6 +873,9 @@
     (unobserved (ir.compiler-debug-bindings-empty))]
   ;; A `--no-entry` program: its `main` is a library's own declaration.
   [no-entry : bool false]
+  ;; The name of the entry `typelisp test` generates, or -1. The file's own
+  ;; `main` is then an ordinary function.
+  [test-entry-name-id : i64 -1]
   [module-ownership-enabled : bool false]
   [module-ownership
     : LowerModuleOwnershipCell
@@ -2379,6 +2382,10 @@
   (function-state CompilerLowerFunctionState)
   (mode CompilerLowerMode)
   (address-taken lower_i64_i64_map.Map)
+  ;; Each local whose address the body has taken, and the var that holds the
+  ;; address of its frame storage, or `lower-home-lent` while only shared
+  ;; borrows take it (`lower-state-store-homes`).
+  (local-homes lower_i64_i64_map.Map)
   ;; Tail-call-safe current function parameter var range: [start, end).
   (tail-param-start i64)
   (tail-param-end i64)
@@ -2550,6 +2557,7 @@
           function-state
           mode
           address-taken
+          (lower_i64_i64_map.with-capacity 0)
           tail-param-start
           tail-param-end
           debug-info
@@ -6753,7 +6761,12 @@
   (if (lower-entry-main-id?
     (compiler-lower-state-from-name-cache names)
     logical-id)
-    source-id
+    (if (=
+      source-id
+      (compiler-lower-state-test-entry-name-id
+        (compiler-lower-state-from-name-cache names)))
+      cbi.compiler-builtin-id-fix-main
+      source-id)
     (lower-name-cache-ir-symbol names logical-id source-id logical-name)))
 
 (define (lower-tl-alloc-symbol) : i64
@@ -7189,6 +7202,21 @@
     (string.eq module (lower-entry-main-module-current lower-state))
     (or (string.eq module "") (string.eq module "main"))))
 
+;; The source name of the function a program is entered through, or -1.
+(define (lower-entry-name-id [lower-state : CompilerLowerState]) : i64
+  (cond
+    [(compiler-lower-state-no-entry lower-state) -1]
+    [(>= (compiler-lower-state-test-entry-name-id lower-state) 0)
+      (compiler-lower-state-test-entry-name-id lower-state)]
+    [else cbi.compiler-builtin-id-fix-main]))
+
+(define (lower-entry-name [lower-state : CompilerLowerState]) : String
+  (let
+    [name-id : i64 (lower-entry-name-id lower-state)]
+    (if (< name-id 0)
+      ""
+      (compiler-lower-state-intern-str lower-state name-id))))
+
 (define (lower-decl-entry-main?
   [lower-state : CompilerLowerState]
   [entry-path : (& str)]
@@ -7196,8 +7224,7 @@
   [module : (& str)]
   [source-name : (& str)]) : bool
   (and
-    (not (compiler-lower-state-no-entry lower-state))
-    (string.eq source-name "main")
+    (string.eq source-name (lower-entry-name lower-state))
     (lower-entry-main-module-match? lower-state module)
     (lower-normalized-paths-equal? lower-state decl-path entry-path)))
 
@@ -7215,17 +7242,15 @@
     decl-path
     module
     source-name)
-    cbi.compiler-builtin-id-fix-main
+    (lower-entry-name-id lower-state)
     (lower-module-name-key-id-by-id module-id source-id)))
 
-;; Is LOGICAL-ID the entry `main` of an executable, the one declaration whose
-;; symbol is `main`? A module-less `main` has the same id in every program.
+;; Is LOGICAL-ID the entry of an executable, the one declaration whose symbol
+;; is `main`? A module-less `main` has the same id in every program.
 (define (lower-entry-main-id?
   [lower-state : CompilerLowerState]
   [logical-id : i64]) : bool
-  (and
-    (= logical-id cbi.compiler-builtin-id-fix-main)
-    (not (compiler-lower-state-no-entry lower-state))))
+  (= logical-id (lower-entry-name-id lower-state)))
 
 (define (lower-decl-entry-path?
   [lower-state : CompilerLowerState]
@@ -7356,11 +7381,13 @@
         unit
         (io.panic "lower: structural owner module name smoke failed")))))
 
-(define (lower-entry-main-decl? [decl : (& ast.AstDecl)]) : bool
+(define (lower-entry-main-decl?
+  [lower-state : CompilerLowerState]
+  [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _))
-      (= name cbi.compiler-builtin-id-fix-main)]
-    [(Unsafe inner-box) (lower-entry-main-decl? inner-box)]
+      (= name (lower-entry-name-id lower-state))]
+    [(Unsafe inner-box) (lower-entry-main-decl? lower-state inner-box)]
     [_ false]))
 
 (define (lower-entry-main-selection-for-program
@@ -7384,7 +7411,7 @@
               [_
                 (when
                   (and
-                    (lower-entry-main-decl? (& decl))
+                    (lower-entry-main-decl? lower-state (& decl))
                     (lower-normalized-paths-equal?
                       lower-state
                       (& (lower-decl-cursor-path paths cursor entry-path))
@@ -7433,13 +7460,11 @@
 (define (lower-entry-main-logical-id
   [lower-state : CompilerLowerState]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]) : i64
-  (if (and
-    (not (compiler-lower-state-no-entry lower-state))
-    (lower_i64_i64_map.contains?
-      (& all-functions)
-      cbi.compiler-builtin-id-fix-main))
-    cbi.compiler-builtin-id-fix-main
-    -1))
+  (let
+    [name-id : i64 (lower-entry-name-id lower-state)]
+    (if (lower_i64_i64_map.contains? all-functions name-id)
+      name-id
+      -1)))
 
 (define (lower-decl-package-symbol?
   [lower-state : CompilerLowerState]
@@ -16391,7 +16416,7 @@
     (__tl-project-set-field (__tl-box-place data) terminated? false)
     state))
 
-(define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockList
+(define (lower-state-build-blocks [state : LowerState]) : ir.CompilerIrBlockBuilder
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
     [current-instrs : ir.CompilerIrInstrBuilder
@@ -16412,9 +16437,8 @@
           (deref data).blocks
           (ir.compiler-ir-block-builder-with-capacity 0))]
       (if (__tl-project-field (__tl-box-place data) dead-blocks?)
-        (ir.compiler-ir-block-builder-to-list
-          (lower-reachable-blocks next-blocks))
-        (ir.compiler-ir-block-builder-to-list next-blocks)))))
+        (lower-reachable-blocks next-blocks)
+        next-blocks))))
 
 ;; Marks the block labelled `label` reached and queues it, once; returns the
 ;; new queue length.
@@ -16622,8 +16646,625 @@
             (+= w 1)))
         (ir.CompilerIrBlockBuilder blocks.slots w)))))
 
-(define (lower-state-build-function-blocks [state : LowerState]) : ir.CompilerIrBlockList
-  (lower-state-build-blocks state))
+;; --- Homes of address-taken locals ----------------------------------------
+;; An IR operand never reads memory, so a local that a store could change
+;; cannot stay a `Var`. The body is lowered as if it could: `lower-home-address`
+;; gives the local a home and returns its address. Once the body is complete,
+;; and with it the exact set of such locals, `lower-state-store-homes` gives
+;; each home frame storage, the kind inline aggregates use, and turns every read
+;; of the local into a `Load` and every write into a `StorePtr` at the
+;; instruction that made it.
+;;
+;; Nothing may write through an address a shared borrow gave out (SPEC 7.4), so
+;; a local with a single definition whose address only shared borrows take never
+;; changes. It stays a value, and `AddrOf d v 0` at the borrow says that `d` is
+;; the address of read-only storage holding `v`'s value. This form is closed by
+;; default: `lower-lent-address` is its one producer, and a second definition or
+;; any use of `lower-home-address` gives the local a home instead.
+;; `lower-home-lent` marks such a local in `local-homes` until then.
+(define lower-home-lent : i64
+  -2)
+
+;; The var that holds the address of local `local-id`'s home, for a use that may
+;; write it or is not known to be a shared borrow.
+(define (lower-home-address [state : LowerState] [local-id : i64]) : ir.CompilerIrValue
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [home : i64
+      (lower_i64_i64_map.get-value-or
+        (& (__tl-project-field (__tl-box-place data) local-homes))
+        local-id
+        -1)]
+    (when
+      (< home 0)
+      (match (lower-state-alloc-var state)
+        [(Alloc _ fresh)
+          (set! home fresh)
+          (lower_i64_i64_map.insert-ref!
+            (&mut (__tl-project-field (__tl-box-place data) local-homes))
+            local-id
+            home)]))
+    (Var home)))
+
+;; The address of local `local-id` for a shared borrow, which only reads.
+(define (lower-lent-address
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [local-id : i64]
+  [origin : i64]
+  [result-ty : ast.AstType]) : LowerExpr
+  (match (lower-state-alloc-var state)
+    [(Alloc allocated address)
+      (let
+        [data : (Box LowerStateData) (lower-state-box allocated)]
+        [emitted : LowerState
+          (lower-state-emit-at-id
+            ctx
+            allocated
+            (AddrOf address local-id 0)
+            origin)]
+        (when
+          (=
+            (lower_i64_i64_map.get-value-or
+              (& (__tl-project-field (__tl-box-place data) local-homes))
+              local-id
+              -1)
+            -1)
+          (lower_i64_i64_map.insert-ref!
+            (&mut (__tl-project-field (__tl-box-place data) local-homes))
+            local-id
+            lower-home-lent))
+        (Expr
+          (lower-state-address-taken-mark emitted local-id)
+          (Var address)
+          result-ty))]))
+
+;; The homes of one function while its blocks are rewritten: per local, its
+;; address var (negative for a local that stays a value) and the type of its
+;; value. `edge-*` are the copies phi inputs need at the end of a predecessor.
+(defstruct LowerHomes
+  (ctx tc_core.TcContext)
+  (addresses (__tl_dyn-array i64))
+  (types (__tl_dyn-array ast.AstMaybeType))
+  (edge-labels (__tl_dyn-array i64))
+  (edge-locals (__tl_dyn-array i64))
+  (edge-copies (__tl_dyn-array i64)))
+
+(define (lower-home-of [homes : (& LowerHomes)] [var-id : i64]) : i64
+  (if (and (>= var-id 0) (< var-id (array-length homes.addresses)))
+    (array-ref homes.addresses var-id)
+    -1))
+
+(define (lower-home-value-type [homes : (& LowerHomes)] [local-id : i64]) : ast.AstType
+  (match (& (array-ref homes.types local-id))
+    [(Some ty) ty]
+    [(No) (U64)]))
+
+;; The type one word of a home's value is loaded and stored as. A one-word
+;; aggregate is its whole register word, and a memory aggregate its address.
+(define (lower-home-word-type [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : ast.AstType
+  (cond
+    [(lower-type-register-resident? ctx ty) (lower-register-word-type ctx ty 0)]
+    [(lower-type-inline-storage? ctx ty) (U64)]
+    [else (lower-one-word-register-storage-type ctx ty)]))
+
+;; The type a home's storage is reserved with. `Alloc` states what the storage
+;; holds, and passes read a reference or a memory aggregate there as the object
+;; itself. Such a value is an address, so its home holds a plain word.
+(define (lower-home-storage-type
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : ast.AstType
+  (match (lower-resolve-strip-region-borrowed ctx ty)
+    [(or (Ref _ _) (MutRef _ _)) (U64)]
+    [_
+      (if (and
+        (lower-type-inline-storage? ctx ty)
+        (not (lower-type-register-resident? ctx ty)))
+        (U64)
+        (deref ty))]))
+
+(define (lower-home-load
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [local-id : i64]) : i64
+  (let
+    [ctx : tc_core.TcContext (lower-clone-tc-context (& homes.ctx))]
+    [ty : ast.AstType (lower-home-value-type homes local-id)]
+    [home : ir.CompilerIrValue (Var (array-ref homes.addresses local-id))]
+    (if (lower-type-register-group? ctx (& ty))
+      (match (lower-load-group-from-ptr ctx state home (& ty))
+        [(Expr _ value _)
+          (match value
+            [(Var loaded) loaded]
+            [_ (io.panic "lower: a loaded register group is a var")])])
+      (match (lower-state-alloc-var state)
+        [(Alloc allocated loaded)
+          (lower-state-emit
+            allocated
+            (Load loaded home (lower-home-word-type ctx (& ty))))
+          loaded]))))
+
+(define (lower-home-store!
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [local-id : i64]
+  [value : ir.CompilerIrValue]) : unit
+  (let
+    [ctx : tc_core.TcContext (lower-clone-tc-context (& homes.ctx))]
+    [ty : ast.AstType (lower-home-value-type homes local-id)]
+    [home : ir.CompilerIrValue (Var (array-ref homes.addresses local-id))]
+    [_ : LowerState
+      (if (lower-type-register-group? ctx (& ty))
+        (lower-store-group-at-ptr ctx state (& home) value ty)
+        (lower-state-emit
+          state
+          (StorePtr home value (lower-home-word-type ctx (& ty)))))]
+    unit))
+
+;; The type of the value `instr` defines, for the home of its destination: an
+;; address when it states none. Only a whole scalar or register group has a
+;; home; a gang's vector or mask lives in storage of its own.
+(define (lower-home-definition-type [instr : (& ir.CompilerIrInstr)]) : ast.AstType
+  (match (ir.compiler-ir-instr-dst-type-borrowed instr)
+    [(Some ty) ty]
+    [(No)
+      (match instr
+        [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _)) (U64)]
+        [_
+          (io.panic
+            "lower: the address of a local that holds no scalar was taken")])]))
+
+;; Notes a definition of a local whose address is taken. The first one states its
+;; type; a second one gives a lent local a home.
+(define (lower-home-note-definition!
+  [homes : (&mut LowerHomes)]
+  [state : LowerState]
+  [local-id : i64]
+  [ty : ast.AstType]) : unit
+  (match (& (array-ref homes.types local-id))
+    [(No) (set! (array-ref homes.types local-id) (Some ty))]
+    [(Some _)
+      (when
+        (< (array-ref homes.addresses local-id) 0)
+        (match (lower-state-alloc-var state)
+          [(Alloc _ fresh) (set! (array-ref homes.addresses local-id) fresh)]))]))
+
+;; Gives each phi input that names a local with a home a copy, loaded at the
+;; end of the input's predecessor.
+(define (lower-home-split-phi!
+  [homes : (&mut LowerHomes)]
+  [state : LowerState]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (match instr
+    [(Phi dst inputs ty)
+      (let
+        [count : i64 (ir.compiler-ir-phi-input-seq-count (& inputs))]
+        [next : (__tl_dyn-array ir.CompilerIrPhiInput)
+          (ir.compiler-ir-phi-input-storage count)]
+        (for [at (iterator.range 0 count)]
+          (let
+            [input : ir.CompilerIrPhiInput
+              (ir.compiler-ir-phi-input-seq-ref (& inputs) at)]
+            (set!
+              (array-ref next at)
+              (match (& input.value)
+                [(Var local-id)
+                  (if (< (lower-home-of (& (deref homes)) local-id) 0)
+                    input
+                    (match (lower-state-alloc-var state)
+                      [(Alloc _ copy)
+                        (__tl_array-push! homes.edge-labels input.label)
+                        (__tl_array-push! homes.edge-locals local-id)
+                        (__tl_array-push! homes.edge-copies copy)
+                        (ir.CompilerIrPhiInput (Var copy) input.label)]))]
+                [_ input]))))
+        (Phi dst (ir.compiler-ir-phi-input-seq-of next 0 count) ty))]
+    [_ (io.panic "lower: only a phi has inputs to split")]))
+
+(define (lower-home-edge-copies!
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [label : i64]) : unit
+  (for [at (iterator.range 0 (array-length homes.edge-labels))]
+    (when
+      (= (array-ref homes.edge-labels at) label)
+      (let
+        [local-id : i64 (array-ref homes.edge-locals at)]
+        [loaded : i64 (lower-home-load homes state local-id)]
+        [_ : LowerState
+          (lower-state-emit
+            state
+            (Mov
+              (array-ref homes.edge-copies at)
+              (Var loaded)
+              (lower-home-value-type homes local-id)))]
+        unit))))
+
+;; Reserves each home's storage at the function's entry, where its address
+;; dominates every use, and stores the parameters that have one.
+(define (lower-home-prologue!
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [params : (& ir.CompilerIrParamSeq)]) : unit
+  (for [local-id (iterator.range 0 (array-length homes.addresses))]
+    (when
+      (>= (array-ref homes.addresses local-id) 0)
+      (let
+        [ctx : tc_core.TcContext (lower-clone-tc-context (& homes.ctx))]
+        [ty : ast.AstType (lower-home-value-type homes local-id)]
+        [slots : i64
+          (if (lower-type-register-group? ctx (& ty))
+            2
+            1)]
+        (match (lower-reserve-inline-slot-vars
+          state
+          slots
+          (& (lower-home-storage-type ctx (& ty))))
+          [(Storage reserved storage-var)
+            (lower-state-emit
+              reserved
+              (AddrOf (array-ref homes.addresses local-id) storage-var slots))
+            unit]))))
+  (for [at (iterator.range 0 params.len)]
+    (match (ir.compiler-ir-param-seq-borrow params at)
+      [(Param _ _ var-id)
+        (when
+          (>= (lower-home-of homes var-id) 0)
+          (lower-home-store! homes state var-id (Var var-id)))])))
+
+;; Re-emits `instr` with its reads of homes loaded before it and its write of
+;; one stored after it. A phi's store waits in `phi-writes` for the last phi.
+(define (lower-home-rewrite-instr!
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [rewrite : (&mut ir.CompilerIrInstrRewrite)]
+  [phi-writes : (&mut (__tl_dyn-array i64))]
+  [instr : ir.CompilerIrInstr]) : unit
+  (match (& instr)
+    [(AddrOf address local-id 0)
+      ;; A shared borrow of a local that turned out to need a home.
+      (when
+        (>= (lower-home-of homes local-id) 0)
+        (let
+          [_ : LowerState
+            (lower-state-emit
+              state
+              (Mov address (Var (array-ref homes.addresses local-id)) (U64)))]
+          (return unit)))]
+    [_ unit])
+  (ir.compiler-ir-instr-rewrite-begin! rewrite (& instr))
+  (let
+    [last-local : i64 -1]
+    [last-loaded : i64 -1]
+    [dst : i64 (ir.compiler-ir-instr-dst (& instr))]
+    [stored? : bool (>= (lower-home-of homes dst) 0)]
+    (for [at (iterator.range 0 rewrite.uses.len)]
+      (let
+        [use : ir.CompilerIrUse
+          (ir.compiler-ir-instr-rewrite-use-at (& (deref rewrite)) at)]
+        (match use.kind
+          [(VarUse)
+            (when
+              (>= (lower-home-of homes use.id) 0)
+              (when
+                (!= use.id last-local)
+                (set! last-local use.id)
+                (set! last-loaded (lower-home-load homes state use.id)))
+              (ir.compiler-ir-instr-rewrite-use! rewrite at (Var last-loaded)))]
+          [_ unit])))
+    (let
+      [next : ir.CompilerIrInstr
+        (ir.compiler-ir-instr-rewrite-finish rewrite instr)]
+      [data : (Box LowerStateData) (lower-state-box state)]
+      [move? : bool false]
+      [phi? : bool false]
+      (unless
+        stored?
+        (let
+          [_ : LowerState (lower-state-emit state next)]
+          (return unit)))
+      (match (& next)
+        [(Mov _ _ _) (set! move? true)]
+        [(Phi _ _ _) (set! phi? true)]
+        [_ unit])
+      (when
+        move?
+        (match next
+          [(Mov _ value _) (lower-home-store! homes state dst value)]
+          [_ unit])
+        (return unit))
+      (match (lower-state-alloc-var state)
+        [(Alloc _ result)
+          (let
+            [function : ir.CompilerIrSymbolId
+              (ir.compiler-ir-symbol-typed-id
+                (__tl-project-field (__tl-box-place data) function))]
+            (ir.compiler-source-spans-transfer!
+              (&mut (deref (__tl-project-field (__tl-box-place data) spans)))
+              (Value function dst)
+              (Value function result))
+            (ir.compiler-ir-instr-rewrite-begin! rewrite (& next))
+            (ir.compiler-ir-instr-rewrite-def! rewrite result)
+            (lower-state-emit
+              state
+              (ir.compiler-ir-instr-rewrite-finish rewrite next))
+            (if phi?
+              (begin
+                (__tl_array-push! (deref phi-writes) dst)
+                (__tl_array-push! (deref phi-writes) result))
+              (lower-home-store! homes state dst (Var result))))]))))
+
+;; A parameter var keeps the entry value of a parameter that has a home, which a
+;; debugger must not show as the variable's: record its storage as separate.
+(define (lower-home-debug-formals!
+  [homes : (& LowerHomes)]
+  [owner : CompilerLowerState]
+  [function : i64]
+  [params : (& ir.CompilerIrParamSeq)])
+  (:cold) : unit
+  (let
+    [formals : ir.CompilerDebugFormals
+      (compiler-lower-state-debug-formals owner)]
+    [known : (__tl_dyn-array i64)
+      (ir.compiler-debug-formals-lookup (& formals) function)]
+    [count : i64 (array-length known)]
+    [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
+    (when
+      (> count 0)
+      ;; Like the first record of these facts, they outlive function scratch.
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle types.arena))
+        (let
+          [ids : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          (for [at (iterator.range 0 count)]
+            (set! (array-ref ids at) (array-ref known at)))
+          (for [at (iterator.range 0 params.len)]
+            (match (ir.compiler-ir-param-seq-borrow params at)
+              [(Param _ _ var-id)
+                (when
+                  (and (< at count) (>= (lower-home-of homes var-id) 0))
+                  (set! (array-ref ids at) -2))]))
+          (compiler-lower-state-set-debug-formals!
+            owner
+            (ir.compiler-debug-formals-add formals function ids)))))))
+
+;; Moves the current function's debug records with the rewrite: a point keeps
+;; its instruction, and a source variable in a home is found at its address.
+;; `starts` holds each block's new instruction indices from `bases[label]` on.
+(define (lower-home-debug-records!
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [params : (& ir.CompilerIrParamSeq)]
+  [bases : (& lower_i64_i64_map.Map)]
+  [starts : (& (__tl_dyn-array i64))])
+  (:cold) : unit
+  (let
+    [owner : CompilerLowerState (lower-state-owner state)]
+    [bindings : ir.CompilerDebugBindings
+      (compiler-lower-state-debug-bindings owner)]
+    [function : i64 (lower-state-current-function-id state)]
+    [index : i64 bindings.len]
+    [done? : bool false]
+    (lower-home-debug-formals! homes owner function params)
+    (while (and (not done?) (> index 0))
+      (-= index 1)
+      (let
+        [moved : ir.CompilerDebugRecord
+          (match (& (array-ref bindings.slots index))
+            [(Enter parent kind owner-function point source)
+              (if (= owner-function function)
+                (begin
+                  (match kind
+                    [(or (Function) (Lambda)) (set! done? true)]
+                    [_ unit])
+                  (Enter
+                    parent
+                    kind
+                    owner-function
+                    (lower-home-debug-point bases starts point)
+                    source))
+                (Enter parent kind owner-function point source))]
+            [(Exit scope point)
+              (Exit
+                scope
+                (if (=
+                  (ir.compiler-debug-scope-function (& bindings) scope)
+                  function)
+                  (lower-home-debug-point bases starts point)
+                  point))]
+            [(Location binding point location)
+              (if (match (& (array-ref bindings.slots binding))
+                [(Binding scope _ _ _ _)
+                  (=
+                    (ir.compiler-debug-scope-function (& bindings) scope)
+                    function)]
+                [_ false])
+                (Location
+                  binding
+                  (lower-home-debug-point bases starts point)
+                  (match location
+                    [(Value var-id)
+                      (if (>= (lower-home-of homes var-id) 0)
+                        (Address (lower-home-of homes var-id))
+                        (Value var-id))]
+                    [(Address var-id) (Address var-id)]
+                    [(Moved) (Moved)]))
+                (Location binding point location))]
+            [(Binding _ _ _ _ _) (continue)])]
+        (set! (array-ref bindings.slots index) moved)))))
+
+(define (lower-home-debug-point
+  [bases : (& lower_i64_i64_map.Map)]
+  [starts : (& (__tl_dyn-array i64))]
+  [point : ir.CompilerDebugPoint]) : ir.CompilerDebugPoint
+  (let
+    [base : i64 (lower_i64_i64_map.get-value-or bases point.block -1)]
+    (if (< base 0)
+      point
+      (ir.CompilerDebugPoint
+        point.block
+        (array-ref starts (+ base point.index))))))
+
+;; The function's blocks with every address-taken local in its home.
+(define (lower-state-store-homes
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : ir.CompilerIrBlockBuilder]) : ir.CompilerIrBlockBuilder
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (when
+      (lower_i64_i64_map.is-empty?
+        (& (__tl-project-field (__tl-box-place data) local-homes)))
+      (return blocks))
+    (let
+      [vars : i64 (lower-state-next-var state)]
+      [homes : LowerHomes
+        (LowerHomes
+          ctx
+          (__tl_make-array i64 vars)
+          (__tl_make-array ast.AstMaybeType vars)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0))]
+      [rewrite : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+      [debug? : bool (lower-debug-enabled? state)]
+      [bases : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 0)]
+      [starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      (for [var-id (iterator.range 0 vars)]
+        (set! (array-ref homes.types var-id) (No))
+        (set!
+          (array-ref homes.addresses var-id)
+          (lower_i64_i64_map.get-value-or
+            (& (__tl-project-field (__tl-box-place data) local-homes))
+            var-id
+            -1)))
+      (for [at (iterator.range 0 params.len)]
+        (match (ir.compiler-ir-param-seq-borrow params at)
+          [(Param _ ty var-id)
+            (when
+              (!= (lower-home-of (& homes) var-id) -1)
+              (lower-home-note-definition! (&mut homes) state var-id ty))]))
+      (for [at (iterator.range 0 blocks.len)]
+        (match (& (array-ref blocks.slots at))
+          [(Block _ instrs)
+            (for [step (iterator.range 0 instrs.len)]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs step)]
+                [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                (when
+                  (!= (lower-home-of (& homes) dst) -1)
+                  (lower-home-note-definition!
+                    (&mut homes)
+                    state
+                    dst
+                    (lower-home-definition-type instr)))))]))
+      (unless
+        (any? [var-id (iterator.range 0 vars)]
+          (>= (array-ref homes.addresses var-id) 0))
+        (return blocks))
+      (for [at (iterator.range 0 blocks.len)]
+        (match (replace!
+          (array-ref blocks.slots at)
+          (Block 0 (ir.compiler-ir-instr-seq-empty)))
+          [(Block label instrs)
+            (for [step (iterator.range 0 instrs.len)]
+              (when
+                (match (ir.compiler-ir-instr-seq-borrow instrs step)
+                  [(Phi _ _ _) true]
+                  [_ false])
+                (set!
+                  (array-ref instrs.slots step)
+                  (lower-home-split-phi!
+                    (&mut homes)
+                    state
+                    (ir.compiler-ir-instr-seq-take! (&mut instrs) step)))))
+            (set! (array-ref blocks.slots at) (Block label instrs))]))
+      (for [at (iterator.range 0 blocks.len)]
+        (match (replace!
+          (array-ref blocks.slots at)
+          (Block 0 (ir.compiler-ir-instr-seq-empty)))
+          [(Block label instrs)
+            (let
+              [phi-writes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+              [edges? : bool true]
+              (set!
+                (deref data).current-instrs
+                (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 8)))
+              (__tl-project-set-field (__tl-box-place data) terminated? false)
+              (when (= at 0) (lower-home-prologue! (& homes) state params))
+              (when
+                debug?
+                (lower_i64_i64_map.insert-ref!
+                  (&mut bases)
+                  label
+                  (array-length starts)))
+              (for [step (iterator.range 0 instrs.len)]
+                (let
+                  [instr : ir.CompilerIrInstr
+                    (ir.compiler-ir-instr-seq-take! (&mut instrs) step)]
+                  (match (& instr)
+                    [(Phi _ _ _) unit]
+                    [_
+                      (lower-home-phi-writes! (& homes) state (&mut phi-writes))])
+                  (when
+                    debug?
+                    (__tl_array-push!
+                      starts
+                      (__tl-project-field (__tl-box-place data) current-instrs).len))
+                  (when
+                    (and edges? (ir.compiler-ir-instr-terminator? (& instr)))
+                    (lower-home-edge-copies! (& homes) state label)
+                    (set! edges? false))
+                  (lower-home-rewrite-instr!
+                    (& homes)
+                    state
+                    (&mut rewrite)
+                    (&mut phi-writes)
+                    instr)))
+              (lower-home-phi-writes! (& homes) state (&mut phi-writes))
+              (when edges? (lower-home-edge-copies! (& homes) state label))
+              (when
+                debug?
+                (__tl_array-push!
+                  starts
+                  (__tl-project-field (__tl-box-place data) current-instrs).len))
+              (set!
+                (array-ref blocks.slots at)
+                (Block
+                  label
+                  (ir.compiler-ir-instr-builder-to-seq
+                    (replace!
+                      (deref data).current-instrs
+                      (ir.compiler-ir-instr-builder-with-capacity 0))))))]))
+      (__tl-project-set-field (__tl-box-place data) terminated? false)
+      (when
+        debug?
+        (lower-home-debug-records! (& homes) state params (& bases) (& starts)))
+      blocks)))
+
+(define (lower-home-phi-writes!
+  [homes : (& LowerHomes)]
+  [state : LowerState]
+  [phi-writes : (&mut (__tl_dyn-array i64))]) : unit
+  (let
+    [at : i64 0]
+    (while (< at (array-length (deref phi-writes)))
+      (lower-home-store!
+        homes
+        state
+        (array-ref (deref phi-writes) at)
+        (Var (array-ref (deref phi-writes) (+ at 1))))
+      (+= at 2))
+    (when (> at 0) (set! (deref phi-writes) (__tl_make-array i64 0)))))
+
+(define (lower-state-build-function-blocks
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [params : (& ir.CompilerIrParamSeq)]) : ir.CompilerIrBlockList
+  (ir.compiler-ir-block-builder-to-list
+    (lower-state-store-homes ctx state params (lower-state-build-blocks state))))
 
 (define (lower-state-build-functions-with
   [state : LowerState]
@@ -20256,13 +20897,7 @@
             (if (not (> (lower-state-pattern-place state id) 0))
               (cond
                 [(lower-shared-borrow-needs-home? ctx (deref (& value-ty)))
-                  (lower-mutable-var-storage-address-id
-                    ctx
-                    state
-                    env
-                    name-id
-                    result-ty
-                    origin)]
+                  (Ok (lower-lent-address ctx state id origin result-ty))]
                 [else
                   (lower-borrow-copy-to-inline-storage
                     ctx
@@ -22952,14 +23587,13 @@
   (if (and
     (lower-type-register-resident? ctx ty)
     (lower-state-address-taken-var? state local-id))
-    (match (lower-state-alloc-var state)
-      [(Alloc addr-state addr-var)
-        (match (lower-load-register-resident-from-ptr
-          ctx
-          (lower-state-emit addr-state (AddrOf addr-var local-id 0))
-          (Var addr-var)
-          (& ty))
-          [(Expr load-state loaded _) (Ok (Expr load-state loaded ty))])])
+    ;; The value as read here: a later write to the local must not change it.
+    (match (try
+      (lower-materialize
+        state
+        (Var local-id)
+        (lower-one-word-register-storage-type ctx (& ty))))
+      [(Expr read-state value _) (Ok (Expr read-state value ty))])
     (Ok (Expr state (Var local-id) ty))))
 
 ;; Set the liveness flag of move-aware owner `name-id`: clear where it moves
@@ -24509,7 +25143,10 @@
                       sret-var)))]
               [_debug-exit : unit (lower-debug-exit! final-state debug-parent)]
               [blocks : ir.CompilerIrBlockList
-                (lower-state-build-function-blocks final-state)]
+                (lower-state-build-function-blocks
+                  ctx
+                  final-state
+                  (& all-params))]
               (if (lower-result-slot-abi-violated?
                 (& blocks)
                 sret-var
@@ -30970,21 +31607,12 @@
                 (Var local-id)
                 (tc_core.tc-type-without-regions
                   (tc_core.tc-resolve-type scope.ctx place-ty))))
-            (match (lower-state-alloc-var state)
-              [(Alloc allocated var-id)
-                (let
-                  [addr-state : LowerState
-                    (lower-state-emit-at-id
-                      scope.ctx
-                      allocated
-                      (AddrOf var-id local-id 0)
-                      origin)]
-                  [marked-state : LowerState
-                    (lower-state-address-taken-mark addr-state local-id)]
-                  [addr-ty : ast.AstType
-                    (tc_core.tc-type-without-regions
-                      (tc_core.tc-resolve-type scope.ctx place-ty))]
-                  (Ok (Expr marked-state (Var var-id) addr-ty)))]))]
+            (Ok
+              (Expr
+                (lower-state-address-taken-mark state local-id)
+                (lower-home-address state local-id)
+                (tc_core.tc-type-without-regions
+                  (tc_core.tc-resolve-type scope.ctx place-ty)))))]
         [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok place-ty)
@@ -36885,12 +37513,17 @@
                     [(Err msg) (return (fail-with msg))]
                     [(Ok final-state)
                       (let
+                        [all-params : ir.CompilerIrParamSeq
+                          (ir.compiler-ir-param-builder-to-seq wrapper-params)]
                         [blocks : ir.CompilerIrBlockList
-                          (lower-state-build-function-blocks final-state)]
+                          (lower-state-build-function-blocks
+                            ctx
+                            final-state
+                            (& all-params))]
                         [wrapper-fn : ir.CompilerIrFunction
                           (ir.CompilerIrFunction.Function
                             wrapper-sym
-                            (ir.compiler-ir-param-builder-to-seq wrapper-params)
+                            all-params
                             (deref (& wrapper-ret-ir-ty))
                             (lower-state-next-var final-state)
                             blocks
@@ -43071,12 +43704,10 @@
           (lower-one-word-register-storage-type ctx (& elem-ir-ty)))))))
 
 (define (lower-mutable-var-storage-address-id
-  [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [name : i64]
-  [place-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
+  [place-ty : ast.AstType]) : ResultLowerExpr
   (let
     [local-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
@@ -43087,20 +43718,11 @@
       (lower-state-view-place? state local-id)
       (return (Ok (Expr state (Var local-id) place-ty))))
     (if (csym.compiler-symbols-handle-found? local-id)
-      (match (lower-state-alloc-var state)
-        [(Alloc allocated var-id)
-          (let
-            [addr-state : LowerState
-              (lower-state-emit-at-id
-                ctx
-                allocated
-                (AddrOf var-id local-id 0)
-                origin)]
-            (Ok
-              (Expr
-                (lower-state-address-taken-mark addr-state local-id)
-                (Var var-id)
-                place-ty)))])
+      (Ok
+        (Expr
+          (lower-state-address-taken-mark state local-id)
+          (lower-home-address state local-id)
+          place-ty))
       (Ok
         (Expr
           state
@@ -43136,12 +43758,10 @@
             (if (lower-borrow-place-value-reference? scope.ctx (& place-ty))
               (lower-var-id state scope.env name place-ty)
               (lower-mutable-var-storage-address-id
-                scope.ctx
                 state
                 scope.env
                 name
-                place-ty
-                origin))]))]
+                place-ty))]))]
     [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))
 
 (define (lower-struct-field-address-from-place
@@ -44486,16 +45106,12 @@
             ;; the common projection helper loads the selected referent.
             (match (lower-state-alloc-var evaluated)
               [(LowerAlloc.Alloc allocated local)
-                (match (lower-state-alloc-var allocated)
-                  [(LowerAlloc.Alloc addressed address)
-                    (lower-store-place-fixed
-                      (lower-state-emit
-                        (lower-state-emit
-                          addressed
-                          (ir.CompilerIrInstr.Mov local value ty))
-                        (ir.CompilerIrInstr.AddrOf address local 0))
-                      (ir.CompilerIrValue.Var address)
-                      ty)])])]
+                (lower-store-place-fixed
+                  (lower-state-emit
+                    allocated
+                    (ir.CompilerIrInstr.Mov local value ty))
+                  (lower-home-address allocated local)
+                  ty)])]
           [(lower-type-register-resident? scope.ctx ty)
             (match (try
               (lower-copy-inline-aggregate-to-inline
@@ -45126,22 +45742,6 @@
           [(Err _) (Unknown)])]
       [_ (Unknown)])))
 
-;; Whether a store into `place` -- or, when `projected?`, into a field or
-;; element of `place` -- writes memory the root local only points at. Such a
-;; store cannot change the root's own words, so the root needs no refresh.
-(define (lower-store-path-through-pointee?
-  [scope : LowerExprScope]
-  [place : (& ast.AstExpr)]
-  [projected? : bool]) : bool
-  (match (lower-store-path-shape scope place)
-    [(Pointee) true]
-    [(Inline ty _)
-      (and
-        projected?
-        (lower-store-path-indirect-type?
-          (& (lower-resolve-strip-region-borrowed scope.ctx (& ty)))))]
-    [(Unknown) false]))
-
 ;; Whether a field of type `ty` is a scalar the register-root value update
 ;; (`lower-register-root-update-target`) can insert into a packed word.
 (define (lower-register-root-update-scalar? [ty : (& ast.AstType)]) : bool
@@ -45342,68 +45942,6 @@
                           Unit
                           (Unit)))])])]))])))
 
-;; A store whose path stays inside a register-resident root's own words wrote
-;; the root's address-taken home, so the root's register copy is reloaded from
-;; it. `projected?` says the store landed in a field or element of `place`
-;; rather than in `place` itself. A store through a dereference leaves the
-;; root's words unchanged and reloads nothing.
-(define (lower-refresh-register-resident-root-after-store
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [place : ast.AstExpr]
-  [projected? : bool]
-  [origin : i64]) : ResultLowerState
-  (when
-    (lower-store-path-through-pointee? scope (& place) projected?)
-    (return (Ok state)))
-  (match (tc_core.tc-move-root-projection-var-id
-    (tc_core.tc-context-expr-bases scope.ctx)
-    place)
-    [(Some root-id)
-      (let
-        [local-id : i64
-          (sym_i64_env.sym-i64-lookup-id-or
-            scope.env
-            root-id
-            (csym.compiler-symbols-missing-handle))]
-        (if (and
-          (csym.compiler-symbols-handle-found? local-id)
-          (not (lower-state-view-place? state local-id)))
-          (match (tc_core.tc-lookup-id scope.type-env root-id)
-            [(Ok root-ty)
-              (let
-                [resolved : ast.AstType
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type scope.ctx root-ty))]
-                (if (lower-type-register-resident? scope.ctx resolved)
-                  (match (lower-state-alloc-var state)
-                    [(Alloc addr-alloc addr-var)
-                      (match (lower-load-register-resident-from-ptr
-                        scope.ctx
-                        (lower-state-emit-at-id
-                          scope.ctx
-                          addr-alloc
-                          (AddrOf addr-var local-id 0)
-                          origin)
-                        (Var addr-var)
-                        (& resolved))
-                        [(Expr load-state loaded _)
-                          (Ok
-                            (lower-state-emit-at-id
-                              scope.ctx
-                              load-state
-                              (Mov
-                                local-id
-                                loaded
-                                (lower-one-word-register-storage-type
-                                  scope.ctx
-                                  (& resolved)))
-                              origin))])])
-                  (Ok state)))]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
-          (Ok state)))]
-    [(No) (Ok state)]))
-
 (define (lower-replace
   [scope : LowerExprScope]
   [state : LowerState]
@@ -45447,15 +45985,7 @@
                       replacement-value
                       value-ty
                       rhs-mark)]
-                  [refreshed : LowerState
-                    (try
-                      (lower-refresh-register-resident-root-after-store
-                        scope
-                        stored-state
-                        place
-                        false
-                        origin))]
-                  (Ok (Expr refreshed old-value result-ty)))])]))]))
+                  (Ok (Expr stored-state old-value result-ty)))])]))]))
 
 ;; Stores `value` into `place`, captured from `receiver` before the value runs.
 ;; The receiver's binding stays pinned to the home `place` points into until
@@ -45507,17 +46037,8 @@
       origin
       false))
     [(LowerExpr.Expr stored _ _)
-      (let
-        [refreshed
-          (try
-            (lower-refresh-register-resident-root-after-store
-              scope
-              stored
-              receiver
-              true
-              origin))]
-        (ResultLowerExpr.Ok
-          (LowerExpr.Expr refreshed ir.CompilerIrValue.Unit (ast.AstType.Unit))))]))
+      (ResultLowerExpr.Ok
+        (LowerExpr.Expr stored ir.CompilerIrValue.Unit (ast.AstType.Unit)))]))
 
 (define (lower-tuple-set
   [scope : LowerExprScope]
@@ -45799,16 +46320,7 @@
                           value-box
                           field-ir-ty))
                         [(Expr store-state _ _)
-                          (let
-                            [refreshed-state : LowerState
-                              (try
-                                (lower-refresh-register-resident-root-after-store
-                                  scope
-                                  store-state
-                                  receiver
-                                  true
-                                  origin))]
-                            (Ok (Expr refreshed-state Unit (Unit))))])])]))]
+                          (Ok (Expr store-state Unit (Unit)))])])]))]
           [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
     [(Err message) (Err (lower-err-at-id scope.ctx receiver-id message))]))
 
@@ -48127,7 +48639,7 @@
                     (when
                       (and
                         (not has-entry-main)
-                        (lower-entry-main-decl? decl)
+                        (lower-entry-main-decl? lower-state decl)
                         (let
                           [decl-path : String
                             (lower-decl-path-at paths index entry-path)]
@@ -48136,7 +48648,7 @@
                             entry-path
                             (& decl-path)
                             (& cur-module)
-                            "main")))
+                            (lower-entry-name lower-state))))
                       (set! has-entry-main true))))])))
         (if (or (not has-entry-main) has-export has-unsafe-hydrated-runtime)
           true
@@ -63599,6 +64111,11 @@
             index-mapping
             (& ret-ty)
             result-varying)]
+        [blocks : ir.CompilerIrBlockList
+          (lower-state-build-function-blocks
+            ctx
+            final-state
+            (& physical-params))]
         [result : ResultLowerFunction
           (Ok
             (lower-state-build-functions-with
@@ -63608,7 +64125,7 @@
                 physical-params
                 ret-ty
                 (lower-state-next-var final-state)
-                (lower-state-build-function-blocks final-state)
+                blocks
                 (ir.compiler-ir-function-abi-private abi)
                 false))
             (lower-state-spans final-state))]
@@ -79256,7 +79773,7 @@
                           [_entry : unit
                             (when
                               (and
-                                (= logical-id cbi.compiler-builtin-id-fix-main)
+                                (lower-entry-main-id? lower-state logical-id)
                                 (or
                                   (> params.len 0)
                                   (not (ast.ast-type-entry-result? (& ret)))))

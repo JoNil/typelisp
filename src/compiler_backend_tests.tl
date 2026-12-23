@@ -45622,8 +45622,12 @@ entry:
       "Linux direct stack params and 0-stack-arg tail caller read caller frame directly")
     (test.assert-true
       (and
-        (asm-has? addr "    movq 128(%rsp), %rax\n    movq %rax, 16(%rsp)\n")
-        (asm-has? addr "    leaq 16(%rsp), %rdi\n")
+        ;; The parameter moves to its home, and the call gets the home's address.
+        (asm-has? addr "    movq 128(%rsp), %rax\n")
+        (asm-has?
+          addr
+          "    leaq 8(%rsp), %rdi\n    movq %rax, (%rdi)\n    call ext_ref_sink\n")
+        (asm-lacks? addr "leaq 128(%rsp)")
         (asm-has? addr "    addq 136(%rsp), %rax\n")
         (asm-has? narrow "    movslq 128(%rsp), %rax\n")
         (asm-has? narrow "    movzbl 136(%rsp), %eax\n")

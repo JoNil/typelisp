@@ -24,6 +24,7 @@
 (import compiler_abort as abort)
 (import stdlib.io)
 (cfg compile-profile (import stdlib.profile))
+(cfg ir-exec (import compiler_ir_exec as ir_exec))
 (cfg test (import stdlib.test))
 (import stdlib.comptime)
 (import stdlib.vector)
@@ -766,6 +767,18 @@
   [pass : String]
   [func : (& ir.CompilerIrFunction)])
   (:cold) : unit
+  (cfg
+    ir-exec
+    (unless
+      compiler-opt-debug-suppressed?
+      (ir_exec.hook-pass! type-segment-bases (& pass) func))
+    unit)
+  (when
+    compiler-opt-debug-verify-ir
+    (match (opt-verify-address-taken func)
+      [(Ok) unit]
+      [(Err reason)
+        (opt-verify-report! true (string.copy (& pass)) func reason)]))
   (when
     (or
       compiler-opt-debug-suppressed?
@@ -14164,6 +14177,233 @@
                 (return label)))]))])
   (ir.compiler-ir-label-none))
 
+;; What the source var of an `AddrOf` is (docs/compiler-invariants.md).
+;; `Reserved`: storage an `Alloc` makes, named by nothing but `AddrOf`.
+;; `Lent`: a value with one definition; the address is read-only.
+(defenum OptAddressTaken
+  (Untaken)
+  (Reserved)
+  (Lent))
+
+;; The address an instruction writes through, if it writes memory itself.
+(define (opt-verify-written-address [instr : (& instr ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(or (StoreOwned base _ _) (StorePtr base _ _) (CopyBytes base _ _))
+      (opt-aggregate-split-value-var-or base -1)]
+    [(VectorStore payload)
+      (opt-aggregate-split-value-var-or (& payload.base) -1)]
+    [(PredicatedStore payload)
+      (opt-aggregate-split-value-var-or (& payload.base) -1)]
+    [(CallCAbiStoreResult payload)
+      (opt-aggregate-split-value-var-or (& payload.base) -1)]
+    [(CallIndirectCAbiStoreResult payload)
+      (opt-aggregate-split-value-var-or (& payload.base) -1)]
+    [_ -1]))
+
+;; An operand never reads memory a store can change. So the source of an
+;; `AddrOf` is either storage only, or a value nothing redefines and no store
+;; reaches through its address.
+(define (opt-verify-address-taken [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  (match func
+    [(Function _ params _ vars blocks _ _)
+      (let
+        [view : (& blocks (Slice ir.CompilerIrBlock))
+          (ir.compiler-ir-block-list-view blocks)]
+        [taken : (__tl_dyn-array OptAddressTaken)
+          (__tl_make-array OptAddressTaken 0)]
+        [definitions : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        ;; Per var, the lent var whose address it holds, or -1.
+        [lender : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [any? : bool false]
+        [lent? : bool false]
+        ;; Per var, the block and position of its definition; a parameter's
+        ;; block is -1.
+        [def-labels : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [def-positions : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [changed? : bool true]
+        [uses : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+        (for [block (& view)]
+          (match block
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                  [(AddrOf dst src slots)
+                    (when
+                      (or (< src 0) (>= src vars) (< dst 0) (>= dst vars))
+                      (return (Err "optimizer verify: var out of frame bounds")))
+                    (unless
+                      any?
+                      (set! any? true)
+                      (for [var (iterator.range 0 vars)]
+                        (__tl_array-push! taken (Untaken))
+                        (set! (array-ref lender var) -1)))
+                    (match (& (array-ref taken src))
+                      [(Untaken) unit]
+                      [(Reserved)
+                        (when
+                          (= slots 0)
+                          (return
+                            (opt-verify-address-taken-error "is also lent" src)))]
+                      [(Lent)
+                        (when
+                          (!= slots 0)
+                          (return
+                            (opt-verify-address-taken-error "is also lent" src)))])
+                    (set!
+                      (array-ref taken src)
+                      (if (= slots 0)
+                        (Lent)
+                        (Reserved)))
+                    (when
+                      (= slots 0)
+                      (set! lent? true)
+                      (set! (array-ref lender dst) src))]
+                  [_ unit]))]))
+        (unless any? (return (Ok)))
+        (for [at (iterator.range 0 params.len)]
+          (match (ir.compiler-ir-param-seq-borrow params at)
+            [(Param _ _ var)
+              (+= (array-ref definitions var) 1)
+              (set! (array-ref def-labels var) -1)
+              (match (& (array-ref taken var))
+                [(Reserved)
+                  (return (opt-verify-address-taken-error "is a parameter" var))]
+                [_ unit])]))
+        (while changed?
+          (set! changed? false)
+          (for [block (& view)]
+            (match block
+              [(Block _ instrs)
+                (for [at (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                    [(or (Mov dst base _) (Gep dst base _ _) (Cast dst base _ _)
+                         (Bitcast dst base _ _))
+                      (let
+                        [var : i64 (opt-aggregate-split-value-var-or base -1)]
+                        (when
+                          (and
+                            (>= var 0)
+                            (< var vars)
+                            (>= dst 0)
+                            (< dst vars)
+                            (>= (array-ref lender var) 0)
+                            (< (array-ref lender dst) 0))
+                          (set! (array-ref lender dst) (array-ref lender var))
+                          (set! changed? true)))]
+                    [_ unit]))])))
+        (for [block (& view)]
+          (match block
+            [(Block label instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (let
+                  [instr : (& instrs ir.CompilerIrInstr)
+                    (ir.compiler-ir-instr-seq-borrow instrs at)]
+                  [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                  [written : i64 (opt-verify-written-address instr)]
+                  (when
+                    (and (>= dst 0) (< dst vars))
+                    (+= (array-ref definitions dst) 1)
+                    (set! (array-ref def-labels dst) label)
+                    (set! (array-ref def-positions dst) at)
+                    (match (& (array-ref taken dst))
+                      [(Untaken) unit]
+                      [_
+                        (when
+                          (> (array-ref definitions dst) 1)
+                          (return
+                            (opt-verify-address-taken-error
+                              "is defined twice"
+                              dst)))])
+                    (match (& (array-ref taken dst))
+                      [(Reserved)
+                        (match instr
+                          [(Alloc _ _) unit]
+                          [_
+                            (return
+                              (opt-verify-address-taken-error
+                                "is defined as a value"
+                                dst))])]
+                      [_ unit]))
+                  (when
+                    (and
+                      (>= written 0)
+                      (< written vars)
+                      (>= (array-ref lender written) 0))
+                    (return
+                      (opt-verify-address-taken-error
+                        "is lent, but written through its address"
+                        (array-ref lender written))))
+                  (set! uses.len 0)
+                  (ir.compiler-ir-instr-use-var-ids-into! instr (&mut uses))
+                  (for [index (iterator.range 0 uses.len)]
+                    (let
+                      [var : i64 (array-ref uses.slots index)]
+                      (when
+                        (and (>= var 0) (< var vars))
+                        (match (& (array-ref taken var))
+                          [(Reserved)
+                            (return
+                              (opt-verify-address-taken-error
+                                "is read as a value"
+                                var))]
+                          [_ unit]))))))]))
+        (if lent?
+          (opt-verify-lent-dominance
+            blocks
+            (& definitions)
+            (& def-labels)
+            (& def-positions))
+          (Ok)))]))
+
+;; The definition of a lent var dominates each `AddrOf` of it. The address is
+;; the same on every trip of a loop but the value is not: an `AddrOf` above the
+;; definition would let a load above it too, which reads the last trip's value.
+(define (opt-verify-lent-dominance
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [definitions : (& (__tl_dyn-array i64))]
+  [def-labels : (& (__tl_dyn-array i64))]
+  [def-positions : (& (__tl_dyn-array i64))])
+  (:cold) : ResultCompilerOptimizeVerify
+  (let
+    [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block label instrs)
+          (when
+            (opt-cfg-index-reachable? (& context.doms.index) label)
+            (for [at (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                [(AddrOf _ src 0)
+                  (let
+                    [def-label : i64 (array-ref def-labels src)]
+                    (unless
+                      (and
+                        (= (array-ref definitions src) 1)
+                        (cond
+                          [(= def-label -1) true]
+                          [(= def-label label)
+                            (< (array-ref def-positions src) at)]
+                          [else
+                            (opt-dom-dominates?
+                              (& context.doms)
+                              def-label
+                              label)]))
+                      (return
+                        (opt-verify-address-taken-error
+                          "is lent where its definition does not dominate"
+                          src))))]
+                [_ unit])))]))
+    (Ok)))
+
+(define (opt-verify-address-taken-error [problem : String] [var : i64])
+  (:cold) : ResultCompilerOptimizeVerify
+  (Err
+    (str_cat.str-cat
+      "optimizer verify: address-taken var %"
+      (string.int->string var)
+      " "
+      problem)))
+
 ;; Fresh indices record any mid-block terminator during `opt-cfg-index-build-csr`,
 ;; keeping this check O(1). In-place refreshes via `opt-cfg-index-refresh-blocks!`
 ;; mark `post-terminator-state[0]` as -1, falling back to a rescan of `blocks`.
@@ -14598,6 +14838,7 @@
         (let
           [index : OptCfgIndex (opt-cfg-index-build (& blocks))]
           [_ (try (opt-verify-structure (& index) (& blocks)))]
+          [_ (try (opt-verify-address-taken func))]
           ;; Final backend IR is not required to be SSA. Out-of-frame defs are
           ;; always rejected; non-SSA functions skip only SSA dominance while
           ;; retaining frame bounds, defined-use, phi-pred, sret, switch, and
@@ -60300,7 +60541,12 @@
               (and (>= var 0) (< var frame))
               (set!
                 (array-ref slots var)
-                (opt-global-cell-arg-global cells name position)))]))
+                (opt-global-cell-arg-global cells name position))
+              (cfg
+                ir-exec
+                (when
+                  (> (array-ref slots var) 0)
+                  (ir_exec.hook-fact! name position (- (array-ref slots var) 1)))))]))
       slots)))
 
 (define (opt-arg-global-cell-any-fact?
@@ -64814,7 +65060,8 @@
 ;; source-level `(set! param ...)` lowers to. Every successful conversion also
 ;; adds an explicit entry preheader: initial parameter definitions belong to
 ;; that predecessor, while the rewritten tail calls become ordinary backedges
-;; to the original entry. The following SSA construction can therefore insert
+;; to the original entry. A parameter lent to a shared borrow is never
+;; reassigned; `opt-tailrec-join-lent` gives it its phi here. The following SSA construction can therefore insert
 ;; typed loop phis instead of rejecting duplicate parameter definitions.
 ;; Re-running the original entry block per iteration remains precisely the
 ;; tail-recursion semantics (a real recursive call re-executes the entire body).
@@ -64898,13 +65145,16 @@
 ;; Evaluate each argument into a fresh temp slot (`base + i`) before any
 ;; parameter slot is overwritten (`stage? true`), then copy each staged temp
 ;; back into the parameter slot (`stage? false`). Under `hybrid?`, identity
-;; `Var` arguments that pass a parameter back to itself are skipped.
+;; `Var` arguments that pass a parameter back to itself are skipped. A lent
+;; parameter is skipped too: its header phi takes the argument
+;; (`opt-tailrec-join-lent`).
 (define (opt-tailrec-push-movs!
   [params : (& ir.CompilerIrParamSeq)]
   [args : (& args ir.CompilerIrValueSeq)]
   [base : i64]
   [stage? : bool]
   [hybrid? : bool]
+  [lent : (& (__tl_dyn-array bool))]
   [builder : (&mut builder ir.CompilerIrInstrBuilder)]) : unit
   (let
     [limit : i64
@@ -64917,11 +65167,13 @@
         (match (ir.compiler-ir-param-seq-borrow params i)
           [(Param _ ty var-id)
             (unless
-              (and
-                hybrid?
-                (match arg
-                  [(Var source) (= source var-id)]
-                  [_ false]))
+              (or
+                (array-ref lent i)
+                (and
+                  hybrid?
+                  (match arg
+                    [(Var source) (= source var-id)]
+                    [_ false])))
               (ir.compiler-ir-instr-builder-push!
                 builder
                 (if stage?
@@ -64948,6 +65200,7 @@
   [n : i64]
   [base : i64]
   [hybrid? : bool]
+  [lent : (& (__tl_dyn-array bool))]
   [entry-label : i64]) : unit
   (for [index (iterator.range index (ir.compiler-ir-instr-seq-count instrs))]
     (let
@@ -64966,6 +65219,7 @@
               base
               true
               hybrid?
+              lent
               builder)
             (opt-tailrec-push-movs!
               params
@@ -64973,6 +65227,7 @@
               base
               false
               hybrid?
+              lent
               builder)
             (ir.compiler-ir-instr-builder-push!
               builder
@@ -64986,6 +65241,7 @@
   [n : i64]
   [base : i64]
   [hybrid? : bool]
+  [lent : (& (__tl_dyn-array bool))]
   [entry-label : i64]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
@@ -65001,6 +65257,7 @@
       n
       base
       hybrid?
+      lent
       entry-label)
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -65496,13 +65753,260 @@
       (OptCallGraph count offsets (opt_dense_i64_vec.Vec targets len))]
     (opt-scc-compute (& graph)).scc-of))
 
+;; The parameters `AddrOf _ v 0` names: values lent to shared borrows, which
+;; keep one definition (`opt-verify-address-taken`).
+(define (opt-tailrec-lent-params
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [vars : i64]) : (__tl_dyn-array bool)
+  (let
+    [lent : (__tl_dyn-array bool) (__tl_make-array bool params.len)]
+    [taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 instrs.len)]
+            (match (ir.compiler-ir-instr-seq-borrow instrs at)
+              [(AddrOf _ src 0) (set! (array-ref taken src) true)]
+              [_ unit]))]))
+    (for [at (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params at)
+        [(Param _ _ var) (set! (array-ref lent at) (array-ref taken var))]))
+    lent))
+
+;; The argument at `at` of the self tail call that ends a site.
+(define (opt-tailrec-site-argument
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [fname : i64]
+  [n : i64]
+  [at : i64]) : ir.CompilerIrMaybeValue
+  (for [index (iterator.range 0 instrs.len)]
+    (let
+      [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+      (when
+        (opt-tailrec-self-call? instr fname n)
+        (match instr
+          [(TailCall _ args _)
+            (let
+              [values : ir.CompilerIrValueSeq
+                (opt-tailrec-args-to-seq (ir.clone-compiler-ir-call-args args))]
+              (return
+                (Some (deref (ir.compiler-ir-value-seq-borrow (& values) at)))))]
+          [_ unit]))))
+  (No))
+
+;; Whether the last instruction of `instrs` has an edge to `target`.
+(define (opt-tailrec-reaches?
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [target : i64]) : bool
+  (let
+    [labels : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    (when
+      (> instrs.len 0)
+      (ir.compiler-ir-instr-labels-into!
+        (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+        (&mut labels)))
+    (any? [at (iterator.range 0 labels.len)]
+      (= (array-ref labels.slots at) target))))
+
+;; `instrs` with `move` before the self tail call.
+(define (opt-tailrec-stage-lent
+  [instrs : ir.CompilerIrInstrSeq]
+  [fname : i64]
+  [n : i64]
+  [move : ir.CompilerIrInstr]) : ir.CompilerIrInstrSeq
+  (let
+    [out : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 1))]
+    (for [index (iterator.range 0 instrs.len)]
+      (let
+        [instr : ir.CompilerIrInstr
+          (ir.compiler-ir-instr-seq-take! (&mut instrs) index)]
+        (when
+          (opt-tailrec-self-call? (& instr) fname n)
+          (ir.compiler-ir-instr-builder-push!
+            (&mut out)
+            (replace! move (Jump (ir.compiler-ir-label-none)))))
+        (ir.compiler-ir-instr-builder-push! (&mut out) instr)))
+    (ir.compiler-ir-instr-builder-to-seq out)))
+
+;; Every use of `from`, and every `AddrOf` of it, names `to` instead.
+(define (opt-tailrec-rename-lent
+  [instrs : ir.CompilerIrInstrSeq]
+  [from : i64]
+  [to : i64]) : ir.CompilerIrInstrSeq
+  (let
+    [rewrite : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+    (for [index (iterator.range 0 instrs.len)]
+      (let
+        [instr : ir.CompilerIrInstr
+          (ir.compiler-ir-instr-seq-take! (&mut instrs) index)]
+        [next : ir.CompilerIrInstr
+          (match instr
+            [(AddrOf dst src words)
+              (AddrOf
+                dst
+                (if (= src from)
+                  to
+                  src)
+                words)]
+            [_
+              (ir.compiler-ir-instr-rewrite-begin! (&mut rewrite) (& instr))
+              (for [at (iterator.range 0 rewrite.uses.len)]
+                (let
+                  [use : ir.CompilerIrUse
+                    (ir.compiler-ir-instr-rewrite-use-at (& rewrite) at)]
+                  (match use.kind
+                    [(VarUse)
+                      (when
+                        (= use.id from)
+                        (ir.compiler-ir-instr-rewrite-use!
+                          (&mut rewrite)
+                          at
+                          (Var to)))]
+                    [_ unit])))
+              (ir.compiler-ir-instr-rewrite-finish (&mut rewrite) instr)])]
+        (ir.compiler-ir-instr-seq-set! (&mut instrs) index next)))
+    instrs))
+
+(defstruct OptTailrecLent
+  (blocks ir.CompilerIrBlockList)
+  (phis ir.CompilerIrInstrBuilder)
+  (vars i64))
+
+;; A lent parameter may not be assigned: `AddrOf _ v 0` wants one definition of
+;; `v`. So the loop header joins its values in a phi, and its reads and its
+;; `AddrOf` name that phi. The phi is written again on every back edge, over the
+;; storage an earlier trip's borrows point to. None of them is live there:
+;;   - one that a use carried out of the activation refuses the rewrite, because
+;;     `opt-tailrec-sites-frame-safe?` lets no captured frame address reach a
+;;     site;
+;;   - any other is held by vars alone. The body dominated their uses by their
+;;     definitions before it became a loop, so a trip reads only the addresses
+;;     that it took itself.
+;; A site stages its argument in a var of its own, as it may read a parameter
+;; the site assigns. A parameter that every site passes on unchanged keeps its
+;; one definition and needs no phi.
+(define (opt-tailrec-join-lent
+  [fname : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [n : i64]
+  [lent : (& (__tl_dyn-array bool))]
+  [vars : i64]
+  [blocks : ir.CompilerIrBlockList]) : OptTailrecLent
+  (let
+    [entry : i64 (opt-cfg-entry-label (& blocks))]
+    [preheader : i64
+      (ir.compiler-ir-label
+        (& (str_cat.str-cat (ir.compiler-ir-label-text entry) "__ssa_entry")))]
+    [phis : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [next : i64 vars]
+    (match blocks
+      [(Array seq)
+        (for [at (iterator.range 0 params.len)]
+          (match (ir.compiler-ir-param-seq-borrow params at)
+            [(Param _ ty var)
+              (let
+                [assigned? : bool
+                  (and
+                    (array-ref lent at)
+                    (any? [b (iterator.range 0 seq.len)]
+                      (match (& (array-ref seq.slots b))
+                        [(Block _ instrs)
+                          (match (opt-tailrec-site-argument instrs fname n at)
+                            [(Some value)
+                              (not (opt-value-is-var? (& value) var))]
+                            [(No) false])])))]
+                (when
+                  assigned?
+                  (let
+                    [header : i64 next]
+                    [inputs : ir.CompilerIrPhiInputBuilder
+                      (ir.compiler-ir-phi-input-builder-with-capacity 4)]
+                    (+= next 1)
+                    (ir.compiler-ir-phi-input-builder-push!
+                      (&mut inputs)
+                      (ir.CompilerIrPhiInput (Var var) preheader))
+                    (for [b (iterator.range 0 seq.len)]
+                      (match (replace!
+                        (array-ref seq.slots b)
+                        (Block 0 (ir.compiler-ir-instr-seq-empty)))
+                        [(Block label instrs)
+                          (let
+                            [argument : ir.CompilerIrMaybeValue
+                              (opt-tailrec-site-argument (& instrs) fname n at)]
+                            [body : ir.CompilerIrInstrSeq instrs]
+                            (match argument
+                              [(Some value)
+                                (if (opt-value-is-var? (& value) var)
+                                  (ir.compiler-ir-phi-input-builder-push!
+                                    (&mut inputs)
+                                    (ir.CompilerIrPhiInput (Var header) label))
+                                  (begin
+                                    (ir.compiler-ir-phi-input-builder-push!
+                                      (&mut inputs)
+                                      (ir.CompilerIrPhiInput (Var next) label))
+                                    (set!
+                                      body
+                                      (opt-tailrec-stage-lent
+                                        body
+                                        fname
+                                        n
+                                        (Mov next value (deref (& ty)))))
+                                    (+= next 1)))]
+                              [(No)
+                                (when
+                                  (opt-tailrec-reaches? (& body) entry)
+                                  (ir.compiler-ir-phi-input-builder-push!
+                                    (&mut inputs)
+                                    (ir.CompilerIrPhiInput (Var header) label)))])
+                            (set!
+                              (array-ref seq.slots b)
+                              (Block
+                                label
+                                (opt-tailrec-rename-lent body var header))))]))
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut phis)
+                      (Phi
+                        header
+                        (ir.compiler-ir-phi-input-builder-to-seq inputs)
+                        (deref (& ty)))))))]))
+        (OptTailrecLent (Array seq) phis next)])))
+
+(define (opt-tailrec-prepend-phis
+  [blocks : ir.CompilerIrBlockList]
+  [entry : i64]
+  [phis : ir.CompilerIrInstrBuilder]) : ir.CompilerIrBlockList
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 seq.len)]
+        (when
+          (match (& (array-ref seq.slots b))
+            [(Block label _) (= label entry)])
+          (match (replace!
+            (array-ref seq.slots b)
+            (Block 0 (ir.compiler-ir-instr-seq-empty)))
+            [(Block label instrs)
+              (let
+                [count : i64 instrs.len]
+                (ir.compiler-ir-instr-builder-append-seq-range!
+                  (&mut phis)
+                  (&mut instrs)
+                  0
+                  count)
+                (set!
+                  (array-ref seq.slots b)
+                  (Block label (ir.compiler-ir-instr-builder-to-seq phis))))])
+          (break)))
+      (Array seq)]))
+
 (define (opt-tailrec-try-rewrite-blocks
   [type-segment-bases : i64]
   [name : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [vars : i64]
   [n : i64]
-  [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
+  [blocks : ir.CompilerIrBlockList]) : OptBlockRewriteResult
   (if (and
     ;; Re-entering this frame is not recursion when an outgoing argument
     ;; can retain one of its addresses: the next iteration may overwrite
@@ -65521,18 +66025,31 @@
           n
           params)]
       [entry-label : i64 (opt-cfg-entry-label (& blocks))]
-      [rewritten : ir.CompilerIrBlockList
-        (opt-blocks-map-seq
-          blocks
-          opt-tailrec-rewrite-instr-seq
-          name
-          params
-          n
-          vars
-          hybrid?
-          entry-label)]
-      (Result (opt-ssa-explicit-entry-blocks rewritten) true))
-    (Result blocks false)))
+      [lent : (__tl_dyn-array bool)
+        (opt-tailrec-lent-params params (& blocks) vars)]
+      (match (opt-tailrec-join-lent name params n (& lent) (+ vars n) blocks)
+        [(OptTailrecLent joined phis next-vars)
+          (let
+            [rewritten : ir.CompilerIrBlockList
+              (opt-blocks-map-seq
+                joined
+                opt-tailrec-rewrite-instr-seq
+                name
+                params
+                n
+                vars
+                hybrid?
+                (& lent)
+                entry-label)]
+            [entered : ir.CompilerIrBlockList
+              (opt-ssa-explicit-entry-blocks rewritten)]
+            (Result
+              (if (= phis.len 0)
+                entered
+                (opt-tailrec-prepend-phis entered entry-label phis))
+              next-vars
+              true))]))
+    (Result blocks vars false)))
 
 (define (opt-tailrec-function
   [type-segment-bases : i64]
@@ -65555,7 +66072,7 @@
         [fwd-blocks : ir.CompilerIrBlockList forwarded.blocks]
         [saved : (__tl_dyn-array OptTailrecSavedBlock) forwarded.saved]
         [saved-count : i64 forwarded.saved-count]
-        [rewritten : OptBlockListPassResult
+        [rewritten : OptBlockRewriteResult
           (opt-tailrec-try-rewrite-blocks
             type-segment-bases
             name
@@ -65564,13 +66081,13 @@
             n
             fwd-blocks)]
         (match rewritten
-          [(Result next-blocks changed?)
+          [(Result next-blocks next-vars changed?)
             (if changed?
               (Function
                 name
                 params
                 ret
-                (+ vars n)
+                next-vars
                 next-blocks
                 function-abi
                 cold?)
@@ -98020,6 +98537,7 @@
         (not compiler-opt-debug-suppressed?)
         (or
           compiler-opt-debug-trace-passes
+          (cfg ir-exec (ir_exec.enabled?) false)
           (>
             (string.string-length
               (& compiler-opt-owned-state.debug-state.dump-pass))
@@ -99275,25 +99793,27 @@
     ;; multiply-to-shift rewrite (opt-const-global-mul-shift-final) and empty
     ;; in the common case, which makes this a length check per function.
     [s
-      (let
-        [old-storage : u64 (opt-pass-body-storage (& s.func))]
-        [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
-        (opt-pass-with-immutable-blocks-taken
-          old-storage
-          (opt-const-length-rewrite-summary-blocks
-            type-segment-bases
-            (opt-function-name (& s.func))
-            summaries
-            (opt-pass-params s)
-            (opt-pass-frame s)
-            (match (& s.func)
-              [(Function _ _ ret-ty _ _ _ _)
-                (opt-const-divisor-rewrite-summary-blocks
-                  summaries
-                  size-opt?
-                  (& ret-ty)
-                  taken)]))
-          s))]
+      (opt-pass-observed
+        (let
+          [old-storage : u64 (opt-pass-body-storage (& s.func))]
+          [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+          (opt-pass-with-immutable-blocks-taken
+            old-storage
+            (opt-const-length-rewrite-summary-blocks
+              type-segment-bases
+              (opt-function-name (& s.func))
+              summaries
+              (opt-pass-params s)
+              (opt-pass-frame s)
+              (match (& s.func)
+                [(Function _ _ ret-ty _ _ _ _)
+                  (opt-const-divisor-rewrite-summary-blocks
+                    summaries
+                    size-opt?
+                    (& ret-ty)
+                    taken)]))
+            s))
+        "const_global")]
     [s
       (opt-stage-effect
         "str_view_scalarize"
@@ -101578,21 +102098,26 @@
       (when (> (opt-addr-taken-count) 0) (opt-function-addr-taken-invalidate!))]
     [arg-global-before-gen : i64 s.body-gen]
     [s
-      (opt-pass-apply-func
-        0
-        s
-        (opt-arg-global-final-sweep
-          type-segment-bases
-          summaries
-          (&mut s.uses)
-          s.no-mid-term?
-          func
-          representations))]
+      (opt-pass-observed
+        (opt-pass-apply-func
+          0
+          s
+          (opt-arg-global-final-sweep
+            type-segment-bases
+            summaries
+            (&mut s.uses)
+            s.no-mid-term?
+            func
+            representations))
+        "arg_global_sweep")]
     [_arg-global-cvp : unit
       (when
         (!= s.body-gen arg-global-before-gen)
         (set! s.cvp-final-needed? true))]
-    [s (opt-cvp-range-final-sweep-state type-segment-bases summaries s)]
+    [s
+      (opt-pass-observed
+        (opt-cvp-range-final-sweep-state type-segment-bases summaries s)
+        "cvp_range_final")]
     [s
       (opt-pass-apply-result
         false
@@ -104377,6 +104902,7 @@
       (not compiler-opt-debug-suppressed?)
       (or
         compiler-opt-debug-trace-passes
+        (cfg ir-exec (ir_exec.enabled?) false)
         (compiler-opt-debug-pass-selected?
           (& compiler-opt-owned-state.debug-state)
           "tailrec")))
@@ -119499,6 +120025,7 @@
                 (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
               (when
                 (and (>= n 0) (opt-bounds-ir-length-slot? offset ty))
+                (cfg ir-exec (ir_exec.hook-fact! name 8 n))
                 (opt-var-len-set! (&mut next) frame dst n)))]
           [_ unit])]
       [_ unit])
@@ -120039,7 +120566,10 @@
           (let
             [n : i64
               (opt-sym-map-get-or lengths (ir.compiler-ir-symbol-id name) -1)]
-            (when (>= n 0) (opt-var-len-set! (&mut next) frame dst n))))]
+            (when
+              (>= n 0)
+              (cfg ir-exec (ir_exec.hook-fact! name 8 n))
+              (opt-var-len-set! (&mut next) frame dst n))))]
       [_ unit])
     next))
 
@@ -123516,6 +124046,11 @@
       (if (= family 0)
         -1
         (opt-global-cell-row table (- 0 family) 32))]
+    (cfg
+      ir-exec
+      (when
+        (>= r 0)
+        (ir_exec.hook-fact! name 8 (array-ref table.rows r).len-eq)))
     (if (>= r 0)
       (array-ref table.rows r).len-eq
       (- 0 1))))
@@ -123536,7 +124071,10 @@
 (define (opt-len-eq-len-fits?
   [table : (& table OptGlobalCellSummary)]
   [name : i64]) : bool
-  (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name)))
+  (let
+    [fits? : bool (opt-len-eq-encoded-fits? (opt-len-eq-lookup table name))]
+    (cfg ir-exec (when fits? (ir_exec.hook-fact! name 16 ir_exec.counted)))
+    fits?))
 
 ;; --- per-function value tables the writer analysis reads ---------------------
 ;;
@@ -126732,7 +127270,13 @@
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Global name)
-      (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+      (let
+        [nonneg? : bool
+          (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+        (cfg
+          ir-exec
+          (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
+        nonneg?)]
     [_ false]))
 
 (define (opt-global-cell-summary-build-with-call-memory
@@ -127934,6 +128478,14 @@
             remapped-spans))
         (begin
           (cfg compile-profile (compiler-opt-profile-start profile-state))
+          (cfg
+            ir-exec
+            (ir_exec.hook-program!
+              type-segment-bases
+              (& globals)
+              (& functions)
+              (& externs)
+              representations))
           ;; Everything the inline stage builds -- the devirtualized function
           ;; index, the call graph, the SCC and census tables, every rewritten
           ;; caller body, and every superseded spans array -- is dead once
@@ -128099,6 +128651,18 @@
                                   optimizer-functions
                                   level
                                   representations)])]
+                          [_ir-exec : unit
+                            (cfg
+                              ir-exec
+                              (ir_exec.hook-program!
+                                type-segment-bases
+                                (match (& pruned-globals)
+                                  [(Unchanged) (& globals)]
+                                  [(Filtered kept) kept])
+                                (& optimizer-functions)
+                                (& externs)
+                                representations)
+                              unit)]
                           [_summary-context : unit
                             (begin
                               (set! summaries.profile-state profile-state)
@@ -128212,6 +128776,17 @@
                                     [post-pack-bases : i64
                                       (ast.ast-node-pool-context-type-segment-bases
                                         pools)]
+                                    ;; Argument packing changed signatures.
+                                    [_ir-exec : unit
+                                      (cfg
+                                        ir-exec
+                                        (ir_exec.hook-program!
+                                          post-pack-bases
+                                          (& final-globals)
+                                          (& packed-functions)
+                                          (& stripped-externs)
+                                          representations)
+                                        unit)]
                                     [late-functions : ir.CompilerIrFunctionSeq
                                       (opt-late-function-seq-with-level
                                         (profile_state.compiler-profile-state-allocation-profile
@@ -128257,6 +128832,7 @@
                                     [_clear-ext : unit
                                       (opt-external-summaries-clear!)]
                                     (begin
+                                      (cfg ir-exec (ir_exec.hook-finish!))
                                       (cfg
                                         compile-profile
                                         (compiler-opt-profile-finish
