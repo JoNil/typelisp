@@ -70,7 +70,8 @@
 ;; its own diagnostic code; the message text never decides it.
 (defenum SourceErrorKind
   (TokenError)
-  (DelimiterError))
+  (DelimiterError)
+  (PrivateName))
 
 (defstruct SourceError
   (message String)

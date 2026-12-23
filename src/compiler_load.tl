@@ -11728,7 +11728,7 @@
       (parser.parse-ast-source-recovery-diagnostic-with-cfg-and-pools
         (string.copy path)
         source
-        cfgs
+        (compiler-load-source-parse-cfgs path cfgs)
         pools
         (compiler-load-session-invocation-paths-ref state).max-errors)]
     [program-diagnostics : (Tuple ast.AstProgram cdiag.CompilerDiagnosticList)
@@ -16577,7 +16577,7 @@
       (parser.parse-ast-source-diagnostic-with-cfg-and-pools
         path
         source
-        cfgs
+        (compiler-load-source-parse-cfgs (& path) cfgs)
         pools)))
   (let
     [log : (__tl_dyn-array sym_i64_env.SymI64Env)
@@ -16591,7 +16591,7 @@
         (parser.parse-ast-source-diagnostic-with-cfg-and-pools
           path
           source
-          cfgs
+          (compiler-load-source-parse-cfgs (& path) cfgs)
           pools)]
       (parser.compiler-parse-cfg-consults! cfgs (& log) false)
       (in-arena
@@ -24506,6 +24506,25 @@
                         (& (compiler-load-dirname (& manifest)))))))
                 (compiler-load-provider-no-package))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
+
+;: CFGS for parsing the text read from PATH: only stdlib source may write the
+;: private steps (#12640).
+(define (compiler-load-source-parse-cfgs
+  [path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (if (compiler-load-stdlib-provider-path? path)
+    cfgs
+    (parser.compiler-parse-user-source-cfgs cfgs)))
+
+;: The same for a root that is parsed before anything is loaded with ROOTS.
+(define (compiler-load-root-parse-cfgs
+  [path : (& str)]
+  [roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (compiler-load-session-state-note-configured-stdlib-roots!
+    (& compiler-load-active-session-state)
+    roots)
+  (compiler-load-source-parse-cfgs path cfgs))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest
 ;: `typelisp.pkg` relative to the importer, then resolving against its deps.

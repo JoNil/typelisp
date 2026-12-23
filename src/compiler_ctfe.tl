@@ -251,13 +251,23 @@
       (ast.AstNodePoolContext 0 0 0))
     node))
 
+;; The steps that only stdlib source may write (#12640).
+(define (ctfe-private-step-name? [text : (& str)]) : bool
+  (and
+    (string.is-string-prefix-at text "__tl_" 0)
+    (or
+      (string.eq text "__tl_array-take!")
+      (string.eq text "__tl_for-owned-state")
+      (string.eq text "__tl_for-owned-step")
+      (string.eq text "__tl_for-owned-step-typed"))))
+
 ;; Every String a macro makes a name of passes here, on either route (#12591).
 (define (ctfe-note-made-name!
   [state : CompilerCtfeMacroState]
   [text : (& str)]
   [string-id : i64]) : i64
   (unless
-    (lex.symbol-text? text)
+    (and (lex.symbol-text? text) (not (ctfe-private-step-name? text)))
     (unsafe
       (set!
         (deref (compiler-ctfe-macro-state-ptr state)).unreadable-name
@@ -2520,17 +2530,22 @@
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
+(define (ctfe-env-private-intrinsic-provider [env : (& env CtfeEnv)]) : i64
+  (let
+    [view : CtfeEnv (deref env)]
+    (__tl-project-field
+      (__tl-project-field (ctfe-env-metadata-read view.metadata) representation)
+      private-intrinsic-provider)))
+
+;; Only a stdlib macro may build the steps of an owned `for` (#12640).
+(define (ctfe-for-owned-admitted? [env : (& env CtfeEnv)]) : bool
+  (= (ctfe-env-private-intrinsic-provider env) (ctfe-provider-stdlib)))
+
 (define (ctfe-private-intrinsic-admitted?
   [env : (& env CtfeEnv)]
   [head-id : i64]) : bool
   (let
-    [view : CtfeEnv (deref env)]
-    [provider : i64
-      (__tl-project-field
-        (__tl-project-field
-          (ctfe-env-metadata-read view.metadata)
-          representation)
-        private-intrinsic-provider)]
+    [provider : i64 (ctfe-env-private-intrinsic-provider env)]
     (or
       (= provider (ctfe-provider-admitted))
       (= provider (ctfe-provider-stdlib))
@@ -10878,6 +10893,15 @@
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
+  (unless
+    (ctfe-for-owned-admitted? (& env))
+    (return
+      (ctfe-eval-error
+        expr
+        (str_cat.str-cat
+          "typecheck: "
+          builder-name
+          " is private to the standard library"))))
   (let
     [expected-count : i64 (ctfe-expr-for-owned-arity mode)]
     (if (= args.len expected-count)

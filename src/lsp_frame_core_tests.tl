@@ -3499,6 +3499,7 @@
           (match (sem.compiler-check-source-index-parse
             "lsp-lint-policy.tl"
             source
+            (& (lsp_svec.new))
             (lsp-test-default-cfgs)
             sem.compiler-semantic-index-parse-error-limit)
             [(Parsed program _)

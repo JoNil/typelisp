@@ -2944,6 +2944,7 @@
 (define (lsp-parse-document
   [path : (& str)]
   [text : (& str)]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [error-limit : i64]
   [session : i64]) : parser.ResultAstProgramRecovery
@@ -2953,7 +2954,12 @@
     [source (string.copy text)]
     (lsp-in-compiler-session
       session
-      (sem.compiler-check-source-index-parse path (& source) cfgs error-limit))))
+      (sem.compiler-check-source-index-parse
+        path
+        (& source)
+        stdlib-roots
+        cfgs
+        error-limit))))
 
 (define (lsp-check-document-index
   [path : (& str)]
@@ -3068,7 +3074,13 @@
     [(Resolved config root cwd)
       (let
         [parsed : parser.ResultAstProgramRecovery
-          (lsp-parse-document path text cfgs error-limit session)]
+          (lsp-parse-document
+            path
+            text
+            (& stdlib-roots)
+            cfgs
+            error-limit
+            session)]
         [clean? : bool (lsp-parse-clean? (& parsed))]
         [baseline : LspLintBaseline (lsp-lint-baseline-prepare config root cwd)]
         [collector : lint_driver_core.SelfhostLintMustUseCollector
@@ -9074,6 +9086,7 @@
                         (sem.compiler-check-source-index-parse
                           (& source.path)
                           (& text)
+                          (& resolved.stdlib-bindings)
                           cfgs
                           error-limit)]
                       (sem.compiler-check-source-index-in-project

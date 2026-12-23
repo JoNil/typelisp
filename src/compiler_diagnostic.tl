@@ -445,7 +445,8 @@
   [kind : token.SourceErrorKind]) : CompilerParseKind
   (match kind
     [(TokenError) MalformedToken]
-    [(DelimiterError) UnbalancedDelimiter]))
+    [(DelimiterError) UnbalancedDelimiter]
+    [(PrivateName) MalformedForm]))
 
 ;; Whether `code` is a parse code.
 (define (compiler-diagnostic-parse-code? [code : (& code str)]) : bool

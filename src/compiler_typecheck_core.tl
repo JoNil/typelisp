@@ -136141,7 +136141,12 @@
               count
               (ctfe_support.ctfe-fuel-limit)
               (macro-stdlib-tlci-native-cookie)
-              env)
+              (if (macro-tlci-resolved-catalog-dependency? catalog)
+                env
+                (ctfe_support.ctfe-env-with-private-intrinsic-provider
+                  env
+                  (ctfe_support.ctfe-provider-stdlib)
+                  false)))
             (cfg
               compile-profile
               (if (macro-tlci-resolved-catalog-dependency? catalog)

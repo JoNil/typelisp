@@ -6606,6 +6606,7 @@
 (define (compiler-check-source-index-parse
   [path : (& str)]
   [source : (& str)]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [error-limit : i64])
   (:cold) : parse_core.ResultAstProgramRecovery
@@ -6613,7 +6614,7 @@
   (parse_core.parse-ast-source-recovery-diagnostic
     (string.copy path)
     source
-    cfgs
+    (cload.compiler-load-root-parse-cfgs path stdlib-roots cfgs)
     error-limit))
 
 ;: Check the program `compiler-check-source-index-parse` parsed from
@@ -6704,6 +6705,7 @@
       (compiler-check-source-index-parse
         (& path)
         (& source)
+        (& stdlib-roots)
         cfgs
         compiler-semantic-index-parse-error-limit)]
     (compiler-check-source-index-in-project
