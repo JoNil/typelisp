@@ -1,0 +1,131 @@
+# The steps that move an element out of storage belong to the standard library.
+# Which file wrote one is decided by where the file was read from, never by its
+# name, and a source with no path is user source (#12640, #12562).
+do none
+target -
+opt -
+
+case private-steps-entries
+file user.tl
+(define (main) : i64
+  (__tl_for-owned-state src idx (array 1) 42))
+end-file
+file stdlib/vector.tl
+(module stdlib.vector)
+(define (steal [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
+  (tuple-ref (__tl_array-take! items live 0) 1))
+end-file
+file batch.txt
+user.tl
+end-file
+file repl.txt
+(__tl_for-owned-state src idx (array 1) 42)
+end-file
+file lsp-frames.sh
+set -eu
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}'
+for uri in "$@"; do
+  text=$(jq -Rs . < "${uri#file://}")
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"typelisp\",\"version\":1,\"text\":$text}}}"
+done
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+cwd {{dir}}
+step check
+exec "{{compiler}}" check user.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+stderr contains user.tl:2:4
+step named-like-the-stdlib
+exec "{{compiler}}" check stdlib/vector.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step batch
+exec "{{compiler}}" check --batch batch.txt
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+step expand
+exec "{{compiler}}" expand user.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+step run
+exec "{{compiler}}" run user.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+step test
+exec "{{compiler}}" test user.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+if-host linux
+step stdin
+exec "{{compiler}}" check /dev/stdin < user.tl
+exit 1
+stderr contains error[E0103]: parse: __tl_for-owned-state is private to the standard library
+step repl
+sh "{{compiler}}" repl < repl.txt > repl.out 2>&1 || true
+sh grep -qF '__tl_for-owned-state is private to the standard library' repl.out
+step lsp-user-buffer
+sh sh lsp-frames.sh "file://{{dir}}/user.tl" > user.in
+exec "{{compiler}}" lsp < user.in
+exit 0
+stdout contains __tl_for-owned-state is private to the standard library
+step own-stdlib-files
+exec "{{compiler}}" check "{{root}}/stdlib/vector.tl" --stdlib-root "{{root}}/stdlib"
+exit 0
+exec "{{compiler}}" test "{{root}}/stdlib/net/http_pool.tl" --check --stdlib-root "{{root}}/stdlib"
+exit 0
+exec "{{compiler}}" lint "{{root}}/stdlib/vector.tl" --stdlib-root "{{root}}/stdlib"
+stdout not-contains is private to the standard library
+stderr not-contains is private to the standard library
+step lsp-own-stdlib-buffer
+sh sh lsp-frames.sh "file://{{root}}/stdlib/vector.tl" "file://{{root}}/stdlib/net/http_pool.tl" > own.in
+exec "{{compiler}}" lsp --stdlib-root "{{root}}/stdlib" < own.in
+exit 0
+stdout contains stdlib/net/http_pool.tl
+stdout not-contains is private to the standard library
+
+# A dependency's macros run natively; its constructors are still refused, and
+# what `for` expands to in a dependency is not.
+case private-steps-dependency
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(defmacro (build-step [items : Expr]) : Expr
+  (comptime.expr-for-owned-step items `0 (comptime.expr-var "x") (comptime.expr-bool true) `unit))
+(defmacro (sum-of [items : Expr] [total : Expr]) : Expr
+  `(for [item ,items] (+= ,total item)))
+(define (sum [items : (Array i64 2)]) : i64
+  (let [total : i64 0] (for [item items] (+= total item)) total))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/main.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (let [total : i64 (producer.sum (array 20 1))]
+    (producer.sum-of (array 20 1) total)
+    total))
+end-file
+file bad.tl
+(import producer.src.lib as producer)
+(define (main) : i64
+  (producer.build-step (array 1))
+  0)
+end-file
+cwd {{dir}}/app
+exec "{{compiler}}" run --manifest-path typelisp.pkg
+exit 42
+sh cp "{{dir}}/bad.tl" "{{dir}}/app/src/main.tl"
+exec "{{compiler}}" check --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" check --manifest-path typelisp.pkg --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
