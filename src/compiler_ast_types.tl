@@ -8,6 +8,7 @@
 (import compiler_builtin_ids as cbi)
 (import stdlib.dense_list)
 (import compiler_owned_view as owned_view)
+(import compiler_lzss as lzss)
 
 ;; Arena access for the node-pool grow paths -- a regrown pool array must
 ;; be allocated in the persistent program arena, never a transient scratch arena
@@ -987,6 +988,13 @@
 (defenum AstMatch
   (Match i64 AstMatchArmList))
 
+;; The bytes of a loader-generated payload. An `include-str-lzss` payload stays
+;; its source text and preset window until something emits it, so a program that
+;; is only checked compresses nothing. `ast-binary-data-bytes` reads either.
+(defenum AstBinaryData
+  (Stored String)
+  (LzssSource String String))
+
 (defenum AstExpr
   (Spanned i64 AstSourceSpan)
   (Literal AstLiteral)
@@ -1107,7 +1115,7 @@
   ;; Loader-generated payload for `(include-bin name "path")`. This is not a
   ;; source expression; it typechecks as `(__tl_dyn-array u8)` and lowers to
   ;; static data.
-  (BinaryData String)
+  (BinaryData (Box AstBinaryData))
   (ProgramArgc)
   (ProgramArgv)
   (ProgramEnvp)
@@ -9192,6 +9200,23 @@
     children
     cur))
 
+;; A payload whose bytes are `bytes` as they stand.
+(define (ast-expr-stored-bytes [bytes : String]) : AstExpr
+  (AstExpr.BinaryData (box (AstBinaryData.Stored bytes))))
+
+(define (ast-binary-data-bytes [data : (& data AstBinaryData)]) : String
+  (match data
+    [(Stored bytes) (string.copy bytes)]
+    [(LzssSource text window) (lzss.compiler-lzss-encode window text)]))
+
+(define (ast-binary-data-copy [data : (& data AstBinaryData)]) : (Box
+    AstBinaryData)
+  (box
+    (match data
+      [(Stored bytes) (AstBinaryData.Stored (string.copy bytes))]
+      [(LzssSource text window)
+        (AstBinaryData.LzssSource (string.copy text) (string.copy window))])))
+
 ;; A copy of one node that owns its payloads: fresh child lists and boxes, and
 ;; clones of every type, pattern, literal and byte string, over the same child
 ;; ids. A `Spanned` node's span is the one payload the walk does not visit, so
@@ -9203,7 +9228,7 @@
   `(clone-ast-literal (& ,literal)))
 
 (defmacro (ast-child-clone-bytes [bytes : Expr]) : Expr
-  `(string.copy (& ,bytes)))
+  `(ast-binary-data-copy (& (deref ,bytes))))
 
 (define (ast-expr-clone-node [expr : (& AstExpr)]) : AstExpr
   (match expr
@@ -9856,7 +9881,10 @@
           [_ false])]
       [(AstExpr.BinaryData a0)
         (match ,r
-          [(AstExpr.BinaryData b0) (string.eq a0 b0)]
+          [(AstExpr.BinaryData b0)
+            (string.eq
+              (ast-binary-data-bytes (& (deref a0)))
+              (ast-binary-data-bytes (& (deref b0))))]
           [_ false])]
       [(AstExpr.ProgramArgc)
         (match ,r
@@ -12547,7 +12575,7 @@
   `(ast-compaction-remap-literal ,lit))
 
 (defmacro (ast-compaction-remap-bytes-hook [_remap : Expr] [bytes : Expr]) : Expr
-  `(ast-compaction-copy-string ,bytes))
+  `(ast-binary-data-copy (& (deref ,bytes))))
 
 (define (ast-compaction-remap-pattern
   [remap : (& remap AstProgramCompactionRemap)]

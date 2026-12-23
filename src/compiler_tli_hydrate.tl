@@ -1536,7 +1536,7 @@
             [copy : (__tl_dyn-array u8) (__tl_make-array u8 n)]
             (for [i (iterator.range 0 n)]
               (set! (array-ref copy i) (array-ref raw i)))
-            (ast.AstExpr.BinaryData
+            (ast.ast-expr-stored-bytes
               (byte_buf.to-string (byte_buf.from-array copy))))]
         [_ (ast.AstExpr.Literal (ast.AstLiteral.Unit))])]
     (ast.ast-node-pool-context-expr-push pools node)))

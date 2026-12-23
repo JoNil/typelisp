@@ -515,6 +515,19 @@
           [_ false])]
       [_ false])))
 
+(define (compiler-load-lzss-payload-ok?
+  [data : (& ast.AstBinaryData)]
+  [window : (& str)]
+  [source : (& str)]) : bool
+  ;; Loading compresses nothing; reading the bytes does.
+  (and
+    (match data
+      [(LzssSource _ _) true]
+      [(Stored _) false])
+    (string.eq
+      (ast.ast-binary-data-bytes data)
+      (lzss.compiler-lzss-encode window source))))
+
 (define (compiler-load-first-lzss-def?
   [decls : ast.AstDeclList]
   [name : String]
@@ -524,13 +537,16 @@
     (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
       [(Def _ got (Some (DynArray elem-id)) value-box)
         (match (ast.ast-node-get value-box)
-          [(BinaryData bytes)
+          [(BinaryData data)
             (and
               (string.eq (ci.intern-str got) name)
               (match (ast.ty-node-get elem-id)
                 [(U8) true]
                 [_ false])
-              (string.eq bytes (lzss.compiler-lzss-encode "" (& want-source))))]
+              (compiler-load-lzss-payload-ok?
+                (& (deref data))
+                ""
+                (& want-source)))]
           [_ false])]
       [_ false])))
 
@@ -559,7 +575,8 @@
                 (match elem
                   [(U8) true]
                   [_ false])
-                (compiler-load-binary-payload-ok? text))]
+                (compiler-load-binary-payload-ok?
+                  (ast.ast-binary-data-bytes (& (deref text)))))]
             [_ false]))]
       [_ false])))
 
@@ -3362,102 +3379,18 @@
               (string.eq (ci.intern-str n2) "p2")
               (match (ast.ast-node-get v1)
                 [(BinaryData b1)
-                  (string.eq b1 (lzss.compiler-lzss-encode history want-a))]
+                  (compiler-load-lzss-payload-ok? (& (deref b1)) history want-a)]
                 [_ false])
               (match (ast.ast-node-get v2)
                 [(BinaryData b2)
-                  (string.eq b2 (lzss.compiler-lzss-encode history want-b))]
+                  (compiler-load-lzss-payload-ok? (& (deref b2)) history want-b)]
                 [_ false]))]
           [_ false])]
       [_ false])))
 
-(define (compiler-load-lzss-cache-empty?) : bool
-  (load.compiler-load-session-state-lzss-cache-empty?
-    (& load.compiler-load-active-session-state)))
-
-(define (compiler-load-lzss-temp-step-ok?
-  [mode : i64]
-  [path : (& str)]
-  [dict : (& str)]
-  [src-a : (& str)]
-  [src-b : (& str)]) : bool
-  (let
-    [home : arena.Arena (arena.current)]
-    [scratch : arena.Arena (arena.make)]
-    (unsafe
-      ;; lint-allow: raw-arena-op -- regression test exercises temporary load arena teardown.
-      (arena.set! scratch))
-    (let
-      [ok : bool
-        (cond
-          [(= mode 0)
-            (match (compiler-load-file-with-paths
-              (string.copy path)
-              (sym_i64_env.sym-i64-empty))
-              [(Ok decls _ _ _)
-                (compiler-load-lzss-dict-decls-ok? decls dict src-a src-b)]
-              [(Err _) false])]
-          [(= mode 1)
-            (let
-              [pools : ast.AstNodePoolContext
-                (ast.ast-node-pool-context-new-with-capacities 1 1)]
-              (match (load.compiler-load-expand-include-with-pools
-                load.CompilerLoadIncludeKind.LzssString
-                (& (ast.ast-decl-list-new))
-                (string.copy path)
-                "a.tl"
-                cbi.compiler-builtin-id-fix-x
-                (& (compiler-load-string-vec-one "stdlib"))
-                pools)
-                [(Ok _) true]
-                [(Err _) false]))]
-          [(= mode 3)
-            (load.compiler-load-surface-summary-load-enter!)
-            (let
-              [loaded-ok : bool
-                (match (compiler-load-file-with-paths
-                  (string.copy path)
-                  (sym_i64_env.sym-i64-empty))
-                  [(Ok decls _ _ _)
-                    (and
-                      (compiler-load-lzss-dict-decls-ok? decls dict src-a src-b)
-                      (not (compiler-load-lzss-cache-empty?)))]
-                  [(Err _) false])]
-              (load.compiler-load-surface-summary-load-exit!)
-              loaded-ok)]
-          [(= mode 4)
-            (load.compiler-load-surface-summary-load-enter!)
-            (let
-              [loaded-ok : bool
-                (match (compiler-load-file-with-paths
-                  (string.copy path)
-                  (sym_i64_env.sym-i64-empty))
-                  [(Ok decls _ _ _)
-                    (and
-                      (compiler-load-lzss-dict-decls-ok? decls dict src-a src-b)
-                      (not (compiler-load-lzss-cache-empty?)))]
-                  [(Err _) false])]
-              (load.compiler-load-surface-summaries-reset!)
-              (let
-                [cleared-ok : bool (compiler-load-lzss-cache-empty?)]
-                (load.compiler-load-surface-summary-load-exit!)
-                (and loaded-ok cleared-ok)))]
-          [else
-            (match (compiler-load-file-with-paths
-              (string.copy path)
-              (sym_i64_env.sym-i64-empty))
-              [(Ok _ _ _ _) false]
-              [(Err _) true])])]
-      (unsafe
-        ;; lint-allow: raw-arena-op -- restore caller arena before destroying temporary load arena.
-        (arena.set! home)
-        ;; lint-allow: raw-arena-op -- destroy temporary load arena to prove no dangling cache pointers.
-        (arena.destroy scratch))
-      (and ok (compiler-load-lzss-cache-empty?)))))
-
-(define (compiler-load-include-str-lzss-cache-lifetime-ok?) : bool
+(define (compiler-load-include-str-lzss-dictionary-ok?) : bool
   (load.compiler-load-test-mkdir "target/exp")
-  (load.compiler-load-test-mkdir "target/exp/cl-lzss-cache")
+  (load.compiler-load-test-mkdir "target/exp/cl-lzss-dictionary")
   (let
     [dict : String
       "(define (alpha [x : i64]) : i64 (+ x 1))\n(define (beta [y : i64]) : i64 (+ y 2))\n(define (gamma [z : i64]) : i64 (* z 3))\n"]
@@ -3465,60 +3398,35 @@
     [src-b : String
       "(define b1 : i64 (alpha (beta (gamma 1))))\n(define b2 : i64 (alpha (beta (gamma 2))))\n(define b3 : i64 (alpha (beta (gamma 3))))\n(define b4 : i64 (alpha (beta (gamma 4))))\n"]
     (compiler-load-write-file-text
-      "target/exp/cl-lzss-cache/a.tl"
+      "target/exp/cl-lzss-dictionary/a.tl"
       (string.copy (& src-a)))
     (compiler-load-write-file-text
-      "target/exp/cl-lzss-cache/b.tl"
+      "target/exp/cl-lzss-dictionary/b.tl"
       (string.copy (& src-b)))
     (compiler-load-write-file-text
-      "target/exp/cl-lzss-cache/entry.tlsd"
+      "target/exp/cl-lzss-dictionary/entry.tlsd"
       (string.copy (& dict)))
     (compiler-load-write-file-text
-      "target/exp/cl-lzss-cache/entry.tl"
+      "target/exp/cl-lzss-dictionary/entry.tl"
       "(include-str-lzss p1 \"a.tl\")\n(include-str-lzss p2 \"b.tl\")\n(define (main) : i64 0)\n")
     (compiler-load-write-file-text
-      "target/exp/cl-lzss-cache/err.tlsd"
+      "target/exp/cl-lzss-dictionary/err.tlsd"
       (string.copy (& dict)))
     (compiler-load-write-file-text
-      "target/exp/cl-lzss-cache/err.tl"
+      "target/exp/cl-lzss-dictionary/err.tl"
       "(include-str-lzss p1 \"a.tl\")\n(include-str-lzss p2 \"__cl_lzss_missing__.tl\")\n(define (main) : i64 0)\n")
     (and
-      (compiler-load-lzss-temp-step-ok?
-        0
-        "target/exp/cl-lzss-cache/entry.tl"
-        (& dict)
-        (& src-a)
-        (& src-b))
-      (compiler-load-lzss-temp-step-ok?
-        1
-        "target/exp/cl-lzss-cache/entry.tl"
-        (& dict)
-        (& src-a)
-        (& src-b))
-      (compiler-load-lzss-temp-step-ok?
-        2
-        "target/exp/cl-lzss-cache/err.tl"
-        (& dict)
-        (& src-a)
-        (& src-b))
-      (compiler-load-lzss-temp-step-ok?
-        3
-        "target/exp/cl-lzss-cache/entry.tl"
-        (& dict)
-        (& src-a)
-        (& src-b))
-      (compiler-load-lzss-temp-step-ok?
-        4
-        "target/exp/cl-lzss-cache/entry.tl"
-        (& dict)
-        (& src-a)
-        (& src-b))
-      (compiler-load-lzss-temp-step-ok?
-        0
-        "target/exp/cl-lzss-cache/entry.tl"
-        (& dict)
-        (& src-a)
-        (& src-b)))))
+      (match (compiler-load-file-with-paths
+        "target/exp/cl-lzss-dictionary/entry.tl"
+        (sym_i64_env.sym-i64-empty))
+        [(Ok decls _ _ _)
+          (compiler-load-lzss-dict-decls-ok? decls (& dict) (& src-a) (& src-b))]
+        [(Err _) false])
+      (match (compiler-load-file-with-paths
+        "target/exp/cl-lzss-dictionary/err.tl"
+        (sym_i64_env.sym-i64-empty))
+        [(Ok _ _ _ _) false]
+        [(Err _) true]))))
 
 (define (compiler-load-strip-tests-case-ok? [source : String] [want : String]) : bool
   (string.eq (ces.compiler-embedded-stdlib-payload-source source) want))
@@ -7521,7 +7429,7 @@
       (io.panic
         "compiler-load: include-str-lzss source blanking smoke mismatch")))
   (unless
-    (compiler-load-include-str-lzss-cache-lifetime-ok?)
+    (compiler-load-include-str-lzss-dictionary-ok?)
     (return
       (io.panic "compiler-load: include-str-lzss cache lifetime smoke mismatch")))
   (unless
@@ -8051,16 +7959,20 @@
                           (match (ast.ast-node-pool-context-expr-get
                             pools
                             lzss-body)
-                            [(BinaryData bytes)
-                              (string.eq
-                                bytes
-                                (lzss.compiler-lzss-encode "" (& lzss-text)))]
+                            [(BinaryData data)
+                              (compiler-load-lzss-payload-ok?
+                                (& (deref data))
+                                ""
+                                (& lzss-text))]
                             [_ false])
                           (string.eq (ci.intern-str bin-name) "bin")
                           (match (ast.ast-node-pool-context-expr-get
                             pools
                             bin-body)
-                            [(BinaryData bytes) (string.eq bytes bin-text)]
+                            [(BinaryData data)
+                              (string.eq
+                                (ast.ast-binary-data-bytes (& (deref data)))
+                                bin-text)]
                             [_ false])
                           (match (ast.ast-decl-list-ref-borrowed (& decls) 4)
                             [(DefFn _ main-name _ _ _ _)
@@ -8133,10 +8045,10 @@
     (unless package-ok (io.panic "package walker include-kind mismatch"))))
 
 (test
-  compiler-load-include-str-lzss-cache-lifetime
+  compiler-load-include-str-lzss-dictionary
   (cbi.compiler-builtin-initialize-for-parse!)
   (unless
-    (compiler-load-include-str-lzss-cache-lifetime-ok?)
+    (compiler-load-include-str-lzss-dictionary-ok?)
     (io.panic "compiler-load: include-str-lzss cache lifetime mismatch")))
 
 (define (compiler-load-decls-have-literal-spellings?

@@ -64770,7 +64770,7 @@
         (ast.AstExpr.ArraySet 0 0 0)
         (ast.AstExpr.ArrayPush 0 0)
         (ast.AstExpr.PtrWrite 0 0)
-        (ast.AstExpr.BinaryData "")
+        (ast.ast-expr-stored-bytes "")
         (ast.AstExpr.StringData 0)
         (ast.AstExpr.SpmdProgramIndex)
         (ast.AstExpr.SpmdProgramCount)
@@ -126007,7 +126007,8 @@
           (cbi.compiler-builtin-ctfe "__typelisp internal binary data")
           (Str
             (ci.intern-id-from-renderable
-              (ci.intern-generated-canonical-name bytes))
+              (ci.intern-generated-canonical-name
+                (ast.ast-binary-data-bytes (& (deref bytes)))))
             span)
           span))]
     [(WithRegion region body)

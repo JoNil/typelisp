@@ -34,7 +34,6 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_embedded_stdlib as ces)
-(import compiler_lzss as lzss)
 (import stdlib.sort)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
@@ -1185,8 +1184,7 @@
   (load-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
-  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
-  (lzss-dict-cache (__tl_dyn-array lzss.CompilerLzssDictCache)))
+  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms)))
 
 ;; Process-lifetime arena (`0`) captured at module startup so persistent slot
 ;; tables and free lists never allocate inside transient compile/job arenas.
@@ -1255,8 +1253,7 @@
     (__tl_make-array CompilerLoadModuleViews 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
     (__tl_make-array cdiag.CompilerDiagnosticList 0)
-    (__tl_make-array CompilerLoadParsedPrograms 0)
-    (__tl_make-array lzss.CompilerLzssDictCache 0)))
+    (__tl_make-array CompilerLoadParsedPrograms 0)))
 
 (define (compiler-load-session-slots-make [cap : i64]) : (__tl_dyn-array
     CompilerLoadSessionData)
@@ -1674,8 +1671,7 @@
             (__tl_make-array String 0)))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
-        (__tl_make-array (compiler-load-parsed-programs-empty))
-        (__tl_make-array lzss.CompilerLzssDictCache.Empty))]
+        (__tl_make-array (compiler-load-parsed-programs-empty)))]
     (compiler-load-session-slot-alloc! initial)))
 
 (define (compiler-load-session-state-new-with-standalone-reset-safety
@@ -3907,12 +3903,6 @@
   (cdiag.compiler-diagnostic-list-count
     (& (array-ref (compiler-load-session-data state).load-diagnostics 0))))
 
-(define (compiler-load-session-state-lzss-cache-empty?
-  [state : (& CompilerLoadSessionState)]) : bool
-  (match (& (array-ref (compiler-load-session-data state).lzss-dict-cache 0))
-    [(Empty) true]
-    [_ false]))
-
 (define (compiler-load-session-state-set-cache-enabled!
   [state : (& CompilerLoadSessionState)]
   [enabled : bool]) : unit
@@ -5132,7 +5122,6 @@
   (parser.compiler-parse-edit-owner-set! 0)
   (when
     compiler-load-edit-can-rewind
-    (compiler-load-lzss-cache-clear! (& compiler-load-active-session-state))
     (ci.intern-expansion-rollback!
       (unsafe
         (ptr-read (ptr-addr-of compiler-load-edit-expansion-floor))))
@@ -5501,17 +5490,10 @@
   (compiler-load-session-state-load-resolution-reset!
     (& (array-ref compiler-load-default-session-state 0))))
 
-(define (compiler-load-lzss-cache-clear! [state : (& CompilerLoadSessionState)]) : unit
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).lzss-dict-cache
-    0
-    lzss.CompilerLzssDictCache.Empty))
-
 ;; Drop the sources settled for the current load and the programs it parsed.
 (define (compiler-load-session-state-load-resolution-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-parsed-programs-clear! state)
-  (compiler-load-lzss-cache-clear! state)
   (owned_view.compiler-owned-cell-set!
     (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
     0
@@ -8971,33 +8953,13 @@
 (define (compiler-load-include-bin-def-with-pools
   [pools : ast.AstNodePoolContext]
   [name : i64]
-  [contents : String]) : ast.AstDecl
+  [contents : ast.AstBinaryData]) : ast.AstDecl
   (ast.ast-decl-def-id
     name
     (Some (ast.ast-ty-dyn-array-with-pools pools (& (U8))))
-    (ast.ast-node-pool-context-expr-push pools (BinaryData contents))))
-
-(define (compiler-load-include-str-lzss-def-with-pools
-  [state : (& state CompilerLoadSessionState)]
-  [pools : ast.AstNodePoolContext]
-  [name : i64]
-  [contents : (& str)]
-  [history : (& str)]) : ast.AstDecl
-  (let
-    [c (& (compiler-load-session-data state).lzss-dict-cache)]
-    (compiler-load-include-bin-def-with-pools
-      pools
-      name
-      (if (>
-        (array-ref
-          (compiler-load-session-data state).surface-summary-load-depth
-          0)
-        0)
-        (lzss.compiler-lzss-encode-cached c history contents)
-        (lzss.compiler-lzss-encode history contents)))))
+    (ast.ast-node-pool-context-expr-push pools (BinaryData (box contents)))))
 
 (define (compiler-load-include-def-with-pools
-  [state : (& state CompilerLoadSessionState)]
   [kind : CompilerLoadIncludeKind]
   [pools : ast.AstNodePoolContext]
   [name : i64]
@@ -9005,7 +8967,7 @@
   [importer-path : (& str)]
   [include-path : (& str)]
   [resolved : (& str)]
-  [history : (& str)]) : ResultCompilerLoadInclude
+  [history : String]) : ResultCompilerLoadInclude
   ;; Runtime text includes promise the same UTF-8 contents as source literals.
   ;; Comptime and compressed includes are compiler-owned byte payloads.
   (when
@@ -9042,13 +9004,12 @@
       [(ComptimeString)
         (compiler-load-include-str-comptime-def-with-pools pools name contents)]
       [(LzssString)
-        (compiler-load-include-str-lzss-def-with-pools
-          state
+        (compiler-load-include-bin-def-with-pools
           pools
           name
-          (& contents)
-          history)]
-      [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
+          (LzssSource contents history))]
+      [(Binary)
+        (compiler-load-include-bin-def-with-pools pools name (Stored contents))])))
 
 (define (compiler-load-include-site-diagnostic
   [site : (& ast.AstDeclList)]
@@ -9299,7 +9260,6 @@
                   (& include-path))]
               [_ (ResultCompilerLoadIncludeHistory.Ok "")]))]
         (compiler-load-include-def-with-pools
-          state
           kind
           pools
           name
@@ -9307,7 +9267,7 @@
           (& importer-path)
           (& include-path)
           (& resolved)
-          (& history)))]
+          history))]
     [(ErrIoString _)
       (Err
         (box
@@ -11447,7 +11407,6 @@
 (define (compiler-load-session-state-surface-summaries-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-surface-summaries-epoch-bump!)
-  (compiler-load-lzss-cache-clear! state)
   (let
     [payload-owner : i64
       (compiler-load-session-state-surface-summary-owner-arena (& state))]
@@ -11512,8 +11471,7 @@
     (owned_view.compiler-owned-cell-set!
       (compiler-load-session-data state).surface-summary-load-depth
       0
-      next)
-    (when (<= next 0) (compiler-load-lzss-cache-clear! state))))
+      next)))
 
 (define (compiler-load-surface-summary-load-exit!) : unit
   (compiler-load-session-state-surface-summary-load-exit!
@@ -11647,7 +11605,6 @@
   [state : (& CompilerLoadSessionState)]
   [loaded : ResultCompilerLoadWithPaths]) : ResultCompilerLoadWithPaths
   (compiler-load-session-state-parsed-programs-clear! state)
-  (compiler-load-lzss-cache-clear! state)
   (if (> (compiler-load-session-state-partial-count state) 0)
     (compiler-load-session-state-partial-finish state loaded)
     loaded))

@@ -680,7 +680,9 @@
         (codec.surface-ast-write-i64! out value)]
       [(BinaryData data)
         (codec.surface-ast-write-i64! out 69)
-        (codec.surface-ast-write-string! out data)]
+        (codec.surface-ast-write-string!
+          out
+          (& (ast.ast-binary-data-bytes (& (deref data)))))]
       [(ProgramArgc) (codec.surface-ast-write-i64! out 70)]
       [(ProgramArgv) (codec.surface-ast-write-i64! out 71)]
       [(ProgramEnvp) (codec.surface-ast-write-i64! out 72)]
@@ -1016,7 +1018,8 @@
           (codec.surface-ast-read-i64! reader)
           (codec.surface-ast-read-i64! reader))]
       [(= tag 68) (ArrayData (codec.surface-ast-read-i64! reader))]
-      [(= tag 69) (BinaryData (codec.surface-ast-read-string! reader))]
+      [(= tag 69)
+        (ast.ast-expr-stored-bytes (codec.surface-ast-read-string! reader))]
       [(= tag 70) ProgramArgc]
       [(= tag 71) ProgramArgv]
       [(= tag 72) ProgramEnvp]
