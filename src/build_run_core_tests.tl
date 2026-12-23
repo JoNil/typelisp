@@ -19,6 +19,7 @@
 (import native_link_lower as native_lower)
 (import linker_pe_manifest as pe_manifest)
 (import compiler_load as load)
+(import sym_i64_env)
 (import package_policy_core as pkg_policy)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
@@ -1328,6 +1329,77 @@
                 (test.assert-string-eq module "dep.lib" "module")]
               [_ (test.assert-true false "extern origin")]))]
         [_ (test.assert-true false "extern source")]))))
+
+;; The rows of a program start at their own files and carry their own modules,
+;; also the entry file's rows on both sides of its imports.
+(test
+  source-tool-link-extern-rows-of-a-program
+  (for [dir (array "target" "target/extern-rows" "target/extern-rows/lib")]
+    (source-tool-cleanup-test-ok (fs.try-mkdir-if-missing dir) dir))
+  (for [name (array "one" "two")]
+    (let
+      [path : String (str_cat.str-cat "target/extern-rows/lib/" (& name) ".tl")]
+      [text : String
+        (str_cat.str-cat
+          "(unsafe (extern (raw) : i64 (:symbol \""
+          (& name)
+          "\") (:link-search \"native\")))
+(define (get) : i64 (unsafe (raw)))")]
+      (source-tool-cleanup-test-ok
+        (io.try-write-file (& path) (byte_buf.str-as-bytes (& text)))
+        name)))
+  (for [module (array "" "app")]
+    (let
+      [entry : String "target/extern-rows/main.tl"]
+      [text : String
+        (str_cat.str-cat
+          (if (string.eq module "")
+            ""
+            "(module app)\n")
+          "(unsafe (extern (first) : i64 (:link-search \"native\")))
+(import lib.one as one)
+(import lib.two as two)
+(unsafe (extern (last) : i64 (:link-search \"../native\")))
+(define (main) : i64
+  (+ (+ (one.get) (two.get)) (unsafe (+ (first) (last)))))")]
+      (source-tool-cleanup-test-ok
+        (io.try-write-file (& entry) (byte_buf.str-as-bytes (& text)))
+        "entry")
+      (match (load.compiler-load-file-with-paths-and-roots
+        (& entry)
+        (sym_i64_env.sym-i64-empty)
+        (& (cli_svec.new)))
+        [(Ok decls paths _ _)
+          (let
+            [inputs : build_run.SourceToolNativeLink
+              (build_run.source-tool-link-inputs-from-decls (& decls) (& paths))]
+            [out : String ""]
+            (for [fact (& inputs.facts.rows)]
+              (match (& fact.origin)
+                [(Extern symbol path name _)
+                  (set!
+                    out
+                    (str_cat.str-cat
+                      (str_cat.str-cat out symbol " " (& fact.value))
+                      (str_cat.str-cat " " path " [" name "]\n")))]
+                [_ (test.assert-true false "extern origin")]))
+            (test.assert-string-eq
+              (& out)
+              (&
+                (str_cat.str-cat
+                  (str_cat.str-cat
+                    "first target/extern-rows/native target/extern-rows/main.tl ["
+                    (& module)
+                    "]\n")
+                  "one target/extern-rows/lib/native target/extern-rows/lib/one.tl [lib.one]
+two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
+"
+                  (str_cat.str-cat
+                    "last target/native target/extern-rows/main.tl ["
+                    (& module)
+                    "]\n")))
+              "rows"))]
+        [(Err _) (test.assert-true false "load")]))))
 
 ;; A hydrated archive links but is nobody's declaration.
 (test
