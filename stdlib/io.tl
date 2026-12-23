@@ -3229,13 +3229,16 @@
             (>= wanted 65536)
             (= stdin-buffer.start stdin-buffer.end)
             (= stdin-buffer.eof 0))
-            ;; `out` has room for `wanted` more bytes, so skip the buffer.
+            ;; `out` has room for `wanted` more bytes, so skip the buffer. A
+            ;; Windows count is 32 bits: 2^32 would read 0 bytes, a false end.
             (begin
               (set!
                 status
                 (stdin-read-locked!
                   (ptr-offset (array-ptr out.slots) out.len)
-                  wanted))
+                  (if (< wanted 1073741824)
+                    wanted
+                    1073741824)))
               (when (> status 0) (set! out.len (+ out.len status))))
             (begin
               (set! status (stdin-fill-locked!))
