@@ -1519,14 +1519,15 @@
                         directory
                         (& cfg-digest)
                         view.cfgs)
-                        [(Ok _)
+                        [(Ok bundle)
                           (compiler_load.compiler-load-session-state-tli-add-providers!
                             load-state
+                            bundle
+                            (& view.stdlib-roots)
                             (&
                               (str_cat.str-cat-scoped
                                 (& archive-path)
-                                ".runtime-inputs"))
-                            view)
+                                ".runtime-inputs")))
                           ResultTliPackageCatalogOpen.Ok]
                         [(Err msg)
                           (ResultTliPackageCatalogOpen.Err

@@ -5793,12 +5793,6 @@
                         (str_cat.str-cat
                           "cannot write manifest: "
                           (string.copy manifest-out))))])))
-            (for [module (& bundle.modules)]
-              (for [imp (& module.imports)]
-                (strings.push-ref!
-                  (&mut provider-symbols)
-                  (load.compiler-load-provider-module-record
-                    (& imp.module-name)))))
             (Ok
               (TliPartitionedEmitResult
                 (tli-partition-strings (& emitted-files))

@@ -1,0 +1,184 @@
+# A library's comptime function is specialized in the application, which reads
+# the stdlib modules it names from the library's interface: `check` for either
+# target agrees with `build` (#12766).
+do none
+target -
+opt -
+
+case c415-cross-check-stdlib
+file bundled/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file bundled/dep/src/lib.tl
+(import stdlib.arena) (import stdlib.base64) (import stdlib.env)
+(define (gen [comptime k : i64] [x : i64]) : i64
+  (let [a : arena.Arena (arena.make)] [b : (Box i64) (in-arena a (box x))]
+    [_ : base64.Base64LengthResult (base64.encoded-length-count 3 4)]
+    (if (env.var-exists? "TL_12766_UNSET") 0 (+ (deref b) k))))
+end-file
+file bundled/app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file bundled/app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.gen 2 40))
+end-file
+file rooted/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file rooted/dep/src/lib.tl
+(import stdlib.extra as extra) (define (gen [comptime k : i64] [x : i64]) : i64 (extra.add k x))
+end-file
+file rooted/app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file rooted/app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.gen 2 40))
+end-file
+file root/extra.tl
+(define (add [a : i64] [b : i64]) : i64 (+ a b))
+end-file
+cwd root
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-check-linux-prebuilt
+run check --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target linux-x86_64
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-check-linux-source
+run check --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-check-windows-prebuilt
+run check --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target windows-x86_64
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-check-windows-source
+run check --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-build-linux-prebuilt
+run build --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target linux-x86_64
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-build-linux-source
+run build --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-build-windows-prebuilt
+run build --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target windows-x86_64
+exit 0
+sh rm -rf "{{dir}}/bundled/dep/target" "{{dir}}/bundled/app/target"
+step bundled-build-windows-source
+run build --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib
+exit 0
+step bundled-run
+run run --manifest-path "{{dir}}/bundled/app/typelisp.pkg" --target {{host-target}}
+exit 42
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-check-linux-prebuilt
+run check --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target linux-x86_64 --stdlib-root "{{dir}}/root"
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-check-linux-source
+run check --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target linux-x86_64 --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-check-windows-prebuilt
+run check --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target windows-x86_64 --stdlib-root "{{dir}}/root"
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-check-windows-source
+run check --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target windows-x86_64 --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-build-linux-prebuilt
+run build --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target linux-x86_64 --stdlib-root "{{dir}}/root"
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-build-linux-source
+run build --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target linux-x86_64 --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-build-windows-prebuilt
+run build --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target windows-x86_64 --stdlib-root "{{dir}}/root"
+exit 0
+sh rm -rf "{{dir}}/rooted/dep/target" "{{dir}}/rooted/app/target"
+step rooted-build-windows-source
+run build --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target windows-x86_64 --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 0
+step rooted-run
+run run --manifest-path "{{dir}}/rooted/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/root"
+exit 42
+
+# Only the modules an application reaches name the stdlib modules it reads: `b`
+# through a comptime function, with a startup initializer of its own; not `c`.
+case c415-library-module-stdlib
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/a.tl"))
+end-file
+file dep/src/a.tl
+(import src.b as b) (define (gen [comptime k : i64] [x : i64]) : i64 (+ k (+ (b.size x) (b.first))))
+end-file
+file dep/src/b.tl
+(import stdlib.base64) (import stdlib.io)
+(define (size [x : i64]) : i64
+  (match (base64.encoded-length-count x 100) [(Base64LengthOk n) n] [(Base64LengthErr _) 0]))
+(define (start) : i64 (begin (io.print "init b\n") (size 3)))
+(define started : i64 (start))
+(define (first) : i64 started)
+end-file
+file dep/src/c.tl
+(import stdlib.env) (define home? : bool (env.var-exists? "HOME")) (define (home) : bool home?)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.a as a) (define (main) : i64 (a.gen 2 3))
+end-file
+cwd app
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step prebuilt-cold
+run run --target {{host-target}} --opt-level 0
+exit 10
+stdout contains init b
+step prebuilt-warm
+run run --target {{host-target}} --opt-level 0
+exit 10
+stdout contains init b
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step prebuilt-check-linux
+run check --target linux-x86_64 --opt-level 0
+exit 0
+step prebuilt-build-linux
+run build --target linux-x86_64 --opt-level 0
+exit 0
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step prebuilt-check-windows
+run check --target windows-x86_64 --opt-level 0
+exit 0
+step prebuilt-build-windows
+run build --target windows-x86_64 --opt-level 0
+exit 0
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step source-cold
+run run --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 10
+stdout contains init b
+step source-warm
+run run --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib
+exit 10
+stdout contains init b
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step source-check-linux
+run check --target linux-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
+step source-build-linux
+run build --target linux-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step source-check-windows
+run check --target windows-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
+step source-build-windows
+run build --target windows-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 0
