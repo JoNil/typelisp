@@ -1079,7 +1079,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v19-wire-tags-and-digests
+  tli-v21-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1089,7 +1089,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 19 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 21 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1102,7 +1102,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "d60dee8d7f0b6f0769e120f8e8d452f9158255c2ddcc33834af17742fa5966ba"
+            "07be919c7955c8c1a39c92c78399edc6e145eb6f60c7bf9712058425a6781628"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1112,7 +1112,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "66a3b1730ed039b58aaffbd84e041d6a2489847ba9998e8d32d6a2ca0722bd20"
+              "92c8b7fe64bd404be40f82df1a180f5953dadccf34cc973a55fbd8be486229d6"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1660,6 +1660,63 @@
             [_ (test.assert-true false "expected Rotr binop after round trip")])]
         [_
           (test.assert-true false "expected BinOp instruction after round trip")]))))
+
+;; A bundle whose first instruction is `%2 = OP %0, 7`.
+(define (tli-test-binop-bundle-bytes [op : tli.TliCompactBinOp]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 0).body.ir-body.blocks 0).instrs
+        0)
+      (tli.TliCompactInstr.BinOp
+        2
+        op
+        (tli.TliCompactValue.Var 0)
+        (tli.TliCompactValue.I64 7)
+        (tli.TliType.U32)))
+    (codec.tli-encode-bundle (& bundle))))
+
+;; Rotr has the last operator tag, and one past it is refused. A gap in the tags
+;; would read as Add.
+(test
+  tli-compact-ir-binop-tag-past-the-last
+  (let
+    [add (tli-test-binop-bundle-bytes (tli.TliCompactBinOp.Add))]
+    [bytes (tli-test-binop-bundle-bytes (tli.TliCompactBinOp.Rotr))]
+    [at (- (array-length bytes) 1)]
+    [section : i64 (le.read-u64 (& bytes) 56)]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    [start : i64 summary.inline-ir-offset]
+    [length : i64 summary.inline-ir-len]
+    (while (= (array-ref bytes at) (array-ref add at))
+      (-= at 1))
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 20 "the last tag")
+    (set! (array-ref bytes at) (cast 21 : u8))
+    (match (codec.tli-decode-directory-for
+      (& bytes)
+      "test-build"
+      "linux-x86_64"
+      codec.TliTrust.Lazy)
+      [(codec.TliDirectoryResult.Err error)
+        (test.assert-true false error.message)]
+      [(codec.TliDirectoryResult.Ok directory)
+        ;; With the digest of the changed bytes, only the tag is wrong.
+        (match (codec.tli-decode-compact-body-at
+          (& directory)
+          start
+          length
+          (& (codec.tli-module-digest (& bytes) (+ section start) length)))
+          [(codec.TliCompactBodyResult.Err error)
+            (test.assert-true
+              (match error.kind
+                [(tli.TliDecodeError.UnknownTag) true]
+                [_ false])
+              error.message)]
+          [(codec.TliCompactBodyResult.Ok _)
+            (test.assert-true false "a tag past the last is read")])])))
 
 ;; The compact IR section is decoded fail-closed: a body slice may not reach back
 ;; into the globals and body count, the body count and the body slices must
