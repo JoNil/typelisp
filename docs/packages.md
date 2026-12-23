@@ -701,8 +701,9 @@ kept. Top-level fields:
   and is not included. `complete` is false when a normal dependency is
   unresolved, so the plan lacks its inputs.
 
-A missing or invalid root manifest, lock or dependency manifest fails with its
-diagnostic and no document. A consumer checks the version and the references:
+A missing or invalid root manifest, lock or dependency manifest, or an invalid
+link input, fails with its diagnostic and no document. A consumer checks the
+version and the references:
 
 ```sh
 typelisp metadata > meta.json

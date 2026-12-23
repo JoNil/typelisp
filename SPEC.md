@@ -5226,16 +5226,19 @@ Example:
     and so does a raw argument repeated within one package. On Linux
     `-Wl,--as-needed` holds for the inputs after it, libraries included, until
     `-Wl,--no-as-needed`; an argument that switches between them always stays,
-    and a library that linked only as needed links again where it is requested
-    without it. A search path serves every library, wherever it is written.
-  - When two archives define one symbol, the first of them in this order
-    supplies it. An archive member is loaded only for a symbol that nothing
-    loaded so far defines, so the other archive's member stays out, unless it
-    is needed for another symbol: then the link fails with `duplicate symbol`.
-    An object file is always part of the program, wherever it is named. On
-    Linux a symbol that only an archive member needs is looked up from that
-    archive on, then from the first archive again, as GNU ld does in a group;
-    the internal Windows linker always starts at the first archive.
+    and a library, or the path of a shared object (`*.so` or `*.so.*`), that
+    linked only as needed links again where it is requested without it. A
+    search path serves every library, wherever it is written.
+  - When two archives define a symbol that the program's object needs, the
+    first of them in this order supplies it. On Linux a symbol that only an
+    archive member, or an object named after an archive, needs is looked up
+    from that place on, then from the first archive again, as GNU ld does in a
+    group; the internal Windows linker always starts at the first archive. A
+    member is loaded only for a symbol that nothing loaded so far defines, so
+    the other archive's member stays out, unless it is needed for another
+    symbol: then the link fails with `duplicate symbol`, but the internal
+    Windows linker can take the later definition instead (#12742). An object
+    file is always part of the program, wherever it is named.
   - On Linux, any non-empty link input switches the package link from the
     freestanding `ld` path to the `cc` path so the program links against the C
     runtime and the requested libraries.

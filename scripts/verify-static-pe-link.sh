@@ -526,7 +526,8 @@ cmp "$RUN/main.exe" "$RUN/again.exe"
 # Native libraries link in the order they are named (#7421, SPEC 4.6): the first
 # that defines a symbol supplies it, as in lld-link's link of the same inputs. A
 # later library's member that defines it again is a duplicate, which the
-# internal linker leaves to the host linker.
+# internal linker leaves to the host linker. A compiled `.res` file named as the
+# first library never shifts the archive that the explanation or error names.
 ORDER="$RUN/order"
 mkdir -p "$ORDER"
 order_library() {
@@ -540,12 +541,13 @@ order_library both 'int f(void) { return 42; } int g(void) { return 0; }'
 printf '%s\n' '(extern (f) : i32)' '(define (main) : i64 (cast (f) : i64))' > "$ORDER/f.tl"
 printf '%s\n' '(extern (f) : i32)' '(extern (g) : i32)' \
     '(define (main) : i64 (cast (+ (g) (f)) : i64))' > "$ORDER/fg.tl"
+{ printf '\0\0\0\0\040\0\0\0\377\377\0\0\377\377\0\0'; head -c 16 /dev/zero; } > "$ORDER/resource.lib"
 for libraries in 'first second' 'second first' 'both second'; do
     winner=${libraries% *}
     program=f
     [ "$winner" != both ] || program=fg
     build "order-$winner" "$ORDER/$program.tl" --no-prebuilt-stdlib --link-search "$ORDER" \
-        --link-lib "$winner" --link-lib "${libraries#* }" \
+        --link-lib resource --link-lib "$winner" --link-lib "${libraries#* }" \
         --link-explain "$ORDER/$winner.txt" -o "$ORDER/$winner.exe"
     grep -F "$winner.lib member" "$ORDER/$winner.txt" | grep -F 'for `f`: loaded' >/dev/null ||
         { cat "$ORDER/$winner.txt" >&2; exit 1; }
@@ -557,7 +559,7 @@ lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:
     "$ORDER/start.obj" "$ORDER/second.lib" "$ORDER/first.lib" "-out:$ORDER/lld.exe" "-map:$ORDER/lld.map"
 grep -F 'second.obj' "$ORDER/lld.map" >/dev/null
 if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$ORDER/fg.tl" --target windows-x86_64 \
-    --no-prebuilt-stdlib --link-search "$ORDER" --link-lib second --link-lib both \
+    --no-prebuilt-stdlib --link-search "$ORDER" --link-lib resource --link-lib second --link-lib both \
     -o "$ORDER/duplicate.exe" 2> "$ORDER/duplicate.log"; then
     echo 'A symbol two native libraries define linked.' >&2
     exit 1

@@ -1266,7 +1266,8 @@
       "hydrated archive")))
 
 ;; A repeat of `--as-needed` links only where it switches the state, and a
-;; library linked as needed links again where it is not, as with GNU ld.
+;; library or shared object linked as needed links again where it is not, as
+;; with GNU ld.
 (test
   source-tool-link-rows-keep-as-needed-switches
   (let
@@ -1286,7 +1287,11 @@
         "-Wl,--as-needed"
         "z"
         "a.o"
-        "a.o")]
+        "./b.so"
+        "-Wl,--no-as-needed"
+        "a.o"
+        "./b.so"
+        "./b.so")]
       (set!
         inputs
         (source-tool-link-test-add
@@ -1302,5 +1307,5 @@
         (set! out (str_cat.str-cat out (& row.value) " "))))
     (test.assert-string-eq
       (& out)
-      "m -Wl,--as-needed z -Wl,--no-as-needed z -Wl,--as-needed a.o "
+      "m -Wl,--as-needed z -Wl,--no-as-needed z -Wl,--as-needed a.o ./b.so -Wl,--no-as-needed ./b.so "
       "linked rows")))
