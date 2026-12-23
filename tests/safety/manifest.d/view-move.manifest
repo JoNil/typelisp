@@ -1,25 +1,25 @@
 # Safety corpus cases: a pattern's view of a part that holds references does not move out of its owner, whatever form takes it (#12716). What stays legal is in integration `view_move_holder_values`.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
-view_move_argument_reject|check-fail|tests/safety/view_move_argument_reject.tl|tests/safety/view_move_argument_reject.tl:26:20|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_array_part_reject|check-fail|tests/safety/view_move_array_part_reject.tl|tests/safety/view_move_array_part_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(Array (K x) 2)` out of
-view_move_array_reject|check-fail|tests/safety/view_move_array_reject.tl|tests/safety/view_move_array_reject.tl:23:19|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_argument_reject|check-fail|tests/safety/view_move_argument_reject.tl|tests/safety/view_move_argument_reject.tl:26:21|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_array_part_reject|check-fail|tests/safety/view_move_array_part_reject.tl|tests/safety/view_move_array_part_reject.tl:23:18|error[E0208]: typecheck: cannot move a `(Array (K x) 2)` out of
+view_move_array_reject|check-fail|tests/safety/view_move_array_reject.tl|tests/safety/view_move_array_reject.tl:23:20|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_array_store_reject|check-fail|tests/safety/view_move_array_store_reject.tl|tests/safety/view_move_array_store_reject.tl:24:31|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_box_argument_reject|check-fail|tests/safety/view_move_box_argument_reject.tl|tests/safety/view_move_box_argument_reject.tl:26:16|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
+view_move_box_argument_reject|check-fail|tests/safety/view_move_box_argument_reject.tl|tests/safety/view_move_box_argument_reject.tl:26:17|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
 view_move_box_contents_reject|check-fail|tests/safety/view_move_box_contents_reject.tl|tests/safety/view_move_box_contents_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_box_part_reject|check-fail|tests/safety/view_move_box_part_reject.tl|tests/safety/view_move_box_part_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
-view_move_box_reject|check-fail|tests/safety/view_move_box_reject.tl|tests/safety/view_move_box_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_box_replace_reject|check-fail|tests/safety/view_move_box_replace_reject.tl|tests/safety/view_move_box_replace_reject.tl:27:24|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
-view_move_box_shared_reject|check-fail|tests/safety/view_move_box_shared_reject.tl|tests/safety/view_move_box_shared_reject.tl:23:17|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_box_part_reject|check-fail|tests/safety/view_move_box_part_reject.tl|tests/safety/view_move_box_part_reject.tl:23:18|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
+view_move_box_reject|check-fail|tests/safety/view_move_box_reject.tl|tests/safety/view_move_box_reject.tl:23:18|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_box_replace_reject|check-fail|tests/safety/view_move_box_replace_reject.tl|tests/safety/view_move_box_replace_reject.tl:27:25|error[E0208]: typecheck: cannot move a `(Box (K x))` out of
+view_move_box_shared_reject|check-fail|tests/safety/view_move_box_shared_reject.tl|tests/safety/view_move_box_shared_reject.tl:23:18|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_capture_reject|check-fail|tests/safety/view_move_capture_reject.tl|tests/safety/view_move_capture_reject.tl:24:11|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_constructor_reject|check-fail|tests/safety/view_move_constructor_reject.tl|tests/safety/view_move_constructor_reject.tl:28:15|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_in_arena_reject|check-fail|tests/safety/view_move_in_arena_reject.tl|tests/safety/view_move_in_arena_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_constructor_reject|check-fail|tests/safety/view_move_constructor_reject.tl|tests/safety/view_move_constructor_reject.tl:28:16|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_in_arena_reject|check-fail|tests/safety/view_move_in_arena_reject.tl|tests/safety/view_move_in_arena_reject.tl:24:18|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_join_reject|check-fail|tests/safety/view_move_join_reject.tl|tests/safety/view_move_join_reject.tl:25:13|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_let_match_reject|check-fail|tests/safety/view_move_let_match_reject.tl|tests/safety/view_move_let_match_reject.tl:27:23|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_let_reject|check-fail|tests/safety/view_move_let_reject.tl|tests/safety/view_move_let_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_nested_reject|check-fail|tests/safety/view_move_nested_reject.tl|tests/safety/view_move_nested_reject.tl:28:17|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_let_match_reject|check-fail|tests/safety/view_move_let_match_reject.tl|tests/safety/view_move_let_match_reject.tl:27:24|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_let_reject|check-fail|tests/safety/view_move_let_reject.tl|tests/safety/view_move_let_reject.tl:24:18|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_nested_reject|check-fail|tests/safety/view_move_nested_reject.tl|tests/safety/view_move_nested_reject.tl:28:18|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_push_reject|check-fail|tests/safety/view_move_push_reject.tl|tests/safety/view_move_push_reject.tl:25:29|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_replace_reject|check-fail|tests/safety/view_move_replace_reject.tl|tests/safety/view_move_replace_reject.tl:24:24|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_replace_reject|check-fail|tests/safety/view_move_replace_reject.tl|tests/safety/view_move_replace_reject.tl:24:25|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_result_box_part_reject|check-fail|tests/safety/view_move_result_box_part_reject.tl|tests/safety/view_move_result_box_part_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_result_caller_reject|check-fail|tests/safety/view_move_result_caller_reject.tl|tests/safety/view_move_result_caller_reject.tl:24:3|error[E0208]: typecheck: cannot move a `(E x)` out of
 view_move_result_in_arena_reject|check-fail|tests/safety/view_move_result_in_arena_reject.tl|tests/safety/view_move_result_in_arena_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(K x)` out of
@@ -28,4 +28,4 @@ view_move_result_let_reject|check-fail|tests/safety/view_move_result_let_reject.
 view_move_result_reject|check-fail|tests/safety/view_move_result_reject.tl|tests/safety/view_move_result_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_return_reject|check-fail|tests/safety/view_move_return_reject.tl|tests/safety/view_move_return_reject.tl:23:20|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_set_reject|check-fail|tests/safety/view_move_set_reject.tl|tests/safety/view_move_set_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
-view_move_tuple_reject|check-fail|tests/safety/view_move_tuple_reject.tl|tests/safety/view_move_tuple_reject.tl:23:19|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_tuple_reject|check-fail|tests/safety/view_move_tuple_reject.tl|tests/safety/view_move_tuple_reject.tl:23:20|error[E0208]: typecheck: cannot move a `(K x)` out of
