@@ -1,0 +1,1327 @@
+# A package lends a global of its own to a function value of the program, or
+# keeps it borrowed while it calls one (#12551). Package boundaries must not
+# change a verdict: each row of the table is built as one package and as a
+# package `app` that depends on `dep`, with the prebuilt standard library and
+# without, with debug information, cold and warm. A row's verdict is a diagnostic code or `ok`; valid
+# programs run at both optimization levels.
+do none
+target -
+opt -
+
+file table.sh
+# usage: table.sh COMPILER DIR: each row of DIR/table is a name, the verdict as
+# one package, the verdict as packages and, for a valid program, its exit code.
+compiler=$1; dir=$2; bad=0
+bin='(kind "bin") (entry "src/main.tl")'; lib='(kind "lib") (entry "src/lib.tl")'
+# verdict PACKAGE-DIR [OPTION]...
+verdict() {
+    at=$1; shift
+    if (cd "$at" && "$compiler" build "$@") > "$dir/out" 2>&1; then echo ok
+    else sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p' "$dir/out" | head -n 1; fi
+}
+expect() {
+    row=$1; want=$2; shift 2; got=$(verdict "$@")
+    [ "$got" = "$want" ] || { echo "$row: $*: got '$got', want '$want'"; cat "$dir/out"; bad=1; }
+}
+result() { (cd "$1" && "$compiler" run --opt-level "$2") > /dev/null 2>&1; echo $?; }
+while read -r row one packages code; do
+    in=$dir/$row; o=$dir/w/$row/one; p=$dir/w/$row/app; d=$dir/w/$row/dep; s=$dir/w/$row/sib
+    mkdir -p "$o/src" "$p/src" "$d/src" "$s/src"
+    deps='(dep "../dep")'; imports='(import dep.src.lib as dep)'; local='(import src.dep as dep)'; mid=
+    [ -f "$in/dep.tl" ] || : > "$in/dep.tl"
+    base=$dir/dep.tl
+    [ ! -f "$in/base.tl" ] || base=$in/base.tl
+    { echo '(module src.dep)'; cat "$base" "$in/dep.tl"; } > "$o/src/dep.tl"
+    { echo '(module dep.src.lib)'; cat "$base" "$in/dep.tl"; } > "$d/src/lib.tl"
+    if [ -f "$in/mid.tl" ]; then
+        mid='(import src.mid as mid)'
+        { echo "(module src.mid)"; echo "$local"; cat "$in/mid.tl"; } > "$o/src/mid.tl"
+        { echo "(module src.mid)"; echo "$imports"; cat "$in/mid.tl"; } > "$p/src/mid.tl"
+        { echo "$mid"; echo "$local"; cat "$in/main.tl"; } > "$o/src/main.tl"
+    elif [ -f "$in/sib.tl" ]; then
+        deps="$deps (sib \"../sib\")"
+        { echo "(module src.sib)"; cat "$in/sib.tl"; } > "$o/src/sib.tl"
+        { echo "(module sib.src.lib)"; cat "$in/sib.tl"; } > "$s/src/lib.tl"
+        echo "(package (name \"sib\") (version \"0.1.0\") $lib)" > "$s/typelisp.pkg"
+        { echo "$local"; echo '(import src.sib as mid)'; cat "$in/main.tl"; } > "$o/src/main.tl"
+        mid='(import sib.src.lib as mid)'
+    else
+        { echo "$local"; cat "$in/main.tl"; } > "$o/src/main.tl"
+    fi
+    { echo "$imports"; echo "$mid"; cat "$in/main.tl"; } > "$p/src/main.tl"
+    echo "(package (name \"one\") (version \"0.1.0\") $bin)" > "$o/typelisp.pkg"
+    echo "(package (name \"dep\") (version \"0.1.0\") $lib)" > "$d/typelisp.pkg"
+    echo "(package (name \"app\") (version \"0.1.0\") $bin (dependencies $deps))" > "$p/typelisp.pkg"
+    expect "$row" "$one" "$o"
+    expect "$row" "$packages" "$p"
+    expect "$row" "$packages" "$p"
+    expect "$row" "$packages" "$p" --no-prebuilt-stdlib
+    expect "$row" "$packages" "$p" --debug
+    # The app's modules checked in the other order.
+    if [ -n "$mid" ]; then
+        { echo "$mid"; echo "$imports"; cat "$in/main.tl"; } > "$p/src/main.tl"
+        expect "$row" "$packages" "$p"
+    fi
+    if [ -n "$code" ]; then
+        for run in "$o 0" "$o 2" "$p 0" "$p 2"; do
+            got=$(result "${run% *}" "${run##* }")
+            [ "$got" = "$code" ] || { echo "$row: $run: exit $got, want $code"; bad=1; }
+        done
+    fi
+done < "$dir/table"
+exit $bad
+end-file
+case lent-globals-table
+# What every `dep` module starts with.
+file dep.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64))
+(define cell : Slot (Empty))
+(define priv : Slot (Empty))
+(define n : i64 5)
+(defstruct Box3 (a i64) (s Slot))
+(define box : Box3 (Box3 1 (Empty)))
+(define arr : (Array i64 4) (make-array i64 4))
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+(define (peek) : i64 (match (& cell) [(Full v) (string.string-length v)] [_ 0]))
+(define (peekp) : i64 (match (& priv) [(Full v) (string.string-length v)] [_ 0]))
+(define (peeku) : i64 (unsafe (match (& cell) [(Full v) (string.string-length v)] [_ 0])))
+(define (reset) : unit (set! cell (Num 7)))
+(define (resetp) : unit (set! priv (Num 7)))
+(define (get-n) : i64 n)
+(define (set-n) : unit (set! n 9))
+(define (len-slot [s : (& Slot)]) : i64 (match s [(Full v) (string.string-length v)] [_ 0]))
+end-file
+# r1: &mut, cb reads dep.cell
+file r1/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file r1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.len-slot (& dep.cell))))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# r2: &mut, cb calls dep.peek (pub)
+file r2/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file r2/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# r3: &mut priv, cb calls dep.peekp
+file r3/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut priv)))
+end-file
+file r3/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peekp)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# r4: &mut, accessor reads in unsafe
+file r4/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file r4/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peeku)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# w1: &mut, cb assigns via dep.reset
+file w1/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file w1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# w2: &mut priv, dep.resetp
+file w2/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut priv)))
+end-file
+file w2/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (dep.resetp) 1))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# w3: & shared, dep.reset
+file w3/dep.tl
+(define (lend [f : (-> (& Slot) i64)]) : i64 (f (& cell)))
+end-file
+file w3/main.tl
+(define (g [p : (& dep.Slot)]) : i64 (begin (dep.reset) (dep.len-slot p)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# w4: & shared priv, dep.resetp
+file w4/dep.tl
+(define (lend [f : (-> (& Slot) i64)]) : i64 (f (& priv)))
+end-file
+file w4/main.tl
+(define (g [p : (& dep.Slot)]) : i64 (begin (dep.resetp) (dep.len-slot p)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# w5: app sets dep.cell directly
+file w5/dep.tl
+(define (lend [f : (-> (& Slot) i64)]) : i64 (f (& cell)))
+end-file
+file w5/main.tl
+(define (g [p : (& dep.Slot)]) : i64 (begin (set! dep.cell (dep.Num 3)) (dep.len-slot p)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# p1: &mut field
+file p1/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut box.s)))
+end-file
+file p1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.len-slot (& dep.box.s))))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# p2: &mut element
+file p2/dep.tl
+(define (lend [f : (-> (&mut i64) i64)]) : i64 (f (&mut (array-ref arr 1))))
+end-file
+file p2/main.tl
+(define (g [p : (&mut i64)]) : i64 (let [a (array-ref dep.arr 1)] (set! (deref p) 4) (+ a (array-ref dep.arr 1))))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# p3: &mut scalar
+file p3/dep.tl
+(define (lend [f : (-> (&mut i64) i64)]) : i64 (f (&mut n)))
+end-file
+file p3/main.tl
+(define (g [p : (&mut i64)]) : i64 (let [a dep.n] (set! (deref p) 4) (+ a dep.n)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# p4: &mut scalar, get-n
+file p4/dep.tl
+(define (lend [f : (-> (&mut i64) i64)]) : i64 (f (&mut n)))
+end-file
+file p4/main.tl
+(define (g [p : (&mut i64)]) : i64 (let [a (dep.get-n)] (set! (deref p) 4) (+ a (dep.get-n))))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# s1: struct field cb
+file s1/dep.tl
+(defstruct H (f (-> (&mut Slot) i64)))
+(define (lend [h : H]) : i64 (h.f (&mut cell)))
+end-file
+file s1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.lend (dep.H g))))
+end-file
+# s2: global hook
+file s2/dep.tl
+(define (nop) : i64 0)
+(define hook : (-> i64) nop)
+(define (reg [f : (-> i64)]) : unit (set! hook f))
+(define (fire) : i64 (let [r (&mut cell)] [k (hook)] (set! (deref r) (Num k)) k))
+end-file
+file s2/main.tl
+(define (g) : i64 (dep.peek))
+(define (main) : i64 (begin (dep.setup) (dep.reg g) (dep.fire)))
+end-file
+# s3: forwarded in dep
+file s3/dep.tl
+(define (inner [f : (-> (&mut Slot) i64)] [p : (&mut Slot)]) : i64 (f p))
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (inner f (&mut cell)))
+end-file
+file s3/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# s4: closure in app
+file s4/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file s4/main.tl
+(define (main) : i64 (let [k : i64 3] (dep.setup) (dep.lend (lambda ([p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num k)) (dep.peek))))))
+end-file
+# s5: defdispatch in dep
+file s5/dep.tl
+(define (d1 [f : (-> (&mut Slot) i64)] [p : (&mut Slot)]) : i64 (f p))
+(defdispatch dd (scalar d1))
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (dd f (&mut cell)))
+end-file
+file s5/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# s6: defdispatch cb in app
+file s6/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file s6/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(defdispatch gd (scalar g))
+(define (main) : i64 (begin (dep.setup) (dep.lend (lambda ([p : (&mut dep.Slot)]) : i64 (gd p)))))
+end-file
+# s7: dep lambda lends
+file s7/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (let [h (lambda ([p : (&mut Slot)]) : i64 (f p))] (h (&mut cell))))
+end-file
+file s7/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# k1: keep &mut over (f), read
+file k1/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (&mut cell)] [k (f)] (set! (deref r) (Num k)) k))
+end-file
+file k1/main.tl
+(define (g) : i64 (dep.peek))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# k2: keep &mut over (f), direct read
+file k2/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (&mut cell)] [k (f)] (set! (deref r) (Num k)) k))
+end-file
+file k2/main.tl
+(define (g) : i64 (dep.len-slot (& dep.cell)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# k3: keep & over (f), write
+file k3/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (& cell)] [k (f)] (+ k (len-slot r))))
+end-file
+file k3/main.tl
+(define (g) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# k4: keep & over (f), read (valid)
+file k4/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (& cell)] [k (f)] (+ k (len-slot r))))
+end-file
+file k4/main.tl
+(define (g) : i64 (dep.peek))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# t1: dep.view held across dep.reset
+file t1/dep.tl
+(define (view) : (& program Slot) (& cell))
+end-file
+file t1/main.tl
+(define (main) : i64 (begin (dep.setup) (let [r (dep.view)] (dep.reset) (dep.len-slot r))))
+end-file
+# t2: returned &mut held across peek
+file t2/dep.tl
+(define (vm) : (&mut program Slot) (&mut cell))
+end-file
+file t2/main.tl
+(define (main) : i64 (begin (dep.setup) (let [r (dep.vm)] [k (dep.peek)] (set! (deref r) (dep.Num k)) k)))
+end-file
+# t3: view with elided input lifetime
+file t3/dep.tl
+(define (view [x : (& i64)]) : (& Slot) (& cell))
+end-file
+file t3/main.tl
+(define (main) : i64 (let [q 1] [r (dep.view (& q))] (dep.reset) (dep.len-slot r)))
+end-file
+# t3b: dep.view held across own cb
+file t3b/dep.tl
+(define (view) : (& program Slot) (& cell))
+end-file
+file t3b/main.tl
+(define (h [f : (-> i64)]) : i64 (let [r (dep.view)] [k (f)] (+ k (dep.len-slot r))))
+(define (g) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (h g)))
+end-file
+# t4: app (& dep.cell) across dep.reset
+file t4/main.tl
+(define (main) : i64 (begin (dep.setup) (let [r (& dep.cell)] (dep.reset) (dep.len-slot r))))
+end-file
+# t5: view of field param priv
+file t5/dep.tl
+(define (viewp) : (& program Slot) (& priv))
+end-file
+file t5/main.tl
+(define (main) : i64 (let [r (dep.viewp)] (dep.resetp) (dep.len-slot r)))
+end-file
+# g1: generic fn lends
+file g1/dep.tl
+(define (lend [comptime T : type] [f : (-> (&mut Slot) T)]) : T (f (&mut cell)))
+end-file
+file g1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.lend (type i64) g)))
+end-file
+# g2: macro expands to with
+file g2/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+(defmacro (mw [f : Expr]) : Expr `(lend ,f))
+end-file
+file g2/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.mw g)))
+end-file
+# g3: generic lends priv
+file g3/dep.tl
+(define (lend [comptime T : type] [f : (-> (&mut Slot) T)]) : T (f (&mut priv)))
+end-file
+file g3/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peekp)))
+(define (main) : i64 (begin (dep.setup) (dep.lend (type i64) g)))
+end-file
+# m1: app cb handed on by mid
+file m1/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file m1/mid.tl
+(define (go [f : (-> (&mut dep.Slot) i64)]) : i64 (dep.lend f))
+end-file
+file m1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (mid.go g)))
+end-file
+# m2: cb reads through mid accessor
+file m2/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file m2/mid.tl
+(define (look) : i64 (dep.peek))
+end-file
+file m2/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (mid.look)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# m3: mid cb, mid accessor
+file m3/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file m3/mid.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (go) : i64 (dep.lend g))
+end-file
+file m3/main.tl
+(define (main) : i64 (begin (dep.setup) (mid.go)))
+end-file
+# m4: mid keeps & dep.cell, runs app f
+file m4/mid.tl
+(define (go [f : (-> i64)]) : i64 (let [r (& dep.cell)] [k (f)] (+ k (dep.len-slot r))))
+end-file
+file m4/main.tl
+(define (g) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (mid.go g)))
+end-file
+# m5: mid lends own, dep runs hook
+file m5/dep.tl
+(define (z) : i64 0)
+(define hook : (-> i64) z)
+(define (reg [f : (-> i64)]) : unit (set! hook f))
+(define (fire) : i64 (hook))
+end-file
+file m5/mid.tl
+(define own : dep.Slot (dep.Empty))
+(define (mreset) : unit (set! own (dep.Num 2)))
+(define (go) : i64 (let [r (& own)] [k (dep.fire)] (+ k (dep.len-slot r))))
+end-file
+file m5/main.tl
+(define (g) : i64 (begin (mid.mreset) 1))
+(define (main) : i64 (begin (dep.reg g) (mid.go)))
+end-file
+# v1: app lends own to dep, cb reads own
+file v1/dep.tl
+(define (run [p : (&mut i64)] [f : (-> i64)]) : i64 (begin (set! (deref p) 3) (f)))
+end-file
+file v1/main.tl
+(define own : i64 1)
+(define (g) : i64 own)
+(define (main) : i64 (dep.run (&mut own) g))
+end-file
+# v2: app keeps & own, dep cb writes
+file v2/dep.tl
+(define (run [f : (-> i64)]) : i64 (f))
+end-file
+file v2/main.tl
+(define own : dep.Slot (dep.Empty))
+(define (g) : i64 (begin (set! own (dep.Num 1)) 1))
+(define (main) : i64 (let [r (& own)] [k (dep.run g)] (+ k (dep.len-slot r))))
+end-file
+# f1: dep own fn as cb (KEEPS, dep.reset1)
+file f1/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (& cell)] [k (f)] (+ k (len-slot r))))
+(define (reset1) : i64 (begin (set! cell (Num 7)) 1))
+end-file
+file f1/main.tl
+(define (main) : i64 (begin (dep.setup) (dep.lend dep.reset1)))
+end-file
+# f2: dep own fn as cb via peek
+file f2/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (&mut cell)] [k (f)] (set! (deref r) (Num k)) k))
+end-file
+file f2/main.tl
+(define (main) : i64 (begin (dep.setup) (dep.lend dep.peek)))
+end-file
+# d1: sibling: cb held in sib, run by dep
+file d1/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (& cell)] [k (f)] (+ k (len-slot r))))
+end-file
+file d1/sib.tl
+(define (z) : i64 0)
+(define hook : (-> i64) z)
+(define (reg [f : (-> i64)]) : unit (set! hook f))
+(define (fire) : i64 (hook))
+end-file
+file d1/main.tl
+(define (g) : i64 (mid.fire))
+(define (h) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (mid.reg h) (dep.lend g)))
+end-file
+# d2: dep->sib fn value->app cb
+file d2/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (& cell)] [k (f)] (+ k (len-slot r))))
+end-file
+file d2/sib.tl
+(define (z [n : i64]) : i64 n)
+(define hook : (-> i64 i64) z)
+(define (reg [f : (-> i64 i64)]) : unit (set! hook f))
+(define (fire) : i64 (hook 1))
+end-file
+file d2/main.tl
+(define (h [n : i64]) : i64 (begin (dep.reset) n))
+(define (main) : i64 (begin (dep.setup) (mid.reg h) (dep.lend mid.fire)))
+end-file
+# c1: stdlib sort lends? cmp writes
+file c1/dep.tl
+(define (lend [f : (-> i64)]) : i64 (let [r (& cell)] [k (f)] (+ k (len-slot r))))
+end-file
+file c1/main.tl
+(define (g) : i64 (dep.peek))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# q1: dep cleanup hook runs cb
+file q1/dep.tl
+(define (z) : i64 0)
+(define hook : (-> i64) z)
+(define (reg [f : (-> i64)]) : unit (set! hook f))
+(define (fin [d : i64]) : unit (begin (hook) unit))
+(defstruct Tok (:cleanup tokc) (a i64 (:cleanup fin)))
+(define (lend) : i64 (let [r (& cell)] [z (with ([t (Tok 1) tokc]) (cast 1 : i64))] (+ z (len-slot r))))
+end-file
+file q1/main.tl
+(define (g) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (dep.reg g) (dep.lend)))
+end-file
+# g4: generic lends, cb reads directly
+file g4/dep.tl
+(define (lend [comptime T : type] [f : (-> (&mut Slot) T)]) : T (f (&mut cell)))
+end-file
+file g4/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.len-slot (& dep.cell))))
+(define (main) : i64 (begin (dep.setup) (dep.lend (type i64) g)))
+end-file
+# g5: macro body lends inline
+file g5/dep.tl
+(defmacro (mx [f : Expr]) : Expr `(,f (&mut cell)))
+end-file
+file g5/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+(define (main) : i64 (begin (dep.setup) (dep.mx g)))
+end-file
+# g6: macro keeps & over expr
+file g6/dep.tl
+(defmacro (mk [e : Expr]) : Expr `(let [r (& cell)] [k ,e] (+ k (len-slot r))))
+end-file
+file g6/main.tl
+(define (g) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (begin (dep.setup) (dep.mk (g))))
+end-file
+# b1: app holds & dep.cell in let across dep cb runner
+file b1/dep.tl
+(define (run [f : (-> i64)]) : i64 (f))
+end-file
+file b1/main.tl
+(define (g) : i64 (begin (dep.reset) 1))
+(define (main) : i64 (let [r (& dep.cell)] [k (dep.run g)] (+ k (dep.len-slot r))))
+end-file
+# x1: raw C callback decl
+file x1/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file x1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (unsafe (let [q (ptr-addr-of dep.n)] 4))))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# v3: app lends own to stdlib sort, cmp reads
+file v3/main.tl
+(import stdlib.vector as vector)
+(import stdlib.sort as sort)
+(import stdlib.eq)
+(import stdlib.hash as hash)
+(defstruct P (a i64))
+(eq.gen P)
+(import (vector.vector P) as vi)
+(import (sort.vec P) as si)
+(define own : vi.Vec (vi.new))
+(define (lt [a : P] [b : P]) : bool (< (+ a.a own.len) b.a))
+(define (main) : i64 (begin (si.sort! (&mut own) lt) 0))
+end-file
+# v4: as v3, cmp pure
+file v4/main.tl
+(import stdlib.vector as vector)
+(import stdlib.sort as sort)
+(import stdlib.eq)
+(import stdlib.hash as hash)
+(defstruct P (a i64))
+(eq.gen P)
+(import (vector.vector P) as vi)
+(import (sort.vec P) as si)
+(define own : vi.Vec (vi.new))
+(define (lt [a : P] [b : P]) : bool (< a.a b.a))
+(define (main) : i64 (begin (si.sort! (&mut own) lt) 0))
+end-file
+# g7: only a generic borrows it
+file g7/dep.tl
+(defenum Only (E) (F String) (N i64))
+(define only : Only (E))
+(define (peeko) : i64 (match (& only) [(N v) v] [_ 0]))
+(define (lend [comptime T : type] [f : (-> (&mut Only) T)]) : T (f (&mut only)))
+end-file
+file g7/main.tl
+(define (g [p : (&mut dep.Only)]) : i64 (begin (set! (deref p) (dep.N 1)) (dep.peeko)))
+(define (main) : i64 (dep.lend (type i64) g))
+end-file
+# m6: cb in another module than the call
+file m6/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file m6/mid.tl
+(define pad : i64 0)
+(define (cb [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.peek)))
+end-file
+file m6/main.tl
+(define (main) : i64 (begin (dep.setup) (dep.lend mid.cb)))
+end-file
+# g8: only a template borrows it, through a macro
+file g8/dep.tl
+(defenum Only (E) (F String) (N i64))
+(define only : Only (E))
+(define (peeko) : i64 (match (& only) [(N v) v] [_ 0]))
+(defmacro (lent [f : Expr]) : Expr `(,f (&mut only)))
+(define (lend [comptime T : type] [f : (-> (&mut Only) T)]) : T (lent f))
+end-file
+file g8/main.tl
+(define (g [p : (&mut dep.Only)]) : i64 (begin (set! (deref p) (dep.N 1)) (dep.peeko)))
+(define (main) : i64 (dep.lend (type i64) g))
+end-file
+# g9: only a template borrows it, as a view
+file g9/dep.tl
+(define view2 : (Array Slot 2) (array (Empty) (Empty)))
+(define (peek2) : i64 (len-slot (& (array-ref view2 0))))
+(define (lend [comptime T : type] [f : (-> (&mut (Slice Slot)) T)]) : T (f (slice-mut-view view2 0 2)))
+end-file
+file g9/main.tl
+(define (g [p : (&mut (Slice dep.Slot))]) : i64 (dep.peek2))
+(define (main) : i64 (dep.lend (type i64) g))
+end-file
+# ok1: cb ignores global
+file ok1/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file ok1/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) 5))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# ok2: cb touches other global
+file ok2/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file ok2/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) (dep.get-n)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+# ok3: toucher has other signature
+file ok3/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file ok3/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) 5))
+(define (h) : i64 (dep.peek))
+(define (ap [f : (-> i64)]) : i64 (f))
+(define (main) : i64 (begin (dep.setup) (+ (ap h) (dep.lend g))))
+end-file
+# ok4: same sig toucher, never passed to dep
+file ok4/dep.tl
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file ok4/main.tl
+(define (g [p : (&mut dep.Slot)]) : i64 (begin (set! (deref p) (dep.Num 1)) 5))
+(define (h [p : (&mut dep.Slot)]) : i64 (begin (dep.reset) 1))
+(define (ap [f : (-> (&mut dep.Slot) i64)]) : i64 (let [s (dep.Empty)] (f (&mut s))))
+(define (main) : i64 (begin (dep.setup) (+ (ap h) (dep.lend g))))
+end-file
+# ok5: lend & , cb reads
+file ok5/dep.tl
+(define (lend [f : (-> (& Slot) i64)]) : i64 (f (& cell)))
+end-file
+file ok5/main.tl
+(define (g [p : (& dep.Slot)]) : i64 (+ (dep.peek) (dep.len-slot p)))
+(define (main) : i64 (begin (dep.setup) (dep.lend g)))
+end-file
+file table
+r1 E0222 E0222
+r2 E0222 E0222
+r3 E0222 E0222
+r4 E0222 E0222
+w1 E0222 E0222
+w2 E0222 E0222
+w3 E0222 E0222
+w4 E0222 E0222
+w5 E0222 E0201
+p1 E0222 E0222
+p2 E0222 E0222
+p3 E0222 E0222
+p4 E0222 E0222
+s1 E0222 E0222
+s2 E0222 E0222
+s3 E0222 E0222
+s4 E0222 E0222
+s5 E0222 E0222
+s6 E0222 E0222
+s7 E0222 E0222
+k1 E0222 E0222
+k2 E0222 E0222
+k3 E0222 E0222
+k4 ok ok 22
+t1 E0210 E0210
+t2 E0210 E0210
+t3 E0210 E0210
+t3b E0210 E0210
+t4 E0222 E0222
+t5 E0210 E0210
+g1 E0222 E0222
+g2 E0222 E0222
+g3 E0222 E0222
+m1 E0222 E0222
+m2 E0222 E0222
+m3 E0222 E0222
+m4 E0222 E0222
+m5 E0222 E0222
+v1 E0222 E0222
+v2 E0222 E0222
+f1 E0222 E0222
+f2 E0222 E0222
+d1 E0222 E0222
+d2 E0222 E0222
+c1 ok ok 22
+q1 E0222 E0222
+g4 E0222 E0222
+g5 E0220 E0220
+g6 E0222 E0222
+b1 E0222 E0222
+x1 ok ok 4
+v3 E0222 E0222
+v4 ok ok 0
+g7 E0222 E0222
+m6 E0222 E0222
+g8 E0222 E0222
+g9 E0222 E0222
+ok1 ok ok 5
+ok2 ok ok 5
+ok3 ok ok 16
+ok4 E0222 E0222
+ok5 ok ok 22
+end-file
+sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+
+# Five ways to hold the global (`hold`) by eight callbacks (`callback`), which
+# may write it directly, through other functions or through the package `sib`
+# (#12606). A shared borrow excludes writes, a mutable one reads as well.
+case lent-globals-grid
+file dep.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+(define cell : Slot (Empty))
+(define other : i64 0)
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+(define (set-num! [a : i64] [b : i64]) : unit (set! cell (Num a b)))
+(define (outer! [a : i64]) : unit (set-num! a 1000000))
+(define (set-other! [a : i64]) : unit (set! other a))
+(define (peek) : i64 (match (& cell) [(Full v) (string.string-length v)] [_ 0]))
+(define (len-slot [s : (& Slot)]) : i64 (match s [(Full v) (string.string-length v)] [_ 0]))
+(define (apply [f : (-> i64 i64)] [x : i64]) : i64 (f x))
+end-file
+file sib.tl
+(define (apply3 [f : (-> i64 i64)] [x : i64]) : i64 (f x))
+(define count : i64 0)
+(define (bump) : unit (set! count (+ count 1)))
+end-file
+file hold/match.tl
+(define (view [f : (-> i64 i64)]) : i64 (match (& cell) [(Full v) (+ (* 0 (f 1)) (string.string-length v))] [_ -1]))
+end-file
+file hold/let.tl
+(define (view [f : (-> i64 i64)]) : i64 (let [p (& cell)] (+ (* 0 (f 1)) (len-slot p))))
+end-file
+file hold/helper.tl
+(define (hold [s : (& Slot)] [f : (-> i64 i64)]) : i64 (+ (* 0 (f 1)) (len-slot s)))
+(define (view [f : (-> i64 i64)]) : i64 (hold (& cell) f))
+end-file
+file hold/mut.tl
+(define (view [f : (-> i64 i64)]) : i64 (let [p (&mut cell)] (begin (f 1) (set! (deref p) (Num 1 2)) 7)))
+end-file
+file hold/ended.tl
+(define (view [f : (-> i64 i64)]) : i64 (let [n (let [p (& cell)] (len-slot p))] (+ n (* 0 (f 1)))))
+end-file
+file callback/none.tl
+(define (change [x : i64]) : i64 (begin x 0))
+end-file
+file callback/read.tl
+(define (change [x : i64]) : i64 (begin (dep.peek) 0))
+end-file
+file callback/write.tl
+(define (change [x : i64]) : i64 (begin (dep.set-num! 5 1000000) 0))
+end-file
+file callback/rw.tl
+(define (change [x : i64]) : i64 (begin (dep.peek) (dep.set-num! 5 1000000) 0))
+end-file
+file callback/second.tl
+(define (change [x : i64]) : i64 (begin (dep.outer! 5) 0))
+end-file
+file callback/third.tl
+(define (w [x : i64]) : i64 (begin (dep.outer! x) 0))
+(define (change [x : i64]) : i64 (begin (mid.apply3 w 1) 0))
+end-file
+file callback/nested.tl
+(define (w [x : i64]) : i64 (begin (dep.outer! x) 0))
+(define (change [x : i64]) : i64 (begin (dep.apply w 1) 0))
+end-file
+file callback/other.tl
+(define (change [x : i64]) : i64 (begin (dep.set-other! 3) (mid.bump) 0))
+end-file
+file main.tl
+(define (main) : i64 (begin (dep.setup) (dep.view change)))
+end-file
+# The program of #12606: a pattern variable is read after the call.
+file c426.write/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+(define cell : Slot (Empty))
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+(define (set-num! [a : i64] [b : i64]) : unit (set! cell (Num a b)))
+;; `v` borrows from `cell` across the call of `f`.
+(define (view [f : (-> i64 i64)]) (:cold) : i64
+  (match (& cell)
+    [(Full v) (+ (* 0 (f 1)) (string.string-length v) (cast (string.string-ref v 0) : i64))]
+    [_ -1]))
+end-file
+file c426.write/main.tl
+(import stdlib.io)
+(define (quiet [x : i64]) : i64 x)
+(define (change [x : i64]) : i64 (begin (dep.set-num! 12345 1000000) 0))
+(define (main) : i64
+  (begin
+    (dep.setup) (io.println "quiet {}" (dep.view quiet))
+    (dep.setup) (io.println "change {}" (dep.view change))
+    0))
+end-file
+# A vector of the package grown by a callback, first with no borrow held: the
+# package's instance of `push-ref!` calls no function value.
+file push.free/base.tl
+(import stdlib.vector)
+(import (vector.vector i64 core) as iv)
+(define pv : iv.Vec (iv.with-capacity 2))
+(define (t-push! [comptime k : i64] [n : i64]) : unit
+  (iv.push-ref! (&mut pv) (+ k n)))
+end-file
+file push.free/dep.tl
+(define (walk [f : (-> i64 i64)]) (:cold) : i64
+  (let [s : i64 0] [i : i64 0]
+    (while (< i (iv.len (& pv)))
+      (set! s (+ (* s 7) (array-ref pv.slots i) (f i)))
+      (set! i (+ i 1)))
+    s))
+end-file
+file push.free/main.tl
+(define (pusher [i : i64]) : i64
+  (begin (when (= i 1) (dep.t-push! 1 i)) 0))
+(define (main) : i64
+  (begin (dep.t-push! 3 1) (dep.t-push! 3 2) (dep.walk pusher)))
+end-file
+file push.held/base.tl
+(import stdlib.vector)
+(import (vector.vector i64 core) as iv)
+(define pv : iv.Vec (iv.with-capacity 2))
+(define (t-push! [comptime k : i64] [n : i64]) : unit
+  (iv.push-ref! (&mut pv) (+ k n)))
+end-file
+file push.held/dep.tl
+(define (walk [f : (-> i64 i64)]) (:cold) : i64
+  (let [s : i64 0] [i : i64 0] [p (& pv)]
+    (while (< i (iv.len p))
+      (set! s (+ (* s 7) (array-ref p.slots i) (f i)))
+      (set! i (+ i 1)))
+    s))
+end-file
+file push.held/main.tl
+(define (pusher [i : i64]) : i64
+  (begin (when (= i 1) (dep.t-push! 1 i)) 0))
+(define (main) : i64
+  (begin (dep.t-push! 3 1) (dep.t-push! 3 2) (dep.walk pusher)))
+end-file
+# A mutable subview of a bare global borrows and writes it as `&mut` does
+# (#12630), and an extern value is a global like any other.
+file view.read/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+(define gs : (Array Slot 2) (array (Empty) (Empty)))
+(define other : (Array Slot 2) (array (Empty) (Empty)))
+(define (fill [p : (&mut (Slice Slot))]) : i64
+  (begin (set! (array-ref p 0) (Full (string.append "hello" "-there"))) 0))
+(define (lend [f : (-> (&mut (Slice Slot)) i64)]) : i64
+  (f (slice-mut-view gs 0 2)))
+end-file
+file view.read/dep.tl
+(define (poke [p : (&mut (Slice Slot))]) : i64
+  (match (& (array-ref gs 0))
+    [(Full v) (begin (set! (array-ref p 0) (Num 12345 1000000)) (cast (string.string-ref v 0) : i64))]
+    [_ 77]))
+end-file
+file view.read/main.tl
+(define (g [p : (&mut (Slice dep.Slot))]) : i64 (dep.poke p))
+(define (h [p : (&mut (Slice dep.Slot))]) : i64 (dep.fill p))
+(define (main) : i64 (begin (dep.lend h) (dep.lend g)))
+end-file
+file view.other/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+(define gs : (Array Slot 2) (array (Empty) (Empty)))
+(define other : (Array Slot 2) (array (Empty) (Empty)))
+(define (fill [p : (&mut (Slice Slot))]) : i64
+  (begin (set! (array-ref p 0) (Full (string.append "hello" "-there"))) 0))
+(define (lend [f : (-> (&mut (Slice Slot)) i64)]) : i64
+  (f (slice-mut-view gs 0 2)))
+end-file
+file view.other/dep.tl
+(define (poke [p : (&mut (Slice Slot))]) : i64
+  (match (& (array-ref other 0))
+    [(Full v) (begin (set! (array-ref p 0) (Num 12345 1000000)) (cast (string.string-ref v 0) : i64))]
+    [_ 77]))
+end-file
+file view.other/main.tl
+(define (g [p : (&mut (Slice dep.Slot))]) : i64 (dep.poke p))
+(define (h [p : (&mut (Slice dep.Slot))]) : i64 (dep.fill p))
+(define (main) : i64 (begin (dep.lend h) (dep.lend g)))
+end-file
+file view.smash/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+end-file
+file view.smash/dep.tl
+(define gs : (Array Slot 2) (array (Empty) (Empty)))
+(define (fill) : unit
+  (let [q (slice-mut-view gs 0 2)] (set! (array-ref q 0) (Full (string.append "hello" "-there")))))
+(define (smash) : unit
+  (let [q (slice-mut-view gs 0 2)] (set! (array-ref q 0) (Num 12345 1000000))))
+(define (look) : i64
+  (match (& (array-ref gs 0)) [(Full v) (begin (smash) (cast (string.string-ref v 0) : i64))] [_ 77]))
+end-file
+file view.smash/main.tl
+(define (main) : i64 (begin (dep.fill) (dep.look)))
+end-file
+file extern.look/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+end-file
+file extern.look/dep.tl
+(extern ev : Slot)
+(define (fill) : unit (set! ev (Full (string.append "hello" "-there"))))
+(define (smash) : unit (set! ev (Num 12345 1000000)))
+(define (look) : i64
+  (match (& ev) [(Full v) (begin (smash) (cast (string.string-ref v 0) : i64))] [_ 77]))
+end-file
+file extern.look/main.tl
+(define (main) : i64 (begin (dep.fill) (dep.look)))
+end-file
+file extern.lend/base.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+end-file
+file extern.lend/dep.tl
+(extern ev : Slot)
+(define (fill) : unit (set! ev (Full (string.append "hello" "-there"))))
+(define (smash) : unit (set! ev (Num 12345 1000000)))
+(define (view [f : (-> i64)]) : i64
+  (match (& ev) [(Full v) (begin (f) (cast (string.string-ref v 0) : i64))] [_ 77]))
+end-file
+file extern.lend/main.tl
+(define (cb) : i64 (begin (dep.smash) 0))
+(define (main) : i64 (begin (dep.fill) (dep.view cb)))
+end-file
+file table
+match.none ok ok 11
+match.read ok ok 11
+match.write E0222 E0222
+match.rw E0222 E0222
+match.second E0222 E0222
+match.third E0222 E0222
+match.nested E0222 E0222
+match.other ok ok 11
+let.none ok ok 11
+let.read ok ok 11
+let.write E0222 E0222
+let.rw E0222 E0222
+let.second E0222 E0222
+let.third E0222 E0222
+let.nested E0222 E0222
+let.other ok ok 11
+helper.none ok ok 11
+helper.read ok ok 11
+helper.write E0222 E0222
+helper.rw E0222 E0222
+helper.second E0222 E0222
+helper.third E0222 E0222
+helper.nested E0222 E0222
+helper.other ok ok 11
+mut.none ok ok 7
+mut.read E0222 E0222
+mut.write E0222 E0222
+mut.rw E0222 E0222
+mut.second E0222 E0222
+mut.third E0222 E0222
+mut.nested E0222 E0222
+mut.other ok ok 7
+ended.none ok ok 11
+ended.read ok ok 11
+ended.write ok ok 11
+ended.rw ok ok 11
+ended.second ok ok 11
+ended.third ok ok 11
+ended.nested ok ok 11
+ended.other ok ok 11
+c426.write E0222 E0222
+push.free ok ok 233
+push.held E0222 E0222
+view.read E0222 E0222
+view.other ok ok 77
+view.smash E0222 E0222
+extern.look E0222 E0222
+extern.lend E0222 E0222
+end-file
+sh cd "{{dir}}" && for h in match let helper mut ended; do for c in none read write rw second third nested other; do mkdir "$h.$c" && cp "hold/$h.tl" "$h.$c/dep.tl" && cp sib.tl "$h.$c/" && cat "callback/$c.tl" main.tl > "$h.$c/main.tl" || exit 1; done; done
+sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+
+# The error is at the lambda, or at the function in its own module.
+case lent-globals-error-place
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(defenum Slot (Empty) (Full (Box i64)) (Num i64))
+(define cell : Slot (Empty))
+(define (peek) : i64 (match (& cell) [(Num v) v] [_ 0]))
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import src.other as other)
+(define (safe [f : (-> (&mut dep.Slot) i64)]) : i64
+  (let [s (dep.Empty)] (f (&mut s))))
+(define (main) : i64
+  (+ (safe (lambda ([p : (&mut dep.Slot)]) : i64 1))
+     (dep.lend
+       (lambda ([p : (&mut dep.Slot)]) : i64 (dep.peek)))))
+end-file
+file app/src/other.tl
+(module src.other)
+(import dep.src.lib as dep)
+(define pad : i64 0)
+(define (take [p : (&mut dep.Slot)]) : i64 pad)
+end-file
+cwd app
+step lambda
+run build
+exit 1
+stderr contains error[E0222]: typecheck: cannot call `<indirect call/lambda>` while global `dep.src.lib/cell` is borrowed: it may read `dep.src.lib/cell` (via <indirect call/lambda> -> peek); a package dependency calls function values of this type while it borrows the global
+stderr contains --> src/main.tl:8:8
+sh printf '%s\n' '(import dep.src.lib as dep)' '(import src.other as other)' '(define (main) : i64 (dep.lend other.take))' > "{{dir}}/app/src/main.tl"
+sh printf '%s\n' '(module src.other)' '(import dep.src.lib as dep)' '(define (take [p : (&mut dep.Slot)]) : i64' '  (dep.peek))' > "{{dir}}/app/src/other.tl"
+step function
+run build
+exit 1
+stderr contains (via <indirect call/lambda> -> take -> peek)
+stderr contains --> src/other.tl:4:3
+
+# A function of the dependency or a dispatcher has no body here to point at:
+# the error is where its value is taken, not where it is called.
+case lent-globals-value-place
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(defenum Slot (Empty) (Full (Box i64)) (Num i64))
+(define cell : Slot (Empty))
+(define (peek) : i64 (match (& cell) [(Num v) v] [_ 0]))
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+(define (read-one [p : (&mut Slot)]) : i64 (peek))
+(define (keep [f : (-> i64)]) : i64
+  (let [r (&mut cell)] [k (f)] (set! (deref r) (Num k)) k))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+sh mkdir -p "{{dir}}/app/src"
+cwd app
+sh printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64' '  (begin (dep.peek) (dep.keep dep.peek)))' > "{{dir}}/app/src/main.tl"
+step argument
+run build
+exit 1
+stderr contains error[E0222]
+stderr contains --> src/main.tl:3:31
+sh printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64' '  (let [f dep.read-one] (dep.lend f)))' > "{{dir}}/app/src/main.tl"
+step let
+run build
+exit 1
+stderr contains error[E0222]
+stderr contains --> src/main.tl:3:11
+sh printf '%s\n' '(import dep.src.lib as dep)' '(define hook : (-> i64)' '  dep.peek)' '(define (main) : i64 (dep.keep hook))' > "{{dir}}/app/src/main.tl"
+step global
+run build
+exit 1
+stderr contains error[E0222]
+stderr contains --> src/main.tl:3:3
+sh printf '%s\n' '(import dep.src.lib as dep)' '(define (one) : i64 (dep.peek))' '(defdispatch pick (scalar one))' '(define (main) : i64 (begin (pick) (dep.keep pick)))' > "{{dir}}/app/src/main.tl"
+step dispatch
+run build
+exit 1
+stderr contains error[E0222]
+stderr contains --> src/main.tl:4:46
+
+# Two packages with two lending modules each: every borrow must be checked
+# with its own global and its own type, whichever record it comes from.
+case lent-globals-two-packages
+file da/typelisp.pkg
+(package (name "da") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file da/src/lib.tl
+(module da.src.lib)
+(import da.src.aa as aa)
+(import da.src.zz as zz)
+(define (peek) : i64 (zz.peek))
+(define (other) : i64 (aa.other))
+(define (lend [f : (-> i64 i64)]) : i64 (zz.lend f))
+(define (hold [f : (-> bool)]) : bool (aa.hold f))
+end-file
+file da/da/src/aa.tl
+(module da.src.aa)
+(defenum A (Ea) (Fa (Box i64)) (Na i64))
+(define spare : A (Ea))
+(define (other) : i64 (match (& spare) [(Na v) v] [_ 0]))
+(define (hold [f : (-> bool)]) : bool
+  (let [r (&mut spare)] [k (f)] (set! (deref r) (Na 1)) k))
+end-file
+file da/da/src/zz.tl
+(module da.src.zz)
+(defenum Z (Ez) (Fz (Box i64)) (Nz i64))
+(define cell : Z (Ez))
+(define (peek) : i64 (match (& cell) [(Nz v) v] [_ 0]))
+(define (lend [f : (-> i64 i64)]) : i64
+  (let [r (&mut cell)] [k (f 1)] (set! (deref r) (Nz k)) k))
+end-file
+file db/typelisp.pkg
+(package (name "db") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file db/src/lib.tl
+(module db.src.lib)
+(import db.src.aa as aa)
+(import db.src.zz as zz)
+(define (peek) : i64 (zz.peek))
+(define (other) : i64 (aa.other))
+(define (lend [f : (-> i64 i64 i64)]) : i64 (zz.lend f))
+(define (hold [f : (-> bool)]) : bool (aa.hold f))
+end-file
+file db/db/src/aa.tl
+(module db.src.aa)
+(defenum A (Ea) (Fa (Box i64)) (Na i64))
+(define spare : A (Ea))
+(define (other) : i64 (match (& spare) [(Na v) v] [_ 0]))
+(define (hold [f : (-> bool)]) : bool
+  (let [r (&mut spare)] [k (f)] (set! (deref r) (Na 1)) k))
+end-file
+file db/db/src/zz.tl
+(module db.src.zz)
+(defenum Z (Ez) (Fz (Box i64)) (Nz i64))
+(define cell : Z (Ez))
+(define (peek) : i64 (match (& cell) [(Nz v) v] [_ 0]))
+(define (lend [f : (-> i64 i64 i64)]) : i64
+  (let [r (&mut cell)] [k (f 1 2)] (set! (deref r) (Nz k)) k))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (da "../da") (db "../db")))
+end-file
+file two.sh
+# usage: two.sh COMPILER WANT ONE TWO TRUTH: bodies of the three callbacks
+compiler=$1; want=$2
+cat > src/main.tl <<END
+(import da.src.lib as da)
+(import db.src.lib as db)
+(define (one [x : i64]) : i64 $3)
+(define (two [x : i64] [y : i64]) : i64 $4)
+(define (truth) : bool $5)
+(define (main) : i64
+  (da.lend one) (db.lend two) (da.hold truth) (db.hold truth) 0)
+END
+for route in "" --no-prebuilt-stdlib; do
+    if "$compiler" build $route > out 2>&1; then got=ok; else got=$(grep -o "global .[a-z.]*/[a-z]*" out | head -n 1 | cut -c 9-); fi
+    [ "$got" = "$want" ] || { echo "got '$got', want '$want'"; cat out; exit 1; }
+done
+end-file
+cwd app
+sh cd "{{dir}}/app" && mkdir -p src && sh ../two.sh "{{compiler}}" da.src.zz/cell "(da.peek)" "y" "true"
+sh cd "{{dir}}/app" && mkdir -p src && sh ../two.sh "{{compiler}}" db.src.zz/cell "x" "(db.peek)" "true"
+sh cd "{{dir}}/app" && mkdir -p src && sh ../two.sh "{{compiler}}" da.src.aa/spare "x" "y" "(= (da.other) 0)"
+sh cd "{{dir}}/app" && mkdir -p src && sh ../two.sh "{{compiler}}" db.src.aa/spare "x" "y" "(= (db.other) 0)"
+sh cd "{{dir}}/app" && mkdir -p src && sh ../two.sh "{{compiler}}" ok "(+ x (db.peek) (da.other) (db.other))" "(+ y (da.peek) (da.other) (db.other))" "(= (+ (da.peek) (db.peek)) 0)"
+
+# One package named twice is one package. A library still has no dependencies:
+# if that changes, a library between the two needs the checks above.
+case lent-globals-graph
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(defenum Slot (Empty) (Full (Box i64)) (Num i64))
+(define cell : Slot (Empty))
+(define (peek) : i64 (match (& cell) [(Num v) v] [_ 0]))
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep") (again "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as d1)
+(import again.src.lib as d2)
+(define (g [p : (&mut d1.Slot)]) : i64 (d2.peek))
+(define (main) : i64 (d1.lend g))
+end-file
+file mid/typelisp.pkg
+(package (name "mid") (version "0.1.0") (kind "lib") (entry "src/lib.tl")
+  (dependencies (dep "../dep")))
+end-file
+file mid/src/lib.tl
+(module mid.src.lib)
+(import dep.src.lib as dep)
+(define (go) : i64 (dep.peek))
+end-file
+cwd app
+step alias
+run build
+exit 1
+stderr contains error[E0222]
+cwd mid
+step library-dependency
+run build
+exit 1
+stderr contains error[E0404]
+
+# Every form that writes or mutably borrows a global, or a part of one. Rows of
+# `forms`: number, verdict, kind of global, a write through the form, then the form as a
+# borrow and a use of it. `.w`: the program's callback writes while the package
+# holds a shared borrow; `.r`: it reads while the package holds the form's
+# borrow, and nothing else in the package writes the global; `.o`: the callee
+# is a function of the same module. E0208 marks an alias of a global that the
+# language refuses; were it allowed, it would need the rule too.
+case lent-globals-forms
+file dep.tl
+(import stdlib.string)
+(defenum Slot (Empty) (Full String) (Num i64 i64))
+(defstruct Bx (n i64) (s Slot) (xs (Array Slot 2)))
+(define (size [s : (& Slot)]) : i64 (match s [(Full v) (string.string-length v)] [_ 0]))
+(define (clear [s : (&mut Slot)]) : unit (set! (deref s) (Empty)))
+(define (wipe [q : (&mut (Slice Slot))]) : unit (set! (array-ref q 0) (Empty)))
+(define (done [s : (&mut Slot)]) : unit unit)
+(define (swap-in [s : (&mut Slot)]) : Slot (replace! (deref s) (Empty)))
+(define (fill-bytes [b : (&mut bytes)]) : unit unit)
+(defstruct In (n i64) (s Slot))
+(defstruct Out (in In))
+(define (bump [n : (&mut i64)]) : unit (set! (deref n) 9))
+(define (done-view [q : (&mut (Slice Slot))]) : unit unit)
+end-file
+# Kind: the global, a shared borrow of a part, a use of that, a read.
+file kinds
+slot|(define g : Slot (Empty))|(& g)|(size r)|(size (& g))
+elem|(define g : (Array Slot 2) (array (Empty) (Empty)))|(& (array-ref g 0))|(size r)|(size (& (array-ref g 0)))
+field|(define g : Bx (Bx 1 (Empty) (array (Empty) (Empty))))|(& g.s)|(size r)|(size (& g.s))
+fxs|(define g : Bx (Bx 1 (Empty) (array (Empty) (Empty))))|(& (array-ref g.xs 0))|(size r)|(size (& (array-ref g.xs 0)))
+exs|(define g : (Array (Array Slot 2) 2) (array (array (Empty) (Empty)) (array (Empty) (Empty))))|(& (array-ref (array-ref g 0) 0))|(size r)|(size (& (array-ref (array-ref g 0) 0)))
+nested|(define g : Out (Out (In 1 (Empty))))|(& g.in)|r.n|g.in.n
+bytes|(define g : (Array u8 4) (make-array u8 4))|(& g)|(cast (array-ref r 0) : i64)|(cast (array-ref g 0) : i64)
+int|(define g : i64 1)|(& g)|(deref r)|g
+ints|(define g : (Array i64 4) (array 1 2 3 4))|(& g)|(array-ref r 0)|(array-ref g 0)
+end-file
+file forms
+1|E0222|slot|(set! g (Empty))|||set! g
+2|E0222|slot|(let [old (swap-in (&mut g))] unit)|||replace! in a callee given &mut g
+3|E0222|slot|(clear (&mut g))|(&mut g)|(clear q)|&mut g
+4|E0222|slot|(with ([o (&mut g) done]) (clear o))|||with binding of &mut g
+5|E0222|slot|(let [a (&mut g)] [b a] (clear b))|(let [a (&mut g)] a)|(clear q)|alias of &mut g
+6|E0222|field|(set! g.s (Empty))|||set! g.s
+7|E0222|field|(let [old (swap-in (&mut g.s))] unit)|||replace! in a callee given &mut g.s
+8|E0222|field|(clear (&mut g.s))|(&mut g.s)|(clear q)|&mut g.s
+9|E0222|field|(with ([o (&mut g.s) done]) (clear o))|||with binding of &mut g.s
+10|E0222|field|(let [a (&mut g.s)] [b a] (clear b))|(let [a (&mut g.s)] a)|(clear q)|alias of &mut g.s
+11|E0222|elem|(set! (array-ref g 0) (Empty))|||set! (array-ref g 0)
+12|E0222|elem|(let [old (swap-in (&mut (array-ref g 0)))] unit)|||replace! in a callee given &mut (array-ref g 0)
+13|E0222|elem|(clear (&mut (array-ref g 0)))|(&mut (array-ref g 0))|(clear q)|&mut (array-ref g 0)
+14|E0222|elem|(with ([o (&mut (array-ref g 0)) done]) (clear o))|||with binding of &mut (array-ref g 0)
+15|E0222|elem|(let [a (&mut (array-ref g 0))] [b a] (clear b))|(let [a (&mut (array-ref g 0))] a)|(clear q)|alias of &mut (array-ref g 0)
+16|E0222|elem|(wipe (slice-mut-view g 0 2))|(slice-mut-view g 0 2)|(wipe q)|slice-mut-view g
+17|E0222|elem|(match (slice-split-at-mut (slice-mut-view g 0 2) 1) [(tuple a b) (wipe a)])|(slice-split-at-mut (slice-mut-view g 0 2) 1)|(wipe (tuple-ref q 0))|slice-split-at-mut of a view of g
+18|E0222|fxs|(wipe (slice-mut-view g.xs 0 2))|(slice-mut-view g.xs 0 2)|(wipe q)|slice-mut-view g.xs
+19|E0222|fxs|(match (slice-split-at-mut (slice-mut-view g.xs 0 2) 1) [(tuple a b) (wipe a)])|(slice-split-at-mut (slice-mut-view g.xs 0 2) 1)|(wipe (tuple-ref q 0))|slice-split-at-mut of a view of g.xs
+20|E0222|exs|(wipe (slice-mut-view (array-ref g 0) 0 2))|(slice-mut-view (array-ref g 0) 0 2)|(wipe q)|slice-mut-view (array-ref g 0)
+21|E0222|exs|(match (slice-split-at-mut (slice-mut-view (array-ref g 0) 0 2) 1) [(tuple a b) (wipe a)])|(slice-split-at-mut (slice-mut-view (array-ref g 0) 0 2) 1)|(wipe (tuple-ref q 0))|slice-split-at-mut of a view of (array-ref g 0)
+22|E0222|elem|(with ([o (slice-mut-view g 0 2) done-view]) (wipe o))|||with binding of a view
+23|E0222|elem|(let [a (slice-mut-view g 0 2)] [b a] (wipe b))|||alias of a view
+24|E0222|elem|(let [a (&mut g)] (wipe (slice-mut-view a 0 2)))|(let [a (&mut g)] (slice-mut-view a 0 2))|(wipe q)|view of a let-bound &mut
+25|E0222|elem|(let [q (slice-mut-view g 0 2)] [old (replace! (array-ref q 0) (Empty))] unit)|||replace! an element through a view
+26|E0222|int|(+= g 1)|||+= g
+27|E0222|int|(set! g 2)|||set! g (scalar)
+28|E0222|int|(let [old (replace! g 2)] unit)|||replace! g (scalar)
+29|E0222|int|(bump (&mut g))|||&mut g (scalar argument)
+30|E0222|bytes|(fill-bytes (__tl_bytes-mut-view g 0 4))|(__tl_bytes-mut-view g 0 4)|(fill-bytes q)|__tl_bytes-mut-view g
+31|E0222|bytes|(let [q (slice-mut-view g 0 4)] (set! (array-ref q 0) (cast 1 : u8)))|(slice-mut-view g 0 4)|(set! (array-ref q 0) (cast 1 : u8))|slice-mut-view g (bytes)
+32|E0222|ints|(let [q (slice-mut-view g 0 4)] (set! (array-ref q 0) 9))|(slice-mut-view g 0 4)|(set! (array-ref q 0) 9)|slice-mut-view g (scalars)
+33|E0222|ints|(foreach ([i : i64 0 4]) (set! (array-ref g i) i))|||foreach write
+34|E0222|ints|(let [q (slice-mut-view g 0 4)] (foreach ([i : i64 0 4]) (set! (array-ref q i) i)))|||foreach write through a view
+35|E0222|ints|(let [i : i64 0] (while (< i 4) (set! (array-ref g i) i) (+= i 1)))|||for loop write
+36|E0208|nested|(let [v g.in] (set! v.n 5))|||write through a binding that views a field
+37|E0208|elem|(let [v (array-ref g 0)] (set! v (Empty)))|||write through a binding that views an element
+38|E0208|slot|(match g [(Full v) (set! v (string.append "a" "b"))] [_ unit])|||write through a match binding on g
+39|E0208|field|(match g.s [(Full v) (set! v (string.append "a" "b"))] [_ unit])|||write through a match binding on g.s
+40|E0208|field|(match g.s [(Num a b) (bump (&mut a))] [_ unit])|||&mut of a match binding on g.s
+41|E0208|nested|(let [v g.in] (clear (&mut v.s)))|||&mut of a field reached through a view binding
+42|E0222|int|(unsafe (ptr-write! (ptr-addr-of g) 5))|||ptr-addr-of g
+end-file
+file forms.sh
+# usage: forms.sh DIR: write the rows of `forms` for table.sh
+cd "$1"
+row() { mkdir "$1"; cat > "$1/dep.tl"; echo "$2" > "$1/main.tl"; echo "$1 $want $want" >> table; }
+while IFS='|' read -r n want kind write borrow use name; do
+    IFS='|' read -r _ global hold held read <<END
+$(grep "^$kind|" kinds)
+END
+    row "$n.w" "(define (cb) : i64 (begin (dep.touch) 0)) (define (main) : i64 (dep.show cb))" <<END
+$global
+(define (touch) : unit $write)
+(define (show [f : (-> i64)]) : i64 (let [r $hold] [k (f)] (+ k $held)))
+END
+    case $write in *view*) row "$n.o" "(define (main) : i64 (dep.look))" <<END
+$global
+(define (touch) : unit $write)
+(define (look) : i64 (let [r $hold] (touch) $held))
+END
+    esac
+    [ -z "$borrow" ] || row "$n.r" "(define (cb) : i64 (dep.peek)) (define (main) : i64 (dep.lend cb))" <<END
+$global
+(define (peek) : i64 $read)
+(define (lend [f : (-> i64)]) : i64 (let [q $borrow] [k (f)] $use k))
+END
+done < forms
+end-file
+sh sh "{{dir}}/forms.sh" "{{dir}}"
+sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"

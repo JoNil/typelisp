@@ -767,6 +767,13 @@
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend state)
                 request.shared-object)
+              (be_state.compiler-backend-state-set-no-entry!
+                (compiler_driver_core.compiler-driver-state-backend state)
+                request.no-entry)
+              (lower.compiler-lower-state-set-no-entry!
+                (compiler_driver_core.compiler-driver-state-owned-lower-state
+                  state)
+                request.no-entry)
               (let
                 [previous-debug : opt.CompilerOptDebugScope
                   (opt.compiler-opt-debug-enter!
@@ -2273,6 +2280,13 @@
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend (& state))
                 request.shared-object)
+              (be_state.compiler-backend-state-set-no-entry!
+                (compiler_driver_core.compiler-driver-state-backend (& state))
+                request.no-entry)
+              (lower.compiler-lower-state-set-no-entry!
+                (compiler_driver_core.compiler-driver-state-owned-lower-state
+                  (& state))
+                request.no-entry)
               (let
                 [remove-status : i64
                   (if has-windows-coff-plan

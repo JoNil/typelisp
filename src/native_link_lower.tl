@@ -1,0 +1,587 @@
+;; native_link_lower.tl - the one lowering from ordered native link facts to a
+;; validated `NativeLinkManifest` (#7421): the profile's startup inputs; the
+;; object, or an archive's members; the root package's, `extern`, dependency and
+;; command line rows; the runtime archives; the profile's other inputs and
+;; controls. Every row is one event, which only a consumer coalesces. Nothing
+;; here reads a file, environment variable or working directory; host
+;; directories stay in the root bindings.
+(import compiler_source_overlay as overlay)
+(import native_link_facts as nlf)
+(import native_link_manifest_builder as builder)
+(import native_link_manifest_codec as codec)
+(import native_link_manifest_core as core)
+(import native_link_manifest_profile_codec as record_codec)
+(import native_link_manifest_profiles as profiles)
+(import native_link_manifest_records as records)
+(import native_link_manifest_types as n)
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.iterator)
+(import stdlib.math)
+(import stdlib.str_cat)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector n.NativeRootBinding core) as bindings)
+(import (vector.vector i64 core) as ints)
+
+;: The most fact rows, and archive members, one link may have.
+(define max-rows : i64
+  2048)
+(define max-members : i64
+  8192)
+
+;: The longest value of one row, and of all rows with what declares them.
+(define max-value-bytes : i64
+  16384)
+(define max-total-bytes : i64
+  1048576)
+
+;; Room for any facts within these limits: the validator's three scans of the
+;; roots compare at most 3 * 2048 * 5 MiB, half of `max-work`.
+(define (lower-limits) : core.NativeLinkLimits
+  (let
+    [limits : core.NativeLinkLimits (core.default-limits)]
+    (set! limits.wire.max-work 68719476736)
+    (set! limits.wire.max-retained-bytes 17179869184)
+    limits))
+
+;; Whether `c` separates names on the target. On Linux `\` is part of a name.
+(define (separator? [windows? : bool] [c : char]) : bool
+  (or (string.char-eq c '/') (and windows? (string.char-eq c '\\'))))
+
+;; Where the file name of `path` starts.
+(define (name-start [windows? : bool] [path : (& str)]) : i64
+  (let
+    [start : i64 (string.string-length path)]
+    (while (and
+      (> start 0)
+      (not (separator? windows? (string.string-ref path (- start 1)))))
+      (-= start 1))
+    start))
+
+;; `fs.dirname` by the target's rules.
+(define (directory [windows? : bool] [path : (& str)]) : String
+  (let
+    [start : i64 (name-start windows? path)]
+    (if (= start 0)
+      "."
+      (string.substring path 0 (math.i64-max 1 (- start 1))))))
+
+;: Why `facts` cannot be linked, or "". Every link checks its facts before it
+;: allocates for them or opens an output.
+(define (link-fault [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : String
+  (let
+    [left : i64 max-total-bytes]
+    (when
+      (> (nlf.native-link-facts-len facts) max-rows)
+      (return "Error: native link input: more than 2048 declarations"))
+    (for [fact (& facts.rows)]
+      (let
+        ;; The value, and the names and paths that declare it.
+        [size : i64
+          (+
+            (string.string-length (& fact.value))
+            (string.string-length (& facts.root-package))
+            (string.string-length (& facts.root-path))
+            (match (& fact.origin)
+              [(or (Extern name path) (Package name path _ _)
+                   (DependencyArchive name path))
+                (+ (string.string-length name) (string.string-length path))]
+              [_ 0]))]
+        [why : String
+          (cond
+            [(> (string.string-length (& fact.value)) max-value-bytes)
+              "is longer than 16384 bytes"]
+            [(> size left) "exceeds the size limit of all link inputs"]
+            [(string.contains-char (& fact.value) (cast 0 : char))
+              "contains a NUL byte"]
+            [(and
+                (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Library)))
+                (> (name-start windows? (& fact.value)) 0))
+              (str_cat.str-cat
+                "names a path, `"
+                (& fact.value)
+                "`: a library name has no path separator; give its directory as a search path (`--link-search`)")]
+            [else
+              (-= left size)
+              (continue)])]
+        (return
+          (str_cat.str-cat
+            "Error: native link input: "
+            (nlf.native-link-kind-name (& fact.kind))
+            " declared by "
+            (nlf.native-link-declared-by fact)
+            " "
+            why))))
+    ""))
+
+(defstruct Lowered
+  (input n.NativeLinkSemanticInput)
+  (roots (__tl_dyn-array n.NativeRootBinding))
+  ;; The index of each row event's fact, in event order: the fact holds the
+  ;; host's spelling, which the manifest leaves out.
+  (order ints.Vec))
+
+(defenum ResultLowered
+  (:must-use)
+  (Ok Lowered)
+  (Err String))
+
+(defstruct Lowering
+  (windows? bool)
+  ;; The root package's directory, or the entry file's.
+  (root String)
+  (events builder.NativeEventBuilder)
+  (roots bindings.Vec)
+  (order ints.Vec))
+
+;; `path` normalized by the target's rules, with a `/` after each name, or ""
+;; for ".". A byte an id does not keep, `:` and `_` are `_<code>_`, so distinct
+;; paths differ.
+(define (place [windows? : bool] [path : (& str)]) : String
+  (let
+    [out : byte_buf.ByteBuf (byte_buf.new)]
+    [drive? : bool (and windows? (fs.path-drive-qualified? path))]
+    [rooted? : bool (fs.path-absolute? path)]
+    (for [i (iterator.range 0 (string.string-length path))]
+      (let
+        [c : i64 (cast (string.string-ref path i) : i64)]
+        (set!
+          out
+          (byte_buf.append-string
+            out
+            (cond
+              ;; Only Windows has `//server/share`.
+              [(and (= c 47) (= i 0) (not windows?)) "/./"]
+              [(separator? windows? (string.string-ref path i)) "/"]
+              [(if (= c 58)
+                  (and drive? rooted? (= i 1))
+                  (and (!= c 95) (core.id? (& (string.substring path i 1)))))
+                (string.substring path i 1)]
+              [else (str_cat.str-cat "_" (string.int->string c) "_")])))))
+    (let
+      [text : String (byte_buf.to-string out)]
+      ;; `C:x` is relative to that drive's directory, which nothing here knows.
+      (when (or rooted? (not drive?)) (set! text (fs.path-normalize (& text))))
+      (cond
+        [(string.eq (& text) ".") ""]
+        [(fs.path-ends-separator? (& text)) text]
+        [else (str_cat.str-cat text "/")]))))
+
+;; The logical id of `path`, as `base` with id `id` names it: `id`, `:..` for
+;; each directory of `base` to leave, then the rest of `path`. Below the link's
+;; root directory it is `root:<rest>`, a relative path `base` cannot reach is
+;; `invocation:<path>`, and an absolute one that shares no directory with `base`
+;; is "external", a fact of this machine. No id holds a name of `base` or of the
+;; root directory unless `path` leaves it by `..` and names it again.
+(define (logical-id
+  [l : (& Lowering)]
+  [id : (& str)]
+  [base : (& str)]
+  [path : (& str)]) : String
+  (with-scratch
+    (let
+      [to : String (place l.windows? path)]
+      [key : String (string.copy (& to))]
+      ;; `directory` leaves `C:` of a drive's root directory.
+      [from : String (place l.windows? (& (str_cat.str-cat base "/")))]
+      [root : String (place l.windows? (& (str_cat.str-cat (& l.root) "/")))]
+      [rooted? : bool (fs.path-absolute? (& to))]
+      [text : byte_buf.ByteBuf (byte_buf.from-string (string.copy id))]
+      ;; Windows ignores the case of a name.
+      (when
+        l.windows?
+        (set! key (overlay.compiler-source-ascii-lower (& to)))
+        (set! from (overlay.compiler-source-ascii-lower (& from)))
+        (set! root (overlay.compiler-source-ascii-lower (& root))))
+      (when
+        (and
+          (not (string.is-string-prefix-at (& key) (& from) 0))
+          (= rooted? (fs.path-absolute? (& root)))
+          (string.is-string-prefix-at (& key) (& root) 0)
+          (not
+            (string.is-string-prefix-at
+              (& key)
+              "../"
+              (string.string-length (& root)))))
+        (set! text (byte_buf.from-string "root"))
+        (set! from root))
+      (let
+        [cut : i64 (string.string-length (& from))]
+        [known? : bool (= rooted? (fs.path-absolute? (& from)))]
+        (while (and
+          known?
+          (not
+            (string.is-string-prefix-at
+              (& key)
+              (string.slice-view (& from) 0 cut)
+              0)))
+          (set! cut (name-start false (string.slice-view (& from) 0 (- cut 1))))
+          (set! text (byte_buf.append-string text ":.."))
+          ;; A root is no shared directory, and `..` leaves an unknown one.
+          (set!
+            known?
+            (cond
+              [(not rooted?)
+                (not (string.is-string-prefix-at (& from) "../" cut))]
+              [(fs.path-drive-qualified? (& from)) (> cut 3)]
+              [else (> cut (+ (fs.path-unc-anchor-end (& from)) 1))])))
+        (unless
+          known?
+          (when rooted? (return "external"))
+          (set! text (byte_buf.from-string "invocation"))
+          (set! cut 0))
+        (set! text (byte_buf.append-string text ":"))
+        (for [i (iterator.range cut (string.string-length (& to)))]
+          (set!
+            text
+            (byte_buf.push
+              text
+              (cast
+                (if (string.char-eq (string.string-ref (& to) i) '/')
+                  ':'
+                  (string.string-ref (& to) i))
+                : u8))))
+        ;; Without the last `:`.
+        (-= text.len 1)
+        (byte_buf.to-string text)))))
+
+;; The root `id` bound to `host`. Directories that want one id, such as those
+;; of equally named packages, get distinct ids in event order; no path has the
+;; empty name in `::`.
+(define (bind-root! [l : (&mut Lowering)] [id : (& str)] [host : (& str)]) : String
+  (let
+    [name : String (string.copy id)]
+    [copy : String (str_cat.str-cat id "::")]
+    [copies : i64 1]
+    (for [root (& l.roots)]
+      (when
+        (or
+          (string.eq (& root.root-id) id)
+          (string.is-string-prefix-at (& root.root-id) (& copy) 0))
+        (when
+          (string.eq (& root.host-path) host)
+          (return (string.copy (& root.root-id))))
+        (+= copies 1)))
+    (when
+      (> copies 1)
+      (set! name (str_cat.str-cat copy (string.int->string copies))))
+    (bindings.push-ref!
+      (&mut l.roots)
+      (n.NativeRootBinding (string.copy (& name)) (string.copy host)))
+    name))
+
+(define (place-file!
+  [l : (&mut Lowering)]
+  [id : (& str)]
+  [base : (& str)]
+  [path : (& str)]
+  [kind : n.NativeFileKind]) : n.NativePathRef
+  (let
+    [start : i64 (name-start l.windows? path)]
+    [dir : String (directory l.windows? path)]
+    (n.NativePathRef
+      (bind-root! l (& (logical-id l id base (& dir))) (& dir))
+      (string.substring path start (- (string.string-length path) start))
+      kind
+      (n.UnspecifiedContent))))
+
+;; The manifest path of the package that declared `fact`, or "".
+(define (declaring-manifest [fact : (& nlf.NativeLinkFact)]) : String
+  (match (& fact.origin)
+    [(or (Package _ path _ _) (DependencyArchive _ path)) (string.copy path)]
+    [_ ""]))
+
+;; Append the event of row `index`. `rank` counts the rows before it in its
+;; class, so an option that is no link input never moves a command line row.
+(define (append-row!
+  [l : (&mut Lowering)]
+  [facts : (& nlf.NativeLinkFacts)]
+  [index : i64]
+  [rank : i64]) : unit
+  (let
+    [fact (nlf.native-link-facts-ref facts index)]
+    [value (& fact.value)]
+    ;; The root that names the row's directories, and its host directory.
+    [id : String "invocation"]
+    [base : String "."]
+    [origin : n.NativeLinkProvenance
+      (match (& fact.origin)
+        [(Cli _ _) (n.CommandLineOrigin (cast rank : u64))]
+        [(Extern symbol path)
+          (n.SourceOrigin
+            (logical-id l "source" (& l.root) path)
+            (string.copy symbol)
+            ;; The surface AST keeps no item span yet.
+            (n.SourceSpan (cast 0 : u64) (cast 0 : u64)))]
+        [(or (Package package path _ _) (DependencyArchive package path))
+          (set! base (directory l.windows? path))
+          (set!
+            id
+            (bind-root! l (& (str_cat.str-cat "package." package)) (& base)))
+          (let
+            [element : u64
+              (match (& fact.origin)
+                [(Package _ _ _ position) (cast position : u64)]
+                [_ (cast 0 : u64)])]
+            [manifest : n.NativePathRef
+              (place-file! l (& id) (& base) path (n.PackageManifestFile))]
+            (if (string.eq path (& facts.root-path))
+              (n.PackageOrigin
+                manifest
+                (string.copy package)
+                (nlf.native-link-field fact)
+                element)
+              (n.DependencyOrigin
+                ;; A test program has no package of its own.
+                (if (string.eq (& facts.root-package) "")
+                  "program"
+                  (string.copy (& facts.root-package)))
+                (string.copy package)
+                manifest
+                (nlf.native-link-field fact)
+                element)))]
+        [(Undeclared)
+          (set! id "runtime")
+          (set! base (directory l.windows? value))
+          (n.CompilerRuntimeOrigin "typelisp.hydrated-stdlib" (cast rank : u64))])]
+    [payload : n.NativeEventPayload
+      (match (& fact.kind)
+        [(Library) (n.LibraryLookup (string.copy value))]
+        [(SearchPath)
+          (n.SearchRoot
+            (bind-root! l (& (logical-id l (& id) (& base) value)) value))]
+        [(RawArg)
+          (n.ExternalArgument (n.ExternalCompatibilityArg (string.copy value)))]
+        [(Archive)
+          (n.FileInput
+            (place-file! l (& id) (& base) value (n.StaticArchiveFile)))]
+        [(WindowsResource)
+          (n.ResourceInput
+            (place-file! l (& id) (& base) value (n.ResourceFile)))]
+        ;; No v1 event; see `SourceToolNativeLink.windows-manifest`.
+        [(WindowsManifest) (return unit)])]
+    (ints.push-ref! (&mut l.order) index)
+    (builder.append! (&mut l.events) origin payload)))
+
+;; The rows of one schedule step: the root package's rows, `extern` rows,
+;; dependency rows, command line rows, then runtime archives. A package's rows
+;; are adjacent and take their field order (`native-link-kind-tag`).
+(define (append-class!
+  [l : (&mut Lowering)]
+  [facts : (& nlf.NativeLinkFacts)]
+  [class : i64]) : unit
+  (let
+    [count : i64 (nlf.native-link-facts-len facts)]
+    [first : i64 0]
+    [rank : i64 0]
+    (while (< first count)
+      (let
+        [manifest : String
+          (declaring-manifest (nlf.native-link-facts-ref facts first))]
+        [end : i64 (+ first 1)]
+        (while (and
+          (not (string.eq (& manifest) ""))
+          (< end count)
+          (string.eq
+            (& (declaring-manifest (nlf.native-link-facts-ref facts end)))
+            (& manifest)))
+          (+= end 1))
+        (when
+          (=
+            class
+            (match (& (array-ref facts.rows.slots first).origin)
+              [(Extern _ _) 1]
+              [(Cli _ _) 3]
+              [(Undeclared) 4]
+              [_
+                (if (string.eq (& manifest) (& facts.root-path))
+                  0
+                  2)]))
+          (for [order (iterator.range 0 6)]
+            (for [i (iterator.range first end)]
+              (when
+                (=
+                  (nlf.native-link-kind-tag
+                    (& (array-ref facts.rows.slots i).kind))
+                  order)
+                (append-row! l facts i rank)
+                (+= rank 1)))))
+        (set! first end)))))
+
+;; The profile's startup inputs, or its remaining ones, in profile order.
+(define (append-profile-inputs!
+  [l : (&mut Lowering)]
+  [profile : (& n.NativeToolchainProfile)]
+  [startup? : bool]) : unit
+  (for [item (& profile.inputs)]
+    (for [file (& profile.files)]
+      (when
+        (and
+          (=
+            startup?
+            (core.same-position? (& item.position) (& (n.StartupInput))))
+          (string.eq (& file.id) (& item.file-id)))
+        (let
+          [row : n.ProfileInput (n.clone-profile-input item)]
+          (builder.append!
+            (&mut l.events)
+            row.provenance
+            (n.ProfileFileInput
+              row.position
+              (n.clone-native-path-ref (& file.path))
+              row.as-needed)))
+        (break)))))
+
+(define (append-group!
+  [l : (&mut Lowering)]
+  [index : i64]
+  [payload : n.NativeEventPayload]) : unit
+  (builder.append!
+    (&mut l.events)
+    (n.ArtifactOrigin "typelisp.build" "link-group" (cast index : u64))
+    payload))
+
+;: The validated manifest of one link and the host directories of its roots.
+;: `facts` are the link's rows, which the caller has checked with
+;: `link-fault`; a static archive leaves its rows to its consumers.
+(define (lower
+  [facts : (& nlf.NativeLinkFacts)]
+  [profile : n.NativeToolchainProfile]
+  [output : n.NativeOutputKind]
+  ;; The program object's host path, or an archive's member names.
+  [objects : (& (__tl_dyn-array String))]) : ResultLowered
+  (let
+    [limits : core.NativeLinkLimits (lower-limits)]
+    [link? : bool
+      (match (& output)
+        [(n.StaticArchive) false]
+        [_ true])]
+    [count : i64 (array-length objects)]
+    [rows : i64 (nlf.native-link-facts-len facts)]
+    [windows? : bool (= (core.target-index (& profile.target)) 1)]
+    [group? : bool (and (> rows 0) (not windows?))]
+    (when (> count max-members) (return (Err "more than 8192 archive members")))
+    (when
+      (> rows max-rows)
+      (return (Err "a native link takes at most 2048 inputs")))
+    (let
+      [l : Lowering
+        (Lowering
+          windows?
+          (directory windows? (& facts.root-path))
+          (builder.event-builder
+            (+ count rows (array-length profile.inputs) 18))
+          (bindings.new)
+          (ints.new))]
+      (when link? (append-profile-inputs! (&mut l) (& profile) true))
+      (for [i (iterator.range 0 count)]
+        (let
+          [path (& (array-ref objects i))]
+          [file : n.NativePathRef
+            (place-file!
+              (&mut l)
+              "object"
+              (& (directory windows? path))
+              path
+              (n.ObjectFile))]
+          (builder.append!
+            (&mut l.events)
+            (n.ArtifactOrigin "typelisp.build" "native-object" (cast i : u64))
+            (n.FileInput file))))
+      (when
+        link?
+        ;; One group holds every row and the runtime archives, which may all
+        ;; need each other.
+        (when group? (append-group! (&mut l) 0 (n.BeginGroup (cast 1 : u64))))
+        (for [class (iterator.range 0 5)]
+          (append-class! (&mut l) facts class))
+        (when group? (append-group! (&mut l) 1 (n.EndGroup (cast 1 : u64))))
+        (append-profile-inputs! (&mut l) (& profile) false))
+      (builder.append-controls-with-section-gc!
+        (&mut l.events)
+        (& profile)
+        (& output)
+        (if link?
+          (n.CollectUnusedSections)
+          (n.KeepAllSections))
+        (builder.ExplicitSectionGcOrigin
+          (n.CompilerRuntimeOrigin "typelisp.build.section-gc" (cast 0 : u64)))
+        (& limits))
+      (let
+        [logical : (__tl_dyn-array n.LogicalRoot)
+          (__tl_make-array n.LogicalRoot l.roots.len)]
+        [roots : (__tl_dyn-array n.NativeRootBinding)
+          (__tl_make-array n.NativeRootBinding l.roots.len)]
+        (for [i (iterator.range 0 l.roots.len)]
+          (set!
+            (array-ref roots i)
+            (replace! (array-ref l.roots.slots i) (n.NativeRootBinding "" "")))
+          (set!
+            (array-ref logical i)
+            (n.LogicalRoot
+              (string.copy (& (array-ref roots i).root-id))
+              (n.UnspecifiedContent))))
+        (let
+          [manifest : n.NativeLinkManifest
+            (match (builder.finish-with-profile-binding
+              l.events
+              (& profile)
+              output
+              "typelisp.build"
+              logical
+              (if (and
+                link?
+                (nlf.native-link-has? facts (nlf.NativeLinkKind.RawArg)))
+                (n.ExplicitExternalCompatibility)
+                (n.HermeticInputs))
+              (& limits)
+              (profiles.reserved-profile-identity (& profile.id)))
+              [(builder.BuiltManifest manifest) manifest]
+              [(builder.BuildRejected why)
+                (return (Err (str_cat.str-cat "native link manifest: " why)))])]
+          ;; Consumers get what the bytes say.
+          [decoded : n.NativeLinkManifest
+            (match (match (records.encode-manifest-record
+              (& manifest)
+              (& limits.wire))
+              [(codec.NativeBytes data)
+                (record_codec.decode-manifest-record (& data) (& limits.wire))]
+              [(codec.NativeEncodeFailed why)
+                (record_codec.NativeManifestFailed why)])
+              [(record_codec.NativeManifest value) value]
+              [(record_codec.NativeManifestFailed _)
+                (return (Err "native link manifest has no canonical encoding"))])]
+          [input (n.NativeLinkSemanticInput decoded profile)]
+          [checked : core.NativeLinkValidation
+            (core.validate-into!
+              (& input)
+              (& limits)
+              (codec.TrustReservedProfile))]
+          (if checked.ok
+            (Ok (Lowered input roots l.order))
+            (Err
+              (str_cat.str-cat
+                "native link manifest: "
+                (& (array-ref checked.diagnostics 0).field)
+                ": "
+                (& (array-ref checked.diagnostics 0).detail)))))))))
+
+(defenum ResultRows
+  (:must-use)
+  (Ok nlf.NativeLinkFacts)
+  (Err String))
+
+;: The rows of a link whose object the caller holds, in the order of their
+;: manifest events and without the repeats that link once.
+(define (link-rows [facts : (& nlf.NativeLinkFacts)] [windows? : bool]) : ResultRows
+  (let
+    [why : String (link-fault facts windows?)]
+    (unless (string.eq (& why) "") (return (Err why)))
+    (match (lower
+      facts
+      (profiles.native-inputs-profile windows?)
+      (n.FreestandingStaticExecutable)
+      (& (__tl_make-array String 0)))
+      [(Ok lowered) (Ok (nlf.native-link-linked facts (& lowered.order)))]
+      [(Err why) (Err (str_cat.str-cat "Error: cannot link: " why))])))

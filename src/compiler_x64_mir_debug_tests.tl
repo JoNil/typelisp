@@ -15,6 +15,7 @@
 (import compiler_x64_mir_debug as mir_dbg)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_print as mir_print)
 (import linker_coff_object_reader as cor)
 (import linker_elf_object_reader as elf_reader)
 (import stdlib.byte_buf as buf)
@@ -102,6 +103,8 @@ entry_fn:
     .macro .tl_dwarf_member type, offset, name
     .endm
     .macro .tl_dwarf_home
+    .endm
+    .macro .tl_dwarf_home_end
     .endm
     .tl_dwarf_unit 2
     .tl_dwarf_type 36, 8, 5, \"i64\"
@@ -444,42 +447,77 @@ f2:
   (files names.Vec)
   (rows line_rows.Vec))
 
-;; Decode a DWARF 3 `.debug_line` program with the standard opcodes the
-;; assembler writes; `files` holds the file names by index (0 unused).
+;; Decode a `.debug_line` program with the standard opcodes the assembler
+;; writes: DWARF 3, or DWARF 5 for a unit with subprograms. `files` holds the
+;; file names by index; DWARF 3 has no file 0.
 (define (decode-line-rows [obj : (& str)] [view : (& ElfView)]) : LineTable
   (let
     [section : i64 (elf-section obj view ".debug_line")]
     [base : i64 (elf-section-offset view section)]
     [end : i64 (+ base (+ 4 (layout.compiler-object-layout-u32-at obj base)))]
-    [opcode-base : i64 (layout.compiler-object-layout-u8-at obj (+ base 14))]
-    [at : i64 (+ base (+ 14 opcode-base))]
+    [version : i64 (layout.compiler-object-layout-u16-at obj (+ base 4))]
+    ;; DWARF 5 puts the address and segment selector sizes before the header
+    ;; length, and an operation count behind the minimum instruction length.
+    [length-at : i64
+      (+
+        base
+        (if (= version 5)
+          8
+          6))]
+    [opcode-base-at : i64
+      (+
+        length-at
+        (if (= version 5)
+          9
+          8))]
+    [at : i64
+      (+
+        opcode-base-at
+        (layout.compiler-object-layout-u8-at obj opcode-base-at))]
     [files : names.Vec (names.new)]
     [rows : line_rows.Vec (line_rows.new)]
     [address : i64 0]
     [file : i64 1]
     [line : i64 1]
     [col : i64 0]
-    (test.assert-i64-eq
-      (layout.compiler-object-layout-u16-at obj (+ base 4))
-      3
-      "line table is DWARF 3")
-    (names.push-ref! (&mut files) "")
-    ;; include_directories, then file_names (name, directory, time, size).
-    (while (!= (layout.compiler-object-layout-u8-at obj at) 0)
-      (+= at (+ 1 (string.string-length (& (c-string obj at))))))
-    (+= at 1)
-    (while (!= (layout.compiler-object-layout-u8-at obj at) 0)
-      (let
-        [name (c-string obj at)]
-        (+= at (+ 1 (string.string-length (& name))))
-        (names.push-ref! (&mut files) name)
-        (uleb obj (&mut at))
-        (uleb obj (&mut at))
-        (uleb obj (&mut at))
-        unit))
+    (if (= version 5)
+      ;; One directory, then the files, each a DW_LNCT_path / DW_FORM_string.
+      (for [table (iterator.range 0 2)]
+        (test.assert-i64-eq
+          (layout.compiler-object-layout-u16-at obj at)
+          0x0101
+          "one path per line table entry")
+        (test.assert-i64-eq
+          (layout.compiler-object-layout-u8-at obj (+ at 2))
+          8
+          "inline line table paths")
+        (+= at 3)
+        (let
+          [count : i64 (uleb obj (&mut at))]
+          (for [_ (iterator.range 0 count)]
+            (let
+              [name (c-string obj at)]
+              (+= at (+ 1 (string.string-length (& name))))
+              (when (= table 1) (names.push-ref! (&mut files) name))))))
+      (begin
+        (test.assert-i64-eq version 3 "line table is DWARF 3")
+        (names.push-ref! (&mut files) "")
+        ;; include_directories, then file_names (name, directory, time, size).
+        (while (!= (layout.compiler-object-layout-u8-at obj at) 0)
+          (+= at (+ 1 (string.string-length (& (c-string obj at))))))
+        (+= at 1)
+        (while (!= (layout.compiler-object-layout-u8-at obj at) 0)
+          (let
+            [name (c-string obj at)]
+            (+= at (+ 1 (string.string-length (& name))))
+            (names.push-ref! (&mut files) name)
+            (uleb obj (&mut at))
+            (uleb obj (&mut at))
+            (uleb obj (&mut at))
+            unit))))
     (set!
       at
-      (+ base (+ 10 (layout.compiler-object-layout-u32-at obj (+ base 6)))))
+      (+ (+ length-at 4) (layout.compiler-object-layout-u32-at obj length-at)))
     (while (< at end)
       (let
         [op (layout.compiler-object-layout-u8-at obj at)]
@@ -556,7 +594,7 @@ f2:
     (when (string.is-string-prefix-at f prefix 0) (return true)))
   false)
 
-;; MIR and legacy objects of the same optimized program describe each MIR function
+;; MIR and legacy objects of the same program describe each MIR function
 ;; alike: the same backtrace-map row, every legacy line row (function, file,
 ;; line, column) and no row outside the function's legacy source files. MIR
 ;; may hold more rows: legacy fuses a compare into its branch terminator and
@@ -578,7 +616,7 @@ f2:
     (test.assert-owned-string-eq
       mir-rows
       legacy-rows
-      "Optimized MIR backtrace-map rows must match legacy")
+      "MIR backtrace-map rows must match legacy")
     (for [name fns]
       (let
         [prefix (str_cat.str-cat (string.copy name) " ")]
@@ -1034,6 +1072,12 @@ f2:
                 [obj
                   (unwrap-object
                     (mir_obj.mir-object-unit-assemble (& mir-out) false))]
+                (when
+                  unoptimized?
+                  (test.assert-i64-eq
+                    mir-out.fn-fallbacks.len
+                    0
+                    "every -O0 function lowers through MIR"))
                 (for [k (iterator.range 0 mir-out.fn-units.len)]
                   (names.push-ref!
                     (&mut mir-fns)
@@ -1115,45 +1159,43 @@ f2:
                       (test.assert-true
                         (> mir-out.debug.dwarf-members.len 0)
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
-                ;; Optimized debug functions run on MIR, each with its own
+                ;; Debug functions run on MIR, each with its own
                 ;; record (Win64 <=4-word C-entry leaf stubs and synthetic
                 ;; COMDAT abort jump thunks carry none, as in legacy).
-                (unless
-                  unoptimized?
-                  (let
-                    [expected-dbg : i64 0]
-                    (for [k (iterator.range 0 mir-out.fn-units.len)]
-                      (let
-                        [fu (& (array-ref mir-out.fn-units.slots k))]
-                        (unless
-                          (or
-                            (string.is-string-prefix-at
-                              (& fu.symbol)
-                              "tl_abort_thunk."
-                              0)
-                            (and
-                              coff?
-                              (< fu.seh-push-count 0)
-                              (= fu.instr-len 2)
-                              (=
-                                (cast
-                                  (array-ref
-                                    mir-out.fn-instrs.slots
-                                    fu.instr-start).op
-                                  : i64)
-                                mir_obj.mir-op-lea-sym)
-                              (=
-                                (cast
-                                  (array-ref
-                                    mir-out.fn-instrs.slots
-                                    (+ fu.instr-start 1)).op
-                                  : i64)
-                                mir_obj.mir-op-jmp-sym)))
-                          (+= expected-dbg 1))))
-                    (test.assert-i64-eq
-                      mir-out.debug.fns.len
-                      expected-dbg
-                      "every optimized debug MIR function carries a debug record")))
+                (let
+                  [expected-dbg : i64 0]
+                  (for [k (iterator.range 0 mir-out.fn-units.len)]
+                    (let
+                      [fu (& (array-ref mir-out.fn-units.slots k))]
+                      (unless
+                        (or
+                          (string.is-string-prefix-at
+                            (& fu.symbol)
+                            "tl_abort_thunk."
+                            0)
+                          (and
+                            coff?
+                            (< fu.seh-push-count 0)
+                            (= fu.instr-len 2)
+                            (=
+                              (cast
+                                (array-ref
+                                  mir-out.fn-instrs.slots
+                                  fu.instr-start).op
+                                : i64)
+                              mir_obj.mir-op-lea-sym)
+                            (=
+                              (cast
+                                (array-ref
+                                  mir-out.fn-instrs.slots
+                                  (+ fu.instr-start 1)).op
+                                : i64)
+                              mir_obj.mir-op-jmp-sym)))
+                        (+= expected-dbg 1))))
+                  (test.assert-i64-eq
+                    mir-out.debug.fns.len
+                    expected-dbg
+                    "every debug MIR function carries a debug record"))
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))
                 obj.bytes))]
@@ -1223,32 +1265,24 @@ f2:
                   (lower.compiler-lower-state-arenas owner))
                 obj.bytes))]
           [(Err _) (io.panic "lower failed in legacy debug parity test")])]
-      ;; -O0 emits every function through legacy text: whole-object byte
-      ;; parity. Optimized code lowers functions through MIR, whose code differs from
-      ;; legacy, so each MIR function's debug metadata is compared instead
-      ;; (`assert-debug-facts-equivalent!`), and on ELF one FDE must cover
-      ;; exactly its code.
+      ;; MIR code differs from legacy, so each MIR function's debug metadata is
+      ;; compared instead of its bytes (`assert-debug-facts-equivalent!`), and
+      ;; on ELF one FDE must cover exactly its code.
       (test.assert-i64-eq mir-fns.len mir-count "functions lowered through MIR")
-      (if unoptimized?
-        (test.assert-true
-          (string.eq (& direct-bytes) (& legacy-bytes))
-          "End-to-end debug object must match legacy text assembly byte-for-byte")
-        (let
-          [direct-facts : DebugFacts
-            (if coff?
-              (coff-debug-facts (& direct-bytes) (& mir-fns))
-              (elf-debug-facts (& direct-bytes) (& mir-fns)))]
-          [legacy-facts : DebugFacts
-            (if coff?
-              (coff-debug-facts (& legacy-bytes) (& mir-fns))
-              (elf-debug-facts (& legacy-bytes) (& mir-fns)))]
-          (assert-debug-facts-equivalent!
-            (&mut direct-facts)
-            (&mut legacy-facts)
-            (& mir-fns))
-          (unless
-            coff?
-            (elf-check-fn-frames! (& direct-bytes) (& mir-fns) late)))))))
+      (let
+        [direct-facts : DebugFacts
+          (if coff?
+            (coff-debug-facts (& direct-bytes) (& mir-fns))
+            (elf-debug-facts (& direct-bytes) (& mir-fns)))]
+        [legacy-facts : DebugFacts
+          (if coff?
+            (coff-debug-facts (& legacy-bytes) (& mir-fns))
+            (elf-debug-facts (& legacy-bytes) (& mir-fns)))]
+        (assert-debug-facts-equivalent!
+          (&mut direct-facts)
+          (&mut legacy-facts)
+          (& mir-fns))
+        (unless coff? (elf-check-fn-frames! (& direct-bytes) (& mir-fns) late))))))
 
 (test
   mir-debug-end-to-end-linux-and-windows-parity
@@ -1274,6 +1308,27 @@ f2:
   (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
 (define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
 (define (main) : i64 (caller 3))
+"]
+    ;; -O0 keeps the lines of code MIR would move or share: a constant whose
+    ;; only code is at its use, and equal ends of two branches.
+    [line-src
+      "(defstruct Pair
+  (left i64)
+  (right i64))
+(define (note [x : i64] [y : i64] [z : i64]) : i64
+  (+ x (+ y z)))
+(define (last [p : Pair]) : i64
+  p.right)
+(define (choose [x : i64] [y : i64]) : i64
+  (if (> x y)
+    7
+    (if (= x y)
+      (note
+        x y 5)
+      (note
+        x y 5))))
+(define (main) : i64
+  (+ (choose 3 4) (last (Pair 1 2))))
 "]
     ;; -O1: all functions including `shifted` (and its COFF COMDAT abort jump
     ;; thunk `tl_abort_thunk.s.at`) lower through MIR; `checked` ends in a
@@ -1334,13 +1389,37 @@ f2:
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       0
-      0
+      2
       "")
     (emit-debug-source-parity!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       0
+      2
+      "")
+    (emit-debug-source-parity!
+      (& o1-src)
+      (be_state.CompilerBackendTarget.Linux)
       0
+      30
+      "")
+    (emit-debug-source-parity!
+      (& o1-src)
+      (be_state.CompilerBackendTarget.Windows)
+      0
+      45
+      "")
+    (emit-debug-source-parity!
+      (& line-src)
+      (be_state.CompilerBackendTarget.Linux)
+      0
+      4
+      "")
+    (emit-debug-source-parity!
+      (& line-src)
+      (be_state.CompilerBackendTarget.Windows)
+      0
+      4
       "")
     (emit-debug-source-parity!
       (& o1-src)
@@ -1368,6 +1447,416 @@ f2:
       "_tl_pick=1")))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
+;; `source` compiled for Linux at -O0 with debug info: the printed MIR unit,
+;; which must assemble to the bytes of the direct object, or the legacy text.
+;; `fallbacks` gets one entry per function the MIR unit left to legacy text.
+(define (o0-debug-asm
+  [source : (& str)]
+  [mode : be_state.CompilerBackendMode]
+  [mir? : bool]
+  [fallbacks : (&mut names.Vec)]) : String
+  (let
+    [target (be_state.CompilerBackendTarget.Linux)]
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request
+        (backend.compiler-backend-lower-mode-for-target target mode))]
+    (set! request.executable true)
+    (set! request.debug-info true)
+    (match (lower.lower-compiler-source-with-request
+      "debug_homes.tl"
+      (string.copy source)
+      (& request))
+      [(Err _) (io.panic "lower failed in the parameter home test")]
+      [(Ok prog spans owner)
+        (let
+          [pools (ast.ast-node-pool-reader-context-current)]
+          [ps (profile_state.compiler-profile-state-new)]
+          [bs
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-opt-level! bs 0)
+          (be_state.compiler-backend-state-set-debug-formals!
+            bs
+            (lower.compiler-lower-state-debug-formals owner)
+            (be_state.CompilerBackendDebugTypes.Graph
+              (lower.compiler-lower-state-debug-type-graph owner)))
+          (let
+            [text : String
+              (if mir?
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  bs
+                  pools
+                  prog
+                  target
+                  mode
+                  spans
+                  true
+                  false
+                  ps)
+                  [(Err _) (io.panic "mir emit failed")]
+                  [(Ok u)
+                    (let
+                      [obj
+                        (unwrap-object
+                          (mir_obj.mir-object-unit-assemble (& u) false))]
+                      (match (mir_print.mir-object-unit-verify-print-parity
+                        (& u)
+                        false
+                        (& obj.bytes))
+                        [(Ok _) unit]
+                        [(Err reason) (io.panic reason)])
+                      (for [i (iterator.range 0 u.fn-fallbacks.len)]
+                        (names.push-ref!
+                          fallbacks
+                          (string.copy
+                            (& (array-ref u.fn-fallbacks.slots i).symbol))))
+                      (mir_print.mir-object-unit-print-asm (& u)))])
+                (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                  bs
+                  pools
+                  prog
+                  target
+                  mode
+                  spans
+                  true
+                  false
+                  ps)
+                  [(Ok text) text]
+                  [(Err _) (io.panic "legacy emit failed")]))]
+            (lower.compiler-lower-arena-state-release!
+              (lower.compiler-lower-state-arenas owner))
+            text))])))
+
+;; The text of DWARF5 subprogram `name`, up to its `.cfi_endproc`.
+(define (dwarf-fn-text [text : (& str)] [name : (& str)]) : String
+  (let
+    [quoted (str_cat.str-cat ", \"" (string.copy name) "\"\n")]
+    [n : i64 (string.string-length text)]
+    [at : i64 0]
+    (while (< at n)
+      (let
+        [end : i64 at]
+        (while (and (< end n) (!= (string.string-ref text end) '\n'))
+          (+= end 1))
+        (let
+          [line (string.substring text at (- (+ end 1) at))]
+          (when
+            (and
+              (string.contains (& line) ".tl_dwarf_function ")
+              (string.contains (& line) (& quoted)))
+            (let
+              [stop : i64 end]
+              (while (not (string.is-string-prefix-at text ".cfi_endproc" stop))
+                (+= stop 1))
+              (return (string.substring text at (- stop at))))))
+        (set! at (+ end 1))))
+    (io.panic (str_cat.str-cat "no DWARF subprogram " (string.copy name)))))
+
+(defstruct Formal
+  (type i64)
+  (first i64)
+  (second i64)
+  (indirect i64)
+  (name String))
+
+(import (vector.vector Formal core) as formals)
+
+;; The `.tl_dwarf_parameter` rows of a `dwarf-fn-text`.
+(define (dwarf-formals [text : (& str)]) : formals.Vec
+  (let
+    [out : formals.Vec (formals.new)]
+    [word ".tl_dwarf_parameter "]
+    (for [at (iterator.range 0 (string.string-length text))]
+      (when
+        (string.is-string-prefix-at text (& word) at)
+        (let
+          [v : (Array i64 4) (array 0 0 0 0)]
+          [p : i64 (+ at (string.string-length (& word)))]
+          (for [k (iterator.range 0 4)]
+            (let
+              [sign : i64
+                (if (= (string.string-ref text p) '-')
+                  -1
+                  1)]
+              (when (< sign 0) (+= p 1))
+              (while (!= (string.string-ref text p) ',')
+                (set!
+                  (array-ref v k)
+                  (+
+                    (* (array-ref v k) 10)
+                    (- (cast (string.string-ref text p) : i64) 48)))
+                (+= p 1))
+              (set! (array-ref v k) (* (array-ref v k) sign))
+              (+= p 2)))
+          (let
+            [end : i64 (+ p 1)]
+            (while (!= (string.string-ref text end) '"')
+              (+= end 1))
+            (formals.push-ref!
+              (&mut out)
+              (Formal
+                (array-ref v 0)
+                (array-ref v 1)
+                (array-ref v 2)
+                (array-ref v 3)
+                (string.substring text (+ p 1) (- end (+ p 1)))))))))
+    out))
+
+(define (count-text [text : (& str)] [part : (& str)]) : i64
+  (let
+    [n : i64 0]
+    (for [at (iterator.range 0 (string.string-length text))]
+      (when (string.is-string-prefix-at text part at) (+= n 1)))
+    n))
+
+;; The moves in `text` that store to `place`.
+(define (count-stores [text : (& str)] [place : (& str)]) : i64
+  (let
+    [n : i64 0]
+    [line : i64 0]
+    [suffix (str_cat.str-cat ", " (string.copy place) "\n")]
+    (for [at (iterator.range 0 (string.string-length text))]
+      (when
+        (and
+          (string.is-string-prefix-at text "    mov" line)
+          (string.is-string-prefix-at text (& suffix) at))
+        (+= n 1))
+      (when (= (string.string-ref text at) '\n') (set! line (+ at 1))))
+    n))
+
+;; MIR stores the home word at %rbp + `offset` once, ahead of the home row
+;; that validates it, and never after.
+(define (assert-home-word! [fn-text : (& str)] [offset : i64]) : unit
+  (let
+    [mark : String "    .tl_dwarf_home\n"]
+    [home : i64 0]
+    [frame-word : String "    subq $"]
+    [depth : i64 0]
+    (while (not (string.is-string-prefix-at fn-text (& mark) home))
+      (+= home 1))
+    (let
+      [entry (string.substring fn-text 0 home)]
+      [body
+        (string.substring fn-text home (- (string.string-length fn-text) home))]
+      ;; The first push saves %rbp itself.
+      (set! depth (* 8 (- (count-text (& entry) "    pushq ") 1)))
+      (for [at (iterator.range 0 home)]
+        (when
+          (string.is-string-prefix-at (& entry) (& frame-word) at)
+          (let
+            [p : i64 (+ at (string.string-length (& frame-word)))]
+            [size : i64 0]
+            (while (!= (string.string-ref (& entry) p) ',')
+              (set!
+                size
+                (+
+                  (* size 10)
+                  (- (cast (string.string-ref (& entry) p) : i64) 48)))
+              (+= p 1))
+            (+= depth size))))
+      (test.assert-true
+        (>= (+ offset depth) 0)
+        "a home lies above %rsp, where no call reaches")
+      (let
+        [place (str_cat.str-cat (string.int->string (+ offset depth)) "(%rsp)")]
+        (test.assert-i64-eq
+          (count-stores (& entry) (& place))
+          1
+          (str_cat.str-cat
+            "stores before the home row to "
+            (string.copy (& place))))
+        (test.assert-i64-eq
+          (count-stores (& body) (& place))
+          0
+          (str_cat.str-cat "stores after the home row to " place))))))
+
+;; Formals of `name` in both routes: the same types, names, indirection and
+;; located words, and in MIR `shape`: per formal `v` (value in one word), `g`
+;; (two words), `i` (address of the value), `-` (no location), `h` (hidden).
+(define (assert-formals!
+  [mir : (& str)]
+  [legacy : (& str)]
+  [name : (& str)]
+  [shape : (& str)]) : unit
+  (let
+    [text (dwarf-fn-text mir name)]
+    [got (dwarf-formals (& text))]
+    [want (dwarf-formals (& (dwarf-fn-text legacy name)))]
+    [seen : String ""]
+    (test.assert-i64-eq got.len want.len "formal count")
+    (for [i (iterator.range 0 got.len)]
+      (let
+        [g (& (array-ref got.slots i))]
+        [w (& (array-ref want.slots i))]
+        [label
+          (str_cat.str-cat (string.copy name) " " (string.copy (& g.name)))]
+        (test.assert-true
+          (string.eq (& g.name) (& w.name))
+          (string.copy (& label)))
+        (test.assert-i64-eq g.type w.type (string.copy (& label)))
+        (test.assert-i64-eq g.indirect w.indirect (string.copy (& label)))
+        (test.assert-true
+          (= (= g.first 0) (= w.first 0))
+          (string.copy (& label)))
+        (test.assert-true (= (= g.second 0) (= w.second 0)) label)
+        (when (!= g.first 0) (assert-home-word! (& text) g.first))
+        (when (!= g.second 0) (assert-home-word! (& text) g.second))
+        (set!
+          seen
+          (str_cat.str-cat
+            seen
+            (cond
+              [(= g.type -1) "h"]
+              [(= g.first 0) "-"]
+              [(= g.indirect 1) "i"]
+              [(!= g.second 0) "g"]
+              [else "v"])))))
+    (test.assert-owned-string-eq seen (string.copy shape) (string.copy name))
+    ;; Homes end with the `add` of every epilogue.
+    (when
+      (or
+        (string.contains shape "v")
+        (string.contains shape "g")
+        (string.contains shape "i"))
+      (let
+        [frees : i64 (count-text (& text) ", %rsp\n    .tl_dwarf_home_end\n")]
+        [exits : i64 (count-text (& text) "    popq %rbp\n")]
+        (test.assert-true (> exits 0) (string.copy name))
+        (test.assert-i64-eq
+          frees
+          exits
+          (str_cat.str-cat
+            "epilogues that end the homes of "
+            (string.copy name)))
+        (test.assert-i64-eq
+          (count-text (& text) ".tl_dwarf_home_end\n")
+          exits
+          (string.copy name))))))
+
+;; Every home shape. Expected: a formal the body writes or takes the address
+;; of, and one of a type no debugger reads, has no location.
+(test
+  mir-debug-o0-parameter-homes
+  (let
+    [src
+      "(defstruct Pair
+  (left i64)
+  (right i64))
+(defstruct Node
+  (value i64)
+  (next (Ptr Node)))
+(defstruct Wide
+  (a i64)
+  (b i64)
+  (c i64))
+(define (shapes [n : i64] [small : i8] [node : (& Node)] [pair : Pair] [wide : Wide]) : i64
+  (+ n (cast small : i64) node.value pair.right wide.c))
+(define (stacked
+  [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [tail : Pair]) : i64
+  (+ (- a b) (- c d) (- e f) (- g tail.left)))
+(define (bump [p : (&mut i64)]) : unit
+  (set! (deref p) (+ (deref p) 1)))
+(define (exits [a : i64] [b : i64]) : i64
+  (when (> a b) (return (- a b)))
+  (when (= a b) (return 0))
+  (/ a b))
+(define (unstable [kept : i64] [written : i64] [taken : i64]) : i64
+  (set! written (+ written kept))
+  (bump (&mut taken))
+  (+ written taken))
+(define (widen [seed : i64]) : Wide
+  (Wide seed (+ seed 1) (+ seed 2)))
+(define (count [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64
+  (if (= n 0) (+ a f) (count (- n 1) b c d e f a)))
+(define (main) : i64
+  (let
+    [leaf (Node 7 (unsafe (int->ptr (cast 0 : u64) : (Ptr Node))))]
+    [w (widen 3)]
+    [base : i64 2]
+    [add : (-> i64 i64) (lambda ([delta : i64]) : i64 (+ base delta))]
+    (+
+      (shapes 1 (cast 2 : i8) (& leaf) (Pair 10 25) w)
+      (stacked 1 2 3 4 5 6 7 (Pair 8 9))
+      (unstable 1 2 3)
+      (exits 1 2)
+      (count 3 1 2 3 4 5 6)
+      (add 4))))
+"]
+    [fallbacks : names.Vec (names.new)]
+    [mir
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Scalar)
+        true
+        (&mut fallbacks))]
+    [legacy
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Scalar)
+        false
+        (&mut fallbacks))]
+    (test.assert-i64-eq fallbacks.len 0 "no function falls back to text")
+    (assert-formals! (& mir) (& legacy) "shapes" "vvvgi")
+    (assert-formals! (& mir) (& legacy) "stacked" "vvvvvvvg")
+    (assert-formals! (& mir) (& legacy) "bump" "-")
+    (assert-formals! (& mir) (& legacy) "exits" "vv")
+    (assert-formals! (& mir) (& legacy) "unstable" "v--")
+    (assert-formals! (& mir) (& legacy) "widen" "hv")
+    (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
+    (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
+
+;; -O0 `foreach` still goes through legacy text: one object describes both.
+(test
+  mir-debug-o0-unit-mixes-mir-and-text
+  (let
+    [src
+      "(define (scale
+  [xs : (& a (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]
+  [k : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (let
+      [x : i64 (array-ref xs i)]
+      (set! (array-ref out i) (if (> x k) (+ x k) (- x k))))))
+(define (plain [a : i64] [b : i64]) : i64
+  (+ (* a 3) b))
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+    [ys : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+    (scale (& xs) (&mut ys) 9 2)
+    (plain (array-ref ys 8) 5)))
+"]
+    [fallbacks : names.Vec (names.new)]
+    [mir
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Sse2)
+        true
+        (&mut fallbacks))]
+    [legacy
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Sse2)
+        false
+        (&mut fallbacks))]
+    (test.assert-i64-eq fallbacks.len 1 "only the kernel falls back")
+    (test.assert-true
+      (string.contains (& (names.get (& fallbacks) 0 "")) "scale")
+      "the kernel falls back")
+    (assert-formals! (& mir) (& legacy) "plain" "vv")
+    (test.assert-true
+      (string.eq
+        (& (dwarf-fn-text (& mir) "scale"))
+        (& (dwarf-fn-text (& legacy) "scale")))
+      "the fallback keeps its legacy subprogram")
+    (test.assert-i64-eq
+      (count-text (& mir) ".tl_dwarf_function ")
+      (count-text (& legacy) ".tl_dwarf_function ")
+      "each function has one subprogram")))
+
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64
   (bit-or (shl file 40) (bit-or (shl line 16) col)))
 
@@ -1424,7 +1913,7 @@ f2:
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0))))
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0 0 "" 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -1599,7 +2088,7 @@ f:
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -1697,6 +2186,98 @@ f:
           "MIR "
           (string.copy name)
           " across ret tails, re-framed blocks, a tail call and a noreturn end must match reference assembly")))))
+
+;; `f` (a.tl:7:3) on Linux with an empty body: the epilogue follows the
+;; prologue, with or without a saved %rbx, and ends in `ret` or a tail call.
+(define (empty-body-unit [saved? : bool] [tail? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [dbg-sink (mir_obj.mir-data-sink-debug sink)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [g : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "g")]
+    [rbp : i64 abi.compiler-reg-id-rbp]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    (mir_dbg.mir-debug-sink-push-file! dbg-sink "a.tl")
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) (packed-loc 1 7 3))
+    (push-rr! (&mut b) mir_obj.mir-op-push-r 0 0 rbp)
+    (push-rr! (&mut b) mir_obj.mir-op-mov-rr 0 rbp abi.compiler-reg-id-rsp)
+    (when
+      saved?
+      (push-rr! (&mut b) mir_obj.mir-op-push-r 0 0 rbx)
+      (push-rr! (&mut b) mir_obj.mir-op-pop-r 0 rbx 0))
+    (push-rr! (&mut b) mir_obj.mir-op-pop-r 0 rbp 0)
+    (if tail?
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-jmp-sym
+        8
+        0
+        0
+        0
+        0
+        0
+        0
+        g)
+      (push-rr! (&mut b) mir_obj.mir-op-ret 0 0 0))
+    (set!
+      b.debug-fn
+      (mir_dbg.mir-debug-sink-push-fn!
+        dbg-sink
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-debug-linux-empty-body-frame
+  ;; The entry CFA is back at the exit even with no instruction in between.
+  (for [k (iterator.range 0 4)]
+    (let
+      [saved? : bool (>= k 2)]
+      [tail? : bool (= (% k 2) 1)]
+      [unit-out (empty-body-unit saved? tail?)]
+      [obj
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
+      [ref-asm
+        (str_cat.str-cat
+          ".text
+.globl f
+.type f,@function
+f:
+    .cfi_startproc
+    pushq %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+"
+          (if saved?
+            "    pushq %rbx\n    .cfi_offset %rbx, -24\n    popq %rbx\n"
+            "")
+          "    popq %rbp
+    .cfi_def_cfa_register %rsp
+    .cfi_def_cfa_offset 8
+"
+          (if tail?
+            "    jmp g\n"
+            "    ret\n")
+          "    .cfi_endproc\n    .size f, .-f\n")]
+      [ref
+        (unwrap-object (linux_asm.assemble-linux-x64-object (& ref-asm) false))]
+      [sections : (Array String 2) (array ".text" ".eh_frame")]
+      (for [name (& sections)]
+        (test.assert-owned-string-eq
+          (elf-section-bytes (& obj.bytes) name)
+          (elf-section-bytes (& ref.bytes) name)
+          (str_cat.str-cat
+            "an empty body leaves its frame in "
+            (string.copy name))))
+      (match (mir_print.mir-object-unit-verify-print-parity
+        (& unit-out)
+        false
+        (& obj.bytes))
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)]))))
 
 (define (scalar-exit-frames [restore : (& str)] [resume : (& str)]) : String
   (let
@@ -1813,7 +2394,7 @@ g:
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
-        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0 0 "" 0 0))))
     (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
@@ -1960,3 +2541,60 @@ f:
     (test.assert-true
       (string.eq (& obj.bytes) (& ref.bytes))
       "MIR .cv_loc rows, line table and backtrace row must match reference assembly")))
+
+;; An atomic helper's own definition, inline code at every other level, is an
+;; ordinary function here: a frame, a line for its entry, its operation and its
+;; return, and homes. A pointer to a scalar has no location in any function.
+(test
+  mir-debug-o0-atomic-helpers-are-ordinary-functions
+  (let
+    [src
+      "(import stdlib.runtime)
+(define (main) : i64
+  (unsafe
+    (let
+      [p : (MutPtr i64) (int->ptr (cast 4096 : u64) : (MutPtr i64))]
+      (runtime.atomic-i64-cas-ptr! p 1 2))))
+"]
+    [fallbacks : names.Vec (names.new)]
+    [text
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Scalar)
+        true
+        (&mut fallbacks))]
+    [found : i64 -1]
+    [name "atomic-i64-cas-ptr!"]
+    (test.assert-i64-eq fallbacks.len 0 "every function lowers through MIR")
+    (for [at (iterator.range 0 (string.string-length (& text)))]
+      (when
+        (and
+          (< found 0)
+          (string.is-string-prefix-at (& text) "\ntl_atomic_i64_cas_ptr:\n" at))
+        (set! found (+ at 1))))
+    (test.assert-true (>= found 0) (string.copy (& name)))
+    (let
+      [stop : i64 found]
+      (while (not (string.is-string-prefix-at (& text) ".cfi_endproc" stop))
+        (+= stop 1))
+      (let
+        [body (string.substring (& text) found (- stop found))]
+        [rows (dwarf-formals (& body))]
+        (test.assert-true
+          (string.contains (& body) (& name))
+          "a DWARF5 subprogram")
+        (test.assert-i64-eq rows.len 3 "three formals")
+        (test.assert-i64-eq
+          (array-ref rows.slots 0).first
+          0
+          "a raw pointer to a scalar has no location")
+        (assert-home-word! (& body) (array-ref rows.slots 1).first)
+        (assert-home-word! (& body) (array-ref rows.slots 2).first)
+        (test.assert-i64-eq
+          (count-text (& body) "    .loc ")
+          3
+          "lines for the entry, the operation and the return")
+        (test.assert-i64-eq
+          (count-text (& body) "    lock cmpxchgq ")
+          1
+          "the operation stays inline")))))

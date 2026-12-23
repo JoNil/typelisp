@@ -1,0 +1,3 @@
+# A Vec of consuming iterators, and Debug of a Vec and its IntoIter (#12626).
+c431_vec_of_iterators|all|0,1,2|tests/integration/c431_vec_of_iterators.tl|42|-|-|-|-
+c431_vector_debug|all|0,1,2|tests/integration/c431_vector_debug.tl|42|[[Token { value: 1 }, Token { value: 1 }], []]\nOwner { items: [Token { value: 1 }], rest: [Token { value: 1 }, Token { value: 1 }] }\nPlain { items: [7, 8], rest: [8, 9] }\nPlain { items: [7, 8], rest: [8, 9] }\nPlain { items: [], rest: [] }\n|-|-|-

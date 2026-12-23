@@ -397,7 +397,7 @@ exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config"
 exit 1
 stderr contains another package identity than 'bare@0.1.0 path:vendor/bare'
 test ! -e "{{dir}}/app/target/doc/index.html"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # --no-deps removes the dependency sites an earlier run wrote under

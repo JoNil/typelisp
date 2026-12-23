@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/codegen/native-link-order.cases	stage2-native-link-generated-programs	@corpus	The Linux native-link runner consumes this case file.

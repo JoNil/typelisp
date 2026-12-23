@@ -1,0 +1,628 @@
+# Overlapping foreach loops that evaluate a lane identity, cross-lane or
+# serialized-lane form (#12426). The gang defines their result, so they run as a
+# gang or are rejected, and never run one lane at a time with lane slot 0.
+#
+# Before the loop a[k] = k, x[0] = 0 and x[k] = k - 1, and the range is 16, full
+# gangs in every mode. The exit code is 10 * a[7] + a[1]. The expected values
+# follow from SPEC section 5.15, not from compiler output: a gang of W lanes with
+# base g reads all of its lanes before it stores, lane k observes slot k and count
+# W, and gangs run in order. W is 1, 2, 4 and 8 in scalar, sse2, avx2 and avx512.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file tail_direct.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a (array-ref x i)) (program-index)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 11)
+    (+ (* 10 (- (array-ref a 11) 11)) (array-ref a 10))))
+end-file
+
+file tail_masked.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (program-index))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 11)
+    (+ (* 10 (- (array-ref a 11) 11)) (array-ref a 10))))
+end-file
+
+file apart_same_offset.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a i) (+ (array-ref b (array-ref x i)) (program-index))))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [x (make-array i64 24)] (f (&mut a) (& b) (& x) 16) 7))
+end-file
+
+file apart_uniform_offset.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [base : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a (+ base i)) (+ (array-ref b i) (program-index)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] (f (&mut a) (& b) 2 16) 7))
+end-file
+
+file apart_divide.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (/ (array-ref a i) (+ 1 (program-index))))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] (f (&mut a) (& b) 16) 7))
+end-file
+
+file apart_index.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (+ (array-ref a i) (program-index)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file in_place_shuffle_local.tl
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v : i64 (array-ref a i)] (set! (array-ref a i) (spmd-shuffle v 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref a k) k) (set! k (+ k 1)))
+    (f (&mut a) 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file direct_index.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a (array-ref x i)) (program-index)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_index_let.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (let [p : i64 (program-index)] (+ (array-ref a (array-ref x i)) p)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_index_argument.tl
+(define (add [p : i64] [q : i64]) : i64 (+ p q))
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (add (array-ref a (array-ref x i)) (program-index)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_index_macro.tl
+(defmacro (lane) : Expr `(program-index))
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a (array-ref x i)) (lane)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_count.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a (array-ref x i)) (program-count)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_broadcast.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a (array-ref x i)) (spmd-broadcast (array-ref x i) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_shuffle.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (array-ref a (array-ref x i)) (spmd-shuffle (array-ref x i) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file direct_index_statement_let.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [p : i64 (program-index)] (set! (array-ref a i) (+ (array-ref a (array-ref x i)) p)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_index.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (program-index))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_index_let.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [p : i64 (program-index)] (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) p)) unit))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_index_argument.tl
+(define (big [x : i64]) : i64
+  (let
+    [a : i64 (+ (* x 3) 1)]
+    [b : i64 (- (* x 5) 2)]
+    [c : i64 (+ (* a 7) (* b 11))]
+    [d : i64 (- (* c 13) (* a 5))]
+    [e : i64 (- (+ d (* b 3)) (* c 13))]
+    (- (- (+ x e) (* b 3)) (- 0 (* a 5)))))
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (big (program-index)))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_index_macro.tl
+(defmacro (lane) : Expr `(program-index))
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (lane))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_count.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (program-count))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_broadcast.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (spmd-broadcast (array-ref x i) 0))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file masked_shuffle.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100) (set! (array-ref a (+ i 1)) (+ (array-ref a i) (spmd-shuffle (array-ref x i) 0))) unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file active_store.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100)
+      (foreach-active [l : i64]
+        (let [j : i64 (lane-value i)]
+          (set! (array-ref a (+ j 1)) (+ (array-ref a j) l))))
+      unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file active_beside.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (if (< i 100)
+      (begin
+        (set! (array-ref a (+ i 1)) (+ (array-ref a i) (program-index)))
+        (foreach-active [l : i64]
+          (set! (array-ref a 20) (lane-value (array-ref a i)))))
+      unit)))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file in_place_broadcast.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (spmd-broadcast (array-ref a i) 0))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file in_place_shuffle.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (spmd-shuffle (array-ref a i) 0))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+file two_stores.tl
+(define (run [a : (&mut (Slice i64))] [x : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (program-index))
+      (set! (array-ref a (+ i 1)) 50))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [x (make-array i64 24)] [k : i64 1]
+    (while (< k 24)
+      (set! (array-ref a k) k)
+      (set! (array-ref x k) (- k 1))
+      (set! k (+ k 1)))
+    (run (&mut a) (& x) 16)
+    (% (+ (* 10 (array-ref a 7)) (array-ref a 1)) 251)))
+end-file
+
+# A function of the program is no built-in: a[0] = 42 reaches every element in order.
+file user_length.tl
+(define (array-length [p : (&mut (Slice i64))] [k : i64]) (:cold) : unit
+  (if (> (array-ref p k) 9) (set! (array-ref p (+ k 1)) (array-ref p k)) unit))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (if (< i 100) (array-length a i) unit)))
+(define (main) : i64 (let [a (make-array i64 24)] (set! (array-ref a 0) 42) (f (&mut a) 16) (array-ref a 7)))
+end-file
+
+# A function value the body binds stores in `a`, whatever its name hides.
+file shadow_let.tl
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let
+    [h (lambda ([p : (&mut (Slice i64))]) : i64
+      (begin (set! (array-ref p 0) (+ (array-ref p 0) 1)) (array-ref p 0)))]
+    (foreach ([i : i64 0 n]) (let [array-length h] (set! (array-ref b i) (+ (array-length a) (program-index)))))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] (f (&mut a) (&mut b) 16) (array-ref b 5)))
+end-file
+
+file shadow_match.tl
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let
+    [h (lambda ([p : (&mut (Slice i64))]) : i64
+      (begin (set! (array-ref p 0) (+ (array-ref p 0) 1)) (array-ref p 0)))]
+    (foreach ([i : i64 0 n]) (match h [array-length (set! (array-ref b i) (+ (array-length a) (program-index)))]))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] (f (&mut a) (&mut b) 16) (array-ref b 5)))
+end-file
+
+file shadow_helper.tl
+(define (bump [p : (&mut (Slice i64))]) : i64 (array-ref p 1))
+(define (f [a : (&mut (Slice i64))] [b : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let
+    [h (lambda ([p : (&mut (Slice i64))]) : i64
+      (begin (set! (array-ref p 0) (+ (array-ref p 0) 1)) (array-ref p 0)))]
+    (foreach ([i : i64 0 n]) (let [bump h] (set! (array-ref b i) (+ (bump a) (program-index)))))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] (f (&mut a) (&mut b) 16) (array-ref b 5)))
+end-file
+
+# Lane k of base g stores a[g + k - 1] + k, or + 0 in one-lane gangs.
+#   W = 4: gang 0 stores 0 1 3 5, gang 4 stores 5+0 4+1 5+2 6+3, so a[7] = 9.
+#   W = 8: a[1] = 0 + 1 and a[7] = 6 + 7.
+case c420-gang-direct-index
+source {{work}}/direct_{{each}}.tl
+each index index_let index_argument index_macro
+mode scalar avx2 avx512
+do link-run
+exit scalar=0 avx2=91 avx512=131
+
+# + W instead: one lane counts up to a[7] = 8, a[1] = 2.
+#   W = 4: a[7] = 6 + 4, a[1] = 0 + 4. W = 8: a[7] = 6 + 8, a[1] = 0 + 8.
+case c420-gang-direct-count
+source {{work}}/direct_count.tl
+mode scalar avx2 avx512
+do link-run
+exit scalar=82 avx2=104 avx512=148
+
+# + x[g], the lane 0 element. One lane: a[7] = 0 + 1 + ... + 6.
+#   W = 4: a[7] = 6 + x[4] = 9, a[1] = 0. W = 8: a[7] = 6 + x[0] = 6, a[1] = 0.
+case c420-gang-direct-cross-lane
+source {{work}}/direct_{{each}}.tl
+each broadcast shuffle
+mode scalar avx2 avx512
+do link-run
+exit scalar=210 avx2=90 avx512=60
+
+# SSE2 has no gather plan.
+case c420-gang-direct-sse2-reject
+source {{work}}/direct_{{each}}.tl
+each index index_let index_argument index_macro index_statement_let count broadcast shuffle
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+contains the overlapping read is here
+
+# Lane k of base g stores a[g + k + 1] = a[g + k] + k; element g is the last
+# store of the previous gang.
+#   W = 2: a[2] = 1+1, a[4] = 3+1, a[6] = 5+1, a[7] = a[6]+0 = 6.
+#   W = 4: a[7] = 6 + 2. W = 8: a[7] = 6 + 6. a[1] = 0 everywhere.
+case c420-gang-masked-index
+source {{work}}/masked_{{each}}.tl
+each index index_let index_argument index_macro
+do link-run
+exit scalar=0 sse2=60 avx2=80 avx512=120
+
+# + W instead. W = 2: a[6] = 5+2, a[7] = a[6]+2 = 9, a[1] = 2.
+#   W = 4: a[7] = 6 + 4, a[1] = 4. W = 8: a[7] = 6 + 8, a[1] = 8.
+case c420-gang-masked-count
+source {{work}}/masked_count.tl
+do link-run
+exit scalar=71 sse2=92 avx2=104 avx512=148
+
+# A masked branch takes no cross-lane form.
+case c420-gang-masked-cross-lane-reject
+source {{work}}/masked_{{each}}.tl
+each broadcast shuffle
+do compile
+exit 1
+in stderr
+contains error[E0214]
+
+# Serialized lanes and conflicting accesses beside them run in index order and
+# keep their slots: a[j + 1] = a[j] + slot, so a[7] sums the slots of lanes 0 to 6.
+#   W = 2: 0+1+0+1+0+1+0. W = 4: 0+1+2+3+0+1+2. W = 8: 0+1+...+6. a[1] = 0.
+case c420-gang-serialized-lanes
+source {{work}}/active_{{each}}.tl
+each store beside
+do link-run
+exit scalar=0 sse2=30 avx2=90 avx512=210
+
+# Every lane takes the old lane 0 element: a[7] = a[g], a[1] = a[0], or itself.
+case c420-gang-in-place-broadcast
+source {{work}}/in_place_broadcast.tl
+do link-run
+exit scalar=71 sse2=60 avx2=40 avx512=0
+
+case c420-gang-in-place-shuffle
+source {{work}}/in_place_shuffle.tl
+mode scalar avx2 avx512
+do link-run
+exit scalar=71 avx2=40 avx512=0
+
+case c420-gang-in-place-shuffle-sse2-reject
+source {{work}}/in_place_shuffle.tl
+mode sse2
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+
+# No gang plan keeps these lane slots.
+case c420-gang-unplanned-reject
+source {{work}}/two_stores.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+
+# Range 11 ends in a gang of three lanes from base 8, so index 10 is lane 2. It
+# reads a[9] = 9 before lane 1 stores there: a[10] = 9 + 2. One lane adds 0.
+case c420-gang-tail-direct
+source {{work}}/tail_direct.tl
+mode scalar avx2 avx512
+do link-run
+exit scalar=0 avx2=11 avx512=11
+
+# a[11] = 10 + 2 and a[10] = 9 + 1. In sse2 index 10 starts a gang and reads the
+# 9 + 1 of the previous one: a[11] = 10 + 0.
+# The code is 10 * (a[11] - 11) + a[10].
+case c420-gang-tail-masked
+source {{work}}/tail_masked.tl
+mode sse2 avx2 avx512
+do link-run
+exit sse2=0 avx2=20 avx512=20
+
+# Lanes that only reach their own element do not overlap, so an identity form
+# keeps what main does with the loop.
+case c420-gang-apart-same-offset
+source {{work}}/apart_same_offset.tl
+do link-run
+exit 7
+
+case c420-gang-apart-uniform-offset
+source {{work}}/apart_uniform_offset.tl
+mode scalar sse2
+do link-run
+exit 7
+
+case c420-gang-apart-uniform-offset-reject
+source {{work}}/apart_uniform_offset.tl
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains SPMD foreach does not match a SIMD lowering pattern
+
+case c420-gang-apart-divide
+source {{work}}/apart_divide.tl
+mode scalar sse2
+do link-run
+exit 7
+
+case c420-gang-apart-divide-reject
+source {{work}}/apart_divide.tl
+mode avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains SPMD numeric operation '/' from i64 to i64 is unsupported
+
+# a[i] = 0 + slot: 10 * a[7] + a[1].
+case c420-gang-apart-index
+source {{work}}/apart_index.tl
+do link-run
+exit scalar=0 sse2=11 avx2=31 avx512=71
+
+# A shuffle reaches other lanes' elements through a local too. One lane keeps a[i].
+case c420-gang-shuffle-local-scalar
+source {{work}}/in_place_shuffle_local.tl
+mode scalar
+do link-run
+exit 71
+
+case c420-gang-shuffle-local-reject
+source {{work}}/in_place_shuffle_local.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-gang-shadowed-callee-reject
+source {{work}}/{{each}}.tl
+each shadow_let shadow_match shadow_helper
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains another lane of the SPMD gang may reach the element of this store
+
+# One lane: the sixth call returns 6.
+case c420-gang-shadowed-callee-scalar
+source {{work}}/{{each}}.tl
+each shadow_let shadow_match shadow_helper
+mode scalar
+do link-run
+exit 6
+
+case c420-overlap-user-array-length
+source {{work}}/user_length.tl
+do link-run
+exit 42

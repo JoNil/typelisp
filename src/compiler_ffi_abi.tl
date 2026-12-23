@@ -1901,7 +1901,8 @@
     (FfiAbiSpan from.line from.col to.line to.col)))
 
 ;; The span of parameter PARAM (0-based) of the form at START..END when it is
-;; `(define (NAME PARAM...) ...)`, else of the whole form.
+;; `(define (NAME PARAM...) ...)`, of its return type when it has no such
+;; parameter, else of the whole form.
 (define (ffi-abi-form-span
   [text : (& str)]
   [start : i64]
@@ -1932,13 +1933,22 @@
           (not (ffi-abi-close? (string.string-ref text j))))
           (set! j (ffi-abi-skip-trivia text (ffi-abi-datum-end text j end) end))
           (+= k 1))
+        (when
+          (and (< j end) (ffi-abi-close? (string.string-ref text j)))
+          (set! j (ffi-abi-skip-trivia text (+ j 1) end))
+          (while (and (< j end) (!= (string.string-ref text j) ':'))
+            (set!
+              j
+              (ffi-abi-skip-trivia text (ffi-abi-datum-end text j end) end)))
+          (set! j (ffi-abi-skip-trivia text (+ j 1) end)))
         (if (and (< j end) (not (ffi-abi-close? (string.string-ref text j))))
           (ffi-abi-span-of text j (ffi-abi-datum-end text j end))
           (ffi-abi-span-of text start end)))
       (ffi-abi-span-of text start end))))
 
 ;; Where to report declaration SLOT of the entry file whose text is SOURCE: its
-;; top-level form, or parameter PARAM of it when PARAM >= 0.
+;; top-level form, or when PARAM >= 0 parameter PARAM of it, or its return type
+;; when it has no such parameter.
 (define (ffi-abi-decl-span
   [source : (& str)]
   [decls : (& ast.AstDeclList)]

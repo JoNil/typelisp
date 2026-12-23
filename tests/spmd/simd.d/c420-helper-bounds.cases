@@ -1,0 +1,668 @@
+# Array accesses in an out-of-line SPMD helper (#12480) trap whenever the scalar
+# reference does, with its exit code, source position, index and length, before
+# any element past the end is read or written. A gang runs one access for all of
+# its lanes before the next, so when two of them fail it may report the other
+# failure (`both` and `shift` below, on AVX-512).
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file c420_helper_gangs.tl
+(define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 1))))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (+ i (cfg lane-identity (program-index) 40)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 9)] (run (&mut a) 9) (array-ref a 0)))
+end-file
+
+file c420_helper_reject_offset_arg.tl
+(define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 0))))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a (+ i 3) (+ i 40))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
+end-file
+
+file c420_helper_reject_scaled.tl
+(define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a (* i 2)) v) (set! (array-ref a (* i 2)) 1)))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (+ i 40))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
+end-file
+
+file c420_helper_reject_loaded.tl
+(define (get [a : (&mut a (__tl_dyn-array i64))] [b : (& b (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a i) (array-ref b (array-ref b i))) (set! (array-ref a i) 1)))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [b : (& b (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (get a b i (+ i 40))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] [b : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) (& b) 16) 7))
+end-file
+
+file c420_helper_reject_reduce.tl
+(define (get [a : (& a (__tl_dyn-array i64))] [i : i64]) : i64
+  (if (> i 3) (array-ref a i) (+ (array-ref a i) 1)))
+(define (run [a : (& a (__tl_dyn-array i64))] [n : i64]) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (get a i)))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 9)] (run (& a) 16)))
+end-file
+
+file c420_helper_reject_slice.tl
+(define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (let [s (slice-mut-view a 0 20)] (set! (array-ref s i) v)))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (+ i 40))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 9)] (run (&mut a) 4) 7))
+end-file
+
+file c420_helper_reject_before.tl
+(define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a (- i 1)) v) (set! (array-ref a (- i 1)) (+ v 0))))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (+ i 40))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
+end-file
+
+file c420_helper_reject_fixed.tl
+(define (put [a : (&mut a (Array i64 9))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a i) v) (set! (array-ref a i) (+ v 0))))
+(define (run [a : (&mut a (Array i64 9))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (+ i 40))))
+(define (main) : i64
+  (let [a : (Array i64 9) (make-array i64 9)] (run (&mut a) 16) 7))
+end-file
+
+file c420_helper_divide.tl
+(define (put [a : (&mut a (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 40) (set! (array-ref a i) (/ v (- i 5))) (set! (array-ref a i) 1)))
+(define (run [a : (&mut a (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (put a i (+ i 40))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 18)] (run (&mut a) 16) 7))
+end-file
+
+file c420_index_literal_cast.tl
+(define (run [a : (&mut a (__tl_dyn-array i64))] [b : (& b (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> i 1) (set! (array-ref a i) (array-ref b (+ i (cast (cast 300 : u8) : i64)))) (set! (array-ref a i) 1))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 20)] [b : (__tl_dyn-array i64) (__tl_make-array i64 400)] [k : i64 0]
+    (while (< k 400) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut a) (& b) 20)
+    (if (= (array-ref a 10) 54) 7 1)))
+end-file
+
+# Every active lane in bounds, whatever the inactive lanes index.
+case c420-helper-bounds-valid
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+exit 42
+in stdout
+empty
+in stderr
+empty
+
+case c420-helper-bounds-store-tail
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-store-tail
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:7:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-store-gang
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-store-gang
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:7:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-store-negative
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-store-negative
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:8:24: array index out of bounds: index=-3 length=21
+
+case c420-helper-bounds-store-max
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-store-max
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:7:24: array index out of bounds: index=9223372036854775790 length=21
+
+case c420-helper-bounds-store-min
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-store-min
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:7:24: array index out of bounds: index=-9223372036854775807 length=21
+
+case c420-helper-bounds-ahead
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-ahead
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:30:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-read
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-read
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:42:40: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-blend
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-blend
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:59:21: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-f64
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-f64
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:16:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-nested
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-nested
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:7:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-masked
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-masked
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:7:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-both
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-both
+exit 134
+in stdout
+empty
+in stderr
+if-mode scalar sse2 avx2
+contains tests/spmd/c420_helper_bounds.tl:102:26: array index out of bounds: index=11 length=11
+end-if
+if-mode avx512
+contains-any tests/spmd/c420_helper_bounds.tl:102:26: array index out of bounds: index=11 length=11 || tests/spmd/c420_helper_bounds.tl:100:24: array index out of bounds: index=14 length=14
+end-if
+
+case c420-helper-bounds-store-before-shift
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-store-before-shift
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:119:24: array index out of bounds: index=10 length=10
+
+case c420-helper-bounds-lane
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-lane
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:144:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-lane-masked
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-lane-masked
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:144:24: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-lane-negative
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-lane-negative
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:144:24: array index out of bounds: index=-2 length=21
+
+case c420-helper-bounds-lane-max
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-lane-max
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:144:24: array index out of bounds: index=9223372036854775790 length=21
+
+case c420-helper-bounds-slice-load
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-slice-load
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:174:43: array index out of bounds: index=21 length=21
+
+case c420-helper-bounds-slice-store
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-slice-store
+exit 134
+in stdout
+empty
+in stderr
+contains tests/spmd/c420_helper_bounds.tl:174:26: array index out of bounds: index=21 length=21
+
+# The shift of lane 10 traps before the store of lane 13, unless one gang holds
+# both and checks the store first.
+case c420-helper-bounds-shift
+source tests/spmd/c420_helper_bounds.tl
+do link-run
+args --cfg trap-shift
+exit scalar=129 sse2=129 avx2=129 avx512=nonzero
+in stdout
+empty
+in stderr
+if-mode scalar sse2
+contains tests/spmd/c420_helper_bounds.tl:121:29: shift count out of range: count=99 width=64
+end-if
+if-mode avx2
+contains shift count out of range
+end-if
+if-mode avx512
+contains-any shift count out of range || tests/spmd/c420_helper_bounds.tl:119:24: array index out of bounds: index=13 length=13
+end-if
+
+# The loops stay in gangs and their helper checks each one, whether or not the
+# loop observes lane identity.
+case c420-helper-bounds-gangs
+source {{work}}/c420_helper_gangs.tl
+do compile
+mode sse2 avx2 avx512
+exit 0
+in asm
+contains foreach_avx512_mask_body
+contains gang_bounds_lanes
+
+case c420-helper-bounds-identity-gangs
+source {{work}}/c420_helper_gangs.tl
+do compile
+args --cfg lane-identity
+mode sse2 avx2 avx512
+exit 0
+in asm
+contains foreach_avx512_mask_body
+contains gang_bounds_lanes
+
+# --- shapes that are rejected, so their accesses never run unchecked ---
+
+case c420-helper-bounds-reject-{{each}}
+source {{work}}/c420_helper_reject_{{each}}.tl
+each offset_arg scaled loaded reduce
+do compile
+exit nonzero
+in stderr
+contains error[E0214]
+
+case c420-helper-bounds-reject-slice-creation
+source {{work}}/c420_helper_reject_slice.tl
+do compile
+exit nonzero
+in stderr
+contains error[E0205]
+
+# Accepted by the scalar reference, which traps; no gang lowering yet.
+
+case c420-helper-bounds-reject-{{each}}-gang
+source {{work}}/c420_helper_reject_{{each}}.tl
+each before fixed
+do compile
+mode sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c420-helper-bounds-{{each}}-scalar
+source {{work}}/c420_helper_reject_{{each}}.tl
+each before fixed
+do link-run
+mode scalar
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-helper-divide-trap
+source {{work}}/c420_helper_divide.tl
+do link-run
+mode scalar sse2
+exit 135
+in stderr
+contains integer division or remainder error: dividend=45 divisor=0
+
+case c420-helper-divide-reject
+source {{work}}/c420_helper_divide.tl
+do compile
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+# --- accesses that rely on a check made elsewhere, in a full and a partial gang ---
+
+case c420-bounds-site-{{each}}
+source tests/spmd/c420_bounds_sites.tl
+each broadcast-lane fixed-write gather-computed-table gather-table lane-table masked-condition masked-enum masked-match masked-offset masked-pieces masked-read masked-row masked-write reduce-bool reduce-gather reduce-mapped scan-input shuffle-selectors shuffle-source slice-read
+do link-run
+args --cfg trap-{{each}}
+opt 0 2
+exit 134
+in stdout
+empty
+in stderr
+contains array index out of bounds
+
+case c420-bounds-site-partial-{{each}}
+source tests/spmd/c420_bounds_sites.tl
+each broadcast-lane fixed-write gather-computed-table gather-table lane-table masked-condition masked-enum masked-match masked-offset masked-pieces masked-read masked-row masked-write reduce-bool reduce-gather reduce-mapped scan-input shuffle-selectors shuffle-source slice-read
+do link-run
+args --cfg partial-gang --cfg trap-{{each}}
+opt 0 2
+exit 134
+in stdout
+empty
+in stderr
+contains array index out of bounds
+
+# --- #12534: casts of the index that may change it ---
+
+case c420-index-cast-body-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-body
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-body
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-short-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-body --cfg short
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-short-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-body --cfg short
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-short-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened --cfg short
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-widened-short-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-widened --cfg short
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-short-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper --cfg short
+opt 0 2
+mode scalar sse2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-helper-short-kept-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u64 i64
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper --cfg short
+opt 0 2
+exit 7
+in stderr
+empty
+
+case c420-index-cast-body-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-body
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast
+
+case c420-index-cast-widened-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-widened
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast
+
+case c420-index-cast-helper-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-helper
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
+
+case c420-index-cast-body-store-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-body-store
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast
+
+case c420-index-cast-store-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each u8 i8 u16 i16 u32 i32
+do compile
+args --cfg cast-{{each}} --cfg loop-store
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
+
+# A negative index in arrays that a zero-extended one would fit. SSE2 runs these
+# loops as scalar code, where loads trap. Stores do not until #12533, so scalar
+# and SSE2 stores have no case here.
+case c420-index-cast-negative-load-{{each}}
+source tests/spmd/c420_index_casts.tl
+each i8 i16
+do link-run
+args --cfg cast-{{each}} --cfg loop-helper --cfg negative
+opt 0 2
+mode sse2
+exit 134
+in stderr
+contains array index out of bounds
+
+case c420-index-cast-negative-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each i8 i16
+do compile
+args --cfg cast-{{each}} --cfg loop-helper --cfg negative
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
+
+case c420-index-cast-negative-store-reject-{{each}}
+source tests/spmd/c420_index_casts.tl
+each i8 i16
+do compile
+args --cfg cast-{{each}} --cfg loop-store --cfg negative
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains lower: SPMD masked if does not support non-contiguous array indexes; use the i64 foreach index plus a literal offset, without a narrowing cast
+
+case c420-index-cast-literal
+source {{work}}/c420_index_literal_cast.tl
+do link-run
+opt 0 2
+mode scalar sse2
+exit 7
+
+case c420-index-cast-literal-reject
+source {{work}}/c420_index_literal_cast.tl
+do compile
+opt 0 2
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+contains use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast

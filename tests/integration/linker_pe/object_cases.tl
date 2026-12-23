@@ -147,7 +147,7 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
+        false
         true
         "primary.exe")]
     [ledger (string.copy (& explained.explanation))]
@@ -173,7 +173,7 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
+        false
         "primary.exe"
         "primary.pdb"
         true)]
@@ -332,8 +332,9 @@
       (string.eq (& ordinary.image) (& both.image))
       "bigobj primary and member link to the same image")))
 
-;; `.CRT$XLC` renamed `.CRT$XCU`: nothing in the link runs initializers.
-(define (constructor-tests) : unit
+;; `.CRT$XLC` renamed `.CRT$XCU`, or `.CRT$XCL` as a library's own initializer
+;; row (#12406): nothing in the link runs initializers.
+(define (constructor-tests [slot : (& str)]) : unit
   (let
     [data (owned (& start-bytes))]
     [header : i64 -1]
@@ -346,7 +347,7 @@
       [_ (test.assert-true false "start object")])
     (test.assert-true (>= header 0) "callback slot section")
     (set! (array-ref data (+ header 6)) (cast 67 : u8))
-    (set! (array-ref data (+ header 7)) (cast 85 : u8))
+    (set! (array-ref data (+ header 7)) (cast (string.string-ref slot 0) : u8))
     (let
       [g (graph.new)]
       [libs (resolve.new)]
@@ -361,7 +362,10 @@
         [(Err why)
           (test.assert-string-eq
             why
-            "unsupported COFF section .CRT$XCU: the internal PE linker links no CRT startup that runs C/C++ initializer or terminator tables"
+            (cat.str-cat
+              "unsupported COFF section .CRT$XC"
+              slot
+              ": the internal PE linker links no CRT startup that runs C/C++ initializer or terminator tables")
             "constructor diagnostic")]))))
 
 ;; Startup (entry, TLS slot and directory, TLS callbacks) and dynamic import
@@ -525,7 +529,7 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
+        false
         true
         "primary.exe")]
     (match explained.result
@@ -613,7 +617,7 @@
             (& libraries)
             (& (process.args-empty))
             (& (mf.none))
-            0
+            false
             true
             "primary.exe")]
         (match explained.result
@@ -635,7 +639,8 @@
     [(ErrIoString _) 2]
     [(OkIoString dir)
       (bigobj-tests (& dir))
-      (constructor-tests)
+      (constructor-tests "U")
+      (constructor-tests "L")
       (root-tests (& dir))
       (dynamic-tls-tests (& dir))
       (gc-disabled-tests (& dir))

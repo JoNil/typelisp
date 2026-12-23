@@ -2792,7 +2792,8 @@
                     (string.copy package-owner)
                     manifest-dir
                     (& legacy-roots)
-                    (string.copy source))
+                    (string.copy source)
+                    "")
                   (tltest-diagnostic-source
                     (string.copy source)
                     (& decls)
@@ -6645,7 +6646,8 @@
                       (string.copy (& run.owner))
                       (& run.manifest-dir)
                       (& roots)
-                      (string.copy (& source)))
+                      (string.copy (& source))
+                      "")
                     (tltest-diagnostic-source source (& decls) (& paths))
                     (string.copy (& run.target))
                     roots
@@ -6932,7 +6934,10 @@
             (unless
               (string.eq (& why) "")
               (io.print-error (& (str_cat.str-cat "test: " why "\n")))
-              (return 1))))
+              (return 1)))
+          (tli_cli.tli-sysroot-settle-archive!
+            (&mut cli-options.paths.sysroot)
+            (& resolved.values)))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (build_run_core.source-tool-enter-package-session!

@@ -1,0 +1,1457 @@
+# A stdlib module read from a stdlib root is the stdlib's however the root or the
+# manifest is spelled (#12397, #12415). A package file that is also reached as
+# `stdlib.<name>` stays a module of the package too. Each application runs in its
+# own directory, outside any stdlib tree, with and without a manifest path, cold
+# and warm, on the default and the source route. A rejected program stops before
+# the optimizer, so its case runs at one level.
+do none
+target -
+opt 0 1 2 s
+
+# A dependency with its own copy of the runtime module (#12397).
+case c415-identity-runtime
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "vendor"))
+end-file
+file dep/vendor/keep.txt
+keep
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime) (define (answer) : i64 7)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+sh cp "{{root}}/stdlib/runtime.tl" "{{dir}}/dep/vendor/runtime.tl"
+cwd app
+step app-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A changed copy is a second runtime unless the application reads it too.
+case c415-identity-runtime-modified
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "vendor"))
+end-file
+file dep/vendor/keep.txt
+keep
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime as r) (define (answer) : i64 (+ 2 (r.c415-probe)))
+end-file
+file shared/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../dep/vendor"))
+end-file
+file shared/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+sh cp "{{root}}/stdlib/runtime.tl" "{{dir}}/dep/vendor/runtime.tl"
+sh echo "(define (c415-probe) : i64 5)" >> "{{dir}}/dep/vendor/runtime.tl"
+cwd shared
+step shared-plain-default-cold
+sh rm -rf "{{dir}}/shared/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step shared-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step shared-plain-source-cold
+sh rm -rf "{{dir}}/shared/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step shared-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step shared-abs-default-cold
+sh rm -rf "{{dir}}/shared/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/shared/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step shared-abs-default-warm
+run run --manifest-path "{{dir}}/shared/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step shared-abs-source-cold
+sh rm -rf "{{dir}}/shared/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/shared/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step shared-abs-source-warm
+run run --manifest-path "{{dir}}/shared/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# The rejected programs of the case above.
+case c415-identity-runtime-modified-rejected
+opt 0
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "vendor"))
+end-file
+file dep/vendor/keep.txt
+keep
+end-file
+file dep/src/lib.tl
+(import stdlib.runtime as r) (define (answer) : i64 (+ 2 (r.c415-probe)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+sh cp "{{root}}/stdlib/runtime.tl" "{{dir}}/dep/vendor/runtime.tl"
+sh echo "(define (c415-probe) : i64 5)" >> "{{dir}}/dep/vendor/runtime.tl"
+cwd app
+step app-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.runtime
+step app-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.runtime
+step app-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.runtime
+step app-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.runtime
+
+# A relative stdlib root on the command line and a plain dependency (#12415),
+# also beside a dependency that overrides another module.
+case c415-identity-root
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.string) (define (answer) : i64 (string.string-length "abcdefg"))
+end-file
+file pid/keep.txt
+keep
+end-file
+file other/typelisp.pkg
+(package (name "other") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file other/src/lib.tl
+(define (zero) : i64 0)
+end-file
+file private/keep.txt
+keep
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file two/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (other "../other")))
+end-file
+file two/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+sh cp "{{root}}/stdlib/string.tl" "{{dir}}/pid/string.tl"
+sh cp "{{root}}/stdlib/base64.tl" "{{dir}}/private/base64.tl"
+cwd app
+step app-relative-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-plain-default-warm
+run run --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-relative-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step app-absolute-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-plain-default-warm
+run run --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step app-absolute-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+cwd two
+step two-relative-plain-default-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-plain-default-warm
+run run --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-plain-source-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-abs-default-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-abs-default-warm
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-abs-source-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-relative-abs-source-warm
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../pid --opt-level {{opt}}
+exit 7
+step two-absolute-plain-default-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-plain-default-warm
+run run --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-plain-source-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-abs-default-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-abs-default-warm
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-abs-source-cold
+sh rm -rf "{{dir}}/two/target" "{{dir}}/dep/target" "{{dir}}/other/target"
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+step two-absolute-abs-source-warm
+run run --manifest-path "{{dir}}/two/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{dir}}/pid" --opt-level {{opt}}
+exit 7
+
+# One file that is a package module and `stdlib.foo` is two modules with their
+# own state, in both import orders. With a module line it is one module.
+case c415-identity-both-names
+file pkg-first/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file pkg-first/src/foo.tl
+(define (seed) : i64 7) (define g : i64 (seed)) (define (seven) : i64 g) (define (bump!) : unit (set! g (+ g 1)))
+end-file
+file pkg-first/src/lib.tl
+(import src.foo as p) (import stdlib.foo as s) (define (answer) : i64 (begin (p.bump!) (+ (* 10 (p.seven)) (s.seven))))
+end-file
+file std-first/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file std-first/src/foo.tl
+(define (seed) : i64 7) (define g : i64 (seed)) (define (seven) : i64 g) (define (bump!) : unit (set! g (+ g 1)))
+end-file
+file std-first/src/lib.tl
+(import stdlib.foo as s) (import src.foo as p) (define (answer) : i64 (begin (p.bump!) (+ (* 10 (p.seven)) (s.seven))))
+end-file
+file named/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file named/src/foo.tl
+(module stdlib.foo) (define (seed) : i64 7) (define g : i64 (seed)) (define (seven) : i64 g) (define (bump!) : unit (set! g (+ g 1)))
+end-file
+file named/src/lib.tl
+(import src.foo as p) (import stdlib.foo as s) (define (answer) : i64 (begin (p.bump!) (+ (* 10 (p.seven)) (s.seven))))
+end-file
+file ps/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../pkg-first")))
+end-file
+file ps/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file sp/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../std-first")))
+end-file
+file sp/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file one/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../named")))
+end-file
+file one/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file bump/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../pkg-first")))
+end-file
+file bump/src/main.tl
+(import dep.src.foo as f) (import dep.src.lib as dep) (define (main) : i64 (begin (f.bump!) (dep.answer)))
+end-file
+cwd ps
+step ps-plain-default-cold
+sh rm -rf "{{dir}}/ps/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 87
+step ps-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 87
+step ps-plain-source-cold
+sh rm -rf "{{dir}}/ps/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+step ps-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+step ps-abs-default-cold
+sh rm -rf "{{dir}}/ps/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/ps/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 87
+step ps-abs-default-warm
+run run --manifest-path "{{dir}}/ps/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 87
+step ps-abs-source-cold
+sh rm -rf "{{dir}}/ps/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/ps/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+step ps-abs-source-warm
+run run --manifest-path "{{dir}}/ps/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+cwd sp
+step sp-plain-default-cold
+sh rm -rf "{{dir}}/sp/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 87
+step sp-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 87
+step sp-plain-source-cold
+sh rm -rf "{{dir}}/sp/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+step sp-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+step sp-abs-default-cold
+sh rm -rf "{{dir}}/sp/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/sp/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 87
+step sp-abs-default-warm
+run run --manifest-path "{{dir}}/sp/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 87
+step sp-abs-source-cold
+sh rm -rf "{{dir}}/sp/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/sp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+step sp-abs-source-warm
+run run --manifest-path "{{dir}}/sp/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 87
+cwd one
+step one-plain-default-cold
+sh rm -rf "{{dir}}/one/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 88
+step one-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 88
+step one-plain-source-cold
+sh rm -rf "{{dir}}/one/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 88
+step one-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 88
+step one-abs-default-cold
+sh rm -rf "{{dir}}/one/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 88
+step one-abs-default-warm
+run run --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 88
+step one-abs-source-cold
+sh rm -rf "{{dir}}/one/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 88
+step one-abs-source-warm
+run run --manifest-path "{{dir}}/one/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 88
+cwd bump
+step bump-plain-default-cold
+sh rm -rf "{{dir}}/bump/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 97
+step bump-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 97
+step bump-plain-source-cold
+sh rm -rf "{{dir}}/bump/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 97
+step bump-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 97
+step bump-abs-default-cold
+sh rm -rf "{{dir}}/bump/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/bump/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 97
+step bump-abs-default-warm
+run run --manifest-path "{{dir}}/bump/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 97
+step bump-abs-source-cold
+sh rm -rf "{{dir}}/bump/target" "{{dir}}/pkg-first/target" "{{dir}}/std-first/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/bump/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 97
+step bump-abs-source-warm
+run run --manifest-path "{{dir}}/bump/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 97
+
+# The same with a stdlib template instance in the file.
+case c415-identity-both-names-instance
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file dep/src/foo.tl
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(define (seven) : i64
+  (let
+    [v : svec.Vec (svec.new)]
+    (svec.push-ref! (&mut v) "abc")
+    (+ 6 (svec.len (& v)))))
+end-file
+file dep/src/lib.tl
+(import src.foo as p) (import stdlib.foo as s) (define (answer) : i64 (- (+ (p.seven) (s.seven)) 7))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd app
+step app-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A library that reads its file only as `stdlib.foo`, or under both names when the
+# file says `(module stdlib.foo)`, has no module `src.foo` to import, for every
+# spelling. One that never reads it as `stdlib.foo` has.
+case c415-identity-app-import
+file own/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file own/src/foo.tl
+(module stdlib.foo) (define (seven) : i64 7)
+end-file
+file own/src/lib.tl
+(import src.foo as p) (define (answer) : i64 (p.seven))
+end-file
+file pkg-only/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../own")))
+end-file
+file pkg-only/src/main.tl
+(import dep.src.foo as f) (import dep.src.lib as dep) (define (main) : i64 (- (+ (f.seven) (dep.answer)) 7))
+end-file
+cwd pkg-only
+step pkg-only-plain-default-cold
+sh rm -rf "{{dir}}/pkg-only/target" "{{dir}}/own/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step pkg-only-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step pkg-only-plain-source-cold
+sh rm -rf "{{dir}}/pkg-only/target" "{{dir}}/own/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step pkg-only-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step pkg-only-abs-default-cold
+sh rm -rf "{{dir}}/pkg-only/target" "{{dir}}/own/target"
+run run --manifest-path "{{dir}}/pkg-only/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step pkg-only-abs-default-warm
+run run --manifest-path "{{dir}}/pkg-only/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step pkg-only-abs-source-cold
+sh rm -rf "{{dir}}/pkg-only/target" "{{dir}}/own/target"
+run run --manifest-path "{{dir}}/pkg-only/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step pkg-only-abs-source-warm
+run run --manifest-path "{{dir}}/pkg-only/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# The rejected programs of the case above.
+case c415-identity-app-import-rejected
+opt 0
+file only/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file only/src/foo.tl
+(define (seven) : i64 7)
+end-file
+file only/src/lib.tl
+(import stdlib.foo as s) (define (answer) : i64 (s.seven))
+end-file
+file named/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file named/src/foo.tl
+(module stdlib.foo) (define (seven) : i64 7)
+end-file
+file named/src/lib.tl
+(import src.foo as p) (import stdlib.foo as s) (define (answer) : i64 (- (+ (p.seven) (s.seven)) 7))
+end-file
+file std-only/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../only")))
+end-file
+file std-only/src/main.tl
+(import dep.src.foo as f) (import dep.src.lib as dep) (define (main) : i64 (- (+ (f.seven) (dep.answer)) 7))
+end-file
+file module-line/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../named")))
+end-file
+file module-line/src/main.tl
+(import dep.src.foo as f) (import dep.src.lib as dep) (define (main) : i64 (- (+ (f.seven) (dep.answer)) 7))
+end-file
+cwd std-only
+step std-only-plain-default-cold
+sh rm -rf "{{dir}}/std-only/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+step std-only-plain-source-cold
+sh rm -rf "{{dir}}/std-only/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+step std-only-abs-default-cold
+sh rm -rf "{{dir}}/std-only/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/std-only/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+step std-only-abs-source-cold
+sh rm -rf "{{dir}}/std-only/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/std-only/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+cwd module-line
+step module-line-plain-default-cold
+sh rm -rf "{{dir}}/module-line/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+step module-line-plain-source-cold
+sh rm -rf "{{dir}}/module-line/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+step module-line-abs-default-cold
+sh rm -rf "{{dir}}/module-line/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/module-line/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+step module-line-abs-source-cold
+sh rm -rf "{{dir}}/module-line/target" "{{dir}}/only/target" "{{dir}}/named/target"
+run run --manifest-path "{{dir}}/module-line/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0409]: compiler-load: missing prebuilt dependency interface (.tli) for 'dep/src/foo.tl' in package 'dep'
+
+# A library entry that a sibling reads as `stdlib.lib` stays the entry.
+case c415-identity-entry
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file dep/src/lib.tl
+(import src.c as c) (define (seven) : i64 7) (define (answer) : i64 (- (+ (seven) (c.fc)) 7))
+end-file
+file dep/src/c.tl
+(import stdlib.lib as l) (define (fc) : i64 (l.seven))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd app
+step app-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A library owns a file of a root outside the package that names itself otherwise.
+case c415-identity-other-name
+file dep-in/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../tree/stdlib"))
+end-file
+file tree/stdlib/foo.tl
+(module other) (define (seven) : i64 7)
+end-file
+file dep-in/src/lib.tl
+(import stdlib.foo as s) (define (answer) : i64 (s.seven))
+end-file
+file dep-out/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "../private"))
+end-file
+file private/foo.tl
+(module other) (define (seven) : i64 7)
+end-file
+file dep-out/src/lib.tl
+(import stdlib.foo as s) (define (answer) : i64 (s.seven))
+end-file
+file in/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-in")))
+end-file
+file in/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file out/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep-out")))
+end-file
+file out/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd in
+step in-plain-default-cold
+sh rm -rf "{{dir}}/in/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step in-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step in-plain-source-cold
+sh rm -rf "{{dir}}/in/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step in-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step in-abs-default-cold
+sh rm -rf "{{dir}}/in/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --manifest-path "{{dir}}/in/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step in-abs-default-warm
+run run --manifest-path "{{dir}}/in/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step in-abs-source-cold
+sh rm -rf "{{dir}}/in/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --manifest-path "{{dir}}/in/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step in-abs-source-warm
+run run --manifest-path "{{dir}}/in/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+cwd out
+step out-plain-default-cold
+sh rm -rf "{{dir}}/out/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step out-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step out-plain-source-cold
+sh rm -rf "{{dir}}/out/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step out-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step out-abs-default-cold
+sh rm -rf "{{dir}}/out/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --manifest-path "{{dir}}/out/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step out-abs-default-warm
+run run --manifest-path "{{dir}}/out/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step out-abs-source-cold
+sh rm -rf "{{dir}}/out/target" "{{dir}}/dep-in/target" "{{dir}}/dep-out/target"
+run run --manifest-path "{{dir}}/out/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step out-abs-source-warm
+run run --manifest-path "{{dir}}/out/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# One file read as `stdlib.sub.x` and `stdlib.x` under roots of different depth is
+# two modules, whether an application, two libraries or the command line say so.
+case c415-identity-two-suffixes
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "vendor"))
+end-file
+file dep/vendor/sub/x.tl
+(define (seven) : i64 7)
+end-file
+file dep/src/lib.tl
+(import stdlib.sub.x as s) (define (answer) : i64 (s.seven))
+end-file
+file flat/typelisp.pkg
+(package (name "flat") (version "1") (kind lib) (stdlib-root "../dep/vendor/sub"))
+end-file
+file flat/src/lib.tl
+(import stdlib.x as s) (define (answer) : i64 (s.seven))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../dep/vendor/sub"))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.x as s) (define (main) : i64 (+ (dep.answer) (s.seven)))
+end-file
+file root-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")) (stdlib-root "../dep/vendor/sub"))
+end-file
+file root-first/src/main.tl
+(import stdlib.x as s) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (s.seven)))
+end-file
+file two-deps/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep") (flat "../flat")))
+end-file
+file two-deps/src/main.tl
+(import dep.src.lib as dep) (import flat.src.lib as flat) (define (main) : i64 (+ (dep.answer) (flat.answer)))
+end-file
+cwd dep-first
+step dep-first-plain-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 14
+step dep-first-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 14
+step dep-first-plain-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step dep-first-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step dep-first-abs-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step dep-first-abs-default-warm
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step dep-first-abs-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step dep-first-abs-source-warm
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+cwd root-first
+step root-first-plain-default-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 14
+step root-first-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 14
+step root-first-plain-source-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step root-first-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step root-first-abs-default-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step root-first-abs-default-warm
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step root-first-abs-source-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step root-first-abs-source-warm
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+cwd two-deps
+step two-deps-plain-default-cold
+sh rm -rf "{{dir}}/two-deps/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 14
+step two-deps-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 14
+step two-deps-plain-source-cold
+sh rm -rf "{{dir}}/two-deps/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step two-deps-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step two-deps-abs-default-cold
+sh rm -rf "{{dir}}/two-deps/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --manifest-path "{{dir}}/two-deps/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step two-deps-abs-default-warm
+run run --manifest-path "{{dir}}/two-deps/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 14
+step two-deps-abs-source-cold
+sh rm -rf "{{dir}}/two-deps/target" "{{dir}}/dep/target" "{{dir}}/flat/target"
+run run --manifest-path "{{dir}}/two-deps/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+step two-deps-abs-source-warm
+run run --manifest-path "{{dir}}/two-deps/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 14
+
+# The same with the second root on the command line only.
+case c415-identity-two-suffixes-cli
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "vendor"))
+end-file
+file dep/vendor/sub/x.tl
+(define (seven) : i64 7)
+end-file
+file dep/src/lib.tl
+(import stdlib.sub.x as s) (define (answer) : i64 (s.seven))
+end-file
+file plain/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file plain/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.x as s) (define (main) : i64 (+ (dep.answer) (s.seven)))
+end-file
+file root-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file root-first/src/main.tl
+(import stdlib.x as s) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (s.seven)))
+end-file
+cwd plain
+step plain-cli-plain-default-cold
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-plain-default-warm
+run run --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-plain-source-cold
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-abs-default-cold
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-abs-default-warm
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-abs-source-cold
+sh rm -rf "{{dir}}/plain/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+step plain-cli-abs-source-warm
+run run --manifest-path "{{dir}}/plain/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 7
+cwd dep-first
+step dep-first-cli-plain-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-plain-default-warm
+run run --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-plain-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-abs-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-abs-default-warm
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-abs-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step dep-first-cli-abs-source-warm
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+cwd root-first
+step root-first-cli-plain-default-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-plain-default-warm
+run run --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-plain-source-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-abs-default-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-abs-default-warm
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-abs-source-cold
+sh rm -rf "{{dir}}/root-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+step root-first-cli-abs-source-warm
+run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
+exit 14
+
+# A library inside another library whose root is its own directory.
+case c415-identity-two-suffixes-nested
+file big/typelisp.pkg
+(package (name "big") (version "1") (kind lib) (stdlib-root "."))
+end-file
+file big/src/lib.tl
+(import stdlib.dep.src.foo as s) (define (answer) : i64 (s.seven))
+end-file
+file big/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "src"))
+end-file
+file big/dep/src/foo.tl
+(define (seven) : i64 7)
+end-file
+file big/dep/src/lib.tl
+(import src.foo as p) (import stdlib.foo as s) (define (answer) : i64 (+ (p.seven) (s.seven)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../big/dep") (big "../big")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (import big.src.lib as big) (define (main) : i64 (+ (dep.answer) (big.answer)))
+end-file
+cwd app
+step app-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/big/target" "{{dir}}/big/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 21
+step app-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 21
+step app-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/big/target" "{{dir}}/big/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 21
+step app-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 21
+step app-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/big/target" "{{dir}}/big/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 21
+step app-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 21
+step app-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/big/target" "{{dir}}/big/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 21
+step app-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 21
+
+# A file read as `stdlib.bar` that says `(module stdlib.foo)` is the library's.
+case c415-identity-misnamed
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "vendor"))
+end-file
+file dep/vendor/bar.tl
+(module stdlib.foo) (define (seven) : i64 7)
+end-file
+file dep/src/lib.tl
+(import stdlib.bar as s) (define (answer) : i64 (s.seven))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd app
+step app-plain-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-plain-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-default-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-default-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 7
+step app-abs-source-cold
+sh rm -rf "{{dir}}/app/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+step app-abs-source-warm
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+
+# A root serves the package that names it (#12672): a module only the library's
+# root has does not exist for the application.
+case c415-identity-private-extend
+opt 0
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/extra.tl
+(define (extra) : i64 5)
+end-file
+file dep/src/lib.tl
+(import stdlib.extra) (define (answer) : i64 (+ 2 (extra.extra)))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.extra) (define (main) : i64 (+ (dep.answer) (extra.extra)))
+end-file
+file std-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file std-first/src/main.tl
+(import stdlib.extra) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (extra.extra)))
+end-file
+cwd dep-first
+step dep-first-plain-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+step dep-first-plain-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+step dep-first-abs-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+step dep-first-abs-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+cwd std-first
+step std-first-plain-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+step std-first-plain-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+step std-first-abs-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+step std-first-abs-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import stdlib/extra.tl
+
+# The application never gets the library's version of a bundled module: reading
+# both versions is an error.
+case c415-identity-private-replace
+opt 0
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/base64.tl
+(define (own) : i64 7)
+end-file
+file dep/src/lib.tl
+(import stdlib.base64) (define (answer) : i64 (base64.own))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.base64) (define (main) : i64 (+ (dep.answer) (base64.base64-value (cast 65 : u8))))
+end-file
+file std-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file std-first/src/main.tl
+(import stdlib.base64) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (base64.base64-value (cast 65 : u8))))
+end-file
+cwd dep-first
+step dep-first-plain-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+step dep-first-plain-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+step dep-first-abs-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+step dep-first-abs-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+cwd std-first
+step std-first-plain-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+step std-first-plain-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+step std-first-abs-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+step std-first-abs-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.base64
+
+# The same for a module the compiler itself knows.
+case c415-identity-private-replace-arena
+opt 0
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/arena.tl
+(defstruct Arena
+  (handle i64))
+(define (make) : Arena
+  (Arena 12345678))
+(define (make-atomic) : Arena
+  (Arena 12345678))
+(define (destroy-safe! [_arena : Arena]) : unit
+  unit)
+end-file
+file dep/src/lib.tl
+(import stdlib.arena) (define (mk) : arena.Arena (arena.make)) (define (answer) : i64 (let [_a (mk)] 7))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.arena) (define (main) : i64 (let [a : arena.Arena (arena.make)] [b : (Box i64) (in-arena a (box 40))] (+ (deref b) (dep.answer))))
+end-file
+file std-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file std-first/src/main.tl
+(import stdlib.arena) (import dep.src.lib as dep) (define (main) : i64 (let [a : arena.Arena (arena.make)] [b : (Box i64) (in-arena a (box 40))] (+ (deref b) (dep.answer))))
+end-file
+cwd dep-first
+step dep-first-plain-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+step dep-first-plain-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+step dep-first-abs-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+step dep-first-abs-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+cwd std-first
+step std-first-plain-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+step std-first-plain-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+step std-first-abs-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+step std-first-abs-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0305]: compiler-load: incompatible sources for module stdlib.arena
+
+# An application that never names the private module, new or replaced, builds and
+# runs beside its own bundled modules.
+case c415-identity-private-unnamed
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/extra.tl
+(define (extra) : i64 5)
+end-file
+file dep/priv/base64.tl
+(define (own) : i64 7)
+end-file
+file dep/src/lib.tl
+(import stdlib.extra) (import stdlib.base64) (define (answer) : i64 (+ (extra.extra) (base64.own)))
+end-file
+file dep-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file dep-first/src/main.tl
+(import dep.src.lib as dep) (import stdlib.string) (define (main) : i64 (+ (dep.answer) (string.string-length "abc")))
+end-file
+file std-first/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file std-first/src/main.tl
+(import stdlib.string) (import dep.src.lib as dep) (define (main) : i64 (+ (dep.answer) (string.string-length "abc")))
+end-file
+file alone/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file alone/src/main.tl
+(import dep.src.lib as dep) (define (main) : i64 (dep.answer))
+end-file
+cwd dep-first
+step dep-first-plain-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 15
+step dep-first-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 15
+step dep-first-plain-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+step dep-first-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+step dep-first-abs-default-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 15
+step dep-first-abs-default-warm
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 15
+step dep-first-abs-source-cold
+sh rm -rf "{{dir}}/dep-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+step dep-first-abs-source-warm
+run run --manifest-path "{{dir}}/dep-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+cwd std-first
+step std-first-plain-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 15
+step std-first-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 15
+step std-first-plain-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+step std-first-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+step std-first-abs-default-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 15
+step std-first-abs-default-warm
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 15
+step std-first-abs-source-cold
+sh rm -rf "{{dir}}/std-first/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+step std-first-abs-source-warm
+run run --manifest-path "{{dir}}/std-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 15
+cwd alone
+step alone-plain-default-cold
+sh rm -rf "{{dir}}/alone/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 12
+step alone-plain-default-warm
+run run --target {{host-target}} --opt-level {{opt}}
+exit 12
+step alone-plain-source-cold
+sh rm -rf "{{dir}}/alone/target" "{{dir}}/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 12
+step alone-plain-source-warm
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 12
+step alone-abs-default-cold
+sh rm -rf "{{dir}}/alone/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/alone/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 12
+step alone-abs-default-warm
+run run --manifest-path "{{dir}}/alone/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 12
+step alone-abs-source-cold
+sh rm -rf "{{dir}}/alone/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/alone/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 12
+step alone-abs-source-warm
+run run --manifest-path "{{dir}}/alone/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 12

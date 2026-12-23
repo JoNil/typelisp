@@ -3234,34 +3234,44 @@
   (let
     [r : (Tuple i32 i32 i32 i32) (cpuid 0 0)]
     (cast (tuple-ref r 0) : i64)))
-(define (main) : i64 (+ (local 1) (leaf)))")
+(define (main) : i64
+  (+ (local 1) (leaf) (tuple-ref (wide 2) 0) (tuple-ref (pair 3) 1)))")
 
-(define (compiler-lower-tuple-inline-storage-no-heap?
+(define (compiler-lower-tuple-in-frame?
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : String]) : bool
-  (= (lower-test-function-call-count functions name "tl_alloc") 0))
-
-(define (compiler-lower-tuple-inline-storage-frame?
-  [functions : (& functions ir.CompilerIrFunctionSeq)]
-  [name : String]) : bool
-  (> (lower-test-count functions name (Alloc)) 0))
+  (and
+    (=
+      (lower-test-function-call-count
+        functions
+        (string.copy (& name))
+        "tl_alloc")
+      0)
+    (> (lower-test-count functions name (Alloc)) 0)))
 
 (define (compiler-lower-tuple-inline-storage-mode-ok?
   [mode : lower.CompilerLowerMode]) : bool
+  (unless
+    (compiler-lower-mode-error-ok?
+      (compiler-lower-tuple-inline-storage-source)
+      mode
+      "typecheck: unbound name cpuid")
+    (return false))
   (match (lower-test-functions
     (lower.lower-compiler-source-with-mode
-      (compiler-lower-tuple-inline-storage-source)
+      (str_cat.str-cat
+        "(import stdlib.cpu.cpuid)\n"
+        (compiler-lower-tuple-inline-storage-source))
       mode))
     [(Some functions)
       (and
-        (compiler-lower-tuple-inline-storage-no-heap? functions "wide")
-        (compiler-lower-tuple-inline-storage-frame? functions "wide")
-        (compiler-lower-tuple-inline-storage-no-heap? functions "pair")
-        (compiler-lower-tuple-inline-storage-frame? functions "pair")
-        (compiler-lower-tuple-inline-storage-no-heap? functions "local")
-        (compiler-lower-tuple-inline-storage-frame? functions "local")
-        (compiler-lower-tuple-inline-storage-no-heap? functions "leaf")
-        (compiler-lower-tuple-inline-storage-frame? functions "leaf"))]
+        (compiler-lower-tuple-in-frame?
+          functions
+          "stdlib/cpu.tl::stdlib.cpu/cpuid")
+        (compiler-lower-tuple-in-frame? functions "<source>::wide")
+        (compiler-lower-tuple-in-frame? functions "<source>::pair")
+        (compiler-lower-tuple-in-frame? functions "<source>::local")
+        (compiler-lower-tuple-in-frame? functions "<source>::leaf"))]
     [_ false]))
 
 (define (compiler-lower-tuple-inline-storage-ok?) : bool
@@ -4603,7 +4613,7 @@
 
 (define (compiler-lower-inline-hot-loop-struct-source) : String
   "(defstruct Pair (x i64) (y i64))
-(define (main [n : i64]) : i64
+(define (sum-pairs [n : i64]) : i64
   (let
     [i : i64 0]
     [sum : i64 0]
@@ -4614,7 +4624,8 @@
           (begin
             (set! sum (+ sum p.y))
             (set! i (+ i 1)))))
-      sum)))")
+      sum)))
+(define (main) : i64 (sum-pairs 4))")
 
 ;; The holders are `&mut`: a by-value one written in place would also carry
 ;; its private entry copy (#7901), and these rows count only the field store.
@@ -4837,8 +4848,8 @@
     (lower.lower-compiler-source (compiler-lower-inline-hot-loop-struct-source)))
     [(Some functions)
       (and
-        (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (> (lower-test-count functions "main" (Branch)) 0))]
+        (= (lower-test-function-call-count functions "sum-pairs" "tl_alloc") 0)
+        (> (lower-test-count functions "sum-pairs" (Branch)) 0))]
     [_ false]))
 
 (define (compiler-lower-inline-direct-store-copy-shape-ok?) : bool
@@ -10907,7 +10918,11 @@
         (string.copy destination)
         " is unsupported in masked control context for "
         backend
-        " backend; SIMD cross-lane conversion has no implemented strategy; use scalar backend")]
+        " backend; SIMD cross-lane conversion has no implemented strategy; use scalar backend"
+        ;; Integer rows also say which array index a gang accepts.
+        (if (or (string.eq source "f32") (string.eq destination "f32"))
+          ""
+          "; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast"))]
     (match (lower.lower-compiler-source-with-mode
       (compiler-lower-masked-cast-value-source
         (string.copy source)
@@ -14162,12 +14177,28 @@
     (not (lower.lower-string-runtime-builtin? "string-concat"))))
 
 (define (compiler-lower-cpu-builtin-shape-ok?) : bool
+  (unless
+    (compiler-lower-error-ok?
+      (compiler-lower-cpu-builtin-source)
+      "typecheck: unbound name cpuid")
+    (return false))
   (match (lower-test-functions
-    (lower.lower-compiler-source (compiler-lower-cpu-builtin-source)))
+    (lower.lower-compiler-source
+      (str_cat.str-cat
+        "(import stdlib.cpu.cpuid)\n"
+        (compiler-lower-cpu-builtin-source))))
     [(Some functions)
       (and
         (>= (lower-test-functions-cpuid-count functions) 4)
         (= (lower-test-functions-xgetbv-count functions) 1)
+        (= (lower-test-count functions "main" (Xgetbv)) 1)
+        (= (lower-test-count functions "main" (Cpuid)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "main"
+            "stdlib/cpu.tl::stdlib.cpu/cpuid")
+          1)
         (= (lower-test-functions-call-count functions "cpuid") 0)
         (= (lower-test-functions-call-count functions "xgetbv") 0)
         (= (lower-test-functions-call-count functions "tl_cpuid") 0)
@@ -14477,19 +14508,18 @@
                 (lower-test-decl-list-defines? kept "main")
                 (not (lower-test-decl-list-defines? kept "ctfe-runtime-helper"))))])])))
 
-(define (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?) : bool
+;; A payload-free variant is its inline tag: an enum defines no data that a
+;; second object with the same instance could define again (#12564).
+(define (compiler-lower-enum-defines-no-global-ok?) : bool
   (match (lower.lower-compiler-source
-    "(import stdlib.comptime)
-(define (main) : i64 0)")
+    "(defenum Shape (Nothing) (Circle i64))
+(define (area [s : Shape]) : i64 (match s [(Nothing) 0] [(Circle r) r]))
+(define (main) : i64 (area (Shape.Nothing)))")
     [(Ok program _ lower-owner)
       (let
         [ok : bool
           (match program
-            [(Program globals _ _ _authority)
-              (not
-                (lower-test-global-list-has-name?
-                  globals
-                  "__enum_obj_stdlib.comptime/Pattern_Wildcard"))])]
+            [(Program globals _ _ _authority) (= globals.len 0)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
@@ -17885,7 +17915,7 @@
     (compiler-lower-stdlib-comptime-runtime-dce-ok?)
     (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?)
     (compiler-lower-stdlib-comptime-type-prune-keeps-types-ok?)
-    (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?)
+    (compiler-lower-enum-defines-no-global-ok?)
     (compiler-lower-unsafe-ast-dce-ok?)))
 
 (test
@@ -18870,9 +18900,7 @@
     [(OrderedCompact) "OrderedCompact"]
     [(ExplicitAtomic) "ExplicitAtomic"]
     [(ScalarCrossLane) "ScalarCrossLane"]
-    [(IndexType) "IndexType"]
     [(MapShape) "MapShape"]
-    [(DuplicateDestination) "DuplicateDestination"]
     [(DependentStores) "DependentStores"]
     [(MixedLaneShape) "MixedLaneShape"]
     [(ReductionValueShape) "ReductionValueShape"]
@@ -20256,7 +20284,11 @@
 (define triple : Triple (Triple (seed 1) 2 3))
 (define pair : (Tuple i64 i64) (tuple (seed 4) 5))
 (define count : i64 (seed 6))
-(define (main) : i64 (+ triple.c (+ (tuple-ref pair 1) count)))")
+(define table : (Array i32 3) (array 1 2 3))
+(define nothing : (Array i64 0) (array))
+(define (main) : i64
+  (+ (cast (array-ref table 2) : i64)
+     (+ (array-length nothing) (+ triple.c (+ (tuple-ref pair 1) count)))))")
 
 ;; The storage of global `name` as "word", "inline:<size>:<align>" or "missing",
 ;; and its runtime initializer's symbol text ("" without one).
@@ -20324,6 +20356,12 @@
                   "inline:16:8")
                 (string.eq
                   (lower-test-global-storage-at (& globals) "count")
+                  "word")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "table")
+                  "inline:12:4")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "nothing")
                   "word")
                 (lower-test-inline-global-init-ok?
                   (& functions)
@@ -20616,7 +20654,7 @@
           (string.copy (& mod-name))
           "used-cell"
           big-ty
-          4
+          0
           false
           (__tl_make-array tli.TliExternLinkInput 0)
           (tli.TliConst.None))
@@ -20700,6 +20738,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -20744,6 +20783,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -21192,7 +21232,7 @@
         false)]
     (test.assert-true
       (and (tuple-ref r 5) (not (tuple-ref r 6)) (not (tuple-ref r 2)))
-      "referenced imported runtime-cell global materializes inline storage while unused cell stays omitted")))
+      "a referenced imported global has inline storage whatever its initializer is, and an unused one stays omitted")))
 
 (test
   compiler-lower-lazy-hydrated-cleanup-and-startup
@@ -23813,6 +23853,7 @@
     (__tl_make-array tli.TliType 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
     -1
+    (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (tli.tli-template-payload-empty)))
 
@@ -24742,8 +24783,12 @@
           0)
         (=
           (array-length (__tl-project-field (__tl-box-place data) pinned-homes))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-root-lent))
           0))
-      "lower-state-new starts all six dense tables empty")
+      "lower-state-new starts all seven dense tables empty")
     (test.assert-true
       (and
         (= (lower.lower-state-storage-root state 0) -1)
@@ -24757,7 +24802,9 @@
         (= (lower.lower-state-storage-raw-view-kind state 0) 0)
         (= (lower.lower-state-storage-raw-view-kind state -1) 0)
         (= (lower.lower-state-home-pin-count state 0) 0)
-        (= (lower.lower-state-home-pin-count state -1) 0))
+        (= (lower.lower-state-home-pin-count state -1) 0)
+        (= (lower.lower-state-storage-lent state 0) 0)
+        (= (lower.lower-state-storage-lent state -1) 0))
       "absent and negative var lookups return default values")
     ;; Zero values in +1 tables must not collide with the 0 absent sentinel,
     ;; and negative values must stay absent without growing empty tables.

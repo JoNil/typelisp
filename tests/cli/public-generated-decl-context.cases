@@ -1,0 +1,333 @@
+# A declaration macro's output is part of the program for whatever expands after
+# it (#12621): type reflection, imports written before it, and renamed macros.
+do none
+target -
+opt -
+
+case generated-decl-context
+file gen.tl
+(import reflect)
+(defmacro (first) : Decls
+  `(begin
+    (defstruct S0 (a i64) (b i64) (c i64))
+    (defenum E0 (Xa) (Xb) (Xc))))
+(defmacro (second) : Decls
+  `(begin
+    (defstruct S2 (a i64))
+    (import reflect as again)))
+(defmacro (repeat) : Decls
+  `(import payload as payload-again))
+(defmacro (renamed) : Decls
+  `(begin
+    (import payload.three! as triple!)
+    (define (value) : i64 (triple! 5))))
+(defmacro (scope) : Module
+  `(begin
+    (module generated.scope)
+    (import payload.three! as scoped!)
+    (define (value) : i64 (scoped! 4))))
+(defmacro (more) : Decls
+  `(begin
+    (defstruct Late (p i64) (q i64))
+    (define (late-fn) : i64 5)))
+(defmacro (aliased) : Decls
+  `(begin
+    (defstruct S3 (a i64))
+    (import model as mm)))
+(defmacro (inner) : Decls
+  `(defstruct Part (a i64) (b i64) (c i64)))
+(defmacro (nested) : Decls
+  `(begin
+    (inner)
+    (defstruct Whole (x Part) (y Part))
+    (defstruct Outer (x Whole) (y (Array Part 2)))
+    (defenum Choice (A Part) (B))))
+(defmacro (nested-late) : Decls
+  `(begin
+    (defstruct Whole (x Part) (y Part))
+    (defstruct Outer (x Whole) (y (Array Part 2)))
+    (defenum Choice (A Part) (B))
+    (inner)))
+(defmacro (nested-module) : Module
+  `(begin
+    (module generated.nested)
+    (import gen)
+    (gen.inner)
+    (defstruct Whole (x Part) (y Part))
+    (defstruct Outer (x Whole) (y (Array Part 2)))
+    (defenum Choice (A Part) (B))))
+(defmacro (early) : Decls
+  `(begin
+    (defstruct Whole (x Part) (y Part))
+    (import (reflect.probe Whole) as p)
+    (inner)))
+(defmacro (ambiguous) : Decls
+  `(begin
+    (defenum En (Aa) (Bb))
+    (defenum En2 (Aa) (Cc))
+    (define (value) : i64 (reflect.nvariants-of (Aa)))))
+end-file
+file other.tl
+(defstruct S0 (a i64) (b i64))
+(defenum E0 (Xa))
+end-file
+file payload.tl
+(define answer : i64 14)
+(defmacro (three! [x : i64]) : i64 `(* ,x 3))
+end-file
+file reflect.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (nfields [t : type]) : i64 (comptime.expr-int (struct-field-count t)))
+(defmacro (nvariants [t : type]) : i64 (comptime.expr-int (enum-variant-count t)))
+(defmacro (nmodule [t : type]) : i64
+  (comptime.expr-int (string.string-length (type-nominal-module t))))
+(defmacro (size [t : type]) : i64 (comptime.expr-int (size-of t)))
+(defmacro (align [t : type]) : i64 (comptime.expr-int (align-of t)))
+(defmacro (offset [t : type]) : i64 (comptime.expr-int (offset-of t y)))
+(defmacro (field-size [t : type]) : i64
+  (comptime.expr-int (size-of (struct-field-type t 1))))
+(defmacro (field-kind [t : type]) : i64
+  (comptime.expr-int (string.string-length (type-kind (struct-field-type t 0)))))
+(defmacro (probe [t : type]) : Module
+  (let [n : i64 (string.string-length (type-kind (struct-field-type t 0)))]
+    `(begin (module generated.probe) (define (value) : i64 ,(comptime.expr-int n)))))
+(defmacro (nvariants-of [e : Expr]) : i64
+  (comptime.expr-int (enum-variant-count (comptime.expr-type e))))
+end-file
+file model.tl
+(import gen)
+(gen.more)
+end-file
+file cyclic.tl
+(import reader as r)
+(import gen)
+(gen.more)
+end-file
+file reader.tl
+(import cyclic.late-fn as lf)
+(import cyclic.Late as LS)
+(import reflect)
+(defmacro (read) : i64 `(+ (reflect.nfields LS) (lf)))
+end-file
+file queries
+(reflect.nfields S0)|3
+(reflect.nvariants E0)|3
+(reflect.nmodule S0)|0
+(reflect.nmodule E0)|0
+(+ s.c (reflect.nfields S0))|12
+s.c|9
+end-file
+file programs
+renamed|15|(gen.renamed)|(value)
+scope|12|(import (gen.scope) as s)|(s.value)
+wildcard|2|(import stdlib.option)(import model.*)(import (option.option Late) as late)|(reflect.nfields Late)
+wildcard-value|5|(import model.*)|(late-fn)
+alias|8|(import model as mm)|(+ (reflect.nfields mm.Late) (+ (reflect.nmodule mm.Late) (- (mm.late-fn) 4)))
+generated-alias|2|(import model)(gen.aliased)|(reflect.nfields mm.Late)
+selected|7|(import cyclic)(import reader)|(reader.read)
+end-file
+file layouts
+size|Whole|48
+align|Whole|8
+offset|Whole|24
+field-size|Whole|24
+field-kind|Whole|6
+size|Outer|96
+offset|Outer|48
+field-kind|Outer|6
+size|Choice|32
+end-file
+file early.tl
+(import gen)
+(import reflect)
+(import part)
+(gen.early)
+(define (main) : i64 (p.value))
+end-file
+file part.tl
+(defstruct Part (z i64))
+end-file
+file early.expected
+error[E0506]: type-kind requires a declared type
+end-file
+file ambiguous.tl
+(import gen)
+(import reflect)
+(gen.ambiguous)
+(define (main) : i64 (value))
+end-file
+file ambiguous.expected
+error[E0201]: typecheck: ambiguous variant `Aa`; qualify as En.Aa or En2.Aa
+end-file
+file run-row
+# run-row EXPECTED LABEL: compile and run main.tl, and compare its exit status.
+status=0
+"$TYPELISP_UNDER_TEST" run main.tl < /dev/null > out.txt 2>&1 || status=$?
+[ "$status" = "$1" ] && exit 0
+echo "$2: exit $status, expected $1" >&2
+cat main.tl out.txt >&2
+exit 1
+end-file
+file reflection
+# Each query answers for the generated types, whatever else declares their names.
+failed=0
+for order in '(import reflect)(import other)' '(import other)(import reflect)'; do
+    for splices in '(gen.first)' '(gen.first)(gen.second)' '(gen.first)(gen.repeat)' '(gen.repeat)(gen.first)(gen.second)'; do
+        while IFS='|' read -r query expected; do
+            printf '(import gen)(import payload)%s%s\n(define (main) : i64 (let [s : S0 (S0 7 8 9)] %s))\n' "$order" "$splices" "$query" > main.tl
+            sh run-row "$expected" "$order $splices $query" || failed=1
+        done < queries
+    done
+done
+exit $failed
+end-file
+file names
+# Each program accepts the same names with and without a repeated import.
+failed=0
+while IFS='|' read -r name expected decls value; do
+    for repeat in '' '(gen.repeat)'; do
+        printf '(import gen)(import reflect)(import payload)%s%s\n(define (main) : i64 %s)\n' "$repeat" "$decls" "$value" > main.tl
+        sh run-row "$expected" "$name $repeat" || failed=1
+    done
+done < programs
+exit $failed
+end-file
+file nesting
+# Types whose fields another output declares have their handwritten layout.
+failed=0
+while IFS='|' read -r query type expected; do
+    for output in '(gen.nested)|' '(gen.nested-late)|' '(import (gen.nested-module) as n)|n.'; do
+        printf '(import gen)(import reflect)(import part)%s\n(define (main) : i64 (reflect.%s %s%s))\n' "${output%|*}" "$query" "${output#*|}" "$type" > main.tl
+        sh run-row "$expected" "$output $query $type" || failed=1
+    done
+done < layouts
+exit $failed
+end-file
+file cycle.tl
+(import stdlib.comptime)
+(defmacro (late-and) : Decls
+  `(defmacro (and [a : bool] [b : bool]) : bool `false))
+(defmacro (late-nine) : Decls
+  `(defmacro (nine) : i64 (comptime.expr-int 9)))
+(defmacro (late-type) : Decls
+  `(defstruct Late (a i64) (b i64) (c i64)))
+(defmacro (prelude) : Module
+  `(begin
+    (module generated.cycle_prelude)
+    (import cycle_and)
+    (late-and)
+    (define value : i64 (cycle_and.wrap))))
+(defmacro (macro-file) : Module
+  `(begin
+    (module generated.cycle_macro_file)
+    (import stdlib.comptime)
+    (import cycle_nine)
+    (late-nine)
+    (define value : i64 (cycle_nine.wrap))))
+(defmacro (macro-module) : Module
+  `(begin
+    (module generated.cycle_macro)
+    (import stdlib.comptime)
+    (import (macro-user) as user)
+    (late-nine)
+    (define value : i64 (user.wrap))))
+(defmacro (macro-user) : Module
+  `(begin
+    (module generated.cycle_macro_user)
+    (import (macro-module))
+    (defmacro (wrap) : i64 `(nine))))
+(defmacro (type-module) : Module
+  `(begin
+    (module generated.cycle_type)
+    (import (type-user) as user)
+    (define one : i64 1)
+    (late-type)))
+(defmacro (type-user) : Module
+  `(begin
+    (module generated.cycle_type_user)
+    (import (type-module))
+    (defstruct Wrap (x Late) (y i64))))
+end-file
+file cycle_and.tl
+(import cycle)
+(import (cycle.prelude))
+(defmacro (wrap) : i64
+  `(if (and true true) 1 2))
+end-file
+file cycle_nine.tl
+(import cycle)
+(import (cycle.macro-file))
+(defmacro (wrap) : i64
+  `(nine))
+end-file
+file cycles.txt
+late-prelude-name|2|(import (cycle.prelude) as m)|m.value
+late-macro-file|9|(import (cycle.macro-file) as m)|m.value
+late-macro-module|9|(import (cycle.macro-module) as m)|m.value
+late-type|32|(import (cycle.type-module) as m)(import (cycle.type-user) as n)|(reflect.size n.Wrap)
+end-file
+file cycles
+# A module imported without an alias while it is still being generated: the
+# import sees what the module's later macro calls declare, also after imports
+# that name 40 other modules.
+failed=0
+many=
+n=0
+while [ "$n" -lt 40 ]; do
+    printf '(define v%s : i64 %s)\n' "$n" "$n" > "many$n.tl"
+    many="$many(import many$n.*)(import many$((n + 1)).v$((n + 1)) as w$n)"
+    printf '(define v%s : i64 %s)\n' "$((n + 1))" "$n" > "many$((n + 1)).tl"
+    n=$((n + 2))
+done
+while IFS='|' read -r name expected decls value; do
+    for others in '' "$many"; do
+        printf '(import cycle)(import reflect)%s%s\n(define (main) : i64 %s)\n' "$others" "$decls" "$value" > main.tl
+        sh run-row "$expected" "$name${others:+ after 40 imports}" || failed=1
+    done
+done < cycles.txt
+exit $failed
+end-file
+file strings.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defmacro (typed [e : Expr]) : i64
+  (let
+    [t : Expr (comptime.expr-type e)]
+    (comptime.expr-int 1)))
+(defmacro (emit) : Decls
+  `(begin
+    (import stdlib.string)
+    (define (one) : i64 1)))
+end-file
+file string-helpers
+# Output that imports stdlib.string again gives a macro operand the bare helpers, in
+# the entry module and in another one, when the stdlib is read from source.
+failed=0
+for call in '(string-concat "a" "b")' '(string-eq "a" "b")' '(string-append "a" "b")'; do
+    printf '(import strings)\n(strings.emit)\n(define (value) : i64 (strings.typed %s))\n' "$call" > helper.tl
+    printf '(import helper)\n(define (main) : i64 (helper.value))\n' > imported.tl
+    printf '(import strings)\n(strings.emit)\n(define (main) : i64 (strings.typed %s))\n' "$call" > entry.tl
+    for program in imported.tl entry.tl; do
+        "$TYPELISP_UNDER_TEST" check --no-prebuilt-stdlib "$program" > out.txt 2>&1 && continue
+        echo "$program $call" >&2
+        cat out.txt >&2
+        failed=1
+    done
+done
+exit $failed
+end-file
+step reflection
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh reflection
+step names
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
+step nesting
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
+step cycles
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh cycles
+step string-helpers
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh string-helpers
+step early
+sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
+step candidates
+sh cd "{{dir}}" && "{{compiler}}" check ambiguous.tl 2>&1 | tr -d '\r' | head -1 | diff ambiguous.expected - >&2

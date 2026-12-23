@@ -304,8 +304,8 @@ step package-host-target-split
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
 test -s "{{dir}}/target/dev/split_pkg{{exe}}"
-test -s "{{dir}}/vendor/math/target/dev/{{lib-prefix}}split_math{{lib-suffix}}"
-test -s "{{dir}}/vendor/util/target/dev/{{lib-prefix}}split_util{{lib-suffix}}"
+test -s "{{dir}}/vendor/math/target/dev/deps/{{lib-prefix}}split_math{{lib-suffix}}"
+test -s "{{dir}}/vendor/util/target/dev/deps/{{lib-prefix}}split_util{{lib-suffix}}"
 test ! -e "{{dir}}/target/dev/split_pkg.tlci"
 test -s "{{dir}}/vendor/surface/target/dev/split_surface.tli"
 test -s "{{dir}}/vendor/surface/target/dev/split_surface.tlci"
@@ -314,8 +314,8 @@ test ! -e "{{dir}}/vendor/math/target/dev/split_math.tlci"
 test -s "{{dir}}/vendor/util/target/dev/split_util.tli"
 test ! -e "{{dir}}/vendor/util/target/dev/split_util.tlci"
 in stdout
-contains Built {{native-dir}}/vendor/math/target/dev/{{lib-prefix}}split_math{{lib-suffix}}
-contains Built {{native-dir}}/vendor/util/target/dev/{{lib-prefix}}split_util{{lib-suffix}}
+contains Built {{native-dir}}/vendor/math/target/dev/deps/{{lib-prefix}}split_math{{lib-suffix}}
+contains Built {{native-dir}}/vendor/util/target/dev/deps/{{lib-prefix}}split_util{{lib-suffix}}
 contains Built {{native-dir}}/target/dev/split_pkg{{exe}}
 not-contains split_pkg.tlci
 contains Built {{native-dir}}/vendor/surface/target/dev/split_surface.tlci
@@ -344,8 +344,8 @@ step package-host-target-split-dev
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --profile dev
 stderr empty
 test -s "{{dir}}/target/dev/split_pkg{{exe}}"
-test -s "{{dir}}/vendor/math/target/dev/{{lib-prefix}}split_math{{lib-suffix}}"
-test -s "{{dir}}/vendor/util/target/dev/{{lib-prefix}}split_util{{lib-suffix}}"
+test -s "{{dir}}/vendor/math/target/dev/deps/{{lib-prefix}}split_math{{lib-suffix}}"
+test -s "{{dir}}/vendor/util/target/dev/deps/{{lib-prefix}}split_util{{lib-suffix}}"
 test ! -e "{{dir}}/target/dev/split_pkg.tlci"
 test -s "{{dir}}/vendor/surface/target/dev/split_surface.tli"
 test -s "{{dir}}/vendor/surface/target/dev/split_surface.tlci"
@@ -1792,7 +1792,7 @@ exec "{{dir}}/target/dev/archive_runtime{{exe}}"
 exit 42
 if-host linux
 step archive-gc
-exec nm "{{dir}}/vendor/depabi/target/dev/libarchive_runtime.a"
+exec nm "{{dir}}/vendor/depabi/target/dev/deps/libarchive_runtime.a"
 stdout contains unused_2darchive_2dfunction
 exec nm "{{dir}}/target/dev/archive_runtime"
 stdout not-contains unused_2darchive_2dfunction

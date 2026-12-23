@@ -8,6 +8,7 @@
 ;; it, next to the host-tools row that guarantees its tools. The fixture asks
 ;; the host cc once for its startup-file directories; that probe is setup, not
 ;; part of a plan.
+(import native_link_facts as nlf)
 (import native_link_manifest_types as n)
 (import external_link_plan as plan)
 (import external_link_plan_c as cplan)
@@ -437,16 +438,26 @@
     (expect-42 dir "app" "freestanding GNU executable")
     ;; The build's freestanding route: host paths lowered to one root each.
     (let
-      [archives : process.ProcessStringList
-        (process.args-cons
-          (str_cat.str-cat (string.copy dir) "/dep.a")
-          (process.args-single (str_cat.str-cat (string.copy dir) "/util.a")))]
+      [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+      ;; A repeated archive keeps its row and links once.
+      (for [i (iterator.range 0 3)]
+        (nlf.native-link-facts-add!
+          (&mut facts)
+          (nlf.NativeLinkKind.Archive)
+          (&
+            (str_cat.str-cat
+              (string.copy dir)
+              (if (= i 1)
+                "/util.a"
+                "/dep.a")))
+          (nlf.NativeLinkOrigin.Undeclared)))
       (match (exec.freestanding-command
         (& tools.ld.host-path)
         (& (process.env-empty))
         (& (str_cat.str-cat (string.copy dir) "/main.o"))
-        (& archives)
+        (& facts)
         (& (str_cat.str-cat (string.copy dir) "/build-app"))
+        true
         (& (n.UnspecifiedContent)))
         [(exec.ExternalHostReady command)
           (match (process.output command)
@@ -468,8 +479,9 @@
             (& tools.ld.host-path)
             (& (process.env-empty))
             (& (str_cat.str-cat (string.copy dir) "/main.o"))
-            (& archives)
+            (& facts)
             (& (str_cat.str-cat (string.copy dir) "/pinned-app"))
+            true
             (& pinned))
             [(exec.ExternalHostReady _)
               (check! matches "only the row's linker bytes are ready")]
@@ -482,12 +494,14 @@
                     "tool bytes differ from the sealed identity"))
                 why)])))
       ;; The transcript rendering reads nothing: a missing linker still renders.
-      (match (exec.freestanding-transcript-command
+      (match (exec.freestanding-command
         "/nonexistent/ld"
         (& (process.env-empty))
         (& (str_cat.str-cat (string.copy dir) "/main.o"))
-        (& archives)
-        (& (str_cat.str-cat (string.copy dir) "/build-app")))
+        (& facts)
+        (& (str_cat.str-cat (string.copy dir) "/build-app"))
+        false
+        (& (n.UnspecifiedContent)))
         [(exec.ExternalHostReady _) unit]
         [(exec.ExternalHostRejected why) (check! false why)]))
     (expect-42 dir "build-app" "build route freestanding executable")

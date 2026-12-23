@@ -10,19 +10,41 @@
 (define elf-dwarf-profile-id : String
   "typelisp-freestanding-linux-x86_64-dwarf-v1")
 
+(define (support!
+  [rows : (&mut (__tl_dyn-array n.CapabilityRow))]
+  [kind : n.CapabilityKind]) : unit
+  (for [i (iterator.range 0 (array-length rows))]
+    (when
+      (= (array-ref rows i).kind kind)
+      (set! (array-ref rows i).support (n.Supported (n.Implemented)))
+      (set! (array-ref rows i).helper-id "typelisp.runtime.v1"))))
+
 (define (freestanding-elf-dwarf-profile) : n.NativeToolchainProfile
   (let
     [profile (freestanding-profile (n.LinuxX86_64))]
     (set! profile.id (string.copy (& elf-dwarf-profile-id)))
     (set! profile.debug.form (n.DwarfDebug))
-    (for [i (iterator.range 0 (array-length profile.capabilities))]
-      (let
-        [row (&mut (array-ref profile.capabilities i))]
-        (match row.kind
-          [(or (n.Dwarf) (n.Unwind))
-            (set! (deref row).support (n.Supported (n.Implemented)))
-            (set! (deref row).helper-id "typelisp.runtime.v1")]
-          [_ unit])))
+    (support! (&mut profile.capabilities) (n.Dwarf))
+    (support! (&mut profile.capabilities) (n.Unwind))
+    profile))
+
+;: The freestanding profile with every declared native input: the links that
+;: resolve libraries and raw arguments themselves, or hand them to link.exe.
+(define (native-inputs-profile [windows? : bool]) : n.NativeToolchainProfile
+  (let
+    [profile
+      (freestanding-profile
+        (if windows?
+          (n.WindowsX86_64)
+          (n.LinuxX86_64)))]
+    (set!
+      profile.id
+      (if windows?
+        "typelisp-native-inputs-windows-x86_64-v1"
+        "typelisp-native-inputs-linux-x86_64-v1"))
+    (support! (&mut profile.capabilities) (n.LibrarySearch))
+    (support! (&mut profile.capabilities) (n.ExternalArguments))
+    (when windows? (support! (&mut profile.capabilities) (n.Resources)))
     profile))
 
 (defenum ReservedProfileIdentity

@@ -17,6 +17,7 @@
 (import compiler_symbols as symbols)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_ffi_abi as ffi_abi)
 (import compiler_global_effects as effects)
 (import compiler_intern as intern)
@@ -31,6 +32,7 @@
 (import stdlib.hash)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as i64_map)
+(import (hashmap.hashmap (Tuple i64 i64) i64) as nodes)
 (import (hashmap.hashmap String i64) as str_map)
 (import stdlib.iterator)
 (import stdlib.io)
@@ -55,16 +57,21 @@
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 
 (defstruct TliPackageCompanionBinding
+  (package-name String)
   (has-companion bool)
   (tlci-sha256 (Array u8 32))
-  (macro-identities (__tl_dyn-array String)))
+  (macro-identities (__tl_dyn-array String))
+  ;; The modules that declare a template (`tli-extract-template-modules`).
+  (template-modules i64_map.Map))
 
 (define (tli-package-companion-binding-empty)
   (:cold) : TliPackageCompanionBinding
   (TliPackageCompanionBinding
+    ""
     false
     (make-array u8 32)
-    (__tl_make-array String 0)))
+    (__tl_make-array String 0)
+    (i64_map.with-capacity 0)))
 
 (defstruct TliPartitionedEmitResult
   (asm-files (__tl_dyn-array String))
@@ -106,7 +113,8 @@
   (write-set-slots i64_map.Map)
   ;; The (arena-store union node, return type id) pairs that already have a
   ;; lambda callback row, flattened; the id is -1 for an undeclared return.
-  (lambda-rows indices.Vec))
+  (lambda-rows indices.Vec)
+  (borrowed-calls indices.Vec))
 
 (defenum TliExtractResult
   (Ok tli.TliBundle)
@@ -479,62 +487,6 @@
 ;; Index -> source row of each root-owned package declaration, or -1.
 ;; Precompute the declaration-index -> source-path table in one O(N) pass,
 ;; matching `symbols.compiler-symbol-path-at-index` without O(N^2) list walks.
-(define (tli-extract-fill-decl-paths-uniform!
-  [out : (&mut (__tl_dyn-array String))]
-  [decls : (& ast.AstDeclList)]
-  [decl-path : (& str)]
-  [cursor : i64])
-  (:cold) : i64
-  (let
-    [n : i64 (ast.ast-decl-list-len decls)]
-    [next : i64 cursor]
-    (for [i (iterator.range 0 n)]
-      (match (ast.ast-decl-list-ref-borrowed decls i)
-        [(ModuleBody _ body-box)
-          (set!
-            next
-            (tli-extract-fill-decl-paths-uniform! out body-box decl-path next))]
-        [_
-          (when
-            (symbols.compiler-symbol-decl-counts-for-index?
-              (ast.ast-decl-list-ref-borrowed decls i))
-            (when
-              (< next (array-length (deref out)))
-              (set! (array-ref (deref out) next) (string.copy decl-path)))
-            (+= next 1))]))
-    next))
-
-(define (tli-extract-decl-paths-by-index
-  [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)]
-  [decl-count : i64])
-  (:cold) : (__tl_dyn-array String)
-  (let
-    [out : (__tl_dyn-array String) (__tl_make-array String decl-count)]
-    [n : i64 (ast.ast-decl-list-len decls)]
-    [cursor : i64 0]
-    (for [i (iterator.range 0 n)]
-      (let
-        [decl-path : String (ast.ast-decl-path-list-get paths i "")]
-        (match (ast.ast-decl-list-ref-borrowed decls i)
-          [(ModuleBody _ body-box)
-            (set!
-              cursor
-              (tli-extract-fill-decl-paths-uniform!
-                (&mut out)
-                body-box
-                (& decl-path)
-                cursor))]
-          [_
-            (when
-              (symbols.compiler-symbol-decl-counts-for-index?
-                (ast.ast-decl-list-ref-borrowed decls i))
-              (when
-                (< cursor decl-count)
-                (set! (array-ref out cursor) decl-path))
-              (+= cursor 1))])))
-    out))
-
 (define (tli-extract-root-origins
   [ctx : tc.TcContext]
   [decl-paths : (& (__tl_dyn-array String))]
@@ -724,6 +676,8 @@
   ;; Per node, the globals it writes as `tli-extract-global-lists` packs
   ;; them; `global-symbols` names each global written or read.
   (globals (__tl_dyn-array indices.Vec))
+  ;; Per node, whether it writes one of `globals`; the rest it only reads.
+  (writes-global (__tl_dyn-array bool))
   (global-symbols (__tl_dyn-array String))
   ;; Per node of the spawn graph (`tc-spawn-global-collector`): declarations,
   ;; the indirect union, the wild node, then signature buckets. The globals
@@ -790,7 +744,8 @@
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-origins : (& root-origins (__tl_dyn-array i64))])
+  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [template-modules : (& i64_map.Map)])
   (:cold) : TliExtractEffects
   (let
     [state : (MutPtr tc.TcGlobalCallEffects)
@@ -825,6 +780,13 @@
       ;; of lambda callback rows.
       [global-writes : (__tl_dyn-array indices.Vec)
         (tli-extract-global-lists (&mut routed) count 0)]
+      [writes-global : (__tl_dyn-array bool)
+        (tli-extract-add-reads!
+          ctx
+          (&mut routed)
+          count
+          (&mut global-writes)
+          template-modules)]
       ;; The graph a source spawn check builds, once per library: `unsafe`
       ;; code is exempt and a call through a function value reaches the
       ;; callbacks of its parameter and return types (#11168, #11179).
@@ -876,7 +838,7 @@
           (when
             (and
               (= (array-ref indirect index) 0)
-              (= (indices.len (& (array-ref global-writes index))) 0)
+              (not (array-ref writes-global index))
               (with-scratch
                 ;; unsafe: interned names live in the persistent intern arena, not this scratch arena.
                 (unsafe
@@ -951,6 +913,7 @@
                         (set! (array-ref any index) 1))))))))
           (TliExtractEffects
             global-writes
+            writes-global
             global-symbols
             spawn-writes
             spawn-reads
@@ -1010,6 +973,50 @@
               (set! (array-ref seen node) 0))))))
     out))
 
+;; Add the globals each node reads to those it writes, `lists`; whether it
+;; writes one. A read conflicts only with a mutable borrow: leave out a global
+;; that no body here borrows so and no template of its module could.
+(define (tli-extract-add-reads!
+  [ctx : tc.TcContext]
+  [graph : (&mut graph effects.Graph)]
+  [count : i64]
+  [lists : (&mut lists (__tl_dyn-array indices.Vec))]
+  [template-modules : (& i64_map.Map)])
+  (:cold) : (__tl_dyn-array bool)
+  (let
+    [nodes (array-length (deref lists))]
+    [writes (__tl_make-array bool nodes)]
+    [wrote (__tl_make-array i64 nodes)]
+    [seen (__tl_make-array i64 nodes)]
+    (for [node (iterator.range 0 nodes)]
+      (set! (array-ref writes node) (> (array-ref (deref lists) node).len 0)))
+    (for [global (iterator.range 0 count)]
+      (when
+        (or
+          (effects.written? graph (tc.tc-global-effect-borrow-key count global))
+          (i64_map.contains? template-modules (tli-extract-owner ctx global))
+          (< (tli-extract-body ctx global) 0))
+        (let
+          [writers (effects.reach! graph global (&mut wrote))]
+          [readers
+            (effects.reach!
+              graph
+              (tc.tc-global-effect-safe-read-key count global)
+              (&mut seen))]
+          (for [k (iterator.range 0 (effect_words.len (& readers)))]
+            (let
+              [node (effect_words.get (& readers) k 0)]
+              (set! (array-ref seen node) 0)
+              ;; A write covers the read.
+              (when
+                (= (array-ref wrote node) 0)
+                (indices.push-ref!
+                  (&mut (array-ref (deref lists) node))
+                  (+ (* global 4) tli.tli-global-read-only)))))
+          (for [k (iterator.range 0 (effect_words.len (& writers)))]
+            (set! (array-ref wrote (effect_words.get (& writers) k 0)) 0)))))
+    writes))
+
 ;; The symbol of each global that `routed` writes or `spawn` writes or reads,
 ;; resolved once per library; other declarations stay empty.
 (define (tli-extract-global-symbols
@@ -1028,6 +1035,9 @@
         (array-ref out index)
         (if (or
           (effects.written? routed index)
+          (effects.written?
+            routed
+            (tc.tc-global-effect-safe-read-key count index))
           (effects.written? spawn index)
           (effects.written? spawn (+ reads index)))
           (tli-extract-symbol-at ctx sources root-origins index)
@@ -1064,6 +1074,7 @@
             (= index count)
             (indices.push-ref! (&mut (array-ref out index)) -1)))))
     (for [node (iterator.range (+ count 2) (math.i64-min nodes end))]
+      (when (= (i64_map.get-value-or types node -1) -2) (continue))
       (effects.add-write! graph node (- -1 node))
       (let
         [signature : i64 (i64_map.get-value-or types node -1)]
@@ -1542,7 +1553,7 @@
               (and
                 (= (array-ref facts.impure index) 0)
                 (= (array-ref facts.indirect index) 0)
-                (= (indices.len (& (array-ref facts.globals index))) 0)
+                (not (array-ref facts.writes-global index))
                 (match ret
                   [(Never) false]
                   [_ true]))))
@@ -2804,7 +2815,7 @@
         (not unsafe-decl)
         (= meta-kind 0)
         (= (bit-and summary.effect-flags 3) 0)
-        (< summary.global-write-set 0))
+        (not (array-ref facts.writes-global index)))
       (set!
         summary.effect-flags
         (bit-or
@@ -3370,11 +3381,101 @@
                         item-name)))])))]
         [_ unit]))))
 
+;; Give each record its `borrowed-calls`: the borrows of its globals, and of
+;; those of no record, held across calls reaching a function value. They are
+;; the check's queries, which found no conflict in the library (#12551).
+(define (tli-extract-borrowed!
+  [records : (&mut records (__tl_dyn-array TliExtractModule))]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [facts : (& facts TliExtractEffects)])
+  (:cold) : unit
+  (let
+    [state
+      (unsafe
+        (ptr-read (tc.tc-global-call-effects-ensure! ctx)))]
+    [count state.count]
+    [head state.pending]
+    [types (i64_map.with-capacity 64)]
+    (when (= head 0) (return unit))
+    (for [at (iterator.range 0 (i64_map.iter-end (& state.arena-call-types)))]
+      (match (i64_map.entry-at (& state.arena-call-types) at)
+        [(EntrySome type _)
+          (i64_map.insert-ref!
+            (&mut types)
+            (tc.tc-plain-effect-func-node!
+              ctx
+              (& (ast.ty-node-get type))
+              true
+              count)
+            type)]
+        [_ unit]))
+    (for [at (iterator.range 0 (nodes.iter-end (& state.plain-nodes)))]
+      (match (nodes.entry-at (& state.plain-nodes) at)
+        [(EntrySome key node)
+          ;; An even negative arity names a bucket of functions only.
+          (when
+            (and (< (tuple-ref key 0) 0) (= (bit-and (tuple-ref key 0) 1) 0))
+            (i64_map.insert-ref! (&mut types) node -2))]
+        [_ unit]))
+    (let
+      [graph
+        (tc.tc-plain-effect-query-graph (tc.tc-global-call-effects-ensure! ctx))]
+      [calls
+        (tli-extract-spawn-calls
+          (&mut graph)
+          (& types)
+          count
+          (array-length graph.callers))]
+      (while (!= head 0)
+        (let
+          [query (tc.tc-state-cell-read head tc.TcGlobalBorrowQuery)]
+          [reads : i64
+            (- query.global (tc.tc-global-effect-safe-read-key count 0))]
+          [item : i64
+            (if (< reads 0)
+              (+ (* 4 query.global) 1)
+              (+ (* 4 reads) tli.tli-global-read-only))]
+          [reached (indices.new)]
+          [global (indices.new)]
+          (indices.push-ref! (&mut global) item)
+          (tli-extract-append-globals!
+            (&mut reached)
+            (& (array-ref calls query.callee)))
+          (when
+            (>= query.callee count)
+            (indices.push-ref!
+              (&mut reached)
+              (i64_map.get-value-or (& types) query.callee -1)))
+          (when
+            (> reached.len 0)
+            (let
+              [owner
+                (tli-extract-find-module
+                  roots.sources
+                  (&
+                    (tli-extract-module-at
+                      ctx
+                      roots.sources
+                      roots.root-origins
+                      (/ item 4))))]
+              (for [slot (iterator.range 0 (array-length (deref records)))]
+                (when
+                  (or (< owner 0) (= owner slot))
+                  (let
+                    [out (&mut (array-ref (deref records) slot))]
+                    [row (tli-extract-write-set! out facts (& global))]
+                    [set
+                      (tli-extract-spawn-call-set! out ctx roots (& reached))]
+                    (indices.push-ref! (&mut out.borrowed-calls) row)
+                    (indices.push-ref! (&mut out.borrowed-calls) set))))))
+          (set! head query.next))))))
+
 (define (tli-extract-finish-module
   [source : (& TliSource)]
   [path : String]
   [cfg-digest : (& (Array u8 32))]
-  [package-archive : bool]
+  [package-name : (& str)]
   [assumed : i64]
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
@@ -3394,7 +3495,8 @@
         _
         wsets
         _
-        _)
+        _
+        borrowed)
       (let
         [inits : (__tl_dyn-array String)
           (__tl_make-array String (bit-and flags 1))]
@@ -3402,9 +3504,7 @@
           (> (array-length inits) 0)
           (set!
             (array-ref inits 0)
-            (if package-archive
-              (tli.tli-package-module-init-symbol (& source.module-name))
-              (tli.tli-module-init-symbol (& source.module-name)))))
+            (tli.tli-module-init-symbol package-name (& source.module-name))))
         (tli.TliModuleRecord
           (string.copy (& source.module-name))
           path
@@ -3422,6 +3522,7 @@
           (tli-extract-finish-vector tli.TliType calls)
           (tli-extract-finish-vector (__tl_dyn-array i64) sets)
           assumed
+          (tli-extract-finish-vector i64 borrowed)
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli.tli-template-payload-empty)))]))
 
@@ -3446,6 +3547,7 @@
     (i64_map.with-capacity 0)
     (write_sets.new)
     (i64_map.with-capacity 0)
+    (indices.new)
     (indices.new)))
 
 (define (tli-extract-open-modules-for-program
@@ -3634,7 +3736,7 @@
         [(Program decls) (deref decls)])]
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [decl-paths : (__tl_dyn-array String)
-      (tli-extract-decl-paths-by-index
+      (tc.tc-decl-paths-by-index
         (& decls)
         paths
         (symbols.compiler-symbols-decl-count table))]
@@ -3673,7 +3775,7 @@
     [count : i64 (symbols.compiler-symbols-decl-count table)]
     [decl-paths : (__tl_dyn-array String)
       (match program
-        [(Program decls) (tli-extract-decl-paths-by-index decls paths count)])]
+        [(Program decls) (tc.tc-decl-paths-by-index decls paths count)])]
     (for [index (iterator.range 0 (array-length sources))]
       (let
         [source (& (array-ref sources index))]
@@ -3842,11 +3944,16 @@
     [decl-count : i64
       (symbols.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
     [decl-paths : (__tl_dyn-array String)
-      (tli-extract-decl-paths-by-index (& decls) paths decl-count)]
+      (tc.tc-decl-paths-by-index (& decls) paths decl-count)]
     [root-origins : (__tl_dyn-array i64)
       (tli-extract-root-origins ctx (& decl-paths) sources is-stdlib)]
     [facts : TliExtractEffects
-      (tli-extract-effects ctx env sources (& root-origins))]
+      (tli-extract-effects
+        ctx
+        env
+        sources
+        (& root-origins)
+        (& companion.template-modules))]
     [count : i64 (array-length sources)]
     [unsafe-decls : (__tl_dyn-array bool) (__tl_make-array bool decl-count)]
     [live : (__tl_dyn-array bool) (__tl_make-array bool count)]
@@ -3971,6 +4078,7 @@
           sources
           (& root-type-slots)
           (& root-origins))]
+      (tli-extract-borrowed! (&mut records) ctx (& roots) (& facts))
       (for [slot (iterator.range 0 count)]
         (set!
           (array-ref modules slot)
@@ -3978,7 +4086,7 @@
             (& (array-ref sources slot))
             (string.copy (& (array-ref paths-out slot)))
             cfg-digest
-            package-archive
+            (& companion.package-name)
             ;; The standard library names none: checking them again would
             ;; collect every program's whole arena-store graph.
             (if (or is-stdlib (= (indices.len (& assumed)) 0))
@@ -4280,19 +4388,20 @@
     refs))
 
 ;; Drop the code in provider SLOT that no other slot reaches, as a bin prunes
-;; its providers from its roots (#12395). No C program runs startup init, so a
-;; reached provider global that needs it drops every provider: a bin still links
-;; and initializes them, and a C link fails instead of reading zero.
+;; its providers from its roots (#12395). A kept global that needs startup init
+;; keeps its module's wrapper, one of WRAPPERS by module id, for the library's
+;; constructor to call.
 (define (tli-partition-drop-unreached-providers!
   [fn-owners : (&mut (__tl_dyn-array i64))]
   [gl-owners : (&mut (__tl_dyn-array i64))]
   [functions : (& ir.CompilerIrFunctionSeq)]
   [globals : (& ir.CompilerIrGlobalSeq)]
-  [slot : i64])
+  [slot : i64]
+  [lower-state : lower.CompilerLowerState]
+  [wrappers : (& i64_map.Map)])
   (:cold) : unit
   (let
     [refs : i64_map.Map (i64_map.with-capacity 256)]
-    [runtime-init? : bool false]
     [fn-kept : (__tl_dyn-array bool) (__tl_make-array bool functions.len)]
     [gl-kept : (__tl_dyn-array bool) (__tl_make-array bool globals.len)]
     [changed : bool true]
@@ -4312,9 +4421,21 @@
               (match (& value)
                 [(ir.CompilerIrValue.RuntimeGlobal init)
                   (tli-partition-note-ref! (&mut refs) init)
-                  (when
-                    (= (array-ref gl-owners i) slot)
-                    (set! runtime-init? true))]
+                  (let
+                    [wrapper : i64
+                      (i64_map.get-value-or
+                        wrappers
+                        (lower.compiler-lower-state-global-owner-module-id
+                          lower-state
+                          name)
+                        -1)]
+                    (when
+                      (= wrapper -1)
+                      (io.panic
+                        (str_cat.str-cat
+                          "tli-partition: no startup init for global "
+                          (ir.compiler-ir-symbol-text name))))
+                    (tli-partition-note-ref! (&mut refs) wrapper))]
                 [_ (tli-partition-collect-value-refs! (&mut refs) (& value))]))]))
       (for [i (iterator.range 0 functions.len)]
         (match (& (array-ref functions.slots i))
@@ -4332,15 +4453,11 @@
                 (& (array-ref functions.slots i))))])))
     (for [i (iterator.range 0 functions.len)]
       (when
-        (and
-          (= (array-ref fn-owners i) slot)
-          (or runtime-init? (not (array-ref fn-kept i))))
+        (and (= (array-ref fn-owners i) slot) (not (array-ref fn-kept i)))
         (set! (array-ref fn-owners i) -1)))
     (for [i (iterator.range 0 globals.len)]
       (when
-        (and
-          (= (array-ref gl-owners i) slot)
-          (or runtime-init? (not (array-ref gl-kept i))))
+        (and (= (array-ref gl-owners i) slot) (not (array-ref gl-kept i)))
         (set! (array-ref gl-owners i) -1)))))
 
 (define (tli-partition-windows-syscall-skip-mask
@@ -4412,6 +4529,31 @@
 (defenum TliPackageTemplates
   (None)
   (Expanded ast.AstProgram ast.AstDeclPathList symbols.CompilerSymbols))
+
+;; The modules that declare a template. Their instances are another program's to
+;; check, and only a module itself may borrow its globals mutably.
+(define (tli-extract-template-modules [captured : (& TliPackageTemplates)])
+  (:cold) : i64_map.Map
+  (let
+    [modules (i64_map.with-capacity 0)]
+    (match captured
+      [(Expanded _ _ table)
+        (for [index
+          (iterator.range 0 (symbols.compiler-symbols-decl-count table))]
+          (match (symbols.compiler-symbols-decl-at-index table index)
+            [(Ok decl)
+              (when
+                (hydrate.tli-template-decl? (& decl))
+                (i64_map.insert-ref!
+                  (&mut modules)
+                  (symbols.compiler-symbols-owner-module-id-at-index-or
+                    table
+                    index
+                    (symbols.compiler-symbol-root-module-id))
+                  1))]
+            [(Err _) unit]))]
+      [(None) unit])
+    modules))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -4662,7 +4804,7 @@
           [decl-paths : (__tl_dyn-array String)
             (match (& program)
               [(Program decls)
-                (tli-extract-decl-paths-by-index decls (& paths) count)])]
+                (tc.tc-decl-paths-by-index decls (& paths) count)])]
           [modules : i64 (array-length bundle.modules)]
           [slots : str_map.Map (str_map.with-capacity modules)]
           [groups : (__tl_dyn-array ast.AstDeclList)
@@ -4822,6 +4964,19 @@
           (set! records (str_cat.str-cat records field)))))
     records))
 
+(define (tli-partition-member-file
+  [slot : i64]
+  [module-name : (& str)]
+  [is-stdlib? : bool])
+  (:cold) : String
+  (str_cat.str-cat
+    (tli-partition-pad3 slot)
+    (if is-stdlib?
+      "-"
+      "_")
+    (tli-partition-sanitize-module-filename module-name)
+    ".s"))
+
 (define (tli-emit-partitioned-modules!
   [bundle : (&mut tli.TliBundle)]
   [tli-out : (& str)]
@@ -4839,7 +4994,9 @@
   [windows? : bool]
   [opt-level : i64]
   [is-stdlib? : bool]
-  [embed-providers? : bool])
+  [embed-providers? : bool]
+  ;; The startup wrappers the program needs from prebuilt modules.
+  [prebuilt-inits : (& (__tl_dyn-array String))])
   (:cold) : ResultTliPartitionedEmit
   (let
     [interns : intern.InternCompatState
@@ -4892,10 +5049,12 @@
               (tli-partition-windows-syscall-skip-mask (& whole-functions))
               (__tl_make-array bool fn-count))]
           [gl-owners : (__tl_dyn-array i64) (__tl_make-array i64 gl-count)]
-          [gl-private : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
           [provided-by-fn : i64_map.Map (i64_map.with-capacity 64)]
           [found-inits : (__tl_dyn-array bool)
             (__tl_make-array bool module-count)]
+          ;; Each emitted module's startup wrapper, by module id and by index.
+          [wrappers : i64_map.Map (i64_map.with-capacity 16)]
+          [fn-wrapper : (__tl_dyn-array bool) (__tl_make-array bool fn-count)]
           (for [i (iterator.range 0 ex-count)]
             (match (& (array-ref whole-externs.slots i))
               [(ir.CompilerIrExtern.Extern name-id _ _ _ _ _ _ provided _ _ _ _)
@@ -4933,15 +5092,16 @@
                     (array-ref fn-owners i)
                     (tli-partition-emit-slot slot module-count embed-providers?))
                   (when
-                    (>= slot 0)
+                    (and (>= owner-id 0) (>= (array-ref fn-owners i) 0))
                     (let
                       [fn-text : String (ir.compiler-ir-symbol-text fn-name)]
                       [expected-wrapper : String
-                        (if is-stdlib?
-                          (tli.tli-module-init-symbol
-                            (& (array-ref sorted-names slot)))
-                          (tli.tli-package-module-init-symbol
-                            (& (array-ref sorted-names slot))))]
+                        (tli.tli-module-init-symbol
+                          (&
+                            (lower.compiler-lower-state-spmd-package-name
+                              lower-state))
+                          (&
+                            (lower.lower-init-module-name lower-state owner-id)))]
                       (when
                         (string.eq (& fn-text) (& expected-wrapper))
                         (when
@@ -4951,7 +5111,11 @@
                               (str_cat.str-cat
                                 "build-stdlib-sysroot: startup init uses Linux syscall on Windows: "
                                 fn-text))))
-                        (set! (array-ref found-inits slot) true)))))]))
+                        (when
+                          (>= slot 0)
+                          (set! (array-ref found-inits slot) true))
+                        (set! (array-ref fn-wrapper i) true)
+                        (i64_map.insert-ref! (&mut wrappers) owner-id fn-name)))))]))
           (for [i (iterator.range 0 gl-count)]
             (match (& (array-ref whole-globals.slots i))
               [(ir.CompilerIrGlobal.Global gl-name _ _ _)
@@ -4978,13 +5142,7 @@
                           ")"))))
                   (set!
                     (array-ref gl-owners i)
-                    (tli-partition-emit-slot slot module-count embed-providers?))
-                  (set!
-                    (array-ref gl-private i)
-                    (intern.intern-compat-state-generated-role-symbol?
-                      (& interns)
-                      gl-name
-                      (intern.intern-generated-symbol-role-nullary-enum-object))))]))
+                    (tli-partition-emit-slot slot module-count embed-providers?)))]))
           (for [m (iterator.range 0 module-count)]
             (when
               (!= (array-ref expected-inits m) (array-ref found-inits m))
@@ -5000,10 +5158,13 @@
               (&mut gl-owners)
               (& whole-functions)
               (& whole-globals)
-              module-count))
+              module-count
+              lower-state
+              (& wrappers)))
           ;; Precompute cross-module extern descriptors for all functions and
-          ;; non-private globals.
+          ;; globals.
           (let
+            [init-symbols : strings.Vec (strings.new)]
             [fn-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
               (__tl_make-array ir.CompilerIrExtern fn-count)]
             [gl-cross-externs : (__tl_dyn-array ir.CompilerIrExtern)
@@ -5100,38 +5261,35 @@
                         (ir.CompilerIrGlobalStorage.Word)
                         cold?)))]))
             (for [i (iterator.range 0 gl-count)]
-              (when
-                (not (array-ref gl-private i))
-                (match (& (array-ref whole-globals.slots i))
-                  [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
-                    (let
-                      [gl-name-str : String
-                        (ir.compiler-ir-symbol-text gl-name)]
-                      [link-sym-str : String
-                        (be_state.compiler-backend-user-symbol-uncached
-                          (string.copy (& gl-name-str)))]
-                      [link-sym-id : i64
-                        (tli-partition-intern-symbol!
-                          (&mut interns)
-                          (string.copy (& link-sym-str)))]
-                      (set! (array-ref gl-link-syms i) link-sym-str)
-                      (set!
-                        (array-ref gl-cross-externs i)
-                        (ir.CompilerIrExtern.Extern
-                          gl-name
-                          gl-name
-                          gl-name-str
-                          (ir.compiler-ir-clone-type pools gl-ty)
-                          (ast.AstExternAbi.TypeLisp)
-                          link-sym-id
-                          (ast.ast-extern-link-input-list-new)
-                          false
-                          (ir.CompilerIrReturnStorage.None)
-                          false
-                          ;; Another module reads this cell; an inline one is
-                          ;; read by address.
-                          (ir.compiler-ir-global-storage-clone (& gl-storage))
-                          false)))])))
+              (match (& (array-ref whole-globals.slots i))
+                [(ir.CompilerIrGlobal.Global gl-name gl-ty _ gl-storage)
+                  (let
+                    [gl-name-str : String (ir.compiler-ir-symbol-text gl-name)]
+                    [link-sym-str : String
+                      (be_state.compiler-backend-user-symbol-uncached
+                        (string.copy (& gl-name-str)))]
+                    [link-sym-id : i64
+                      (tli-partition-intern-symbol!
+                        (&mut interns)
+                        (string.copy (& link-sym-str)))]
+                    (set! (array-ref gl-link-syms i) link-sym-str)
+                    (set!
+                      (array-ref gl-cross-externs i)
+                      (ir.CompilerIrExtern.Extern
+                        gl-name
+                        gl-name
+                        gl-name-str
+                        (ir.compiler-ir-clone-type pools gl-ty)
+                        (ast.AstExternAbi.TypeLisp)
+                        link-sym-id
+                        (ast.ast-extern-link-input-list-new)
+                        false
+                        (ir.CompilerIrReturnStorage.None)
+                        false
+                        ;; Another module reads this cell; an inline one is
+                        ;; read by address.
+                        (ir.compiler-ir-global-storage-clone (& gl-storage))
+                        false)))]))
             ;; The stdlib sysroot attaches v3 compact_ir + packed optimizer
             ;; summaries, pins module digests, verifies, and writes its `.tli`
             ;; here. Package builders write their own `.tli` (no `compact_ir`).
@@ -5146,8 +5304,7 @@
                 (& whole-externs)
                 (& fn-skip)
                 (& fn-link-syms)
-                (& gl-link-syms)
-                (& gl-private))
+                (& gl-link-syms))
               (unless
                 (tli-extract-pin-imports! bundle)
                 (return
@@ -5178,6 +5335,26 @@
                           (str_cat.str-cat
                             "cannot write stdlib.tli: "
                             (string.copy tli-out))))]))))
+            ;; What a C program that enters the library must run (#12406). No
+            ;; prebuilt module imports a source one, and lowering puts each source
+            ;; module after its imports.
+            (when
+              embed-providers?
+              (for [i (iterator.range 0 (array-length prebuilt-inits))]
+                (strings.push-ref!
+                  (&mut init-symbols)
+                  (string.copy (& (array-ref prebuilt-inits i)))))
+              (for [i (iterator.range 0 fn-count)]
+                (match (& (array-ref whole-functions.slots i))
+                  [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
+                    (when
+                      (and
+                        (array-ref fn-wrapper i)
+                        (>= (array-ref fn-owners i) 0))
+                      (strings.push-ref!
+                        (&mut init-symbols)
+                        (be_state.compiler-backend-user-symbol-uncached
+                          (ir.compiler-ir-symbol-text name))))])))
             ;; Emit each non-empty module independently, then any embedded
             ;; providers.
             (for [m
@@ -5193,6 +5370,17 @@
                   (if (< m module-count)
                     (string.copy (& (array-ref sorted-names m)))
                     (tli-partition-providers-module))]
+                ;; The backend keeps crypto code in its fixed -O2 shape, so
+                ;; the -Os sysroot archive only lists such a member and the
+                ;; builder script reuses the other archive's object.
+                [shared? : bool
+                  (and
+                    is-stdlib?
+                    (opt_level.opt-level-size? opt-level)
+                    (mir_shrink.crypto-symbol?
+                      (&
+                        (be_state.compiler-backend-user-symbol-uncached
+                          (string.copy (& mod-name))))))]
                 [g-builder : ir.CompilerIrGlobalBuilder
                   (ir.compiler-ir-global-builder-with-capacity 16)]
                 [f-builder : ir.CompilerIrFunctionBuilder
@@ -5215,8 +5403,16 @@
                       (ir.compiler-ir-clone-function
                         pools
                         (& (array-ref whole-functions.slots i))))))
-                (if (and (= g-builder.len 0) (= f-builder.len 0))
-                  (+= skipped-modules 1)
+                (if (or (= (+ g-builder.len f-builder.len) 0) shared?)
+                  (if (= (+ g-builder.len f-builder.len) 0)
+                    (+= skipped-modules 1)
+                    (set!
+                      manifest-buf
+                      (text_buf.append
+                        (text_buf.append
+                          manifest-buf
+                          (tli-partition-member-file m (& mod-name) is-stdlib?))
+                        "\n")))
                   (let
                     [be-state-mod : be_state.CompilerBackendState
                       (be_state.compiler-backend-state-new
@@ -5279,23 +5475,6 @@
                     [e-builder : ir.CompilerIrExternBuilder
                       (ir.compiler-ir-extern-builder-with-capacity 64)]
                     [added-externs : i64_map.Map (i64_map.with-capacity 128)]
-                    ;; Copy any referenced private (nullary enum) globals locally.
-                    (for [i (iterator.range 0 gl-count)]
-                      (when
-                        (and
-                          (!= (array-ref gl-owners i) m)
-                          (array-ref gl-private i))
-                        (match (& (array-ref whole-globals.slots i))
-                          [(ir.CompilerIrGlobal.Global gl-name _ _ _)
-                            (when
-                              (tli-partition-module-refs-contains?
-                                (& refs)
-                                gl-name)
-                              (ir.compiler-ir-global-builder-push!
-                                (&mut g-builder)
-                                (ir.compiler-ir-clone-global
-                                  pools
-                                  (& (array-ref whole-globals.slots i)))))])))
                     ;; 1. Keep provided externs owned by this module.
                     (for [i (iterator.range 0 fn-count)]
                       (when
@@ -5422,12 +5601,10 @@
                                     (ir.compiler-ir-extern-builder-push!
                                       (&mut e-builder)
                                       cloned-ext)))))])))
-                    ;; 4. Other modules' non-private globals referenced by this module.
+                    ;; 4. Other modules' globals referenced by this module.
                     (for [i (iterator.range 0 gl-count)]
                       (when
-                        (and
-                          (!= (array-ref gl-owners i) m)
-                          (not (array-ref gl-private i)))
+                        (!= (array-ref gl-owners i) m)
                         (match (& (array-ref whole-globals.slots i))
                           [(ir.CompilerIrGlobal.Global gl-name _ _ _)
                             (let
@@ -5490,6 +5667,11 @@
                           (ir.compiler-ir-clone-representation-index
                             pools
                             (& base-reps)))]
+                      (when
+                        embed-providers?
+                        (be_state.compiler-backend-state-set-startup-init-symbols!
+                          be-state-mod
+                          (tli-partition-strings (& init-symbols))))
                       (be_state.compiler-backend-state-set-opt-level!
                         be-state-mod
                         opt-level)
@@ -5518,21 +5700,13 @@
                             mod-reps)
                           (let
                             [file-name : String
-                              (str_cat.str-cat
-                                (tli-partition-pad3 m)
-                                (if is-stdlib?
-                                  "-"
-                                  "_")
-                                (tli-partition-sanitize-module-filename
-                                  (& mod-name))
-                                ".s")]
-                            (match (if (and
-                              (opt_level.opt-level-mir-asm?
-                                opt-level
-                                (ir.compiler-source-spans-debug? (& opt-spans)))
-                              (not
-                                (be_state.compiler-backend-state-shared-object-code-model?
-                                  be-state-mod)))
+                              (tli-partition-member-file
+                                m
+                                (& mod-name)
+                                is-stdlib?)]
+                            (match (if (not
+                              (be_state.compiler-backend-state-shared-object-code-model?
+                                be-state-mod))
                               (backend.compiler-backend-emit-program-mir-asm-with-pools-and-crt-and-profile-state-backend-state
                                 be-state-mod
                                 pools

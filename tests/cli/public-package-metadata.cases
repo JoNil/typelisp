@@ -163,7 +163,7 @@ step pm-readonly
 sh SNAPSHOT_OUT="{{dir}}/after" sh "{{dir}}/snapshot" "{{dir}}/p" "{{dir}}/util" "{{dir}}/d"
 same "{{dir}}/before" "{{dir}}/after"
 test ! -f "{{dir}}/git.log"
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case pm2
@@ -245,12 +245,12 @@ sh test "$(wc -l < "{{dir}}/planned")" -ge 4
 sh jq -e '.native_link.complete and ([.native_link.entries[].kind] | index("archive") != null) and all(.native_link.entries[]; .value != "testonlylib")' "{{dir}}/m.json" > /dev/null
 sh jq -e '[.packages[].targets[].artifacts.runtime] as $a | all(.native_link.entries[] | select(.kind == "archive"); .value as $v | $a | index($v) != null)' "{{dir}}/m.json" > /dev/null
 if-host linux
-sh jq -e '.native_link.linker_args as $a | ($a | index("-Wl,--start-group")) < ($a | index("-lm")) and ($a | index("-lm")) < ($a | index("-Wl,--as-needed")) and ($a | last) == "-Wl,--end-group"' "{{dir}}/m.json" > /dev/null
+sh jq -e '.native_link.linker_args as $a | ($a | index("-Wl,--start-group")) < ($a | index("-Wl,--as-needed")) and ($a | index("-Wl,--as-needed")) < ($a | index("-lm")) and ($a | last) == "-Wl,--end-group"' "{{dir}}/m.json" > /dev/null
 end-if
 if-host windows
 sh jq -e '.native_link.linker_args | index("kernel32.lib") != null and index("/NOLOGO") != null and all(.[]; . != "-Wl,--start-group")' "{{dir}}/m.json" > /dev/null
 end-if
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case pm3

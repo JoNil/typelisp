@@ -327,7 +327,7 @@ hosts linux
 file entry/repro.tl
 (import stdlib.crypto_ed25519 as ed)
 (import stdlib.test)
-(define (main) : i32 0)
+(define (main) : i64 0)
 (test repro-trivial (test.assert-true true "t"))
 end-file
 file verify-embedded-cfg-test.sh

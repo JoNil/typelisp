@@ -8,6 +8,8 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as diagnostic)
 (import compiler_driver_core as driver)
+(import compiler_profile_state as profile_state)
+(import compiler_typecheck_core as tc_core)
 (import stdlib.string)
 (import stdlib.io)
 (import stdlib.fs)
@@ -164,6 +166,8 @@
       (driver.compiler-driver-release-lower-arenas-after-emit!
         (lower.compiler-lower-state-from-address owner-address)))))
 
+;; The parity sources are functions of pointers named `main`. An executable
+;; rejects those parameters, so they are emitted as library code.
 (define (proof-smoke-emit-lowered
   [program : ir.CompilerIrProgram]
   [spans : ir.CompilerSourceSpans]
@@ -171,8 +175,10 @@
   [level : i64]
   [lower-owner : lower.CompilerLowerState]) : String
   (let
-    [emitted : driver.ResultCompilerDriver
-      (driver.compiler-driver-emit-lowered-with-level-and-mode
+    [emitted : driver.ResultCompilerDriverEmit
+      (driver.compiler-driver-emit-lowered
+        (driver.CompilerDriverOutputRoute.Assembly)
+        (ast.ast-node-pool-reader-context-current)
         "proof-parity.tl"
         program
         spans
@@ -180,11 +186,17 @@
         true
         Scalar
         level
+        false
+        false
+        (profile_state.compiler-profile-state-new)
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        (tc_core.tc-serial-job-state)
         lower-owner)]
     (driver.compiler-driver-release-lower-arenas-after-emit! lower-owner)
     (ast.ast-node-pool-reader-clear!)
     (match emitted
-      [(Ok assembly _) assembly]
+      [(Assembly assembly) assembly]
       [_ (io.panic "pointer-proof smoke: parity emission failed")])))
 
 (define (proof-smoke-emit

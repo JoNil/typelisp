@@ -24,8 +24,9 @@ For the complete language contract, see [SPEC.md](../SPEC.md).
 ```
 
 The entry point is a function named `main` returning `i64` or `unit`. Every
-executable defines it; a program without `main` is rejected. A library (a
-`staticlib` package) has none.
+executable defines it; a program without `main` is rejected, and so is one whose
+`main` takes parameters or returns another type. Read the program arguments with `io.arg-count` and
+`io.arg` from `stdlib.io`. A library (a `staticlib` package) has no `main`.
 
 ## Language overview
 

@@ -344,7 +344,14 @@
   [decision : CompilerSpmdNumericDecision]) : String
   (match decision.operation
     [(Conversion)
-      "SIMD cross-lane conversion has no implemented strategy; use scalar backend"]
+      (if (and
+        (compiler-spmd-numeric-integer-lane? decision.source)
+        (compiler-spmd-numeric-integer-lane? decision.destination)
+        (match decision.context
+          [(MaskedControl) true]
+          [_ false]))
+        "SIMD cross-lane conversion has no implemented strategy; use scalar backend; in an array index, use the i64 foreach index plus a literal offset, without a narrowing cast"
+        "SIMD cross-lane conversion has no implemented strategy; use scalar backend")]
     [(Binary op)
       (match op
         [(Div) "SIMD division has no implemented strategy; use scalar backend"]

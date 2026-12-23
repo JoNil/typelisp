@@ -275,6 +275,7 @@ jobs:
         env:
           TYPELISP_CI_TIMING: '1'
           TYPELISP_CI_COMPILER_ENVELOPES: '1'
+          TYPELISP_BOOTSTRAP_OVERLAP: '1'
           LANE_GATES: ${{ steps.plan.outputs.gates }}
           GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests.
           TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -340,23 +341,6 @@ jobs:
 
       # Evidence uploads run in every lane; each uploads only what the gates
       # scripts/ci-gates.d/*.tsv gave that lane produced.
-      - name: Upload C comparison provenance
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: c-comparison-provenance-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
-          path: |
-            target/instruction-count-check/measure/c-provenance.json
-            target/instruction-count-check/measure/summary.tsv
-            target/instruction-count-check/current.tsv
-            target/instruction-count-check/diff.txt
-            target/instruction-count-heavy/measure/c-provenance.json
-            target/instruction-count-heavy/measure/summary.tsv
-            target/instruction-count-heavy/current.tsv
-            target/instruction-count-heavy/diff.txt
-          if-no-files-found: ignore
-          retention-days: 90
-
       - name: Upload root build memory evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -498,9 +482,11 @@ jobs:
             target/instruction-count-check/result.tsv
             target/instruction-count-check/current.tsv
             target/instruction-count-check/diff.txt
+            target/instruction-count-check/measure/summary.tsv
             target/instruction-count-heavy/result.tsv
             target/instruction-count-heavy/current.tsv
             target/instruction-count-heavy/diff.txt
+            target/instruction-count-heavy/measure/summary.tsv
           if-no-files-found: ignore
           retention-days: 90
           overwrite: true

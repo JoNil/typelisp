@@ -36,6 +36,7 @@
 (import linker_input_file as link_input)
 (import linker_coff_directive_reader as drectve)
 (import (vector.vector drectve.CoffDirectiveRecord core) as records)
+(import (vector.vector String core) as svec)
 (cfg test (import stdlib.test))
 (cfg test (import linker_archive_core as archive))
 (cfg test (import (vector.vector cv.Contribution core) as contributions))
@@ -668,6 +669,7 @@
   [exports : (&mut ex.ExportTable)]) : graph.Status
   (let
     [libs (resolve.new)]
+    [named-resources (svec.new)]
     (graph.add-section!
       g
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
@@ -681,11 +683,7 @@
         (match (link_input.read-bounded (& path) (- input.max-bytes libs.bytes))
           [(Ok contents)
             (if (resources.res? (& contents))
-              ;; A `.res` file counts against the archives' input budget.
-              (let
-                [raw (buf.to-array contents)]
-                (+= libs.bytes (array-length raw))
-                (resources.admit-res! g (& path) raw))
+              (svec.push-ref! (&mut named-resources) (string.copy (& path)))
               (try
                 (resolve.add-archive!
                   (&mut libs)
@@ -701,6 +699,12 @@
                   0
                   "COFF archive exceeds input limit")))]
           [(Failure why) (return (Err why))])))
+    ;; Ledger files follow `libs.files`, so a member names its archive: before
+    ;; the resources and the manifest, which add their own.
+    (for [i (iterator.range 0 libs.files.len)]
+      (explain.file! (&mut g.explain) (& (array-ref libs.files.slots i).path)))
+    (for [path (& named-resources)]
+      (try (admit-res-file! g (&mut libs.bytes) path)))
     (for [i (iterator.range 0 (process.args-count res-files))]
       (try
         (admit-res-file! g (&mut libs.bytes) (& (process.args-ref res-files i)))))
@@ -772,9 +776,9 @@
 ;; before the internal linker took it.
 (define (link-failure
   [s : (& imp.State)]
-  [natives : i64]
+  [native? : bool]
   [failure : graph.Failure]) : ResultLink
-  (if (or s.needs-host (> natives 0))
+  (if (or s.needs-host native?)
     (NeedsHost failure.message)
     (Failed failure)))
 
@@ -801,7 +805,7 @@
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
-  [natives : i64]
+  [native? : bool]
   [explain? : bool]
   [name : (& str)]) : Explained
   (let
@@ -811,7 +815,7 @@
       libraries
       res-files
       manifest
-      natives
+      native?
       explain?
       (reloc.Fixed)
       (policy.sources (string.copy name))
@@ -828,7 +832,7 @@
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
-  [natives : i64]
+  [native? : bool]
   [explain? : bool]
   [rebase : reloc.Rebase]
   [sources : policy.ExportSources]
@@ -857,7 +861,7 @@
           (Explained
             (link-failure
               (& s)
-              natives
+              native?
               (graph.failed (& g) (string.copy message)))
             (if explain?
               (explanation (& g) (& resolved))
@@ -876,7 +880,7 @@
           dll?)
           [(Ok image) (Linked image)]
           [(Err message)
-            (link-failure (& s) natives (graph.failed (& g) message))])]
+            (link-failure (& s) native? (graph.failed (& g) message))])]
       (Explained
         result
         (if explain?
@@ -1044,11 +1048,11 @@
 ;; unsupported import or take any input of a user's native library.
 (define (debug-failure
   [s : (& imp.State)]
-  [natives : i64]
+  [native? : bool]
   [failure : graph.Failure]) : ResultDebugLink
   (if (or
     s.needs-host
-    (> natives 0)
+    native?
     (match (& failure.kind)
       [(graph.Capacity) true]
       [_ false]))
@@ -1062,7 +1066,7 @@
   [libraries : (& process.ProcessStringList)]
   [res-files : (& process.ProcessStringList)]
   [manifest : (& mf.Request)]
-  [natives : i64]
+  [native? : bool]
   [name : (& str)]
   [pdb-name : (& str)]
   [explain? : bool]) : ExplainedDebug
@@ -1081,7 +1085,7 @@
         explain?
         (&mut rendered))
         [(Ok pair) (ResultDebugLink.Linked pair)]
-        [(Err failure) (debug-failure (& s) natives failure)])]
+        [(Err failure) (debug-failure (& s) native? failure)])]
     (ExplainedDebug result rendered.text)))
 
 (test
@@ -1128,14 +1132,17 @@
       (& (layout.empty-plan)))
       [(Ok _) (test.assert-true false "over-limit PDB accepted")]
       [(Err failure)
-        (match (debug-failure (& state) 0 (pdb-failure failure))
+        (match (debug-failure (& state) false (pdb-failure failure))
           [(NeedsHost message)
             (test.assert-string-eq
               (& message)
               "PDB modules exceed u16 stream indices"
               "capacity message")]
           [_ (test.assert-true false "PDB capacity did not select the host")])])
-    (match (debug-failure (& state) 0 (pdb-failure (msf.failed "invalid C13")))
+    (match (debug-failure
+      (& state)
+      false
+      (pdb-failure (msf.failed "invalid C13")))
       [(Failed _) unit]
       [_ (test.assert-true false "malformed debug input selected the host")])))
 

@@ -11,11 +11,37 @@
 ;; that a CRT or the dynamic loader builds copies the `.tdata` initial value,
 ;; so a freestanding image keeps the arena word in `.tbss`. It then has no
 ;; `.tdata` and no RELRO page to pad for it.
+;; `stdlib.thread` sizes a worker's block from `tl_thread_local_word`: the arena
+;; slot is the word before it, and nothing the runtime uses lies lower.
+;; The runtime MEMBER of a stdlib archive also serves C programs, where no TypeLisp
+;; code starts a thread. Its slot therefore starts at a null arena that is complete
+;; and read-only. A TypeLisp executable's own cells override these weak ones, which
+;; have sections of their own so that the linker can drop them.
 (define (compiler-backend-runtime-arena-data
   [arena-debug : bool]
   [backtrace : bool]
   [freestanding : bool]
-  [null-arena-in-bss : bool]) : String
+  [null-arena-in-bss : bool]
+  [member? : bool]) : String
+  (when
+    member?
+    (return
+      (str_cat.str-cat
+        "    .section .tdata.tl_current_arena,\"awT\",@progbits
+    .balign 8
+    .weak tl_current_arena
+tl_current_arena:
+    .quad __tl_null_arena
+    .weak tl_thread_local_word
+tl_thread_local_word:
+    .zero 8
+    .section .rodata.tl_null_arena,\"a\",@progbits
+    .balign 8
+    .weak __tl_null_arena
+__tl_null_arena:
+    .quad 0, 0, 0, 0, 0, 0, 17, 0
+"
+        (runtime_common.compiler-backend-runtime-arena-poison-data arena-debug))))
   (str_cat.str-cat
     (if freestanding
       "    .section .tbss,\"awT\",@nobits\n"
@@ -27,9 +53,7 @@ tl_current_arena:
     (if freestanding
       "    .zero 8\n"
       "    .quad .L_tl_null_arena\n")
-    "    .section .tbss,\"awT\",@nobits
-    .balign 8
-    .globl tl_thread_local_word
+    "    .globl tl_thread_local_word
 tl_thread_local_word:
     .zero 8
 "
@@ -98,7 +122,8 @@ tl_backtrace_stack_high:
             features.arena-debug)
           features.backtrace
           freestanding
-          (and freestanding (not features.arena-debug))))]
+          (and freestanding (not features.arena-debug))
+          member?))]
     (if (runtime_common.compiler-backend-runtime-features-leaf? features 64)
       (sanitize.runtime-sanitize-data data)
       data)))
@@ -1189,7 +1214,6 @@ tl_alloc_zeroed:
     [arena-debug : bool features.arena-debug]
     [compact? : bool
       (and
-        closed
         opt-size?
         (not
           (or profile arena-debug features.backtrace features.startup-profile))

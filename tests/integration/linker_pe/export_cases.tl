@@ -101,7 +101,7 @@
     (& (process.args-empty))
     (& (process.args-empty))
     (& (mf.none))
-    0
+    false
     false
     rebase
     sources
