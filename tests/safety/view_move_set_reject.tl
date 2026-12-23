@@ -22,7 +22,7 @@
       (let
         [_t (in-arena a (K g (box 3)))]
         (set! t p)
-        1)]
+        (deref t.e))]
     [(N) 0]))
 
 (define (main) : i64
