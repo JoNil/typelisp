@@ -50535,8 +50535,8 @@
 ;; table identity/generation. A splice invalidation retains the payload only
 ;; when every recorded module/import shape still matches the current view;
 ;; declaration changes that preserve that shape cannot change its positions.
-;; `origins` is `tc-stdlib-module-rows-state` of each module, 0 until asked, for
-;; a symbol table of `origins-symbol-count` declarations.
+;; `origins` belongs to `tc-stdlib-module-rows-state`, not to the index: the
+;; symbol table it read, then per module the declarations read and the answer.
 (defstruct TcModuleDeclIndexStateData
   (ready bool)
   (decl-count i64)
@@ -50550,7 +50550,6 @@
   (ends (__tl_dyn-array i64))
   (positions (__tl_dyn-array i64))
   (origins (__tl_dyn-array i64))
-  (origins-symbol-count i64)
   (import-starts (__tl_dyn-array i64))
   (import-ends (__tl_dyn-array i64))
   (import-positions (__tl_dyn-array i64))
@@ -50570,8 +50569,7 @@
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
-    (__tl_make-array i64 0)
-    -1
+    (__tl_make-array i64 7)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
@@ -50762,7 +50760,6 @@
             (+= run (array-ref cnt (* i 2)))
             (+= irun (array-ref cnt (+ (* i 2) 1))))]
         [pos : (__tl_dyn-array i64) (__tl_make-array-uninit i64 run)]
-        [origins : (__tl_dyn-array i64) (__tl_make-array i64 nmod)]
         [ipos : (__tl_dyn-array i64) (__tl_make-array-uninit i64 irun)]
         (set! cur-mod empty-module-id)
         (set! s -1)
@@ -50788,8 +50785,6 @@
         (set! (deref module-index).starts st)
         (set! (deref module-index).ends en)
         (set! (deref module-index).positions pos)
-        (set! (deref module-index).origins origins)
-        (set! (deref module-index).origins-symbol-count -1)
         (set! (deref module-index).import-starts ist)
         (set! (deref module-index).import-ends ien)
         (set! (deref module-index).import-positions ipos)
@@ -50834,82 +50829,102 @@
         1]
       [else -1])))
 
-;; Where the declarations of module MODULE-ID come from: 1 all from the stdlib,
-;; -1 not all, 0 the program has none. The symbols say so: a splice or a loaded
-;; interface moves a declaration's place in the program, not its symbol. Kept in
-;; the module index, which a splice that adds a declaration rebuilds.
+;; Where the declarations of stdlib.string, stdlib.runtime or stdlib.arena,
+;; whichever MODULE-ID is, come from: 1 all from the stdlib, -1 not all, 0 the
+;; module has none with a symbol. The symbols say so: a splice or a loaded
+;; interface moves a declaration's place in the program, not its symbol. A
+;; symbol table only grows, so a later question reads what was added since.
 (define (tc-stdlib-module-rows-state [ctx : TcContext] [module-id : i64]) : i64
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [count : i64 (csym.compiler-symbols-decl-count symbols)]
+    [stamp : csym.CompilerSymbolsMapStamp
+      (csym.compiler-symbols-value-map-stamp symbols)]
+    [origins : (__tl_dyn-array i64)
+      (unsafe
+        (deref (tc-module-decl-index-state-ptr (tc-context-macro-state ctx))).origins)]
+    [slot : i64
+      (cond
+        [(= module-id cbi.compiler-builtin-id-fix-stdlib_dot_string) 1]
+        [(= module-id cbi.compiler-builtin-id-runtime-module) 3]
+        [(= module-id cbi.compiler-builtin-id-arena-module) 5]
+        [else (io.panic "typecheck: module origin asked for another module")])]
+    [at : i64 0]
+    (when
+      (or
+        (!= (array-ref origins 0) stamp.owner)
+        (> (array-ref origins slot) count))
+      (for [i (iterator.range 1 7)]
+        (set! (array-ref origins i) 0))
+      (set! (array-ref origins 0) stamp.owner))
+    (set!
+      at
+      (csym.compiler-symbols-module-index-from
+        symbols
+        module-id
+        (array-ref origins slot)))
+    (while (< at count)
+      (set!
+        (array-ref origins (+ slot 1))
+        (if (and
+          (>= (array-ref origins (+ slot 1)) 0)
+          (tc-stdlib-provided? ctx at))
+          1
+          -1))
+      (set!
+        at
+        (csym.compiler-symbols-module-index-from symbols module-id (+ at 1))))
+    (set! (array-ref origins slot) count)
+    (array-ref origins (+ slot 1))))
+
+;; Whether the program declares anything in module MODULE-ID.
+(define (tc-program-module? [ctx : TcContext] [module-id : i64]) : bool
   (match (tc-context-program ctx)
     [(Program decls-box)
-      (unsafe
-        (let
-          [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-          [count : i64 (csym.compiler-symbols-decl-count symbols)]
-          [state : TcMacroState (tc-context-macro-state ctx)]
-          [module-index : (MutPtr TcModuleDeclIndexStateData)
-            (tc-module-decl-index-state-ptr state)]
-          [_ensure : unit
-            (tc-module-decl-index-ensure! state (& (deref decls-box)))]
-          [slot : i64
+      (let
+        [state : TcMacroState (tc-context-macro-state ctx)]
+        (unsafe
+          (tc-module-decl-index-ensure! state (& (deref decls-box)))
+          (>=
             (tc-module-decl-index-slot
-              (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
-              module-id)]
-          [found : bool false]
-          [origin : i64 1]
-          (when (< slot 0) (return 0))
-          (when
-            (!= (deref module-index).origins-symbol-count count)
-            (for [i
-              (iterator.range 0 (array-length (deref module-index).origins))]
-              (set! (array-ref (deref module-index).origins i) 0))
-            (set! (deref module-index).origins-symbol-count count))
-          (when
-            (!= (array-ref (deref module-index).origins slot) 0)
-            (return (array-ref (deref module-index).origins slot)))
-          (for [i (iterator.range 0 count)]
-            (when
-              (=
-                (csym.compiler-symbols-owner-module-id-at-index-or symbols i -1)
-                module-id)
-              (set! found true)
-              (unless (tc-stdlib-provided? ctx i) (set! origin -1))))
-          ;; Declarations without a symbol have no known origin of their own.
-          (unless
-            found
-            (set!
-              origin
-              (if (= (tc-stdlib-hydrated-module-state ctx module-id) 1)
-                1
-                -1)))
-          (set! (array-ref (deref module-index).origins slot) origin)
-          origin))]))
+              (ptr-cast
+                (tc-module-decl-index-state-ptr state)
+                : (Ptr TcModuleDeclIndexStateData))
+              module-id)
+            0)))]))
 
 ;; Where this program's module MODULE-ID, which has a stdlib module's name, comes
-;; from: 1 the stdlib, -1 elsewhere, 0 the program has no such module. In a
-;; module that also holds foreign declarations the one of NAME-ID decides. A
-;; prebuilt interface loads only the rows a program uses, so one without rows is
-;; known by the origin recorded for it.
+;; from: 1 the stdlib, -1 elsewhere, 0 the program has no such module. The
+;; module's value NAME-ID decides if there is one; without it, any foreign
+;; declaration makes the module foreign. A prebuilt interface loads only the
+;; rows a program uses, so one without rows is known by the origin recorded for
+;; it. Declarations without a symbol have no known origin.
 (define (tc-stdlib-module-state
   [ctx : TcContext]
   [module-id : i64]
   [name-id : i64]) : i64
   (let
-    [rows : i64 (tc-stdlib-module-rows-state ctx module-id)]
     [handle : i64
-      (if (= rows 1)
-        (csym.compiler-symbols-missing-handle)
-        (csym.compiler-symbols-lookup-value-in-module-id-or
-          (tc-context-symbols ctx)
-          module-id
-          name-id
-          (csym.compiler-symbols-missing-handle)))]
-    (cond
-      [(csym.compiler-symbols-handle-found? handle)
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        module-id
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    (when
+      (csym.compiler-symbols-handle-found? handle)
+      (return
         (if (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle))
           1
-          -1)]
-      [(= rows 0) (tc-stdlib-hydrated-module-state ctx module-id)]
-      [else rows])))
+          -1)))
+    (let
+      [rows : i64 (tc-stdlib-module-rows-state ctx module-id)]
+      [state : i64
+        (if (= rows 0)
+          (tc-stdlib-hydrated-module-state ctx module-id)
+          rows)]
+      (if (and (= state 0) (tc-program-module? ctx module-id))
+        -1
+        state))))
 
 ;; Whether an import declared in module `target-module-id` matches `name`:
 ;; with `name` below 0, it imports a stdlib string module; otherwise it may

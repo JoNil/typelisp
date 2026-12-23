@@ -18772,6 +18772,95 @@
               (ci.intern-source-name-session-capture-active-handle)
               state)]))]))
 
+;; CTX after SOURCE, loaded from PROVENANCE, was appended to its symbol table.
+(define (tc-provenance-test-context-append
+  [ctx : tc_core.TcContext]
+  [pools : ast.AstNodePoolContext]
+  [state : tc_core.TcJobState]
+  [source : String]
+  [provenance : String]) : tc_core.TcContext
+  (match (parser.parse-ast-source-diagnostic "appended.tl" (& source))
+    [(Err _) (io.panic "typecheck: appended source failed to parse")]
+    [(Ok program)
+      (let
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-with-capacity 2)]
+        (for [_ (iterator.range 0 2)]
+          (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+            (&mut paths)
+            "appended.tl"
+            cbi.compiler-builtin-id-fix-empty
+            (ci.intern (string.copy (& provenance)))))
+        (match program
+          [(Program decls)
+            (match (csym.compiler-symbols-insert-decls
+              (tc_core.tc-context-symbols-view ctx)
+              (& (deref decls))
+              (& paths)
+              cbi.compiler-builtin-id-fix-empty)
+              [(Err _) (io.panic "typecheck: appended symbols failed")]
+              [(Ok symbols)
+                (tc_core.tc-context-new-with-source-names-and-job-state
+                  (tc_core.tc-context-program ctx)
+                  symbols
+                  (csym.compiler-registries-empty)
+                  ""
+                  cbi.compiler-builtin-id-fix-empty
+                  pools
+                  (ci.intern-source-name-session-capture-active-handle)
+                  state)])]))]))
+
+(test
+  stdlib-module-state-sees-late-declaration
+  (let
+    [_init : unit (cbi.compiler-builtin-initialize-for-parse!)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [_embedded : unit
+      (cload.compiler-load-note-embedded-module! "stdlib/string.tl")]
+    [stdlib : String
+      (cload.compiler-load-embedded-stdlib-provenance-path "stdlib/string.tl")]
+    [module : i64 cbi.compiler-builtin-id-fix-stdlib_dot_string]
+    [real : i64 cbi.compiler-builtin-id-string-length]
+    [mine : i64 (ci.intern "mine")]
+    [missing : i64 (ci.intern "no-such-name")]
+    [first : tc_core.TcContext
+      (tc-provenance-test-context
+        pools
+        state
+        "(module stdlib.string)\n(define (string-length [n : i64]) : i64 n)"
+        (string.copy (& stdlib)))]
+    [asked : i64 (tc_core.tc-stdlib-module-state first module missing)]
+    [second : tc_core.TcContext
+      (tc-provenance-test-context-append
+        first
+        pools
+        state
+        "(module stdlib.string)\n(define (also [n : i64]) : i64 n)"
+        (string.copy (& stdlib)))]
+    [grown : i64 (tc_core.tc-stdlib-module-state second module missing)]
+    [third : tc_core.TcContext
+      (tc-provenance-test-context-append
+        second
+        pools
+        state
+        "(module stdlib.string)\n(define (mine [n : i64]) : i64 n)"
+        "app/emit.tl")]
+    (test.assert-i64-eq asked 1 "the stdlib's module")
+    (test.assert-i64-eq grown 1 "the stdlib's module after its own declaration")
+    (test.assert-i64-eq
+      (tc_core.tc-stdlib-module-state third module missing)
+      -1
+      "a foreign declaration makes the module foreign")
+    (test.assert-i64-eq
+      (tc_core.tc-stdlib-module-state third module real)
+      1
+      "the stdlib's declaration stays the stdlib's")
+    (test.assert-i64-eq
+      (tc_core.tc-stdlib-module-state third module mine)
+      -1
+      "the added declaration is foreign")))
+
 ;; A signature's arena brand (#8449): the lifetime an arena owner parameter
 ;; binds, by value or behind `&`, brands its `(in r T)` parameters. The call
 ;; slice takes such a parameter as an owned value of that arena.
