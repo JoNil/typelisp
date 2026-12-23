@@ -89,7 +89,7 @@
       (+
         acc
         (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(Switch _ _ _ _) 1]
+          [(Switch _ _ _ _ _) 1]
           [(TotalEnumSwitch _ _ _ _ _) 1]
           [_ 0]))))
   acc)
@@ -117,7 +117,7 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Switch _ base _ _) base]
+              [(Switch _ base _ _ _) base]
               [(TotalEnumSwitch _ base _ _ _) base]
               [_ (- 0 1)])
             (- 0 1))])]))
@@ -131,7 +131,7 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
+              [(Switch _ _ cases _ _) (opt-switch-case-seq-count cases)]
               [(TotalEnumSwitch _ _ cases _ _)
                 (opt-switch-case-seq-count cases)]
               [_ 0])
@@ -146,7 +146,7 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Switch _ _ _ default-label) default-label]
+              [(Switch _ _ _ default-label _) default-label]
               [(TotalEnumSwitch _ _ _ default-label _) default-label]
               [_ (ir.compiler-ir-label-none)])
             (ir.compiler-ir-label-none))])]))
@@ -227,7 +227,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ base _ _) base]
+        [(Switch _ base _ _ _) base]
         [(TotalEnumSwitch _ base _ _ _) base]
         [_ (- 0 1)])]))
 
@@ -238,7 +238,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
+        [(Switch _ _ cases _ _) (opt-switch-case-seq-count cases)]
         [(TotalEnumSwitch _ _ cases _ _) (opt-switch-case-seq-count cases)]
         [_ 0])]))
 
@@ -249,7 +249,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ _ default-label) default-label]
+        [(Switch _ _ _ default-label _) default-label]
         [(TotalEnumSwitch _ _ _ default-label _) default-label]
         [_ (ir.compiler-ir-label-none)])]))
 
@@ -288,7 +288,7 @@
       (match (ir.compiler-ir-instr-seq-borrow
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ cases _) (opt-switch-test-cases-have? cases tag label)]
+        [(Switch _ _ cases _ _) (opt-switch-test-cases-have? cases tag label)]
         [(TotalEnumSwitch _ _ cases _ _)
           (opt-switch-test-cases-have? cases tag label)]
         [_ false])]))

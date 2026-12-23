@@ -5527,6 +5527,16 @@
         deep-id
         "c/map.tl"
         (& relative))]
+    [unread-id : i64
+      (load.compiler-load-session-state-intern (&mut state) "stdlib.unread")]
+    [_declare-unread : unit
+      (load.compiler-load-session-state-record-surface-summary!
+        (& state)
+        (&
+          (compiler-load-surface-summary-list-test-summary
+            unread-id
+            map-id
+            (string.copy (& absolute)))))]
     [roots : svec.Vec (svec.new)]
     ;; Every spelling of a root file is the file, and only its `stdlib.` module
     ;; is the stdlib's.
@@ -5548,12 +5558,23 @@
             (string.copy (& absolute))
             "stdlib.c.map")
           "stdlib/c/map.tl")
-        ;; A `stdlib.` name nothing was read as is the file's own claim only.
+        ;; A `stdlib.` name the file only declares is its own claim.
         (string.eq
           (load.compiler-load-stdlib-decl-path
             (string.copy (& absolute))
             "stdlib.unread")
           absolute)
+        ;; A module no file declares was generated into this one.
+        (string.eq
+          (load.compiler-load-stdlib-decl-path
+            (string.copy (& absolute))
+            "stdlib.vector.generated.String")
+          "stdlib/c/map.tl")
+        (string.eq
+          (load.compiler-load-stdlib-decl-path
+            (string.copy (& absolute))
+            "made.by.i64")
+          "stdlib/c/map.tl")
         (string.eq
           (load.compiler-load-stdlib-decl-path
             (string.copy (& absolute))

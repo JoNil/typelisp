@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c415-stdlib-root-names	4	all	stage2 stdlib root symbol names	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c415-stdlib-root-names.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that the assembly of a program does not depend on where its stdlib root lies, for source and macro-generated modules.

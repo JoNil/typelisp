@@ -2056,7 +2056,7 @@
                     [(= succ-label f-lbl)
                       (opt-range-refine-cond! st cfg (& cond-v) false 4)]
                     [else unit]))]
-              [(or (Switch discr _ cases def-lbl)
+              [(or (Switch discr _ cases def-lbl _)
                    (TotalEnumSwitch discr _ cases def-lbl _))
                 (match (& discr)
                   [(Var dv)

@@ -7726,7 +7726,7 @@ ok:
               (& (process.args-empty))
               (& (process.args-empty))
               (& (manifest.default))
-              0
+              false
               false
               "imports.exe").result
               [(Linked _) unit]
@@ -10191,7 +10191,7 @@ out:
 }
 function @switched(x=%0 : i64) -> i64 vars 3 {
 entry:
-  switch %0 base 0 [0:one, 1:two] default other
+  switch %0 base 0 [0:one, 1:two] default other : i64
 one:
   %1 = call g(1) : i64
   return %1
@@ -10207,7 +10207,7 @@ entry:
 head:
   %1 = phi [%0, entry], [%2, head] : i64
   %2 = call g(%1) : i64
-  switch %2 base 0 [0:out, 1:head] default out
+  switch %2 base 0 [0:out, 1:head] default out : i64
 out:
   return %2
 }
@@ -10217,7 +10217,7 @@ entry:
 head:
   %1 = phi [%0, entry], [%2, head] : i64
   %2 = call g(%1) : i64
-  switch %2 base 0 [0:out] default head
+  switch %2 base 0 [0:out] default head : i64
 out:
   return %2
 }"]
@@ -12918,7 +12918,7 @@ less:
 }
 function @dispatch(a=%0:i64, b=%1:i64, k=%2:i64) -> i64 vars 5 {
 entry:
-  switch %2 base 0 [0:first, 1:middle, 2:less] default more
+  switch %2 base 0 [0:first, 1:middle, 2:less] default more : i64
 first:
   %3 = lt %0, %1 : i64
   branch %3, less, middle
@@ -13623,7 +13623,7 @@ head:
   %5 = lt %2, %1 : i64
   branch %5, body, out
 body:
-  switch %4 base 1 [1:a, 2:b, 3:c] default d
+  switch %4 base 1 [1:a, 2:b, 3:c] default d : i64
 a:
   %6 = add %3, 3 : i64
   jump next
@@ -14589,7 +14589,7 @@ entry:
     [text
       "function @sw_branch(x=%0:i64, k=%1:i64) -> i64 vars 12 {
 entry:
-  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def
+  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def : i64
 a0:
   %2 = add %1, 1 : i64
   jump join
@@ -14618,7 +14618,7 @@ big:
 }
 function @sw_ret(x=%0:i64, k=%1:i64) -> i64 vars 10 {
 entry:
-  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def
+  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def : i64
 a0:
   %2 = mul %1, 2 : i64
   jump join
@@ -14641,7 +14641,7 @@ join:
 }
 function @sw_merge(x=%0:i64, k=%1:i64) -> i64 vars 12 {
 entry:
-  switch %0 base 0 [0:m0, 1:m1, 2:m2, 3:m3] default def
+  switch %0 base 0 [0:m0, 1:m1, 2:m2, 3:m3] default def : i64
 m0:
   %2 = phi [10, entry] : i64
   %3 = add %2, %1 : i64
@@ -14730,7 +14730,7 @@ entry:
   %11 = add %6, %7 : i64
   %12 = add %8, %9 : i64
   %13 = add %10, %1 : i64
-  switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default def
+  switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default def : i64
 c0:
   %14 = add %6, %7 : i64
   jump done
@@ -14764,7 +14764,7 @@ entry:
   %11 = add %6, 6 : i64
   %12 = add %7, 7 : i64
   %13 = add %8, 8 : i64
-  switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default def
+  switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default def : i64
 c0:
   %14 = add %0, %6 : i64
   jump done
@@ -14858,7 +14858,7 @@ entry:
       buf
       (text_buf.append
         buf
-        "  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def
+        "  switch %0 base 0 [0:a0, 1:a1, 2:a2, 3:a3] default def : i64
 a0:
   %550 = add %548, 1 : i64
   jump join

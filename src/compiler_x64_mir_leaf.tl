@@ -1575,7 +1575,7 @@
           (val-ok? s vars)))]
     [(BoundsCheck i l _) (and (val-ok? i vars) (val-ok? l vars))]
     [(CopyBytes d s n) (and (ptr-ok? d vars) (ptr-ok? s vars) (<= n 1024))]
-    [(or (Switch i _ _ _) (TotalEnumSwitch i _ _ _ _)) (val-ok? i vars)]
+    [(or (Switch i _ _ _ _) (TotalEnumSwitch i _ _ _ _)) (val-ok? i vars)]
     [(Jump _) true]
     [(or (Branch c _ _) (TotalEnumBranch c _ _)) (val-ok? c vars)]
     [(Return mv)
@@ -1966,7 +1966,8 @@
   [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (TailCall _ _ _)
-         (TailCallIndirect _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       last?]
     [(Return mv)
       (and
@@ -3642,7 +3643,7 @@
                 [(Jump tl)
                   (when (= tl b0-lbl) (set! b0-hit true))
                   (when (>= (lbl-of (& lbls) tl) 0) (set! loop true))]
-                [(or (Switch i _ cases dl) (TotalEnumSwitch i _ cases dl _))
+                [(or (Switch i _ cases dl _) (TotalEnumSwitch i _ cases dl _))
                   (mark-val! (&mut refs) (&mut uses) i)
                   (when (= dl b0-lbl) (set! b0-hit true))
                   (when (>= (lbl-of (& lbls) dl) 0) (set! loop true))
@@ -13036,7 +13037,7 @@
           (and
             (> ins.len 0)
             (match (& (array-ref ins.slots (- ins.len 1)))
-              [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+              [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
               [_ false]))))
       (return (__tl_make-array i64 0)))
     (while (not done?)
@@ -16032,7 +16033,7 @@
             (ok-next (store-var! b ctx dst treg) ii))))]
     [(CopyBytes dv sv size)
       (ok-next (emit-copy-bytes! b ctx pi seq clob cur dv sv size) ii)]
-    [(Switch idx base cases dl)
+    [(Switch idx base cases dl _)
       (ok-next
         (lower-switch!
           b
@@ -19328,7 +19329,7 @@
             (when
               (and (!= f t) (hot-edge? bk (& c) false))
               (mark-hot! lbls hot f))]
-          [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
+          [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
             (mark-hot! lbls hot dl)
             (for [c (it.range 0 cases.len)]
               (match (ir.compiler-ir-switch-case-seq-borrow cases c)

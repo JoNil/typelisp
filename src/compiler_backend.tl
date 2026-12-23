@@ -3354,7 +3354,7 @@
                 program-index
                 ctx.func-diag
                 backend-state))]
-          [(Switch index base cases default-label)
+          [(Switch index base cases default-label _)
             (compiler-backend-with-instr-diagnostic
               (be_calls.compiler-backend-emit-switch
                 ctx.type-segment-bases
@@ -18599,7 +18599,7 @@
     [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (Syscall _ _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Jump _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
          (TailCall _ _ _) (TailCallIndirect _ _ _))
       true]
     [_ false]))
@@ -19289,7 +19289,7 @@
               5
               1)]
           [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
-          [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
+          [(or (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
           [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 4]
           [_
             (if (compiler_ir_types.compiler-ir-instr-terminator? last)
@@ -19327,7 +19327,7 @@
               (- instrs.len 1))
               [(Jump _) (+= total 1)]
               [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) (+= total 2)]
-              [(Switch _ _ cases _) (+= total (+ cases.len 2))]
+              [(Switch _ _ cases _ _) (+= total (+ cases.len 2))]
               [(TotalEnumSwitch _ _ cases _ _) (+= total (+ cases.len 3))]
               [_ unit]))]))
     (+ total 1)))
@@ -19411,7 +19411,7 @@
                       succ-buf
                       write
                       (compiler-backend-placement-index-of ids false-label)))]
-                [(Switch _ _ cases default-label)
+                [(Switch _ _ cases default-label _)
                   (set!
                     write
                     (compiler-backend-placement-push-succ!
