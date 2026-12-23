@@ -115368,7 +115368,7 @@
 
 (define (opt-inline-process-scc-order-with-spans
   [pools : ast.AstNodePoolContext]
-  [input : (&mut input OptOptimizerInput)]
+  [input : (&mut (OptInlineInput stage))]
   [type-segment-bases : i64]
   [index : (&mut OptFunctionIndex)]
   [census : (&mut OptInlineCensus)]
@@ -115406,7 +115406,7 @@
           [(Unchanged function _)
             (set!
               (array-ref index.values slot)
-              (opt-optimizer-input-place pools input slot (& function)))]
+              (opt-optimizer-input-place pools input.output slot (& function)))]
           [(Rewritten function added)
             (match (in-arena
               scratch
@@ -115422,7 +115422,11 @@
               [(Unchanged)
                 (set!
                   (array-ref index.values slot)
-                  (opt-optimizer-input-place pools input slot (& function)))]
+                  (opt-optimizer-input-place
+                    pools
+                    input.output
+                    slot
+                    (& function)))]
               [(Cleaned next)
                 (if (= (opt-inline-static-icache-scale) 0)
                   (let
@@ -115433,7 +115437,11 @@
                         (opt-function-frame (& next))
                         (opt-blocks-instr-count (opt-function-blocks (& next))))]
                     [original
-                      (opt-optimizer-input-place pools input slot (& function))]
+                      (opt-optimizer-input-place
+                        pools
+                        input.output
+                        slot
+                        (& function))]
                     [old (replace! (array-ref census.hot to).saved (Empty))]
                     (set!
                       (array-ref census.hot to).saved
@@ -115445,7 +115453,7 @@
                       (ir.compiler-ir-clone-function pools (& next))))
                   (set!
                     (array-ref index.values slot)
-                    (opt-optimizer-input-place pools input slot (& next))))])
+                    (opt-optimizer-input-place pools input.output slot (& next))))])
             (set!
               current-spans
               (opt-inline-append-spans current-spans (& added)))
@@ -115459,7 +115467,7 @@
         ;; The slot's caller phase is complete: its body is placed and
         ;; published, its spans escaped and its scratch rewound. Only now may
         ;; its source chunk be released (#9059).
-        (opt-inline-input-slot-placed! slot)))
+        (opt-inline-input-slot-placed! input slot)))
     (arena.destroy-safe! scratch)
     current-spans))
 
@@ -116066,7 +116074,7 @@
 ;; call-free tiny-leaf pass above.
 (define (opt-inline-program-functions-with-spans
   [pools : ast.AstNodePoolContext]
-  [input : (&mut input OptOptimizerInput)]
+  [input : (&mut (OptInlineInput stage))]
   [type-segment-bases : i64]
   [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : ir.CompilerIrFunctionSeq]
@@ -116083,8 +116091,7 @@
     (let
       ;; The input's names by lower-sequence position, read before any stage
       ;; below rewrites a body (progressive retirement, #9059).
-      [input-names : (__tl_dyn-array i64)
-        (opt-inline-input-names (& functions))]
+      [_input-names : unit (opt-inline-input-names! input (& functions))]
       [pre-cleaned : ir.CompilerIrFunctionSeq
         (opt-inline-pre-cleanup-program!
           pools
@@ -116127,7 +116134,7 @@
                       pools
                       (&mut index))]
                   [_input-chunks : bool
-                    (opt-inline-input-chunks-begin! (& input-names) (& index))]
+                    (opt-inline-input-chunks-begin! input (& index))]
                   [_loop-calls : unit (opt-loop-call-cache-index! (&mut index))]
                   [graph : OptCallGraph
                     (if has-extra-edges?
@@ -128113,16 +128120,14 @@
                 carrier
                 (opt-function-seq-count (& functions)))]
             [_arm-checked : unit (opt-inline-checked-set-active! true)]
-            [_arm-input-chunks : unit
-              (when
-                (opt_level.opt-level-full? level)
-                (opt-inline-input-chunks-arm!
-                  input-retirement
-                  input-chunk-bounds))]
             [inlined : OptInlineSpanProgram
               (opt-inline-program-functions-with-spans
                 pools
-                (&mut optimizer-input)
+                (&mut
+                  (opt-inline-input-new
+                    (&mut optimizer-input)
+                    (& input-retirement)
+                    input-chunk-bounds))
                 type-segment-bases
                 (& globals)
                 functions
@@ -128133,13 +128138,12 @@
             [_leave-inline-arena : unit
               (unsafe
                 (arena.tl_arena_set enclosing))]
-            [_disarm-input-chunks : unit (opt-inline-input-chunks-disarm!)]
             ;; Rebind owned state outside the inline arena before its release.
             [_rebind-inline-globals : unit
               (opt-inline-owned-state-reset! false)]
-            ;; At level 2 the walk has placed every surviving body in the
-            ;; optimizer-input arena, and it reset its callee-cost memo and its
-            ;; synth, owned-state and pure-call tables on the way out. The prune
+            ;; At levels 2 and s the walk has placed every surviving body in the
+            ;; optimizer-input arena and reset its callee summaries, synth,
+            ;; owned-state and pure-call tables on the way out. The prune
             ;; and the carry below read only those placed bodies and the
             ;; driver's globals, externs and spans, which live outside the
             ;; lower-IR arena. So the source owner can retire here, before the
@@ -128409,7 +128413,7 @@
                                         remapped-spans)))]))))])))]))))]))
 
 ;; Optional authority to retire source function storage at the end of the
-;; level-2 inline walk, once every surviving body is placed in the
+;; full inline walk, once every surviving body is placed in the
 ;; optimizer-input arena and before the carrier handoff. The callback is
 ;; synchronous and does not own its context.
 (defenum OptInputRetirement
@@ -128427,145 +128431,101 @@
         (release-input owner)
         true])))
 
-;; Progressive level-2 retirement (#9059). The request's chunk bounds are plain
-;; lower-sequence positions: chunk K holds input functions [bounds[K],
-;; bounds[K + 1]). The inline stage checks them against its actual input before
-;; any release and tags each index slot with its chunk; `pending` counts each
-;; chunk's originals not placed yet. All of it lives in the inline stage's
-;; arena and is cleared when the stage ends.
-(define opt-inline-input-retirement : (__tl_dyn-array OptInputRetirement)
-  (__tl_make-array (OptInputRetirement.Retain)))
-(define opt-inline-input-chunk-bounds : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-inline-input-chunk-tags : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-inline-input-chunk-pending : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-inline-input-chunks-active? : bool
-  false)
+;; One inline stage borrows the destination and the driver's synchronous
+;; release authority (#9059). The request supplies lower-sequence bounds.
+;; Only slots and pending are allocated in the inline arena, outside caller
+;; scratch. Neither reaches the later optimizer-input carry.
+(defstruct OptInlineInput
+  (:lifetimes stage)
+  (output (&mut stage OptOptimizerInput))
+  (retirement (& stage OptInputRetirement))
+  (bounds (__tl_dyn-array i64))
+  (slots (__tl_dyn-array i64))
+  (pending (__tl_dyn-array i64)))
 
-;; Arm the stage with this run's authority and chunk bounds; level 2 only.
-(define (opt-inline-input-chunks-arm!
-  [retirement : OptInputRetirement]
-  [bounds : (__tl_dyn-array i64)]) : unit
-  (set! (array-ref opt-inline-input-retirement 0) retirement)
-  (set! opt-inline-input-chunk-bounds bounds)
-  (set! opt-inline-input-chunks-active? false))
-
-;; Forget the stage's authority, bounds and tags. Runs after the inline arena is
-;; left, so the emptied globals never name storage in that arena.
-(define (opt-inline-input-chunks-disarm!) : unit
-  (set! (array-ref opt-inline-input-retirement 0) (OptInputRetirement.Retain))
-  (set! opt-inline-input-chunk-bounds (__tl_make-array i64 0))
-  (set! opt-inline-input-chunk-tags (__tl_make-array i64 0))
-  (set! opt-inline-input-chunk-pending (__tl_make-array i64 0))
-  (set! opt-inline-input-chunks-active? false))
-
-;: Whether this stage may release source chunks at all: an authority that
-;; takes chunk releases and at least one chunk.
-(define (opt-inline-input-chunks-armed?) : bool
-  (and
-    (>= (array-length opt-inline-input-chunk-bounds) 2)
-    (match (array-ref opt-inline-input-retirement 0)
-      [(Retain) false]
-      [(Retire _ _ _) true])))
-
-;: The input functions' names by lower-sequence position, read before any
-;; stage rewrites a body; empty unless chunk release is armed.
-(define (opt-inline-input-names
-  [functions : (& functions ir.CompilerIrFunctionSeq)]) : (__tl_dyn-array i64)
-  (if (not (opt-inline-input-chunks-armed?))
+(define (opt-inline-input-new
+  [output : (&mut stage OptOptimizerInput)]
+  [retirement : (& stage OptInputRetirement)]
+  [bounds : (__tl_dyn-array i64)]) : (OptInlineInput stage)
+  (OptInlineInput
+    output
+    retirement
+    bounds
     (__tl_make-array i64 0)
-    (let
-      [names : (__tl_dyn-array i64) (__tl_make-array i64 functions.len)]
+    (__tl_make-array i64 0)))
+
+;; Snapshot the input order only when the driver allows chunk release.
+(define (opt-inline-input-names!
+  [input : (&mut (OptInlineInput stage))]
+  [functions : (& ir.CompilerIrFunctionSeq)]) : unit
+  (when (< (array-length input.bounds) 2) (return unit))
+  (match input.retirement
+    [(Retain) unit]
+    [(Retire _ _ _)
+      (set! input.slots (__tl_make-array i64 functions.len))
       (for [i (iterator.range 0 functions.len)]
         (match (& (array-ref functions.slots i))
-          [(Function name _ _ _ _ _ _) (set! (array-ref names i) name)]))
-      names)))
+          [(Function name _ _ _ _ _ _) (set! (array-ref input.slots i) name)]))]))
 
-;: Validate the armed bounds against the stage's actual input and, when they
-;; hold, tag every slot and count every chunk. Position I must be index slot I
-;; (devirtualization, tailrec and the retained snapshot keep length and order),
-;; the bounds must start at 0, rise strictly and end at the input count, and
-;; every slot must keep its input name. Anything else leaves release disabled:
-;; the whole-owner retirement after the walk still runs.
+;; Check full coverage and slot identity before reusing the names as chunk
+;; tags. Empty pending disables progressive release. Whole-owner retirement
+;; still runs after the walk if any check fails.
 (define (opt-inline-input-chunks-begin!
-  [names : (& names (__tl_dyn-array i64))]
-  [index : (& index OptFunctionIndex)]) : bool
+  [input : (&mut (OptInlineInput stage))]
+  [index : (& OptFunctionIndex)]) : bool
   (let
-    [chunks : i64 (- (array-length opt-inline-input-chunk-bounds) 1)]
-    [count : i64 (array-length names)]
-    [valid : bool
+    [count (array-length input.slots)]
+    [chunks (- (array-length input.bounds) 1)]
+    (unless
       (and
-        (opt-inline-input-chunks-armed?)
-        (= (array-ref opt-inline-input-chunk-bounds 0) 0)
-        (= (array-ref opt-inline-input-chunk-bounds chunks) count)
-        (= (opt-function-index-count index) count))]
+        (> count 0)
+        (> chunks 0)
+        (= (array-ref input.bounds 0) 0)
+        (= (array-ref input.bounds chunks) count)
+        (= (opt-function-index-count index) count))
+      (return false))
     (for [k (iterator.range 0 chunks)]
       (unless
-        (<
-          (array-ref opt-inline-input-chunk-bounds k)
-          (array-ref opt-inline-input-chunk-bounds (+ k 1)))
-        (set! valid false)))
-    (when
-      valid
-      (for [slot (iterator.range 0 count)]
-        (match (& (array-ref index.values slot))
-          [(Function name _ _ _ _ _ _)
-            (unless (= name (array-ref names slot)) (set! valid false))])))
-    (when
-      valid
+        (< (array-ref input.bounds k) (array-ref input.bounds (+ k 1)))
+        (return false)))
+    (for [slot (iterator.range 0 count)]
+      (match (& (array-ref index.values slot))
+        [(Function name _ _ _ _ _ _)
+          (unless (= name (array-ref input.slots slot)) (return false))]))
+    (set! input.pending (__tl_make-array i64 chunks))
+    (for [k (iterator.range 0 chunks)]
       (let
-        [tags : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-        [pending : (__tl_dyn-array i64) (__tl_make-array i64 chunks)]
-        (for [k (iterator.range 0 chunks)]
-          (set!
-            (array-ref pending k)
-            (-
-              (array-ref opt-inline-input-chunk-bounds (+ k 1))
-              (array-ref opt-inline-input-chunk-bounds k)))
-          (for [slot
-            (iterator.range
-              (array-ref opt-inline-input-chunk-bounds k)
-              (array-ref opt-inline-input-chunk-bounds (+ k 1)))]
-            (set! (array-ref tags slot) k)))
-        (set! opt-inline-input-chunk-tags tags)
-        (set! opt-inline-input-chunk-pending pending)
-        (set! opt-inline-input-chunks-active? true)))
-    valid))
+        [start (array-ref input.bounds k)]
+        [end (array-ref input.bounds (+ k 1))]
+        (set! (array-ref input.pending k) (- end start))
+        (for [slot (iterator.range start end)]
+          (set! (array-ref input.slots slot) k))))
+    true))
 
-;: Consume SLOT's tag after its complete caller phase. Returns -1 for a
-;; placement outside the tagged slots or a second placement of one slot, 1 when
-;; it released its chunk, 0 otherwise (or when release is not active). The
-;; callee-cost memo is cleared before every release: its retained views may name
-;; bodies in the chunk, so it must not be read after the chunk is gone.
-(define (opt-inline-input-slot-placed-status [slot : i64]) : i64
-  (if (not opt-inline-input-chunks-active?)
-    0
-    (if (or
-      (< slot 0)
-      (>= slot (array-length opt-inline-input-chunk-tags))
-      (< (array-ref opt-inline-input-chunk-tags slot) 0))
-      -1
-      (let
-        [chunk : i64 (array-ref opt-inline-input-chunk-tags slot)]
-        (set! (array-ref opt-inline-input-chunk-tags slot) -1)
-        (set!
-          (array-ref opt-inline-input-chunk-pending chunk)
-          (- (array-ref opt-inline-input-chunk-pending chunk) 1))
-        (if (> (array-ref opt-inline-input-chunk-pending chunk) 0)
-          0
-          (begin
-            (match (array-ref opt-inline-input-retirement 0)
-              [(Retain) unit]
-              [(Retire owner _ release-chunk) (release-chunk owner chunk)])
-            1))))))
+;; Consume a tag only after the complete caller phase. Return -1 for a
+;; duplicate or out-of-range placement, 1 for a release and 0 otherwise.
+(define (opt-inline-input-slot-placed-status
+  [input : (&mut (OptInlineInput stage))]
+  [slot : i64]) : i64
+  (when (= (array-length input.pending) 0) (return 0))
+  (when (or (< slot 0) (>= slot (array-length input.slots))) (return -1))
+  (let
+    [chunk (array-ref input.slots slot)]
+    (when (< chunk 0) (return -1))
+    (set! (array-ref input.slots slot) -1)
+    (-= (array-ref input.pending chunk) 1)
+    (when (> (array-ref input.pending chunk) 0) (return 0))
+    (match input.retirement
+      [(Retain) 0]
+      [(Retire owner _ release-chunk)
+        (release-chunk owner chunk)
+        1])))
 
-;; The walk's report after a slot's caller phase: an invalid placement is an
-;; internal error, raised before anything else is released.
-(define (opt-inline-input-slot-placed! [slot : i64]) : unit
+(define (opt-inline-input-slot-placed!
+  [input : (&mut (OptInlineInput stage))]
+  [slot : i64]) : unit
   (when
-    (< (opt-inline-input-slot-placed-status slot) 0)
+    (< (opt-inline-input-slot-placed-status input slot) 0)
     (io.panic
       "optimize: inline walk placed a slot twice or outside its input chunks")))
 
@@ -128578,7 +128538,7 @@
   (level i64)
   (profile-state profile_state.CompilerProfileState)
   (input-retirement OptInputRetirement)
-  ;; Lower-sequence chunk bounds for progressive level-2 retirement; empty
+  ;; Lower-sequence chunk bounds for progressive retirement at levels 2 and s. Empty
   ;; keeps whole-owner retirement only.
   (input-chunk-bounds (__tl_dyn-array i64))
   (external-summaries OptExternalSummaries)
