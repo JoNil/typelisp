@@ -5,7 +5,7 @@
 do none
 target -
 opt -
-each expr-var pattern-binding pattern-binding-typed pattern-variant pattern-list-bindings expr-struct-get expr-struct-set expr-let-scope expr-shared-let-scope expr-resource-scope expr-set-var expr-lambda1 syntax-name-fresh module-hook
+each expr-var pattern-binding pattern-binding-typed pattern-variant pattern-list-bindings expr-struct-get expr-struct-set expr-let-scope expr-shared-let-scope expr-resource-scope expr-set-var expr-lambda1 syntax-name-fresh module-hook fresh-module-hook fresh-pattern-variant
 
 case macro-made-names
 file producer/typelisp.pkg
@@ -43,6 +43,10 @@ file producer/src/lib.tl
   (comptime.expr-let-scope (comptime.syntax-name-fresh "bad name0") body body))
 (defmacro (make-module-hook [body : Expr]) : Expr
   (comptime.module-hook "" "bad name0"))
+(defmacro (make-fresh-module-hook [body : Expr]) : Expr
+  (comptime.module-hook "" (comptime.syntax-name-fresh "bad name0")))
+(defmacro (make-fresh-pattern-variant [body : Expr]) : Expr
+  (comptime.expr-match body (comptime.match-arm-list-cons (comptime.match-arm (comptime.pattern-variant (comptime.syntax-name-fresh "bad name0") (comptime.pattern-list-empty)) `42) (comptime.match-arm-list-empty))))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "1.0.0") (kind "bin")

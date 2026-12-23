@@ -1,0 +1,2 @@
+# `syntax-name-fresh` names one variable per expansion and text (#12779).
+macro_fresh_names|all|0,1,2|tests/integration/macro_fresh_names.tl|42|-|-|macro_fresh_names/names.tl stdlib/comptime.tl|stage-stdlib

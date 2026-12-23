@@ -1,0 +1,7 @@
+;; Imported macro: it moves `x`, no unit, under a new `x` of the same type.
+(import operand_macros as ops)
+
+(define (main) : i64
+  (let
+    [x : i64 5]
+    (ops.under-unit x (cast 7 : i64) x)))

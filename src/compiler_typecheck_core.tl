@@ -137541,7 +137541,14 @@
               (& (ast.AstMaybeSourceSpan.No))
               (str_cat.str-cat
                 "typecheck: macro makes a name that source cannot write: "
-                (tc-string-literal-text (ci.intern-str name-id)))))
+                (tc-string-literal-text
+                  (ci.intern-str
+                    ;; A fresh name is noted by its template identity.
+                    (tc-hygiene-template-source-id-or
+                      (tc-macro-state-structural-session
+                        (tc-context-macro-state ctx))
+                      name-id
+                      name-id))))))
           site)))))
 
 (define (macro-eval-transformer-interpreted-with-env

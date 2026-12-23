@@ -17,7 +17,10 @@
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as diag)
 (import compiler_load as load)
+(import build_run_core as build_run)
+(import compiler_target_cfg_core as target_cfg)
 (import lint_driver_core as lint_driver)
+(import package_dep_core)
 (import cli_option_core as cli_option)
 (import lint_baseline_cli as baseline)
 (import lint_config_core as lint_config)
@@ -175,6 +178,15 @@
     (lint_svec.push-ref! (&mut paths) "target/lint_fix/pkg/src/b.tl")
     paths))
 
+;; The fixture package has no dependencies, so nothing needs fetching.
+(define (fetched-deps
+  [_paths : cli_option.CompilerInvocationPaths]
+  [_manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [_context : package_dep_core.PackageDepContext]
+  [_target : target_cfg.CompilerTargetCfg]) : build_run.ResultSourceToolPackageDeps
+  (Ok manifest.deps))
+
 ;; `lint --manifest-path` with a fix mode over the fixture package.
 (define (run-package [dry-run : bool]) : i64
   (lint_driver.selfhost-lint-package
@@ -184,7 +196,8 @@
     (lint_config.lint-compatibility)
     true
     (fix-options dry-run)
-    (baseline.options)))
+    (baseline.options)
+    (build_run.SourceToolPackageBuilder fetched-deps)))
 
 ;; The default invocation with redundant-reborrow and single-begin denied.
 (define (deny-invocation) : lint_driver.SelfhostLintInvocation

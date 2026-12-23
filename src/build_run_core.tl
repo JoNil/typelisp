@@ -43,6 +43,8 @@
 (import compiler_x64_mir_print as mir_print)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
+(import compiler_builtin_ids as cbi)
+(import compiler_intern as ci)
 (import compiler_load as load)
 (import tli_cli_core as tli_cli)
 (import package_dep_core)
@@ -342,15 +344,18 @@
   (:cold) : SourceToolNativeLink
   (let
     [out : SourceToolNativeLink (source-tool-link-inputs-empty)]
+    [module : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
+        [(Module next) (set! module next)]
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
               (for [item-index (iterator.range 0 items.len)]
                 (let
                   [item (& (array-ref items.slots item-index))]
+                  [path : String (ast.ast-decl-path-list-get paths index "")]
                   (set!
                     out
                     (source-tool-link-inputs-add
@@ -359,30 +364,35 @@
                         [(Lib) (nlf.NativeLinkKind.Library)]
                         [(Search) (nlf.NativeLinkKind.SearchPath)]
                         [(Arg) (nlf.NativeLinkKind.RawArg)])
-                      (& item.text)
+                      (&
+                        (match (& item.kind)
+                          [(Search)
+                            (source-tool-link-resolve-search-path
+                              (& (load.compiler-load-dirname (& path)))
+                              (string.copy (& item.text)))]
+                          [_ (string.copy (& item.text))]))
                       (nlf.NativeLinkOrigin.Extern
                         ;; Copies: the declarations are freed before the link.
                         (string.copy
                           (&
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))))
-                        (string.copy
-                          (& (ast.ast-decl-path-list-get paths index "")))
+                        (string.copy (& path))
+                        (string.copy (& (ci.intern-str module)))
                         (source-tool-link-span (& item.span)))))))])]
         [_ unit]))
     out))
 
-;: Resolve a manifest `search-paths` value against the manifest directory.
-;: Relative paths are joined and normalized so package builds do not depend on
-;: the caller's working directory; absolute paths are left as written.
-(define (build-package-link-resolve-search-path
-  [manifest-dir : (& str)]
-  [value : String])
+;: Resolve a declared search path against `dir`, the directory of the manifest
+;: or source file that declares it. Relative paths are joined and normalized so
+;: builds do not depend on the caller's working directory; absolute paths are
+;: left as written.
+(define (source-tool-link-resolve-search-path [dir : (& str)] [value : String])
   (:cold) : String
   (if (load.compiler-load-absolute-path? value)
     value
     (load.compiler-load-normalize-path
-      (load.compiler-load-join-root-path (string.copy manifest-dir) value))))
+      (load.compiler-load-join-root-path dir value))))
 
 ;; Append every value of one `(link ...)` field; search paths anchor at the
 ;; declaring manifest.
@@ -406,7 +416,7 @@
         [raw : String (fs.string-vector-get vec index "")]
         [value : String
           (if anchored?
-            (build-package-link-resolve-search-path manifest-dir raw)
+            (source-tool-link-resolve-search-path manifest-dir raw)
             raw)]
         (set!
           out
@@ -486,7 +496,7 @@
         [_ false])
       (set!
         resolved.path
-        (build-package-link-resolve-search-path manifest-dir resolved.path)))
+        (source-tool-link-resolve-search-path manifest-dir resolved.path)))
     (set! inputs.windows-manifest resolved)
     (if (load.compiler-pkg-windows-manifest-set? (& inputs.windows-manifest))
       (let
@@ -950,8 +960,9 @@
   (source-tool-stderr-write (process.output-stderr output)))
 
 ;; The library a linker reported missing in `line`, or "": GNU ld's
-;; `cannot find -lNAME`, lld's `unable to find library -lNAME`, and link.exe's
-;; LNK1181 `cannot open input file 'NAME.lib'`.
+;; `cannot find -lNAME`, lld's `unable to find library -lNAME`, link.exe's
+;; LNK1181 `cannot open input file 'NAME.lib'`, and lld-link's
+;; `could not open 'NAME.lib'`.
 (define (source-tool-missing-library-in-line [line : (& line str)])
   (:cold) : String
   (let
@@ -968,11 +979,14 @@
         line
         "cannot open input file '"
         0)]
+    [lld-link : i64
+      (backend.compiler-backend-string-find-from line "could not open '" 0)]
     [start : i64
       (cond
         [(>= gnu 0) (+ gnu 14)]
         [(>= lld 0) (+ lld 25)]
         [(>= msvc 0) (+ msvc 24)]
+        [(>= lld-link 0) (+ lld-link 16)]
         [else -1])]
     [end : i64 start]
     (if (< start 0)
@@ -987,7 +1001,7 @@
         (let
           [name : String (string.substring line start (- end start))]
           (if (and
-            (>= msvc 0)
+            (or (>= msvc 0) (>= lld-link 0))
             (< gnu 0)
             (< lld 0)
             (> (string.string-length name) 4)
@@ -1062,7 +1076,10 @@
               (for [dir (& dirs)]
                 (set!
                   searched
-                  (str_cat.str-cat searched " " (source-tool-quote dir))))
+                  (str_cat.str-cat
+                    searched
+                    " "
+                    (source-tool-quote (& (events.redacted-cache-path dir))))))
               (set!
                 out
                 (str_cat.str-cat
@@ -1127,7 +1144,10 @@
               (events.json-quote
                 (&mut out)
                 (& (nlf.native-link-kind-name (& fact.kind))))
-              (events.string-field (&mut out) "value" (& fact.value))
+              (events.string-field
+                (&mut out)
+                "value"
+                (& (nlf.native-link-shown-value fact)))
               (events.string-field
                 (&mut out)
                 "declared_by"
@@ -1743,7 +1763,7 @@
         reason
         (str_cat.str-cat
           "native search directory: "
-          (cli_svec.get (& dirs) 0 ""))))
+          (events.redacted-cache-path (& (cli_svec.get (& dirs) 0 ""))))))
     (for [row (& rows.rows)]
       (let
         [value : String (string.copy (& row.value))]
@@ -4050,6 +4070,25 @@
         (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
   1)
 
+;; The active dependencies of a package, each at the directory that holds it.
+(defenum ResultSourceToolPackageDeps
+  (:must-use)
+  (Ok load.CompilerPkgDeps)
+  (Err SourceToolDependencyWorkerFailure))
+
+;; What a package command needs of the builder: `fetched-deps` finds the
+;; checkouts the dependency worker fetched, as `build` does. The builder imports
+;; this module, so `main` hands it to each command.
+(defstruct SourceToolPackageBuilder
+  (fetched-deps
+    (->
+      cli_option.CompilerInvocationPaths
+      String
+      load.CompilerPkgManifest
+      package_dep_core.PackageDepContext
+      target_cfg.CompilerTargetCfg
+      ResultSourceToolPackageDeps)))
+
 ;; Whether a package consumer needs its dependency worker: to build active
 ;; dependencies, or, under `--locked`, `--frozen`, or `--update-lock`, to check
 ;; or maintain the lock when the package declares a remote dependency or has a
@@ -4074,6 +4113,39 @@
         (load.compiler-load-github-dependency-path? (& dep.path))
         (return true))))
   false)
+
+;; Build the active dependencies of MANIFEST in the worker, and return them.
+;; Inactive remote ones need no checkout, so they start no second resolution.
+(define (source-tool-build-package-deps!
+  [manifest-path : (& str)]
+  [target : target_cfg.CompilerTargetCfg]
+  [context : package_dep_core.PackageDepContext]
+  [options : (& cli_option.CliCompileOptions)]
+  [manifest : (& load.CompilerPkgManifest)]
+  [builder : (& SourceToolPackageBuilder)])
+  (:cold) : ResultSourceToolPackageDeps
+  (match (source-tool-build-package-deps-only!
+    manifest-path
+    (target_cfg.clone-compiler-target-cfg (& target))
+    (package_dep_core.clone-package-dep-context (& context))
+    options
+    manifest)
+    [(Err failure) (Err failure)]
+    [(Ok)
+      (let
+        [active : load.CompilerPkgDeps
+          (source-tool-package-deps-view
+            (& manifest.deps)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target)))]
+        (if (source-tool-declares-remote? (& active.ordered))
+          (builder.fetched-deps
+            (cli_option.clone-compiler-invocation-paths (& options.paths))
+            (string.copy manifest-path)
+            (load.clone-compiler-pkg-manifest manifest)
+            context
+            target)
+          (Ok active)))]))
 
 ;; Enter the session of a package graph and settle its one stdlib: the root
 ;; manifest, first in MANIFESTS, adds its stdlib roots for every package. When
