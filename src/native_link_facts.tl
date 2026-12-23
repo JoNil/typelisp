@@ -30,8 +30,9 @@
 (defenum NativeLinkOrigin
   ;; Option name and its argv index.
   (Cli String i64)
-  ;; `extern` symbol, module path and the row's place there.
-  (Extern String String n.SourceSpan)
+  ;; `extern` symbol, its file, the module's name ("" for the entry file) and
+  ;; the row's place in the file.
+  (Extern String String String n.SourceSpan)
   ;; Package name, manifest path, the field's scope and the element's index.
   (Package String String NativeLinkPlatform i64)
   ;; Package name and manifest path of a dependency's static archive.
@@ -239,12 +240,19 @@
       [(WindowsResource) "resources"]
       [(WindowsManifest) "manifest"])))
 
+;; The value of `fact` for a report. A directory can be in the package cache,
+;; as can the file that declares it.
+(define (native-link-shown-value [fact : (& NativeLinkFact)]) : String
+  (if (native-link-kind? fact (& (SearchPath)))
+    (events.redacted-cache-path (& fact.value))
+    (string.copy (& fact.value))))
+
 ;; Who declared `fact`, such as "package `w` (w/typelisp.pkg) field
 ;; `linux-libraries`".
 (define (native-link-declared-by [fact : (& NativeLinkFact)]) : String
   (match (& fact.origin)
     [(Cli option _) (string.copy option)]
-    [(Extern symbol path _)
+    [(Extern symbol path _ _)
       (str_cat.str-cat
         "extern `"
         (string.copy symbol)
@@ -267,7 +275,7 @@
   (let
     [by : String (native-link-declared-by fact)]
     (match (& fact.origin)
-      [(Extern _ _ span)
+      [(Extern _ _ _ span)
         (if (= span.start-line (cast 0 : u64))
           by
           ;; Inside the closing parenthesis.

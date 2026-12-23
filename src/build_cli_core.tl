@@ -1976,10 +1976,12 @@
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
+;; `member` is the declaring file below the checkout `root`.
 (define (build-package-fetched-extern-links
   [root : (& str)]
   [name : (& str)]
   [decl-path : (& str)]
+  [member : (& str)]
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
@@ -2019,7 +2021,9 @@
           [paths : fs.FsStringVector (fs.string-vector-new)]
           (fs.string-vector-push!
             (&mut paths)
-            (string.copy (& (array-ref items.slots i).text)))
+            (build_run_core.source-tool-link-resolve-search-path
+              (& (load.compiler-load-dirname member))
+              (string.copy (& (array-ref items.slots i).text))))
           (let
             [_
               (try
@@ -2051,13 +2055,14 @@
                 (> items.len 0)
                 (let
                   [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [canonical : String
+                    (source_overlay.compiler-source-canonical-path
+                      (& invocation.cwd)
+                      (& path))]
                   [checkout : i64
                     (load.compiler-load-fetched-source-index
                       invocation
-                      (&
-                        (source_overlay.compiler-source-canonical-path
-                          (& invocation.cwd)
-                          (& path))))]
+                      (& canonical))]
                   (when
                     (>= checkout 0)
                     (let
@@ -2076,12 +2081,17 @@
                                 checkout))
                             (&mut names)
                             checkout))]
+                      [start : i64 (+ (string.string-length (& root)) 1)]
                       [_
                         (try
                           (build-package-fetched-extern-links
                             (& root)
                             (& name)
                             (& path)
+                            (string.substring-view
+                              (& canonical)
+                              start
+                              (- (string.string-length (& canonical)) start))
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))
                             items))]
