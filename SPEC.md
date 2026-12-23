@@ -1270,9 +1270,10 @@ template symbol (section 3.7.2): the same text gives the same name throughout
 that expansion, also in helper macros its transformer runs. A local bound to it
 is never visible to caller source, a template symbol or another expansion with
 the same spelling. A macro call in the output is its own expansion; pass the
-name to it as an operand. As with a template symbol, only locals are renamed: a
-generated declaration and a name that its own expansion leaves unbound go by
-their spelling.
+name to it as an operand. Only locals are renamed per expansion. A generated
+declaration, and a name that its own expansion leaves unbound, can be shared
+with other fresh names of the same text, but never mean a source name of that
+spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.
