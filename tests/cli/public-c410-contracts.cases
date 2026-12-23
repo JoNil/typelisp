@@ -8333,3 +8333,328 @@ step append-bad-tli
 run compile "{{dir}}/append-bad/app/m1.tl" --extra-tli "{{dir}}/append-bad/m0.tli" -o "{{dir}}/append-bad/out.s" --target {{host-target}}
 exit nonzero
 stderr contains error[E0205]
+
+# The HTTP client makes these programs large. All calls of a function then share
+# one frame at first. That rejects the runner given both callbacks, so each call
+# is solved on its own after that. The unsafe twins stay rejected.
+case callback-contract-large-program
+file one-function-safe.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (call [f : (-> unit)]) : unit (f))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go [run : (-> (-> unit) unit)] [f : (-> unit)]) : unit (run f))
+(define (main) : i64 (go call keep) (go scoped count) 0)
+end-file
+file one-function.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (call [f : (-> unit)]) : unit (f))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go [run : (-> (-> unit) unit)] [f : (-> unit)]) : unit (run f))
+(define (main) : i64 (go call count) (go scoped keep) 0)
+end-file
+file two-functions-safe.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (call [f : (-> unit)]) : unit (f))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go [run : (-> (-> unit) unit)] [f : (-> unit)]) : unit (run f))
+(define (one) : unit (go call keep))
+(define (two) : unit (go scoped count))
+(define (main) : i64 (one) (two) 0)
+end-file
+file two-functions.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (call [f : (-> unit)]) : unit (f))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go [run : (-> (-> unit) unit)] [f : (-> unit)]) : unit (run f))
+(define (one) : unit (go call count))
+(define (two) : unit (go scoped keep))
+(define (main) : i64 (one) (two) 0)
+end-file
+file unused-function-safe.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (call [f : (-> unit)]) : unit (f))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go [run : (-> (-> unit) unit)] [f : (-> unit)]) : unit (run f))
+(define (unused) : unit (go call keep))
+(define (main) : i64 (go scoped count) 0)
+end-file
+file unused-function.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (call [f : (-> unit)]) : unit (f))
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+(define (go [run : (-> (-> unit) unit)] [f : (-> unit)]) : unit (run f))
+(define (unused) : unit (go call count))
+(define (main) : i64 (go scoped keep) 0)
+end-file
+file direct-safe.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (outside [f : (-> unit)]) : unit (f))
+(define (inside [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64 (outside keep) (inside count) 0)
+end-file
+file direct.tl
+(import stdlib.net.http_client)
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(define (outside [f : (-> unit)]) : unit (f))
+(define (inside [f : (-> unit)]) : unit (with-arena z (f)))
+(define (main) : i64 (outside count) (inside keep) 0)
+end-file
+step one-function-safe
+run check "{{dir}}/one-function-safe.tl"
+exit 0
+step one-function
+run check "{{dir}}/one-function.tl"
+exit nonzero
+stderr contains error[E0205]
+step two-functions-safe
+run check "{{dir}}/two-functions-safe.tl"
+exit 0
+step two-functions
+run check "{{dir}}/two-functions.tl"
+exit nonzero
+stderr contains error[E0205]
+step unused-function-safe
+run check "{{dir}}/unused-function-safe.tl"
+exit 0
+step unused-function
+run check "{{dir}}/unused-function.tl"
+exit nonzero
+stderr contains error[E0205]
+step direct-safe
+run check "{{dir}}/direct-safe.tl"
+exit 0
+step direct
+run check "{{dir}}/direct.tl"
+exit nonzero
+stderr contains error[E0205]
+
+# A constructor that is given no function holds none. That is no callback the
+# compiler lost track of, so running "nothing" in an arena is safe.
+case callback-contract-optional-callback
+file none-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (main) : i64 (inside NoHook) 0)
+end-file
+file none-and-harmless-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (main) : i64 (inside NoHook) (inside (OnLine count)) 0)
+end-file
+file none-inside-storing-outside-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (main) : i64 (inside NoHook) (outside (OnLine count)) (keep) 0)
+end-file
+file field-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (main) : i64 (parse (defaults)) 0)
+end-file
+file chosen-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (pick [b : bool]) : Hook (if b NoHook (OnLine count)))
+(define (main) : i64 (inside (pick true)) 0)
+end-file
+file option-safe.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(import stdlib.option)
+(import (option.option (-> unit)) as callback)
+(define (serve [on-done : callback.Option]) : unit (with-arena z (match on-done [(callback.Some f) (f)] [_ unit])))
+(define (main) : i64 (serve (callback.None)) (serve (callback.Some count)) 0)
+end-file
+file storing.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (main) : i64 (inside NoHook) (inside (OnLine keep)) 0)
+end-file
+file storing-field.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (main) : i64 (parse (defaults)) (parse (Options (OnLine keep) 1)) 0)
+end-file
+file storing-chosen.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(defenum Hook (NoHook) (OnLine (-> unit)))
+(defstruct Options (hook Hook) (n i64))
+(define (inside [h : Hook]) : unit (with-arena z (match h [(OnLine f) (f)] [_ unit])))
+(define (outside [h : Hook]) : unit (match h [(OnLine f) (f)] [_ unit]))
+(define (parse [o : Options]) : unit (inside o.hook))
+(define (defaults) : Options (Options NoHook 3))
+(define (pick [b : bool]) : Hook (if b NoHook (OnLine keep)))
+(define (main) : i64 (inside (pick false)) 0)
+end-file
+file storing-option.tl
+(import stdlib.arena)
+(import stdlib.string)
+(define saved : String "")
+(define hits : i64 0)
+(define (keep) : unit (set! saved (string.append "a" "b")))
+(define (count) : unit (set! hits (+ hits 1)))
+(import stdlib.option)
+(import (option.option (-> unit)) as callback)
+(define (serve [on-done : callback.Option]) : unit (with-arena z (match on-done [(callback.Some f) (f)] [_ unit])))
+(define (main) : i64 (serve (callback.None)) (serve (callback.Some keep)) 0)
+end-file
+step none-safe
+run check "{{dir}}/none-safe.tl"
+exit 0
+step none-and-harmless-safe
+run check "{{dir}}/none-and-harmless-safe.tl"
+exit 0
+step none-inside-storing-outside-safe
+run check "{{dir}}/none-inside-storing-outside-safe.tl"
+exit 0
+step field-safe
+run check "{{dir}}/field-safe.tl"
+exit 0
+step chosen-safe
+run check "{{dir}}/chosen-safe.tl"
+exit 0
+step option-safe
+run check "{{dir}}/option-safe.tl"
+exit 0
+step storing
+run check "{{dir}}/storing.tl"
+exit nonzero
+stderr contains error[E0205]
+step storing-field
+run check "{{dir}}/storing-field.tl"
+exit nonzero
+stderr contains error[E0205]
+step storing-chosen
+run check "{{dir}}/storing-chosen.tl"
+exit nonzero
+stderr contains error[E0205]
+step storing-option
+run check "{{dir}}/storing-option.tl"
+exit nonzero
+stderr contains error[E0205]

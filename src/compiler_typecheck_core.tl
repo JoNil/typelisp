@@ -112796,7 +112796,8 @@
             (effect_words.push-ref! (&mut w.bindings) slot))]))
     lent?))
 
-(define (tc-demand-name! [w : (&mut TcDemandBuilder)] [name : i64]) : i64
+;; What `name` in expression `id` holds; `id` is -1 where it names a place.
+(define (tc-demand-name! [w : (&mut TcDemandBuilder)] [name : i64] [id : i64]) : i64
   (let
     [ctx (tc-demand-ctx w)]
     [local (tc-flow-local ctx (& w.c) name)]
@@ -112824,7 +112825,7 @@
           (tc-constructor-handle? handle)
           (< index 0)
           (>= index w.c.graph.indirect))
-        (return 0))
+        (return (tc-demand-made! w name id 0)))
       (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
         (tc-context-symbols ctx)
         index)
@@ -112924,6 +112925,26 @@
           "stdlib.arena/current")]
       [_ false])))
 
+;; What expression `id` holds, where `value` is what its head `name` is given. That
+;; a constructor is given no function is known: none is missing.
+(define (tc-demand-made!
+  [w : (&mut TcDemandBuilder)]
+  [name : i64]
+  [id : i64]
+  [value : i64]) : i64
+  (when (or (!= value 0) (< id 0)) (return value))
+  (let
+    [ctx (tc-demand-ctx w)]
+    [handle (tc-global-effect-collector-handle! (& ctx) (&mut w.c) name)]
+    (if (and
+      (!= handle -2)
+      (if (csym.compiler-symbols-handle-found? handle)
+        (tc-constructor-handle? handle)
+        (tc-constructor-name-id? ctx name))
+      (tc-demand-returns? w id (csym.compiler-symbol-handle-index handle) id))
+      (tc-demand-edge! w tli.demand-empty 0 0)
+      0)))
+
 ;; The callee of a call of `name`, or -1 if it runs no function of the program. A
 ;; string helper of the compiler such as `string-append` is no declaration.
 (define (tc-demand-callee! [w : (&mut TcDemandBuilder)] [name : i64]) : i64
@@ -112954,18 +112975,18 @@
   [id : i64]) : i64
   (let
     [ctx (tc-demand-ctx w)]
-    [named? false]
+    [name : i64 -1]
     [target
       (match (tc-context-expr-get
         ctx
         (tc-global-effect-unwrapped-id w.c.expr-bases func))
-        [(Var name)
-          (set! named? true)
+        [(Var id)
+          (set! name id)
           (tc-demand-callee! w name)]
         [_ (tc-effect-callee! ctx (&mut w.c) func)])]
     [direct?
       (and
-        named?
+        (!= name -1)
         (= (bit-and w.mode 8) 0)
         (>= target 0)
         (< target w.c.graph.indirect)
@@ -112987,7 +113008,7 @@
             (while (< actuals.len i)
               (effect_words.push-ref! (&mut actuals) 0))
             (effect_words.push-ref! (&mut actuals) value)))))
-    (when (< target 0) (return result))
+    (when (< target 0) (return (tc-demand-made! w name id result)))
     (let
       [returns? (tc-demand-returns? w func target id)]
       [site (tc-context-semantic-id ctx func)]
@@ -113040,7 +113061,7 @@
   (let
     [place
       (match expr
-        [(Set name _) (tc-demand-name! w name)]
+        [(Set name _) (tc-demand-name! w name -1)]
         [(ArraySet p ix _)
           (tc-demand-expr! w ix)
           (tc-demand-expr! w p)]
@@ -113215,7 +113236,7 @@
     (match expr
       [(or (Literal _) (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _))
         (return 0)]
-      [(Var name) (return (tc-demand-name! w name))]
+      [(Var name) (return (tc-demand-name! w name id))]
       [_ unit])
     (set!
       result
@@ -113361,7 +113382,7 @@
               (tc-for-owned-name-id
                 bases
                 (ast.ast-for-owned-step-source-name p))]
-            (tc-demand-local! w binding (No) -1 (tc-demand-name! w sn))
+            (tc-demand-local! w binding (No) -1 (tc-demand-name! w sn -1))
             (tc-demand-expr! w (ast.ast-for-owned-step-body p))
             0)]
         [(Lambda p)
@@ -113950,6 +113971,8 @@
   (results arena_store_nodes.Map)
   (dirty effect_words.Vec)
   (phase i64)
+  ;; Whether calls passing different callbacks have frames of their own.
+  (exact bool)
   ;; The analysis stops at 0, and then rejects the program. `limit` tells which
   ;; limit it reached (`tc-demand-limit-message`).
   (budget i64)
@@ -114176,7 +114199,7 @@
       ;; A pointer argument identifies a cell. The frame reads what is in it, so
       ;; an installer called again with the slot it filled is the same frame.
       (when
-        (and (= kind 3) (> value 0) (< (tc-demand-first f value) 0))
+        (and f.exact (= kind 3) (> value 0) (< (tc-demand-first f value) 0))
         (set! value (tc-demand-filter! f value -2)))
       (when
         (and (> kind 1) (!= kind 3) (> value 0))
@@ -114252,8 +114275,8 @@
             (set! origins (tc-demand-union! f origins parts 0))
             (set! remaining (tc-demand-next f remaining))))
         (cond
-          [(not made?) unit]
-          [(< contexts limit)
+          [(and f.exact (not made?)) unit]
+          [(and f.exact (< contexts limit))
             (tc_i64_i64_map.insert-ref!
               (&mut f.instances)
               contexts-key
@@ -114281,8 +114304,8 @@
                 (set! (array-ref f.frames.slots known).args args)
                 (tc-demand-dirty! f known))
               (return known))
-            ;; What this frame makes may be built from anything.
-            (set! origins (tc-demand-cons! f 1 0))])))
+            ;; What this frame makes may be built from anything, which is 0 here.
+            (set! origins (tc-demand-cons! f 0 0))])))
     (set!
       size
       (/
@@ -114498,9 +114521,13 @@
     [given (tc-demand-parts! f inputs)]
     [parts (tc-demand-parts! f callbacks)]
     (while (> parts 0)
-      (when (tc-demand-member? f given (tc-demand-first f parts)) (return true))
+      (when
+        (or
+          (= (tc-demand-first f parts) 0)
+          (tc-demand-member? f given (tc-demand-first f parts)))
+        (return true))
       (set! parts (tc-demand-next f parts)))
-    (tc-demand-member? f given 1)))
+    (or (tc-demand-member? f given 0) (tc-demand-member? f given 1))))
 
 (define (tc-demand-forwarded?
   [f : (&mut TcDemands)]
@@ -114998,6 +115025,7 @@
       (arena_store_nodes.with-capacity 0)
       (effect_words.new)
       0
+      true
       32000000
       0)))
 
@@ -115053,6 +115081,296 @@
             (!= (tc-demand-required f frame.writes) 0))
           (set! f.bad 1))))))
 
+;; What `tc-demand-quick!` knows. The rule for all of it: it says that nothing can
+;; fail or that it does not know, never that something fails, and any row, bit or
+;; call it does not know, or has no place for, means `doubt`.
+;;
+;; There is one result for each body, whoever calls it.
+;; `words` starts with a mark for each body: 1 if it is reached, 2 if it is used
+;; as a value. Then come the effects of each body, and of the function values of
+;; each arity: effect bits, and 64 if a callback with effects may run. Then what
+;; each row may hold, and last the results and arguments of function values by
+;; arity: 1 an unknown function, 2 another one, 4 no function or one that only a
+;; root is given.
+(defstruct TcDemandQuick
+  (words (__tl_dyn-array i64))
+  ;; Where the rows of each body start, and after all of them the last part.
+  (rows (__tl_dyn-array i64))
+  (changed bool)
+  ;; Nothing changes any more, so what no row holds yet is missing.
+  (last bool)
+  ;; Something may fail.
+  (doubt bool))
+
+(define (tc-demand-quick-add!
+  [q : (&mut TcDemandQuick)]
+  [at : i64]
+  [bits : i64]) : unit
+  (let
+    [before (array-ref q.words at)]
+    (when
+      (!= (bit-or before bits) before)
+      (set! (array-ref q.words at) (bit-or before bits))
+      (set! q.changed true))))
+
+;; Rows `a` and `b` may name one place, so what either holds the other does too.
+(define (tc-demand-quick-same! [q : (&mut TcDemandQuick)] [a : i64] [b : i64]) : unit
+  (tc-demand-quick-add! q a (array-ref q.words b))
+  (tc-demand-quick-add! q b (array-ref q.words a)))
+
+;; Function values are told apart by arity: 0 stands for any, 15 for 14 and more.
+(define (tc-demand-quick-arity [arity : i64]) : i64
+  (if (> arity 13)
+    15
+    (+ arity 1)))
+
+;; The effects of the call at row `at` of body `d`.
+(define (tc-demand-quick-call!
+  [q : (&mut TcDemandQuick)]
+  [f : (&mut TcDemands)]
+  [d : i64]
+  [at : i64]) : i64
+  (let
+    [bodies (array-length f.rows)]
+    [rows (array-ref q.rows d)]
+    [by-arity (array-ref q.rows bodies)]
+    [slot (+ rows (/ at 5))]
+    [head (tc-demand-word f d (+ at 1))]
+    [args (tc-demand-word f d (+ at 2))]
+    [mode (tc-demand-word f d (+ at 3))]
+    [site (tc-demand-word f d (+ at 4))]
+    [tag (tc-demand-word f d head)]
+    [named? (= tag tli.demand-name)]
+    [target
+      (if named?
+        (tc-demand-word f d (+ head 1))
+        (tc-demand-quick-arity (- (shr mode 5) 1)))]
+    [kind
+      (if (= head 0)
+        0
+        (array-ref q.words (+ rows (/ head 5))))]
+    [passes? false]
+    [effects : i64 0]
+    (for [i (iterator.range 0 args)]
+      (let
+        [value (tc-demand-word f d (+ (- at (* 5 (- args i))) 1))]
+        [param : i64 5]
+        (when (!= value 0) (set! passes? true))
+        (when
+          (and
+            (!= value 0)
+            (if named?
+              (>= i (tc-demand-word f target 1))
+              (= target 0)))
+          (set! q.doubt true))
+        (cond
+          [(= value 0) unit]
+          [named?
+            (while (and
+              (< param (array-ref f.rows target).len)
+              (= (tc-demand-word f target param) tli.demand-param))
+              (when
+                (= (tc-demand-word f target (+ param 1)) i)
+                (tc-demand-quick-same!
+                  q
+                  (+ rows (/ value 5))
+                  (+ (array-ref q.rows target) (/ param 5))))
+              (+= param 5))]
+          [(!= (bit-and kind 2) 0)
+            (tc-demand-quick-same!
+              q
+              (+ rows (/ value 5))
+              (+ by-arity 16 (* target 16) (bit-and i 15)))]
+          [else unit])))
+    (cond
+      [named?
+        (tc-demand-quick-same! q slot (array-ref q.rows target))
+        (set! effects (array-ref q.words (+ bodies target)))]
+      [else
+        (when
+          (!= (bit-and kind 2) 0)
+          (tc-demand-quick-same! q slot (+ by-arity target))
+          (set! effects (array-ref q.words (+ (* bodies 2) target))))
+        (when
+          (= (bit-and kind 1) 1)
+          (tc-demand-quick-add! q slot 1)
+          (set! effects (bit-or effects 7)))
+        (when (!= effects 0) (set! effects (bit-or effects 64)))
+        ;; What an unknown function does with functions it is given is not known.
+        (when
+          (and
+            q.last
+            (or
+              (= kind 0)
+              (and (= (bit-and kind 1) 1) (or passes? (!= (bit-and mode 5) 0)))))
+          (set! q.doubt true))
+        (when
+          (and q.last (>= site 0))
+          (tc-demand-eff!
+            f
+            (tuple d site)
+            (if (= tag tli.demand-global)
+              8
+              0)))])
+    ;; A callback run under a handle that this function may have been given, or
+    ;; that may be of its caller's arena, stores what that handle allocates too.
+    (when
+      (and
+        (!= (bit-and effects 64) 0)
+        (!= (bit-and effects 39) 0)
+        (!= (bit-and mode 20) 0))
+      (set! q.doubt true))
+    (when (!= (bit-and mode 8) 0) (set! effects (bit-and effects -4)))
+    (when
+      (and
+        (!= (bit-and effects 64) 0)
+        (!= (bit-and effects 39) 0)
+        (or (!= (bit-and mode 1) 0) (and (>= site 0) (= tag tli.demand-global))))
+      (set! q.doubt true))
+    effects))
+
+;; Pass over the rows of a body, or of a lambda in it, from `start` to `end`.
+(define (tc-demand-quick-rows!
+  [q : (&mut TcDemandQuick)]
+  [f : (&mut TcDemands)]
+  [d : i64]
+  [start : i64]
+  [end : i64]) : unit
+  (let
+    [bodies (array-length f.rows)]
+    [rows (array-ref q.rows d)]
+    [by-arity (array-ref q.rows bodies)]
+    [arity (tc-demand-quick-arity (tc-demand-word f d (+ start 1)))]
+    [open? (= (tc-demand-word f d (+ start 1)) tli.demand-open-arity)]
+    [value? (or (> start 0) (!= (bit-and (array-ref q.words d) 2) 0))]
+    [header (tc-demand-word f d (+ start 3))]
+    ;; The stores of a body are not collected yet unless it is done.
+    [effects
+      (if (or (>= d (array-length f.done)) (array-ref f.done d))
+        (bit-and header 39)
+        7)]
+    [at (+ start 5)]
+    (when (or (> header 63) (and value? open?)) (set! q.doubt true))
+    (while (< at end)
+      (let
+        [op (tc-demand-word f d at)]
+        [a (tc-demand-word f d (+ at 1))]
+        [b (tc-demand-word f d (+ at 2))]
+        [slot (+ rows (/ at 5))]
+        [left (+ rows (/ a 5))]
+        [right (+ rows (/ b 5))]
+        (when
+          (or
+            (= op tli.demand-name)
+            (= op tli.demand-global)
+            (= op tli.demand-forward))
+          (when (= (array-ref f.rows a).len 0) (set! q.doubt true))
+          (tc-demand-quick-add! q a 1))
+        ;; A function named by any row but a call is used as a value.
+        (when
+          (and (>= op tli.demand-copy) (<= op tli.demand-arg))
+          (for [k (iterator.range 1 3)]
+            (let
+              [operand (tc-demand-word f d (+ at k))]
+              (when
+                (= (tc-demand-word f d operand) tli.demand-name)
+                (tc-demand-quick-add! q (tc-demand-word f d (+ operand 1)) 2)))))
+        (cond
+          [(= op tli.demand-param)
+            (when
+              value?
+              (tc-demand-quick-same!
+                q
+                slot
+                (+ by-arity 16 (* arity 16) (bit-and a 15))))]
+          [(= op tli.demand-name) (tc-demand-quick-add! q slot 2)]
+          [(= op tli.demand-global)
+            (tc-demand-quick-same! q slot (array-ref q.rows a))]
+          [(= op tli.demand-lambda)
+            (tc-demand-quick-add! q slot 2)
+            (tc-demand-quick-rows! q f d at b)
+            (set! at (- b 5))]
+          [(or
+            (= op tli.demand-copy)
+            (= op tli.demand-join)
+            (= op tli.demand-address))
+            (tc-demand-quick-same! q slot left)
+            (when (= op tli.demand-join) (tc-demand-quick-same! q slot right))]
+          [(= op tli.demand-write)
+            (if (> a 0)
+              (tc-demand-quick-same! q left right)
+              (when (!= (array-ref q.words right) 0) (set! q.doubt true)))]
+          [(= op tli.demand-result)
+            (when (= start 0) (tc-demand-quick-same! q rows left))
+            (when
+              value?
+              (tc-demand-quick-same! q by-arity left)
+              (tc-demand-quick-same! q (+ by-arity arity) left))]
+          [(= op tli.demand-arg) unit]
+          [(= op tli.demand-unknown) (tc-demand-quick-add! q slot 1)]
+          [(= op tli.demand-empty) (tc-demand-quick-add! q slot 4)]
+          [(or
+              (= op tli.demand-call)
+              (and (= op tli.demand-forward) (not open?)))
+            (let
+              [given
+                (if (= op tli.demand-call)
+                  (tc-demand-quick-call! q f d at)
+                  (array-ref q.words (+ bodies a)))]
+              (set!
+                effects
+                (bit-or
+                  (bit-or effects (bit-and given 64))
+                  (tc-demand-visible header (bit-and given 39)))))]
+          [else (set! q.doubt true)]))
+      (+= at 5))
+    ;; A closure that a global holds keeps what it stores in its captures.
+    (when
+      (and
+        (> start 0)
+        (!= (bit-and header tli.demand-open-captures) 0)
+        (!= (bit-and effects 2) 0))
+      (set! effects (bit-or effects 32)))
+    (when (= start 0) (tc-demand-quick-add! q (+ bodies d) effects))
+    (when
+      value?
+      (tc-demand-quick-add! q (* bodies 2) effects)
+      (tc-demand-quick-add! q (+ (* bodies 2) arity) effects))))
+
+;; Whether anything that `roots` reach may fail (`TcDemandQuick`), for all that is
+;; known without following single callbacks. If not, `f` needs no solving. It goes
+;; over the rows of all reached bodies until nothing changes, or 64 times.
+(define (tc-demand-quick! [f : (&mut TcDemands)] [roots : (& effect_words.Vec)]) : bool
+  (let
+    [bodies (array-length f.rows)]
+    [rows (__tl_make-array i64 (+ bodies 1))]
+    [size (+ (* bodies 2) 16)]
+    (for [d (iterator.range 0 bodies)]
+      (set! (array-ref rows d) size)
+      (+= size (+ (/ (array-ref f.rows d).len 5) 1)))
+    (set! (array-ref rows bodies) size)
+    (let
+      [q
+        (TcDemandQuick (__tl_make-array i64 (+ size 272)) rows true false false)]
+      (for [i (iterator.range 0 roots.len)]
+        (let
+          [d (shr (array-ref roots.slots i) 1)]
+          (tc-demand-quick-add! (&mut q) d 1)
+          (for [k (iterator.range 1 (/ (array-ref f.rows d).len 5))]
+            (when
+              (= (tc-demand-word f d (* k 5)) tli.demand-param)
+              (tc-demand-quick-add! (&mut q) (+ (array-ref q.rows d) k) 4)))))
+      (for [_ (iterator.range 0 64)]
+        (set! q.last (not q.changed))
+        (set! q.changed false)
+        (for [d (iterator.range 0 bodies)]
+          (when q.doubt (return true))
+          (when
+            (and (!= (array-ref q.words d) 0) (> (array-ref f.rows d).len 0))
+            (tc-demand-quick-rows! (&mut q) f d 0 (array-ref f.rows d).len)))
+        (when q.last (return q.doubt)))
+      true)))
+
 ;; Solve every contract the program can run, or that a store query asks about.
 ;; Phase 0 finds which values reach which calls; phase 1 also takes the address
 ;; of cells still empty then, so an installer can fill them through an alias, and
@@ -115060,6 +115378,12 @@
 ;; Only declarations a scoped call reached have their store effects collected.
 ;; Phase 2 replays the converged frames once and records what fails. Running out
 ;; of budget anywhere rejects the program.
+;; In a large program all calls of a body share one frame at first. That takes far
+;; fewer steps, but may reject too much; if it rejects, every call that passes
+;; other callbacks gets its own in a second run over the same contracts.
+(define tc-demand-small : i64
+  4096)
+
 (define (tc-demand-solve!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -115074,76 +115398,104 @@
     [executable? false]
     [collected? false]
     [queried (__tl_make-array bool count)]
-    (while (!= query 0)
+    [roots (effect_words.new)]
+    [again? false]
+    (set! solver.exact (< total tc-demand-small))
+    (while true
       (let
-        [query-at (tc-arena-store-query-at query)]
-        (set! query query-at.next)
+        [cursor query]
+        (while (!= cursor 0)
+          (let
+            [query-at (tc-arena-store-query-at cursor)]
+            (set! cursor query-at.next)
+            (when
+              (and (>= query-at.owner 0) (< query-at.owner count))
+              (set! (array-ref queried query-at.owner) true)
+              (when
+                (and (= query-at.kind 0) (>= query-at.function 0))
+                (tc-demand-eff!
+                  (&mut solver)
+                  (tuple query-at.owner (- -2 query-at.function))
+                  1))))))
+      (for [i (iterator.range 0 total)]
         (when
-          (and (>= query-at.owner 0) (< query-at.owner count))
-          (set! (array-ref queried query-at.owner) true)
-          (when
-            (and (= query-at.kind 0) (>= query-at.function 0))
-            (tc-demand-eff!
-              (&mut solver)
-              (tuple query-at.owner (- -2 query-at.function))
-              1)))))
-    (for [i (iterator.range 0 total)]
-      (when
-        (and
-          (> (array-ref solver.rows i).len 0)
-          (= (tc-demand-word (& solver) i 2) 2))
-        (set! executable? true)
-        (break)))
-    (for [i (iterator.range 0 total)]
-      (unless (> (array-ref solver.rows i).len 5) (continue))
-      (let
-        [live?
-          (or
-            (not executable?)
-            (= (tc-demand-word (& solver) i 0) tli.demand-init)
-            (> (tc-demand-word (& solver) i 2) 0))]
-        (unless (or live? (and (< i count) (array-ref queried i))) (continue))
-        (tc-demand-root! (&mut solver) i live?)))
-    (tc-demand-settle! (&mut solver))
-    (for [i (iterator.range 0 (+ solver.frames.len (/ solver.scoped.len 2)))]
-      (let
-        [index
-          (if (< i solver.frames.len)
-            (if (!= (bit-and (array-ref solver.frames.slots i).flags 16) 0)
-              (array-ref solver.frames.slots i).decl
-              -1)
-            (array-ref solver.scoped.slots (* (- i solver.frames.len) 2)))]
-        (when
-          (and (>= index 0) (< index count) (not (array-ref solver.done index)))
-          (tc-global-call-effects-collect! ctx state index true)
-          (set! collected? true))))
-    (when
-      collected?
-      (tc-demand-propagate!
-        state
-        (&mut solver.rows)
-        (& direct)
-        (& solver.done)
-        count
-        true
-        1)
-      (for [i (iterator.range 0 solver.frames.len)]
+          (and
+            (> (array-ref solver.rows i).len 0)
+            (= (tc-demand-word (& solver) i 2) 2))
+          (set! executable? true)
+          (break)))
+      (set! roots.len 0)
+      (for [i (iterator.range 0 total)]
+        (unless (> (array-ref solver.rows i).len 5) (continue))
         (let
-          [frame (array-ref solver.frames.slots i)]
+          [live?
+            (or
+              (not executable?)
+              (= (tc-demand-word (& solver) i 0) tli.demand-init)
+              (> (tc-demand-word (& solver) i 2) 0))]
+          (unless (or live? (and (< i count) (array-ref queried i))) (continue))
+          (effect_words.push-ref!
+            (&mut roots)
+            (+
+              (* i 2)
+              (if live?
+                1
+                0)))))
+      (unless
+        (or again? (tc-demand-quick! (&mut solver) (& roots)))
+        (return solver))
+      (for [i (iterator.range 0 roots.len)]
+        (let
+          [root (array-ref roots.slots i)]
+          (tc-demand-root! (&mut solver) (shr root 1) (= (bit-and root 1) 1))))
+      (tc-demand-settle! (&mut solver))
+      (for [i (iterator.range 0 (+ solver.frames.len (/ solver.scoped.len 2)))]
+        (let
+          [index
+            (if (< i solver.frames.len)
+              (if (!= (bit-and (array-ref solver.frames.slots i).flags 16) 0)
+                (array-ref solver.frames.slots i).decl
+                -1)
+              (array-ref solver.scoped.slots (* (- i solver.frames.len) 2)))]
           (when
-            (!= (bit-and frame.flags 16) 0)
-            (let
-              [effects
-                (bit-and
-                  (tc-demand-word (& solver) frame.decl (+ frame.start 3))
-                  7)]
-              (tc-demand-effects! (&mut solver) i effects 0)))))
-      (for [i (iterator.range 0 (/ solver.scoped.len 2))]
-        (tc-demand-dirty!
-          (&mut solver)
-          (array-ref solver.scoped.slots (+ (* i 2) 1)))))
-    (tc-demand-drain! (&mut solver))
-    (tc-demand-report! (&mut solver))
+            (and
+              (>= index 0)
+              (< index count)
+              (not (array-ref solver.done index)))
+            (tc-global-call-effects-collect! ctx state index true)
+            (set! collected? true))))
+      (when
+        collected?
+        (tc-demand-propagate!
+          state
+          (&mut solver.rows)
+          (& direct)
+          (& solver.done)
+          count
+          true
+          1)
+        (for [i (iterator.range 0 solver.frames.len)]
+          (let
+            [frame (array-ref solver.frames.slots i)]
+            (when
+              (!= (bit-and frame.flags 16) 0)
+              (let
+                [effects
+                  (bit-and
+                    (tc-demand-word (& solver) frame.decl (+ frame.start 3))
+                    7)]
+                (tc-demand-effects! (&mut solver) i effects 0)))))
+        (for [i (iterator.range 0 (/ solver.scoped.len 2))]
+          (tc-demand-dirty!
+            (&mut solver)
+            (array-ref solver.scoped.slots (+ (* i 2) 1)))))
+      (tc-demand-drain! (&mut solver))
+      (tc-demand-report! (&mut solver))
+      (when
+        (or solver.exact (not (tc-demand-rejects? (& solver) query count)))
+        (return solver))
+      (set! again? true)
+      (set! solver (tc-demand-new solver.rows solver.done)))
     solver))
 
 ;; --- arena-store flow (#11706), call flow (#11653) ---------------------------
@@ -116687,6 +117039,32 @@
                 indirect)))]
         [collect? -1]
         [else indirect]))))
+
+;; Whether `solver` leaves any of the queries from `query` on, or the program, in
+;; doubt.
+(define (tc-demand-rejects?
+  [solver : (& TcDemands)]
+  [query : i64]
+  [indirect : i64]) : bool
+  (while (!= query 0)
+    (let
+      [at (tc-arena-store-query-at query)]
+      [own? (< at.kind 2)]
+      [known
+        (tc-demand-result
+          solver
+          (if own?
+            at.owner
+            (- -1 at.owner))
+          at.function
+          0)]
+      (when
+        (if own?
+          (and (>= at.callee indirect) (> known 8))
+          (and (>= at.owner 0) (!= known 0)))
+        (return true))
+      (set! query at.next)))
+  (or (!= solver.bad 0) (<= solver.budget 0)))
 
 (define (tc-arena-store-late-diagnostics [ctx : TcContext]) : cdiag.CompilerDiagnosticList
   (let

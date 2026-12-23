@@ -614,6 +614,286 @@
                 3)
               "the limit is named")))))))
 
+;; Contracts made from a seed, to compare the ways to solve them: bodies,
+;; initializers and lambdas whose rows use earlier rows as the builder's do. Each
+;; value is joined with an empty one. A callback for which no value came at all is
+;; a program the exact solver may reject on its own (`tc-demand-instances!`).
+(defstruct ContractGen
+  (state i64)
+  (count i64)
+  (rows effect_words.Vec)
+  ;; Rows that hold a value, and those among them that name a place.
+  (values effect_words.Vec)
+  (places effect_words.Vec)
+  (empty i64))
+
+(define (contract-pick! [g : (&mut ContractGen)] [n : i64]) : i64
+  (set! g.state (bit-and (+ (* g.state 1103515245) 12345) 2147483647))
+  (% (shr g.state 12) n))
+
+(define (contract-one-of!
+  [g : (&mut ContractGen)]
+  [words : (& (__tl_dyn-array i64))]) : i64
+  (array-ref words (contract-pick! g (array-length words))))
+
+(define (contract-row!
+  [g : (&mut ContractGen)]
+  [op : i64]
+  [a : i64]
+  [b : i64]
+  [flags : i64]) : i64
+  (let
+    [at g.rows.len]
+    (effect_words.push-ref! (&mut g.rows) op)
+    (effect_words.push-ref! (&mut g.rows) a)
+    (effect_words.push-ref! (&mut g.rows) b)
+    (effect_words.push-ref! (&mut g.rows) flags)
+    (effect_words.push-ref!
+      (&mut g.rows)
+      (if (= op tli.demand-call)
+        at
+        -1))
+    at))
+
+;; An earlier row that holds a value or names a place, or `none`.
+(define (contract-earlier!
+  [g : (&mut ContractGen)]
+  [places? : bool]
+  [none : i64]) : i64
+  (let
+    [count
+      (if places?
+        g.places.len
+        g.values.len)]
+    (when (= count 0) (return none))
+    (let
+      [at (contract-pick! g count)]
+      (if places?
+        (effect_words.get (& g.places) at 0)
+        (effect_words.get (& g.values) at 0)))))
+
+(define (contract-value! [g : (&mut ContractGen)] [at : i64] [place? : bool]) : unit
+  (when place? (effect_words.push-ref! (&mut g.places) at))
+  (let
+    [joined (contract-row! g tli.demand-join at g.empty 0)]
+    (effect_words.push-ref! (&mut g.values) joined)))
+
+(define (contract-body! [g : (&mut ContractGen)] [arity : i64] [depth : i64]) : unit
+  (let
+    [values g.values.len]
+    [places g.places.len]
+    [outer g.empty]
+    ;; Parameters come first, so their joins follow the last one.
+    [first g.rows.len]
+    (for [i (iterator.range 0 arity)]
+      (contract-row!
+        g
+        tli.demand-param
+        i
+        (contract-one-of! g (& (__tl_make-array 0 1 3 2 4 6)))
+        0)
+      unit)
+    (set! g.empty (contract-row! g tli.demand-empty 0 0 0))
+    (for [i (iterator.range 0 arity)]
+      (contract-value! g (+ first (* i 5)) true))
+    (for [_ (iterator.range 0 (+ 1 (contract-pick! g 7)))]
+      (let
+        [choice (contract-pick! g 32)]
+        [x (contract-earlier! g false g.empty)]
+        [y (contract-earlier! g true 0)]
+        (cond
+          [(< choice 7)
+            (contract-value!
+              g
+              (contract-row! g tli.demand-name (contract-pick! g g.count) 0 0)
+              false)]
+          [(< choice 10)
+            (contract-value!
+              g
+              (contract-row! g tli.demand-global (contract-pick! g g.count) 0 0)
+              true)]
+          [(= choice 10)
+            (contract-value! g (contract-row! g tli.demand-unknown 0 0 0) false)]
+          [(and (< choice 13) (< depth 2))
+            (let
+              [inner (contract-pick! g 3)]
+              [at
+                (contract-row!
+                  g
+                  tli.demand-lambda
+                  inner
+                  0
+                  (contract-one-of! g (& (__tl_make-array 0 1 2 8 16 18 26))))]
+              (contract-body! g inner (+ depth 1))
+              (effect_words.set-ref! (&mut g.rows) (+ at 2) g.rows.len)
+              (contract-value! g at false))]
+          [(< choice 15)
+            (contract-value! g (contract-row! g tli.demand-copy x 0 0) true)]
+          [(and (< choice 18) (> y 0))
+            (contract-value! g (contract-row! g tli.demand-address y 0 0) true)]
+          [(and (< choice 21) (> y 0))
+            (contract-row! g tli.demand-write y x 0)
+            unit]
+          [(< choice 23)
+            (contract-row! g tli.demand-result x 0 0)
+            unit]
+          [else
+            (let
+              [args (contract-pick! g 3)]
+              [mode
+                (contract-one-of!
+                  g
+                  (& (__tl_make-array 0 0 0 0 1 1 2 3 4 8 9 12 16 20 28)))]
+              [known? (> (contract-pick! g 20) 0)]
+              [passed (effect_words.new)]
+              (for [_ (iterator.range 0 args)]
+                (effect_words.push-ref!
+                  (&mut passed)
+                  (contract-earlier! g false g.empty)))
+              (for [i (iterator.range 0 args)]
+                (contract-row!
+                  g
+                  tli.demand-arg
+                  (effect_words.get (& passed) i 0)
+                  0
+                  0)
+                unit)
+              (contract-value!
+                g
+                (contract-row!
+                  g
+                  tli.demand-call
+                  x
+                  args
+                  (if known?
+                    (+ mode (* 32 (+ args 1)))
+                    mode))
+                true))])))
+    (set! g.values.len values)
+    (set! g.places.len places)
+    (set! g.empty outer)))
+
+(define (contract-program [seed : i64]) : (__tl_dyn-array effect_words.Vec)
+  (let
+    [g
+      (ContractGen
+        seed
+        0
+        (effect_words.new)
+        (effect_words.new)
+        (effect_words.new)
+        0)]
+    (for [_ (iterator.range 0 3)]
+      (contract-pick! (&mut g) 2))
+    (set! g.count (+ 2 (contract-pick! (&mut g) 5)))
+    (let
+      [programs (__tl_make-array effect_words.Vec g.count)]
+      (for [d (iterator.range 0 g.count)]
+        (let
+          [kind (contract-pick! (&mut g) 24)]
+          [arity
+            (if (< kind 6)
+              0
+              (contract-pick! (&mut g) 3))]
+          [stores
+            (contract-one-of!
+              (&mut g)
+              (& (__tl_make-array 0 0 0 0 1 2 4 8 10 9)))]
+          (set! g.rows.len 0)
+          (when
+            (< kind 23)
+            (let
+              [_
+                (contract-row!
+                  (&mut g)
+                  (if (< kind 6)
+                    tli.demand-init
+                    tli.demand-body)
+                  arity
+                  0
+                  stores)]
+              (when (< kind 22) (contract-body! (&mut g) arity 0))))
+          (for [i (iterator.range 0 g.rows.len)]
+            (effect_words.push-ref!
+              (&mut (array-ref programs d))
+              (effect_words.get (& g.rows) i 0)))))
+      programs)))
+
+(define (contract-solver [seed : i64] [exact? : bool]) : tc.TcDemands
+  (let
+    [f (tc.tc-demand-new (contract-program seed) (__tl_make-array bool 0))]
+    (set! f.exact exact?)
+    (for [i (iterator.range 0 (array-length f.rows))]
+      (when (> (array-ref f.rows i).len 5) (tc.tc-demand-root! (&mut f) i true)))
+    (tc.tc-demand-settle! (&mut f))
+    (tc.tc-demand-report! (&mut f))
+    f))
+
+;; Whether `f` rejects the program or a call in it.
+(define (contract-rejects? [f : (& tc.TcDemands)]) : bool
+  (for [d (iterator.range 0 (array-length f.rows))]
+    (for [k (iterator.range 1 (/ (array-ref f.rows d).len 5))]
+      (let
+        [site (tc.tc-demand-word f d (+ (* k 5) 4))]
+        (when
+          (and (>= site 0) (!= (tc.tc-demand-result f (- -1 d) site 0) 0))
+          (return true)))))
+  (or (!= f.bad 0) (<= f.budget 0)))
+
+;; Bits: 1 the quick answer is that nothing can fail, 2 the solver that shares
+;; frames accepts, 4 the exact one does, 8 the quick answer has no effect for a
+;; call of a global where the exact solver has one.
+(define (contract-compare [seed : i64]) : i64
+  (let
+    [quick (tc.tc-demand-new (contract-program seed) (__tl_make-array bool 0))]
+    [roots (effect_words.new)]
+    (for [i (iterator.range 0 (array-length quick.rows))]
+      (when
+        (> (array-ref quick.rows i).len 5)
+        (effect_words.push-ref! (&mut roots) (+ (* i 2) 1))))
+    (let
+      [clear? (not (tc.tc-demand-quick! (&mut quick) (& roots)))]
+      [shared (contract-solver seed false)]
+      [exact (contract-solver seed true)]
+      [answer : i64 0]
+      (when clear? (+= answer 1))
+      (unless (contract-rejects? (& shared)) (+= answer 2))
+      (unless (contract-rejects? (& exact)) (+= answer 4))
+      (when
+        clear?
+        (for [d (iterator.range 0 (array-length exact.rows))]
+          (for [k (iterator.range 1 (/ (array-ref exact.rows d).len 5))]
+            (let
+              [site (tc.tc-demand-word (& exact) d (+ (* k 5) 4))]
+              (when
+                (and
+                  (>= site 0)
+                  (>= (tc.tc-demand-result (& quick) d site -1) 8)
+                  (!= (bit-and (tc.tc-demand-result (& exact) d site 0) 39) 0))
+                (set! answer (bit-or answer 8)))))))
+      answer)))
+
+;; The quick answer and the solver that shares frames may only say less than the
+;; exact one: what they accept, it accepts.
+(test
+  tli-fnflow-faster-answers-are-one-sided
+  (let
+    [quick : i64 0]
+    [shared : i64 0]
+    [rejected : i64 0]
+    (for [seed (iterator.range 0 4000)]
+      (let
+        [answer (with-arena scratch (contract-compare seed))]
+        (when
+          (or (= answer 1) (= answer 2) (= answer 3) (> answer 7))
+          (test.assert-i64-eq seed -1 "the exact solver rejects this seed"))
+        (+= quick (bit-and answer 1))
+        (+= shared (bit-and (shr answer 1) 1))
+        (when (= answer 0) (+= rejected 1))))
+    (test.assert-true
+      (and (> quick 500) (> shared 1500) (> rejected 200))
+      "the seeds reach every answer")))
+
 (test
   tli-fnflow-match
   (let
