@@ -603,7 +603,15 @@ file lib/flat.tl
 (define (count [v : (& _ Vec)]) : i64
   (len v))
 end-file
+# A plain import and the prelude give the importer no items.
+file lib/plain.tl
+(import user)
+
+(define (through) : i64
+  (user.own))
+end-file
 file lib/all.tl
+(import plain)
 (import user)
 (import relay)
 (import flat)
@@ -674,6 +682,20 @@ file bad_relay.tl
 (define (main) : i64
   (relay.start))
 end-file
+file bad_plain.tl
+(import plain)
+
+(define (main) : i64
+  (plain.own))
+end-file
+file bad_prelude.tl
+(import user)
+
+(define (main) : i64
+  (begin
+    (user.when true unit)
+    0))
+end-file
 step emit
 run compile "{{dir}}/lib/all.tl" --emit-tli --target {{host-target}} -o "{{dir}}/all.tli"
 exit 0
@@ -703,8 +725,16 @@ run compile "{{dir}}/bad_relay.tl" --extra-tli "{{dir}}/all.tli" --target {{host
 exit 1
 stderr contains error[E0201]
 stderr contains relay.start
+step plain-prebuilt
+run compile "{{dir}}/bad_plain.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains plain.own
+step prelude-prebuilt
+run compile "{{dir}}/bad_prelude.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains user
 step sources
-sh cp "{{dir}}/lib/family.tl" "{{dir}}/lib/user.tl" "{{dir}}/lib/relay.tl" "{{dir}}/lib/flat.tl" "{{dir}}/"
+sh cp "{{dir}}/lib/plain.tl" "{{dir}}/lib/family.tl" "{{dir}}/lib/user.tl" "{{dir}}/lib/relay.tl" "{{dir}}/lib/flat.tl" "{{dir}}/"
 run run "{{dir}}/use_user.tl"
 exit 42
 step spelled
@@ -724,6 +754,14 @@ run check "{{dir}}/bad_relay.tl"
 exit 1
 stderr contains error[E0201]
 stderr contains relay.start
+step plain
+run check "{{dir}}/bad_plain.tl"
+exit 1
+stderr contains plain.own
+step prelude
+run check "{{dir}}/bad_prelude.tl"
+exit 1
+stderr contains user
 
 case import-only-prebuilt
 file lib/dep.tl

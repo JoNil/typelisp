@@ -128756,10 +128756,7 @@
           (csym.compiler-symbol-root-module-id? module-id)
           (>= hygiene.declaration-id 0)
           (> declaration-id hygiene.declaration-id)
-          (csym.compiler-symbols-flat-import?
-            (macro-hygiene-symbols hygiene)
-            module-id
-            owner-module-id))
+          (ci.intern-generated-id-active? owner-module-id))
           fallback
           owner-module-id)))))
 
