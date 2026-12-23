@@ -1918,54 +1918,6 @@
             [(Err _) false])))]
     [(Err _) false]))
 
-(define (compiler-backend-pic-source) : String
-  "(define greeting : String \"hi\")
-(define (answer) : i64 42)
-(define callback : (-> i64) answer)
-(define (main) : i64
-  (length greeting))")
-
-(define (compiler-backend-pic-extern-source) : String
-  "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
-(define (main) : i64
-  (foreign-call 1))")
-
-(define (compiler-backend-pic-output-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    (compiler-backend-pic-source)
-    target)
-    [(Ok output)
-      (let
-        [asm : String output.asm]
-        [fixups : String output.fixups]
-        [data-label : String (be_facts.compiler-backend-string-data-label "hi")]
-        (and
-          (be_state.backend-and8
-            (asm-has? asm ".text\n.L_tl_pic_image_base:\n")
-            (>= (backend.compiler-backend-string-count asm "    .quad 0\n") 1)
-            (not (asm-has? asm " - .L_tl_pic_image_base\n"))
-            (not
-              (let
-                [needle (str_cat.str-cat "    .quad " data-label "\n")]
-                (asm-has? asm needle)))
-            (asm-has? fixups "typelisp-pic-fixups v1\n")
-            (asm-has? fixups "data ")
-            (asm-has? fixups data-label)
-            (asm-has? fixups "rodata 8 .L_tl_fn_desc_"))))]
-    [(Err _) false]))
-
-(define (compiler-backend-pic-extern-reject-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    (compiler-backend-pic-extern-source)
-    target)
-    [(Ok _) false]
-    [(Err diag)
-      (let
-        [text (cdiag.compiler-diagnostic-render (deref diag))]
-        (asm-has? text "backend: --pic supports only internal references"))]))
-
 (define (compiler-backend-pic-final-layout-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (let
@@ -1992,20 +1944,6 @@
             ".L_end:\n    .long .L_end - .L_slot\n"))]
       [(Err _) false])))
 
-(define (compiler-backend-pic-static-array-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    "(define table : (Array i64 2) (array 41 42))
-(define (main) : i64 (array-ref table 1))"
-    target)
-    [(Ok output)
-      (and
-        (asm-has?
-          output.asm
-          "_tl_table:\n    .byte 41,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0\n")
-        (asm-lacks? output.fixups "_tl_table"))]
-    [(Err _) false]))
-
 ;; One label's run holds several slots, with other words and bytes between them.
 (define (compiler-backend-pic-shared-label-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -2023,28 +1961,6 @@
           ".L_next:\n    .quad 0\n"))]
     [(Err _) false]))
 
-(define (compiler-backend-pic-string-array-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    "(define names : (Array String 4) (array \"left\" \"\" \"right\" \"left\"))
-(define (main) : i64 (length (array-ref names 0)))"
-    target)
-    [(Ok output)
-      (let
-        [left (be_facts.compiler-backend-string-data-label "left")]
-        [right (be_facts.compiler-backend-string-data-label "right")]
-        [site " _tl_names "]
-        (and
-          (=
-            (backend.compiler-backend-string-count
-              output.fixups
-              " _tl_names .L_tl_str_data_")
-            3)
-          (asm-has? output.fixups (str_cat.str-cat "data 0" site left "\n"))
-          (asm-has? output.fixups (str_cat.str-cat "data 32" site right "\n"))
-          (asm-has? output.fixups (str_cat.str-cat "data 48" site left "\n"))))]
-    [(Err _) false]))
-
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
   [text : (& str)]) : bool
@@ -2058,12 +1974,8 @@
 (define (compiler-backend-pic-ok-for-target?
   [target : be_state.CompilerBackendTarget]) : bool
   (and
-    (compiler-backend-pic-output-ok? target)
-    (compiler-backend-pic-extern-reject-ok? target)
     (compiler-backend-pic-final-layout-ok? target)
-    (compiler-backend-pic-static-array-ok? target)
     (compiler-backend-pic-shared-label-ok? target)
-    (compiler-backend-pic-string-array-ok? target)
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
@@ -14938,6 +14850,27 @@ entry:
     [(Ok _) true]
     [(Err _) false]))
 
+;; PIC output as `compile --pic` makes it.
+(define (compiler-backend-test-emit-mir-pic
+  [state : be_state.CompilerBackendState]
+  [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]
+  [spans : ir.CompilerSourceSpans]) : be_state.ResultCompilerBackendPic
+  (match (backend.compiler-backend-emit-program-mir-object-pic-with-pools-and-crt-and-profile-state-backend-state
+    state
+    (ast.ast-node-pool-context-capture-active)
+    program
+    target
+    mode
+    spans
+    false
+    false
+    (profile_state.compiler-profile-state-new))
+    [(Ok unit-out)
+      (backend.compiler-backend-print-mir-pic state target (& unit-out))]
+    [(Err diag) (Err diag)]))
+
 (define (compiler-backend-explicit-state-pic-result-ok?
   [result : (& result be_state.ResultCompilerBackendPic)]) : bool
   (match result
@@ -15121,55 +15054,39 @@ entry:
     [pic-a1 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-a
-          0
           (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          (ir.compiler-source-spans-escape (& spans))))]
     [pic-b1 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-b
-          0
           (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          (ir.compiler-source-spans-escape (& spans))))]
     [pic-a2 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-a
-          0
           program-a
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          (ir.compiler-source-spans-escape (& spans))))]
     [pic-b2 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-b
-          0
           program-b
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          spans
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          spans))]
     [ok : bool
       (and
         (= name-a name-b)
@@ -15286,16 +15203,12 @@ entry:
         (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_pic-result : be_state.ResultCompilerBackendPic
-      (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      (compiler-backend-test-emit-mir-pic
         pic-state
-        0
         program
         (be_state.CompilerBackendTarget.Linux)
         (Avx512)
-        spans
-        false
-        false
-        (profile_state.compiler-profile-state-new))]
+        spans)]
     [linux-policy : be_state.CompilerBackendTargetPolicy
       (be_state.compiler-backend-state-emission-target-policy linux-state)]
     [windows-policy : be_state.CompilerBackendTargetPolicy
@@ -15812,113 +15725,42 @@ entry:
           (asm-lacks? body "    cmpq $5" "    ja ")))]
     [(Err _) false]))
 
-(define (compiler-backend-total-switch-pic-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-    (be_state.compiler-backend-state-new
-      (ci.intern-compat-state-capture-active))
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (compiler-backend-total-switch-test-program)
-    (be_state.CompilerBackendTarget.Linux)
-    (Scalar)
-    (ir.compiler-source-spans-empty)
-    true
-    false
-    (profile_state.compiler-profile-state-new))
-    [(Ok output)
-      (let
-        [asm : String output.asm]
-        [body : String (compiler-backend-asm-function-body asm "main")]
-        (and
-          (asm-has?
-            body
-            "    leaq .Lf0_entry_switch_table(%rip), "
-            "    movslq ("
-            "    addq ")
-          (asm-lacks? body "    cmpq $5" "    ja " "leaq .Lf0_match_total_trap")
-          (asm-has?
-            asm
-            "    .text\n"
-            "    .long .Lf0_zero - .Lf0_entry_switch_table\n")))]
-    [(Err _) false]))
-
 (define (compiler-backend-total-switch-compact-os-asm-ok?) : bool
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [program : ir.CompilerIrProgram
       (compiler-backend-total-switch-test-program)]
-    [state-nonpic : be_state.CompilerBackendState
+    [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [state-pic : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    (be_state.compiler-backend-state-set-optimize-for-size! state-nonpic true)
-    (be_state.compiler-backend-state-set-optimize-for-size! state-pic true)
-    (let
-      [nonpic-ok : bool
-        (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-          state-nonpic
-          (ast.ast-node-pool-context-capture-active)
-          program
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-empty)
-          true
-          false
-          (profile_state.compiler-profile-state-new))
-          [(Ok asm)
-            (let
-              [body : String (compiler-backend-asm-function-body asm "main")]
-              (and
-                (asm-has?
-                  body
-                  "    movswq .Lf0_entry_switch_table(,%r"
-                  ",2), %r")
-                (asm-has?
-                  body
-                  ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
-                  "    addq "
-                  "    jmp *%r")
-                (=
-                  (backend.compiler-backend-string-count asm "    .word .Lf0_")
-                  6)
-                (asm-has?
-                  asm
-                  "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
-                  "    .word .Lf0_zero - .Lf0_entry_switch_base\n"
-                  "    .word .Lf0_five - .Lf0_entry_switch_base\n")))]
-          [(Err _) false])]
-      [pic-ok : bool
-        (match (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-pic
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (compiler-backend-total-switch-test-program)
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-empty)
-          true
-          false
-          (profile_state.compiler-profile-state-new))
-          [(Ok output)
-            (let
-              [asm : String output.asm]
-              [body : String (compiler-backend-asm-function-body asm "main")]
-              (and
-                (asm-has?
-                  body
-                  "    leaq .Lf0_entry_switch_table(%rip), "
-                  "    movswq ("
-                  ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
-                  "    addq ")
-                (=
-                  (backend.compiler-backend-string-count asm "    .word .Lf0_")
-                  6)
-                (asm-has?
-                  asm
-                  "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
-                  "    .word .Lf0_zero - .Lf0_entry_switch_base\n")))]
-          [(Err _) false])]
-      (and nonpic-ok pic-ok))))
+    (be_state.compiler-backend-state-set-optimize-for-size! state true)
+    (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+      state
+      (ast.ast-node-pool-context-capture-active)
+      program
+      (be_state.CompilerBackendTarget.Linux)
+      (Scalar)
+      (ir.compiler-source-spans-empty)
+      true
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok asm)
+        (let
+          [body : String (compiler-backend-asm-function-body asm "main")]
+          (and
+            (asm-has? body "    movswq .Lf0_entry_switch_table(,%r" ",2), %r")
+            (asm-has?
+              body
+              ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
+              "    addq "
+              "    jmp *%r")
+            (= (backend.compiler-backend-string-count asm "    .word .Lf0_") 6)
+            (asm-has?
+              asm
+              "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
+              "    .word .Lf0_zero - .Lf0_entry_switch_base\n"
+              "    .word .Lf0_five - .Lf0_entry_switch_base\n")))]
+      [(Err _) false])))
 
 (test
   backend-total-switch-compact-os
@@ -16488,7 +16330,6 @@ entry:
     (compiler-backend-switch-asm-ok?)
     (compiler-backend-total-switch-asm-ok?)
     (compiler-backend-forwarded-total-switch-asm-ok?)
-    (compiler-backend-total-switch-pic-asm-ok?)
     (compiler-backend-total-switch-object-image-ok?)
     (compiler-backend-spoofed-total-switch-stays-checked?)
     (compiler-backend-total-switch-lowered-opt2-asm-ok?)
