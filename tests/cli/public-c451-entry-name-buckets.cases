@@ -133,78 +133,78 @@ end-file
 sh awk 'BEGIN { for (i = 0; i < 4200; i++) print "(define fill-" i " : i64 0)" }' > "{{dir}}/fill"
 sh cat "{{dir}}/fill" | tee -a "{{dir}}/hook.tl" "{{dir}}/length.tl" "{{dir}}/freed.tl" "{{dir}}/holder.tl" "{{dir}}/global.tl" > /dev/null
 step hook-check-prebuilt
-run check "{{dir}}/hook.tl"
+run check "{{dir}}/hook.tl" --stdlib-root "{{root}}/stdlib"
 exit 0
 step hook-run-prebuilt
-run run "{{dir}}/hook.tl"
+run run "{{dir}}/hook.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 step length-check-prebuilt
-run check "{{dir}}/length.tl"
+run check "{{dir}}/length.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
 step length-build-prebuilt
-run build "{{dir}}/length.tl" -o "{{dir}}/length"
+run build "{{dir}}/length.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/length"
 exit 1
 stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
 step freed-check-prebuilt
-run check "{{dir}}/freed.tl"
+run check "{{dir}}/freed.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
 step freed-build-prebuilt
-run build "{{dir}}/freed.tl" -o "{{dir}}/freed"
+run build "{{dir}}/freed.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/freed"
 exit 1
 stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
 step holder-check-prebuilt
-run check "{{dir}}/holder.tl"
+run check "{{dir}}/holder.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 step holder-build-prebuilt
-run build "{{dir}}/holder.tl" -o "{{dir}}/holder"
+run build "{{dir}}/holder.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/holder"
 exit 1
 stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 step global-check-prebuilt
-run check "{{dir}}/global.tl"
+run check "{{dir}}/global.tl" --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
 step global-build-prebuilt
-run build "{{dir}}/global.tl" -o "{{dir}}/global"
+run build "{{dir}}/global.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/global"
 exit 1
 stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
 step hook-check-source
-run check "{{dir}}/hook.tl" --no-prebuilt-stdlib
+run check "{{dir}}/hook.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 0
 step hook-run-source
-run run "{{dir}}/hook.tl" --no-prebuilt-stdlib
+run run "{{dir}}/hook.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 42
 step length-check-source
-run check "{{dir}}/length.tl" --no-prebuilt-stdlib
+run check "{{dir}}/length.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
 step length-build-source
-run build "{{dir}}/length.tl" -o "{{dir}}/length" --no-prebuilt-stdlib
+run build "{{dir}}/length.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/length" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0506]: unsupported compile-time call length: it calls a declaration, not a compile-time helper
 step freed-check-source
-run check "{{dir}}/freed.tl" --no-prebuilt-stdlib
+run check "{{dir}}/freed.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
 step freed-build-source
-run build "{{dir}}/freed.tl" -o "{{dir}}/freed" --no-prebuilt-stdlib
+run build "{{dir}}/freed.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/freed" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0205]: typecheck: arena `owner` ends here while a value allocated in it is used later
 step holder-check-source
-run check "{{dir}}/holder.tl" --no-prebuilt-stdlib
+run check "{{dir}}/holder.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 step holder-build-source
-run build "{{dir}}/holder.tl" -o "{{dir}}/holder" --no-prebuilt-stdlib
+run build "{{dir}}/holder.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/holder" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 step global-check-source
-run check "{{dir}}/global.tl" --no-prebuilt-stdlib
+run check "{{dir}}/global.tl" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
 step global-build-source
-run build "{{dir}}/global.tl" -o "{{dir}}/global" --no-prebuilt-stdlib
+run build "{{dir}}/global.tl" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/global" --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0222]: typecheck: cannot call `string-ref` while global `held` is borrowed
