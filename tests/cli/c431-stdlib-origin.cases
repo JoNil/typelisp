@@ -923,3 +923,41 @@ step later-twin-source
 run run "{{dir}}/main_twin.tl" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 42
 stderr empty
+
+# A dependency's own stdlib.string is not the stdlib's for the application.
+case c431-origin-dependency-private-string
+cwd {{dir}}
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+file dep/priv/string.tl
+(define (string-length [_s : String]) : i64 40)
+(define (string-eq [_a : String] [_b : String]) : bool false)
+(defmacro (len) : Expr
+  `(string-length "abc"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string as string)
+(defmacro (length-of) : Expr
+  `(string.string-length "abc"))
+(defmacro (same) : Expr
+  `(if (string.string-eq "a" "a") 90 1))
+(defmacro (length-in-macro) : Expr
+  `(string.len))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (+ (dep.length-of) (dep.same) (- (dep.length-in-macro) 39)))
+end-file
+step prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
