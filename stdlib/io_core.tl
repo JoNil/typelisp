@@ -429,7 +429,7 @@
           (syscall 202 addr op value 0 0 0))
         unit))))
 
-;: Acquire the lock in `word`, sleeping in the kernel while another thread holds
+;: Acquire the Linux lock in `word`, sleeping in the kernel while another holds
 ;: it, for however long that is. The word is 0 when free, 1 when held and 2 when
 ;: held with a possible waiter; the values stay below 2^31, so the futex's 32-bit
 ;: comparison sees the whole state in the little-endian low half.
@@ -446,7 +446,12 @@
           ;; After a wait take it as contended: others may still be parked.
           (when
             (!= (atomic-cas! word 1 2) 0)
-            (io-linux-futex (cast (ptr->int word) : i64) 0 2))
+            (cfg
+              windows
+              unit
+              (begin
+                (syscall 202 (cast (ptr->int word) : i64) 0 2 0 0 0)
+                unit)))
           (set! taken 2))))))
 
 ;: Release the lock in `word` and wake one parked waiter if there may be any.
@@ -461,4 +466,9 @@
         1)
       (unsafe
         (atomic-store! word 0)
-        (io-linux-futex (cast (ptr->int word) : i64) 1 1)))))
+        (cfg
+          windows
+          unit
+          (begin
+            (syscall 202 (cast (ptr->int word) : i64) 1 1 0 0 0)
+            unit))))))

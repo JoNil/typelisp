@@ -1001,38 +1001,42 @@
         (byte_buf.bytes-data contents)
         (byte_buf.bytes-length contents)))))
 
-;: `lock-hold!` cells that keep the output of one print call together.
+;: Lock word that keeps the output of one print call together.
 (define print-lock-word : i64
   0)
 
-;: See `print-lock-word`.
-(define print-lock-semaphore : i64
-  0)
+;: Windows semaphore of the print lock; see `io-win-hold!`.
+(cfg
+  windows
+  (define print-lock-semaphore : i64
+    0))
 
 ;: Write the whole output of one print call. On an error exit with status 134 if
 ;: `exit?`, else return the host status code.
 ;:
 ;: A lock keeps the output of one call together between threads. Only the write
 ;: loop holds it, so nothing under it can print. Literals call this function
-;: alone, so that they link no allocator. The self call keeps it out of line in
-;: its callers.
+;: alone, so that they link no allocator and few helpers. The self call keeps it
+;: out of line in its callers.
 (define (write-print-text [fd : i64] [exit? : bool] [text : (& text str)]) : i64
   (if exit?
     (begin
-      (print-check (write-print-text fd false text))
+      (when (!= (write-print-text fd false text) 0) (platform-exit 134))
       0)
     (unsafe
-      (lock-hold!
-        (ptr-addr-of print-lock-word)
-        (ptr-addr-of print-lock-semaphore)
-        true)
       (let
-        [status : i64 (write-string-fd-status fd text)]
-        (lock-hold!
-          (ptr-addr-of print-lock-word)
-          (ptr-addr-of print-lock-semaphore)
-          false)
-        status))))
+        [word : (MutPtr i64) (ptr-addr-of print-lock-word)]
+        (cfg
+          windows
+          (io-win-hold! word (ptr-addr-of print-lock-semaphore) true)
+          (io_core.io-word-lock! word))
+        (let
+          [status : i64 (write-string-fd-status fd text)]
+          (cfg
+            windows
+            (io-win-hold! word (ptr-addr-of print-lock-semaphore) false)
+            (io_core.io-word-unlock! word))
+          status)))))
 
 ;: Bounded Formatter adapter for stdout; the context is intentionally unused.
 (define (format-stdout-write-raw [_context : i64] [data : String]) : i64
@@ -3063,7 +3067,7 @@
 ;; Bytes leave the buffer only by copy, and `(:opaque)` keeps other modules out.
 ;: Stdin read-ahead state. All zero is an unused buffer.
 (defstruct StdinBuffer
-  ;; `lock-hold!` word: on Windows it counts the holder and the waiters.
+  ;; Lock word: on Windows it counts the holder and the waiters.
   (lock i64 (:opaque))
   ;; Windows semaphore handle, or 0 until the lock is first contended.
   (semaphore i64 (:opaque))
@@ -3079,7 +3083,7 @@
 (define stdin-buffer : StdinBuffer
   (StdinBuffer 0 0 0 (cast 0 : u64) 0 0))
 
-;: Windows kernel32 semaphore bindings of `lock-hold!`.
+;: Windows kernel32 semaphore bindings of `io-win-hold!`.
 (cfg
   windows
   (unsafe
@@ -3102,22 +3106,25 @@
   (unsafe
     (extern (io-win-wait [handle : i64] [ms : u32]) : u32 (:symbol "WaitForSingleObject"))))
 
-;: Acquire (`held`) or release the lock in `word`, sleeping while another thread
-;: holds it. On Windows the uncontended path is one atomic add. Under contention
-;: a waiter sleeps on a semaphore and the releaser posts it, which makes the
-;: waiter the holder. The semaphore counts, so a post that comes before the
-;: waiter sleeps is kept for it. Either side can need it first: one publishes
-;: its handle in `cell`, which then lives as long as the process, and the other
-;: closes its own. A failure panics, because going on without the lock would be a
-;: data race. That covers a failed creation: no semaphore call accepts the 0
-;: handle. `panic` prints without a lock.
-;: Unsafe: both cells must start as zero, outlive every user and serve only this
-;: lock, which has the rules of `io_core.io-word-lock!`. Linux leaves `cell` alone.
-(unsafe
-  (define (lock-hold! [word : (MutPtr i64)] [cell : (MutPtr i64)] [held : bool]) : unit
-    (unsafe
-      (cfg
-        windows
+;: Acquire (`held`) or release the Windows lock in `word`, sleeping while another
+;: thread holds it. The uncontended path is one atomic add. Under contention a
+;: waiter sleeps on a semaphore and the releaser posts it, which makes the waiter
+;: the holder. The semaphore counts, so a post that comes before the waiter sleeps
+;: is kept for it. Either side can need it first: one publishes its handle in
+;: `cell`, which then lives as long as the process, and the other closes its own.
+;: A failure panics, because going on without the lock would be a data race. That
+;: covers a failed creation: no semaphore call accepts the 0 handle. `panic`
+;: prints without a lock.
+;: Unsafe: both cells must be zero-initialized, outlive every user and serve only
+;: this lock, which has the rules of `io_core.io-word-lock!`.
+(cfg
+  windows
+  (unsafe
+    (define (io-win-hold!
+      [word : (MutPtr i64)]
+      [cell : (MutPtr i64)]
+      [held : bool]) : unit
+      (unsafe
         (when
           (if held
             (> (atomic-fetch-add! word 1) 0)
@@ -3139,19 +3146,20 @@
               (!=
                 (io-win-release-semaphore (atomic-load cell) (cast 1 : i32) 0)
                 (cast 0 : i32)))
-            (panic "tl: stdio lock failed\n")))
-        (if held
-          (io_core.io-word-lock! word)
-          (io_core.io-word-unlock! word))))))
+            (panic "tl: stdio lock failed\n")))))))
 
 ;: Acquire (`held`) or release the stdin lock.
 (unsafe
   (define (stdin-hold! [held : bool]) : unit
     (unsafe
-      (lock-hold!
-        (ptr-addr-of stdin-buffer.lock)
-        (ptr-addr-of stdin-buffer.semaphore)
-        held))))
+      (let
+        [word : (MutPtr i64) (ptr-addr-of stdin-buffer.lock)]
+        (cfg
+          windows
+          (io-win-hold! word (ptr-addr-of stdin-buffer.semaphore) held)
+          (if held
+            (io_core.io-word-lock! word)
+            (io_core.io-word-unlock! word)))))))
 
 ;; The helpers below require the stdin lock, which every safe reader takes for
 ;; its whole operation: that is what keeps a line whole when threads read

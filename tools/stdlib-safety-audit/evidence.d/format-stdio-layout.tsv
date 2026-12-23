@@ -13,3 +13,9 @@ function:stdlib.io/write-print-text	resource-state	fixture|tests/integration/for
 function:stdlib.io/write-print-parts	lifetime-ownership	-	-
 function:stdlib.io/write-print-parts	memory-validity	-	-
 function:stdlib.io/write-print-parts	resource-state	-	-
+function:stdlib.io/write-print-few	lifetime-ownership	-	-
+function:stdlib.io/write-print-few	memory-validity	-	-
+function:stdlib.io/write-print-few	resource-state	-	-
+function:stdlib.io/write-print-scalar	lifetime-ownership	-	-
+function:stdlib.io/write-print-scalar	memory-validity	-	-
+function:stdlib.io/write-print-scalar	resource-state	-	-
