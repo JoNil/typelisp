@@ -180,6 +180,7 @@ debug_unordered.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl
+io/buffered.tl
 io_caller_result.tl
 iterator.tl
 env.tl

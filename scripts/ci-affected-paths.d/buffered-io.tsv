@@ -1,0 +1,3 @@
+path	required	advisory	reason
+examples/buffered_io.tl	stage2-examples	-	Buffered line copy built and run by the examples gate.
+stdlib/io/buffered.tl	stage2-examples,stage2-native-integration-corpus-opt-levels	@stdlib	Buffered stream behavior and its example run on both targets.
