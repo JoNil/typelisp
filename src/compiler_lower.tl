@@ -23102,9 +23102,15 @@
 (define (lower-symbol-function-value-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
-  (tc_core.tc-global-function-symbol?
-    ctx
-    (lower-top-level-value-handle-id ctx name-id)))
+  (let
+    [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
+    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+    ;; Generated cleanups have their owner's declaration index but their
+    ;; own function descriptor, just like a named function (#12715).
+    (or
+      (tc_core.tc-global-function-symbol? ctx handle)
+      (= kind (csym.compiler-symbol-kind-struct-cleanup))
+      (= kind (csym.compiler-symbol-kind-enum-cleanup)))))
 
 ;; A C data symbol holds exactly the bytes of its type, so a read of a scalar is
 ;; a load of that type: any other global, also one of a dependency, is a cell of
