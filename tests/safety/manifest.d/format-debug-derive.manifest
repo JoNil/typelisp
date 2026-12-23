@@ -1,6 +1,6 @@
 format_debug_derive_recursive_unsafe|check-fail|tests/safety/format_debug_derive_recursive_unsafe.tl|stdlib/format.tl|debug-root requires unsafe context
 format_debug_derive_wrong_root|check-fail|tests/safety/format_debug_derive_wrong_root.tl|-|wrong-shaped structural Debug root
-format_debug_derive_unsupported|check-fail|tests/safety/format_debug_derive_unsupported.tl|stdlib/debug.tl:493:22|.branch.Next[0].tuple[1]
+format_debug_derive_unsupported|check-fail|tests/safety/format_debug_derive_unsupported.tl|stdlib/debug.tl:523:22|.branch.Next[0].tuple[1]
 format_debug_derive_missing|check-fail|tests/safety/format_debug_derive_missing.tl|-|add (import (stdlib.debug.derive Point) as type-debug)
 format_debug_derive_unsafe_hook|check-fail|tests/safety/format_debug_derive_unsafe_hook.tl|stdlib/format.tl|debug-root requires unsafe context
 format_debug_derive_unsafe_erasure|check-fail|tests/safety/format_debug_derive_unsafe_erasure.tl|-|error[E0219]

@@ -1477,7 +1477,7 @@
 ;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
 ;; unknown sentinel until the names its layout needs are published (#11055).
 ;; `alias-name` is the unpublished `alias.Name` it waits for (-1 once known,
-;; -2 when not named), resolved in the context of nominal `alias-owner`.
+;; -2 when not named), resolved in module `alias-module-id`.
 (defstruct CtfeLayoutPending
   (key String)
   (key-id i64)
@@ -1485,7 +1485,7 @@
   (name String)
   (alias-slot i64)
   (alias-name i64)
-  (alias-owner i64))
+  (alias-module-id i64))
 
 (defstruct CtfeLayoutInfoList
   (slots (__tl_dyn-array CtfeLayoutInfo))
@@ -1646,6 +1646,9 @@
   (module i64)
   (provider i64)
   (private-intrinsic-provider i64)
+  ;; Whether `struct-field-type` answers for a private field: only in the body
+  ;; of the stdlib's `vector`, which must know whether its element is Copy.
+  (private-field-types? bool)
   (module-providers ctfe_key_map.Map))
 
 (defstruct CtfeEnvMetadata
@@ -1750,6 +1753,7 @@
       (ctfe-representation-unchecked)
       -1
       -1
+      false
       (ctfe-empty-module-providers))))
 
 (define (ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
@@ -2507,10 +2511,12 @@
 ;; preserving its caller-side (:opaque) representation authority (#11186).
 (define (ctfe-env-with-private-intrinsic-provider
   [env : CtfeEnv]
-  [provider : i64]) : CtfeEnv
+  [provider : i64]
+  [private-field-types? : bool]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.representation.private-intrinsic-provider provider)
+    (set! metadata.representation.private-field-types? private-field-types?)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
@@ -5546,6 +5552,31 @@
   [infos : (& infos CtfeReflectInfoList)]
   [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
+  ;; A name of an incomplete output scope means the type its module declares.
+  (when
+    (not (ci.intern-renderable-id? name-id))
+    (match (cis.intern-structural-session-macro-local-record-for-raw
+      (cis.intern-structural-session-handle-from-source-names
+        (ci.intern-source-name-session-capture-active-handle))
+      name-id)
+      [(Some record)
+        (let
+          [own : i64
+            (if (or
+              (< alias-scope 0)
+              (= alias-scope cbi.compiler-builtin-id-fix-empty))
+              record.source-name-id
+              (ctfe-qualified-name-key-id alias-scope record.source-name-id))]
+          [declared : ast.AstMaybeType
+            (ctfe-reflect-info-canonical-type-for-key infos own)]
+          (return
+            (match declared
+              [(Some (or (Struct id) (Enum id)))
+                (if (= id own)
+                  declared
+                  (No))]
+              [_ (No)])))]
+      [(No) unit]))
   (when
     (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
     (let
@@ -7218,6 +7249,38 @@
                     [(Err message) (Err (str_cat.str-cat name " " message))])])]
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
+;; Whether TY names a type of an incomplete output scope that is not declared yet.
+(define (ctfe-type-unsettled?
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Struct name) (Enum name) (Var name) (StructArgs name _)
+         (EnumArgs name _) (VarArgs name _))
+      (match (cis.intern-structural-session-macro-local-record-for-raw
+        session
+        name)
+        [(Some _) true]
+        [(No) false])]
+    [_
+      (ast.ast-type-fold-children
+        (deref ty)
+        (ast.ast-node-pool-context-type-segment-bases (& pools))
+        ast.ast-fold-or
+        false
+        ctfe-type-id-unsettled?
+        session
+        pools)]))
+
+(define (ctfe-type-id-unsettled?
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [id : i64]) : bool
+  (ctfe-type-unsettled?
+    session
+    pools
+    (& (ast.ast-node-pool-context-type-get pools id))))
+
 ;; One type reflection query, named by its builtin, over an evaluated type and
 ;; the index operands of the indexed queries (`struct-field-name` and the
 ;; like; `enum-variant-payload-type` takes two).
@@ -7230,6 +7293,8 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
+    [(ctfe-type-unsettled? session pools ty)
+      (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]
     [(string.eq name "type-kind")
@@ -7360,7 +7425,17 @@
           ResultCtfeUnit.Ok))]
     (if (and
       (ctfe-struct-field-reflection? name)
-      (not (string.eq name "struct-field-count")))
+      (not (string.eq name "struct-field-count"))
+      (not
+        (and
+          (string.eq name "struct-field-type")
+          (let
+            [view : CtfeEnv (deref env)]
+            (__tl-project-field
+              (__tl-project-field
+                (ctfe-env-metadata-read view.metadata)
+                representation)
+              private-field-types?)))))
       (ctfe-field-reflection-ok env ty index -1 expr)
       ResultCtfeUnit.Ok)))
 

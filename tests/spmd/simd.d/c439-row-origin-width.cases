@@ -1,0 +1,134 @@
+# #12667, #12668: the origin and the stride of a rank-2 row are i64, also where
+# replacing the inner index leaves a part of them with literals alone. As i32 a
+# constant lost its high bits, or a valid sum mixed i32 and i64 (E0206).
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+
+file c439_row_origin_values.tl
+;; Every access is in bounds: K cancels the constant offset or stride of a row.
+(define (reads [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (begin
+    (foreach ([y : i64 0 2] [x : i64 0 n])
+      (set! (array-ref out (+ (* y n) x))
+        (+ (array-ref xs (+ (+ (+ x 2147483648) (* y n)) (* k 2147483648)))
+           (array-ref xs (+ (+ (+ x (* 65536 65536)) (* k 4294967296)) (* y n))))))
+    (foreach ([y : i64 0 2] [x : i64 0 n])
+      (set! (array-ref out (+ (* y n) x))
+        (+ (array-ref out (+ (* y n) x))
+           (+ (array-ref xs (+ (- (+ x (* -65536 32768)) (* k 2147483648)) (* y n)))
+              (array-ref xs (- (+ (+ x -4294967296) (* y n)) (* k 4294967296)))))))))
+
+(define (writes [out : (&mut (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (begin
+    (foreach ([y : i64 0 2] [x : i64 0 n])
+      (set! (array-ref out (+ (+ (+ x (* 65536 32768)) (* k 2147483648)) (* y n))) 1))
+    (foreach ([y : i64 0 2] [x : i64 0 n])
+      (set! (array-ref out (+ (+ (+ x 4294967318) (* k 4294967296)) (* y n))) 2))
+    (foreach ([y : i64 0 2] [x : i64 0 n])
+      (set! (array-ref out (+ (- (+ x (+ 44 (* -65536 65536))) (* k 4294967296)) (* y n))) 3))))
+
+(define (strides [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [n : i64] [k : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 n])
+    (set! (array-ref out (+ (* y n) x))
+      (+ (array-ref xs (+ (+ x (* y (* 65536 65536))) (* y (* k 4294967296))))
+         (array-ref xs (- (+ x (* y (* -65536 32768))) (* y (* k 2147483648))))))))
+
+(define (total [out : (& (Slice i64))]) : i64
+  (let [sum : i64 0] [j : i64 0]
+    (while (< j 66) (set! sum (+ sum (* (+ j 1) (array-ref out j)))) (set! j (+ j 1)))
+    sum))
+
+(define (main) : i64
+  (let [xs (make-array i64 66)] [a (make-array i64 66)] [b (make-array i64 66)]
+    [c (make-array i64 66)] [j : i64 0]
+    (while (< j 66) (set! (array-ref xs j) (+ j 1)) (set! j (+ j 1)))
+    (reads (& xs) (&mut a) 11 -1)
+    (writes (&mut b) 11 -1)
+    (strides (& xs) (&mut c) 11 -1)
+    (cond
+      [(!= (total (& a)) 15180) 1]
+      [(!= (total (& b)) 5390) 2]
+      [(!= (total (& c)) 3476) 3]
+      [else 42])))
+end-file
+
+file c439_row_origin_read.tl
+(define (f [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 n])
+    (set! (array-ref out (+ (* y n) x)) (array-ref xs (+ x (* 65536 65536))))))
+(define (main) : i64
+  (let [xs (make-array i64 64)] [out (make-array i64 64)] (f (& xs) (&mut out) 11) 0))
+end-file
+
+file c439_row_origin_write.tl
+(define (f [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 n])
+    (set! (array-ref out (+ (+ x (* -65536 32768)) (* y n))) (array-ref xs (+ (* y n) x)))))
+(define (main) : i64
+  (let [xs (make-array i64 64)] [out (make-array i64 64)] (f (& xs) (&mut out) 11) 0))
+end-file
+
+file c439_row_stride.tl
+(define (f [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 n])
+    (set! (array-ref out (+ (* y n) x)) (array-ref xs (+ x (* y (* 65536 65536)))))))
+(define (main) : i64
+  (let [xs (make-array i64 64)] [out (make-array i64 64)] (f (& xs) (&mut out) 11) 0))
+end-file
+
+file c439_row_stride_below.tl
+(define (f [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([y : i64 0 2] [x : i64 0 n])
+    (set! (array-ref out (+ (* y n) x)) (array-ref xs (+ x (* y -4294967296))))))
+(define (main) : i64
+  (let [xs (make-array i64 64)] [out (make-array i64 64)] (f (& xs) (&mut out) 11) 0))
+end-file
+
+file c439_range_past_32_bits.tl
+(define (run [out : (&mut (Slice i64))] [lo : i64] [hi : i64]) (:cold) : i64
+  (let [sum : i64 0]
+    (foreach ([i : i64 (* 65536 65536) hi])
+      (foreach-active [lane : i64] (set! sum (+ sum (lane-value (- i 4294967295))))))
+    (spmd-scan sum ([i : i64 lo 4294967301] [p : i64 0])
+      (- i 4294967295)
+      (set! (array-ref out (- i lo)) p))
+    (+ (+ sum (array-ref out 4))
+       (spmd-reduce sum ([i : i64 (* 65536 65536) hi]) 0 (- i 4294967295)))))
+(define (main) : i64
+  (let [out (make-array i64 5)] (run (&mut out) 4294967296 4294967301)))
+end-file
+
+case c439-row-origin-values
+source {{work}}/c439_row_origin_values.tl
+exit 42
+
+case c439-row-origin-read
+source {{work}}/c439_row_origin_read.tl
+exit 134
+in stderr
+contains array index out of bounds: index=4294967296 length=64
+
+case c439-row-origin-write
+source {{work}}/c439_row_origin_write.tl
+exit 134
+in stderr
+contains array index out of bounds: index=-2147483648 length=64
+
+case c439-row-stride
+source {{work}}/c439_row_stride.tl
+exit 134
+in stderr
+contains array index out of bounds: index=4294967296 length=64
+
+case c439-row-stride-below
+source {{work}}/c439_row_stride_below.tl
+exit 134
+in stderr
+contains array index out of bounds: index=-4294967296 length=64
+
+# Rank-1 bounds past 32 bits: 1 + 2 + 3 + 4 + 5 from each form.
+case c439-range-past-32-bits
+source {{work}}/c439_range_past_32_bits.tl
+exit 45

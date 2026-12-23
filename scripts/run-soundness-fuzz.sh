@@ -7,6 +7,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SCRIPT_PATH="$ROOT/scripts/$(basename -- "$0")"
+. "$ROOT/scripts/lib-gate.sh"
 
 usage() {
     cat >&2 <<'EOF'
@@ -25,8 +26,10 @@ Oracles per seed:
   invalid twin  `check` rejects with exit 1, never a crash; its first
                 diagnostic carries the class's expected error code (else
                 reject-wrong-reason) and points at the injected line (else the
-                non-fatal reject-wrong-span); `build` agrees with `check`.
-  valid program `check` accepts, `compile --verify-ir` is clean at opt 0 and 2,
+                non-fatal reject-wrong-span); `build` agrees with `check`,
+                and `compile --verify-ir` with `build`, diagnostics included.
+  valid program `check` accepts, `compile --verify-ir` is clean at opt 0 and 2
+                and gives the same assembly as `compile` without the flag,
                 and the program run at --opt-level 0/1/2/s exits 0 with the
                 generator model's exact stdout (arena poisoning is enabled).
 EOF
@@ -61,6 +64,9 @@ if [ "${1:-}" = "--_worker" ]; then
     WORK="$OUT_DIR/work/seed_$SEED"
     RES="$OUT_DIR/results/seed_$SEED.tsv"
     mkdir -p "$WORK"
+
+    # A replay keeps its work files, so its compile commands can be repeated.
+    [ "$KEEP" -eq 1 ] || UNFLAGGED_REPRO="scripts/run-soundness-fuzz.sh --compiler $COMPILER --replay $SEED"
 
     crashed() {
         [ "$1" -ge 124 ]
@@ -99,6 +105,9 @@ if [ "${1:-}" = "--_worker" ]; then
             bad_verdict="invalid-build-crash:rc=$bbuild_rc"
         elif [ "$bbuild_rc" -ne 1 ]; then
             bad_verdict="invalid-check-build-mismatch:build=$bbuild_rc"
+        elif ! flagged_reject_same "$bbuild_rc" "$WORK/bad-build.err" \
+            "$COMPILER" compile "$BAD" --opt-level 0 --stdlib-root "$STDLIB_ROOT" >&2; then
+            bad_verdict=invalid-verify-ir-mismatch
         elif [ "$err_line" != "$bad_line" ]; then
             # Right code, wrong primary span: non-fatal, reported separately.
             # Known source: E0205 field stores point at the enclosing `let`
@@ -126,6 +135,11 @@ if [ "${1:-}" = "--_worker" ]; then
                 >"$WORK/verify$opt.out" 2>"$WORK/verify$opt.err" || irc=$?
             if [ "$irc" -ne 0 ]; then
                 good_verdict="verify-ir-fail:opt=$opt,rc=$irc"
+                break
+            fi
+            if ! unflagged_same "$WORK/v$opt.s" "$COMPILER" compile "$GOOD" \
+                --opt-level "$opt" --stdlib-root "$STDLIB_ROOT" >&2; then
+                good_verdict="verify-ir-changes-output:opt=$opt"
                 break
             fi
         done
@@ -257,6 +271,7 @@ END {
     printf "soundness-fuzz: seeds=%d programs=%d\n", total, 2 * total
     printf "soundness-fuzz: valid accepted=%d (%.2f%%) pass=%d rejected=%d other-fail=%d\n",
         accepted, (total > 0 ? 100.0 * accepted / total : 0), pass, rejected, vfail
+    printf "soundness-fuzz: equal with and without --verify-ir: programs=%d rejections=%d\n", pass, caught + spans
     printf "soundness-fuzz: invalid rejected=%d wrong-span=%d other=%d\n", caught, spans, ifail
     if (spans > 0) {
         # Non-fatal: right error code, primary span off the injected line
