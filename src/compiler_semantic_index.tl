@@ -6611,11 +6611,10 @@
   [error-limit : i64])
   (:cold) : parse_core.ResultAstProgramRecovery
   (check_core.compiler-check-reset-pools!)
-  (parse_core.parse-ast-source-recovery-diagnostic
-    (string.copy path)
-    source
-    (cload.compiler-load-root-parse-cfgs path source stdlib-roots cfgs)
-    error-limit))
+  (cload.compiler-load-session-state-note-configured-stdlib-roots!
+    (& cload.compiler-load-active-session-state)
+    stdlib-roots)
+  (cload.compiler-load-parse-root path source cfgs error-limit))
 
 ;: Check the program `compiler-check-source-index-parse` parsed from
 ;: `source` with the same `cfgs`, without parsing it again. With

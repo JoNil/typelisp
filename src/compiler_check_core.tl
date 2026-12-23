@@ -513,21 +513,12 @@
 (define (compiler-check-entry-parse
   [path : (& str)]
   [entry : CompilerCheckEntry]
-  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [error-limit : i64])
   (:cold) : parser.ResultAstProgramRecovery
   (match entry
     [(Text source)
-      (parser.parse-ast-source-recovery-diagnostic
-        (string.copy path)
-        (& source)
-        (compiler_load.compiler-load-root-parse-cfgs
-          path
-          (& source)
-          stdlib-roots
-          cfgs)
-        error-limit)]
+      (compiler_load.compiler-load-parse-root path (& source) cfgs error-limit)]
     [(Parsed program)
       (parser.ResultAstProgramRecovery.Parsed
         program
@@ -556,7 +547,7 @@
   (match (events.compiler-phase
     "parse"
     path
-    (compiler-check-entry-parse path entry (& stdlib-roots) cfgs error-limit))
+    (compiler-check-entry-parse path entry cfgs error-limit))
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -700,12 +691,7 @@
   [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
-  (match (compiler-check-entry-parse
-    path
-    entry
-    (& stdlib-roots)
-    cfgs
-    error-limit)
+  (match (compiler-check-entry-parse path entry cfgs error-limit)
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))

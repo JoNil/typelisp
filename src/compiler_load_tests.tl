@@ -1001,7 +1001,8 @@
           "test loader-summary value)
 (include-str text \"data.txt\")
 (include-bin blob \"data.bin\")"))
-      cfgs)
+      cfgs
+      false)
       [(Ok program)
         (match (compiler-load-surface-mark-generated-value! program)
           [(tuple marked? program)

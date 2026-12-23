@@ -251,23 +251,17 @@
       (ast.AstNodePoolContext 0 0 0))
     node))
 
-;; The steps that only stdlib source may write (#12640).
-(define (ctfe-private-step-name? [text : (& str)]) : bool
-  (and
-    (string.is-string-prefix-at text "__tl_" 0)
-    (or
-      (string.eq text "__tl_array-take!")
-      (string.eq text "__tl_for-owned-state")
-      (string.eq text "__tl_for-owned-step")
-      (string.eq text "__tl_for-owned-step-typed"))))
-
 ;; Every String a macro makes a name of passes here, on either route (#12591).
+;; No macro may make the name of a step private to stdlib source (#12640).
 (define (ctfe-note-made-name!
   [state : CompilerCtfeMacroState]
   [text : (& str)]
   [string-id : i64]) : i64
   (unless
-    (and (lex.symbol-text? text) (not (ctfe-private-step-name? text)))
+    (and
+      (lex.symbol-text? text)
+      (not (string.is-string-prefix-at text "__tl_for-owned-" 0))
+      (not (string.eq text "__tl_array-take!")))
     (unsafe
       (set!
         (deref (compiler-ctfe-macro-state-ptr state)).unreadable-name
