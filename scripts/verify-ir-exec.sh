@@ -76,15 +76,26 @@ awk -F '|' '
     }
     $2 == "ALARM" { print program[done + 1] ": " $0 > alarms }
     END {
-        printf "%d %d %d %d %d\n", programs, done, sum["functions"], sum["comparisons"], sum["inputs"] - sum["unknown"]
+        printf "%d %d %d %d %d %d\n", programs, done, sum["functions"], sum["comparisons"], sum["inputs"] - sum["unknown"], sum["alarms"]
     }
 ' alarms="$WORKDIR/alarms.txt" "$WORKDIR/batch" "$WORKDIR/programs.report" > "$WORKDIR/totals"
-read -r programs checked functions comparisons known < "$WORKDIR/totals"
+read -r programs checked functions comparisons known alarms < "$WORKDIR/totals"
 
 if [ -s "$WORKDIR/alarms.txt" ]; then
     cat "$WORKDIR/alarms.txt" >&2
-    fail "a pass changed what a function does (line: function, pass before, pass at fault, input, first difference)"
+    cat >&2 <<'EOF'
+Each line: function, pass before, suspected pass, input, first difference.
+cmp_sink, gep_split and inlining are not observed: one that ran between the two
+passes can be the cause instead. Reproduce it with the whole list, because the
+inputs depend on what was compiled before:
+  scripts/ci-verify.sh --gates stage2-ir-exec
+The check can be wrong. Confirm a wrong pass with a program that gives a wrong
+result. If the pass is right, correct src/compiler_ir_exec.tl; a program leaves
+the list only with an issue that names its false alarm.
+EOF
+    fail "a pass seems to change what a function does"
 fi
+[ "$alarms" -eq 0 ] || fail "the summaries count $alarms alarms, but no alarm line was found in $WORKDIR/programs.stderr"
 if [ "$STATUS" -ne 0 ] || [ "$checked" -ne "$programs" ]; then
     show_failure programs
     fail "status $STATUS after $checked of $programs programs"
