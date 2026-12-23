@@ -4,14 +4,17 @@
 
 (define (helper [_n : i64]) : bool
   false)
+
 (define seed
   true)
 (define tail
   3)
+
 (define (arg) : i64
   21)
 
 (makers.make made (arg))
+
 ;; Names the global an earlier call made.
 (makers.make remade (- made 20))
 

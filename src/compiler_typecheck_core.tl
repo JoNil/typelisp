@@ -62258,7 +62258,10 @@
             (tc-context-with-module-id ctx (tc-env-key-name-text module) module)]
           [decl (csym.compiler-symbols-decl-ref-at-index symbols index)]
           [scope : TcTypeEnv base]
+          ;; Where a name of a macro's template resolves, if there is one.
+          [template : TcTypeEnv base]
           [hygienic? : bool false]
+          [scoped? : bool false]
           (if (= state 0)
             (set! (array-ref states index) 1)
             (ast.ast-expr-list-truncate! (&mut stack) (- stack.len 1)))
@@ -62319,6 +62322,7 @@
                           (ast.ast-expr-list-push (&mut stack) named))
                         (when
                           (and (= state 1) (> named-state 2))
+                          (when global? (set! scoped? true))
                           (let
                             [ty : ast.AstType
                               (ast.ty-node-get (- named-state 3))]
@@ -62350,13 +62354,15 @@
                 (when
                   (= state 1)
                   ;; A name from a macro's template resolves in the macro's own
-                  ;; module, against the active top environment.
+                  ;; module, against the active top environment. Most name no
+                  ;; inferred global, so they share BASE and its module views.
+                  (when scoped? (set! template scope))
                   (when
-                    (and hygienic? (!= scope.head active))
+                    (and hygienic? (!= template.head active))
                     (tc-hygiene-reset-active-top-env!
                       (tc-context-macro-state ctx)
-                      scope)
-                    (set! active scope.head))
+                      template)
+                    (set! active template.head))
                   (match (tc-top-decl-type-with-env-ref
                     module-ctx
                     (tc-hygiene-global-env scope)

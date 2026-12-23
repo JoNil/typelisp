@@ -4,6 +4,7 @@
 
 (define (helper [n : i64]) : i64
   (+ n 1))
+
 (define seed
   (helper 2))
 (define late-seed
@@ -16,12 +17,11 @@
 (defmacro (make [name : Expr] [value : Expr]) : Decls
   `(begin
     (define ,name
-      (+
-        (+ (helper ,value) seed)
-        (+ (renamed 1) (+ (star-fn 1) (late-seed 0)))))))
+      (+ (+ (helper ,value) seed) (+ (renamed 1) (+ (star-fn 1) (late-seed 0)))))))
 
 (defmacro (family [T : type]) : Module
-  `(module family
+  `(module
+    family
     (define (own [n : ,T]) : ,T
       n)
     (define start

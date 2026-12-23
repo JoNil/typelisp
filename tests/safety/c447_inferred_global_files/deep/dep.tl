@@ -2,6 +2,5 @@
 
 (define spare : i64
   0)
-
 (define g
   (renamed spare spare))
