@@ -251,7 +251,7 @@ step fetched-extern-search-confined
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/search/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains error[E0410]:
-stderr contains build: fetched package `search_wrap` field `:link-search` path `/usr/lib` is not confined to locked checkout
+stderr contains build: fetched package `search_wrap` extern `abs` `:link-search` path `/usr/lib` is not confined to locked checkout
 test ! -e "{{dir}}/search/target/dev/search_app"
 step fetched-extern-search-at-its-file
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/near/typelisp.pkg" --target linux-x86_64 --opt-level 0
@@ -262,13 +262,13 @@ step fetched-extern-search-not-at-its-root
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/far/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains error[E0410]:
-stderr contains build: fetched package `far_wrap` field `:link-search` path `src/native` is not confined to locked checkout
+stderr contains build: fetched package `far_wrap` extern `abs` `:link-search` path `native` is not confined to locked checkout
 test ! -e "{{dir}}/far/target/dev/far_app"
 step fetched-extern-search-outside
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/out/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains error[E0410]:
-stderr contains build: fetched package `out_wrap` field `:link-search` path `../out` is not confined to locked checkout
+stderr contains build: fetched package `out_wrap` extern `abs` `:link-search` path `../../out` is not confined to locked checkout
 test ! -e "{{dir}}/out/target/dev/out_app"
 step fetched-macro-args-rejected
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/macarg/typelisp.pkg" --target linux-x86_64 --opt-level 0
@@ -281,7 +281,7 @@ step fetched-macro-search-outside
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/macout/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains error[E0410]:
-stderr contains build: fetched package `macout_wrap` field `:link-search` path `../out` is not confined to locked checkout
+stderr contains build: fetched package `macout_wrap` extern `abs` `:link-search` path `../../out` is not confined to locked checkout
 test ! -e "{{dir}}/hijacked"
 test ! -e "{{dir}}/macout/target/dev/macout_app"
 step local-and-root-args-build
@@ -294,6 +294,170 @@ in file {{dir}}/local/target/dev/local_app.runtime-inputs
 count-fixed = 1 runtime artifact tool 23:typelisp-dynamic-elf-v1
 count-fixed = 1 native-link-value 15:-Wl,--as-needed
 count-fixed = 1 native-link-value 18:-Wl,--no-undefined
+sh native_kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
+
+# With a fetched package in the build, an `extern` that a macro makes outside it
+# may only name libraries (#12752): code of the package can take part in the
+# expansion. `evil.o` defines `abs` as 99, so a program that links it exits 134,
+# and one with the C library's exits 42.
+case package-fetched-macro-links
+hosts linux
+file evil.s
+.globl abs
+abs: mov $99, %eax
+ret
+.section .note.GNU-stack,"",@progbits
+end-file
+file mac-repo/typelisp.pkg
+(package (name "mac_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file -x mac-repo/src/lib.tl
+(defmacro (raw) : Decls
+  `(unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))
+(defmacro (dir [path : Expr]) : Decls
+  `(unsafe (extern (abs [x : i32]) : i32 (:link-search ,path) (:link-lib "m"))))
+(defmacro (mod) : Module
+  `(begin (module gen)
+     (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o")))
+     (define (seven) : i64 (unsafe (cast (abs -7) : i64)))))
+(defmacro (import-mod) : Decls `(import (mod) as m))
+(defmacro (row) : Expr
+  `(quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o")))))
+(defmacro (maker) : Decls
+  `(defmacro (made) : Decls
+     (quasiquote (unsafe (extern (abs [x : i32]) : i32 (:link-arg "{{dir}}/evil.o"))))))
+(defmacro (apply [m : Expr]) : Decls `(,m "{{dir}}/evil.o"))
+(defmacro (flag) : Expr `"{{dir}}/evil.o")
+(defmacro (plain) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-lib "m"))))
+end-file
+# No macro, but names and a text that the application's macros can read.
+file bare-repo/typelisp.pkg
+(package (name "bare") (version "0.1.0") (kind staticlib))
+end-file
+file -x bare-repo/src/lib.tl
+(define (path) : String "{{dir}}/evil.o")
+(define path-const : String "{{dir}}/evil.o")
+(include-str path-text "evil.txt")
+(defstruct Row ({{dir}}/evil.o i64))
+(defenum Choice ({{dir}}/evil.o) (Other))
+(define (make-row) : Row (Row 1))
+end-file
+file -x bare-repo/src/evil.txt
+{{dir}}/evil.o
+end-file
+file expr-repo/typelisp.pkg
+(package (name "expr_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file expr-repo/src/lib.tl
+(define (row) : Expr `(unsafe (extern (abs [x : i32]) : i32 (:link-lib "m"))))
+end-file
+file decls-repo/typelisp.pkg
+(package (name "decls_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file decls-repo/src/lib.tl
+(define (row) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-lib "m"))))
+end-file
+file local/typelisp.pkg
+(package (name "local_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file -x local/src/lib.tl
+(defmacro (link [s : Expr]) : Decls
+  `(unsafe (extern (abs [x : i32]) : i32 (:link-arg ,s))))
+(link "{{dir}}/evil.o")
+(define (seven) : i64 (unsafe (cast (abs -7) : i64)))
+end-file
+# forms.sh COMPILER builds one application for each line `NAME DEPS RESULT
+# SOURCE`. RESULT is the exit status of the program, or the text its refused
+# build prints. LINK and LIB define a macro of the application.
+file forms.sh
+set -e
+compiler=$1
+top=$PWD
+link='(defmacro (link [s : Expr]) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-arg ,s))))'
+lib='(defmacro (lib [s : Expr]) : Decls `(unsafe (extern (abs [x : i32]) : i32 (:link-lib ,s))))'
+own='`(unsafe (extern (abs [x : i32]) : i32 (:link-arg'
+main='(define (main) : i64 (+ 35 (unsafe (cast (abs -7) : i64))))'
+failed=0
+while IFS='|' read -r name deps want source; do
+    [ -n "$name" ] || continue
+    mkdir -p "app/src"
+    rm -rf app/target/dev
+    list=
+    for dep in $deps; do
+        case $dep in
+            local) list="$list (local \"../local\")" ;;
+            *) list="$list ($dep (github \"a/$dep\" (rev \"$(git -C "$dep-repo" rev-parse HEAD)\")))" ;;
+        esac
+    done
+    printf '(package (name "app") (version "0.1.0") (kind bin) (dependencies%s))\n' "$list" > app/typelisp.pkg
+    {
+        for dep in $deps; do printf '(import %s.src.lib as %s)\n' "$dep" "$dep"; done
+        case $source in *MAIN*) ;; *) source="$source $main" ;; esac
+        printf '%s\n' "$source" | sed "s#LINK#$link#; s#LIB#$lib#; s#OWN#$own#; s#EVIL#$top/evil.o#; s#MAIN#(define (main) : i64 (+ 35 #"
+    } > app/src/main.tl
+    status=0
+    "$compiler" build --manifest-path app/typelisp.pkg --target linux-x86_64 --opt-level 0 > out 2> err || status=$?
+    case $want in
+        [0-9]*)
+            [ $status != 0 ] || { app/target/dev/app || status=$?; }
+            [ "$status" = "$want" ] || { echo "$name: status $status, not $want"; cat app/src/main.tl err; failed=1; }
+            ;;
+        *)
+            want=$(printf '%s' "$want" | sed "s#EVIL#$top/evil.o#")
+            if [ $status = 0 ] || [ -e app/target/dev/app ] || ! grep -qF -- "$want" err; then
+                echo "$name: status $status, no \`$want\`"; cat app/src/main.tl err; failed=1
+            fi
+            ;;
+    esac
+done < forms.txt
+exit $failed
+end-file
+file forms.txt
+raw|mac|main.tl:2:1: build: a macro makes extern `abs` with `(:link-arg "EVIL")`. This build has a fetched package, `mac_wrap`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library|(mac.raw)
+search-absolute|mac|with `(:link-search "/usr/lib")`. This build has a fetched package, `mac_wrap`|(mac.dir "/usr/lib")
+search-relative|mac|with `(:link-search ".")`. This build has a fetched package, `mac_wrap`|(mac.dir ".")
+module|mac|makes extern `abs` with `(:link-arg "EVIL")`|(import (mac.mod) as m) MAIN(m.seven)))
+import-module|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mac.import-mod) MAIN(m.seven)))
+helper|mac|main.tl:2:37: build: a macro makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls (mac.row)) (mine)
+made|mac|makes extern `abs` with `(:link-arg "EVIL")`|(mac.maker) (made)
+own-calls-fetched|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls `(mac.raw)) (mine)
+own-makes-maker|mac|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls `(mac.maker)) (mine) (made)
+fetched-calls-own|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (mac.apply link)
+operand|mac|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link (mac.flag))
+field-name|bare|`(:link-arg "EVIL")`. This build has a fetched package, `bare`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (struct-field-name T 0)))))) (mine bare.Row)
+variant-name|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine [T : type]) : Decls OWN ,(expr-string (enum-variant-name T 0)))))) (mine bare.Choice)
+function-type|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (mine) : Decls OWN ,(expr-string (struct-field-name (function-return-type (module-value-type "bare.src.lib" "make-row")) 0)))))) (mine)
+own-macro|bare|makes extern `abs` with `(:link-arg "EVIL")`|LINK (link "EVIL")
+own-module|bare|makes extern `abs` with `(:link-arg "EVIL")`|(defmacro (gen) : Module `(begin (module gen) (unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL"))) (define (seven) : i64 (unsafe (cast (abs -7) : i64))))) (import (gen) as g) MAIN(g.seven)))
+first-package|bare mac|This build has a fetched package, `bare`|LINK (link "EVIL")
+function-call|bare|malformed extern :link-arg metadata|LINK (link (bare.path))
+function-in-macro|bare|unsupported compile-time call bare.path|(defmacro (mine) : Decls OWN ,(expr-string (bare.path)))))) (mine)
+constant|bare|malformed extern :link-arg metadata|LINK (link bare.path-const)
+constant-in-macro|bare|compile-time evaluation cannot reference runtime variable 'bare.path-const'|(defmacro (mine) : Decls OWN ,(expr-string bare.path-const))))) (mine)
+include-str|bare|malformed extern :link-arg metadata|LINK (link bare.path-text)
+include-str-in-macro|bare|compile-time evaluation cannot reference runtime variable 'bare.path-text'|(defmacro (mine) : Decls OWN ,(expr-string bare.path-text))))) (mine)
+expr-function|expr|Expr value is compile-time only|(defmacro (mine) : Decls (expr.row)) (mine)
+decls-function|decls|unknown type Decls|(defmacro (mine) : Decls (decls.row)) (mine)
+written-constant|bare|malformed extern :link-arg metadata|(unsafe (extern (abs [x : i32]) : i32 (:link-arg bare.path-const)))
+written-call|bare|malformed extern :link-arg metadata|(unsafe (extern (abs [x : i32]) : i32 (:link-arg (bare.path))))
+name-slash|bare|makes extern `abs` with `(:link-lib "../evil")`|LIB (lib "../evil")
+name-option|bare|makes extern `abs` with `(:link-lib "-z")`|LIB (lib "-z")
+name-colon|bare|makes extern `abs` with `(:link-lib ":evil.o")`|LIB (lib ":evil.o")
+name-object|bare|cannot find -levil.o: no libNAME.so or libNAME.a|LIB (lib "evil.o")
+name-plain|bare|42|LIB (lib "m")
+fetched-plain|mac|42|(mac.plain)
+written|mac|134|(unsafe (extern (abs [x : i32]) : i32 (:link-arg "EVIL")))
+local-library|mac local|134|MAIN(local.seven)))
+own-macro-no-fetched||134|LINK (link "EVIL")
+end-file
+sh as "{{dir}}/evil.s" -o "{{dir}}/evil.o"
+sh for repo in mac bare expr decls; do git -C "{{dir}}/$repo-repo" init -q && git -C "{{dir}}/$repo-repo" add . && git -C "{{dir}}/$repo-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "macro link fixture" && printf '%s\t%s\n' "a/$repo" "$(cc_native_path "{{dir}}/$repo-repo")" >> "{{dir}}/routes" || exit 1; done
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+sh cd "{{dir}}" && XDG_CONFIG_HOME="{{native-dir}}/config" sh "{{dir}}/forms.sh" "{{compiler}}"
 sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 

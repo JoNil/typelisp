@@ -702,6 +702,14 @@
   [path : String]
   [message : String])
   (:cold) : BuildPackageFailure
+  (build-package-failure-at kind path (ast.ast-source-span 1 1 1 1) message))
+
+(define (build-package-failure-at
+  [kind : compiler_diagnostic.CompilerPackageKind]
+  [path : String]
+  [span : ast.AstSourceSpan]
+  [message : String])
+  (:cold) : BuildPackageFailure
   (let
     [cache?
       (match kind
@@ -709,10 +717,13 @@
         [_ false])]
     [diag
       (box
-        (compiler_diagnostic.compiler-diagnostic-package-at-start
+        (compiler_diagnostic.compiler-diagnostic-package
           kind
-          path
-          message))]
+          (compiler_diagnostic.compiler-diagnostic-simple
+            path
+            (ast.ast-source-span-start-line span)
+            (ast.ast-source-span-start-col span)
+            message)))]
     (if cache?
       (CacheFailure diag)
       (PackageFailure diag))))
@@ -1976,7 +1987,9 @@
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
-;; `member` is the declaring file below the checkout `root`.
+;; `member` is the declaring file below the checkout `root`. It is "" for rows
+;; that a macro made outside every checkout: code of a fetched package can have
+;; taken part in them, so they may only name libraries (SPEC 4.3).
 (define (build-package-fetched-extern-links
   [root : (& str)]
   [name : (& str)]
@@ -1986,53 +1999,85 @@
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
   (for [i (iterator.range 0 items.len)]
-    (match (& (array-ref items.slots i).kind)
-      [(Arg)
+    (let
+      [text : String (string.copy (& (array-ref items.slots i).text))]
+      [span : ast.AstSourceSpan
+        (ast.clone-ast-source-span (& (array-ref items.slots i).span))]
+      [made? : bool (string.eq member "")]
+      [key : String
+        (match (& (array-ref items.slots i).kind)
+          [(Lib) ":link-lib"]
+          [(Search) ":link-search"]
+          [(Arg) ":link-arg"])]
+      [admitted? : bool
+        (match (& (array-ref items.slots i).kind)
+          [(Lib) (build-package-native-library-name? (& text))]
+          [(Arg) false]
+          [(Search)
+            (let
+              [paths : fs.FsStringVector (fs.string-vector-new)]
+              (fs.string-vector-push!
+                (&mut paths)
+                (build_run_core.source-tool-link-resolve-search-path
+                  (& (load.compiler-load-dirname member))
+                  (string.copy (& text))))
+              (match (build-package-fetched-search-paths
+                root
+                name
+                (& key)
+                (& paths))
+                [(Ok _) (not made?)]
+                [(Err _) false]))])]
+      (unless
+        admitted?
         (return
           (Err
-            (build-package-failure
-              DependencyPolicy
+            (build-package-failure-at
+              (if (or made? (string.eq key ":link-arg"))
+                DependencyPolicy
+                CacheIntegrity)
               (string.copy decl-path)
-              (build-package-fetched-raw-args-message
-                name
-                (str_cat.str-cat-scoped
-                  "extern `"
-                  (string.copy (& symbol))
-                  "` `(:link-arg ...)`")))))]
-      [(Lib)
-        (unless
-          (build-package-native-library-name?
-            (& (array-ref items.slots i).text))
-          (return
-            (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy decl-path)
-                (str_cat.str-cat-scoped
-                  "build: fetched package `"
-                  (string.copy name)
-                  "` extern `"
-                  (string.copy (& symbol))
-                  "` `:link-lib` requires a plain native library name, got `"
-                  (& (array-ref items.slots i).text)
-                  "`")))))]
-      [(Search)
-        (let
-          [paths : fs.FsStringVector (fs.string-vector-new)]
-          (fs.string-vector-push!
-            (&mut paths)
-            (build_run_core.source-tool-link-resolve-search-path
-              (& (load.compiler-load-dirname member))
-              (string.copy (& (array-ref items.slots i).text))))
-          (let
-            [_
-              (try
-                (build-package-fetched-search-paths
-                  root
-                  name
-                  ":link-search"
-                  (& paths)))]
-            unit))]))
+              ;; A row read from a `.tli` has no span.
+              (if (= (ast.ast-source-span-start-line span) 0)
+                (ast.ast-source-span 1 1 1 1)
+                span)
+              (cond
+                [made?
+                  (str_cat.str-cat-scoped
+                    "build: a macro makes extern `"
+                    symbol
+                    "` with `("
+                    (& key)
+                    " \""
+                    text
+                    "\")`. This build has a fetched package, `"
+                    (string.copy name)
+                    "`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library")]
+                [(string.eq key ":link-arg")
+                  (build-package-fetched-raw-args-message
+                    name
+                    (str_cat.str-cat-scoped
+                      "extern `"
+                      symbol
+                      "` `(:link-arg ...)`"))]
+                [else
+                  (str_cat.str-cat-scoped
+                    "build: fetched package `"
+                    (string.copy name)
+                    "` extern `"
+                    symbol
+                    "` `"
+                    (& key)
+                    (if (string.eq key ":link-lib")
+                      "` requires a plain native library name, got `"
+                      "` path `")
+                    text
+                    (if (string.eq key ":link-lib")
+                      "`"
+                      (str_cat.str-cat-scoped
+                        "` is not confined to locked checkout `"
+                        (string.copy root)
+                        "`")))])))))))
   (Ok ""))
 
 (define (build-package-validate-fetched-extern-links
@@ -2060,12 +2105,23 @@
                     (source_overlay.compiler-source-canonical-path
                       (& invocation.cwd)
                       (& path))]
-                  [checkout : i64
+                  [own : i64
                     (load.compiler-load-fetched-source-index
                       invocation
                       (& canonical))]
+                  ;; Outside every checkout only a macro's rows are checked. The
+                  ;; error names the first fetched package.
+                  [checkout : i64
+                    (if (< own 0)
+                      0
+                      own)]
                   (when
-                    (>= checkout 0)
+                    (or
+                      (>= own 0)
+                      (match (ast.ast-decl-generated-meta-ref
+                        (ast.ast-decl-list-ref-borrowed decls index))
+                        [(Some _ _ _ _) true]
+                        [(No) false]))
                     (let
                       [root : String
                         (string.copy
@@ -2082,7 +2138,10 @@
                                 checkout))
                             (&mut names)
                             checkout))]
-                      [start : i64 (+ (string.string-length (& root)) 1)]
+                      [start : i64
+                        (if (< own 0)
+                          (string.string-length (& canonical))
+                          (+ (string.string-length (& root)) 1))]
                       [_
                         (try
                           (build-package-fetched-extern-links

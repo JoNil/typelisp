@@ -4016,6 +4016,12 @@ written there, then merges explicit CLI `--link-lib`, `--link-search`, and
 `--link-arg` inputs after metadata inputs. They link in that order, as written;
 §4.6 states the order and which repeated values link once.
 
+When a package build has a fetched package, an `extern` that a macro makes
+outside the fetched packages may only have `:link-lib` rows, with the plain
+names a fetched package may use. Code of a fetched package can take part in any
+expansion, so the rule also refuses other rows that the package's own macros
+make. Write such an `extern` by hand, or put it in a local library package.
+
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic
 assembler-safe encoder used by the backend, so unsupported symbol characters are
