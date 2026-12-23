@@ -48794,7 +48794,10 @@ entry:
             "expected multi-use AddrOf IR emission to succeed")])))
   ;; Regression: multi-use spilled AddrOf of a 4-word vector where
   ;; frame-slots >= vars must rematerialize cleanly via regalloc's explicit
-  ;; remat set without colliding with vector sub-slots.
+  ;; remat set without colliding with vector sub-slots. A function with a vector
+  ;; takes the SIMD register plan, so values live across calls take the
+  ;; registers here and leave the address none; two of them spill beside the
+  ;; vector.
   (for [abi (iterator.range 0 2)]
     (let
       [ir-fn : ir.CompilerIrFunction
@@ -48802,15 +48805,48 @@ entry:
           (ci.intern "stdlib_crypto_v")
           (ir.compiler-ir-param-seq-empty)
           (ast.AstType.I64)
-          4
+          37
           (irt.blocks
             "entry:
              %0 = vector_load 0, 0 lanes 4 : i64
              %1 = addr_of %0
              store_ptr %1, 10 : i64
-             %2 = load %1 : i64
-             %3 = load %1 : i64
-             return %2")
+             %2 = call main() : i64
+             %3 = call main() : i64
+             %4 = call main() : i64
+             %5 = call main() : i64
+             %6 = call main() : i64
+             %7 = call main() : i64
+             %8 = load %1 : i64
+             %9 = call main() : i64
+             %10 = load %1 : i64
+             %11 = add %8, %10 : i64
+             %12 = add %11, %9 : i64
+             %13 = add %12, %2 : i64
+             %14 = add %13, %3 : i64
+             %15 = add %14, %4 : i64
+             %16 = add %15, %5 : i64
+             %17 = add %16, %6 : i64
+             %18 = add %17, %7 : i64
+             %19 = add %18, %2 : i64
+             %20 = add %19, %3 : i64
+             %21 = add %20, %4 : i64
+             %22 = add %21, %5 : i64
+             %23 = add %22, %6 : i64
+             %24 = add %23, %7 : i64
+             %25 = add %24, %2 : i64
+             %26 = add %25, %3 : i64
+             %27 = add %26, %4 : i64
+             %28 = add %27, %5 : i64
+             %29 = add %28, %6 : i64
+             %30 = add %29, %7 : i64
+             %31 = add %30, %2 : i64
+             %32 = add %31, %3 : i64
+             %33 = add %32, %4 : i64
+             %34 = add %33, %5 : i64
+             %35 = add %34, %6 : i64
+             %36 = add %35, %7 : i64
+             return %36")
           ir.CompilerIrFunctionAbi.Ordinary
           false)]
       [main-fn : ir.CompilerIrFunction
@@ -48852,31 +48888,62 @@ entry:
           (let
             [body : String
               (compiler-backend-asm-function-body asm "_tl_stdlib_crypto_v")]
-            (test.assert-true
+            [slot : i64
               (if (= abi 0)
-                (and
-                  (asm-has? body "    vmovdqu %ymm14, -48(%rsp)\n")
-                  (asm-has? body "    leaq -48(%rsp), %r10\n")
-                  (asm-lacks? body "    movq %r8, -48(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, -40(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, -32(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, -24(%rsp)\n"))
-                ;; Win64: the %ymm14 spill scratch is callee-saved, so the
-                ;; SIMD function saves %xmm14/%xmm15 at the bottom of its
-                ;; frame (#11451) and the vector slot sits above them.
-                (and
+                16
+                208)]
+            [at
+              (lambda ([word : i64]) : String
+                (string.int->string (+ slot (* 8 word))))]
+            (test.assert-true
+              (and
+                (asm-has?
+                  body
+                  (str_cat.str-cat "    vmovdqu %ymm14, " (at 0) "(%rsp)\n")
+                  ;; The first word past the vector holds a spilled value.
+                  (str_cat.str-cat ", " (at 4) "(%rsp)\n"))
+                (=
+                  (backend.compiler-backend-string-count
+                    body
+                    (str_cat.str-cat "    leaq " (at 0) "(%rsp), %r10\n"))
+                  3)
+                (all? [word (iterator.range 0 4)]
+                  (all? [reg
+                    (array
+                      "ax"
+                      "bx"
+                      "cx"
+                      "dx"
+                      "si"
+                      "di"
+                      "bp"
+                      "8"
+                      "9"
+                      "10"
+                      "11"
+                      "12"
+                      "13"
+                      "14"
+                      "15")]
+                    (asm-lacks?
+                      body
+                      (str_cat.str-cat
+                        "    movq %r"
+                        reg
+                        ", "
+                        (at word)
+                        "(%rsp)\n"))))
+                ;; Win64: the %ymm14 spill scratch is callee-saved, so the SIMD
+                ;; function saves %xmm14/%xmm15 at the bottom of its frame
+                ;; (#11451), below the vector.
+                (or
+                  (= abi 0)
                   (asm-has?
                     body
-                    "    movdqu %xmm14, -240(%rbp)\n"
-                    "    movdqu %xmm15, -256(%rbp)\n"
+                    "    movdqu %xmm14, 16(%rsp)\n"
+                    "    movdqu %xmm15, 0(%rsp)\n"
                     "    movdqu 0(%rsp), %xmm15\n"
-                    "    movdqu 16(%rsp), %xmm14\n")
-                  (asm-has? body "    vmovdqu %ymm14, 208(%rsp)\n")
-                  (asm-has? body "    leaq 208(%rsp), %r10\n")
-                  (asm-lacks? body "    movq %r8, 208(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 216(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 224(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 232(%rsp)\n")))
+                    "    movdqu 16(%rsp), %xmm14\n")))
               "spilled AddrOf alongside 4-word vector rematerializes leaq without clobbering vector sub-slots"))]
         [(Err _)
           (test.assert-true
