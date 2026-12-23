@@ -27785,10 +27785,11 @@
       [else false])))
 
 ;; Whether occurrence `id`, if it is a call, gives a value of the caller's own.
-;; Its declared signature decides: an untagged result is one, whatever
-;; references it holds. A result `(in r T)` is one only if `r` is the brand of
-;; an arena among the parameters: then the callee may not return a view as it
-;; (E0208 there). Any other tag may name a view of storage the callee reached.
+;; Its declared signature decides, not the lifetimes the caller fills in: an
+;; untagged result is one, whatever references it holds. A result `(in r T)` is
+;; one only if `r` is the brand of an arena among the parameters: then the
+;; callee may not return a view as it (E0208 there). Any other tag may name a
+;; view of storage the callee reached.
 (define (tc-selected-call-owned?
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
