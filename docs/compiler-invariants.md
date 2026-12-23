@@ -1684,7 +1684,10 @@ holder of its descriptor (`LowerDescriptorHolder`), and the store finds the
 descriptor again in `a`'s current buffer. A branch arm that publishes such a
 place to its join resolves the descriptor first. `&mut` borrows and `replace!`
 capture an array element as a store does (`lower-captured-array-element-address`)
-and resolve its address right after the index.
+and resolve its address right after the index. A slice element is instead selected
+from a copy of the slice taken before the index, which may rebind it
+(`lower-mutable-slice-element-address`); the copy's pointer and length are read
+after the index, so the optimizer drops the copy of a slice that keeps its value.
 
 A by-value memory-class `Struct` or `Enum` parameter arrives as the address of
 the caller's storage, yet SPEC 4.7.2 makes it private callee storage (#7901).

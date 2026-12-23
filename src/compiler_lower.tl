@@ -44774,6 +44774,18 @@
       origin
       later)))
 
+;; The array or slice type an element step selects from: its receiver's own type,
+;; or what a mutable reference receiver refers to.
+(define (lower-store-receiver-container
+  [ctx : tc_core.TcContext]
+  [receiver-ty : ast.AstType]) : ast.AstType
+  (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type
+      ctx
+      (match (lower-resolve-strip-region-borrowed ctx (& receiver-ty))
+        [(ast.AstType.MutRef _ inner) (tc_core.tc-context-type-get ctx inner)]
+        [_ receiver-ty]))))
+
 ;; An element step evaluates its receiver and index now and leaves its bounds
 ;; check pending (`LowerPendingBounds`): the store runs it after the value
 ;; unless a later step reads the element first (SPEC 5.10).
@@ -44790,12 +44802,8 @@
     [(tc_core.ResultTcType.Ok receiver-ty)
       (let
         [container : ast.AstType
-          (match (lower-resolve-strip-region-borrowed scope.ctx (& receiver-ty))
-            [(ast.AstType.MutRef _ inner)
-              (tc_core.tc-context-type-get scope.ctx inner)]
-            [_ receiver-ty])]
-        (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type scope.ctx container))
+          (lower-store-receiver-container scope.ctx receiver-ty)]
+        (match container
           [(ast.AstType.DynArray elem)
             (match (if (and
               (>= later 0)
@@ -45633,17 +45641,58 @@
   [arr-id : i64]
   [index-id : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-capture-array-store-place
-    scope
-    state
-    arr-id
-    index-id
-    origin
-    index-id)
-    [(ResultLowerStorePlace.Ok captured place)
-      (ResultLowerExpr.Ok
-        (lower-store-place-address scope.ctx captured (& place) origin))]
-    [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))
+  (match (lower-expr-result-type-or-check-id scope state arr-id)
+    [(tc_core.ResultTcType.Ok arr-ty)
+      (match (lower-store-receiver-container scope.ctx arr-ty)
+        [(ast.AstType.Slice elem)
+          (lower-mutable-slice-element-address scope state arr-id index-id elem)]
+        [_
+          (match (lower-capture-array-store-place
+            scope
+            state
+            arr-id
+            index-id
+            origin
+            index-id)
+            [(ResultLowerStorePlace.Ok captured place)
+              (ResultLowerExpr.Ok
+                (lower-store-place-address scope.ctx captured (& place) origin))]
+            [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])])]
+    [(tc_core.ResultTcType.Err error)
+      (ResultLowerExpr.Err (lower-err-at-id scope.ctx arr-id error))]))
+
+;; An index that rebinds a slice leaves the element in the slice it selected. The
+;; slice is copied before the index runs, and its data pointer and length are read
+;; from the copy next to the check that uses them. The optimizer removes the copy
+;; of a slice that is not rebound.
+(define (lower-mutable-slice-element-address
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [arr-id : i64]
+  [index-id : i64]
+  [elem : i64]) : ResultLowerExpr
+  (match (try (lower-expr-id scope state arr-id))
+    [(LowerExpr.Expr evaluated value value-ty)
+      (match (try
+        (lower-snapshot-argument scope.ctx evaluated value value-ty true))
+        [(LowerExpr.Expr copied slice slice-ty)
+          (match (try (lower-store-index scope copied index-id index-id))
+            [(LowerExpr.Expr indexed idx idx-ty)
+              (let
+                [elem-ty : ast.AstType
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-context-type-get scope.ctx elem))]
+                (match (lower-slice-element-addr
+                  scope.ctx
+                  indexed
+                  slice
+                  slice-ty
+                  idx
+                  idx-ty
+                  (& elem-ty))
+                  [(LowerExpr.Expr addressed address _)
+                    (ResultLowerExpr.Ok
+                      (LowerExpr.Expr addressed address elem-ty))]))])])]))
 
 (define (lower-mutable-place-address
   [scope : LowerExprScope]
