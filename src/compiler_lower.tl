@@ -52255,6 +52255,10 @@
   [spmd-index : (& str)]
   [scrut-lanes : i64]
   [lane-locals : (&mut lower_i64_i64_map.Map)]) : unit
+  (match (& pattern)
+    [(or (Array _) (Slice _ _))
+      (lower_i64_i64_map.insert-ref! lane-locals lower-spmd-elements 0)]
+    [_ unit])
   (match pattern
     [(or (Var name _) (Binding name))
       (when
@@ -53543,16 +53547,20 @@
 
 ;; Marks a scalar the body binds that is the same in every lane; `lower-spmd-any`
 ;; marks one that may not be. Marks join by `or`, and array variables are smaller.
-;; Bits below 128 tell what an expression reads or does: 1 a callee without a body, 2 a
-;; global, 4 a field, box or form the walk does not name, 8 a store to a shared array,
-;; 16 a varying local or a call, which another lane cannot evaluate again, 64 observes
-;; the gang.
+;; Bits below 128 tell what an expression reads or does: 2 a global, 4 a field, box or
+;; reference, 8 a store to a shared array or a read of one that is not an `array-ref`,
+;; 16 a varying local or a call, which another lane cannot evaluate again, 32 an array
+;; element, 64 observes the gang. A form or callee the walk does not know has all of 47.
 (define lower-spmd-uniform : i64
   4611686018427387904)
 
 ;; The name that B binds in an arm that only some lanes run.
 (define lower-spmd-arm : i64
   -2)
+
+;; The name that B binds in an arm whose pattern reads elements of an array.
+(define lower-spmd-elements : i64
+  -3)
 
 (defenum LowerSpmdAccessConflict
   (No)
@@ -53638,17 +53646,20 @@
     [budget : i64 lower-snapshot-scan-budget]
     (match (& u)
       [(or (Literal _) (Var _) (Unary _ _) (Binary _ _ _) (Cast _ _) (Ann _ _)
-           (ArrayRef _ _) (ArraySet _ _ _) (SpmdProgramIndex) (SpmdProgramCount)
+           (ArraySet _ _ _) (SpmdProgramIndex) (SpmdProgramCount)
            (SpmdBroadcast _ _) (SpmdShuffle _ _) (Let _) (Match _) (If _ _ _)
-           (While _ _) (Begin _) (Unsafe _) (Set _ _) (Call _ _) (Borrow _ _ _)
-           (Tuple _) (TupleRef _ _) (Array _) (FixedMakeArray _ _)
-           (StringRef _ _) (Foreach _) (SpmdReduce _) (SpmdScan _)
-           (SpmdCompact _))
+           (While _ _) (Begin _) (Set _ _) (Call _ _) (Borrow _ _ _) (Tuple _)
+           (Array _) (FixedMakeArray _ _) (StringRef _ _) (Foreach _)
+           (SpmdReduce _) (SpmdScan _) (SpmdCompact _) (Comptime _)
+           (WithRegion _ _) (Box _) (Return _) (Try _) (Break) (Continue))
         unit]
-      [(or (StructGet _ _) (BoxGet _)) (set! reads 4)]
+      [(ArrayRef _ _) (set! reads 32)]
+      [(or (StructGet _ _) (TupleRef _ _) (BoxGet _)) (set! reads 4)]
+      [(or (BoxTake _) (PtrRead _)) (set! reads 39)]
+      [(Unsafe _) (set! reads 8)]
       [_
-        (set! reads 4)
-        (set! log.changes (bit-or log.changes 4))
+        (set! reads 47)
+        (set! log.changes 47)
         (set! log.one-gang id)])
     (match (& u)
       [(Let let-box)
@@ -53696,6 +53707,9 @@
                     (when
                       (and (> arms.len 1) (>= mark lower-spmd-any))
                       (lower_i64_i64_map.insert-ref! (&mut ab) lower-spmd-arm 0))
+                    (when
+                      (lower_i64_i64_map.contains? (& ab) lower-spmd-elements)
+                      (set! reads (bit-or reads 8)))
                     (set!
                       reads
                       (bit-or
@@ -53738,7 +53752,7 @@
           (set!
             reads
             (bit-or
-              (lower-spmd-log-accesses! s idx b arr-box log)
+              (bit-or reads (lower-spmd-log-accesses! s idx b arr-box log))
               (lower-spmd-log-accesses! s idx b idx-box log)))
           (match (& u)
             [(ArraySet _ _ value)
@@ -53879,6 +53893,18 @@
         (set!
           reads
           (bit-or reads (lower-spmd-log-call! s idx b id func args log)))]
+      ;; Comparing arrays reads all their elements. The body's own names have no type here.
+      [(Binary (or (Eq) (Ne)) _ right)
+        (when
+          (match (lower-query-with-visible-lifetimes
+            (lower-spmd-scope-type-env s)
+            (tc_core.tc-expr
+              ctx
+              (lower-spmd-scope-type-env s)
+              (& (lower-context-expr-get ctx right))))
+            [(Ok ty) (lower-type-contains-inline-aggregate? ctx ty)]
+            [(Err _) (and (< reads lower-spmd-any) (!= (bit-and reads 38) 0))])
+          (set! reads (bit-or reads 8)))]
       ;; A nested loop has gangs of its own.
       [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _))
         (set! reads (bit-and reads -65))]
@@ -53932,15 +53958,17 @@
           (& (lower-id-set-empty))
           (& (lower-context-expr-get ctx func)))
         (Err ""))]
-    [length? : bool
+    [pure? : bool
       (match (& name)
         [(Ok text symbol)
-          (and
-            (cbi.compiler-builtin-lower-array-length-id?
-              (ci.intern (string.copy text)))
-            (not
-              (lower-spmd-helper-symbol-callable?
-                (tc_core.tc-callee-symbol-handle ctx symbol))))]
+          (or
+            (tc_core.tc-constructor-name-id? ctx symbol)
+            (and
+              (cbi.compiler-builtin-lower-array-length-id?
+                (ci.intern (string.copy text)))
+              (not
+                (lower-spmd-helper-symbol-callable?
+                  (tc_core.tc-callee-symbol-handle ctx symbol)))))]
         [(Err _) false])]
     [helper
       (lower-spmd-inline-helper-lookup-resolved
@@ -53949,8 +53977,8 @@
         fn-state
         func
         name)]
-    [marks : i64 18]
-    (when length? (return 0))
+    [marks : i64 50]
+    (when pure? (return 0))
     (when (< call 0) (set! log.call id))
     (for [i (iterator.range 0 args.len)]
       (let
@@ -53994,10 +54022,10 @@
       [(Ok (Scalar)) unit]
       [(Ok (Imported _ _ _ _ _))
         (set! log.imported true)
-        (set! log.changes 15)]
+        (set! log.changes 47)]
       [_
-        (set! marks 21)
-        (set! log.changes (bit-or log.changes 5))
+        (set! marks 63)
+        (set! log.changes 47)
         (set! log.one-gang id)])
     (set! log.call call)
     marks))
@@ -54034,7 +54062,7 @@
         (&mut log))]
     ;; A cross-lane form reads what the body changes: only a gang has the right order.
     (when
-      (!= (bit-and (bit-and log.used log.changes) 15) 0)
+      (!= (bit-and (bit-and log.used log.changes) 47) 0)
       (set! marks 64)
       (set! log.one-gang expr-id))
     (when
@@ -65757,7 +65785,7 @@
     ctx
     id
     "lower: this SPMD loop has no gang plan, and its lane identity or cross-lane form needs one here"
-    "store the value in an array in one loop, then broadcast or shuffle its elements in the next; for the value a global has before the loop, read it into a `let` there"))
+    "store the value in an array in one loop, then broadcast or shuffle its elements in the next; for a value from before the loop, read it into a `let` there"))
 
 (define (lower-spmd-shape-diagnostic
   [ctx : tc_core.TcContext]

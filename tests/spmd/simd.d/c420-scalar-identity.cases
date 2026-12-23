@@ -455,6 +455,253 @@ file c420_match_arm.tl
 (define (main) : i64
   (let [a (make-array i64 8)] [d (make-array i64 8)] (f (&mut d) (& a) 8) (array-ref d 1)))
 end-file
+file c420_effect_replace.tl
+(define g : i64 0)
+(define (up! [x : i64]) : unit (begin (replace! g (+ g x)) unit))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast g 0))
+      (up! 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_reference.tl
+(define g : i64 0)
+(define (inc! [r : (&mut i64)]) : unit (set! (deref r) (+ (deref r) 1)))
+(define (up! [x : i64]) : unit (inc! (&mut g)))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast g 0))
+      (up! 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_element.tl
+(define (inc! [r : (&mut i64)]) : unit (set! (deref r) (+ (deref r) 1)))
+(define (f [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast (array-ref d 0) 0))
+      (inc! (&mut (array-ref d 0))))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [d (make-array i64 4)]
+    (f (&mut a) (&mut d) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_callback.tl
+(define g : i64 0)
+(define (up! [x : i64]) : unit (set! g (+ g x)))
+(define (call [k : (-> i64 unit)] [x : i64]) : unit (k x))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast g 0))
+      (call up! 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_cleanup.tl
+(define g : i64 0)
+(define (up! [x : i64]) : unit (set! g (+ g x)))
+(define (scope [x : i64]) : unit (with ([o x up!]) unit))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast g 0))
+      (scope 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_field.tl
+(defstruct P (x i64) (y i64))
+(define (f [a : (&mut (Slice i64))] [p : (&mut P)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast p.x 0))
+      (set! p.x (+ p.x 1)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [p (P 0 0)]
+    (f (&mut a) (&mut p) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_tuple.tl
+(define (f [a : (&mut (Slice i64))] [t : (&mut (Tuple i64 i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast (tuple-ref t 0) 0))
+      (set! (tuple-ref t 0) (+ (tuple-ref t 0) 1)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [t (tuple (ann 0 : i64) (ann 0 : i64))]
+    (f (&mut a) (&mut t) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_pointer.tl
+(define g : i64 0)
+(define (up! [x : i64]) : unit
+  (unsafe (ptr-write! (ptr-addr-of g) (+ g x))))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin
+      (set! (array-ref a i) (spmd-broadcast g 0))
+      (up! 1))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_match_array.tl
+(define t : (Array i64 16) (make-array i64 16))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref t i) (+ 1 (spmd-broadcast (match t [(array x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) x]) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref t 1)))
+end-file
+file c420_effect_equal_arrays.tl
+(define t : (Array i64 16) (make-array i64 16))
+(define u : (Array i64 16) (make-array i64 16))
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref t i) (+ 1 (spmd-broadcast (if (= t u) (ann 1 : i64) (ann 0 : i64)) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref t 1)))
+end-file
+file c420_effect_raw_read.tl
+(define t : (Array i64 16) (make-array i64 16))
+(define (f [a : (&mut (Slice i64))] [p : (MutPtr i64)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref t i) (+ 1 (spmd-broadcast (unsafe (ptr-read p)) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) (unsafe (ptr-addr-of (array-ref t 0))) 16)
+    (array-ref t 1)))
+end-file
+file c420_effect_borrow_before.tl
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (let [r (& (array-ref a 0))]
+    (foreach ([i : i64 0 n])
+      (set! (array-ref a i) (+ 1 (spmd-broadcast (deref r) 0))))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_borrow_parameter.tl
+(define (f [a : (&mut (Slice i64))] [r : (& i64)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ 1 (spmd-broadcast (deref r) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) (& (array-ref a 0)) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_borrow_body.tl
+(define (f [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [r (& (array-ref a 0))]
+      (set! (array-ref a i) (+ 1 (spmd-broadcast (deref r) 0))))))
+(define (main) : i64
+  (let [a (make-array i64 16)]
+    (f (&mut a) 16)
+    (array-ref a 1)))
+end-file
+file c420_effect_reads.tl
+(defstruct P (x i64) (y i64))
+(defenum E (E1 i64) (E2))
+(define (rd [r : (& i64)]) : i64 (+ (deref r) 1))
+(define (px [p : P]) : i64 p.x)
+(define (all [a : (& (Slice i64))]) : i64
+  (let [k : i64 1]
+    (while (< k 16)
+      (when (!= (array-ref a k) (array-ref a 0)) (return 100))
+      (set! k (+ k 1)))
+    (array-ref a 0)))
+(define (read_deref [a : (&mut (Slice i64))] [r : (& i64)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (deref r) 0))))
+(define (read_deref_helper [a : (&mut (Slice i64))] [r : (& i64)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (rd r) 0))))
+(define (read_field_deref [a : (&mut (Slice i64))] [p : (& P)] [r : (& i64)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (+ (spmd-broadcast p.x 0) (deref r)))))
+(define (read_struct_argument [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (px (P q 1)) 0))))
+(define (read_struct_local [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [t (P q 1)] (set! (array-ref a i) (spmd-broadcast t.x 0)))))
+(define (read_enum_match [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (match (E1 q) [(E1 x) x] [(E2) 0]) 0))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [p (P 3 4)] [z : i64 6] [s : i64 0]
+    (read_deref (&mut a) (& z) 16)
+    (set! s (+ s (all (& a))))
+    (read_deref_helper (&mut a) (& z) 16)
+    (set! s (+ s (all (& a))))
+    (read_field_deref (&mut a) (& p) (& z) 16)
+    (set! s (+ s (all (& a))))
+    (read_struct_argument (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (read_struct_local (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (read_enum_match (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    s))
+end-file
+file c420_effect_forms.tl
+(defstruct P (x i64) (y i64))
+(defenum R (OkR i64) (ErrR i64))
+(define (mk [x : i64]) : R (if (> x 0) (OkR x) (ErrR x)))
+(define (early [x : i64]) : i64 (begin (when (> x 3) (return 8)) x))
+(define (stop [x : i64]) : i64
+  (let [z : i64 0]
+    (while (< z 9) (set! z (+ z 1)) (when (= z 2) (continue)) (when (= z x) (break)))
+    z))
+(define (tried [x : i64]) : R (OkR (+ (try (mk x)) 1)))
+(define (all [a : (& (Slice i64))]) : i64
+  (let [k : i64 1]
+    (while (< k 16)
+      (when (!= (array-ref a k) (array-ref a 0)) (return 100))
+      (set! k (+ k 1)))
+    (array-ref a 0)))
+(define (form_return [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (early q) 0))))
+(define (form_while [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (stop q) 0))))
+(define (form_try [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (match (tried q) [(OkR v) v] [(ErrR v) 0]) 0))))
+(define (form_box [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (deref (box q)) 0))))
+(define (form_arena [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (with-arena scope (+ q 4)) 0))))
+(define (form_comptime [a : (&mut (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (comptime (+ 1 2)) 0))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [p (P 3 4)] [z : i64 6] [s : i64 0]
+    (form_return (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (form_while (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (form_try (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (form_box (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (form_arena (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    (form_comptime (&mut a) 5 16)
+    (set! s (+ s (all (& a))))
+    s))
+end-file
 
 case c420-identity-count-i32
 source {{work}}/c420_count_i32.tl
@@ -787,4 +1034,187 @@ mode sse2 avx2 avx512
 do compile
 exit 1
 in stderr
-contains for the value a global has before the loop, read it into a `let` there
+contains for a value from before the loop, read it into a `let` there
+
+# What the body can change without a `set!` of a name: through `replace!`, a reference, a
+# function parameter, a `with` cleanup, a place or a pointer. One lane at a time the second
+# index sees the change of the first. No gang plan covers these, so SIMD modes reject them.
+case c420-effect-replace-scalar
+source {{work}}/c420_effect_replace.tl
+mode scalar
+exit 1
+
+case c420-effect-replace-reject
+source {{work}}/c420_effect_replace.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-reference-scalar
+source {{work}}/c420_effect_reference.tl
+mode scalar
+exit 1
+
+case c420-effect-reference-reject
+source {{work}}/c420_effect_reference.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-element-scalar
+source {{work}}/c420_effect_element.tl
+mode scalar
+exit 1
+
+case c420-effect-element-reject
+source {{work}}/c420_effect_element.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-callback-scalar
+source {{work}}/c420_effect_callback.tl
+mode scalar
+exit 1
+
+case c420-effect-callback-reject
+source {{work}}/c420_effect_callback.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-cleanup-scalar
+source {{work}}/c420_effect_cleanup.tl
+mode scalar
+exit 1
+
+case c420-effect-cleanup-reject
+source {{work}}/c420_effect_cleanup.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-field-scalar
+source {{work}}/c420_effect_field.tl
+mode scalar
+exit 1
+
+case c420-effect-field-reject
+source {{work}}/c420_effect_field.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-tuple-scalar
+source {{work}}/c420_effect_tuple.tl
+mode scalar
+exit 1
+
+case c420-effect-tuple-reject
+source {{work}}/c420_effect_tuple.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-pointer-scalar
+source {{work}}/c420_effect_pointer.tl
+mode scalar
+exit 1
+
+case c420-effect-pointer-reject
+source {{work}}/c420_effect_pointer.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+# A pattern, `=` and a raw pointer read elements of the stored array without `array-ref`.
+case c420-effect-match-array-scalar
+source {{work}}/c420_effect_match_array.tl
+mode scalar
+exit 2
+
+case c420-effect-match-array-reject
+source {{work}}/c420_effect_match_array.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-equal-arrays-scalar
+source {{work}}/c420_effect_equal_arrays.tl
+mode scalar
+exit 1
+
+case c420-effect-equal-arrays-reject
+source {{work}}/c420_effect_equal_arrays.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+case c420-effect-raw-read-scalar
+source {{work}}/c420_effect_raw_read.tl
+mode scalar
+exit 2
+
+case c420-effect-raw-read-reject
+source {{work}}/c420_effect_raw_read.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+# A reference cannot read the stored array beside the store: the borrow checker stops one
+# made before the loop or passed in, and the lowering one made in the body.
+case c420-effect-borrow-before
+source {{work}}/c420_effect_borrow_before.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0207]: typecheck: cannot assign to borrowed place `a`
+
+case c420-effect-borrow-parameter
+source {{work}}/c420_effect_borrow_parameter.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0207]: typecheck: cannot mutably borrow borrowed place `a`
+
+case c420-effect-borrow-body
+source {{work}}/c420_effect_borrow_body.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+
+# Reads through a reference and constructors change nothing: 6 + 7 + 9 + 5 + 5 + 5.
+case c420-effect-reads
+source {{work}}/c420_effect_reads.tl
+exit 37
+
+# Nor do these forms in a value: 8 + 5 + 6 + 5 + 9 + 3.
+case c420-effect-forms
+source {{work}}/c420_effect_forms.tl
+exit 36
