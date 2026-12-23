@@ -16,6 +16,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive)
 (import linker_script_subset as script)
+(import linker_explain as explain)
 (import linker_static_graph as graph)
 (import native_link_manifest_types as native)
 (import stdlib.hashmap)
@@ -392,12 +393,17 @@
     [file : (& f InputFile)
       (& (array-ref files (/ origin select.member-scale)))]
     [member : i64 (- (% origin select.member-scale) 1)]
+    ;; A duplicate symbol names both inputs from the ledger.
+    [path : i64 (explain.file! (&mut g.explain) (& file.path))]
     (if (< member 0)
-      (input.add-object!
+      (input.add-input!
         g
         groups
         (& file.contents.slots)
-        (!= origin (* debug-input select.member-scale)))
+        (!= origin (* debug-input select.member-scale))
+        path
+        -1
+        "")
       (let
         ;; `text` aliases `file.contents`, which outlives it.
         [text : String
@@ -408,7 +414,14 @@
             (& text)
             (array-ref file.member-starts member)
             (array-ref file.member-sizes member))]
-        (input.add-object! g groups (& raw) true)))))
+        (input.add-input!
+          g
+          groups
+          (& raw)
+          true
+          path
+          member
+          (& (array-ref file.member-names member)))))))
 
 ;; The input `origin` names: its path, and an archive member's name.
 (define (origin-name [files : (& f (__tl_dyn-array InputFile))] [origin : i64]) : String

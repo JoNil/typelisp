@@ -170,18 +170,6 @@
   (:cold) : process.ProcessStringList
   (process.args-append args (process.args-single (string.copy value))))
 
-(define (source-tool-args-concat
-  [left : (& left process.ProcessStringList)]
-  [right : (& right process.ProcessStringList)])
-  (:cold) : process.ProcessStringList
-  (let
-    [ln : i64 (process.args-count left)]
-    [rn : i64 (process.args-count right)]
-    [slots : (__tl_dyn-array String) (__tl_make-array String (+ ln rn))]
-    (process.args-copy-into (&mut slots) left 0)
-    (process.args-copy-into (&mut slots) right ln)
-    (process.ProcessStringList slots)))
-
 (define (source-tool-command6
   [executable : String]
   [a : String]
@@ -240,32 +228,14 @@
     (nlf.NativeLinkOrigin.Undeclared)
     ""))
 
-(define (source-tool-link-inputs-libs [inputs : (& SourceToolNativeLink)])
-  (:cold) : process.ProcessStringList
-  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.Library)))
-
-(define (source-tool-link-inputs-search-dirs
+;; The declared inputs as the linker takes them (native_link_lower.link-rows).
+(define (source-tool-link-rows
+  [target : be_state.CompilerBackendTarget]
   [inputs : (& SourceToolNativeLink)])
-  (:cold) : process.ProcessStringList
-  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.SearchPath)))
-
-(define (source-tool-link-inputs-raw-args [inputs : (& SourceToolNativeLink)])
-  (:cold) : process.ProcessStringList
-  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.RawArg)))
-
-;; Package dependency static archives, in link order. They follow the raw
-;; arguments; on Linux they, the libraries and the raw arguments form one
-;; linker group, so an archive may need a library named before it and two
-;; archives may reference each other.
-(define (source-tool-link-inputs-archives [inputs : (& SourceToolNativeLink)])
-  (:cold) : process.ProcessStringList
-  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.Archive)))
-
-;; Declared Windows compiled `.res` resource files (absolute/resolved paths).
-(define (source-tool-link-inputs-windows-resources
-  [inputs : (& SourceToolNativeLink)])
-  (:cold) : process.ProcessStringList
-  (nlf.native-link-values (& inputs.facts) (nlf.NativeLinkKind.WindowsResource)))
+  (:cold) : native_lower.ResultRows
+  (native_lower.link-rows
+    (& inputs.facts)
+    (be_facts.compiler-backend-target-windows? target)))
 
 (define (source-tool-link-inputs-add
   [inputs : SourceToolNativeLink]
@@ -1063,8 +1033,7 @@
   (:cold) : String
   (let
     [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& inputs.facts))]
-    [dirs : process.ProcessStringList
-      (source-tool-link-inputs-search-dirs inputs)]
+    [dirs : cli_svec.Vec (nlf.native-link-search-paths (& inputs.facts))]
     [n : i64 (string.string-length stderr)]
     [line-start : i64 0]
     [out : String ""]
@@ -1101,15 +1070,10 @@
           (if named
             (let
               [searched : String ""]
-              (for [dir-index (iterator.range 0 (process.args-count (& dirs)))]
+              (for [dir (& dirs)]
                 (set!
                   searched
-                  (str_cat.str-cat
-                    searched
-                    " "
-                    (let
-                      [dir : String (process.args-ref (& dirs) dir-index)]
-                      (source-tool-quote (& dir))))))
+                  (str_cat.str-cat searched " " (source-tool-quote dir))))
               (set!
                 out
                 (str_cat.str-cat
@@ -1371,48 +1335,39 @@
       (process.command-with-env-list command rows)
       unsets)))
 
-;; Map every entry of `items` to `prefix` + entry + `suffix`, preserving argv
-;; order.
-(define (source-tool-decorated-args
-  [items : (& items process.ProcessStringList)]
-  [prefix : String]
-  [suffix : String]
-  [index : i64])
-  (:cold) : process.ProcessStringList
-  (if (>= index (process.args-count items))
-    (process.args-empty)
-    (process.args-cons
-      (str_cat.str-cat (& prefix) (process.args-ref items index) (& suffix))
-      (source-tool-decorated-args items prefix suffix (+ index 1)))))
-
-;; The GNU driver arguments of the native inputs, as `typelisp metadata`
-;; reports them for an external link.
-(define (source-tool-link-inputs-linux-args [inputs : (& SourceToolNativeLink)])
+;; The linker arguments of `rows`, in their order: link.exe's, or the GNU
+;; driver's as `typelisp metadata` reports them. A GNU link with archives is
+;; one group; `link.exe` resolves a symbol from any library on its command line.
+(define (source-tool-link-args
+  [windows? : bool]
+  [rows : (& nlf.NativeLinkFacts)])
   (:cold) : process.ProcessStringList
   (let
-    [archives : process.ProcessStringList
-      (source-tool-link-inputs-archives inputs)]
-    [grouped? : bool (> (process.args-count (& archives)) 0)]
-    [raw-archives : process.ProcessStringList
-      (source-tool-args-concat
-        (& (source-tool-link-inputs-raw-args inputs))
-        (& archives))]
-    [libs : process.ProcessStringList (source-tool-link-inputs-libs inputs)]
-    [dirs : process.ProcessStringList
-      (source-tool-link-inputs-search-dirs inputs)]
-    [inputs-in-order : process.ProcessStringList
-      (process.args-append
-        (source-tool-decorated-args (& libs) "-l" "" 0)
-        raw-archives)]
-    (process.args-append
-      (source-tool-decorated-args (& dirs) "-L" "" 0)
-      (if grouped?
-        (process.args-cons
-          "-Wl,--start-group"
-          (process.args-append
-            inputs-in-order
-            (process.args-single "-Wl,--end-group")))
-        inputs-in-order))))
+    [out : cli_svec.Vec (cli_svec.new)]
+    [group? : bool
+      (and
+        (not windows?)
+        (nlf.native-link-has? rows (nlf.NativeLinkKind.Archive)))]
+    (when group? (cli_svec.push-ref! (&mut out) "-Wl,--start-group"))
+    (for [row (& rows.rows)]
+      (let
+        [value : String (string.copy (& row.value))]
+        (cli_svec.push-ref!
+          (&mut out)
+          (match (& row.kind)
+            [(Library)
+              (if windows?
+                (str_cat.str-cat value ".lib")
+                (str_cat.str-cat "-l" value))]
+            [(SearchPath)
+              (str_cat.str-cat
+                (if windows?
+                  "/LIBPATH:"
+                  "-L")
+                value)]
+            [_ value]))))
+    (when group? (cli_svec.push-ref! (&mut out) "-Wl,--end-group"))
+    (process.args-from-string-vec (& out))))
 
 ;; The freestanding host link is a validated external_link_plan (#7422) with
 ;; exact environment. With `verify?` its tool is sealed and its inputs
@@ -1469,27 +1424,6 @@
     "/STACK:"
     (string.int->string runtime_bindings.windows-stack-reserve)))
 
-;; `link.exe` resolves a symbol from any library on the command line, so the
-;; archives need no group.
-(define (source-tool-link-inputs-windows-args
-  [inputs : (& SourceToolNativeLink)])
-  (:cold) : process.ProcessStringList
-  (let
-    [tail : process.ProcessStringList
-      (source-tool-args-concat
-        (& (source-tool-link-inputs-archives inputs))
-        (& (source-tool-link-inputs-windows-resources inputs)))]
-    [libs : process.ProcessStringList (source-tool-link-inputs-libs inputs)]
-    [dirs : process.ProcessStringList
-      (source-tool-link-inputs-search-dirs inputs)]
-    (process.args-append
-      (source-tool-decorated-args (& dirs) "/LIBPATH:" "" 0)
-      (process.args-append
-        (source-tool-decorated-args (& libs) "" ".lib" 0)
-        (source-tool-args-concat
-          (& (source-tool-link-inputs-raw-args inputs))
-          (& tail))))))
-
 ;; A Windows debug image and its PDB share a directory and a stem.
 (define (source-tool-pdb-path [bin-path : (& str)])
   (:cold) : String
@@ -1505,6 +1439,7 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : (& SourceToolNativeLink)]
+  [rows : (& nlf.NativeLinkFacts)]
   [debug? : bool]
   [pdb-name : String])
   (:cold) : process.ProcessStringList
@@ -1530,7 +1465,7 @@
                 (process.args-cons
                   (source-tool-windows-stack-reserve-arg)
                   (process.args-append
-                    (source-tool-link-inputs-windows-args link-inputs)
+                    (source-tool-link-args true rows)
                     (source-tool-windows-link-libs))))))))]
     [args : process.ProcessStringList
       (process.args-cons
@@ -1572,6 +1507,7 @@
         obj-path
         bin-path
         link-inputs
+        (& (try (source-tool-link-rows (Windows) link-inputs)))
         debug?
         pdb-name)]
     (match (& tools.selection)
@@ -1742,128 +1678,105 @@
                 (byte_buf.bytes-length bytes)))]
           (source-tool-assemble-text target (& asm-path) obj-path (& asm)))])))
 
-(define (source-tool-package-archive?
-  [inputs : (& SourceToolNativeLink)]
-  [archive : (& str)]) : bool
-  (let
-    [declared : nlf.NativeLinkFacts (nlf.native-link-declared (& inputs.facts))]
-    (for [i (iterator.range 0 (nlf.native-link-facts-len (& declared)))]
-      (let
-        [fact (nlf.native-link-facts-ref (& declared) i)]
-        (when
-          (and
-            (nlf.native-link-kind? fact (& (nlf.NativeLinkKind.Archive)))
-            (string.eq (& fact.value) archive))
-          (return true))))
-    false))
-
 (define (source-tool-static-elf?
   [target : be_state.CompilerBackendTarget]
   [inputs : (& SourceToolNativeLink)]
-  [archives : (& process.ProcessStringList)])
+  [archives : (& nlf.NativeLinkFacts)])
   (:cold) : bool
   (and
     (match target
       [(Linux) true]
       [(Windows) false])
     (not (source-tool-linux-crt-entry? target inputs))
-    (let
-      [count : i64 (process.args-count archives)]
-      (or
-        (= count 0)
-        (and
-          (= count 1)
-          (let
-            [archive : String (process.args-ref archives 0)]
-            [hydrated : String
-              (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
-            (or
-              (and
-                (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
-                (string.eq (& archive) (& hydrated)))
-              ;; Cross-host ELF linking can consume one package graph archive.
-              ;; The ELF linker admits a single indexed GNU archive.
-              (and
-                (fs.windows?)
-                (source-tool-package-archive? inputs (& archive))))))))))
+    (or
+      (= (nlf.native-link-facts-len archives) 0)
+      (and
+        (= (nlf.native-link-facts-len archives) 1)
+        (or
+          (and
+            (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+            (string.eq
+              (& (array-ref archives.rows.slots 0).value)
+              (&
+                (compiler_driver_core.compiler-driver-last-hydrated-archive-path))))
+          ;; Cross-host ELF linking can consume one package graph archive.
+          ;; The ELF linker admits a single indexed GNU archive.
+          (and
+            (fs.windows?)
+            (match (& (array-ref archives.rows.slots 0).origin)
+              [(DependencyArchive _ _) true]
+              [_ false])))))))
 
 ;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
 ;; the first search directory that holds it, as link.exe resolves `name.lib`
 ;; before /LIBPATH; "" when none does.
-(define (source-tool-pe-library-path
-  [dirs : (& process.ProcessStringList)]
-  [name : (& str)]) : String
+(define (source-tool-pe-library-path [dirs : (& cli_svec.Vec)] [name : (& str)]) : String
   (let
     [file : String (str_cat.str-cat (string.copy name) ".lib")]
-    (for [i (iterator.range -1 (process.args-count dirs))]
+    (for [i (iterator.range -1 (cli_svec.len dirs))]
       (let
         [path : String
           (if (< i 0)
             (string.copy (& file))
-            (fs.path-join (& (process.args-ref dirs i)) (& file)))]
+            (fs.path-join (& (cli_svec.get dirs i "")) (& file)))]
         (match (fs.try-file-kind (& path))
           [(OkFsFileKind kind)
             (when (fs.file-kind-regular? kind) (return path))]
           [_ unit])))
     ""))
 
-;; What the internal PE linker takes, and why the host linker links instead, or
-;; "".
+;; What the internal PE linker takes, whether a user's native library is among
+;; the archives, and why the host linker links instead, or "".
 (defstruct SourceToolPeInputs
   (archives process.ProcessStringList)
-  (library-count i64)
+  (native bool)
+  (resources process.ProcessStringList)
   (reason String))
 
-(define (source-tool-pe-raw-reason [inputs : (& SourceToolNativeLink)]) : String
-  (let
-    [raw : process.ProcessStringList (source-tool-link-inputs-raw-args inputs)]
-    (if (> (process.args-count (& raw)) 0)
-      (str_cat.str-cat "native linker argument: " (process.args-ref (& raw) 0))
-      "")))
-
 ;; When every native library is a COFF archive in a search directory, the
-;; internal PE linker reads them ahead of the package archives, in link.exe
-;; command order. Otherwise they keep the host linker. Input in those archives
-;; that the internal linker does not take returns NeedsHost, so a link that the
-;; host linker completes still completes.
-(define (source-tool-pe-inputs [inputs : (& SourceToolNativeLink)])
+;; internal PE linker reads them and the package archives in link order.
+;; Otherwise they keep the host linker. Input in a native library that the
+;; internal linker does not take returns NeedsHost, so a link that the host
+;; linker completes still completes.
+(define (source-tool-pe-inputs [rows : (& nlf.NativeLinkFacts)])
   (:cold) : SourceToolPeInputs
   (let
-    [libs : process.ProcessStringList (source-tool-link-inputs-libs inputs)]
-    [dirs : process.ProcessStringList
-      (source-tool-link-inputs-search-dirs inputs)]
-    [archives : process.ProcessStringList
-      (source-tool-link-inputs-archives inputs)]
-    [found : process.ProcessStringList (process.args-empty)]
+    [dirs : cli_svec.Vec (nlf.native-link-search-paths rows)]
+    [archives : cli_svec.Vec (cli_svec.new)]
+    [resources : cli_svec.Vec (cli_svec.new)]
+    [reason : String ""]
+    [host : String ""]
     (when
-      (= (process.args-count (& libs)) 0)
-      (return
-        (SourceToolPeInputs
-          archives
-          0
-          (if (> (process.args-count (& dirs)) 0)
-            (str_cat.str-cat
-              "native search directory: "
-              (process.args-ref (& dirs) 0))
-            (source-tool-pe-raw-reason inputs)))))
-    (for [i (iterator.range 0 (process.args-count (& libs)))]
+      (and
+        (> (cli_svec.len (& dirs)) 0)
+        (not (nlf.native-link-has? rows (nlf.NativeLinkKind.Library))))
+      (set!
+        reason
+        (str_cat.str-cat
+          "native search directory: "
+          (cli_svec.get (& dirs) 0 ""))))
+    (for [row (& rows.rows)]
       (let
-        [path : String
-          (source-tool-pe-library-path
-            (& dirs)
-            (& (process.args-ref (& libs) i)))]
-        (when
-          (string.eq (& path) "")
-          (return
-            (SourceToolPeInputs
-              archives
-              (process.args-count (& libs))
-              (str_cat.str-cat "native library: " (process.args-ref (& libs) 0)))))
-        (set! found (process.args-append found (process.args-single path)))))
+        [value : String (string.copy (& row.value))]
+        (set! host "")
+        (match (& row.kind)
+          [(Library)
+            (let
+              [path : String (source-tool-pe-library-path (& dirs) (& value))]
+              (if (string.eq (& path) "")
+                (set! host (str_cat.str-cat "native library: " value))
+                (cli_svec.push-ref! (&mut archives) path)))]
+          [(Archive) (cli_svec.push-ref! (&mut archives) value)]
+          [(WindowsResource) (cli_svec.push-ref! (&mut resources) value)]
+          [(RawArg)
+            (set! host (str_cat.str-cat "native linker argument: " value))]
+          [_ unit])
+        (when (string.eq (& reason) "") (set! reason host))))
     (SourceToolPeInputs
-      (process.args-append found archives)
-      (process.args-count (& libs))
-      (source-tool-pe-raw-reason inputs))))
+      (process.args-from-string-vec (& archives))
+      (nlf.native-link-has? rows (nlf.NativeLinkKind.Library))
+      (process.args-from-string-vec (& resources))
+      reason)))
 
 ;; Write the PDB, then its image, and compare both read-backs with the
 ;; linked bytes. A failure removes only the files this call created.
@@ -1895,9 +1808,12 @@
   [inputs : (& SourceToolNativeLink)]) : bool
   (and
     (be_facts.compiler-backend-target-windows? target)
-    (let
-      [native : SourceToolPeInputs (source-tool-pe-inputs inputs)]
-      (string.eq (& native.reason) ""))))
+    (match (source-tool-link-rows target inputs)
+      [(Ok rows)
+        (let
+          [native : SourceToolPeInputs (source-tool-pe-inputs (& rows))]
+          (string.eq (& native.reason) ""))]
+      [(Err _) false])))
 
 ;; `--link-explain`: the internal link's explanation, or why the host linker
 ;; links instead. A host route overwrites what an abandoned internal link
@@ -2035,16 +1951,13 @@
       (match (native_dynamic.link-inputs
         (& sealed)
         debug?
-        (& (source-tool-link-inputs-libs inputs))
-        (& (source-tool-link-inputs-search-dirs inputs))
+        (& (try (source-tool-link-rows target inputs)))
         (&
           (match (native_tools.inherited-value
             (& tools.inherited-env)
             "LIBRARY_PATH")
             [(EnvSomeString value) value]
-            [EnvNoString (string.copy "")]))
-        (& (source-tool-link-inputs-raw-args inputs))
-        (& (source-tool-link-inputs-archives inputs)))
+            [EnvNoString (string.copy "")])))
         [(Ok plan)
           (set! (deref dynamic) (Prepared plan profile))
           (Ok)]
@@ -2192,14 +2105,14 @@
         [(Other) unit])
       (let
         [capacity : String ""]
-        [archives : process.ProcessStringList
-          (source-tool-link-inputs-archives (& link-inputs))]
+        [archives : nlf.NativeLinkFacts
+          (try (source-tool-link-rows target (& link-inputs)))]
         (when
           (source-tool-static-elf? target (& link-inputs) (& archives))
           (let
             [archive : String
-              (if (= (process.args-count (& archives)) 1)
-                (process.args-ref (& archives) 0)
+              (if (= (nlf.native-link-facts-len (& archives)) 1)
+                (string.copy (& (array-ref archives.rows.slots 0).value))
                 "")]
             (match (with-scratch
               (source-tool-explained-elf
@@ -2266,10 +2179,10 @@
       (let
         [manifest-request : pe_manifest.Request
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
-        [native : SourceToolPeInputs (source-tool-pe-inputs (& link-inputs))]
+        [native : SourceToolPeInputs
+          (source-tool-pe-inputs
+            (& (try (source-tool-link-rows target (& link-inputs)))))]
         [reason : String (string.copy (& native.reason))]
-        [resources : process.ProcessStringList
-          (source-tool-link-inputs-windows-resources (& link-inputs))]
         (when
           (string.eq (& reason) "")
           (let
@@ -2281,9 +2194,9 @@
                     (static_pe.link-debug
                       (& obj-path)
                       (& native.archives)
-                      (& resources)
+                      (& native.resources)
                       (& manifest-request)
-                      native.library-count
+                      native.native
                       (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
                       (source-tool-explaining? (& link-inputs))))
@@ -2306,9 +2219,9 @@
                     (static_pe.link
                       (& obj-path)
                       (& native.archives)
-                      (& resources)
+                      (& native.resources)
                       (& manifest-request)
-                      native.library-count
+                      native.native
                       (source-tool-explaining? (& link-inputs))
                       (& (source-tool-fs-basename (& bin-path)))))
                     [(NeedsHost why)
@@ -2339,7 +2252,7 @@
               [(Err why) (set! reason why)]
               [(Ok) unit])))
         (match (static_pe.validate-resource-inputs
-          (& resources)
+          (& native.resources)
           (& manifest-request)
           false)
           [(Ok) unit]
