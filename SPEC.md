@@ -2566,8 +2566,13 @@ cleanup scope, so early `break`, `return`, or normal exhaustion cleans
 unvisited consuming items. In a zipped loop, every cleanup-owning item acquired
 before a later iterator reports `Done` is cleaned exactly once, in reverse
 acquisition order. The same item scopes unwind on `break`, `continue`, and
-`return`; moving an item in the body transfers that responsibility and suppresses
-its loop cleanup.
+`return`; an item whose name is a call argument moves whole, which transfers that
+responsibility and suppresses its loop cleanup until a whole new value is stored
+into it. Every other move out of a cleanup-owning item, of a field, of a `match`
+payload or of the item through another form such as `begin`, must be undone by a
+store before each exit that cleans the item, as for a `with` owner (section
+4.7.2); otherwise it is rejected with E0211. An item of an owned fixed array is
+a `let` owner instead (section 4.7.1).
 
 Fixed arrays, borrowed native `Slice` and `__tl_dyn-array` values, and
 borrowed slots/len structs use built-in scalar planning instead of nominal
@@ -5864,8 +5869,9 @@ move inside the diverging branch itself is still rejected.
 An edge that leaves the scope of an owner is checked where it leaves. An active
 non-move-aware `with` owner (section 5.19) has its cleanup run on every
 `return`, `try`, `break`, and `continue` that leaves its scope, so an owner that
-such an edge finds moved is rejected with the same `cleanup owner ... moved
-before with scope exit` diagnostic as a move on the fallthrough path. An
+such an edge finds moved, whole or in part, is rejected with the same `cleanup
+owner ... moved before with scope exit` diagnostic as a move on the fallthrough
+path. An
 ordinary `let` owner of a cleanup-owning value must instead be discharged there
 (section 4.7.1). A branch that ends in a call of a `never` function leaves no
 scope normally and needs neither.
