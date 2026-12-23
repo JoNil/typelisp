@@ -2148,7 +2148,7 @@
       (& (ir.compiler-ir-extern-seq-empty))
       level
       spans
-      (& opt-test-representations))))
+      (& (opt.opt-call-inputs (& opt-test-representations))))))
 
 (define (opt-test-inline-program-functions
   [type-segment-bases : i64]
@@ -4767,7 +4767,7 @@
         (& (ir.compiler-ir-extern-seq-empty))
         2
         (ir.compiler-source-spans-empty)
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [out : ir.CompilerIrFunctionSeq
       (match inlined
         [(Program functions _) functions])]
@@ -4980,7 +4980,7 @@
         (& (ir.compiler-ir-extern-seq-empty))
         1
         (ir.compiler-source-spans-empty)
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [out : ir.CompilerIrFunctionSeq
       (match inlined
         [(Program functions _) functions])]
@@ -55043,19 +55043,20 @@ exit:
             (ir.compiler-ir-function-seq-prepend
               gen-oob-caller-fn
               (ir.compiler-ir-function-seq-empty)))))]
-    (opt.opt-external-summaries-install!
-      (& globals)
-      (& externs)
-      (& ext-summaries))
+    [inputs (opt.opt-call-inputs (& opt-test-representations))]
+    (set! inputs.external ext-summaries)
+    (opt.opt-effect-links-install! (& externs))
+    (opt.opt-external-summaries-install! (& globals) (& externs) (&mut inputs))
     (let
       [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [call-memory : opt_i64_i64_map.Map
-        (opt-call-memory-build bases (& fn-seq) 16)]
-      [call-memory-sym : opt.OptSymMap
-        (opt.opt-sym-map-from-map (& call-memory))]
-      [clean-raw : opt_i64_i64_map.Map
-        (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory-sym) 16)]
-      [clean : opt.OptSymMap (opt.opt-sym-map-from-map (& clean-raw))]
+      [index (opt.opt-program-index-build (& fn-seq))]
+      [summaries
+        (opt.opt-program-call-summaries
+          bases
+          (& globals)
+          (& fn-seq)
+          (& index)
+          (& inputs))]
       ;; Guarded-trap loop: descriptor length load in header, guarded call to
       ;; `check-sym` inside `body` (only executed when `%1` is true). LICM must
       ;; hoist the header load out of the loop while keeping the guarded call
@@ -55102,7 +55103,7 @@ exit:
           bases
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& loop-fn))))
           false
-          (& clean)
+          (& summaries.direct-call-clean)
           (& (opt.opt-sym-map-empty))
           (& (opt.opt-global-cell-summary-empty))
           true
@@ -55166,41 +55167,43 @@ exit:
               [(Block _ instrs)
                 (unless
                   (opt.opt-loop-call-readonly-instrs?
-                    (& call-memory-sym)
+                    (& summaries.call-memory)
                     (& no-addr-taken)
                     instrs)
                   (set! ok? false))]))
           ok?)]
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id check-sym)
           -1)
         0
         "trap-only helper calling seeded noreturn tl_oob_abort summarizes as call-memory 0")
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id local-never-sym)
           -1)
         0
         "local : never function summarizes as call-memory 0 on the returning path")
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id local-caller-sym)
           -1)
         0
         "caller whose only side effect is a local : never call summarizes as call-memory 0")
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id gen-oob-caller-sym)
           -1)
         0
         "caller of an unsummarized non-builtin : never extern summarizes as call-memory 0")
       (test.assert-true
-        (opt.opt-direct-call-memory-clean? (& clean) check-sym)
+        (opt.opt-direct-call-memory-clean?
+          (& summaries.direct-call-clean)
+          check-sym)
         "trap-only bounds-check helper earns direct-call-clean memory-clean bit")
       (test.assert-true
         (opt.opt-direct-call-noreturn? ext-trap)
@@ -63926,7 +63929,7 @@ done:
             (& (ir.compiler-ir-extern-seq-empty))
             (& functions)
             2
-            (& opt-test-representations))]
+            (& (opt.opt-call-inputs (& opt-test-representations))))]
         [pad : i64 (ir.compiler-ir-symbol-id (opt-test-symbol "summary_pad0"))]
         (bit-or
           (if (and
@@ -64329,7 +64332,7 @@ done:
           (& global-element-descriptors)
           index
           8
-          (& opt-test-representations)))]
+          (& (opt.opt-call-inputs (& opt-test-representations)))))]
     [global-element-blind : opt_i64_i64_map.Map
       (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -70580,7 +70583,7 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         functions
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [_rotates : unit (opt-test-pipeline-rotates! (& fixture) (& summaries))]
     ;; the pipeline itself, which lifts the cell without any step by hand
@@ -73260,7 +73263,7 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         functions
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [optimized
       (opt.opt-global-snapshot-function
         (& summaries)
@@ -73457,7 +73460,7 @@ done:
         (& externs)
         (& functions)
         2
-        (& opt-test-representations))]))
+        (& (opt.opt-call-inputs (& opt-test-representations))))]))
 
 ;; #12550: a cell another object can name counts as address-taken once this
 ;; program names it, so no table claims that only a `Store` here can write it.
@@ -73746,7 +73749,7 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         (& before-inline)
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [_retained-check : unit
       (let
         [retained (ir.compiler-ir-function-seq-borrow (& before-inline) 0)]
@@ -74285,7 +74288,7 @@ return 0" true)
                   (& externs)
                   (& functions)
                   2
-                  (& opt-test-representations))]
+                  (& (opt.opt-call-inputs (& opt-test-representations))))]
               [cell summaries.global-cell.mod-ref]
               [object summaries.global-cell.obj-mod-ref]
               [queries (array name (opt-test-symbol "wrapper"))]
@@ -74383,7 +74386,7 @@ return 0" true)
           (opt-alias-test-wrapper wrapper)
           (opt-mr-test-functions symbols))))
     2
-    (& opt-test-representations)))
+    (& (opt.opt-call-inputs (& opt-test-representations)))))
 
 ;; `blocks` after load GVN under the program's summaries.
 (define (opt-alias-test-gvn
@@ -74571,7 +74574,7 @@ return 0" true)
                   (& externs)
                   (& functions)
                   2
-                  (& opt-test-representations))]
+                  (& (opt.opt-call-inputs (& opt-test-representations))))]
               [cells summaries.global-cell.mod-ref]
               [storage summaries.global-cell.obj-mod-ref]
               (test.assert-true
@@ -74646,7 +74649,7 @@ return 0" true)
                   (& externs)
                   (& functions)
                   2
-                  (& opt-test-representations))]
+                  (& (opt.opt-call-inputs (& opt-test-representations))))]
               [cells summaries.global-cell.mod-ref]
               (test.assert-true cells.built? "cell table is available")
               (test.assert-true
@@ -74657,6 +74660,161 @@ return 0" true)
                     cell)
                   (< order 2))
                 "conflicting links join to the unknown effect in either order"))])))))
+
+(define (opt-test-external-entry
+  [id : i64]
+  [memory : i64]
+  [clean : i64]
+  [alias : i64]) : opt.OptExternalFnSummary
+  (opt.OptExternalFnSummary id 0 memory clean alias (__tl_make-array i64 0)))
+
+(define (opt-test-external-row
+  [rows : (& opt.OptProgramSummaries)]
+  [id : i64]
+  [memory : i64]
+  [clean : i64]
+  [alias : i64]) : unit
+  (test.assert-i64-eq
+    (opt.opt-sym-map-get-or (& rows.call-memory) id -2)
+    memory
+    "call-memory row, including a known zero")
+  (test.assert-i64-eq
+    (opt.opt-sym-map-get-or (& rows.direct-call-clean) id -2)
+    clean
+    "clean row, with zero absent")
+  (test.assert-i64-eq
+    (opt.opt-sym-map-get-or (& rows.return-alias) id -2)
+    alias
+    "one-based alias row, with zero absent"))
+
+(test
+  external-summary-seed-order-and-isolation
+  (match (irt.program
+    "global @seed_cell : i64 = 0
+     function @seed_local(n=%0:i64) -> i64 vars 1 {
+     entry:
+       return %0
+     }
+     function @main() -> i64 vars 1 {
+     entry:
+       %0 = call seed_link() : i64
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (let
+        [bases (ast.ast-node-pool-reader-type-segment-bases)]
+        [link (opt-test-symbol "seed_link")]
+        [local (opt-test-symbol "seed_local")]
+        [mirror (opt-test-symbol "seed_mirror")]
+        [partial (opt-test-symbol "seed_partial")]
+        [chain (opt-test-symbol "seed_chain")]
+        [provided (opt-test-symbol "seed_provided")]
+        [writer (opt-test-symbol "seed_writer")]
+        [builder (ir.compiler-ir-extern-builder-with-capacity 4)]
+        [entries (__tl_make-array opt.OptExternalFnSummary 8)]
+        [writes (__tl_make-array i64 1)]
+        [inputs (opt.opt-call-inputs (& opt-test-representations))]
+        [empty (opt.opt-call-inputs (& opt-test-representations))]
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern mirror link false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern partial mirror false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern chain partial false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern provided link true))
+        (set! (array-ref entries 0) (opt-test-external-entry link -1 1 0))
+        (set! (array-ref entries 1) (opt-test-external-entry link 7 0 1))
+        (set! (array-ref entries 2) (opt-test-external-entry link 0 2 2))
+        (set! (array-ref entries 3) (opt-test-external-entry link -1 0 0))
+        (set! (array-ref entries 4) (opt-test-external-entry partial -1 4 0))
+        (set! (array-ref entries 5) (opt-test-external-entry local 9 8 2))
+        (set! (array-ref writes 0) (opt-test-symbol "seed_cell"))
+        (set!
+          (array-ref entries 6)
+          (opt.OptExternalFnSummary writer 0 0 0 0 writes))
+        (set!
+          (array-ref entries 7)
+          (opt-test-external-entry cbi.compiler-builtin-id-tl-alloc 3 0 0))
+        (set! inputs.external (opt.OptExternalSummaries entries))
+        (let
+          [externs (ir.compiler-ir-extern-builder-snapshot-seq (& builder))]
+          [index (opt.opt-program-index-build (& functions))]
+          (opt.opt-effect-links-install! (& externs))
+          (opt.opt-external-summaries-install!
+            (& globals)
+            (& externs)
+            (&mut inputs))
+          (opt.opt-pure-call-inline-memory-seed-from-program!
+            bases
+            (& index)
+            (& inputs))
+          (test.assert-i64-eq
+            (opt.opt-sym-map-get-or (& opt.opt-pure-call-inline-memory) link -2)
+            7
+            "the inline table uses the first eligible memory seed")
+          (opt.opt-pure-call-inline-memory-reset!)
+          (test.assert-true
+            (match (opt.opt-external-direct-call-effect link)
+              [(MemoryRead) true]
+              [_ false])
+            "effect lookup uses the last eligible memory value")
+          (test.assert-true
+            (match (opt.opt-external-direct-call-effect writer)
+              [(Unknown) true]
+              [_ false])
+            "an explicit global write excludes MemoryRead")
+          (let
+            [rows
+              (opt.opt-build-program-summaries
+                bases
+                (& globals)
+                (& externs)
+                (& functions)
+                2
+                (& inputs))]
+            (opt-test-external-row (& rows) link 7 1 1)
+            (opt-test-external-row (& rows) mirror 0 2 2)
+            (opt-test-external-row (& rows) partial 0 4 2)
+            (opt-test-external-row (& rows) chain 0 4 2)
+            (opt-test-external-row (& rows) provided -2 -2 -2)
+            (opt-test-external-row (& rows) writer 0 -2 -2)
+            (opt-test-external-row
+              (& rows)
+              local
+              0
+              (opt.opt-direct-call-clean-bits 0)
+              1)
+            (opt-test-external-row
+              (& rows)
+              cbi.compiler-builtin-id-tl-alloc
+              0
+              -2
+              -2))
+          (opt.opt-external-summaries-install!
+            (& globals)
+            (& externs)
+            (&mut empty))
+          (test.assert-true
+            (match (opt.opt-external-direct-call-effect link)
+              [(Unknown) true]
+              [_ false])
+            "an empty program disables the previous effect lookup")
+          (let
+            [rows
+              (opt.opt-program-call-summaries
+                bases
+                (& globals)
+                (& functions)
+                (& index)
+                (& empty))]
+            (opt-test-external-row (& rows) link -2 -2 -2)
+            (opt-test-external-row (& rows) mirror -2 -2 -2))
+          (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))))]))
 
 ;; A prebuilt summary zeroes a callee's global-cell row only with a known
 ;; `call-memory` free of global and unknown writes, and its storage row only
@@ -74693,9 +74851,10 @@ return 0" true)
             0
             0
             (__tl_make-array i64 0))))]
-    [summaries (opt.OptExternalSummaries entries)]
+    [inputs (opt.opt-call-inputs (& opt-test-representations))]
     [writers (array global-writer unknown-writer opaque)]
-    (opt.opt-external-summaries-install! (& globals) (& externs) (& summaries))
+    (set! inputs.external (opt.OptExternalSummaries entries))
+    (opt.opt-external-summaries-install! (& globals) (& externs) (&mut inputs))
     (test.assert-i64-eq
       (bit-or
         (opt.opt-global-mod-ref-external-mask pure false)
@@ -76605,7 +76764,7 @@ return 0" true)
             (opt-test-closed-world-main)
             version-functions))
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     ;; what the pipeline itself promotes; without the cell facts, nothing
     [pipeline-movs : i64
       (opt-lp-test-pipeline-movs (& version-fixture) (&mut version-summaries))]
@@ -92310,7 +92469,7 @@ return
           (& externs)
           level
           (ir.compiler-source-spans-empty)
-          (& opt-test-representations))
+          (& (opt.opt-call-inputs (& opt-test-representations))))
           [(Program result _)
             (match (opt-function-seq-find (& result) caller)
               [(Some func)
@@ -92843,7 +93002,7 @@ i0.cont:
                 (& lib-externs)
                 (& lib-functions)
                 2
-                (& opt-test-representations))]
+                (& (opt.opt-call-inputs (& opt-test-representations))))]
             (test.assert-i64-eq
               (opt.opt-sym-map-len (& lib-summaries.const-divisors))
               0
@@ -97950,7 +98109,7 @@ i0.cont:
       (& (ir.compiler-ir-extern-seq-empty))
       2
       (ir.compiler-source-spans-empty)
-      (& opt-test-representations))
+      (& (opt.opt-call-inputs (& opt-test-representations))))
       [(Program result _) result])))
 
 (test
@@ -99138,7 +99297,7 @@ i0.cont:
       (& (ir.compiler-ir-extern-seq-empty))
       3
       (ir.compiler-source-spans-empty)
-      (& opt-test-representations))
+      (& (opt.opt-call-inputs (& opt-test-representations))))
       [(Program result _) result])))
 
 (define (opt-test-blocks-has-mov-of-var?
@@ -102292,7 +102451,7 @@ i0.cont:
       (& (opt_i64_i64_map.with-capacity 1))
       index
       capacity
-      (& opt-test-representations))))
+      (& (opt.opt-call-inputs (& opt-test-representations))))))
 
 (define (opt-const-divisor-rewrite-instr
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
@@ -102431,7 +102590,7 @@ i0.cont:
     (opt.opt-pure-call-inline-memory-seed-from-program!
       type-segment-bases
       (& program)
-      (& opt-test-representations))
+      (& (opt.opt-call-inputs (& opt-test-representations))))
     (let
       [index : opt.OptFunctionIndex
         (opt.opt-function-index-build
@@ -103412,14 +103571,14 @@ i0.cont:
         (& descriptors)
         (& index)
         8
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [without-desc : opt_i64_i64_map.Map
       (opt.opt-call-memory-build-with-descriptor-globals
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt_i64_i64_map.with-capacity 1))
         (& index)
         8
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [u64-class : i64
       (opt.opt-load-type-alias-class
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -111713,7 +111872,7 @@ return %3"]
             3
             2)
           spans
-          (& opt-test-representations))
+          (& (opt.opt-call-inputs (& opt-test-representations))))
           [(Program result locations)
             (match (opt-function-seq-find (& result) "payload")
               [(No) (test.assert-true false "missing original callee")]

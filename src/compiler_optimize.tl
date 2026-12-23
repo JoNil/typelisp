@@ -26929,7 +26929,6 @@
                   (&mut out)
                   (ir.compiler-ir-symbol-id name)
                   (+ index 1))))])))
-    (opt-external-seed-return-alias! (&mut out))
     out))
 
 ;; The argument a direct call returns unchanged, if the table proves it does.
@@ -116334,7 +116333,7 @@
   [externs : (& ir.CompilerIrExternSeq)]
   [level : i64]
   [spans : ir.CompilerSourceSpans]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : OptInlineSpanProgram
+  [inputs : (& (OptCallInputs run))]) : OptInlineSpanProgram
   (if (not (opt_level.opt-level-full? level))
     (if (= level 1)
       (opt-inline-tiny-leaf-program-functions-with-spans
@@ -116373,7 +116372,7 @@
               (opt-pure-call-inline-memory-seed-from-program!
                 type-segment-bases
                 (& direct-program)
-                representations)]
+                inputs)]
             (match direct-program
               [(OptProgramIndex
                   (OptFunctionIndexRef bnames _ bleaf)
@@ -116489,7 +116488,7 @@
                                   (& scc-result)
                                   (& slot-order)
                                   (ir.compiler-source-spans-index-instrs spans)
-                                  representations)]
+                                  inputs.representations)]
                               [out : OptInlineSpanProgram
                                 (Program
                                   (opt-function-index-to-seq index)
@@ -117102,10 +117101,6 @@
   false)
 (define opt-external-call-memory-map : opt_i64_i64_map.Map
   (opt_i64_i64_map.with-capacity 0))
-(define opt-external-call-clean-map : opt_i64_i64_map.Map
-  (opt_i64_i64_map.with-capacity 0))
-(define opt-external-return-alias-map : opt_i64_i64_map.Map
-  (opt_i64_i64_map.with-capacity 0))
 (define opt-external-effect-flags-map : opt_i64_i64_map.Map
   (opt_i64_i64_map.with-capacity 0))
 (define opt-external-no-local-writes-map : opt_i64_i64_map.Map
@@ -117114,29 +117109,72 @@
   (opt_i64_i64_map.with-capacity 0))
 (define opt-external-has-global-writes-map : opt_i64_i64_map.Map
   (opt_i64_i64_map.with-capacity 0))
-(define opt-external-call-memory-keys : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-external-call-memory-vals : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-external-call-clean-keys : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-external-call-clean-vals : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-external-return-alias-keys : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define opt-external-return-alias-vals : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
 
-;; Flip only the active flag so optimizer-arena exits never store
-;; child-arena-allocated maps/arrays into module-level globals.
+;; The two call-memory builds have different sets of defined functions.
+;; Both read the original rows in order. Only extra names introduced by
+;; extern declarations need storage alongside the request's entries.
+(defstruct OptExternalSeed
+  (id i64)
+  (memory i64)
+  (clean i64)
+  (alias i64))
+
+(defstruct OptCallInputs
+  (:lifetimes run)
+  (representations (& run ir.CompilerIrRepresentationIndex))
+  (external OptExternalSummaries)
+  (mirrors (__tl_dyn-array OptExternalSeed))
+  (mirror-count i64))
+
+(define (opt-call-inputs
+  [representations : (& run ir.CompilerIrRepresentationIndex)]) : (OptCallInputs
+    run)
+  (OptCallInputs
+    representations
+    (opt-external-summaries-empty)
+    (__tl_make-array OptExternalSeed 0)
+    0))
+
+;; Writes on a non-returning path are unobservable by the caller.
+(define (opt-external-seed [entry : (& OptExternalFnSummary)]) : OptExternalSeed
+  (let
+    [noreturn? (!= (bit-and entry.effect-flags 8) 0)]
+    (OptExternalSeed
+      (ir.compiler-ir-symbol-id entry.link-id)
+      (if noreturn?
+        0
+        entry.call-memory)
+      (if noreturn?
+        (opt-direct-call-clean-bits 0)
+        entry.call-clean)
+      entry.return-alias)))
+
+;; Mirrors read the last eligible value, including any earlier mirror in
+;; an alias chain. Each field fills a missing name independently.
+(define (opt-external-mirror!
+  [rows : (&mut opt_i64_i64_map.Map)]
+  [name : i64]
+  [link : i64]) : i64
+  (match (opt_i64_i64_map.get rows link)
+    [(LookupFound value)
+      (unless
+        (opt_i64_i64_map.contains? rows name)
+        (opt_i64_i64_map.insert-ref! rows name value)
+        (return value))]
+    [(LookupMissing) unit])
+  -1)
+
+;; Disable lookups before the enclosing optimizer arena is released.
 (define (opt-external-summaries-clear!) : unit
   (set! opt-external-summaries-active? false))
 
 (define (opt-external-summaries-install!
   [globals : (& ir.CompilerIrGlobalSeq)]
   [externs : (& ir.CompilerIrExternSeq)]
-  [src : (& OptExternalSummaries)]) : unit
+  [inputs : (&mut (OptCallInputs run))]) : unit
+  (set! inputs.mirror-count 0)
   (let
+    [src (& inputs.external)]
     [count : i64 (array-length src.entries)]
     (if (= count 0)
       (opt-external-summaries-clear!)
@@ -117152,21 +117190,8 @@
         [nlw-map : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity cap)]
         [nsw-map : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity cap)]
         [hgw-map : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity cap)]
-        [cm-k : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ count externs.len))]
-        [cm-v : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ count externs.len))]
-        [cm-len : i64 0]
-        [cc-k : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ count externs.len))]
-        [cc-v : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ count externs.len))]
-        [cc-len : i64 0]
-        [ra-k : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ count externs.len))]
-        [ra-v : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ count externs.len))]
-        [ra-len : i64 0]
+        [mirrors (__tl_make-array OptExternalSeed externs.len)]
+        [mirror-count : i64 0]
         (for [gi (iterator.range 0 globals.len)]
           (match (ir.compiler-ir-global-seq-borrow globals gi)
             [(Global gname _ _ _)
@@ -117176,23 +117201,11 @@
                 1)]))
         (for [i (iterator.range 0 count)]
           (let
-            [id : i64
-              (ir.compiler-ir-symbol-id (array-ref src.entries i).link-id)]
+            [seed (opt-external-seed (& (array-ref src.entries i)))]
+            [id : i64 seed.id]
             [ef : i64 (array-ref src.entries i).effect-flags]
             [noreturn? : bool (!= (bit-and ef 8) 0)]
-            ;; A non-returning extern (`: never`, e.g. `tl_oob_abort`) has no
-            ;; continuing path back to its caller, so any writes it performs
-            ;; while aborting are unobservable on the returning path and must
-            ;; not poison callers' call-memory or clean summaries.
-            [cm : i64
-              (if noreturn?
-                0
-                (array-ref src.entries i).call-memory)]
-            [cc : i64
-              (if noreturn?
-                (opt-direct-call-clean-bits 0)
-                (array-ref src.entries i).call-clean)]
-            [ra : i64 (array-ref src.entries i).return-alias]
+            [cm : i64 seed.memory]
             [writes-local? : bool false]
             [gw-count : i64
               (array-length (array-ref src.entries i).global-write-ids)]
@@ -117233,25 +117246,13 @@
                     0)))
               (opt_i64_i64_map.insert-ref! (&mut nlw-map) id 1)
               (when (= cm 0) (opt_i64_i64_map.insert-ref! (&mut nsw-map) id 1)))
+            (when (>= cm 0) (opt_i64_i64_map.insert-ref! (&mut cm-map) id cm))
             (when
-              (>= cm 0)
-              (opt_i64_i64_map.insert-ref! (&mut cm-map) id cm)
-              (set! (array-ref cm-k cm-len) id)
-              (set! (array-ref cm-v cm-len) cm)
-              (+= cm-len 1))
+              (> seed.clean 0)
+              (opt_i64_i64_map.insert-ref! (&mut cc-map) id seed.clean))
             (when
-              (> cc 0)
-              (opt_i64_i64_map.insert-ref! (&mut cc-map) id cc)
-              (set! (array-ref cc-k cc-len) id)
-              (set! (array-ref cc-v cc-len) cc)
-              (+= cc-len 1))
-            (when
-              (> ra 0)
-              (opt_i64_i64_map.insert-ref! (&mut ra-map) id ra)
-              (set! (array-ref ra-k ra-len) id)
-              (set! (array-ref ra-v ra-len) ra)
-              (+= ra-len 1))))
-        ;; Mirror entries under extern `name-id` when it differs from `link-id`.
+              (> seed.alias 0)
+              (opt_i64_i64_map.insert-ref! (&mut ra-map) id seed.alias))))
         (for [ei (iterator.range 0 externs.len)]
           (match (ir.compiler-ir-extern-seq-borrow externs ei)
             [(Extern name-id _ _ _ _ link-id _ provided _ _ _ _)
@@ -117260,106 +117261,66 @@
                 (let
                   [nid : i64 (ir.compiler-ir-symbol-id name-id)]
                   [lid : i64 (ir.compiler-ir-symbol-id link-id)]
-                  (match (opt_i64_i64_map.get (& cm-map) lid)
-                    [(LookupFound v)
-                      (unless
-                        (opt_i64_i64_map.contains? (& cm-map) nid)
-                        (opt_i64_i64_map.insert-ref! (&mut cm-map) nid v)
-                        (set! (array-ref cm-k cm-len) nid)
-                        (set! (array-ref cm-v cm-len) v)
-                        (+= cm-len 1))]
-                    [(LookupMissing) unit])
-                  (match (opt_i64_i64_map.get (& cc-map) lid)
-                    [(LookupFound v)
-                      (unless
-                        (opt_i64_i64_map.contains? (& cc-map) nid)
-                        (opt_i64_i64_map.insert-ref! (&mut cc-map) nid v)
-                        (set! (array-ref cc-k cc-len) nid)
-                        (set! (array-ref cc-v cc-len) v)
-                        (+= cc-len 1))]
-                    [(LookupMissing) unit])
-                  (match (opt_i64_i64_map.get (& ra-map) lid)
-                    [(LookupFound v)
-                      (unless
-                        (opt_i64_i64_map.contains? (& ra-map) nid)
-                        (opt_i64_i64_map.insert-ref! (&mut ra-map) nid v)
-                        (set! (array-ref ra-k ra-len) nid)
-                        (set! (array-ref ra-v ra-len) v)
-                        (+= ra-len 1))]
-                    [(LookupMissing) unit])))]))
-        (let
-          [cm-k-trim : (__tl_dyn-array i64) (__tl_make-array i64 cm-len)]
-          [cm-v-trim : (__tl_dyn-array i64) (__tl_make-array i64 cm-len)]
-          [cc-k-trim : (__tl_dyn-array i64) (__tl_make-array i64 cc-len)]
-          [cc-v-trim : (__tl_dyn-array i64) (__tl_make-array i64 cc-len)]
-          [ra-k-trim : (__tl_dyn-array i64) (__tl_make-array i64 ra-len)]
-          [ra-v-trim : (__tl_dyn-array i64) (__tl_make-array i64 ra-len)]
-          (for [i (iterator.range 0 cm-len)]
-            (set! (array-ref cm-k-trim i) (array-ref cm-k i))
-            (set! (array-ref cm-v-trim i) (array-ref cm-v i)))
-          (for [i (iterator.range 0 cc-len)]
-            (set! (array-ref cc-k-trim i) (array-ref cc-k i))
-            (set! (array-ref cc-v-trim i) (array-ref cc-v i)))
-          (for [i (iterator.range 0 ra-len)]
-            (set! (array-ref ra-k-trim i) (array-ref ra-k i))
-            (set! (array-ref ra-v-trim i) (array-ref ra-v i)))
-          (set! opt-external-call-memory-map cm-map)
-          (set! opt-external-call-clean-map cc-map)
-          (set! opt-external-return-alias-map ra-map)
-          (set! opt-external-effect-flags-map ef-map)
-          (set! opt-external-no-local-writes-map nlw-map)
-          (set! opt-external-no-storage-writes-map nsw-map)
-          (set! opt-external-has-global-writes-map hgw-map)
-          (set! opt-external-call-memory-keys cm-k-trim)
-          (set! opt-external-call-memory-vals cm-v-trim)
-          (set! opt-external-call-clean-keys cc-k-trim)
-          (set! opt-external-call-clean-vals cc-v-trim)
-          (set! opt-external-return-alias-keys ra-k-trim)
-          (set! opt-external-return-alias-vals ra-v-trim)
-          (set! opt-external-summaries-active? true))))))
+                  [cm (opt-external-mirror! (&mut cm-map) nid lid)]
+                  [cc (opt-external-mirror! (&mut cc-map) nid lid)]
+                  [ra (opt-external-mirror! (&mut ra-map) nid lid)]
+                  (when
+                    (or (>= cm 0) (> cc 0) (> ra 0))
+                    (set!
+                      (array-ref mirrors mirror-count)
+                      (OptExternalSeed nid cm cc ra))
+                    (+= mirror-count 1))))]))
+        (set! inputs.mirrors mirrors)
+        (set! inputs.mirror-count mirror-count)
+        (set! opt-external-call-memory-map cm-map)
+        (set! opt-external-effect-flags-map ef-map)
+        (set! opt-external-no-local-writes-map nlw-map)
+        (set! opt-external-no-storage-writes-map nsw-map)
+        (set! opt-external-has-global-writes-map hgw-map)
+        (set! opt-external-summaries-active? true)))))
+
+;; Unlike ordinary lookups, seeding keeps the first eligible value for
+;; each field. Existing local rows and builtins always take precedence.
+(define (opt-external-seed-at [inputs : (& (OptCallInputs run))] [i : i64]) : OptExternalSeed
+  (let
+    [n (array-length inputs.external.entries)]
+    (if (< i n)
+      (opt-external-seed (& (array-ref inputs.external.entries i)))
+      (array-ref inputs.mirrors (- i n)))))
 
 (define (opt-external-seed-call-memory!
+  [inputs : (& (OptCallInputs run))]
   [rows : (&mut opt_i64_i64_map.Map)]
   [defined : (& opt_i64_i64_map.Map)]) : unit
-  (when
-    opt-external-summaries-active?
-    (for [i (iterator.range 0 (array-length opt-external-call-memory-keys))]
-      (let
-        [k : i64 (array-ref opt-external-call-memory-keys i)]
-        (unless
-          (or
-            (opt_i64_i64_map.contains? rows k)
-            (opt_i64_i64_map.contains? defined k))
-          (opt_i64_i64_map.insert-ref!
-            rows
-            k
-            (array-ref opt-external-call-memory-vals i)))))))
+  (for [i
+    (iterator.range
+      0
+      (+ (array-length inputs.external.entries) inputs.mirror-count))]
+    (let
+      [seed (opt-external-seed-at inputs i)]
+      (when
+        (and
+          (>= seed.memory 0)
+          (not (opt_i64_i64_map.contains? rows seed.id))
+          (not (opt_i64_i64_map.contains? defined seed.id)))
+        (opt_i64_i64_map.insert-ref! rows seed.id seed.memory)))))
 
-(define (opt-external-seed-call-clean! [out : (&mut opt_i64_i64_map.Map)]) : unit
-  (when
-    opt-external-summaries-active?
-    (for [i (iterator.range 0 (array-length opt-external-call-clean-keys))]
-      (let
-        [k : i64 (array-ref opt-external-call-clean-keys i)]
-        (unless
-          (opt_i64_i64_map.contains? out k)
-          (opt_i64_i64_map.insert-ref!
-            out
-            k
-            (array-ref opt-external-call-clean-vals i)))))))
-
-(define (opt-external-seed-return-alias! [out : (&mut opt_i64_i64_map.Map)]) : unit
-  (when
-    opt-external-summaries-active?
-    (for [i (iterator.range 0 (array-length opt-external-return-alias-keys))]
-      (let
-        [k : i64 (array-ref opt-external-return-alias-keys i)]
-        (unless
-          (opt_i64_i64_map.contains? out k)
-          (opt_i64_i64_map.insert-ref!
-            out
-            k
-            (array-ref opt-external-return-alias-vals i)))))))
+(define (opt-external-seed-results!
+  [inputs : (& (OptCallInputs run))]
+  [clean : (&mut opt_i64_i64_map.Map)]
+  [aliases : (&mut opt_i64_i64_map.Map)]) : unit
+  (for [i
+    (iterator.range
+      0
+      (+ (array-length inputs.external.entries) inputs.mirror-count))]
+    (let
+      [seed (opt-external-seed-at inputs i)]
+      (when
+        (and (> seed.clean 0) (not (opt_i64_i64_map.contains? clean seed.id)))
+        (opt_i64_i64_map.insert-ref! clean seed.id seed.clean))
+      (when
+        (and (> seed.alias 0) (not (opt_i64_i64_map.contains? aliases seed.id)))
+        (opt_i64_i64_map.insert-ref! aliases seed.id seed.alias)))))
 
 (define (opt-external-direct-call-effect [link : i64]) : ir.CompilerIrEffect
   (if (not opt-external-summaries-active?)
@@ -118947,7 +118908,7 @@
   [descriptor-globals : (& opt_i64_i64_map.Map)]
   [index : (& index (OptProgramIndex funcs))]
   [capacity : i64]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : opt_i64_i64_map.Map
+  [inputs : (& (OptCallInputs run))]) : opt_i64_i64_map.Map
   (let
     [scratch : i64 (arena.tl_arena_make)]
     [edge-arena : i64 (arena.tl_arena_make)]
@@ -118959,7 +118920,7 @@
         index
         capacity
         edge-arena
-        representations)]
+        inputs)]
     (set! opt-call-memory-scratch 0)
     (unsafe
       (arena.tl_arena_destroy edge-arena)
@@ -118972,13 +118933,14 @@
   [index : (& index (OptProgramIndex funcs))]
   [capacity : i64]
   [edge-arena : i64]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : opt_i64_i64_map.Map
+  [inputs : (& (OptCallInputs run))]) : opt_i64_i64_map.Map
   (let
     [rows : opt_i64_i64_map.Map
       (let
         [seeded : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity capacity)]
         (opt-call-memory-seed-builtins! (&mut seeded))
         (opt-external-seed-call-memory!
+          inputs
           (&mut seeded)
           (& index.functions.names.ids))
         seeded)]
@@ -119037,7 +118999,7 @@
                     0
                     (& (array-ref index.functions.values first-slot))
                     0
-                    representations)]
+                    inputs.representations)]
                 (unless
                   (= row 0)
                   (opt_i64_i64_map.insert-ref!
@@ -119079,7 +119041,7 @@
                           local
                           (& (array-ref index.functions.values slot))
                           edge-arena
-                          representations)]
+                          inputs.representations)]
                       unit))))
               (while (and moved? (< rounds (opt-call-memory-scc-round-limit)))
                 (set! moved? false)
@@ -121038,9 +121000,7 @@
             [out : OptSymMap (opt-sym-map-fallback raw)]
             (opt-direct-call-add-deref-only! functions call-memory (&mut out))
             (match out
-              [(OptSymMap _ _ _ fb)
-                (opt-external-seed-call-clean! (&mut fb))
-                fb]))))]
+              [(OptSymMap _ _ _ fb) fb]))))]
     [out : opt_i64_i64_map.Map (opt_i64_i64_map.clone-map (& built))]
     (arena.destroy-safe! scratch)
     out))
@@ -121085,7 +121045,7 @@
         (& descriptor-globals)
         (& index)
         capacity
-        (& representations))]
+        (& (opt-call-inputs (& representations))))]
     [call-clean : opt_i64_i64_map.Map
       (opt-direct-call-clean-map
         functions
@@ -121106,7 +121066,7 @@
   [globals : (& ir.CompilerIrGlobalSeq)]
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [index : (& index (OptProgramIndex funcs))]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : OptProgramSummaries
+  [inputs : (& (OptCallInputs run))]) : OptProgramSummaries
   (let
     [capacity : i64
       (opt-function-index-capacity (opt-function-seq-count functions))]
@@ -121119,25 +121079,27 @@
         (opt_i64_i64_map.with-capacity
           (opt-function-index-capacity
             (ir.compiler-ir-global-seq-count globals)))
-        representations)]
+        inputs.representations)]
     [call-memory-raw : opt_i64_i64_map.Map
       (opt-call-memory-build-with-descriptor-globals
         type-segment-bases
         (& descriptor-globals)
         index
         capacity
-        representations)]
+        inputs)]
     [call-memory : OptSymMap (opt-sym-map-from-map (& call-memory-raw))]
+    [clean (opt-direct-call-clean-map functions (& call-memory) capacity)]
+    [aliases (opt-licm-return-alias-map functions capacity)]
+    (opt-external-seed-results! inputs (&mut clean) (&mut aliases))
     (OptProgramSummaries
       false
       false
       0
       (profile_state.compiler-profile-state-new)
-      (opt-sym-map-from-map
-        (& (opt-direct-call-clean-map functions (& call-memory) capacity)))
+      (opt-sym-map-from-map (& clean))
       call-memory
       ;; The whole-program RETURN-ALIAS table feeds LICM provenance only.
-      (opt-sym-map-from-map (& (opt-licm-return-alias-map functions capacity)))
+      (opt-sym-map-from-map (& aliases))
       (opt-sym-map-empty)
       (opt-global-cell-summary-empty)
       (ir.compiler-ir-representation-index-empty)
@@ -121295,7 +121257,7 @@
   [externs : (& ir.CompilerIrExternSeq)]
   [reachable-functions : (& reachable-functions ir.CompilerIrFunctionSeq)]
   [level : i64]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : OptProgramSummaries
+  [inputs : (& (OptCallInputs run))]) : OptProgramSummaries
   (if (not (opt_level.opt-level-full? level))
     (opt-program-summaries-empty)
     (if (not (opt-function-seq-defines? reachable-functions "main"))
@@ -121320,7 +121282,7 @@
               globals
               reachable-functions
               facts.index
-              representations)
+              inputs)
             (opt-program-summaries-empty))]
         (set! summaries.icache-scale facts.icache-scale)
         (let
@@ -121345,7 +121307,7 @@
               facts
               (& summaries.call-memory)
               (&mut summaries.nonneg-globals)
-              representations)]
+              inputs.representations)]
           ;; IAG-2's storage table and GAP-1's call-site facts both start from
           ;; the functions no IR call site accounts for; the walk that finds
           ;; them runs only when one of the two tables is built.
@@ -128285,7 +128247,7 @@
   [spans : ir.CompilerSourceSpans]
   [level : i64]
   [profile-state : profile_state.CompilerProfileState]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
+  [representations : (& representations ir.CompilerIrRepresentationIndex)]
   [input-retirement : OptInputRetirement]
   [input-chunk-bounds : (__tl_dyn-array i64)]
   [external-summaries : OptExternalSummaries]) : CompilerOptimizedProgram
@@ -128367,11 +128329,13 @@
             ;; LICM-GDP: the header-typed-global table is per program.
             [_licm-headers : unit (opt-licm-global-headers-reset!)]
             [_effect-links : unit (opt-effect-links-install! (& externs))]
+            [call-inputs (opt-call-inputs representations)]
+            [_entries : unit (set! call-inputs.external external-summaries)]
             [_external-summaries : unit
               (opt-external-summaries-install!
                 (& globals)
                 (& externs)
-                (& external-summaries))]
+                (&mut call-inputs))]
             [avail-externs : opt_i64_i64_map.Map
               (opt-available-externally-set (& externs))]
             [_licm-deref : unit
@@ -128413,7 +128377,7 @@
                 (& externs)
                 level
                 spans
-                representations)]
+                (& call-inputs))]
             [_leave-inline-arena : unit
               (unsafe
                 (arena.tl_arena_set enclosing))]
@@ -128512,7 +128476,7 @@
                                   (& externs)
                                   optimizer-functions
                                   level
-                                  representations)]
+                                  (& call-inputs))]
                               [(Filtered kept)
                                 (opt-build-program-summaries
                                   type-segment-bases
@@ -128520,7 +128484,7 @@
                                   (& externs)
                                   optimizer-functions
                                   level
-                                  representations)])]
+                                  (& call-inputs))])]
                           [_ir-exec : unit
                             (cfg
                               ir-exec
@@ -134481,7 +134445,7 @@
 (define (opt-pure-call-inline-memory-seed-from-program!
   [type-segment-bases : i64]
   [program : (& (OptProgramIndex funcs))]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
+  [inputs : (& (OptCallInputs run))]) : unit
   (set!
     opt-pure-call-inline-memory
     (opt-sym-map-from-map
@@ -134492,7 +134456,7 @@
           program
           (opt-function-index-capacity
             (opt-function-index-ref-count (& program.functions)))
-          representations))))
+          inputs))))
   (set! opt-pure-call-inline-memory-on true))
 
 (define (opt-pure-call-inline-memory-normalize-index!
