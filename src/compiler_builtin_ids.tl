@@ -1011,7 +1011,8 @@
           (ctfe 330 "borrowed-owner-hook")
           (ctfe 331 ":should-fail")
           (ctfe 332 ":timeout-ms")
-          (ctfe 333 ":c-export")))
+          (ctfe 333 ":c-export")
+          (ctfe 334 ":safe")))
         [(comptime.Expr.Call _ items) items]
         [_
           (comptime.comptime-error
@@ -1593,6 +1594,7 @@
       (=
         (compiler-builtin-ctfe ":c-export")
         (ci.intern-source-slice ":c-export" 0 9))
+      (= (compiler-builtin-ctfe ":safe") (ci.intern-source-slice ":safe" 0 5))
       (=
         (compiler-builtin-ctfe ":spmd-callable")
         (ci.intern-source-slice ":spmd-callable" 0 14))

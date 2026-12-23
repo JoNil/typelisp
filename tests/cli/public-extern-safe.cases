@@ -1,0 +1,449 @@
+# `(unsafe (extern ...))` and its `(:safe)` marker (SPEC 4.3.1). An unsafe extern
+# is usable only inside `unsafe`, also as a value; `(:safe)` makes a function
+# callable from safe code; an unsafe `define` is never a value. Checked from
+# source and through a prebuilt interface, for both targets. Run by
+# scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case extern-safe-marker-malformed
+file main.tl
+(extern (bare [x : i64]) : i64 (:safe))
+(unsafe (extern data (:safe) : i64))
+(extern bare-data (:safe) : i64)
+(unsafe (extern (open [x : i64] ...) : i64 (:safe)))
+(unsafe (extern (typed [x : i64] [y : ...f64]) : i64 (:safe)))
+(unsafe (extern (word [x : i64]) : i64 (:safe true)))
+(unsafe (extern (number [x : i64]) : i64 (:safe 1)))
+(unsafe (extern (twice [x : i64]) : i64 (:safe) (:symbol "t") (:safe)))
+(unsafe (define (body [x : i64]) (:safe) : i64 x))
+(define (main) : i64 0)
+end-file
+file template.tl
+(defmacro (declare [name : Expr]) : Decls
+  `(extern (,name [x : i64]) : i64 (:safe)))
+(declare foreign)
+(define (main) : i64 0)
+end-file
+file template-data.tl
+(defmacro (declare [name : Expr]) : Decls
+  `(unsafe (extern ,name (:safe) : i64)))
+(declare foreign)
+(define (main) : i64 0)
+end-file
+file codes
+1 only
+2 only
+3 only
+4 only
+5 only
+6 once
+7 once
+8 once
+9 other
+end-file
+file codes.sh
+awk '/^error/ { kind = /is only for an extern function without varargs/ ? "only" : /takes no arguments and appears once/ ? "once" : "other" } sub(/.*main\.tl:/, "") { sub(/:.*/, ""); print $0, kind }' "$1" | diff codes - || exit 1
+grep '^error' "$1" | grep -v '^error\[E010[0-9]\]: parse: ' && exit 1 || exit 0
+end-file
+step source
+exec "{{compiler}}" check "{{dir}}/main.tl" 2> "{{dir}}/main.err"
+exit 1
+sh cd "{{dir}}" && sh codes.sh main.err
+step template
+run check "{{dir}}/template.tl"
+exit 1
+stderr contains error[E0103]: parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`
+step template-data
+run check "{{dir}}/template-data.tl"
+exit 1
+stderr contains error[E0103]: parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`
+
+# `use.tl` is accepted and every definition of `bad.tl` is rejected, whether
+# `ext` comes from source or from its interface.
+case extern-unsafe-uses
+each linux-x86_64 windows-x86_64
+file src/ext.tl
+(defstruct Pair (:repr c) (a i64) (b (Array i64 2)))
+(unsafe (extern (raw [x : i64]) : i64))
+(unsafe (extern (abs [x : i64]) : i64 (:safe)))
+(unsafe (extern count : i64))
+(unsafe (extern pair : Pair))
+(unsafe (extern hook : (CFunc non-null (-> i64 i64))))
+(unsafe (define (danger [x : i64]) : i64 x))
+(defmacro (declare [name : Expr]) : Decls
+  `(unsafe (extern (,name [x : i64]) : i64)))
+(defmacro (declare-safe [name : Expr]) : Decls
+  `(unsafe (extern (,name [x : i64]) : i64 (:safe))))
+(defmacro (declare-data [name : Expr]) : Decls
+  `(unsafe (extern ,name : i64)))
+(declare made)
+(declare-safe made-safe)
+(declare-data made-data)
+(defmacro (read-count) : Expr `count)
+(defmacro (read-count-unsafe) : Expr `(unsafe count))
+(defmacro (raw-value) : Expr `(unsafe raw))
+(defmacro (danger-value) : Expr `(unsafe danger))
+(defmacro (write-count) : Expr `(set! count 1))
+end-file
+file src/root.tl
+(import ext)
+(define (main) : i64 (ext.abs 1))
+end-file
+file src/use.tl
+(import ext)
+(import ext.raw)
+(import ext.raw as renamed)
+(import ext.count as counter)
+(define early : i64 (run-late))
+(define (run-late) : i64 (late 1))
+(define late : (-> i64 i64) (unsafe ext.raw))
+(define nested : (-> i64 i64) (unsafe (ann ext.made : (-> i64 i64))))
+(define plain : (-> i64 i64) ext.abs)
+(define (apply [f : (-> i64 i64)] [x : i64]) : i64 (f x))
+(define (calls) : i64
+  (+ (+ (ext.abs 1) (ext.made-safe 2)) (unsafe (+ (ext.raw 3) (ext.made 4)))))
+(define (values) : i64
+  (let [f : (-> i64 i64) (unsafe renamed)]
+    (+ (f 1) (+ (apply (unsafe raw) 2) (+ (apply (ext.raw-value) 3) (apply ext.made-safe 4))))))
+(define (data) : i64
+  (unsafe
+    (+ ext.count (+ ext.made-data (+ ext.pair.a (+ (array-ref ext.pair.b 1) (+ counter (ext.hook 1))))))))
+(define (addresses) : i64
+  (unsafe
+    (+ (ptr-read (ptr-addr-of ext.count)) (ptr-read (ptr-addr-of ext.pair.a)))))
+(define (macros) : i64 (ext.read-count-unsafe))
+(define (main) : i64
+  (+ early (+ (calls) (+ (values) (+ (data) (+ (addresses) (macros)))))))
+end-file
+file src/bad.tl
+(import ext)
+(import ext.raw)
+(import ext.danger)(import ext.count)
+(define (apply [f : (-> i64 i64)]) : i64 (f 1))
+(define (r5) : i64 (ext.raw 1))
+(define (r6) : i64 (raw 1))
+(define (r7) : i64 (ext.made 1))
+(define (r8) : i64 (apply ext.raw))
+(define (r9) : i64 (apply raw))
+(define (r10) : i64 ext.count)
+(define (r11) : i64 ext.made-data)
+(define (r12) : i64 ext.pair.a)
+(define (r13) : i64 (ext.hook 1))
+(define (r14) : i64 (ext.read-count))
+(define r15 : (-> i64 i64) ext.raw)
+(define (r16) : i64 (apply (unsafe ext.danger)))
+(define (r17) : i64 (apply (unsafe danger)))
+(define (r18) : i64 (apply (ext.danger-value)))
+(define r19 : (-> i64 i64) (unsafe ext.danger))
+(define (r20) : i64 (ext.danger 1))
+(define (r21) : unit (set! count 1))
+(define (r22) : unit (ext.write-count))
+(define (r23) : unit (begin (unsafe (lambda ([x : i64]) : i64 (ext.raw x))) unit))
+(define (main) : i64 0)
+end-file
+file rejected
+E0209 5
+E0209 6
+E0209 7
+E0209 8
+E0209 9
+E0209 10
+E0209 11
+E0209 12
+E0209 13
+E0209 14
+E0209 15
+E0219 16
+E0219 17
+E0219 18
+E0219 19
+E0209 20
+E0209 21
+E0209 22
+E0209 23
+end-file
+file codes.sh
+sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p; s/^ *--> .*bad\.tl:\([0-9]*\):.*/\1/p' "$1" | paste -d ' ' - - > "$1.codes"
+diff rejected "$1.codes"
+end-file
+sh cd "{{dir}}" && mkdir use && cp src/use.tl src/bad.tl use
+step source-accept
+run compile "{{dir}}/src/use.tl" --target {{each}} -o "{{dir}}/source.s"
+stderr empty
+step source-reject
+exec "{{compiler}}" check "{{dir}}/src/bad.tl" --target {{each}} 2> "{{dir}}/source.err"
+exit 1
+sh cd "{{dir}}" && sh codes.sh source.err
+step emit-interface
+run compile "{{dir}}/src/root.tl" --emit-tli --target {{each}} -o "{{dir}}/ext.tli"
+stderr empty
+step interface-accept
+run compile "{{dir}}/use/use.tl" --extra-tli "{{dir}}/ext.tli" --target {{each}} -o "{{dir}}/tli.s"
+stderr empty
+step interface-reject
+exec "{{compiler}}" compile "{{dir}}/use/bad.tl" --extra-tli "{{dir}}/ext.tli" --target {{each}} -o "{{dir}}/bad.s" 2> "{{dir}}/tli.err"
+exit nonzero
+sh cd "{{dir}}" && sh codes.sh tli.err
+
+# One bare name is an unsafe extern in one module and an unsafe `define` in
+# another: which one a use names decides whether it may be a value.
+case extern-unsafe-same-name
+file src/foreign.tl
+(unsafe (extern (f [x : i64]) : i64 (:symbol "labs")))
+end-file
+file src/native.tl
+(unsafe (define (f [x : i64]) : i64 x))
+end-file
+file src/root.tl
+(import foreign)
+(import native)
+(define (main) : i64 0)
+end-file
+file src/local-define.tl
+(import foreign)
+(unsafe (define (f [x : i64]) : i64 x))
+(define good : (-> i64 i64) (unsafe foreign.f))
+(define bad : (-> i64 i64) (unsafe f))
+(define (main) : i64 (good 0))
+end-file
+file src/local-extern.tl
+(import native)
+(unsafe (extern (f [x : i64]) : i64 (:symbol "labs")))
+(define good : (-> i64 i64) (unsafe f))
+(define bad : (-> i64 i64) (unsafe native.f))
+(define (main) : i64 (good 0))
+end-file
+file src/both.tl
+(import foreign.f)
+(import native)
+(define good : (-> i64 i64) (unsafe f))
+(define bad : (-> i64 i64) (unsafe native.f))
+(define (main) : i64 (good 0))
+end-file
+file src/imported.tl
+(import foreign)
+(import native.f)
+(define good : (-> i64 i64) (unsafe foreign.f))
+(define bad : (-> i64 i64) (unsafe f))
+(define (main) : i64 (good 0))
+end-file
+file each.sh
+for name in local-define local-extern both imported; do
+    if "$1" compile "$3/$name.tl" --target "$2" -o "$name.s" $4 $5 2> "$name.err"; then
+        echo "$name: accepted" >&2
+        exit 1
+    fi
+    [ "$(grep -c '^error' "$name.err")" = 1 ] && grep -q '^error\[E0219\]' "$name.err" && grep -q "$name.tl:4:" "$name.err" || {
+        cat "$name.err" >&2
+        exit 1
+    }
+done
+end-file
+sh cd "{{dir}}" && mkdir use && cp src/local-define.tl src/local-extern.tl src/both.tl src/imported.tl use
+sh cd "{{dir}}" && sh each.sh "{{compiler}}" {{host-target}} src
+step emit-interface
+run compile "{{dir}}/src/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/mods.tli"
+stderr empty
+sh cd "{{dir}}" && sh each.sh "{{compiler}}" {{host-target}} use --extra-tli mods.tli
+
+# The accepted forms run on both hosts, from source and through a package
+# interface, against the runtime's integer rendering.
+case extern-unsafe-runs
+opt 0 2
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(unsafe (extern (raw [x : i64]) : String (:symbol "tl_int_to_string")))
+(unsafe (extern (render [x : i64]) : String (:symbol "tl_int_to_string") (:safe)))
+(defmacro (declare [name : Expr]) : Decls
+  `(unsafe (extern (,name [x : i64]) : String (:symbol "tl_int_to_string"))))
+(defmacro (declare-safe [name : Expr]) : Decls
+  `(unsafe (extern (,name [x : i64]) : String (:symbol "tl_int_to_string") (:safe))))
+(declare made)
+(declare-safe made-safe)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as d)
+(define (size [text : (& str)]) : i64 (length text))
+(define early : i64 (run-late))
+(define (run-late) : i64 (size (& (late 12))))
+(define late : (-> i64 String) (unsafe d.raw))
+(define (apply [f : (-> i64 String)]) (:cold) : i64 (size (& (f 12345))))
+(define (main) : i64
+  (let [n : i64 early]
+    (+= n (size (& (d.render 12345))))
+    (+= n (size (& (d.made-safe 12345))))
+    (+= n (size (& (unsafe (d.raw 12345)))))
+    (+= n (size (& (unsafe (d.made 12345)))))
+    (+= n (apply (unsafe d.raw)))
+    (+= n (apply (unsafe d.made)))
+    (+= n (apply d.render))
+    (+ n (apply d.made-safe))))
+end-file
+step source
+sh cd "{{dir}}" && mkdir flat && cp dep/src/lib.tl flat/lib.tl && sed 's/dep.src.lib/lib/' app/src/main.tl > flat/main.tl
+run run "{{dir}}/flat/main.tl" --opt-level {{opt}}
+exit 42
+step package
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 42
+
+# Link options inside the wrapper reach a native library, from source and
+# through a package interface.
+case extern-unsafe-link-metadata
+hosts linux
+opt 0 2
+each unsafe safe
+file native.c
+long long c448_add7(long long x) { return x + 7; }
+long long c448_count = 21;
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "staticlib"))
+end-file
+file dep/src/lib.tl
+(define (seven) : i64 7)
+(define (count-more) : unit (unsafe (set! count (+ count 1))))
+(unsafe (extern (add7 [x : i64]) : i64 @SAFE@ (:symbol "c448_add7") (:link-search "@DIR@") (:link-lib "c448native")))
+(unsafe (extern count (:symbol "c448_count") : i64))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as d)
+(define (main) : i64
+  (d.count-more)
+  (+ @CALL@ (- (unsafe d.count) (* 2 (d.seven)))))
+end-file
+sh cd "{{dir}}" && cc -c native.c -o native.o && ar rcs libc448native.a native.o
+sh cd "{{dir}}" && sed -i "s|@DIR@|{{dir}}|; s|@SAFE@|$([ {{each}} = safe ] && echo '(:safe)' || true)|" dep/src/lib.tl
+sh cd "{{dir}}" && sed -i "s|@CALL@|$([ {{each}} = safe ] && echo '(d.add7 27)' || echo '(unsafe (d.add7 27))')|" app/src/main.tl
+step source
+sh cd "{{dir}}" && mkdir flat && cp dep/src/lib.tl flat/lib.tl && sed 's/dep.src.lib/lib/' app/src/main.tl > flat/main.tl
+run run "{{dir}}/flat/main.tl" --opt-level {{opt}}
+exit 42
+step package
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 42
+
+# The three programs of the campaign's review, in the wrapped form: safe code
+# cannot reach the runtime or an unsafe C export through its own extern.
+case extern-unsafe-safe-code-reject
+file region.tl
+(import stdlib.string)
+(unsafe (extern (tl_region_mark) : i64))
+(unsafe (extern (tl_region_reset [m : i64]) : unit))
+(define (main) : i64
+  (let [m : i64 (tl_region_mark)]
+    [s : String (string.int->string 1234567)]
+    (tl_region_reset m)
+    (let [t : String (string.int->string 9999999)]
+      (if (string.eq (& s) "1234567") 0 66))))
+end-file
+file cfunc.tl
+(unsafe (define (bad [p : (Ptr i64)]) (:c-export "bad_c") : i64 (unsafe (ptr-read p))))
+(unsafe (extern bad-ptr (:symbol "bad_c") : (CFunc non-null (-> (Ptr i64) i64))))
+(define (main) : i64 (bad-ptr (ptr-null : (Ptr i64))))
+end-file
+file export.tl
+(unsafe (define (bad [p : (Ptr i64)]) (:c-export "bad_c") : i64 (unsafe (ptr-read p))))
+(unsafe (extern (again [p : (Ptr i64)]) : i64 (:symbol "bad_c")))
+(define (main) : i64 (again (ptr-null : (Ptr i64))))
+end-file
+step region
+run check "{{dir}}/region.tl"
+exit 1
+stderr contains error[E0209]: typecheck: tl_region_mark requires unsafe context
+step cfunc
+run check "{{dir}}/cfunc.tl"
+exit 1
+stderr contains error[E0209]: typecheck: bad-ptr requires unsafe context
+step export
+run check "{{dir}}/export.tl"
+exit 1
+stderr contains error[E0209]: typecheck: again requires unsafe context
+
+# Documentation shows an unsafe declaration with its wrapper, from source and
+# from a macro, and an extern marked `(:safe)` without it.
+case extern-unsafe-doc
+file main.tl
+;: Reads one word.
+(unsafe (define (peek [p : (Ptr i64)]) : i64 (unsafe (ptr-read p))))
+;: Raw length.
+(unsafe
+  (extern (strlen [s : (Ptr u8)]) : u64))
+;: Absolute value.
+(unsafe
+  ; checked: any argument
+  (extern (abs [x : i32]) : i32 (:symbol "abs") (:safe)))
+;: Error number.
+(unsafe (extern errno : i32))
+(define (main) : i64 0)
+end-file
+file lib.tl
+(defmacro (make) : Module
+  `(begin
+    (module generated.raw)
+    (unsafe (extern (made [x : i64]) : i64))
+    (unsafe (extern (made-safe [x : i64]) : i64 (:safe)))
+    (unsafe (define (made-define [x : i64]) : i64 x))))
+end-file
+file generated.tl
+;# Generated declarations.
+;# ```typelisp
+;# (import lib)
+;# (import (lib.make) as raw)
+;# ```
+
+(import lib)
+(import (lib.make) as raw)
+end-file
+file docs/typelisp.pkg
+(package (name "docs") (version "0.1.0") (kind "bin"))
+end-file
+sh cd "{{dir}}" && mkdir docs/src && cp main.tl docs/src/main.tl
+step markdown
+run doc "{{dir}}/main.tl" "{{dir}}/main.md"
+in file {{dir}}/main.md
+contains (unsafe (define (peek [p : (Ptr i64)]) : i64 (unsafe (ptr-read p))))
+contains   (extern (strlen [s : (Ptr u8)]) : u64))
+contains (extern (abs [x : i32]) : i32 (:symbol "abs") (:safe))
+contains (unsafe (extern errno : i32))
+not-contains checked: any argument
+step search-index
+run doc --manifest-path "{{dir}}/docs/typelisp.pkg"
+in file {{dir}}/docs/target/doc/typelisp-docs-search-index.js
+contains (unsafe (define (peek [p : (Ptr i64)]) : i64))
+step generated
+run doc --load "{{dir}}/generated.tl" "{{dir}}/generated.md"
+in file {{dir}}/generated.md
+contains (unsafe (extern made : (-> i64 i64)))
+contains (extern made-safe : (-> i64 i64))
+not-contains (unsafe (extern made-safe
+contains (unsafe (define (made-define [x : i64]) : i64 ...))
+
+# The formatter keeps the form and is stable on it.
+case extern-unsafe-fmt
+file main.tl
+(unsafe (extern (abs [x : i32]) : i32 (:symbol "abs") (:safe)))
+(unsafe (extern errno : i32))
+end-file
+file expected
+(unsafe
+  (extern (abs [x : i32]) : i32 (:symbol "abs") (:safe)))
+
+(unsafe
+  (extern errno : i32))
+end-file
+run fmt "{{dir}}/main.tl"
+run fmt --check "{{dir}}/main.tl"
+sh cd "{{dir}}" && echo >> main.tl && cmp main.tl expected

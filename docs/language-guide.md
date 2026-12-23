@@ -222,6 +222,16 @@ local name; `(:symbol "...")` binds an exact foreign symbol (without the
 `_tl_` prefix used for ordinary TypeLisp declarations). Function-head externs
 are direct external functions; bare-name externs are external data symbols,
 and a `CFunc` data type holds a raw C function pointer called with the C ABI.
+Wrapped as `(unsafe (extern ...))`, a declaration can be used only inside
+`unsafe`: calling it, taking it as a function value, and reading or writing
+external data. Add `(:safe)` to such a function when its contract holds for every
+argument, and safe code may call it:
+
+```lisp
+(unsafe (extern (abs [x : i32]) : i32 (:safe)))
+(unsafe (extern (strlen [s : (Ptr u8)]) : u64))
+```
+
 Native pointer data and native function-pointer results require an explicit
 `CFunc` type. Nullable pointers must pass `c-fn-check` before invocation;
 unsafe pointer modes also require an `unsafe` call context.

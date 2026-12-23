@@ -76123,6 +76123,14 @@
             [(Ok value)
               (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
             [(Err message) (Err message)]))]
+      ;; `tc-global-initializer-static?` accepts the same one-form `unsafe`.
+      [(Unsafe items)
+        (if (= items.len 1)
+          (let
+            [inner : ast.AstExpr
+              (lower-context-expr-get ctx (ast.ast-expr-list-get items 0 0))]
+            (lower-global-value-ref ctx mode names (& inner) ty))
+          (Err (lower-err "lower: global initializer reads a value at startup")))]
       [(Literal lit)
         (Ok
           (lower-literal-value-with-type
