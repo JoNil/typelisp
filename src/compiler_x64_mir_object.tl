@@ -1297,93 +1297,9 @@
     (= op mir-op-test-mi)
     (= op mir-op-alu-mi)))
 
-;; Opcodes with a memory operand based on `src1`.
-(define (mir-op-mem? [op : i64]) : bool
-  (or
-    (mir-op-imm-mem? op)
-    (= op mir-op-load)
-    (= op mir-op-store-r)
-    (= op mir-op-lea-idx)
-    (= op mir-op-alu-rm)
-    (= op mir-op-alu-mr)
-    (= op mir-op-cmp-mr)
-    (= op mir-op-load-xmm)
-    (= op mir-op-store-xmm)
-    (= op mir-op-call-m)
-    (= op mir-op-atomic)))
-
-;; Whether a `mir-op-fp` instruction has a memory operand based on `src1`.
-(define (mir-fp-mem? [cc : i64] [flags : i64]) : bool
-  (cond
-    [(or
-        (= cc mir-fp-load)
-        (= cc mir-fp-store)
-        (= cc mir-fp-neg)
-        (= cc mir-fp-vec-mem))
-      true]
-    [(= cc mir-fp-arith) (!= (bit-and flags 4) 0)]
-    [(or (= cc mir-fp-sqrt) (= cc mir-fp-cmp) (= cc mir-fp-cvt-ff))
-      (!= (bit-and flags 1) 0)]
-    [(or (= cc mir-fp-cvt-i2f) (= cc mir-fp-minmax)) (!= (bit-and flags 2) 0)]
-    [else false]))
-
-;; Whether `ins` has a memory operand based on `src1` (sub-op aware for `mir-op-fp`).
-(define (mir-instr-mem? [ins : MirInstr]) : bool
-  (let
-    [op : i64 (cast ins.op : i64)]
-    (if (= op mir-op-fp)
-      (mir-fp-mem? (cast ins.cc : i64) (cast ins.flags : i64))
-      (mir-op-mem? op))))
-
-;; Whether a `mir-op-fp` instruction's `dst` field names a GP register (or index).
-(define (mir-fp-dst-gp? [ins : MirInstr]) : bool
-  (let
-    [cc : i64 (cast ins.cc : i64)]
-    (or
-      (= cc mir-fp-store)
-      (= cc mir-fp-cvt-f2i)
-      (= cc mir-fp-x2g)
-      (= cc mir-fp-bsr)
-      (= cc mir-fp-bts-ri))))
-
-;; Whether a `mir-op-fp` instruction's `src1` field names a GP register (or base).
-(define (mir-fp-src1-gp? [ins : MirInstr]) : bool
-  (let
-    [cc : i64 (cast ins.cc : i64)]
-    (or
-      (mir-fp-mem? cc (cast ins.flags : i64))
-      (= cc mir-fp-cvt-i2f)
-      (= cc mir-fp-g2x)
-      (= cc mir-fp-bsr)
-      ;; A move or broadcast from a GP register.
-      (and
-        (= cc mir-fp-vec)
-        (let
-          [form (& (array-ref forms.vector-forms (mir-vec-row (& ins))))]
-          [class : char (string.string-ref (& form.signatures) 0)]
-          (or (= class 'd') (= class 'q')))))))
-
-;; Whether a `mir-op-fp` instruction's `src2` field names a GP register (index).
-(define (mir-fp-src2-gp? [ins : MirInstr]) : bool
-  (let
-    [cc : i64 (cast ins.cc : i64)]
-    (and (mir-fp-mem? cc (cast ins.flags : i64)) (!= cc mir-fp-store))))
-
 ;; The row of a `mir-fp-vec` or `mir-fp-vec-mem` in `forms.vector-forms`.
 (define (mir-vec-row [ins : (& MirInstr)]) : i64
   (+ (cast ins.flags : i64) (* 2 (bit-and (cast ins.scale : i64) 128))))
-
-;; Whether vector instruction `ins` writes its `dst` vector register: not an
-;; opmask, nor memory (a store's r/m operand is after its register).
-(define (mir-vec-writes-vector? [ins : (& MirInstr)]) : bool
-  (let
-    [form (& (array-ref forms.vector-forms (mir-vec-row ins)))]
-    [n : i64 (string.string-length (& form.signatures))]
-    (and
-      (!= (string.string-ref (& form.signatures) (- n 1)) 'k')
-      (or
-        (= (cast ins.cc : i64) mir-fp-vec)
-        (< (cast form.fields.rm : i64) (cast form.fields.reg : i64))))))
 
 ;; The operand signature a vector instruction takes: `count` classes from byte
 ;; `start` of the row's `signatures` on, or `start` -1 for none.
@@ -1454,31 +1370,6 @@
       [(= at (- n 2)) (cast ins.src1 : i64)]
       [else (cast ins.src2 : i64)])))
 
-;; The XMM register written by `ins` (0..15), or -1.
-(define (mir-instr-written-xmm [ins : MirInstr]) : i64
-  (let
-    [op : i64 (cast ins.op : i64)]
-    (cond
-      [(or (= op mir-op-xorps-zero) (= op mir-op-load-xmm))
-        (cast ins.dst : i64)]
-      [(= op mir-op-fp)
-        (let
-          [cc : i64 (cast ins.cc : i64)]
-          (if (or
-            (= cc mir-fp-store)
-            (= cc mir-fp-vzeroupper)
-            (and
-              (or (= cc mir-fp-vec) (= cc mir-fp-vec-mem))
-              (not (mir-vec-writes-vector? (& ins))))
-            (= cc mir-fp-cmp)
-            (= cc mir-fp-cvt-f2i)
-            (= cc mir-fp-x2g)
-            (= cc mir-fp-bsr)
-            (= cc mir-fp-bts-ri))
-            -1
-            (cast ins.dst : i64)))]
-      [else -1])))
-
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
     [(= (cast ins.src1 : i64) mir-rip-reg)
@@ -1502,129 +1393,6 @@
         (set! out.flags (cast 1 : u8)))
       (set! out.imm disp))
     out))
-
-(define (mir-instr-written-reg [ins : MirInstr]) : i64
-  (let
-    [opcode : i64 (cast ins.op : i64)]
-    (cond
-      ;; The most frequent ones first: register moves and loads.
-      [(<= opcode mir-op-load) (cast ins.dst : i64)]
-      [(or
-          (= opcode mir-op-store-r)
-          (= opcode mir-op-store-i)
-          (= opcode mir-op-store-sym)
-          (= opcode mir-op-cmp-rr)
-          (= opcode mir-op-cmp-ri)
-          (= opcode mir-op-cmp-mr)
-          (= opcode mir-op-cmp-mi)
-          (= opcode mir-op-test-rr)
-          (= opcode mir-op-test-ri)
-          (= opcode mir-op-test-mi)
-          (= opcode mir-op-xorps-zero)
-          (= opcode mir-op-load-xmm)
-          (= opcode mir-op-store-xmm)
-          (= opcode mir-op-jmp-r)
-          (= opcode mir-op-label)
-          (= opcode mir-op-blk-label)
-          (= opcode mir-op-jcc-local)
-          (= opcode mir-op-local)
-          (= opcode mir-op-alu-mi)
-          (= opcode mir-op-alu-mr)
-          (= opcode mir-op-bt)
-          (= opcode mir-op-push-r)
-          (= opcode mir-op-call-sym)
-          (= opcode mir-op-call-helper)
-          (= opcode mir-op-call-r)
-          (= opcode mir-op-call-m)
-          (= opcode mir-op-rep-stosq)
-          (= opcode mir-op-jmp-sym)
-          (= opcode mir-op-jmp)
-          (= opcode mir-op-jcc)
-          (= opcode mir-op-ret)
-          (= opcode mir-op-ud2))
-        -1]
-      [(= opcode mir-op-sys)
-        (if (= (cast ins.cc : i64) 3)
-          abi.compiler-reg-id-rax
-          -1)]
-      [(= opcode mir-op-atomic)
-        (let
-          [cc : i64 (cast ins.cc : i64)]
-          (cond
-            [(or (= cc 0) (= cc 2)) (cast ins.dst : i64)]
-            [(= cc 3) abi.compiler-reg-id-rax]
-            [else -1]))]
-      [(= opcode mir-op-fp)
-        (let
-          [cc : i64 (cast ins.cc : i64)]
-          (if (or
-            (= cc mir-fp-cvt-f2i)
-            (= cc mir-fp-x2g)
-            (= cc mir-fp-bsr)
-            (= cc mir-fp-bts-ri))
-            (cast ins.dst : i64)
-            -1))]
-      [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
-      [else (cast ins.dst : i64)])))
-
-(define (mir-fn-builder-clobber-gp [b : (& MirFnBuilder)]) : i64
-  (mir-fn-builder-clobber-gp-in b 0 b.instrs.len))
-
-;; GP registers written by instructions [lo, hi).
-(define (mir-fn-builder-clobber-gp-in
-  [b : (& MirFnBuilder)]
-  [lo : i64]
-  [hi : i64]) : i64
-  (let
-    [mask : i64 0]
-    (for [i (iterator.range lo hi)]
-      (let
-        [ins : MirInstr (array-ref b.instrs.slots i)]
-        [op : i64 (cast ins.op : i64)]
-        [r : i64 (mir-instr-written-reg ins)]
-        (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))
-        (cond
-          [(= op mir-op-muldiv) (set! mask (bit-or mask 5))]
-          [(or (= op mir-op-call-r) (= op mir-op-call-m))
-            (set! mask (bit-or mask 0x0fc7))]
-          [(= op mir-op-sys)
-            (let
-              [cc : i64 (cast ins.cc : i64)]
-              (set!
-                mask
-                (bit-or
-                  mask
-                  (cond
-                    [(= cc 0) 0x0803]
-                    [(= cc 1) 0x000f]
-                    [(= cc 2) 0x0005]
-                    [(= cc 3) 0x0001]
-                    [(= cc 4)
-                      (let
-                        [arg : i64 (cast ins.src1 : i64)]
-                        [base : i64
-                          (if (!= (bit-and (cast ins.flags : i64) 4) 0)
-                            0x0801
-                            0x0800)]
-                        (if (and (>= arg 0) (< arg 16))
-                          (bit-or base (shl 1 arg))
-                          (bit-or base 0x0fc7)))]
-                    [else 0x0fc7]))))]
-          [(= op mir-op-rep-stosq) (set! mask (bit-or mask 0x0082))]
-          [else unit])))
-    mask))
-
-(define (mir-fn-builder-clobber-xmm [b : (& MirFnBuilder)]) : i64
-  (let
-    [mask : i64 0]
-    (for [i (iterator.range 0 b.instrs.len)]
-      (let
-        [ins : MirInstr (array-ref b.instrs.slots i)]
-        [op : i64 (cast ins.op : i64)]
-        [xr : i64 (mir-instr-written-xmm ins)]
-        (when (and (>= xr 0) (< xr 16)) (set! mask (bit-or mask (shl 1 xr))))
-        (when (or (= op mir-op-call-r) (= op mir-op-call-m)) (set! mask 0xffff))))
-    mask))
 
 ;; Opcodes whose `imm` indexes the function's interned symbols.
 (define sym-ref-ops : i64
@@ -3311,19 +3079,16 @@
     (for [at (iterator.range 0 sig.count)]
       (let
         [class : char (string.string-ref (& form.signatures) (+ sig.start at))]
+        [value : i64
+          (cond
+            [(= class 'i') ins.imm]
+            [(= class 'm') 0]
+            [else (mir-vec-operand ins at sig.count)])]
         (when
-          (and (!= class 'i') (!= class 'm'))
-          (let
-            [r : i64 (mir-vec-operand ins at sig.count)]
-            (when
-              (or
-                (< r 0)
-                (>
-                  r
-                  (if (= class 'k')
-                    7
-                    15)))
-              (set! c.valid false))))))
+          (or
+            (< value 0)
+            (> value (cond [(= class 'i') 255] [(= class 'k') 7] [else 15])))
+          (set! c.valid false))))
     (let
       [reg : i64
         (if (< (cast form.fields.reg : i64) 0)

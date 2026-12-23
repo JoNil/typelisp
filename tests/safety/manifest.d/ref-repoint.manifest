@@ -1,0 +1,10 @@
+# Safety corpus cases: the loans of a `(& T)` variable repointed on some of the paths to a use, over loops, `break`, `return` and match arms; repointed on every path it frees its old target.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+ref_repoint_break_reject|check-fail|tests/safety/ref_repoint_break_reject.tl|tests/safety/ref_repoint_break_reject.tl:37:11|error[E0207]: typecheck: cannot assign to borrowed place `a.m`
+ref_repoint_loop_after_reject|check-fail|tests/safety/ref_repoint_loop_after_reject.tl|tests/safety/ref_repoint_loop_after_reject.tl:35:11|error[E0207]: typecheck: cannot assign to borrowed place `a.m`
+ref_repoint_loop_before_reject|check-fail|tests/safety/ref_repoint_loop_before_reject.tl|tests/safety/ref_repoint_loop_before_reject.tl:33:13|error[E0207]: typecheck: cannot assign to borrowed place `a.m`
+ref_repoint_loop_test_reject|check-fail|tests/safety/ref_repoint_loop_test_reject.tl|tests/safety/ref_repoint_loop_test_reject.tl:32:13|error[E0207]: typecheck: cannot assign to borrowed place `a.m`
+ref_repoint_match_arm_reject|check-fail|tests/safety/ref_repoint_match_arm_reject.tl|tests/safety/ref_repoint_match_arm_reject.tl:34:11|error[E0207]: typecheck: cannot assign to borrowed place `a.m`
+ref_repoint_ok|check-ok|tests/safety/ref_repoint_ok.tl|-|-
+ref_repoint_return_reject|check-fail|tests/safety/ref_repoint_return_reject.tl|tests/safety/ref_repoint_return_reject.tl:32:11|error[E0207]: typecheck: cannot assign to borrowed place `a.m`

@@ -1,14 +1,14 @@
-;; bce_descending_counted_loop.tl - runtime parity for the multi-block bounds
-;; check versioner's DESCENDING counter admission.
+;; bce_descending_counted_loop.tl - runtime parity for a DESCENDING counted loop
+;; whose bounds checks a test before the loop could decide.
 ;;
 ;; `walk` is a do-while counted loop that steps its counter DOWN (`pos - 1`)
-;; under a `>= 0` latch, with a second array read at `pos + 1`. The versioner
-;; mirrors that range into the ascending [first, limit) pair its derivations
-;; read (opt-bce-mb-counter-range) and emits the guard `0 <= n` / `n + 1 <=
-;; len`, so the two calls below take opposite sides of it:
+;; under a `>= 0` latch, with a second array read at `pos + 1`. The counted-loop
+;; versioner takes ascending loops only, so the checks stay today. A pass that
+;; copies this loop without them needs the guard `0 <= n` / `n + 1 <= len`, and
+;; the two calls below take opposite sides of it:
 ;;
-;;   n = len - 1   guard holds, the check-free fast clone runs
-;;   n = len       guard fails, the original loop runs with its checks
+;;   n = len - 1   the guard holds, a copy without checks may run
+;;   n = len       the guard fails, the loop with its checks has to run
 ;;
 ;; Both must produce the same value the loop always produced -- `seed + n`,
 ;; since every `items` entry is positive and every `other` entry is zero -- and

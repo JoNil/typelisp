@@ -946,6 +946,18 @@
   [signatures : (&mut names.Map)]
   [bytes : (& b (__tl_dyn-array u8))]
   [strip-debug : bool]) : graph.Status
+  (add-input! g signatures bytes strip-debug -1 -1 ""))
+
+;; `add-object!` for member `member`, named `name`, of the ledger's file `file`,
+;; or for that file itself where `member` is negative.
+(define (add-input!
+  [g : (&mut graph.Graph)]
+  [signatures : (&mut names.Map)]
+  [bytes : (& b (__tl_dyn-array u8))]
+  [strip-debug : bool]
+  [file : i64]
+  [member : i64]
+  [name : (& str)]) : graph.Status
   (with
     ([scratch (arena.make) arena.destroy-safe!])
     (let
@@ -955,7 +967,7 @@
           (elf.read-object bytes (& (compiler-request g.sections.len))))]
       (match parsed
         [(ReadObject obj)
-          (explain.open-input! (&mut g.explain) -1 -1 "" g.sections.len)
+          (explain.open-input! (&mut g.explain) file member name g.sections.len)
           (try (consume! g signatures (& obj) strip-debug))
           (explain.close-input! (&mut g.explain) g.sections.len)
           (Ok)]

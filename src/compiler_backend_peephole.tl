@@ -188,7 +188,7 @@
                     fl
                     (&mut st)
                     (&mut out))]
-                [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
+                [(or (Switch _ _ cases dl _) (TotalEnumSwitch _ _ cases dl _))
                   (compiler-backend-peephole-predcount-note!
                     dl
                     (&mut st)

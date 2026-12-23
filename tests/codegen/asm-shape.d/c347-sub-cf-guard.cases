@@ -1,9 +1,7 @@
 # C347 1A: Unsigned Sub -> CF/ZF branch fusion for range-normal BCE guards.
-# - 1-family and 2-family range-normal guards place `room = Sub(len, start)`
-#   immediately before `Le(start, len) : U64` and fuse into `subq` + `jb` with
-#   no redundant `cmpq` on both Linux SysV and Windows x64. The guards need
-#   bce_version, which is off: those two functions keep their bounds checks and
-#   have no such `subq`. `plain-sub-cf` pins the adjacent pair until then.
+# - The guard of a versioned loop tests `start < len` and then uses the room
+#   `len - start`, once for each array. The pair fuses into `subq` + `jbe` with
+#   no redundant `cmpq` on both Linux SysV and Windows x64.
 # - High register pressure spilling `d = x - y` onto a stack slot emits only
 #   a flag-preserving spill store (`movq`) between `subq` and `jb`.
 # - Constant RHS subtraction and signed ordered i64 comparisons refuse fusion
@@ -161,14 +159,14 @@ source {{work}}/c347_sub_cf_guard.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c347_sub_cf_guard_one_fam_sum
-count = 0 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
-match ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
-not-contains __bce_
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+jbe [.]L
+count = 1 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
 in fn _tl_c347_sub_cf_guard_two_fam_eq
-count = 0 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
-count = 0 ^[[:space:]]+jb [.]L
-count = 2 ^[[:space:]]+jae [.]L[^ ]*bounds_ok[^ ]*$
-not-contains __bce_
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+jbe [.]L
+count = 2 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+count = 2 ^[[:space:]]+jbe [.]L
 in fn _tl_c347_sub_cf_guard_plain_sub_cf
 after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
 next-line ^[[:space:]]+jb [.]L

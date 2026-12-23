@@ -1,0 +1,17 @@
+search-path /co/app/all
+search-path /co/app/lin
+library alllib
+library linlib
+arg -all
+arg -lin
+arg -first
+library x
+search-path /co/app/src/net/native/lib
+archive /co/two/out/libtwo.a
+search-path /co/two/all
+search-path /co/two/lin
+archive /co/one/out/libone.a
+search-path /co/one/all
+search-path /co/one/lin
+arg -last
+archive /sysroot/lib/libstdlib.a

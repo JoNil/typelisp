@@ -87,7 +87,6 @@ benchmarks/arith_loop/baseline.c
 scripts/check-gitignore.sh
 scripts/fetch-stage0.ps1
 perf/benchmarks/arith_loop.tsv
-perf/benchmarks/arith_loop.provenance.json
 tests/tlci/corpus/SHA256SUMS
 tests/tlci/corpus/malformed-bad-magic.tlci
 tests/integration/include_bin_payload.bin

@@ -14,6 +14,7 @@ TIMEOUT_SECONDS=1200
 
 GATE_FAIL_PREFIX='[embedded-tlci-resources] '
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 
 file_bytes() {
     wc -c < "$1" | tr -d ' '
@@ -307,7 +308,7 @@ show_logs() {
 ACTIVE_BG_PIDS=
 cleanup_bg_pids() {
     for _bg_pid in $ACTIVE_BG_PIDS; do
-        kill "$_bg_pid" 2>/dev/null || true
+        native_kill "$_bg_pid" 2>/dev/null || true
     done
     for _bg_pid in $ACTIVE_BG_PIDS; do
         wait "$_bg_pid" 2>/dev/null || true

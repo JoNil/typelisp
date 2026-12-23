@@ -230,6 +230,7 @@ the exact PR head; only a push to main can publish releases.
 | Check TypeLisp formatting and lint | `check-tl-format.sh`, `verify-format-large-crlf.sh`, `check-tl-lint.sh` |
 | Check compiler-source coverage | `verify-selfhost-compile-manifest.sh`, `verify-inline-tests.sh` |
 | Check ownership semantics | `verify-safety-corpus.sh` (located source diagnostics and runtime twins), `verify-ownership-model.sh` (independent finite model and typed-core comparisons at opt0/1/2), `verify-arena-sanitizer-selfhost.sh` (the compiler's check, opt1 self-compile and a batch of inline-test sessions under an arena-sanitizer build, Linux) |
+| Check that optimizer passes keep behaviour | `verify-ir-exec.sh` (compiles `tests/fixtures/ir-exec/programs.txt` with the compile-profile CLI and `TYPELISP_IR_EXEC`, which runs every function's IR before and after each pass; Linux) |
 | Check the shared IR dependency boundary | `verify-core-ir-dependencies.sh` (canonical resolved closure, explicit module policy, source and fact-stream fixtures; bounded on both hosts) |
 | Check process-tree memory limiting | `verify-linux-memory-limit.sh` (covers `lib-linux-memory-limit.sh`), `verify-windows-memory-limit.ps1` (covers `run-bounded-process.ps1`) |
 | Check structural migration invariants | `check-zero-cons.sh` (`--fixtures` in CI; `--full` for the production backlog), `check-compiler-state-schema.sh` (packed compiler state stays behind its schema's typed accessors), `check-shared-view-count.sh` (the `*-shared-view` call count may only fall, compared against the git base commit via merge-base, or `HEAD`/`HEAD^1` when on the base branch; it also reports, without gating, the count weighted by the call sites of the function or macro that holds each view, with thin wrappers transparent so a copy weighs the same inside an accessor or at its call sites) |
@@ -237,7 +238,7 @@ the exact PR head; only a push to main can publish releases.
 | Check public CLI behavior | `verify-public-tools.sh` (`cli-transcripts-1` to `cli-transcripts-3` and `corpora`, one gate per part; the transcript parts are the `tests/cli/public-*.cases` transcripts in three balanced groups), `verify-selfhost-cli-build-run.sh`, `check-stage1-wrapper.sh` (CLI transcripts in `tests/cli/`, run by `verify-codegen-cases.sh`) |
 | Check application workflows | `verify-app-corpus.sh` (the projects and scenario manifest in `tests/apps/`; see `tests/apps/README.md`) |
 | Check TLCI containers and package catalogs | `verify-tlci-corpus.sh`, `verify-tlci-native-route-stress.sh`, `verify-stdlib-tlci-identity-differential.sh` (all embedded identities; called by compile-profile), `verify-embedded-stdlib-tlci-resources.sh`, `verify-package-metadata-tlci.sh`, `verify-package-native-tlci.sh`, `verify-package-surface-tlci.sh` |
-| Check native behavior | `verify-integration.sh` (the native manifest corpus, one gate per `--shard` row; `integration_shards` in the script), `verify-native-link-linux.sh` (`tests/codegen/native-link.cases`), `verify-addr-taken-matrix.sh` (`tests/addr-taken-matrix/` at opt0/1/2 against each program's declared exit, Linux), `verify-native-link-windows.sh`, `verify-win64-seh-unwind.sh` (Windows unwind rows and a virtual unwind through framed prologues, `tests/fixtures/win64-seh/`), `verify-fs-rooted-linux.sh`, `verify-process-runtime-linux.sh` |
+| Check native behavior | `verify-integration.sh` (the native manifest corpus, one gate per `--shard` row; `integration_shards` in the script), `verify-native-link-linux.sh` (`tests/codegen/native-link.cases`, `native-link-order.cases`), `verify-addr-taken-matrix.sh` (`tests/addr-taken-matrix/` at opt0/1/2 against each program's declared exit, Linux), `verify-native-link-windows.sh`, `verify-win64-seh-unwind.sh` (Windows unwind rows and a virtual unwind through framed prologues, `tests/fixtures/win64-seh/`), `verify-fs-rooted-linux.sh`, `verify-process-runtime-linux.sh` |
 | Check codegen shape and parity | `verify-cross-mode-differential.sh` (budgeted cross-gate semantic/ABI witnesses), `verify-codegen-cases.sh` (table-driven compile/run/asm-shape cases and CLI transcripts in `tests/codegen/` and `tests/cli/`), `check-codegen-target-parity.sh`, `check-backend-target-asm-parity.sh` |
 | Check SPMD behavior | `verify-spmd-simd.sh`, `verify-spmd-runtime-dispatch.sh`, `verify-spmd-package-calls.sh`, `verify-codegen-cases.sh tests/spmd/gang-width.cases` |
 | Check ISPC corpus contracts | `verify-codegen-cases.sh tests/codegen/ispc.cases` (one gate per case) |
@@ -523,7 +524,7 @@ Some gate-owned helpers deliberately retain measurement-oriented names:
 
 | Helper | Owning gate |
 | --- | --- |
-| `measure-instruction-counts.sh` | `check-instruction-counts.sh`, `self-compile.sh` (gate `linux-self-compile-measurement`) and gate `c-measured-region-instruction-harness-self-tests` |
+| `measure-instruction-counts.sh` | `check-instruction-counts.sh`, `self-compile.sh` (gate `linux-self-compile-measurement`) and gate `instruction-measurement-harness-self-tests` |
 | `measure-spmd-mode-instruction-counts.sh` | gate `spmd-mode-instruction-count-harness-self-tests` and SPMD baseline checks |
 | `measure-compile-batch-memory.ps1` | `verify-compile-profile.sh` |
 | `measure-heavy-closure-profile.sh` | `verify-compile-profile.sh` |
@@ -541,9 +542,6 @@ Keep these at the top level while their owning gate references them.
 - `lib-*` files are sourced support code and are not standalone commands.
   `lib-gate.sh` holds the `fail` helper (prefixed by `GATE_FAIL_PREFIX`) and
   the `TYPELISP_BIN`/stage0 compiler resolution most gate scripts share;
-  `lib-c-provenance.sh` owns C benchmark producer records, validation and
-  diagnostics. It is loaded only for benchmarks or their self-tests, keeping
-  the overlaid `self_compile` procedure usable over older checkouts.
   `lib-benchmark.sh` holds the benchmark harnesses' metadata, build and
   Cachegrind helpers and the CI benchmark case manifest reader.
 - `generate-*` scripts refresh reviewed test vectors or other checked inputs.

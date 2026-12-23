@@ -1,0 +1,52 @@
+# A native library name is a plain name; its directory is a search path (#7421).
+# The rule holds for every declarer and stops the build before its link. `\` is
+# a separator for a Windows target only.
+do none
+target -
+opt -
+
+case native-library-name
+file main.tl
+(define (main) : i64 0)
+end-file
+file extern.tl
+(extern (abs [x : i32]) : i32 (:link-lib "sub/x"))
+(define (main) : i64 (cast (abs 0) : i64))
+end-file
+file package/typelisp.pkg
+(package
+  (name "slash_name")
+  (version "0.1.0")
+  (kind bin)
+  (entry "src/main.tl")
+  (link (libraries "sub/x")))
+end-file
+file package/src/main.tl
+(define (main) : i64 0)
+end-file
+step cli-slash-linux
+run build "{{dir}}/main.tl" -o "{{dir}}/cli-linux" --target linux-x86_64 --link-lib sub/x
+exit nonzero
+stderr contains Error: native link input: library declared by --link-lib names a path, `sub/x`: a library name has no path separator; give its directory as a search path (`--link-search`)
+test ! -e "{{dir}}/cli-linux"
+step cli-slash-windows
+run build "{{dir}}/main.tl" -o "{{dir}}/cli-windows.exe" --target windows-x86_64 --link-lib sub/x
+exit nonzero
+stderr contains library declared by --link-lib names a path, `sub/x`
+test ! -e "{{dir}}/cli-windows.exe"
+step cli-backslash-windows
+run build "{{dir}}/main.tl" -o "{{dir}}/cli-windows.exe" --target windows-x86_64 --link-lib "sub\x"
+exit nonzero
+stderr contains library declared by --link-lib names a path, `sub\x`
+test ! -e "{{dir}}/cli-windows.exe"
+step extern-slash
+run build "{{dir}}/extern.tl" -o "{{dir}}/extern" --target linux-x86_64
+exit nonzero
+stderr contains library declared by extern `abs`
+stderr contains extern.tl:1:31) names a path
+test ! -e "{{dir}}/extern"
+step package-slash
+run build --manifest-path "{{dir}}/package/typelisp.pkg" --target linux-x86_64
+exit nonzero
+stderr contains library declared by package `slash_name`
+stderr contains field `libraries`

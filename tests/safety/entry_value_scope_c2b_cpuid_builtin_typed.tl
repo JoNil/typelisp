@@ -1,4 +1,4 @@
-;; #9687: the cpuid builtin type beside an entry define, seen from an imported module.
+;; A dependency cannot see the entry module’s cpuid (#9687).
 (import entry_value_scope_c2b_cpuid_builtin_typed_n)
 
 (define (cpuid [a : i64] [b : i64]) : i64

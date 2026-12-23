@@ -148,7 +148,7 @@
   (let
     [chunk : byte_buf.ByteBuf (io.read-stdin-bytes stdin-read-size)]
     [text : String (string.append acc (byte_buf.to-string chunk))]
-    (if (io.stdin-eof?)
+    (if (io.stdin-at-eof?)
       text
       (read-all-stdin-acc text))))
 

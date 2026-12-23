@@ -1036,6 +1036,7 @@
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
   (debug-types CompilerBackendDebugTypes)
+  (entry-span compiler_ir_types.CompilerMaybeSourceSpan)
   ;; Direct %rsp FPO operand cache (owned by lazy-table-arena, invalidated by slot-cache-epoch).
   (rsp-offset-cache-values (__tl_dyn-array String))
   (rsp-offset-cache-epochs (__tl_dyn-array i64))
@@ -1276,6 +1277,7 @@
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
         (CompilerBackendDebugTypes.None)
+        compiler_ir_types.CompilerMaybeSourceSpan.No
         (__tl_make-array String 0)
         (__tl_make-array i64 0)
         0))
@@ -1458,14 +1460,6 @@
       (deref (compiler-backend-state-ptr state)).startup-init-symbols
       symbols)))
 
-(define (compiler-backend-state-private-global?
-  [state : CompilerBackendState]
-  [id : i64]) : bool
-  (ci.intern-compat-state-generated-role-symbol?
-    (& (compiler-backend-state-intern state))
-    id
-    (ci.intern-generated-symbol-role-nullary-enum-object)))
-
 (define (compiler-backend-state-set-shared-object-code-model!
   [state : CompilerBackendState]
   [shared-object : bool]) : unit
@@ -1604,6 +1598,17 @@
       [data (compiler-backend-state-ptr state)]
       (set! (deref data).debug-formals formals)
       (set! (deref data).debug-types types))))
+
+;; Where the program's `main` breaks the entry rules, if lowering knows.
+(define (compiler-backend-state-set-entry-span!
+  [state : CompilerBackendState]
+  [span : compiler_ir_types.CompilerMaybeSourceSpan]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).entry-span span)))
+
+(define (compiler-backend-state-entry-span [state : CompilerBackendState]) : compiler_ir_types.CompilerMaybeSourceSpan
+  (unsafe
+    (deref (compiler-backend-state-view state)).entry-span))
 
 (define (compiler-backend-state-debug-types [state : CompilerBackendState]) : CompilerBackendDebugTypes
   (unsafe
@@ -4658,20 +4663,6 @@
                 words
                 count))))])))
 
-(define (compiler-backend-remap-source-span-key
-  [key : compiler_ir_types.CompilerSourceSpansInstrKey]
-  [function : i64]
-  [remap : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerSourceSpansInstrKey
-  (match key
-    [(Value key-function var)
-      (if (=
-        (compiler_ir_types.compiler-ir-symbol-id-value key-function)
-        function)
-        (Value key-function (compiler_regalloc.compiler-reg-remap-id remap var))
-        (Value key-function var))]
-    [(Store key-function name) (Store key-function name)]
-    [(Bounds key-function label) (Bounds key-function label)]))
-
 (define (compiler-backend-remap-source-spans
   [spans : compiler_ir_types.CompilerSourceSpans]
   [function : i64]
@@ -4688,17 +4679,18 @@
           (let
             [span-entry : compiler_ir_types.CompilerSourceSpansInstrEntry
               (array-ref instr-entries.slots index)]
-            [key : compiler_ir_types.CompilerSourceSpansInstrKey
-              (compiler_ir_types.compiler-source-spans-instr-entry-key
-                (& span-entry))]
-            [path-id : i64 span-entry.path-id]
-            [span : compiler_ast_types.AstSourceSpan span-entry.span]
-            (set!
-              (array-ref slots index)
-              (compiler_ir_types.compiler-source-spans-instr-entry
-                (compiler-backend-remap-source-span-key key function (& remap))
-                path-id
-                span))))
+            (when
+              (and
+                (= span-entry.function.value function)
+                (=
+                  span-entry.kind
+                  (compiler_ir_types.compiler-source-spans-instr-kind-value)))
+              (set!
+                span-entry.id
+                (compiler_regalloc.compiler-reg-remap-id
+                  (& remap)
+                  span-entry.id)))
+            (set! (array-ref slots index) span-entry)))
         (Spans
           entries
           (compiler_ir_types.compiler-source-spans-instr-entry-list-index

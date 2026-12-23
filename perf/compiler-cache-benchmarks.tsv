@@ -4,7 +4,7 @@ benchmark-compile-cli.sh	compile-benchmark	--cache-misses	opt0,opt1,opt2	Self-ho
 benchmark-compile-vs-clang.sh	compile-benchmark	--cache-misses	tl-opt1,tl-opt2	TypeLisp build legs under perf; clang build legs are not compiler-cache workloads.
 benchmark-linker.sh	compile-benchmark	--cache-misses	typelisp-static-elf-v1	Native TypeLisp linker invocations; host linkers remain wall-clock comparisons.
 benchmark-size-vs-clang.sh	size-only	-	size	Output-size comparison has no compile cache signal.
-bench.sh	runtime-only	-	runtime	Generic runtime benchmark runner.
+bench.sh	correctness-only	-	correctness	TypeLisp/C output parity of every benchmark pair.
 check-compiler-scaling.sh	compile-benchmark	--cache-misses	compile-opt0,compile-opt1,compile-opt2	Scaling compile invocations; check phases stay Cachegrind-only.
 check-compiler-cache-coverage.sh	correctness-only	-	coverage	Registry coverage audit for compiler cache-miss benchmark harnesses.
 check-compiler-state-schema.sh	correctness-only	-	correctness	Compiler state schema validation.
@@ -21,7 +21,7 @@ measure-lsp-completion-latency.sh	lsp-latency	-	latency	LSP completion latency.
 measure-lsp-semantic-tokens-latency.sh	lsp-latency	-	latency	LSP semantic-token latency.
 measure-pass-firing.sh	profile-check	-	profile	Compiler pass-firing profile.
 measure-spmd-mode-instruction-counts.sh	runtime-only	-	runtime	SPMD mode runtime instruction counts.
-run-optimization-benchmarks.sh	runtime-only	-	runtime	Optimization runtime benchmark suite.
+run-optimization-benchmarks.sh	correctness-only	-	correctness	Optimizer corpus TypeLisp/C stdout comparison.
 self-compile.sh	correctness-only	-	self_compile	Self-compile gate; forwards the opt-in cache flag to measure-instruction-counts.sh without changing its record.
 verify-ci-compiler-artifacts.sh	correctness-only	-	correctness	Hosted compiler artifact verification.
 verify-compile-batch-windows-coff.sh	correctness-only	-	correctness	Windows COFF compile batch verification.

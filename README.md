@@ -26,8 +26,8 @@ implemented subset.
   diagnostics and ordinary API use are held to the same practical standard.
   See [SPEC.md](SPEC.md) section 1 and the [memory model](docs/memory-model.md).
 - **`clang -O2`-class generated-code performance with fast compilation.**
-  Generated code is measured against paired C baselines and instruction-count
-  gates, while compile time stays an independently guarded target. See
+  CI gates TypeLisp instruction counts and compares outputs with paired C
+  programs, while compile time stays an independently guarded target. See
   [benchmarks](benchmarks/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Lisp simplicity and minimal magic.** A small core of explicit, inspectable
   mechanisms; no hidden heap identity and no implicit language magic. See the

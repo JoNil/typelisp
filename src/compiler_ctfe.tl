@@ -21,6 +21,7 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as cdiag)
 (import compiler_float as cfloat)
+(import lex)
 (import stdlib.string)
 (import stdlib.result)
 (import compiler_owned_view as owned_view)
@@ -38,6 +39,8 @@
   ;; host session's pools, which the caller adopts only when the call succeeds.
   (failed-operand-node i64)
   (failed-operand-pools ast.AstNodePoolContext)
+  ;; The unreadable name the running transformer made last, or -1 (#12591).
+  (unreadable-name i64)
   (result-may-contain-macro bool)
   (visible-macro-name-set ctfe_key_map.Map)
   (visible-macro-name-bits (__tl_dyn-array u64))
@@ -68,6 +71,7 @@
         -1
         -1
         (ast.AstNodePoolContext 0 0 0)
+        -1
         false
         (ctfe_key_map.with-capacity 1)
         (__tl_make-array u64 0)
@@ -144,11 +148,15 @@
       (deref (compiler-ctfe-macro-state-ptr state)).source-names
       source-names)))
 
+(define (compiler-ctfe-macro-state-source-names
+  [state : CompilerCtfeMacroState]) : ci.InternSourceNameSessionHandle
+  (unsafe
+    (deref (compiler-ctfe-macro-state-view state)).source-names))
+
 (define (compiler-ctfe-macro-state-structural-session
   [state : CompilerCtfeMacroState]) : cis.InternStructuralSessionHandle
   (cis.intern-structural-session-handle-from-source-names
-    (unsafe
-      (deref (compiler-ctfe-macro-state-view state)).source-names)))
+    (compiler-ctfe-macro-state-source-names state)))
 
 (define (compiler-ctfe-key-map-grow-for-state-if-needed!
   [state : CompilerCtfeMacroState]
@@ -187,6 +195,7 @@
     [data (compiler-ctfe-macro-state-ptr state)]
     (unsafe
       (set! (deref data).result-hygiene-free-node -1)
+      (set! (deref data).unreadable-name -1)
       (set! (deref data).expansion-module-id module-id))))
 
 (define (ctfe-result-hygiene-free-note-for-state!
@@ -241,6 +250,23 @@
       -1
       (ast.AstNodePoolContext 0 0 0))
     node))
+
+;; Every String a macro makes a name of passes here, on either route (#12591).
+(define (ctfe-note-made-name!
+  [state : CompilerCtfeMacroState]
+  [text : (& str)]
+  [string-id : i64]) : i64
+  (unless
+    (lex.symbol-text? text)
+    (unsafe
+      (set!
+        (deref (compiler-ctfe-macro-state-ptr state)).unreadable-name
+        string-id)))
+  string-id)
+
+(define (ctfe-unreadable-made-name [state : CompilerCtfeMacroState]) : i64
+  (unsafe
+    (deref (compiler-ctfe-macro-state-view state)).unreadable-name))
 
 (define (ctfe-result-hygiene-free-reset!) : unit
   (ctfe-result-hygiene-free-reset-for-state! (compiler-ctfe-serial-macro-state)))
@@ -1045,6 +1071,15 @@
           [(InternLookupMissing) generated-id])]
       [(or (WrongOwner) (StaleGeneration) (InvalidIdentity)) string-id])))
 
+(define (ctfe-made-name-id
+  [state : CompilerCtfeMacroState]
+  [text : (& str)]
+  [string-id : i64]) : i64
+  (ctfe-string-syntax-name-id
+    (compiler-ctfe-macro-state-source-names state)
+    text
+    (ctfe-note-made-name! state text string-id)))
+
 (define (ctfe-untyped-expr-type-id) : i64
   -3)
 
@@ -1442,7 +1477,7 @@
 ;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
 ;; unknown sentinel until the names its layout needs are published (#11055).
 ;; `alias-name` is the unpublished `alias.Name` it waits for (-1 once known,
-;; -2 when not named), resolved in the context of nominal `alias-owner`.
+;; -2 when not named), resolved in module `alias-module-id`.
 (defstruct CtfeLayoutPending
   (key String)
   (key-id i64)
@@ -1450,7 +1485,7 @@
   (name String)
   (alias-slot i64)
   (alias-name i64)
-  (alias-owner i64))
+  (alias-module-id i64))
 
 (defstruct CtfeLayoutInfoList
   (slots (__tl_dyn-array CtfeLayoutInfo))
@@ -1611,6 +1646,9 @@
   (module i64)
   (provider i64)
   (private-intrinsic-provider i64)
+  ;; Whether `struct-field-type` answers for a private field: only in the body
+  ;; of the stdlib's `vector`, which must know whether its element is Copy.
+  (private-field-types? bool)
   (module-providers ctfe_key_map.Map))
 
 (defstruct CtfeEnvMetadata
@@ -1715,6 +1753,7 @@
       (ctfe-representation-unchecked)
       -1
       -1
+      false
       (ctfe-empty-module-providers))))
 
 (define (ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
@@ -2472,10 +2511,12 @@
 ;; preserving its caller-side (:opaque) representation authority (#11186).
 (define (ctfe-env-with-private-intrinsic-provider
   [env : CtfeEnv]
-  [provider : i64]) : CtfeEnv
+  [provider : i64]
+  [private-field-types? : bool]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.representation.private-intrinsic-provider provider)
+    (set! metadata.representation.private-field-types? private-field-types?)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
@@ -5243,26 +5284,26 @@
 ;; fresh `Name` identity. Ordinary strings retain the public spelling lookup
 ;; used for references to caller and module names.
 (define (ctfe-value-syntax-name-id
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
     [(String text string-id)
-      (Some (ctfe-string-syntax-name-id source-names (& text) string-id))]
+      (Some (ctfe-made-name-id state (& text) string-id))]
     [(Name _ name-id) (Some (ctfe-public-name-id name-id))]
     [_ (None)]))
 
 ;; `expr-var` alone keeps a reflected root name, for hygiene to settle. It is a
 ;; reference by name, even when the name was read from a declaration reference.
 (define (ctfe-value-reference-name-id
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
     [(Name _ name-id) (Some (ctfe-reference-by-name-id name-id))]
     [(String text string-id)
       (Some
         (ctfe-computed-reference-id
-          source-names
-          (ctfe-string-syntax-name-id source-names (& text) string-id)))]
+          (compiler-ctfe-macro-state-source-names state)
+          (ctfe-made-name-id state (& text) string-id)))]
     [_ (None)]))
 
 (define (ctfe-computed-reference-id
@@ -5314,13 +5355,13 @@
 ;; Interpreted CTFE and the native TLCI host callbacks share this mapping for
 ;; `expr-struct-get`/`expr-struct-set` members.
 (define (ctfe-value-field-name-id
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
-  (match (ctfe-value-syntax-name-id source-names value)
+  (match (ctfe-value-syntax-name-id state value)
     [(Some name-id)
       (Some
         (ctfe-name-spelling-id
-          (cis.intern-structural-session-handle-from-source-names source-names)
+          (compiler-ctfe-macro-state-structural-session state)
           name-id))]
     [(None) (None)]))
 
@@ -5511,6 +5552,31 @@
   [infos : (& infos CtfeReflectInfoList)]
   [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
+  ;; A name of an incomplete output scope means the type its module declares.
+  (when
+    (not (ci.intern-renderable-id? name-id))
+    (match (cis.intern-structural-session-macro-local-record-for-raw
+      (cis.intern-structural-session-handle-from-source-names
+        (ci.intern-source-name-session-capture-active-handle))
+      name-id)
+      [(Some record)
+        (let
+          [own : i64
+            (if (or
+              (< alias-scope 0)
+              (= alias-scope cbi.compiler-builtin-id-fix-empty))
+              record.source-name-id
+              (ctfe-qualified-name-key-id alias-scope record.source-name-id))]
+          [declared : ast.AstMaybeType
+            (ctfe-reflect-info-canonical-type-for-key infos own)]
+          (return
+            (match declared
+              [(Some (or (Struct id) (Enum id)))
+                (if (= id own)
+                  declared
+                  (No))]
+              [_ (No)])))]
+      [(No) unit]))
   (when
     (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
     (let
@@ -5971,7 +6037,7 @@
   (match (compiler-ctfe-eval arg env fuel)
     [(Err d) (Err d)]
     [(Ok value arg-fuel)
-      (match (ctfe-value-syntax-name-id (ctfe-env-source-names env) (& value))
+      (match (ctfe-value-syntax-name-id (ctfe-env-macro-state env) (& value))
         [(Some name-id) (Ok name-id arg-fuel)]
         [(None) (Err (ctfe-string-arg-error expr name))])]))
 
@@ -7183,6 +7249,38 @@
                     [(Err message) (Err (str_cat.str-cat name " " message))])])]
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
+;; Whether TY names a type of an incomplete output scope that is not declared yet.
+(define (ctfe-type-unsettled?
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Struct name) (Enum name) (Var name) (StructArgs name _)
+         (EnumArgs name _) (VarArgs name _))
+      (match (cis.intern-structural-session-macro-local-record-for-raw
+        session
+        name)
+        [(Some _) true]
+        [(No) false])]
+    [_
+      (ast.ast-type-fold-children
+        (deref ty)
+        (ast.ast-node-pool-context-type-segment-bases (& pools))
+        ast.ast-fold-or
+        false
+        ctfe-type-id-unsettled?
+        session
+        pools)]))
+
+(define (ctfe-type-id-unsettled?
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [id : i64]) : bool
+  (ctfe-type-unsettled?
+    session
+    pools
+    (& (ast.ast-node-pool-context-type-get pools id))))
+
 ;; One type reflection query, named by its builtin, over an evaluated type and
 ;; the index operands of the indexed queries (`struct-field-name` and the
 ;; like; `enum-variant-payload-type` takes two).
@@ -7195,6 +7293,8 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
+    [(ctfe-type-unsettled? session pools ty)
+      (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]
     [(string.eq name "type-kind")
@@ -7325,7 +7425,17 @@
           ResultCtfeUnit.Ok))]
     (if (and
       (ctfe-struct-field-reflection? name)
-      (not (string.eq name "struct-field-count")))
+      (not (string.eq name "struct-field-count"))
+      (not
+        (and
+          (string.eq name "struct-field-type")
+          (let
+            [view : CtfeEnv (deref env)]
+            (__tl-project-field
+              (__tl-project-field
+                (ctfe-env-metadata-read view.metadata)
+                representation)
+              private-field-types?)))))
       (ctfe-field-reflection-ok env ty index -1 expr)
       ResultCtfeUnit.Ok)))
 
@@ -7941,7 +8051,7 @@
       (match (compiler-ctfe-eval (& arg) env fuel)
         [(Ok value arg-fuel)
           (match (ctfe-value-reference-name-id
-            (ctfe-env-source-names env)
+            (ctfe-env-macro-state env)
             (& value))
             [(Some name-id)
               (Ok
@@ -8608,6 +8718,7 @@
   [name : String]
   [name-id : i64]
   [root-authority : bool]) : CtfeBuilt
+  (ctfe-note-made-name! state (& name) name-id)
   (if (or
     (string.eq module "")
     (ctfe-module-macro-export-id-for-state? state module-id name-id))
@@ -8682,7 +8793,7 @@
               (match (compiler-ctfe-eval (& field-arg) env target-fuel)
                 [(Ok field-val field-fuel)
                   (match (ctfe-value-field-name-id
-                    (ctfe-env-source-names env)
+                    (ctfe-env-macro-state env)
                     (& field-val))
                     [(Some field-id)
                       (Ok
@@ -8817,7 +8928,7 @@
               (match (compiler-ctfe-eval (& field-arg) env target-fuel)
                 [(Ok field-val field-fuel)
                   (match (ctfe-value-field-name-id
-                    (ctfe-env-source-names env)
+                    (ctfe-env-macro-state env)
                     (& field-val))
                     [(Some field-id)
                       (match (compiler-ctfe-eval (& value-arg) env field-fuel)
@@ -10280,12 +10391,12 @@
 ;; A computed variant pattern resolves its String or Name spelling the way a
 ;; variant reference in source does.
 (define (ctfe-pattern-variant
-  [source-names : ci.InternSourceNameSessionHandle]
+  [state : CompilerCtfeMacroState]
   [name : (& str)]
   [name-id : i64]
   [payloads : (& ast.AstPatternList)]) : ast.AstPattern
   (ast.ast-pat-variant-id
-    (ctfe-string-syntax-name-id source-names name name-id)
+    (ctfe-made-name-id state name name-id)
     (ast.clone-ast-pattern-list payloads)))
 
 (define (ctfe-eval-pattern-variant-call
@@ -10306,7 +10417,7 @@
                   (Ok
                     (Pattern
                       (ctfe-pattern-variant
-                        (ctfe-env-source-names env)
+                        (ctfe-env-macro-state env)
                         (& name)
                         name-id
                         (& payloads)))
@@ -10360,7 +10471,7 @@
     (ctfe-eval-error expr "pattern-list-cons expects exactly two args")))
 
 (define (ctfe-pattern-list-bindings-build
-  [env : CtfeEnv]
+  [state : CompilerCtfeMacroState]
   [prefix : (& str)]
   [count : i64]) : ast.AstPatternList
   (let
@@ -10373,11 +10484,7 @@
             (str_cat.str-cat (string.copy prefix) (string.int->string index))]
           [name-id : i64
             (ctfe-materialize-generated-name-id (string.copy name))]
-          (ctfe-pat-binding-id
-            (ctfe-string-syntax-name-id
-              (ctfe-env-source-names env)
-              (& name)
-              name-id)))))
+          (ctfe-pat-binding-id (ctfe-made-name-id state (& name) name-id)))))
     patterns))
 
 (define (ctfe-eval-pattern-list-bindings-call
@@ -10416,7 +10523,10 @@
               [else
                 (Ok
                   (PatternList
-                    (ctfe-pattern-list-bindings-build env (& prefix) count))
+                    (ctfe-pattern-list-bindings-build
+                      (ctfe-env-macro-state env)
+                      (& prefix)
+                      count))
                   (- count-fuel count))]))]
         [(Err diag) (Err diag)]))
     (ctfe-eval-error expr "pattern-list-bindings expects exactly two args")))
@@ -10999,9 +11109,20 @@
         [(Err diag) (Err diag)]))
     (ctfe-eval-error expr "expr-while expects exactly two args")))
 
-;; `(syntax-name-fresh text)`: the generated syntax identity for a spelling.
-(define (ctfe-syntax-name-fresh [text : String]) : CompilerCtfeValue
-  (Name (string.copy text) (ctfe-materialize-generated-name-id text)))
+;; `(syntax-name-fresh text)`: a template name over the generated spelling.
+;; Hygiene binds it per expansion, as it does a symbol of the macro's template.
+(define (ctfe-syntax-name-fresh
+  [state : CompilerCtfeMacroState]
+  [text : String]) : CompilerCtfeValue
+  (Name
+    (string.copy text)
+    (cis.intern-template-source-identity-raw
+      (cis.intern-structural-session-template-source-identity
+        (compiler-ctfe-macro-state-structural-session state)
+        (ctfe-note-made-name!
+          state
+          (& text)
+          (ctfe-materialize-generated-name-id (string.copy text)))))))
 
 (define (ctfe-eval-syntax-name-fresh-call
   [args : (& ast.AstExprList)]
@@ -11017,7 +11138,10 @@
         env
         fuel
         "syntax-name-fresh")
-        [(Ok text _ next-fuel) (Ok (ctfe-syntax-name-fresh text) next-fuel)]
+        [(Ok text _ next-fuel)
+          (Ok
+            (ctfe-syntax-name-fresh (ctfe-env-macro-state env) text)
+            next-fuel)]
         [(Err diag) (Err diag)]))
     (ctfe-eval-error
       expr
@@ -13503,10 +13627,10 @@
   (None)
   (Some i64))
 
+;; A lifetime is a symbol, as in source. A String would skip `ctfe-made-name-id`.
 (define (ctfe-lifetime-syntax-name [expr : (& ast.AstExpr)]) : CtfeMaybeLifetimeSyntaxName
   (match expr
     [(Var name) (Some name)]
-    [(Literal (String name-id)) (Some name-id)]
     [_ (None)]))
 
 (define (ctfe-expr-reference-type

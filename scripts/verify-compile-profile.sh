@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-native-kill.sh"
 native_link_detect_host
 configure_toolchain
 
@@ -95,6 +96,8 @@ GEN_IMPORT_STDOUT="$WORKDIR/profile-generated-import.stdout"
 GEN_IMPORT_STDERR="$WORKDIR/profile-generated-import.stderr"
 CTFE_SPLICE_STDOUT="$WORKDIR/profile-ctfe-splice.stdout"
 CTFE_SPLICE_STDERR="$WORKDIR/profile-ctfe-splice.stderr"
+PENDING_LAYOUT_STDOUT="$WORKDIR/profile-pending-layouts.stdout"
+PENDING_LAYOUT_STDERR="$WORKDIR/profile-pending-layouts.stderr"
 RESULT_IMPORT_STDOUT="$WORKDIR/profile-result-import.stdout"
 RESULT_IMPORT_STDERR="$WORKDIR/profile-result-import.stderr"
 CROSS_SINGLE_STDOUT="$WORKDIR/profile-cross-single.stdout"
@@ -706,10 +709,10 @@ ACTIVE_BG_PIDS=
 WORKER_CHILD_PID=
 cleanup_bg_pids() {
     for _bg_pid in $ACTIVE_BG_PIDS; do
-        kill "$_bg_pid" 2>/dev/null || true
+        native_kill "$_bg_pid" 2>/dev/null || true
     done
     if [ -n "$WORKER_CHILD_PID" ]; then
-        kill "$WORKER_CHILD_PID" 2>/dev/null || true
+        native_kill "$WORKER_CHILD_PID" 2>/dev/null || true
     fi
     for _bg_pid in $ACTIVE_BG_PIDS; do
         wait "$_bg_pid" 2>/dev/null || true
@@ -725,7 +728,7 @@ trap 'trap "" HUP INT TERM; cleanup_bg_pids; exit 1' HUP INT TERM
 
 cleanup_worker_child() {
     if [ -n "$WORKER_CHILD_PID" ]; then
-        kill "$WORKER_CHILD_PID" 2>/dev/null || true
+        native_kill "$WORKER_CHILD_PID" 2>/dev/null || true
         wait "$WORKER_CHILD_PID" 2>/dev/null || true
         WORKER_CHILD_PID=
     fi
@@ -871,10 +874,15 @@ ROWS
 MISMATCH_IDENTITY=0000000000000000000000000000000000000000
 
 run_profile_build() {
+    # The Linux gate stage2-ir-exec runs this CLI with TYPELISP_IR_EXEC set,
+    # which is what switches the IR check on.
+    _pb_ir_exec=
+    [ "$NL_HOST_OS" = windows ] || _pb_ir_exec='--cfg ir-exec'
     build_profile_cli "$COMPILER" profile-enabled-cli src/main.tl "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
         "$BUILD_STDOUT" "$BUILD_STDERR" --stdlib-root stdlib --stdlib-root src \
         --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci \
-        --cfg tlci-native-route-stress --cfg dependency-tlci-verification
+        --cfg tlci-native-route-stress --cfg dependency-tlci-verification \
+        $_pb_ir_exec
 }
 
 run_compiler_lane() {
@@ -2411,6 +2419,19 @@ c typecheck.macro.walk_splice_ctfe_cache_unavailable = 0
 c typecheck.macro.walk_splice_env_reresolve_calls >= 1
 c typecheck.macro.walk_splice_env_reresolve_candidates >= 1
 c typecheck.macro.walk_splice_env_fallbacks = 0
+ROWS
+
+step "check waiting layout fixture"
+run_logged "$PENDING_LAYOUT_STDOUT" "$PENDING_LAYOUT_STDERR" "profiled waiting layout fixture check failed" \
+    "$PROFILE_BIN" check tests/integration/compile_profile_pending_layouts.tl \
+    --stdlib-root . --stdlib-root stdlib
+
+# 42 types wait for `Late`: each layout is computed once while it waits and once
+# more when `Late` arrives, however deep they nest and however many of the 16
+# other calls come in between: 122 in all. Before the cache kept them and a
+# splice left them alone (#12679), the count was 29,177.
+profile_rows "$PENDING_LAYOUT_STDOUT" "$PENDING_LAYOUT_STDERR" <<'ROWS'
+c typecheck.macro.walk_layouts_computed <= 140
 ROWS
 
 step "check generated result import fixture"

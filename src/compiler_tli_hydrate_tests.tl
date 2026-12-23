@@ -61,6 +61,7 @@
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
       -1
+      (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (tli.tli-template-payload-empty))))
 
@@ -537,6 +538,7 @@
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         (__tl_make-array hydrate.TliHydratedGlobalWrite 0)
         -1
+        -1
         (tli.tli-call-flow-opaque)
         0
         -1
@@ -690,6 +692,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           -1
           -1
           -1
@@ -1120,8 +1123,8 @@
       [(Ok root)
         (test.assert-i64-eq
           (hydrate.tli-catalog-ready-count (& catalog))
-          12
-          "stdlib.io has eleven transitive dependencies")
+          11
+          "stdlib.io has ten transitive dependencies")
         (match (hydrate.tli-catalog-record (& catalog) root)
           [(Some row) (tli-test-io-facts row)]
           [(None) (io.panic "stdlib.io did not hydrate")])]
@@ -1140,7 +1143,7 @@
       (test.assert-owned-string-eq
         (intern.intern-str (array-ref symbols 1))
         "__tl_mod_init_stdlib.io"
-        "initialize the io stdin state slot"))))
+        "initialize the io stdin buffer"))))
 
 (test
   tli-hydrates-stdlib-io-transitive-closure
@@ -1513,6 +1516,7 @@
           -1
           -1
           -1
+          -1
           (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
@@ -1539,6 +1543,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -1661,7 +1666,6 @@
           fn-skip
           (__tl_make-array bool 0)
           (__tl_make-array bool 0)
-          (__tl_make-array bool 0)
           fn-links
           (__tl_make-array String 0))]
       [pools : ast.AstNodePoolContext
@@ -1733,6 +1737,7 @@
           -1
           -1
           -1
+          -1
           (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
@@ -1760,6 +1765,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -1983,6 +1989,7 @@
             -1
             -1
             -1
+            -1
             (tli.tli-call-flow-opaque)
             -1
             (cast 0 : u8)
@@ -2013,6 +2020,7 @@
             0
             0
             (__tl_make-array i64 0)
+            -1
             -1
             -1
             -1
@@ -2715,6 +2723,7 @@
         -1
         -1
         -1
+        -1
         (tli.tli-call-flow-opaque)
         -1
         (cast 0 : u8)
@@ -2776,6 +2785,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -2797,6 +2807,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty)))
     (set!
@@ -2974,6 +2985,32 @@
             (test.assert-false damaged? "a damaged row has no declaration")]
           [_ (test.assert-true damaged? "the row has its declaration")])))))
 
+;; A `.tli` keeps no source place, so its link rows have the zero span.
+(test
+  tli-hydrated-link-rows-have-no-span
+  (let
+    [rows : (__tl_dyn-array tli.TliExternLinkInput)
+      (__tl_make-array
+        (tli.TliExternLinkInput 0 "m")
+        (tli.TliExternLinkInput 1 "dir")
+        (tli.TliExternLinkInput 2 "-x"))]
+    [links : ast.AstExternLinkInputList
+      (hydrate.tli-hydrate-link-inputs (& rows))]
+    (test.assert-i64-eq links.len 3 "rows")
+    (for [i (iterator.range 0 3)]
+      (let
+        [link (& (array-ref links.slots i))]
+        (test.assert-i64-eq
+          (ast.ast-extern-link-kind-tag (& link.kind))
+          i
+          "kind")
+        (test.assert-string-eq (& link.text) (& (array-ref rows i).name) "text")
+        (test.assert-true
+          (ast.ast-source-span-eq?
+            (ast.clone-ast-source-span (& link.span))
+            (ast.ast-source-span 0 0 0 0))
+          "no span")))))
+
 (define (tli-test-owned-directory [wire : (& (__tl_dyn-array u8))]) : codec.TliDirectory
   (match (codec.tli-decode-directory-copy wire codec.TliTrust.Owned)
     [(codec.TliDirectoryResult.Ok directory) directory]
@@ -3021,3 +3058,42 @@
 (test
   tli-deferred-damaged-link-symbol-fails-closed
   (tli-test-deferred-row "stdlib.leaf/helper" "TLI text is not valid UTF-8"))
+
+(define (tli-test-runtime-inputs [archive : (& str)] [required? : bool]) : String
+  (match (sysroot.tli-package-runtime-inputs archive required?)
+    [(OkIoString text) (str_cat.str-cat "ok:" text)]
+    [(ErrIoString (IoNotFound _)) "missing"]
+    [(ErrIoString _) "unreadable"]))
+
+;; An interface-only build leaves no runtime inputs (#12766); a file that is
+;; there and cannot be read, here a directory, is never taken for none (#12770).
+(test
+  tli-package-runtime-inputs-outcomes
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir "tli-runtime-inputs")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (io.error-message error))])]
+    [archive : String (fs.path-join (& root) "lib.a")]
+    [inputs : String (fs.path-join (& root) "lib.a.runtime-inputs")]
+    (test.assert-string-eq
+      (tli-test-runtime-inputs (& archive) false)
+      "ok:"
+      "no file")
+    (test.assert-string-eq
+      (tli-test-runtime-inputs (& archive) true)
+      "missing"
+      "no file, archive required")
+    (match (fs.try-mkdir (& inputs))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (test.assert-string-eq
+      (tli-test-runtime-inputs (& archive) false)
+      "unreadable"
+      "not a file")
+    (match (fs.try-remove-dir (& inputs))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])
+    (match (fs.try-remove-dir (& root))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (io.panic (io.error-message error))])))

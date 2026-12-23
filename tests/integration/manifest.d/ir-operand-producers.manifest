@@ -1,0 +1,4 @@
+# Values whose IR operand type and definition used to disagree (#12444).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+packed_narrow_fields|all|0,1,2|tests/integration/packed_narrow_fields.tl|42|-|-|-|-
+nested_pair_enum_pattern|all|0,1,2|tests/integration/nested_pair_enum_pattern.tl|42|-|-|-|-

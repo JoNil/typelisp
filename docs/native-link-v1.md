@@ -191,8 +191,10 @@ empty, `.` or `..` component, and contain no backslash, colon, NUL or control
 byte. IDs use ASCII letters, digits, `.`, `_`, `:`, `-`. Symbols and declaration
 names are nonempty control-free byte strings; they are not locale-folded or
 assumed to be valid UTF-8. A package origin names a package-manifest file and an
-object-directive origin names an object file. Source spans use checked u64
-start/length arithmetic.
+object-directive origin names an object file. A source span is the line and
+byte column, from 1, of a row's opening and closing parenthesis, or all 0 where
+the source is unknown, as for a row read from a `.tli`. It never ends before it
+starts.
 
 Host root bindings, output/tool paths and worker counts exist only in
 `NativeLinkInvocation`, which the semantic codec does not accept. Presentation
@@ -259,6 +261,8 @@ The modules have narrow responsibilities:
 | `native_link_manifest_wire` | `stdlib.serialize` strategy and byte-key order |
 | `native_link_manifest_binary` | Bounded canonical framing and two-pass parser |
 | `native_link_manifest_codec` | Typed records, declared-set normalization and profile digest |
+| `native_link_manifest_profile_codec` | Decode-only profile and manifest records |
+| `native_link_lower` | Build link facts to one validated, round-tripped manifest |
 | `native_link_manifest_render` | Bounded human tree renderer |
 | `native_link_manifest` | Validated encode/decode/fingerprint/render boundary |
 

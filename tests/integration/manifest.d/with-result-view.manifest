@@ -1,0 +1,6 @@
+# Native integration cases: a view that is the result of a `with` or `with-arena` body is the viewed storage, not a copy, in any form and in arenas; a raw read or moved-out value is not changed by the cleanup (#12646).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+with_result_view|all|0,1,2|tests/integration/with_result_view.tl|42|-|-|stdlib/vector.tl|-
+with_result_raw_read|all|0,1,2|tests/integration/with_result_raw_read.tl|42|-|-|-|-
+with_result_view_forms|all|0,1,2|tests/integration/with_result_view_forms.tl|42|-|-|-|-

@@ -118,12 +118,8 @@
       compiler_ir_types.CompilerSpmdReason.ExplicitAtomic]
     [(compiler_ir_types.CompilerSpmdReason.ScalarCrossLane)
       compiler_ir_types.CompilerSpmdReason.ScalarCrossLane]
-    [(compiler_ir_types.CompilerSpmdReason.IndexType)
-      compiler_ir_types.CompilerSpmdReason.IndexType]
     [(compiler_ir_types.CompilerSpmdReason.MapShape)
       compiler_ir_types.CompilerSpmdReason.MapShape]
-    [(compiler_ir_types.CompilerSpmdReason.DuplicateDestination)
-      compiler_ir_types.CompilerSpmdReason.DuplicateDestination]
     [(compiler_ir_types.CompilerSpmdReason.DependentStores)
       compiler_ir_types.CompilerSpmdReason.DependentStores]
     [(compiler_ir_types.CompilerSpmdReason.MixedLaneShape)
@@ -200,7 +196,8 @@
     item.id
     item.path-id
     (compiler_ast_types.clone-ast-source-span (& item.span))
-    item.kind))
+    item.kind
+    item.offset))
 
 (define (clone-compiler-source-spans
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : compiler_ir_types.CompilerSourceSpans
@@ -3331,6 +3328,9 @@
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           (opt_level.opt-level-size? opt-level))
+        (be_state.compiler-backend-state-set-entry-span!
+          backend-state
+          (compiler_lower.compiler-lower-state-entry-span lower-state))
         ;; Ordinary emission and Windows COFF batches share this last walk
         ;; over the surviving startup globals and post-specialization bodies.
         (Program
@@ -6216,6 +6216,7 @@
             (& manifest-dir)
             (& stdlib-roots)
             (& input-path)
+            emit-entry
             (& decls)
             (& paths))]
         (Ok decls owned-paths modules seen))]

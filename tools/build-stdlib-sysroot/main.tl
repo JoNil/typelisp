@@ -3,7 +3,7 @@
 ;; Single-pass embedded stdlib sysroot builder.
 ;; Loads, typechecks, and lowers the embedded stdlib ONCE, sharing the exact
 ;; checked program between `stdlib.tli` extraction and per-module `.s` emission
-;; for `libstdlib.a`.
+;; for `libstdlib.a` and its -Os sibling `libstdlib-s.a`.
 (import compiler_archive as archive)
 (import compiler_object_archive as object)
 (import linker_ar_dialect_reader as ar)
@@ -19,12 +19,14 @@
 (import compiler_embedded_stdlib as embedded)
 (cfg embedded-stdlib-tlci (import compiler_embedded_stdlib_tlci as tlci))
 (import compiler_load as load)
+(import compiler_ir_types as ir)
 (import compiler_lower as lower)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_tli_extract as extract)
 (import compiler_tli_types as tli)
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.fs)
@@ -75,6 +77,52 @@
         (str_cat.str-cat
           "build-stdlib-sysroot: unsupported opt-level: "
           (string.copy text)))]))
+
+(define (variant-path [path : (& str)] [pass : i64]) : String
+  (str_cat.str-cat
+    (string.copy path)
+    (if (= pass 0)
+      ""
+      "-s")))
+
+;; Finalize the registered recipes just as the executable emitter does.
+(define (runtime-member!
+  [asm-dir : (& str)]
+  [manifest-out : (& str)]
+  [backend-target : be_state.CompilerBackendTarget]
+  [pass : i64]) : unit
+  (let
+    [features
+      (common.CompilerBackendRuntimeFeatures
+        true
+        true
+        true
+        false
+        false
+        false
+        false
+        false
+        63)]
+    [path (fs.path-join (& (variant-path asm-dir pass)) "tl_runtime.s")]
+    [text
+      (common.compiler-backend-runtime-replace-ref
+        (backend.compiler-backend-whole-text-finish
+          (str_cat.str-cat
+            (linux.compiler-backend-runtime-data (& features) true true)
+            (be_data.compiler-backend-runtime-functions-for-target
+              backend-target
+              features
+              false
+              (= pass 1)
+              true
+              true))
+          backend-target)
+        ".L_tl_null_arena"
+        "__tl_null_arena")]
+    (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
+    (io.append-file
+      (& (variant-path manifest-out pass))
+      (byte_buf.str-as-bytes "tl_runtime.s\n"))))
 
 (define (build-sysroot!
   [tli-out : (& str)]
@@ -255,33 +303,44 @@
                         (& (__tl-box-place diag-box))))]
                   [(Ok whole-program whole-spans lower-owner)
                     (tc.tc-checked-let-binding-facts-finish! let-facts)
-                    (match (extract.tli-emit-partitioned-modules!
-                      (&mut bundle)
-                      tli-out
-                      producer-identity
-                      (& target-triple)
-                      whole-program
-                      whole-spans
-                      lower-owner
-                      pools
-                      job
-                      asm-dir
-                      manifest-out
-                      backend-target
-                      (be_state.CompilerBackendMode.Scalar)
-                      windows?
-                      opt-level
-                      true
-                      false
-                      (& (__tl_make-array String 0)))
-                      [(Err message) (io.panic message)]
-                      [(Ok emitted)
-                        (io.println
-                          "build-stdlib-sysroot: {} total modules, {} emitted, {} skipped (empty), target={}"
-                          (array-length bundle.modules)
-                          emitted.emitted-modules
-                          emitted.skipped-modules
-                          target-triple)])
+                    ;; Emit the archive for `opt-level`, then its -Os sibling
+                    ;; from the same program. Only the first pass writes the
+                    ;; interface, which no code generation has touched.
+                    (for [pass (iterator.range 0 2)]
+                      (match (extract.tli-emit-partitioned-modules!
+                        (&mut bundle)
+                        (&
+                          (if (= pass 0)
+                            (string.copy tli-out)
+                            (string.copy "")))
+                        producer-identity
+                        (& target-triple)
+                        (ir.compiler-ir-clone-program-shell
+                          pools
+                          (& whole-program))
+                        (ir.compiler-source-spans-escape (& whole-spans))
+                        lower-owner
+                        pools
+                        job
+                        (& (variant-path asm-dir pass))
+                        (& (variant-path manifest-out pass))
+                        backend-target
+                        (be_state.CompilerBackendMode.Scalar)
+                        windows?
+                        (if (= pass 0)
+                          opt-level
+                          3)
+                        true
+                        false
+                        (& (__tl_make-array String 0)))
+                        [(Err message) (io.panic message)]
+                        [(Ok emitted)
+                          (io.println
+                            "build-stdlib-sysroot: {} total modules, {} emitted, {} skipped (empty), target={}"
+                            (array-length bundle.modules)
+                            emitted.emitted-modules
+                            emitted.skipped-modules
+                            target-triple)]))
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas lower-owner))]))))
           (cfg
@@ -289,35 +348,8 @@
             (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
     (unless
       windows?
-      ;; Finalize the registered recipes just as the executable emitter does.
-      (let
-        [features
-          (common.CompilerBackendRuntimeFeatures
-            true
-            true
-            true
-            false
-            false
-            false
-            false
-            false
-            63)]
-        [path (fs.path-join asm-dir "tl_runtime.s")]
-        [text
-          (backend.compiler-backend-whole-text-finish
-            (str_cat.str-cat
-              (linux.compiler-backend-runtime-data (& features) true true)
-              (be_data.compiler-backend-runtime-functions-for-target
-                backend-target
-                features
-                false
-                false
-                true
-                true)
-              (linux.compiler-backend-runtime-host-arena-init))
-            backend-target)]
-        (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
-        (io.append-file manifest-out (byte_buf.str-as-bytes "tl_runtime.s\n"))))))
+      (for [pass (iterator.range 0 2)]
+        (runtime-member! asm-dir manifest-out backend-target pass)))))
 
 (define (archive-target [name : (& str)]) : be_state.CompilerBackendTarget
   (cond
@@ -502,21 +534,67 @@
           [(Ok) unit]
           [(Err message) (io.panic message)])))))
 
-(define (verify-archive!
+(define (decode-staged-archive
   [target : be_state.CompilerBackendTarget]
-  [path : (& str)]) : unit
+  [path : (& str)]
+  [bytes : (& input str)]) : (archive.DecodedArchive input)
+  (match (archive.decode
+    bytes
+    target
+    (archive_core.ArchiveIdentity 0 0)
+    (archive.default-limits))
+    [(Decoded decoded)
+      (when
+        (= (array-length decoded.members) 0)
+        (archive-failure (ar.diagnostic path -1 -1 8 "empty staged archive")))
+      decoded]
+    [(DecodeFailed error) (archive-failure (ar.error-message path (& error)))]))
+
+;; Both archives serve one `stdlib.tli`, so they hold the same modules. Their
+;; crypto members must be the same object: `-Os` never changes that code.
+(define (verify-archives!
+  [target : be_state.CompilerBackendTarget]
+  [path : (& str)]
+  [size-path : (& str)]) : unit
   (let
-    [bytes (read-owned-archive path archive.max-archive-bytes)]
-    (match (archive.decode
-      (& bytes)
-      target
-      (archive_core.ArchiveIdentity 0 0)
-      (archive.default-limits))
-      [(Decoded decoded)
+    [speed-bytes (read-owned-archive path archive.max-archive-bytes)]
+    [size-bytes (read-owned-archive size-path archive.max-archive-bytes)]
+    [speed (decode-staged-archive target path (& speed-bytes))]
+    [size (decode-staged-archive target size-path (& size-bytes))]
+    [count (array-length speed.members)]
+    [shared : i64 0]
+    (unless
+      (= count (array-length size.members))
+      (archive-failure "staged archives differ in their modules"))
+    (for [i (iterator.range 0 count)]
+      (let
+        [a (& (array-ref speed.members i))]
+        [b (& (array-ref size.members i))]
+        [name (archive.member-name (& speed) a)]
+        (unless
+          (string.eq name (archive.member-name (& size) b))
+          (archive-failure "staged archives differ in their modules"))
+        ;; A member is named `<slot>-<module>`.
         (when
-          (= (array-length decoded.members) 0)
-          (archive-failure (ar.diagnostic path -1 -1 8 "empty staged archive")))]
-      [(DecodeFailed error) (archive-failure (ar.error-message path (& error)))])))
+          (mir_shrink.crypto-symbol?
+            (&
+              (str_cat.str-cat
+                "_tl_"
+                (string.substring name 4 (- (string.string-length name) 4)))))
+          (+= shared 1)
+          (unless
+            (string.eq
+              (archive.member-payload (& speed) a)
+              (archive.member-payload (& size) b))
+            (archive-failure
+              (str_cat.str-cat
+                "crypto member differs between archives: "
+                (string.copy name)))))))
+    (io.println
+      "build-stdlib-sysroot: {} modules, {} identical crypto members"
+      count
+      shared)
+    (when (= shared 0) (archive-failure "no crypto member in the archives"))))
 
 (define (main) : i64
   (let
@@ -539,8 +617,11 @@
           (io.arg 4)
           (& (io.arg 5)))
         (return 0)]
-      [(and (= (io.arg-count) 4) (string.eq (& command) "--verify-archive"))
-        (verify-archive! (archive-target (& (io.arg 2))) (& (io.arg 3)))
+      [(and (= (io.arg-count) 5) (string.eq (& command) "--verify-archives"))
+        (verify-archives!
+          (archive-target (& (io.arg 2)))
+          (& (io.arg 3))
+          (& (io.arg 4)))
         (return 0)]
       [else unit]))
   (when

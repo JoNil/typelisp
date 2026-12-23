@@ -1,0 +1,647 @@
+# `spmd-broadcast` gives every lane the value of one lane. Its plan only does that
+# for the array element at the loop index and for a uniform value. For any other
+# value each lane kept its own (#12519), so AVX2, AVX-512 and SSE2 reject it.
+#
+# b[k] = k and the range is 16. The exit code is 10 * d[7] + d[1], or the sum. A
+# gang of W lanes with base g gives b[g]: W is 1, 2, 4 and 8 in scalar, sse2, avx2
+# and avx512, so g is 7, 6, 4 and 0 at index 7, and 1, 0, 0 and 0 at index 1.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file computed.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (+ (array-ref b i) 1) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file helper.tl
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (inc (array-ref b i)) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file index.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast i 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file lane_slot.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (+ (program-index) 1) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file local.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (let [v : i64 (array-ref b i)] (spmd-broadcast v 0)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file gathered.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b (array-ref b i)) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file in_place.tl
+(define (run [a : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (spmd-broadcast (+ (array-ref a i) 1) 0))))
+(define (main) : i64
+  (let [a (make-array i64 24)] (run (&mut a) 16) (array-ref a 7)))
+end-file
+
+file reduce_computed.tl
+(define (run [b : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (spmd-broadcast (+ (array-ref b i) 1) 0)))
+(define (main) : i64
+  (let [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (% (run (& b) 16) 251)))
+end-file
+
+file reduce_index.tl
+(define (run [b : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (spmd-broadcast i 0)))
+(define (main) : i64
+  (let [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (% (run (& b) 16) 251)))
+end-file
+
+file reduce_local.tl
+(define (run [b : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (let [v : i64 (array-ref b i)] (spmd-broadcast v 0))))
+(define (main) : i64
+  (let [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (% (run (& b) 16) 251)))
+end-file
+
+file reduce_element.tl
+(define (run [b : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (spmd-broadcast (array-ref b i) 0)))
+(define (main) : i64
+  (let [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (% (run (& b) 16) 251)))
+end-file
+
+file element_macro.tl
+(defmacro (element [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (element b i) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file uniform.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast u 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file constant.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (cast 5 : i64) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file uniform_element.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b 5) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file uniform_computed.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (+ u 1) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file uniform_local.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (let [v : i64 (+ u 1)] (spmd-broadcast v 0)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file masked.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))]) : unit
+  (foreach ([i : i64 0 16])
+    (if (< i 9) (set! (array-ref d i) (spmd-broadcast (+ (array-ref b i) 1) 0)) unit)))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] (run (&mut d) (& b)) 0))
+end-file
+
+file in_helper.tl
+(define (first [x : i64]) : i64 (spmd-broadcast (+ x 1) 0))
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))]) : unit
+  (foreach ([i : i64 0 16]) (set! (array-ref d i) (first (array-ref b i)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] (run (&mut d) (& b)) 0))
+end-file
+
+file shuffle_computed.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-shuffle (+ (array-ref b i) 1) 0))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file reduce_shuffle.tl
+(define (run [b : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (spmd-shuffle (+ (array-ref b i) 1) 0)))
+(define (main) : i64
+  (let [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (% (run (& b) 16) 251)))
+end-file
+
+file lane_local.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b i) (let [q : i64 1] q)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file lane_computed.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b i) (- 2 1)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file lane_constant.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b i) 1))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 5)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file lane_last.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b i) (- (program-count) 1)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 1)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file reduce_lane_last.tl
+(define (run [b : (& (Slice i64))] [n : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 0 n]) 0 (spmd-broadcast (array-ref b i) (- (program-count) 1))))
+(define (main) : i64
+  (let [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (% (run (& b) 16) 251)))
+end-file
+
+file lane_named.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (array-ref b i) u))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 1)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+file uniform_lane_last.tl
+(define (run [d : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64] [u : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref d i) (spmd-broadcast (+ u 4) (- (program-count) 1)))))
+(define (main) : i64
+  (let [d (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (run (&mut d) (& b) 16 1)
+    (% (+ (* 10 (array-ref d 7)) (array-ref d 1)) 251)))
+end-file
+
+# A computed lane has no plan either: `lane_last` ran as one-lane gangs.
+file body_set.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [v : i64 0] (set! v (+ (array-ref b i) 1)) (set! (array-ref a i) (spmd-broadcast v 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 16) (array-ref a 5)))
+end-file
+
+file body_lane.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [q : i64 1] (set! (array-ref a i) (spmd-broadcast (array-ref b i) q)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (array-ref a 5)))
+end-file
+
+file body_match.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (match (array-ref b i) [x (spmd-broadcast x 0)]))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [b (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 16) (array-ref a 5)))
+end-file
+
+file body_index.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (let [i : i64 (+ i 1)] (spmd-broadcast (array-ref b i) 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file module_lane.tl
+(define LANE : i64 1)
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (spmd-broadcast (array-ref b i) LANE))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file body_set_later.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v : i64 3] [j : i64 0] (while (< j 2) (begin (set! (array-ref a i) (spmd-broadcast v 0)) (set! v (array-ref b i)) (set! j (+ j 1)))))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file body_chain.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v : i64 (array-ref b i)] [w : i64 (* v 2)] (set! (array-ref a i) (spmd-broadcast w 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file body_private.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [t : (Array i64 2) (make-array i64 2)] (begin (set! (array-ref t 0) (array-ref b i)) (set! (array-ref a i) (spmd-broadcast (array-ref t 0) 0))))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file uniform_statement.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v : i64 (+ q 3)] (set! (array-ref a i) (spmd-broadcast v 0)))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file uniform_beside_set.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v : i64 (+ q 3)] [j : i64 0] (begin (while (< j 2) (set! j (+ j 1))) (set! (array-ref a i) (spmd-broadcast v 0))))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file body_match_set.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (match q [x (begin (set! x (array-ref b i)) (spmd-broadcast x 0))]))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file uniform_match.tl
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (match (+ q 3) [x (spmd-broadcast x 0)]))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+# Its 4096 reads use up the scan for writes to `v`.
+file body_long.tl
+(defmacro (sum8 [e : Expr]) : Expr `(+ (+ (+ ,e ,e) (+ ,e ,e)) (+ (+ ,e ,e) (+ ,e ,e))))
+(define (f [a : (&mut (Slice i64))] [b : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [v : i64 (+ q 3)]
+      (set! (array-ref a i) (+ (spmd-broadcast v 0) (* 0 (sum8 (sum8 (sum8 (sum8 (array-ref b i)))))))))))
+(define (main) : i64
+  (let [a (make-array i64 24)] [b (make-array i64 24)] [k : i64 0]
+    (while (< k 24) (set! (array-ref b k) k) (set! k (+ k 1)))
+    (f (&mut a) (& b) 0 16) (+ (* 10 (array-ref a 7)) (array-ref a 1))))
+end-file
+
+file length.tl
+(define (f [a : (&mut (Slice i64))] [c : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (+ (array-length c) (spmd-broadcast q 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [c (make-array i64 16)]
+    (f (&mut a) (& c) 2 16) (array-ref a 5)))
+end-file
+
+file length_stored.tl
+(define (f [a : (&mut (Slice i64))] [c : (& (Slice i64))] [q : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref a i) (+ (array-length a) (spmd-broadcast q 0)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [c (make-array i64 16)]
+    (f (&mut a) (& c) 2 16) (array-ref a 5)))
+end-file
+
+# Lane 256 is lane 0 after the cast to `u8`.
+file lane_cast.tl
+(define (f [a : (&mut (Slice i64))] [c : (& (Slice i64))] [ln : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (spmd-broadcast (array-ref c i) (cast (cast ln : u8) : i64)))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [c (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref c k) k) (set! k (+ k 1)))
+    (f (&mut a) (& c) 256 16) (array-ref a 5)))
+end-file
+
+file lane_cast_same.tl
+(define (f [a : (&mut (Slice i64))] [c : (& (Slice i64))] [ln : i64] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref a i) (+ (spmd-broadcast (array-ref c i) (cast ln : i64)) (spmd-broadcast (array-ref c i) (cast 0 : i64))))))
+(define (main) : i64
+  (let [a (make-array i64 16)] [c (make-array i64 16)] [k : i64 0]
+    (while (< k 16) (set! (array-ref c k) k) (set! k (+ k 1)))
+    (f (&mut a) (& c) 0 16) (array-ref a 5)))
+end-file
+
+case c420-broadcast-computed-reject
+source {{work}}/{{each}}.tl
+each computed helper index lane_slot local gathered in_place reduce_computed reduce_index reduce_local lane_local lane_computed lane_last reduce_lane_last
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains spmd-broadcast of a varying value needs an array element at the loop index and a literal or named lane here
+contains store the value in an array in one loop, then broadcast its element in the next; bind a computed lane before the loop
+
+# One lane: d[i] = i + 1, i + 1, i, 1 and i. A sum adds 0 to 15, or 1 to 16.
+case c420-broadcast-computed-scalar
+source {{work}}/{{each}}.tl
+each computed helper
+mode scalar
+do link-run
+exit 82
+
+case c420-broadcast-reduce-scalar
+source {{work}}/reduce_computed.tl
+mode scalar
+do link-run
+exit 136
+
+case c420-broadcast-element-macro
+source {{work}}/element_macro.tl
+do link-run
+exit scalar=71 sse2=60 avx2=40 avx512=0
+
+# W * (0 + W + 2W + ... + (16 - W)).
+case c420-broadcast-reduce-element
+source {{work}}/reduce_element.tl
+do link-run
+exit scalar=120 sse2=112 avx2=96 avx512=64
+
+case c420-broadcast-uniform
+source {{work}}/{{each}}.tl
+each uniform constant uniform_element
+do link-run
+exit 55
+
+case c420-broadcast-uniform-computed
+source {{work}}/{{each}}.tl
+each uniform_computed uniform_local
+do link-run
+exit 66
+
+case c420-broadcast-masked-or-helper-reject
+source {{work}}/{{each}}.tl
+each masked in_helper
+do compile
+exit 1
+in stderr
+contains error[E0214]
+
+# A shuffle plans a computed value: lane 0 of each gang plus 1.
+case c420-shuffle-computed
+source {{work}}/shuffle_computed.tl
+mode scalar avx2 avx512
+do link-run
+exit scalar=82 avx2=51 avx512=11
+
+# The same sum as above, plus 16.
+case c420-shuffle-reduce-computed
+source {{work}}/reduce_shuffle.tl
+mode scalar avx2 avx512
+do link-run
+exit scalar=136 avx2=112 avx512=80
+
+# In scalar mode lane 1 does not exist, and the last lane is lane 0.
+case c420-broadcast-lane-shape-scalar-traps
+source {{work}}/{{each}}.tl
+each lane_local lane_computed
+mode scalar
+do link-run
+exit 134
+
+case c420-broadcast-lane-last-scalar
+source {{work}}/lane_last.tl
+mode scalar
+do link-run
+exit 71
+
+# Lane 1: b[g + 1] at index 7 and 1.
+case c420-broadcast-lane-constant
+source {{work}}/{{each}}.tl
+each lane_constant lane_named
+do link-run
+exit scalar=134 sse2=71 avx2=51 avx512=11
+
+# A uniform value is the same in every lane, whatever the lane expression.
+case c420-broadcast-uniform-from-computed-lane
+source {{work}}/uniform_lane_last.tl
+do link-run
+exit 55
+
+# What the body binds: a local varies when its initialiser does, a pattern binder
+# when its scrutinee does, and either when the body writes it anywhere or is too
+# long to tell. Neither a lane nor the loop index may be a name that the body
+# rebinds. A module constant is no lane, nor is a cast that may change its value.
+case c420-broadcast-body-names-reject
+source {{work}}/{{each}}.tl
+each body_set body_lane body_match body_match_set body_index body_set_later body_chain body_private body_long module_lane lane_cast
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains spmd-broadcast of a varying value needs an array element at the loop index and a literal or named lane here
+
+# One lane: a[5] = 6 and 5; the lane 1 of two programs traps; the others encode
+# 10 * a[7] + a[1], from b[i + 1], b[i], 2 * b[i] and b[i].
+case c420-broadcast-body-set-scalar
+source {{work}}/body_set.tl
+mode scalar
+do link-run
+exit 6
+
+case c420-broadcast-body-match-scalar
+source {{work}}/body_match.tl
+mode scalar
+do link-run
+exit 5
+
+case c420-broadcast-named-lane-scalar-traps
+source {{work}}/{{each}}.tl
+each body_lane module_lane
+mode scalar
+do link-run
+exit 134
+
+case c420-broadcast-body-index-scalar
+source {{work}}/body_index.tl
+mode scalar
+do link-run
+exit 82
+
+case c420-broadcast-body-local-scalar
+source {{work}}/body_{{each}}.tl
+each set_later private match_set
+mode scalar
+do link-run
+exit 71
+
+case c420-broadcast-body-chain-scalar
+source {{work}}/body_chain.tl
+mode scalar
+do link-run
+exit 142
+
+case c420-broadcast-body-long-scalar
+source {{work}}/body_long.tl
+mode scalar
+do link-run
+exit 33
+
+# Uniform locals and pattern binders still broadcast, also beside a counter the
+# body writes: q + 3.
+case c420-broadcast-uniform-local-statement
+source {{work}}/uniform_{{each}}.tl
+each statement beside_set match
+do link-run
+exit 33
+
+# `array-length` reaches no element, so it conflicts with no store: 16 + 2.
+case c420-broadcast-array-length
+source {{work}}/{{each}}.tl
+each length length_stored
+do link-run
+exit 18
+
+# One lane: c[5].
+case c420-broadcast-lane-cast-scalar
+source {{work}}/lane_cast.tl
+mode scalar
+do link-run
+exit 5
+
+# A cast that keeps the lane still names it: twice c[0], c[4] or c[5].
+case c420-broadcast-lane-cast-same
+source {{work}}/lane_cast_same.tl
+do link-run
+exit scalar=10 sse2=8 avx2=8 avx512=0

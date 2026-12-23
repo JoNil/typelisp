@@ -5,10 +5,10 @@
 ;;
 ;; Discovers source-owned `(test name body...)` declarations through the
 ;; selfhost loader, lowers them into private unit-returning functions plus a
-;; generated `main`, then assembles, links, and runs that generated harness
-;; directly. Imported files provide runtime declarations but do not contribute
-;; their own tests to this source's harness. Normal compile paths ignore
-;; `AstDecl.Test`.
+;; generated entry, then assembles, links, and runs that generated harness
+;; directly. The source's own `main` stays an ordinary function. Imported files
+;; provide runtime declarations but do not contribute their own tests to this
+;; source's harness. Normal compile paths ignore `AstDecl.Test`.
 (import stdlib.clone as clone_gen)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -181,6 +181,15 @@
   (ResultTlTestPackageLinkInputs.Ok
     (build_run_core.source-tool-link-inputs-empty)))
 
+(define (tltest-package-fetched-deps-none
+  [_paths : cli_option.CompilerInvocationPaths]
+  [_manifest-path : String]
+  [manifest : compiler_load.CompilerPkgManifest]
+  [_context : package_dep_core.PackageDepContext]
+  [_target : target_cfg.CompilerTargetCfg])
+  (:cold) : build_run_core.ResultSourceToolPackageDeps
+  (Ok manifest.deps))
+
 (defstruct TestCompilerInputs
   (cfgs cli_svec.Vec)
   (debug bool)
@@ -196,6 +205,7 @@
       pkg_profile.PackageProfile
       be_state.CompilerBackendTarget
       ResultTlTestPackageLinkInputs))
+  (package-builder build_run_core.SourceToolPackageBuilder)
   (package-link-inputs build_run_core.SourceToolNativeLink))
 
 (defenum TestOutputPolicy
@@ -270,6 +280,7 @@
       false
       paths
       tltest-package-link-inputs-none
+      (build_run_core.SourceToolPackageBuilder tltest-package-fetched-deps-none)
       (build_run_core.source-tool-link-inputs-empty))
     (TestExecutionSettings
       false
@@ -430,6 +441,8 @@
   -1)
 (define tltest-runtime-import-alias-id-cache : i64
   -1)
+(define tltest-entry-name-id-cache : i64
+  -1)
 
 (define (tltest-synthetic-ids-current?)
   (:cold) : bool
@@ -445,13 +458,18 @@
     (set!
       tltest-runtime-import-alias-id-cache
       (ci.intern-generated-name "__tl_test_runtime"))
+    (set!
+      tltest-entry-name-id-cache
+      (ci.intern-generated-name "\n__typelisp_test_entry"))
     (set! tltest-synthetic-id-generation (ci.intern-generation))
     (set! tltest-synthetic-id-table-id (ci.intern-active-table-id))))
 
-(define (tltest-main-id)
+;; The harness entry, which lowering gives the host symbol `main`. No source can
+;; write or make this name, so a file's own `main` stays an ordinary function.
+(define (tltest-entry-name-id)
   (:cold) : i64
-  (cbi.compiler-builtin-refresh!)
-  cbi.compiler-builtin-id-fix-main)
+  (tltest-synthetic-ids-refresh!)
+  tltest-entry-name-id-cache)
 
 (define (tltest-empty-name-id)
   (:cold) : i64
@@ -833,7 +851,8 @@
 (define (tltest-main-decl? [decl : (& ast.AstDecl)])
   (:cold) : bool
   (match decl
-    [(or (Def _ name _ _) (DefFn _ name _ _ _ _)) (= name (tltest-main-id))]
+    [(or (Def _ name _ _) (DefFn _ name _ _ _ _))
+      (= name cbi.compiler-builtin-id-fix-main)]
     [(Unsafe inner-box) (tltest-main-decl? inner-box)]
     [_ false]))
 
@@ -1024,9 +1043,7 @@
                       combined?
                       (__tl_array-push! test-file-indices file-index)))))
               false]
-            [_
-              (not
-                (tltest-main-decl? (ast.ast-decl-list-ref-borrowed decls index)))])]
+            [_ true])]
         (when
           keep?
           (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
@@ -1180,6 +1197,11 @@
       inline-harness?
       (lower.compiler-lower-checked-dest-pools-active? lower-state))
     (io.panic "test harness: checked lowering pools would drop the prune"))
+  (when
+    inline-harness?
+    (lower.compiler-lower-state-set-test-entry-name-id!
+      lower-state
+      (tltest-entry-name-id)))
   (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
     lower-state
     source-root
@@ -1437,7 +1459,7 @@
 (define (tltest-executable-main [body : i64])
   (:cold) : ast.AstDecl
   (ast.ast-decl-def-fn-id
-    (tltest-main-id)
+    (tltest-entry-name-id)
     (ast.ast-param-list-new)
     (I64)
     (tltest-call-unary (tltest-protocol-call-id "commit-status!") body)))
@@ -1888,11 +1910,11 @@
     (= name-id cbi.compiler-builtin-id-runtime-string-concat5)
     (= name-id cbi.compiler-builtin-id-eq)))
 
-;; The generated harness `main`, test functions and file runners.
+;; The generated harness entry, test functions and file runners.
 (define (tltest-harness-root-name-id? [name-id : i64])
   (:cold) : bool
   (or
-    (= name-id (tltest-main-id))
+    (= name-id (tltest-entry-name-id))
     (and
       (>= name-id 0)
       (< name-id (ci.intern-capacity))
@@ -1922,6 +1944,15 @@
   (let
     [result : tltest_name_map.Map names]
     [count : i64 (ast.ast-decl-list-len decls)]
+    ;; The source stdlib functions the library archives link (#12770).
+    [linked : cli_svec.Vec (compiler_load.compiler-load-provider-roots)]
+    (for [symbol (& linked)]
+      (set!
+        result
+        (tltest-reach-mark-name-id
+          result
+          (ci.intern
+            (compiler_load.compiler-load-provider-symbol-part symbol 2)))))
     (for [i (iterator.range 0 count)]
       (let
         [decl : ast.AstDecl
@@ -2227,7 +2258,7 @@
         decl-prov-id)]
     [_ false]))
 
-;; Keep the declarations the generated harness `main`, tests and file runners
+;; Keep the declarations the generated harness entry, tests and file runners
 ;; reach. Pruning runs on the expanded program (tltest-prune-expanded), so a
 ;; name a macro computes and a module it imports while expanding are seen.
 (define (tltest-prune-runtime-decls
@@ -2792,7 +2823,8 @@
                     (string.copy package-owner)
                     manifest-dir
                     (& legacy-roots)
-                    (string.copy source))
+                    (string.copy source)
+                    "")
                   (tltest-diagnostic-source
                     (string.copy source)
                     (& decls)
@@ -6645,7 +6677,8 @@
                       (string.copy (& run.owner))
                       (& run.manifest-dir)
                       (& roots)
-                      (string.copy (& source)))
+                      (string.copy (& source))
+                      "")
                     (tltest-diagnostic-source source (& decls) (& paths))
                     (string.copy (& run.target))
                     roots
@@ -6838,6 +6871,7 @@
 
 (define (tltest-package-check-entry
   [source-set : (& source-set package_source_core.PackageSourceSet)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
   [roots : (& roots cli_svec.Vec)]
   [backend-target : be_state.CompilerBackendTarget]
   [invocation : (& TestInvocation)])
@@ -6856,7 +6890,7 @@
           (cli_svec.clone-vec roots)
           (string.copy (& source-set.manifest-dir))
           (build_run_core.source-tool-package-deps-view
-            (& source-set.manifest.deps)
+            deps
             (package_dep_core.PackageDepContext.NormalContext)
             (build_run_core.source-tool-backend-target-cfg backend-target))
           (match source-set.manifest.kind
@@ -6932,7 +6966,10 @@
             (unless
               (string.eq (& why) "")
               (io.print-error (& (str_cat.str-cat "test: " why "\n")))
-              (return 1))))
+              (return 1)))
+          (tli_cli.tli-sysroot-settle-archive!
+            (&mut cli-options.paths.sysroot)
+            (& resolved.values)))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (build_run_core.source-tool-enter-package-session!
@@ -6971,6 +7008,11 @@
       (build_run_core.source-tool-backend-mode effective.backend-mode)]
     [package-owner : String (string.copy (& manifest.name))]
     [tests-prefix : String (tltest-package-tests-prefix manifest-dir)]
+    [deps : compiler_load.CompilerPkgDeps
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.PackageDepContext.TestContext)
+        (target_cfg.clone-compiler-target-cfg (& effective.target)))]
     (unless
       (tltest-host-isa-permits?
         (be_state.clone-compiler-backend-mode (& backend-mode))
@@ -6993,19 +7035,25 @@
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
-    (unless
-      invocation.tool.list-only
-      (match (build_run_core.source-tool-build-package-deps-only!
+    ;; A list only reads the sources, but the worker fetches the remote ones.
+    (when
+      (or
+        (not invocation.tool.list-only)
+        (build_run_core.source-tool-declares-remote? (& deps.ordered)))
+      (match (build_run_core.source-tool-build-package-deps!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
         (package_dep_core.PackageDepContext.TestContext)
         (& cli-options)
-        (& manifest))
-        [(Ok) unit]
+        (& manifest)
+        (& invocation.compiler.package-builder))
+        [(Ok resolved) (set! deps resolved)]
         [(Err failure)
           (return
             (build_run_core.source-tool-report-dependency-worker-failure
-              failure))])
+              failure))]))
+    (unless
+      invocation.tool.list-only
       (unless
         (tltest-check-mode? test-mode)
         (match (invocation.compiler.package-link-provider
@@ -7020,6 +7068,7 @@
         [status : i64
           (tltest-package-check-entry
             (& source-set)
+            (& deps)
             (& roots)
             backend-target
             invocation)]
@@ -7051,7 +7100,7 @@
                 (string.copy manifest-dir)
                 package-owner
                 (build_run_core.source-tool-package-deps-view
-                  (& manifest.deps)
+                  (& deps)
                   (package_dep_core.PackageDepContext.TestContext)
                   (target_cfg.clone-compiler-target-cfg (& effective.target))))]
             [files : i64 0]
@@ -8965,11 +9014,13 @@
       compiler_load.CompilerPkgManifest
       pkg_profile.PackageProfile
       be_state.CompilerBackendTarget
-      ResultTlTestPackageLinkInputs)])
+      ResultTlTestPackageLinkInputs)]
+  [package-builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (let
     [invocation : TestInvocation (tltest-invocation)]
     (set! invocation.compiler.package-link-provider package-link-provider)
+    (set! invocation.compiler.package-builder package-builder)
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
         (set! invocation.compiler.paths.debug-info invocation.compiler.debug)

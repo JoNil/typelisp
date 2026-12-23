@@ -1,0 +1,17 @@
+# Each inferred initializer must resolve its own module’s declaration or import.
+cpu_valid_ordinary_own_call|check-ok|tests/safety/cpu_names/inferred-globals/ordinary-own-call/main.tl|-|-
+cpu_valid_ordinary_own_value|check-ok|tests/safety/cpu_names/inferred-globals/ordinary-own-value/main.tl|-|-
+cpu_valid_ordinary_qualified_call|check-ok|tests/safety/cpu_names/inferred-globals/ordinary-qualified-call/main.tl|-|-
+cpu_valid_ordinary_qualified_value|check-ok|tests/safety/cpu_names/inferred-globals/ordinary-qualified-value/main.tl|-|-
+cpu_valid_xgetbv_own_call|check-ok|tests/safety/cpu_names/inferred-globals/xgetbv-own-call/main.tl|-|-
+cpu_valid_xgetbv_own_value|check-ok|tests/safety/cpu_names/inferred-globals/xgetbv-own-value/main.tl|-|-
+cpu_valid_xgetbv_qualified_call|check-ok|tests/safety/cpu_names/inferred-globals/xgetbv-qualified-call/main.tl|-|-
+cpu_valid_xgetbv_qualified_value|check-ok|tests/safety/cpu_names/inferred-globals/xgetbv-qualified-value/main.tl|-|-
+cpu_invalid_cpuid_own_call|check-fail|tests/safety/cpu_names/inferred-negative/cpuid-own-call/main.tl|-|error[E0202]: typecheck: call arity mismatch: cpuid expected 1 argument, got 2 arguments
+cpu_invalid_cpuid_own_value|check-fail|tests/safety/cpu_names/inferred-negative/cpuid-own-value/main.tl|tests/safety/cpu_names/inferred-negative/cpuid-own-value/dep.tl:11:11|error[E0202]: typecheck: call arity mismatch: g expected 1 argument, got 2 arguments
+cpu_invalid_cpuid_qualified_call|check-fail|tests/safety/cpu_names/inferred-negative/cpuid-qualified-call/main.tl|-|error[E0202]: typecheck: call arity mismatch: ydep.cpuid expected 1 argument, got 2 arguments
+cpu_invalid_cpuid_qualified_value|check-fail|tests/safety/cpu_names/inferred-negative/cpuid-qualified-value/main.tl|tests/safety/cpu_names/inferred-negative/cpuid-qualified-value/dep.tl:10:11|error[E0202]: typecheck: call arity mismatch: g expected 1 argument, got 2 arguments
+cpu_invalid_xgetbv_own_call|check-fail|tests/safety/cpu_names/inferred-negative/xgetbv-own-call/main.tl|tests/safety/cpu_names/inferred-negative/xgetbv-own-call/dep.tl:10:3|error[E0206]: typecheck: return type mismatch: expected i64, found bool
+cpu_invalid_xgetbv_own_value|check-fail|tests/safety/cpu_names/inferred-negative/xgetbv-own-value/main.tl|tests/safety/cpu_names/inferred-negative/xgetbv-own-value/dep.tl:10:3|error[E0206]: typecheck: return type mismatch: expected i64, found bool
+cpu_invalid_xgetbv_qualified_call|check-fail|tests/safety/cpu_names/inferred-negative/xgetbv-qualified-call/main.tl|tests/safety/cpu_names/inferred-negative/xgetbv-qualified-call/dep.tl:9:3|error[E0206]: typecheck: return type mismatch: expected i64, found bool
+cpu_invalid_xgetbv_qualified_value|check-fail|tests/safety/cpu_names/inferred-negative/xgetbv-qualified-value/main.tl|tests/safety/cpu_names/inferred-negative/xgetbv-qualified-value/dep.tl:9:3|error[E0206]: typecheck: return type mismatch: expected i64, found bool

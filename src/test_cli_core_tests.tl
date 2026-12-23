@@ -150,6 +150,11 @@
 (define (tltest-path-at [paths : (& paths ast.AstDeclPathList)] [index : i64]) : String
   (ast.ast-decl-path-list-get paths index ""))
 
+;; The harness entry's name, which starts with a newline so that no source can
+;; write it.
+(define tltest-entry-name : String
+  "\n__typelisp_test_entry")
+
 (define (tltest-path-lanes-eq?
   [paths : (& paths ast.AstDeclPathList)]
   [index : i64]
@@ -354,7 +359,7 @@
       (string.eq (tltest-decl-name-at harness-decls 4) "__tl_inline_test_1")
       (string.eq (tltest-decl-name-at harness-decls 5) "")
       (string.eq (tltest-decl-name-at harness-decls 6) "")
-      (string.eq (tltest-decl-name-at harness-decls 7) "main")
+      (string.eq (tltest-decl-name-at harness-decls 7) (& tltest-entry-name))
       (string.eq (tltest-path-at harness-paths 0) "runtime.tl")
       (string.eq (tltest-path-at harness-paths 1) "driver.tl")
       (string.eq (tltest-path-at harness-paths 2) "driver.tl")
@@ -662,7 +667,7 @@
       (string.eq (tltest-decl-name-at harness-decls 2) "__tl_inline_test_0")
       (string.eq (tltest-decl-name-at harness-decls 3) "")
       (string.eq (tltest-decl-name-at harness-decls 4) "")
-      (string.eq (tltest-decl-name-at harness-decls 5) "main")
+      (string.eq (tltest-decl-name-at harness-decls 5) (& tltest-entry-name))
       (string.eq (tltest-path-at harness-paths 0) "driver.tl")
       (string.eq (tltest-path-at harness-paths 1) "driver.tl")
       (string.eq (tltest-path-at harness-paths 2) "driver.tl")
@@ -952,7 +957,7 @@
       (string.eq (tltest-decl-name-at harness-decls 3) "__tl_inline_test_0")
       (string.eq (tltest-decl-name-at harness-decls 4) "")
       (string.eq (tltest-decl-name-at harness-decls 5) "")
-      (string.eq (tltest-decl-name-at harness-decls 6) "main")))
+      (string.eq (tltest-decl-name-at harness-decls 6) (& tltest-entry-name))))
     unit
     (io.panic "test CLI inline harness dropped macro quasiquote dependency")))
 
@@ -1396,7 +1401,8 @@
                       "tltest"
                       "."
                       (& legacy-roots)
-                      source)]
+                      source
+                      "")]
                   [harness : TlTestFixtureHarness
                     (tltest-fixture-harness
                       (& owned-source)

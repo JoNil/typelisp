@@ -40,8 +40,7 @@ file dep.pkg
   (name "dep")
   (version "1")
   (cfg "dependency")
-  (profile dev (debug true))
-  (stdlib-root "roots"))
+  (profile dev (debug true)))
 end-file
 file dep.tl
 (import stdlib.config_dep as helper)
@@ -236,6 +235,7 @@ exec "$TEST_COMPILER" "$@" < "$TEST_ROOT/check-worker.frame"
 end-file
 
 file dispatch-frozen-check.tl
+(import build_cli_core as build)
 (import check_cli_core as check)
 (import cli_option_core as cli)
 (import stdlib.io)
@@ -250,15 +250,19 @@ file dispatch-frozen-check.tl
     (set! options.paths.sysroot.image-path (io.arg 2))
     (set! options.paths.sysroot.disabled true)
     (strings.push-ref! (&mut options.stdlib-roots) (io.arg 3))
-    (check.selfhost-check-package (io.arg 1) true options)))
+    (check.selfhost-check-package
+      (io.arg 1)
+      true
+      options
+      (build.build-package-builder))))
 end-file
 
 case resolved-config-cli-lsp
 sh mkdir -p "{{dir}}/outer/nested/src" "{{dir}}/outer/nested/roots/linux" "{{dir}}/outer/nested/roots/windows"
 sh cp "{{work}}/outer.pkg" "{{dir}}/outer/typelisp.pkg" && cp "{{work}}/inner.pkg" "{{dir}}/outer/nested/typelisp.pkg"
 sh cp "{{work}}/main.tl" "{{dir}}/outer/nested/src/main.tl"
-sh mkdir -p "{{dir}}/outer/nested/vendor/dep/src" "{{dir}}/outer/nested/vendor/dep/roots"
-sh cp "{{work}}/dep.pkg" "{{dir}}/outer/nested/vendor/dep/typelisp.pkg" && cp "{{work}}/dep.tl" "{{dir}}/outer/nested/vendor/dep/src/lib.tl" && cp "{{work}}/dep-marker.tl" "{{dir}}/outer/nested/vendor/dep/roots/config_dep.tl"
+sh mkdir -p "{{dir}}/outer/nested/vendor/dep/src"
+sh cp "{{work}}/dep.pkg" "{{dir}}/outer/nested/vendor/dep/typelisp.pkg" && cp "{{work}}/dep.tl" "{{dir}}/outer/nested/vendor/dep/src/lib.tl" && cp "{{work}}/dep-marker.tl" "{{dir}}/outer/nested/roots/linux/config_dep.tl" && cp "{{work}}/dep-marker.tl" "{{dir}}/outer/nested/roots/windows/config_dep.tl"
 sh cp "{{work}}/linux-marker.tl" "{{dir}}/outer/nested/roots/linux/config_marker.tl" && cp "{{work}}/windows-marker.tl" "{{dir}}/outer/nested/roots/windows/config_marker.tl"
 cwd outer/nested/src
 step cli-manifest-target

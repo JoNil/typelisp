@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/c_abi_vararg_f32.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os run and the Win64 code are asm-shape.d/c448-vararg-f32.cases.
+benchmarks/c_abi_vararg_f32/*	stage2-regalloc-backend-asm-shape-gates	@corpus	The same cases link this C callee.

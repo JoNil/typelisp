@@ -67,6 +67,7 @@
         owner.address
         0
         false
+        false
         (ast.ast-expr-list-empty-shared)
         -1
         (ci.intern-pool-len)
@@ -126,6 +127,7 @@
               (lower.lower-id-set-empty)
               owner.address
               0
+              false
               false
               (ast.ast-expr-list-empty-shared)
               -1
@@ -3041,17 +3043,17 @@
 (define (main) : i64 (+ (staged-pair (Pair 1 41) 2) (staged-scalar 1)))"))
     [(Some functions)
       (test.assert-i64-eq
-        (lower-test-count functions "staged-pair" (HomeAddrOf))
-        1
-        "only the unrelated raw-addressed local has its own slot exposed")
+        (lower-test-count functions "staged-pair" (AddrOf))
+        2
+        "the unrelated raw-addressed local has a home, and the exclusive borrow a copy")
       (test.assert-i64-eq
-        (lower-test-count functions "late-acyclic-pair" (HomeAddrOf))
+        (lower-test-count functions "late-acyclic-pair" (AddrOf))
         1
         "an acyclic later raw address cannot affect earlier reads")
       (test.assert-i64-eq
-        (lower-test-count functions "post-acyclic-pair" (HomeAddrOf))
-        3
-        "incremental marks still materialize reads after an emitted address")
+        (lower-test-count functions "post-acyclic-pair" (AddrOf))
+        1
+        "every read after an emitted address uses the one home")
       (test.assert-i64-eq
         (lower-test-snapshot-before-effect
           functions
@@ -3234,34 +3236,44 @@
   (let
     [r : (Tuple i32 i32 i32 i32) (cpuid 0 0)]
     (cast (tuple-ref r 0) : i64)))
-(define (main) : i64 (+ (local 1) (leaf)))")
+(define (main) : i64
+  (+ (local 1) (leaf) (tuple-ref (wide 2) 0) (tuple-ref (pair 3) 1)))")
 
-(define (compiler-lower-tuple-inline-storage-no-heap?
+(define (compiler-lower-tuple-in-frame?
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : String]) : bool
-  (= (lower-test-function-call-count functions name "tl_alloc") 0))
-
-(define (compiler-lower-tuple-inline-storage-frame?
-  [functions : (& functions ir.CompilerIrFunctionSeq)]
-  [name : String]) : bool
-  (> (lower-test-count functions name (Alloc)) 0))
+  (and
+    (=
+      (lower-test-function-call-count
+        functions
+        (string.copy (& name))
+        "tl_alloc")
+      0)
+    (> (lower-test-count functions name (Alloc)) 0)))
 
 (define (compiler-lower-tuple-inline-storage-mode-ok?
   [mode : lower.CompilerLowerMode]) : bool
+  (unless
+    (compiler-lower-mode-error-ok?
+      (compiler-lower-tuple-inline-storage-source)
+      mode
+      "typecheck: unbound name cpuid")
+    (return false))
   (match (lower-test-functions
     (lower.lower-compiler-source-with-mode
-      (compiler-lower-tuple-inline-storage-source)
+      (str_cat.str-cat
+        "(import stdlib.cpu.cpuid)\n"
+        (compiler-lower-tuple-inline-storage-source))
       mode))
     [(Some functions)
       (and
-        (compiler-lower-tuple-inline-storage-no-heap? functions "wide")
-        (compiler-lower-tuple-inline-storage-frame? functions "wide")
-        (compiler-lower-tuple-inline-storage-no-heap? functions "pair")
-        (compiler-lower-tuple-inline-storage-frame? functions "pair")
-        (compiler-lower-tuple-inline-storage-no-heap? functions "local")
-        (compiler-lower-tuple-inline-storage-frame? functions "local")
-        (compiler-lower-tuple-inline-storage-no-heap? functions "leaf")
-        (compiler-lower-tuple-inline-storage-frame? functions "leaf"))]
+        (compiler-lower-tuple-in-frame?
+          functions
+          "stdlib/cpu.tl::stdlib.cpu/cpuid")
+        (compiler-lower-tuple-in-frame? functions "<source>::wide")
+        (compiler-lower-tuple-in-frame? functions "<source>::pair")
+        (compiler-lower-tuple-in-frame? functions "<source>::local")
+        (compiler-lower-tuple-in-frame? functions "<source>::leaf"))]
     [_ false]))
 
 (define (compiler-lower-tuple-inline-storage-ok?) : bool
@@ -3486,7 +3498,7 @@
                 (lower-test-ssa-verifies? (& program) "count-loop")
                 (= (lower-test-count functions "small-set" (AddrOf)) 0)
                 (lower-test-ssa-verifies? (& program) "small-set")
-                (>= (lower-test-count functions "pinned-set" (AddrOf)) 2)
+                (= (lower-test-count functions "pinned-set" (AddrOf)) 1)
                 (>= (lower-test-count functions "pinned-set" (StorePtr)) 1))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
@@ -3652,62 +3664,59 @@
               "stdlib/math.tl"
               (ast.ast-decl-path-list-new))))))))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-source) : String
-  "(module stdlib.string)
-(define (string.string-length [text : (& text str)]) : i64 0)
-(module stdlib.io)
-(import stdlib.string)
-(import stdlib.vector)
-(define (io-len [text : String]) : i64 (string.string-length text))
-(define (main) : i64 (io-len \"abc\"))")
+;; A literal call of the stdlib's `f64-to-bits` folds, so the function is pruned.
+;; The same program from a file the stdlib does not provide calls the user's own
+;; function, which stays (#12654).
+(define (compiler-lower-math-origin-prune-ok?) : bool
+  (and
+    (= (compiler-lower-math-origin-function-count true) 0)
+    (= (compiler-lower-math-origin-function-count false) 1)))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-paths) : ast.AstDeclPathList
-  (ast.ast-decl-root-path-cons
-    "stdlib/string.tl"
-    (ast.ast-decl-root-path-cons
-      "stdlib/string.tl"
-      (ast.ast-decl-root-path-cons
-        "stdlib/string.tl"
-        (ast.ast-decl-root-path-cons
-          "stdlib/tl"
-          (ast.ast-decl-root-path-cons
-            "stdlib/tl"
-            (ast.ast-decl-root-path-cons
-              "stdlib/tl"
-              (ast.ast-decl-root-path-cons
-                "stdlib/tl"
-                (ast.ast-decl-path-list-new)))))))))
+(test
+  compiler-lower-math-origin-prune
+  (test.assert-true
+    (compiler-lower-math-origin-prune-ok?)
+    "only the stdlib's literal f64-to-bits call drops its function"))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-ok?) : bool
+;; How many `f64-to-bits` functions the lowered program has, or -1.
+(define (compiler-lower-math-origin-function-count [provided? : bool]) : i64
   (match (parser.parse-ast-source
-    (& (compiler-lower-stdlib-string-wrapper-prune-source)))
+    "(module stdlib.math)
+(define (f64-to-bits [_value : f64]) : u64 (cast 7 : u64))
+(define (main) : i64 (cast (stdlib.math.f64-to-bits 0.1) : i64))")
     [(Ok program)
-      (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
-          "stdlib/tl"
-          program
-          (compiler-lower-stdlib-string-wrapper-prune-paths)))
-        [(Some functions)
-          (and
-            (lower-test-function-defined? functions "tl::stdlib.io/io-len")
-            (not
+      (let
+        [paths : ast.AstDeclPathList
+          (ast.ast-decl-root-path-cons
+            "stdlib/math.tl"
+            (ast.ast-decl-root-path-cons
+              "stdlib/math.tl"
+              (ast.ast-decl-root-path-cons
+                "stdlib/math.tl"
+                (ast.ast-decl-path-list-new))))]
+        (match (lower-test-functions
+          (if provided?
+            (lower-compiler-stdlib-program-with-decl-paths
+              "stdlib/math.tl"
+              program
+              paths)
+            (lower-compiler-program-with-decl-paths
+              "stdlib/math.tl"
+              program
+              paths)))
+          [(Some functions)
+            (if (or
               (lower-test-function-defined?
                 functions
-                "stdlib/string.tl::stdlib.string/string.string-length"))
-            (not
+                "stdlib/math.tl::stdlib.math/f64-to-bits")
               (lower-test-function-defined?
                 functions
-                "string.tl::stdlib.string/string.string-length"))
-            (not
-              (lower-test-function-defined?
-                functions
-                "stdlib/string.tl::stdlib.string/string-length"))
-            (not
-              (lower-test-function-defined?
-                functions
-                "string.tl::stdlib.string/string-length")))]
-        [_ false])]
-    [(Err _) false]))
+                "math.tl::stdlib.math/f64-to-bits")
+              (lower-test-function-defined? functions "stdlib.math/f64-to-bits"))
+              1
+              0)]
+          [_ -1]))]
+    [(Err _) -1]))
 
 (define (compiler-lower-string-runtime-source) : String
   "(define (io.emit-string [text : (& text str)]) : unit
@@ -4603,7 +4612,7 @@
 
 (define (compiler-lower-inline-hot-loop-struct-source) : String
   "(defstruct Pair (x i64) (y i64))
-(define (main [n : i64]) : i64
+(define (sum-pairs [n : i64]) : i64
   (let
     [i : i64 0]
     [sum : i64 0]
@@ -4614,7 +4623,8 @@
           (begin
             (set! sum (+ sum p.y))
             (set! i (+ i 1)))))
-      sum)))")
+      sum)))
+(define (main) : i64 (sum-pairs 4))")
 
 ;; The holders are `&mut`: a by-value one written in place would also carry
 ;; its private entry copy (#7901), and these rows count only the field store.
@@ -4837,8 +4847,8 @@
     (lower.lower-compiler-source (compiler-lower-inline-hot-loop-struct-source)))
     [(Some functions)
       (and
-        (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (> (lower-test-count functions "main" (Branch)) 0))]
+        (= (lower-test-function-call-count functions "sum-pairs" "tl_alloc") 0)
+        (> (lower-test-count functions "sum-pairs" (Branch)) 0))]
     [_ false]))
 
 (define (compiler-lower-inline-direct-store-copy-shape-ok?) : bool
@@ -6020,7 +6030,6 @@
 ;; own lower-test-instr-K-count predicate.
 (defenum LowerTestInstr
   (AddrOf)
-  (HomeAddrOf)
   (Alloc)
   (Binop)
   (Bitcast)
@@ -6045,6 +6054,7 @@
   (ScalarSelect)
   (Select)
   (StorePtr)
+  (TagWord)
   (TailMask)
   (TotalEnumBranch)
   (U64Mov)
@@ -6061,10 +6071,6 @@
   [kind : LowerTestInstr]) : i64
   (match kind
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
-    [(HomeAddrOf)
-      (match instr
-        [(AddrOf _ _ 0) 1]
-        [_ 0])]
     [(Alloc) (lower-test-instr-alloc-count instr)]
     [(Binop) (lower-test-instr-binop-count instr)]
     [(Bitcast) (lower-test-instr-bitcast-count instr)]
@@ -6089,6 +6095,10 @@
     [(ScalarSelect) (lower-test-instr-scalar-select-count instr)]
     [(Select) (lower-test-instr-select-count instr)]
     [(StorePtr) (lower-test-instr-store-ptr-count instr)]
+    [(TagWord)
+      (match instr
+        [(Word _ _ 0 _) 1]
+        [_ 0])]
     [(TailMask) (lower-test-instr-tail-mask-count instr)]
     [(TotalEnumBranch) (lower-test-instr-total-enum-branch-count instr)]
     [(U64Mov) (lower-test-instr-u64-mov-count instr)]
@@ -7888,28 +7898,23 @@
         (>= (lower-test-count functions "main" (Bitcast)) 2))]
     [_ false]))
 
+(define (compiler-lower-extern-link-row-ok?
+  [inputs : (& ast.AstExternLinkInputList)]
+  [tag : i64]
+  [text : (& str)]) : bool
+  (let
+    [row (& (array-ref inputs.slots tag))]
+    (and
+      (= (ast.ast-extern-link-kind-tag (& row.kind)) tag)
+      (string.eq (& row.text) text))))
+
 (define (compiler-lower-extern-link-inputs-ok?
   [inputs : (& ast.AstExternLinkInputList)]) : bool
   (and
     (= (ast.ast-extern-link-input-list-len inputs) 3)
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      0
-      (ast.ast-extern-link-input-fallback))
-      [(Lib lib) (string.eq lib "ffi")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      1
-      (ast.ast-extern-link-input-fallback))
-      [(Search dir) (string.eq dir "native")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      inputs
-      2
-      (ast.ast-extern-link-input-fallback))
-      [(Arg arg-value) (string.eq arg-value "-Wl,--as-needed")]
-      [_ false])))
+    (compiler-lower-extern-link-row-ok? inputs 0 "ffi")
+    (compiler-lower-extern-link-row-ok? inputs 1 "native")
+    (compiler-lower-extern-link-row-ok? inputs 2 "-Wl,--as-needed")))
 
 (define (compiler-lower-extern-link-metadata-ok?) : bool
   (match (lower.lower-compiler-source
@@ -8742,6 +8747,39 @@
         (= (lower-test-function-binop-op-count functions "score" Eq) 1)
         (= (lower-test-function-call-count functions "score" "tl_oob_abort") 0))]
     [_ false]))
+
+(define (compiler-lower-condition-branch-source) : String
+  "(define (value [a : bool] [b : bool] [c : bool]) : i64
+  (let
+    [x : i64 (if (if a (if b true (not c)) false) 1 2)]
+    (+ x 1)))
+(define (tail [a : bool] [b : bool] [c : bool]) : i64
+  (if (if (not a) true (if b c (not c))) 1 2))
+(define (constant [a : bool]) : i64 (if (if a true true) 1 2))
+(define (never [a : bool] [b : bool]) : i64
+  (if (if a (if b true (return 7)) false) 1 2))")
+
+;; `and` and `or` are spelled as the `if` they expand to: this route has no
+;; prelude. Each part of a condition is one branch: only `value`'s own result
+;; needs a phi, and `not` and the constant arms compute nothing.
+(test
+  compiler-lower-condition-branch-shape
+  (test.assert-true
+    (match (lower-test-functions
+      (lower.lower-compiler-source (compiler-lower-condition-branch-source)))
+      [(Some functions)
+        (and
+          (= (lower-test-count functions "value" (Branch)) 3)
+          (= (lower-test-function-phi-count functions "value") 1)
+          (= (lower-test-count functions "tail" (Branch)) 4)
+          (= (lower-test-function-phi-count functions "tail") 0)
+          ;; Equal constant arms keep the targets of every branch distinct.
+          (= (lower-test-count functions "constant" (Branch)) 2)
+          (= (lower-test-function-phi-count functions "constant") 0)
+          (= (lower-test-count functions "never" (Branch)) 2)
+          (= (lower-test-count functions "never" (Return)) 3))]
+      [_ false])
+    "each part of a condition must branch to its target"))
 
 (define (compiler-lower-total-enum-provenance-shape-ok?) : bool
   (match (lower-test-functions
@@ -10257,8 +10295,13 @@
 
 (define (compiler-lower-with-escape-shape-ok?) : bool
   (and
-    (compiler-lower-with-escape-arena-shape-ok?
-      (compiler-lower-with-escape-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-escape-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-escape-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-escape-string-source)))
       [(Some functions)
@@ -10389,8 +10432,13 @@
 
 (define (compiler-lower-with-scratch-shape-ok?) : bool
   (and
-    (compiler-lower-with-scratch-arena-shape-ok?
-      (compiler-lower-with-scratch-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-scratch-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-scratch-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-scratch-string-source)))
       [(Some functions)
@@ -10536,14 +10584,18 @@
 (define (compiler-lower-in-arena-shape-ok?) : bool
   (and
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
           (>= (lower-test-functions-call-count functions "tl_arena_set") 2))]
       [_ false])
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-return-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-return-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
@@ -14166,12 +14218,28 @@
     (not (lower.lower-string-runtime-builtin? "string-concat"))))
 
 (define (compiler-lower-cpu-builtin-shape-ok?) : bool
+  (unless
+    (compiler-lower-error-ok?
+      (compiler-lower-cpu-builtin-source)
+      "typecheck: unbound name cpuid")
+    (return false))
   (match (lower-test-functions
-    (lower.lower-compiler-source (compiler-lower-cpu-builtin-source)))
+    (lower.lower-compiler-source
+      (str_cat.str-cat
+        "(import stdlib.cpu.cpuid)\n"
+        (compiler-lower-cpu-builtin-source))))
     [(Some functions)
       (and
         (>= (lower-test-functions-cpuid-count functions) 4)
         (= (lower-test-functions-xgetbv-count functions) 1)
+        (= (lower-test-count functions "main" (Xgetbv)) 1)
+        (= (lower-test-count functions "main" (Cpuid)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "main"
+            "stdlib/cpu.tl::stdlib.cpu/cpuid")
+          1)
         (= (lower-test-functions-call-count functions "cpuid") 0)
         (= (lower-test-functions-call-count functions "xgetbv") 0)
         (= (lower-test-functions-call-count functions "tl_cpuid") 0)
@@ -14184,7 +14252,7 @@
     (compiler-lower-float-bitcast-ok?)
     (compiler-lower-literal-float-to-bits-ok?)
     (compiler-lower-public-literal-float-to-bits-ok?)
-    (compiler-lower-stdlib-string-wrapper-prune-ok?)
+    (compiler-lower-math-origin-prune-ok?)
     (compiler-lower-string-runtime-ok?)
     (compiler-lower-string-runtime-shape-ok?
       (compiler-lower-string-runtime-source))
@@ -14481,19 +14549,18 @@
                 (lower-test-decl-list-defines? kept "main")
                 (not (lower-test-decl-list-defines? kept "ctfe-runtime-helper"))))])])))
 
-(define (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?) : bool
+;; A payload-free variant is its inline tag: an enum defines no data that a
+;; second object with the same instance could define again (#12564).
+(define (compiler-lower-enum-defines-no-global-ok?) : bool
   (match (lower.lower-compiler-source
-    "(import stdlib.comptime)
-(define (main) : i64 0)")
+    "(defenum Shape (Nothing) (Circle i64))
+(define (area [s : Shape]) : i64 (match s [(Nothing) 0] [(Circle r) r]))
+(define (main) : i64 (area (Shape.Nothing)))")
     [(Ok program _ lower-owner)
       (let
         [ok : bool
           (match program
-            [(Program globals _ _ _authority)
-              (not
-                (lower-test-global-list-has-name?
-                  globals
-                  "__enum_obj_stdlib.comptime/Pattern_Wildcard"))])]
+            [(Program globals _ _ _authority) (= globals.len 0)])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
@@ -17889,7 +17956,7 @@
     (compiler-lower-stdlib-comptime-runtime-dce-ok?)
     (compiler-lower-stdlib-comptime-runtime-skip-keeps-types-ok?)
     (compiler-lower-stdlib-comptime-type-prune-keeps-types-ok?)
-    (compiler-lower-stdlib-comptime-nullary-enum-runtime-skip-ok?)
+    (compiler-lower-enum-defines-no-global-ok?)
     (compiler-lower-unsafe-ast-dce-ok?)))
 
 (test
@@ -18874,9 +18941,7 @@
     [(OrderedCompact) "OrderedCompact"]
     [(ExplicitAtomic) "ExplicitAtomic"]
     [(ScalarCrossLane) "ScalarCrossLane"]
-    [(IndexType) "IndexType"]
     [(MapShape) "MapShape"]
-    [(DuplicateDestination) "DuplicateDestination"]
     [(DependentStores) "DependentStores"]
     [(MixedLaneShape) "MixedLaneShape"]
     [(ReductionValueShape) "ReductionValueShape"]
@@ -20260,7 +20325,11 @@
 (define triple : Triple (Triple (seed 1) 2 3))
 (define pair : (Tuple i64 i64) (tuple (seed 4) 5))
 (define count : i64 (seed 6))
-(define (main) : i64 (+ triple.c (+ (tuple-ref pair 1) count)))")
+(define table : (Array i32 3) (array 1 2 3))
+(define nothing : (Array i64 0) (array))
+(define (main) : i64
+  (+ (cast (array-ref table 2) : i64)
+     (+ (array-length nothing) (+ triple.c (+ (tuple-ref pair 1) count)))))")
 
 ;; The storage of global `name` as "word", "inline:<size>:<align>" or "missing",
 ;; and its runtime initializer's symbol text ("" without one).
@@ -20328,6 +20397,12 @@
                   "inline:16:8")
                 (string.eq
                   (lower-test-global-storage-at (& globals) "count")
+                  "word")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "table")
+                  "inline:12:4")
+                (string.eq
+                  (lower-test-global-storage-at (& globals) "nothing")
                   "word")
                 (lower-test-inline-global-init-ok?
                   (& functions)
@@ -20407,6 +20482,7 @@
       effect-flags
       0
       (__tl_make-array i64 0)
+      -1
       -1
       -1
       -1
@@ -20620,7 +20696,7 @@
           (string.copy (& mod-name))
           "used-cell"
           big-ty
-          4
+          0
           false
           (__tl_make-array tli.TliExternLinkInput 0)
           (tli.TliConst.None))
@@ -20704,6 +20780,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -20748,6 +20825,7 @@
         (__tl_make-array tli.TliType 0)
         (__tl_make-array (__tl_dyn-array i64) 0)
         -1
+        (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
@@ -21196,7 +21274,7 @@
         false)]
     (test.assert-true
       (and (tuple-ref r 5) (not (tuple-ref r 6)) (not (tuple-ref r 2)))
-      "referenced imported runtime-cell global materializes inline storage while unused cell stays omitted")))
+      "a referenced imported global has inline storage whatever its initializer is, and an unused one stays omitted")))
 
 (test
   compiler-lower-lazy-hydrated-cleanup-and-startup
@@ -23754,6 +23832,7 @@
       -1
       -1
       -1
+      -1
       (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
@@ -23817,6 +23896,7 @@
     (__tl_make-array tli.TliType 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
     -1
+    (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
     (tli.tli-template-payload-empty)))
 
@@ -24208,6 +24288,76 @@
       0
       "unrelated deferred stdlib extern stays deferred on non-colliding package export")))
 
+(define (compiler-lower-bool-is? [result : lower.ResultLowerBool] [want : bool]) : bool
+  (match result
+    [(Ok got) (= got want)]
+    [(Err _) false]))
+
+;; `lower-view?` answers what the checker noted, a rewritten node has the answer
+;; of the one it replaces, and an expression without one is a value, but an error
+;; under `--verify-ir` (#12717). No expression gets a second answer, but a place's
+;; gives way to the answer of what is made of it.
+(define (compiler-lower-view-fact-ok?) : bool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        0
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [name : i64 (ci.intern "v")]
+    [view : i64 (ast.ast-node-pool-context-expr-push pools (Var name))]
+    [other : i64 (ast.ast-node-pool-context-expr-push pools (Var name))]
+    [borrow : i64 (ast.ast-node-pool-context-expr-push pools (Var name))]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (tc_core.tc-body-early-exit-facts-start-with-limit!
+      (tc_core.tc-context-body-state ctx)
+      8)
+    (let
+      [_view : bool (tc_core.tc-body-view-note! ctx view 1)]
+      [two? : bool (tc_core.tc-body-view-note! ctx view 2)]
+      [_other : bool (tc_core.tc-body-view-note! ctx other 2)]
+      ;; The place of `(& v)`, a view, and then the reference, a value.
+      [_place : bool (tc_core.tc-body-view-note! ctx borrow 3)]
+      [place? : bool
+        (compiler-lower-bool-is? (lower.lower-view-expr? ctx borrow) true)]
+      [_borrow : bool (tc_core.tc-body-view-note! ctx borrow 2)]
+      [rewritten : i64
+        (lower.lower-context-expr-push-rewrite ctx view (Var name))]
+      [quiet? : bool
+        (and
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx view) true)
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx rewritten) true)
+          place?
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx borrow) false)
+          (compiler-lower-bool-is? (lower.lower-view-expr? ctx other) false))]
+      [_verify : unit (tc_core.tc-job-state-set-verify-ir! job true)]
+      [missing? : bool
+        (match (lower.lower-view-expr? ctx other)
+          [(Ok _) false]
+          [(Err _) true])]
+      [_noted : bool (tc_core.tc-body-view-note! ctx other 2)]
+      [noted? : bool
+        (compiler-lower-bool-is? (lower.lower-view-expr? ctx other) false)]
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
+      (and quiet? missing? noted? (not two?)))))
+
+(test
+  compiler-lower-view-fact
+  (test.assert-true
+    (compiler-lower-view-fact-ok?)
+    "a view's answer reaches lowering, and a missing one is not a value"))
+
 (define (compiler-lower-checked-expr-type-fact-region-merge-ok?) : bool
   (let
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -24492,6 +24642,84 @@
     (unsafe
       (ast.ast-node-pool-context-install! active))))
 
+;; Whether a lane mask operation in BLOCKS reads a splatted value. A splat
+;; holds lanes of its element type, never a mask.
+(define (lower-test-blocks-splat-mask?
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
+  (let
+    [splats : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+    [found? : bool false]
+    (for [pass (iterator.range 0 2)]
+      (for [b (iterator.range 0 (array-length blocks))]
+        (match (& (array-ref blocks b))
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Splat dst _ _ _)
+                  (lower_i64_i64_map.insert-ref! (&mut splats) dst 1)]
+                [(MaskBinOp _ _ (Var lhs) (Var rhs) _)
+                  (when
+                    (and
+                      (= pass 1)
+                      (or
+                        (lower_i64_i64_map.contains? (& splats) lhs)
+                        (lower_i64_i64_map.contains? (& splats) rhs)))
+                    (set! found? true))]
+                [_ unit]))])))
+    found?))
+
+;; An operand's definition has the class and at least the width its instruction
+;; states (#12444).
+(test
+  compiler-lower-operand-types-match-definitions
+  (match (lower-test-functions
+    (lower.lower-compiler-source
+      "(defstruct Fields (a i32) (b bool) (c bool))
+(define (pack [a : i32] [b : bool] [c : bool]) : Fields (Fields a b c))
+(defenum Pair (A i64) (B i64))
+(defenum Outer (None) (One Pair))
+(define (nested [o : Outer]) : i64 (match o [(One (A x)) x] [_ 0]))
+(define (main) : i64 0)"))
+    [(Some functions)
+      (test.assert-i64-eq
+        (lower-test-count functions "pack" (Cast))
+        2
+        "each bool field widens from bool")
+      (test.assert-i64-eq
+        (lower-test-function-binop-op-count functions "pack" BitAnd)
+        1
+        "only the integer field is masked")
+      (test.assert-i64-eq
+        (lower-test-count functions "nested" (TagWord))
+        1
+        "a nested pattern tests the tag word of a two-word enum")]
+    [(No) (test.assert-true false "packing and nested pattern lowers")])
+  (let
+    [modes : (Array lower.CompilerLowerMode 3)
+      (array
+        (lower.CompilerLowerMode.Sse2)
+        (lower.CompilerLowerMode.Avx2)
+        (lower.CompilerLowerMode.Avx512))]
+    (for [index (iterator.range 0 3)]
+      (match (lower-test-functions
+        (lower.lower-compiler-source-with-mode
+          "(defenum Choice (Add i64) (Scale i64) (Flip i64))
+(define (fill [items : (& items (__tl_dyn-array Choice))] [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (let [choice : Choice (array-ref items i)]
+      (set! (array-ref out i) (match choice [(Add x) (+ x i)] [(Scale x) (* x i)] [(Flip x) (- i x)])))))
+(define (main) : i64 0)"
+          (array-ref modes index)))
+        [(Some functions)
+          (match (lower-test-function-seq-find functions "fill")
+            [(Some (Function _ _ _ _ blocks _ _))
+              (test.assert-false
+                (lower-test-blocks-splat-mask?
+                  (ir.compiler-ir-block-list-view blocks))
+                "a lane condition becomes a mask through a compare")]
+            [(No) (test.assert-true false "enum match function exists")])]
+        [(No) (test.assert-true false "varying enum match lowers")]))))
+
 (test
   compiler-lower-vector-loop-select-and-sse2-scalar-tail
   (let
@@ -24746,8 +24974,12 @@
           0)
         (=
           (array-length (__tl-project-field (__tl-box-place data) pinned-homes))
+          0)
+        (=
+          (array-length
+            (__tl-project-field (__tl-box-place data) storage-root-lent))
           0))
-      "lower-state-new starts all six dense tables empty")
+      "lower-state-new starts all seven dense tables empty")
     (test.assert-true
       (and
         (= (lower.lower-state-storage-root state 0) -1)
@@ -24761,7 +24993,9 @@
         (= (lower.lower-state-storage-raw-view-kind state 0) 0)
         (= (lower.lower-state-storage-raw-view-kind state -1) 0)
         (= (lower.lower-state-home-pin-count state 0) 0)
-        (= (lower.lower-state-home-pin-count state -1) 0))
+        (= (lower.lower-state-home-pin-count state -1) 0)
+        (= (lower.lower-state-storage-lent state 0) 0)
+        (= (lower.lower-state-storage-lent state -1) 0))
       "absent and negative var lookups return default values")
     ;; Zero values in +1 tables must not collide with the 0 absent sentinel,
     ;; and negative values must stay absent without growing empty tables.

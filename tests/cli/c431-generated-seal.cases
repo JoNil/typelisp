@@ -1,0 +1,113 @@
+# A generated vector keeps its slots and liveness bitmap to itself across
+# packages (#12562): the forgery of tests/safety/c431_* written in a dependency,
+# or in an application against a dependency's vector, is rejected on the
+# prebuilt and the source stdlib route. A vendored stdlib copy works.
+do none
+target -
+opt 0
+
+
+case c431-dependency-forges-field
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(define cleaned : i64 0)
+(define (note! [_value : i64]) : unit (set! cleaned (+ cleaned 1)))
+(defstruct Token (:cleanup drop-token) (value i64 (:cleanup note!)))
+(import (vector.vector Token) as tokens)
+(define (one) : tokens.Vec (let [v : tokens.Vec (tokens.new)] (tokens.push-ref! (&mut v) (Token 1)) v))
+(define (finish [v : tokens.Vec]) : i64 (begin (tokens.cleanup-vec v) (+ 41 cleaned)))
+(define (revive! [v : (&mut tokens.Vec)]) : unit (set! (array-ref v.state.live 0) true))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (dep.finish (dep.one)))
+end-file
+cwd .
+step prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec
+step source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec
+
+case c431-application-forges-field
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(define cleaned : i64 0)
+(define (note! [_value : i64]) : unit (set! cleaned (+ cleaned 1)))
+(defstruct Token (:cleanup drop-token) (value i64 (:cleanup note!)))
+(import (vector.vector Token) as tokens)
+(define (one) : tokens.Vec (let [v : tokens.Vec (tokens.new)] (tokens.push-ref! (&mut v) (Token 1)) v))
+(define (finish [v : tokens.Vec]) : i64 (begin (tokens.cleanup-vec v) (+ 41 cleaned)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.vector)
+(define (main) : i64 (let [v (dep.one)] (set! (array-ref v.state.live 0) true) (dep.finish v)))
+end-file
+cwd .
+step prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec
+step source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of stdlib.vector.generated.struct_0_5_Token/Vec
+
+case c431-vendored-stdlib
+file private/keep.txt
+keep
+end-file
+sh { cat "{{root}}/stdlib/vector.tl"; echo; echo "(define (vendored) : i64 1)"; } > "{{dir}}/private/vector.tl"
+sh cp "{{root}}/stdlib/sort.tl" "{{dir}}/private/sort.tl"
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(define cleaned : i64 0)
+(define (note! [_value : i64]) : unit (set! cleaned (+ cleaned 1)))
+(defstruct Token (:cleanup drop-token) (value i64 (:cleanup note!)))
+(import (vector.vector Token) as tokens)
+(define (one) : tokens.Vec (let [v : tokens.Vec (tokens.new)] (tokens.push-ref! (&mut v) (Token 1)) v))
+(define (finish [v : tokens.Vec]) : i64 (begin (tokens.cleanup-vec v) (+ 41 cleaned)))
+(import stdlib.sort)
+(import (sort.vec i64) as sorted)
+(import (vector.vector i64) as ints)
+(define (least) : i64 (let [v : ints.Vec (ints.new)] (ints.push! v 9) (ints.push! v 0) (sorted.sort! (&mut v)) (+ (ints.get (& v) 0 5) (- (vector.vendored) 1))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../private") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (+ (dep.least) (dep.finish (dep.one))))
+end-file
+cwd private
+step prebuilt
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 42
+step source
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42

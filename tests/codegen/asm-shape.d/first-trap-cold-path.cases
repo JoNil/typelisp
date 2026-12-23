@@ -1,0 +1,75 @@
+# The abort of a bounds check that bounds_dom moved reruns the earlier checks in its cold path
+# (#12658), whichever emitter the function takes: typed MIR for `plain`, the text emitter for
+# `masked` (#12578). runtime.d/first-trap.cases runs the same functions; this file reads the
+# assembly of both targets. The run reads i + 1, i, i + 2, i + 3: the check of `i` moved ahead
+# of i + 1, and the check of i + 3 ahead of i + 1 and i + 2, so there are three reruns.
+args --stdlib-root {{root}}/stdlib
+target linux-x86_64 windows-x86_64
+mode sse2
+opt 2
+
+file first_trap_cold.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define (num [at : i64]) : i64
+  (string.>int (io.arg at)))
+
+(define (run [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [a (array-ref r (+ i 1))]
+    [b (array-ref r i)]
+    [c (array-ref r (+ i 2))]
+    [d (array-ref r (+ i 3))]
+    (+ a (* 3 (+ b (* 5 (+ c (* 7 d))))))))
+
+(define (masked [r : (& (Slice i64))] [out : (&mut (Slice i64))] [i : i64]) : i64
+  (let
+    [s (run r i)]
+    (foreach
+      ([k : i64 0 8])
+      (if (> (array-ref r k) s)
+        (set! (array-ref out k) s)
+        (set! (array-ref out k) 1)))
+    (+ s (array-ref out 0))))
+
+(define (plain [r : (& (Slice i64))] [out : (&mut (Slice i64))] [i : i64]) : i64
+  (let
+    [s (run r i)]
+    (foreach ([k : i64 0 8]) (set! (array-ref out k) (+ (array-ref r k) s)))
+    (+ s (array-ref out 7))))
+
+(define (lanes [r : (& (Slice i64))] [i : i64]) : i64
+  (let
+    [s (run r i)]
+    (+
+      s
+      (spmd-reduce sum ([k : i64 0 8]) 0 (+ (program-count) (program-index))))))
+
+(define (main) : i64
+  (let
+    [k : String (io.arg 1)]
+    [i : i64 (num 2)]
+    [u : (Array i64 8) (array 1 12 23 34 45 56 67 78)]
+    [o : (Array i64 8) (make-array i64 8)]
+    (io.println "start")
+    (io.println
+      "sum={};"
+      (cond
+        [(string.eq k "masked")
+          (masked (slice-view u 0 8) (slice-mut-view o 0 8) i)]
+        [(string.eq k "plain")
+          (plain (slice-view u 0 8) (slice-mut-view o 0 8) i)]
+        [else (lanes (slice-view u 0 8) i)]))
+    0))
+end-file
+
+case first-trap-cold-path
+source {{work}}/first_trap_cold.tl
+in fn _tl_first_trap_cold_plain
+count = 3 ^[[:space:]]+jae [.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold$
+count = 2 ^[.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold:$
+not-contains L_tl_bounds_next_
+in fn _tl_first_trap_cold_masked
+count = 3 ^[.]L_tl_bounds_next_[0-9]+:$
+count = 3 ^[[:space:]]+jb [.]L_tl_bounds_next_[0-9]+$

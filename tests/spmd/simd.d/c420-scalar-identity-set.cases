@@ -1,0 +1,2051 @@
+# Generated programs for loops that no gang plan covers (#12479, #12535, #12536, #12537).
+# Two generators made random and systematic programs; this is a fixed choice of them: one
+# per kind of loop body, element type and tail, one per kind of local, and one per selector
+# for the traps. Each expected number is the checksum of all arrays in a model of SPEC
+# section 5.15: W consecutive indexes from the start form a gang, each statement reads for
+# all active lanes before the first store, and a cross-lane form reads the selected lane,
+# which must be active. No number comes from a compiler. The hand-written cases are in
+# c420-scalar-identity.cases.
+#
+# A pack returns the set of its programs that are wrong, bit 0 for the first. A program that
+# must trap in some mode is a case of its own and returns 42 where it does not trap.
+target -
+opt 0 2
+do link-run
+
+file c420_set.tl
+(define (seed [b : i64]) : i64 (+ (% (* b 5) 7) (% b 2)))
+(define (mode-width) : i64
+  (let [a (make-array i64 1)]
+    (foreach ([i : i64 0 1]) (set! (array-ref a i) (program-count)))
+    (array-ref a 0)))
+;; The number for this mode of the expected numbers of scalar, sse2, avx2 and avx512.
+(define (pick [a : i64] [b : i64] [c : i64] [d : i64]) : i64
+  (match (mode-width) [1 a] [2 b] [4 c] [_ d]))
+(defmacro (suite [map-of : Expr] [fold-of : Expr] [mix : Expr] [ty : type]) : Decls
+  `(begin
+    (define (,mix [h : i64] [xs : (& (Slice ,ty))]) : i64
+      (let [k : i64 0]
+        (while (< k (array-length xs))
+          (set! h (% (+ (+ (* h 31) (cast (array-ref xs k) : i64)) 100000) 1000003))
+          (set! k (+ k 1)))
+        h))
+    (define (,map-of
+      [f : (-> (&mut (Slice ,ty)) (&mut (Slice ,ty)) (&mut (Slice ,ty)) (& (Slice ,ty))
+        (& (Slice i64)) (&mut (Slice i64)) ,ty i64 i64 i64 unit)]
+      [q : i64] [ln : i64] [st : i64] [en : i64] [length : i64]) : i64
+      (let [a (make-array ,ty 96)] [d (make-array ,ty 96)] [b (make-array ,ty 96)]
+        [c (make-array ,ty 96)] [s (make-array i64 96)] [w (make-array i64 96)] [k : i64 0]
+        (while (< k 96)
+          (set! (array-ref b k) (cast (seed k) : ,ty))
+          (set! (array-ref c k) (cast (+ (% k 5) 1) : ,ty))
+          (set! (array-ref s k) (% k 2))
+          (set! k (+ k 1)))
+        (f (&mut a) (&mut d) (slice-mut-view b 0 length) (& c) (& s) (&mut w) (cast q : ,ty) ln st en)
+        (mix-i64 (,mix (,mix (,mix 7 (& a)) (& d)) (slice-view b 0 length)) (& w))))
+    (define (,fold-of
+      [f : (-> (& (Slice ,ty)) (& (Slice ,ty)) (& (Slice i64)) ,ty i64 i64 i64 ,ty)]
+      [q : i64] [ln : i64] [st : i64] [en : i64] [length : i64]) : i64
+      (let [b (make-array ,ty 96)] [c (make-array ,ty 96)] [s (make-array i64 96)] [k : i64 0]
+        (while (< k 96)
+          (set! (array-ref b k) (cast (seed k) : ,ty))
+          (set! (array-ref c k) (cast (+ (% k 5) 1) : ,ty))
+          (set! (array-ref s k) (% k 2))
+          (set! k (+ k 1)))
+        (% (+ (cast (f (slice-view b 0 length) (& c) (& s) (cast q : ,ty) ln st en) : i64) 100000) 1000003)))))
+(suite map-i64 fold-i64 mix-i64 i64)
+(suite map-f32 fold-f32 mix-f32 f32)
+(suite map-f64 fold-f64 mix-f64 f64)
+(suite map-i16 fold-i16 mix-i16 i16)
+(suite map-i32 fold-i32 mix-i32 i32)
+(suite map-u32 fold-u32 mix-u32 u32)
+(suite map-u64 fold-u64 mix-u64 u64)
+end-file
+
+file c420_set_s2_1.tl
+(import c420_set)
+(define (s2_0 [a : (&mut (Slice i16))] [d : (&mut (Slice i16))] [b : (&mut (Slice i16))]
+  [c : (& (Slice i16))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i16] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (cast (program-count) : i16))))
+(define (s2_16 [a : (&mut (Slice i16))] [d : (&mut (Slice i16))] [b : (&mut (Slice i16))]
+  [c : (& (Slice i16))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i16] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i16 (cast (program-index) : i16)] (set! (array-ref a (+ i 1)) v))))
+(define (s2_40 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 1)) (spmd-broadcast (array-ref b i) 0))))
+(define (s2_43 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 7)) q) (set! (array-ref d (+ i 7)) (* (cast (program-count) : u32) (cast 1 : u32))))))
+(define (s2_46 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (cast (program-count) : u64))))
+(define (s2_51 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (* (program-count) (cast 2 : i64)))))
+(define (s2_56 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 6)) (cast 5 : i64)) (set! (array-ref a (+ i 6)) (program-index)) (set! (array-ref a (+ i 6)) (program-index)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i16 s2_0 4 1 3 5 96)
+      (c420_set.pick 729831 624275 360782 833799)) 0 1)
+    (if (= (c420_set.map-i16 s2_16 2 3 5 21 96)
+      (c420_set.pick 887768 46053 662490 662490)) 0 2)
+    (if (= (c420_set.map-i64 s2_40 3 1 5 22 96)
+      (c420_set.pick 913975 544813 363981 758692)) 0 4)
+    (if (= (c420_set.map-u32 s2_43 6 0 -3 29 96)
+      (c420_set.pick 54927 83086 787300 195722)) 0 8)
+    (if (= (c420_set.map-u64 s2_46 4 2 5 7 96)
+      (c420_set.pick 582712 277656 667547 447326)) 0 16)
+    (if (= (c420_set.map-i64 s2_51 5 1 0 16 96)
+      (c420_set.pick 379754 871743 855718 823668)) 0 32)
+    (if (= (c420_set.map-i64 s2_56 6 0 -6 11 15)
+      (c420_set.pick 826296 220355 200833 87740)) 0 64)))
+end-file
+
+file c420_set_s2_2.tl
+(import c420_set)
+(define (s2_57 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i32 (* (cast (program-count) : i32) (cast 3 : i32))] (set! (array-ref a (+ i 1)) (+ (* (cast (program-count) : i32) (cast 3 : i32)) (cast (program-count) : i32))))))
+(define (s2_81 [b : (& (Slice i64))] [c : (& (Slice i64))] [s : (& (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : i64
+  (spmd-reduce max ([i : i64 st en]) (cast 0 : i64)
+    (+ (+ (cast 2 : i64) (program-count)) (program-count))))
+(define (s2_89 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c i) (cast 5 : i64)) (set! (array-ref a i) (+ (+ (program-count) q) (array-ref b i))) (set! (array-ref a i) (program-index)))))
+(define (s2_99 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (+ (spmd-broadcast (array-ref b i) 0) (spmd-broadcast (array-ref b i) 0))) (set! (array-ref d i) (+ (+ q (array-ref c i)) (program-count))))))
+(define (s2_129 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (+ (program-count) (program-index))] (set! (array-ref a i) (program-count)))))
+(define (s2_132 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (cast (program-index) : u32))))
+(define (s2_157 [b : (& (Slice i64))] [c : (& (Slice i64))] [s : (& (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i64)
+    (+ (spmd-shuffle (program-index) (+ (program-index) 0)) (program-count))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i32 s2_57 4 0 0 5 96)
+      (c420_set.pick 965927 200401 513037 138306)) 0 1)
+    (if (= (c420_set.fold-i64 s2_81 3 2 0 32 96)
+      (c420_set.pick 100004 100006 100010 100018)) 0 2)
+    (if (= (c420_set.map-i64 s2_89 3 2 5 8 96)
+      (c420_set.pick 685462 283324 479051 870505)) 0 4)
+    (if (= (c420_set.map-i64 s2_99 2 1 0 9 96)
+      (c420_set.pick 84337 937954 660589 819176)) 0 8)
+    (if (= (c420_set.map-i64 s2_129 5 1 0 31 96)
+      (c420_set.pick 404964 922163 956558 25345)) 0 16)
+    (if (= (c420_set.map-u32 s2_132 4 0 0 31 96)
+      (c420_set.pick 887768 840469 811975 404450)) 0 32)
+    (if (= (c420_set.fold-i64 s2_157 2 0 1 22 96)
+      (c420_set.pick 100021 100052 100114 100234)) 0 64)))
+end-file
+
+file c420_set_s2_3.tl
+(import c420_set)
+(define (s2_182 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : i64 (cast 0 : i64)] (begin (while (< j 1) (set! v (+ v (* (program-index) (cast 1 : i64)))) (set! j (+ j 1))) (set! (array-ref a i) v)))))
+(define (s2_198 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 4)) (spmd-broadcast (array-ref b i) 0))))
+(define (s2_204 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i32)
+    (+ (cast 3 : i32) (cast (program-count) : i32))))
+(define (s2_207 [a : (&mut (Slice i16))] [d : (&mut (Slice i16))] [b : (&mut (Slice i16))]
+  [c : (& (Slice i16))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i16] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 7)) (cast (program-count) : i16))))
+(define (s2_234 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (set! (array-ref a i) (program-index)))))
+(define (s2_250 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (array-ref b i)) (set! (array-ref d i) (+ (array-ref b i) (program-index))))))
+(define (s2_251 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 7)) (* (cast (program-index) : u32) (cast 1 : u32)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s2_182 5 3 0 9 96)
+      (c420_set.pick 887768 620692 615398 362108)) 0 1)
+    (if (= (c420_set.map-u64 s2_198 3 3 1 18 96)
+      (c420_set.pick 979305 896737 553469 789474)) 0 2)
+    (if (= (c420_set.fold-i32 s2_204 4 1 -3 13 96)
+      (c420_set.pick 100064 100112 100176 100304)) 0 4)
+    (if (= (c420_set.map-i16 s2_207 6 1 -6 -5 96)
+      (c420_set.pick 10045 866005 844242 800716)) 0 8)
+    (if (= (c420_set.map-i64 s2_234 4 1 0 40 96)
+      (c420_set.pick 887768 230196 934892 298682)) 0 16)
+    (if (= (c420_set.map-i64 s2_250 1 3 0 8 96)
+      (c420_set.pick 899747 166701 151197 912628)) 0 32)
+    (if (= (c420_set.map-u32 s2_251 3 1 -6 -3 96)
+      (c420_set.pick 887768 994985 994985 994985)) 0 64)))
+end-file
+
+file c420_set_s2_4.tl
+(import c420_set)
+(define (s2_254 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (* (cast (program-index) : u64) (cast 3 : u64))) (set! (array-ref b i) (cast 3 : u64)))))
+(define (s2_288 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 1)) (cast (program-count) : i32))))
+(define (s2_304 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u32 (cast (program-count) : u32)] (set! (array-ref a i) (cast (program-count) : u32)))))
+(define (s2_397 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (match (array-ref c (+ i 4)) [3 (program-count)] [_ (program-index)])] (set! (array-ref a (+ i 4)) (+ v (array-ref b i))))))
+(define (s2_423 [b : (& (Slice i64))] [c : (& (Slice i64))] [s : (& (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : i64
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i64)
+    (+ (program-index) (+ (array-ref b (+ i 6)) (array-ref b (+ i 6))))))
+(define (s2_441 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce max ([i : i64 st en]) (cast 0 : i32)
+    (cast (program-count) : i32)))
+(define (s2_444 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 4)) (cast (program-count) : u32))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-u64 s2_254 4 0 3 34 96)
+      (c420_set.pick 94470 926912 871850 286098)) 0 1)
+    (if (= (c420_set.map-i32 s2_288 2 3 0 8 96)
+      (c420_set.pick 483044 268875 649985 412202)) 0 2)
+    (if (= (c420_set.map-u32 s2_304 3 0 1 14 96)
+      (c420_set.pick 653825 951999 16227 144689)) 0 4)
+    (if (= (c420_set.map-i64 s2_397 2 3 5 22 25)
+      (c420_set.pick 870699 705066 578721 375688)) 0 8)
+    (if (= (c420_set.fold-i64 s2_423 2 3 -6 10 96)
+      (c420_set.pick 100110 100118 100134 100166)) 0 16)
+    (if (= (c420_set.fold-i32 s2_441 1 3 1 34 96)
+      (c420_set.pick 100001 100004 100008 100016)) 0 32)
+    (if (= (c420_set.map-u32 s2_444 6 3 3 19 96)
+      (c420_set.pick 378043 848874 809980 732192)) 0 64)))
+end-file
+
+file c420_set_s2_5.tl
+(import c420_set)
+(define (s2_486 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 4)) (+ (* q (cast 1 : u64)) (+ q (cast (program-index) : u64)))) (set! (array-ref b (+ i 4)) (cast 4 : u64)))))
+(define (s2_495 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 7)) (* (program-count) (cast 3 : i64)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-u64 s2_486 2 3 0 40 96)
+      (c420_set.pick 139585 906966 864463 725144)) 0 1)
+    (if (= (c420_set.map-i64 s2_495 3 1 -3 10 96)
+      (c420_set.pick 248959 610153 332538 777311)) 0 2)))
+end-file
+
+file c420_set_s2_6.tl
+(import c420_set)
+(define (s2_4 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref c (+ i 6))] (set! (array-ref a (+ i 6)) (spmd-shuffle (* (array-ref b (+ i 6)) (cast 1 : i64)) (bit-and (program-index) -2))))))
+(define (s2_8 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : f64 (cast 0 : f64)] (begin (while (< j 2) (set! v (+ v (cast (program-count) : f64))) (set! j (+ j 1))) (set! (array-ref a i) v)))))
+(define (s2_17 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (* (array-ref b i) (cast 3 : f64))) (set! (array-ref w i) (program-count)))))
+(define (s2_24 [b : (& (Slice f64))] [c : (& (Slice f64))] [s : (& (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : f64
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f64)
+    (cast (program-count) : f64)))
+(define (s2_25 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u64 (+ q (array-ref c (+ i 1)))] (set! (array-ref a (+ i 1)) (spmd-shuffle (array-ref b (+ i 1)) 0)))))
+(define (s2_31 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (+ (array-ref c i) (cast (program-count) : i32)) (+ (array-ref c i) (cast (program-index) : i32))))))
+(define (s2_39 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 4)) (* (cast (program-count) : f32) (cast 3 : f32)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s2_4 3 1 -6 1 7)
+      (c420_set.pick 358010 317252 -1 -1)) 0 1)
+    (if (= (c420_set.map-f64 s2_8 3 3 5 21 96)
+      (c420_set.pick 199255 510745 -1 -1)) 0 2)
+    (if (= (c420_set.map-f64 s2_17 4 1 0 2 96)
+      (c420_set.pick 959546 830290 -1 -1)) 0 4)
+    (if (= (c420_set.fold-f64 s2_24 5 1 -3 30 96)
+      (c420_set.pick 100033 100066 -1 -1)) 0 8)
+    (if (= (c420_set.map-u64 s2_25 1 2 3 11 96)
+      (c420_set.pick 117063 226940 -1 -1)) 0 16)
+    (if (= (c420_set.map-i32 s2_31 1 3 1 10 96)
+      (c420_set.pick 439565 952001 -1 -1)) 0 32)
+    (if (= (c420_set.map-f32 s2_39 2 1 1 32 96)
+      (c420_set.pick 616878 804211 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_7.tl
+(import c420_set)
+(define (s2_44 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c i) (cast 2 : u64)) (set! (array-ref a i) (cast (program-count) : u64)) (set! (array-ref a i) (cast (program-count) : u64)))))
+(define (s2_48 [a : (&mut (Slice i16))] [d : (&mut (Slice i16))] [b : (&mut (Slice i16))]
+  [c : (& (Slice i16))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i16] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 1)) (+ (array-ref a (+ i 1)) (cast (program-index) : i16)))))
+(define (s2_49 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (cast (program-count) : f64))))
+(define (s2_52 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : f32 (cast (program-index) : f32)] (set! (array-ref a (+ i 6)) v))))
+(define (s2_54 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : u32 (cast 0 : u32)] (begin (while (< j 1) (set! v (+ v (cast (program-index) : u32))) (set! j (+ j 1))) (set! (array-ref a (+ i 7)) v)))))
+(define (s2_55 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (cast 3 : f64)) (set! (array-ref d i) (cast (program-index) : f64)))))
+(define (s2_64 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u64 (+ (cast (program-index) : u64) (array-ref b i))] (set! (array-ref a i) (+ (* (array-ref c i) (cast 2 : u64)) (cast (program-count) : u64))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-u64 s2_44 2 1 0 21 96)
+      (c420_set.pick 899243 910718 -1 -1)) 0 1)
+    (if (= (c420_set.map-i16 s2_48 6 3 3 19 96)
+      (c420_set.pick 887768 2077 -1 -1)) 0 2)
+    (if (= (c420_set.map-f64 s2_49 1 0 0 33 96)
+      (c420_set.pick 447455 7142 -1 -1)) 0 4)
+    (if (= (c420_set.map-f32 s2_52 1 0 -6 27 96)
+      (c420_set.pick 887768 807708 -1 -1)) 0 8)
+    (if (= (c420_set.map-u32 s2_54 3 0 -3 -1 96)
+      (c420_set.pick 887768 592245 -1 -1)) 0 16)
+    (if (= (c420_set.map-f64 s2_55 1 2 0 21 96)
+      (c420_set.pick 922193 123343 -1 -1)) 0 32)
+    (if (= (c420_set.map-u64 s2_64 3 1 5 8 96)
+      (c420_set.pick 273963 871828 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_8.tl
+(import c420_set)
+(define (s2_67 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i32 (match (array-ref c i) [4 (cast (program-index) : i32)] [_ (cast (program-index) : i32)])] (set! (array-ref a i) (+ v (array-ref b i))))))
+(define (s2_70 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : f64 (+ (cast (program-count) : f64) (cast (program-count) : f64))] (set! (array-ref a (+ i 4)) (+ (array-ref b (+ i 4)) (cast (program-count) : f64))))))
+(define (s2_77 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 6)) (cast 6 : u32)) (set! (array-ref a (+ i 6)) (cast (program-count) : u32)) unit)))
+(define (s2_95 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i32 (match (array-ref c (+ i 6)) [3 (+ q (cast (program-count) : i32))] [_ (+ (array-ref b (+ i 6)) (cast (program-index) : i32))])] (set! (array-ref a (+ i 6)) (+ v (spmd-shuffle q 0))))))
+(define (s2_96 [b : (& (Slice f64))] [c : (& (Slice f64))] [s : (& (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : f64
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f64)
+    (cast (program-index) : f64)))
+(define (s2_110 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 7)) (cast 3 : f64)) (set! (array-ref a (+ i 7)) (+ (* (cast 5 : f64) (cast 3 : f64)) (cast (program-index) : f64))) (set! (array-ref a (+ i 7)) (+ (array-ref b (+ i 7)) (array-ref b (+ i 7)))))))
+(define (s2_112 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u64 (match (array-ref c (+ i 6)) [2 (cast 2 : u64)] [_ (+ (cast 1 : u64) (cast (program-index) : u64))])] (set! (array-ref a (+ i 6)) (+ v (array-ref b (+ i 6)))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i32 s2_67 4 3 3 10 96)
+      (c420_set.pick 341264 165842 -1 -1)) 0 1)
+    (if (= (c420_set.map-f64 s2_70 1 3 0 16 96)
+      (c420_set.pick 480886 308966 -1 -1)) 0 2)
+    (if (= (c420_set.map-u32 s2_77 3 0 -3 10 96)
+      (c420_set.pick 620094 817075 -1 -1)) 0 4)
+    (if (= (c420_set.map-i32 s2_95 1 0 -6 15 96)
+      (c420_set.pick 687640 324816 -1 -1)) 0 8)
+    (if (= (c420_set.fold-f64 s2_96 2 1 0 40 96)
+      (c420_set.pick 100000 100020 -1 -1)) 0 16)
+    (if (= (c420_set.map-f64 s2_110 6 2 -3 18 96)
+      (c420_set.pick 410102 381808 -1 -1)) 0 32)
+    (if (= (c420_set.map-u64 s2_112 6 3 -6 10 96)
+      (c420_set.pick 927705 314728 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_9.tl
+(import c420_set)
+(define (s2_120 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c i) (cast 2 : i32)) (set! (array-ref a i) (cast (program-index) : i32)) (set! (array-ref a i) (cast (program-index) : i32)))))
+(define (s2_124 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : f32 (cast (program-count) : f32)] (set! (array-ref a (+ i 4)) (* (cast (program-count) : f32) (cast 1 : f32))))))
+(define (s2_127 [b : (& (Slice f32))] [c : (& (Slice f32))] [s : (& (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : f32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f32)
+    (spmd-shuffle (cast (program-index) : f32) (bit-and (program-index) -2))))
+(define (s2_135 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : u32 (cast 0 : u32)] (begin (while (< j 1) (set! v (+ v (cast (program-count) : u32))) (set! j (+ j 1))) (set! (array-ref a i) v)))))
+(define (s2_142 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : f32 (cast (program-count) : f32)] (set! (array-ref a i) (cast (program-count) : f32)))))
+(define (s2_148 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 6)) (* (cast (program-count) : f64) (cast 3 : f64)))))
+(define (s2_164 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 7)) (+ (* (array-ref c (+ i 7)) (cast 1 : u32)) (+ (array-ref b (+ i 7)) (cast (program-count) : u32)))) (set! (array-ref b (+ i 7)) (cast 5 : u32)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i32 s2_120 2 2 0 17 96)
+      (c420_set.pick 887768 55820 -1 -1)) 0 1)
+    (if (= (c420_set.map-f32 s2_124 2 3 1 17 96)
+      (c420_set.pick 43510 510745 -1 -1)) 0 2)
+    (if (= (c420_set.fold-f32 s2_127 2 2 3 12 96)
+      (c420_set.pick 100000 100008 -1 -1)) 0 4)
+    (if (= (c420_set.map-u32 s2_135 3 2 1 3 96)
+      (c420_set.pick 110764 779761 -1 -1)) 0 8)
+    (if (= (c420_set.map-f32 s2_142 1 0 0 2 1)
+      (c420_set.pick 216596 41026 -1 -1)) 0 16)
+    (if (= (c420_set.map-f64 s2_148 5 2 -6 3 96)
+      (c420_set.pick 45603 203441 -1 -1)) 0 32)
+    (if (= (c420_set.map-u32 s2_164 3 1 -6 27 96)
+      (c420_set.pick 191312 535799 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_10.tl
+(import c420_set)
+(define (s2_184 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (spmd-shuffle (cast (program-count) : u64) (bit-and (+ (program-index) 1) (- (program-count) 1)))) (set! (array-ref d i) (* (array-ref b i) (cast 1 : u64))))))
+(define (s2_224 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 4)) (+ (* (array-ref c (+ i 4)) (cast 3 : i64)) (program-count))) (set! (array-ref w (+ i 4)) (program-count)))))
+(define (s2_225 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (* (array-ref b i) (cast 2 : u64))) (set! (array-ref d i) (cast (program-index) : u64)))))
+(define (s2_229 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (cast (program-count) : f32))))
+(define (s2_232 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 7)) (cast 5 : f32)) (set! (array-ref a (+ i 7)) (cast (program-count) : f32)) (set! (array-ref a (+ i 7)) (array-ref b (+ i 7))))))
+(define (s2_237 [b : (& (Slice f64))] [c : (& (Slice f64))] [s : (& (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : f64
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f64)
+    (cast (program-count) : f64)))
+(define (s2_241 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c i) (cast 4 : u32)) (set! (array-ref a i) (+ (cast 1 : u32) (cast (program-index) : u32))) (set! (array-ref a i) (array-ref b i)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-u64 s2_184 5 0 1 33 96)
+      (c420_set.pick 881196 650215 -1 -1)) 0 1)
+    (if (= (c420_set.map-i64 s2_224 4 2 0 5 4)
+      (c420_set.pick 35726 239919 -1 -1)) 0 2)
+    (if (= (c420_set.map-u64 s2_225 1 3 1 8 96)
+      (c420_set.pick 850689 398992 -1 -1)) 0 4)
+    (if (= (c420_set.map-f32 s2_229 1 0 5 37 96)
+      (c420_set.pick 481805 263919 -1 -1)) 0 8)
+    (if (= (c420_set.map-f32 s2_232 1 0 -3 14 96)
+      (c420_set.pick 170961 471054 -1 -1)) 0 16)
+    (if (= (c420_set.fold-f64 s2_237 6 1 5 38 40)
+      (c420_set.pick 100033 100066 -1 -1)) 0 32)
+    (if (= (c420_set.map-u32 s2_241 1 0 3 20 96)
+      (c420_set.pick 287460 435951 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_11.tl
+(import c420_set)
+(define (s2_246 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 1)) (spmd-shuffle (+ (array-ref c i) (cast (program-index) : i32)) (bit-and (program-index) -2))) (set! (array-ref b (+ i 1)) (cast 2 : i32)))))
+(define (s2_280 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u32 (+ (cast 4 : u32) (array-ref b i))] (set! (array-ref a (+ i 4)) (+ (cast (program-count) : u32) (+ (cast (program-count) : u32) (cast (program-index) : u32)))))))
+(define (s2_285 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : f64 (array-ref b i)] (set! (array-ref a i) (cast (program-index) : f64)))))
+(define (s2_300 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : i32 (cast 0 : i32)] (begin (while (< j 2) (set! v (+ v (cast (program-index) : i32))) (set! j (+ j 1))) (set! (array-ref a i) v)))))
+(define (s2_310 [a : (&mut (Slice i16))] [d : (&mut (Slice i16))] [b : (&mut (Slice i16))]
+  [c : (& (Slice i16))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i16] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i16 (array-ref b (+ i 4))] (set! (array-ref a (+ i 4)) (+ (cast (program-count) : i16) (cast 1 : i16))))))
+(define (s2_312 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 7)) (cast (program-index) : f32)) (set! (array-ref d (+ i 7)) q))))
+(define (s2_316 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u64 (cast 2 : u64)] (set! (array-ref a (+ i 7)) (spmd-shuffle (array-ref b (+ i 7)) 0)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i32 s2_246 4 3 1 14 96)
+      (c420_set.pick 557070 253339 -1 -1)) 0 1)
+    (if (= (c420_set.map-u32 s2_280 5 0 5 13 96)
+      (c420_set.pick 390502 461303 -1 -1)) 0 2)
+    (if (= (c420_set.map-f64 s2_285 2 0 1 4 96)
+      (c420_set.pick 887768 988487 -1 -1)) 0 4)
+    (if (= (c420_set.map-i32 s2_300 6 1 3 34 96)
+      (c420_set.pick 887768 72684 -1 -1)) 0 8)
+    (if (= (c420_set.map-i16 s2_310 1 0 5 12 96)
+      (c420_set.pick 607863 128197 -1 -1)) 0 16)
+    (if (= (c420_set.map-f32 s2_312 5 1 -6 2 96)
+      (c420_set.pick 749477 966498 -1 -1)) 0 32)
+    (if (= (c420_set.map-u64 s2_316 2 1 -6 3 96)
+      (c420_set.pick 377098 565989 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_12.tl
+(import c420_set)
+(define (s2_327 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 1)) (cast 3 : f64)) (set! (array-ref a (+ i 1)) (cast (program-index) : f64)) (set! (array-ref a (+ i 1)) (+ (cast (program-index) : f64) (cast (program-count) : f64))))))
+(define (s2_342 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u64 (match (array-ref c (+ i 4)) [3 (array-ref b (+ i 4))] [_ (+ (cast (program-count) : u64) (cast (program-index) : u64))])] (set! (array-ref a (+ i 4)) (+ v q)))))
+(define (s2_344 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 7)) (cast 2 : u64)) (set! (array-ref a (+ i 7)) (cast (program-count) : u64)) (set! (array-ref a (+ i 7)) (cast (program-index) : u64)))))
+(define (s2_373 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c i) (cast 4 : u64)) (set! (array-ref a i) (+ (+ (cast (program-count) : u64) (array-ref c i)) (array-ref b i))) unit)))
+(define (s2_409 [a : (&mut (Slice i16))] [d : (&mut (Slice i16))] [b : (&mut (Slice i16))]
+  [c : (& (Slice i16))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i16] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i16 (match (array-ref c i) [1 (array-ref b i)] [_ (cast (program-index) : i16)])] (set! (array-ref a i) (+ v (cast (program-count) : i16))))))
+(define (s2_416 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 4)) (cast (program-index) : f64)) (set! (array-ref b (+ i 4)) (cast 3 : f64)))))
+(define (s2_426 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 7)) (cast (program-index) : f32))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-f64 s2_327 5 2 3 43 96)
+      (c420_set.pick 820221 520052 -1 -1)) 0 1)
+    (if (= (c420_set.map-u64 s2_342 3 1 0 17 96)
+      (c420_set.pick 658208 142471 -1 -1)) 0 2)
+    (if (= (c420_set.map-u64 s2_344 5 2 -6 7 96)
+      (c420_set.pick 651488 354625 -1 -1)) 0 4)
+    (if (= (c420_set.map-u64 s2_373 1 3 1 3 96)
+      (c420_set.pick 693315 916314 -1 -1)) 0 8)
+    (if (= (c420_set.map-i16 s2_409 2 2 5 13 96)
+      (c420_set.pick 361457 418836 -1 -1)) 0 16)
+    (if (= (c420_set.map-f64 s2_416 2 2 1 14 96)
+      (c420_set.pick 84189 592990 -1 -1)) 0 32)
+    (if (= (c420_set.map-f32 s2_426 3 1 -3 37 96)
+      (c420_set.pick 887768 612643 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_13.tl
+(import c420_set)
+(define (s2_440 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c i) (cast 4 : f32)) (set! (array-ref a i) (cast (program-index) : f32)) (set! (array-ref a i) (cast (program-index) : f32)))))
+(define (s2_452 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 1)) (cast (program-count) : u32)) (set! (array-ref d (+ i 1)) (array-ref b i)))))
+(define (s2_470 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 7)) (* (cast (program-index) : f32) (cast 1 : f32))) (set! (array-ref b (+ i 7)) (cast 1 : f32)))))
+(define (s2_471 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 7)) (cast 2 : i32)) (set! (array-ref a (+ i 7)) (cast (program-count) : i32)) (set! (array-ref a (+ i 7)) (cast (program-count) : i32)))))
+(define (s2_473 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 4)) (cast 3 : u64)) (set! (array-ref a (+ i 4)) (cast (program-count) : u64)) (set! (array-ref a (+ i 4)) (+ (cast (program-count) : u64) (cast (program-count) : u64))))))
+(define (s2_514 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 4)) (+ (array-ref b i) (spmd-broadcast (array-ref b i) 0))) (set! (array-ref w (+ i 4)) (program-count)))))
+(define (s2_529 [b : (& (Slice f32))] [c : (& (Slice f32))] [s : (& (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : f32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f32)
+    (cast (program-count) : f32)))
+(define (main) : i64
+  (+ (if (= (c420_set.map-f32 s2_440 5 2 1 41 36)
+      (c420_set.pick 887681 713104 -1 -1)) 0 1)
+    (if (= (c420_set.map-u32 s2_452 3 0 5 26 96)
+      (c420_set.pick 638066 368585 -1 -1)) 0 2)
+    (if (= (c420_set.map-f32 s2_470 2 1 -6 1 96)
+      (c420_set.pick 254340 674305 -1 -1)) 0 4)
+    (if (= (c420_set.map-i32 s2_471 6 0 -3 0 96)
+      (c420_set.pick 421526 22803 -1 -1)) 0 8)
+    (if (= (c420_set.map-u64 s2_473 2 0 0 2 96)
+      (c420_set.pick 269873 651981 -1 -1)) 0 16)
+    (if (= (c420_set.map-u64 s2_514 4 2 3 12 96)
+      (c420_set.pick 764505 584541 -1 -1)) 0 32)
+    (if (= (c420_set.fold-f32 s2_529 2 0 -3 5 96)
+      (c420_set.pick 100008 100032 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s2_14.tl
+(import c420_set)
+(define (s2_544 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref c (+ i 4)) (cast 2 : u32)) (set! (array-ref a (+ i 4)) (array-ref c (+ i 4))) (set! (array-ref a (+ i 4)) (cast (program-index) : u32)))))
+(define (s2_550 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 7)) (array-ref b (+ i 7))) (set! (array-ref w (+ i 7)) (program-count)))))
+(define (s2_563 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : f64 (cast 0 : f64)] (begin (while (< j 2) (set! v (+ v (+ (cast (program-count) : f64) (cast (program-count) : f64)))) (set! j (+ j 1))) (set! (array-ref a (+ i 7)) v)))))
+(define (s2_575 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 7)) (cast (program-count) : f64)) (set! (array-ref b (+ i 7)) (cast 1 : f64)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-u32 s2_544 6 0 1 33 96)
+      (c420_set.pick 869066 975542 -1 -1)) 0 1)
+    (if (= (c420_set.map-u64 s2_550 6 3 -6 34 96)
+      (c420_set.pick 782463 93532 -1 -1)) 0 2)
+    (if (= (c420_set.map-f64 s2_563 1 0 -3 14 96)
+      (c420_set.pick 866004 844240 -1 -1)) 0 4)
+    (if (= (c420_set.map-f64 s2_575 6 0 -3 30 37)
+      (c420_set.pick 644909 636736 -1 -1)) 0 8)))
+end-file
+
+file c420_set_s1_15.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_let_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (+ q 3)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_let_index [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 i] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_let_slot [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (program-index)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_let_count [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (program-count)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_let_chain_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [w : i64 (+ v 2)] (set! (array-ref a i) (+ w (program-index)))))))
+(define (s1_set_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 0] (begin (set! v (array-ref b i)) (set! (array-ref a i) (+ v (program-index)))))))
+(define (s1_set_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 0] (begin (set! v (+ q 5)) (set! (array-ref a i) (+ v (program-index)))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_let_uniform 3 0 0 13 96)
+      (c420_set.pick 374499 332959 224166 279136)) 0 1)
+    (if (= (c420_set.map-i64 s1_let_index 3 1 0 16 96)
+      (c420_set.pick 442812 341124 610867 658657)) 0 2)
+    (if (= (c420_set.map-i64 s1_let_slot 3 0 0 16 96)
+      (c420_set.pick 887768 684392 223875 319455)) 0 4)
+    (if (= (c420_set.map-i64 s1_let_count 3 0 0 16 96)
+      (c420_set.pick 633761 278066 39795 71560)) 0 8)
+    (if (= (c420_set.map-i64 s1_let_chain_uniform 3 0 0 13 96)
+      (c420_set.pick 626711 585171 476378 531348)) 0 16)
+    (if (= (c420_set.map-i64 s1_set_varying 3 1 0 13 96)
+      (c420_set.pick 467655 426115 317322 372292)) 0 32)
+    (if (= (c420_set.map-i64 s1_set_uniform 3 1 0 13 96)
+      (c420_set.pick 870078 828538 719745 774715)) 0 64)))
+end-file
+
+file c420_set_s1_16.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_set_after_use [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (begin (set! (array-ref a i) (+ v (program-index))) (set! v (array-ref b i))))))
+(define (s1_set_from_itself [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (begin (set! v (+ v 1)) (set! (array-ref a i) (+ v (program-index)))))))
+(define (s1_set_copied_before [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [w : i64 v] (begin (set! v (array-ref b i)) (set! (array-ref a i) (+ w (program-index))))))))
+(define (s1_set_copied_after [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [w : i64 0] (begin (set! v (array-ref b i)) (set! w v) (set! (array-ref a i) (+ w (program-index))))))))
+(define (s1_set_in_init [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [u : i64 q] (let [v : i64 (begin (set! u (array-ref b i)) u)] (set! (array-ref a i) (+ v (program-index)))))))
+(define (s1_set_other [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [u : i64 0] (let [v : i64 (+ q 1)] (begin (set! u (array-ref b i)) (set! (array-ref a i) (+ v (program-index))))))))
+(define (s1_match_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (match q [x (set! (array-ref a i) (+ x (program-index)))])))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_set_after_use 3 1 0 13 96)
+      (c420_set.pick 131132 89592 980802 35769)) 0 1)
+    (if (= (c420_set.map-i64 s1_set_from_itself 3 1 0 16 96)
+      (c420_set.pick 871743 770055 39795 87585)) 0 2)
+    (if (= (c420_set.map-i64 s1_set_copied_before 3 0 0 13 96)
+      (c420_set.pick 131132 89592 980802 35769)) 0 4)
+    (if (= (c420_set.map-i64 s1_set_copied_after 3 1 0 13 96)
+      (c420_set.pick 467655 426115 317322 372292)) 0 8)
+    (if (= (c420_set.map-i64 s1_set_in_init 3 1 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 16)
+    (if (= (c420_set.map-i64 s1_set_other 3 0 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 32)
+    (if (= (c420_set.map-i64 s1_match_uniform 3 1 0 13 96)
+      (c420_set.pick 131132 89592 980802 35769)) 0 64)))
+end-file
+
+file c420_set_s1_17.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_match_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (match (array-ref b i) [x (set! (array-ref a i) (+ x (program-index)))])))
+(define (s1_match_computed [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (match (+ q 1) [x (set! (array-ref a i) (+ (+ x 1) (program-index)))])))
+(define (s1_match_arms_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (match q [3 (+ q 5)] [_ q])] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_match_arms_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (match (array-ref b i) [3 (+ q 5)] [_ q])] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_match_set_binder [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (match q [x (begin (set! x (array-ref b i)) (set! (array-ref a i) (+ x (program-index))))])))
+(define (s1_match_of_local [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (match v [x (set! (array-ref a i) (+ x (program-index)))]))))
+(define (s1_match_binder_shadows [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (match (array-ref b i) [v (set! (array-ref a i) (+ v (program-index)))]))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_match_varying 3 1 0 13 96)
+      (c420_set.pick 467655 426115 317322 372292)) 0 1)
+    (if (= (c420_set.map-i64 s1_match_computed 3 1 0 13 96)
+      (c420_set.pick 626711 585171 476378 531348)) 0 2)
+    (if (= (c420_set.map-i64 s1_match_arms_uniform 3 1 0 16 96)
+      (c420_set.pick 855718 754030 23770 71560)) 0 4)
+    (if (= (c420_set.map-i64 s1_match_arms_varying 3 1 0 16 96)
+      (c420_set.pick 674030 572342 842085 889875)) 0 8)
+    (if (= (c420_set.map-i64 s1_match_set_binder 3 1 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 16)
+    (if (= (c420_set.map-i64 s1_match_of_local 3 0 0 13 96)
+      (c420_set.pick 467655 426115 317322 372292)) 0 32)
+    (if (= (c420_set.map-i64 s1_match_binder_shadows 3 1 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 64)))
+end-file
+
+file c420_set_s1_18.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_shadow_param_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [q : i64 (+ q 1)] (set! (array-ref a i) (+ q (program-index))))))
+(define (s1_shadow_index_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (let [i : i64 (+ q 1)] (+ (array-ref b i) (program-index))))))
+(define (s1_branch_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref b i) 4) (let [v : i64 (+ (array-ref c i) 1)] (set! (array-ref a i) (+ v (program-index)))) (set! (array-ref a i) 7))))
+(define (s1_branch_varying_uniform_let [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< (array-ref b i) 4) (let [v : i64 (+ q 1)] (set! (array-ref a i) (+ v (program-index)))) (set! (array-ref a i) 7))))
+(define (s1_branch_value_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (if (< (array-ref b i) 4) q 9)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_branch_value_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (if (< q 4) (+ q 1) 9)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_macro_element [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (el b i) (program-index)))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_shadow_param_uniform 3 0 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 1)
+    (if (= (c420_set.map-i64 s1_shadow_index_uniform 3 0 0 16 96)
+      (c420_set.pick 363729 262041 531784 579574)) 0 2)
+    (if (= (c420_set.map-i64 s1_branch_varying 3 0 0 13 96)
+      (c420_set.pick 893455 799622 912814 486354)) 0 4)
+    (if (= (c420_set.map-i64 s1_branch_varying_uniform_let 3 1 0 16 96)
+      (c420_set.pick 966060 681164 911062 953765)) 0 8)
+    (if (= (c420_set.map-i64 s1_branch_value_varying 3 1 0 13 96)
+      (c420_set.pick 534279 492739 383946 438916)) 0 16)
+    (if (= (c420_set.map-i64 s1_branch_value_uniform 3 1 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 32)
+    (if (= (c420_set.map-i64 s1_macro_element 3 1 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 64)))
+end-file
+
+file c420_set_s1_19.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_macro_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (plus-one q) (program-index)))))
+(define (s1_macro_computed [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (plus-one (array-ref b i)) (program-index)))))
+(define (s1_macro_let [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (through (array-ref b i)) (program-index)))))
+(define (s1_macro_let_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (through (+ q 2)) (program-index)))))
+(define (s1_macro_local_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (+ q 1)] (set! (array-ref a i) (+ (through v) (program-index))))))
+(define (s1_macro_counter [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [t : i64 (+ q 1)] (set! (array-ref a i) (+ (shifted t) (program-index))))))
+(define (s1_loop_accumulates [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [j : i64 0] (begin (while (< j 2) (begin (set! v (+ v (array-ref b i))) (set! j (+ j 1)))) (set! (array-ref a i) (+ v (program-index))))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_macro_uniform 3 0 0 16 96)
+      (c420_set.pick 871743 770055 39795 87585)) 0 1)
+    (if (= (c420_set.map-i64 s1_macro_computed 3 1 0 13 96)
+      (c420_set.pick 215443 173903 65110 120080)) 0 2)
+    (if (= (c420_set.map-i64 s1_macro_let 3 1 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 4)
+    (if (= (c420_set.map-i64 s1_macro_let_uniform 3 0 0 13 96)
+      (c420_set.pick 626711 585171 476378 531348)) 0 8)
+    (if (= (c420_set.map-i64 s1_macro_local_uniform 3 0 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 16)
+    (if (= (c420_set.map-i64 s1_macro_counter 3 0 0 13 96)
+      (c420_set.pick 374499 332959 224166 279136)) 0 32)
+    (if (= (c420_set.map-i64 s1_loop_accumulates 3 1 0 13 96)
+      (c420_set.pick 290909 249369 140576 195546)) 0 64)))
+end-file
+
+file c420_set_s1_20.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_loop_writes_later [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [j : i64 0] (while (< j 2) (begin (set! (array-ref a i) (+ v (program-index))) (set! v (array-ref b i)) (set! j (+ j 1))))))))
+(define (s1_loop_beside [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (+ q 1)] (let [j : i64 0] (begin (while (< j 2) (begin (set! j j) (set! j (+ j 1)))) (set! (array-ref a i) (+ v (program-index))))))))
+(define (s1_loop_counter_after [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] (begin (while (< j 3) (begin (set! j j) (set! j (+ j 1)))) (set! (array-ref a i) (+ j (program-index)))))))
+(define (s1_loop_counter_inside [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] (while (< j 3) (begin (set! (array-ref a i) (+ j (program-index))) (set! j (+ j 1)))))))
+(define (s1_loop_let_inside [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] (while (< j 2) (begin (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ v (program-index)))) (set! j (+ j 1)))))))
+(define (s1_loop_let_uniform_inside [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] (while (< j 2) (begin (let [v : i64 (+ q 4)] (set! (array-ref a i) (+ v (program-index)))) (set! j (+ j 1)))))))
+(define (s1_loop_let_from_counter [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] (while (< j 2) (begin (let [v : i64 (+ j 4)] (set! (array-ref a i) (+ v (program-index)))) (set! j (+ j 1)))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_loop_writes_later 3 0 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 1)
+    (if (= (c420_set.map-i64 s1_loop_beside 3 1 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 2)
+    (if (= (c420_set.map-i64 s1_loop_counter_after 3 0 0 16 96)
+      (c420_set.pick 125747 24059 293802 341592)) 0 4)
+    (if (= (c420_set.map-i64 s1_loop_counter_inside 3 1 0 13 96)
+      (c420_set.pick 383344 341804 233011 287981)) 0 8)
+    (if (= (c420_set.map-i64 s1_loop_let_inside 3 0 0 13 96)
+      (c420_set.pick 467655 426115 317322 372292)) 0 16)
+    (if (= (c420_set.map-i64 s1_loop_let_uniform_inside 3 0 0 13 96)
+      (c420_set.pick 122287 80747 971957 26924)) 0 32)
+    (if (= (c420_set.map-i64 s1_loop_let_from_counter 3 1 0 13 96)
+      (c420_set.pick 626711 585171 476378 531348)) 0 64)))
+end-file
+
+file c420_set_s1_21.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_loop_writes_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [j : i64 0] (begin (while (< j 2) (begin (set! v (+ v 2)) (set! j (+ j 1)))) (set! (array-ref a i) (+ v (program-index))))))))
+(define (s1_helper_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (inc q)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_helper_big_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (big (array-ref b i))] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_helper_big_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (big q)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_helper_direct [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (plain (array-ref b i)) (program-index)))))
+(define (s1_helper_direct_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (plain q) (program-index)))))
+(define (s1_helper_with_let_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (set! (array-ref a i) (+ (via-let v) (program-index))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_loop_writes_uniform 3 0 0 16 96)
+      (c420_set.pick 109722 8034 277777 325567)) 0 1)
+    (if (= (c420_set.map-i64 s1_helper_uniform 3 1 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 2)
+    (if (= (c420_set.map-i64 s1_helper_big_varying 3 1 0 13 96)
+      (c420_set.pick 215443 173903 65110 120080)) 0 4)
+    (if (= (c420_set.map-i64 s1_helper_big_uniform 3 1 0 13 96)
+      (c420_set.pick 878923 837383 728590 783560)) 0 8)
+    (if (= (c420_set.map-i64 s1_helper_direct 3 1 0 16 96)
+      (c420_set.pick 679956 578268 848011 895801)) 0 16)
+    (if (= (c420_set.map-i64 s1_helper_direct_uniform 3 1 0 16 96)
+      (c420_set.pick 125747 24059 293802 341592)) 0 32)
+    (if (= (c420_set.map-i64 s1_helper_with_let_uniform 3 1 0 13 96)
+      (c420_set.pick 122287 80747 971957 26924)) 0 64)))
+end-file
+
+file c420_set_s1_22.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_let_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_let_chain_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (let [w : i64 (+ v 2)] (set! (array-ref a i) (+ w (program-index)))))))
+(define (s1_let_nested_init [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (let [w : i64 (array-ref b i)] (+ w 1))] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_let_uniform_element [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b 5)] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_set_from_local [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [u : i64 (array-ref b i)] (let [v : i64 q] (begin (set! v u) (set! (array-ref a i) (+ v (program-index))))))))
+(define (s1_match_uniform_shadows [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (match q [v (set! (array-ref a i) (+ v (program-index)))]))))
+(define (s1_shadow_param_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [q : i64 (array-ref b i)] (set! (array-ref a i) (+ q (program-index))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_let_varying 3 0 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 1)
+    (if (= (c420_set.map-i64 s1_let_chain_varying 3 0 0 13 96)
+      (c420_set.pick 963234 921694 -1 -1)) 0 2)
+    (if (= (c420_set.map-i64 s1_let_nested_init 3 1 0 16 96)
+      (c420_set.pick 425949 324261 -1 -1)) 0 4)
+    (if (= (c420_set.map-i64 s1_let_uniform_element 3 0 0 16 96)
+      (c420_set.pick 617736 516048 -1 -1)) 0 8)
+    (if (= (c420_set.map-i64 s1_set_from_local 3 0 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 16)
+    (if (= (c420_set.map-i64 s1_match_uniform_shadows 3 1 0 13 96)
+      (c420_set.pick 131132 89592 -1 -1)) 0 32)
+    (if (= (c420_set.map-i64 s1_shadow_param_varying 3 0 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s1_23.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_shadow_index_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (let [i : i64 (+ i 1)] (+ (array-ref b i) (program-index))))))
+(define (s1_shadow_index_same [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (let [i : i64 i] (+ (array-ref b i) (program-index))))))
+(define (s1_shadow_to_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (let [v : i64 q] (set! (array-ref a i) (+ v (program-index)))))))
+(define (s1_shadow_to_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 q] (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ v (program-index)))))))
+(define (s1_shadow_ended [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [w : i64 (let [q : i64 (array-ref b i)] q)] (set! (array-ref a i) (+ q (program-index))))))
+(define (s1_shadow_binder_index [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (match (+ q 2) [i (+ (array-ref b i) (program-index))]))))
+(define (s1_branch_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (if (< q 9) (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ v (program-index)))) (set! (array-ref a i) 7))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_shadow_index_varying 3 0 0 16 96)
+      (c420_set.pick 838359 736671 -1 -1)) 0 1)
+    (if (= (c420_set.map-i64 s1_shadow_index_same 3 1 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 2)
+    (if (= (c420_set.map-i64 s1_shadow_to_uniform 3 1 0 13 96)
+      (c420_set.pick 131132 89592 -1 -1)) 0 4)
+    (if (= (c420_set.map-i64 s1_shadow_to_varying 3 1 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 8)
+    (if (= (c420_set.map-i64 s1_shadow_ended 3 1 0 16 96)
+      (c420_set.pick 125747 24059 -1 -1)) 0 16)
+    (if (= (c420_set.map-i64 s1_shadow_binder_index 3 1 0 13 96)
+      (c420_set.pick 626711 585171 -1 -1)) 0 32)
+    (if (= (c420_set.map-i64 s1_branch_uniform 3 0 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 64)))
+end-file
+
+file c420_set_s1_24.tl
+(import c420_set)
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (plain [x : i64]) : i64 x)
+(define (twice [x : i64]) : i64 (* x 2))
+(define (via-let [x : i64]) : i64 (let [q : i64 (+ x 1)] (+ q 3)))
+(define (big [x : i64]) : i64 (let [a : i64 (+ (* x 3) 1)] [b : i64 (- (* x 5) 2)] [c : i64 (+ (* a 7) (* b 11))] [d : i64 (- (* c 13) (* a 5))] [e : i64 (- (+ d (* b 3)) (* c 13))] (+ 1 (- (- (+ x e) (* b 3)) (- 0 (* a 5))))))
+(defmacro (el [xs : Expr] [at : Expr]) : Expr `(array-ref ,xs ,at))
+(defmacro (plus-one [x : Expr]) : Expr `(+ ,x 1))
+(defmacro (through [x : Expr]) : Expr `(let [t : i64 ,x] t))
+(defmacro (shifted [x : Expr]) : Expr `(let [t : i64 2] (+ t ,x)))
+(define (s1_macro_of_local [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ (through v) (program-index))))))
+(define (s1_helper_varying [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (inc (array-ref b i))] (set! (array-ref a i) (+ v (program-index))))))
+(define (s1_helper_of_local [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ (twice v) (program-index))))))
+(define (s1_helper_with_let [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (array-ref b i)] (set! (array-ref a i) (+ (via-let v) (program-index))))))
+(define (s1_private_uniform [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [t (array (cast 4 : i64) (cast 6 : i64))] (set! (array-ref a i) (+ (array-ref t 1) (program-index))))))
+(define (main) : i64
+  (+ (if (= (c420_set.map-i64 s1_macro_of_local 3 0 0 13 96)
+      (c420_set.pick 467655 426115 -1 -1)) 0 1)
+    (if (= (c420_set.map-i64 s1_helper_varying 3 1 0 13 96)
+      (c420_set.pick 215443 173903 -1 -1)) 0 2)
+    (if (= (c420_set.map-i64 s1_helper_of_local 3 0 0 13 96)
+      (c420_set.pick 47542 6002 -1 -1)) 0 4)
+    (if (= (c420_set.map-i64 s1_helper_with_let 3 1 0 13 96)
+      (c420_set.pick 458810 417270 -1 -1)) 0 8)
+    (if (= (c420_set.map-i64 s1_private_uniform 3 1 0 16 96)
+      (c420_set.pick 363729 262041 -1 -1)) 0 16)))
+end-file
+
+file c420_set_trap_s2_5.tl
+(import c420_set)
+(define (s2_5 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (spmd-shuffle (+ (array-ref b i) (array-ref b i)) 1))))
+(define (main) : i64
+  (if (= (c420_set.map-f32 s2_5 4 2 1 3 96)
+      (c420_set.pick -1 225756 225756 225756))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_6.tl
+(import c420_set)
+(define (s2_6 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i32 (spmd-shuffle q (program-index))] (set! (array-ref a (+ i 1)) (+ q (spmd-shuffle (cast (program-index) : i32) (array-ref s (+ i 6))))))))
+(define (main) : i64
+  (if (= (c420_set.map-i32 s2_6 5 0 3 43 96)
+      (c420_set.pick -1 457098 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_38.tl
+(import c420_set)
+(define (s2_38 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (* q (cast 2 : f64))) (set! (array-ref d i) (spmd-shuffle (array-ref b i) (array-ref s (+ i 6)))))))
+(define (main) : i64
+  (if (= (c420_set.map-f64 s2_38 3 2 0 5 96)
+      (c420_set.pick -1 523508 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_50.tl
+(import c420_set)
+(define (s2_50 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i32)
+    (spmd-broadcast (+ q (cast 1 : i32)) 1)))
+(define (main) : i64
+  (if (= (c420_set.fold-i32 s2_50 4 2 0 5 96)
+      (c420_set.pick -1 -1 100025 100025))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_62.tl
+(import c420_set)
+(define (s2_62 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i64 (spmd-shuffle (cast 1 : i64) (array-ref s (+ i 6)))] (set! (array-ref a i) (program-count)))))
+(define (main) : i64
+  (if (= (c420_set.map-i64 s2_62 6 3 0 33 29)
+      (c420_set.pick -1 759968 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_72.tl
+(import c420_set)
+(define (s2_72 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : u64 (cast 4 : u64)] (set! (array-ref a (+ i 1)) (spmd-broadcast (array-ref b i) 1)))))
+(define (main) : i64
+  (if (= (c420_set.map-u64 s2_72 1 1 0 13 96)
+      (c420_set.pick -1 -1 -1 142551))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_73.tl
+(import c420_set)
+(define (s2_73 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (+ (spmd-shuffle (array-ref b i) (array-ref s (+ i 6))) q))))
+(define (main) : i64
+  (if (= (c420_set.map-u32 s2_73 1 0 0 9 96)
+      (c420_set.pick -1 701316 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_109.tl
+(import c420_set)
+(define (s2_109 [b : (& (Slice f32))] [c : (& (Slice f32))] [s : (& (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : f32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f32)
+    (spmd-shuffle (spmd-shuffle (cast 2 : f32) (+ (program-index) 0)) ln)))
+(define (main) : i64
+  (if (= (c420_set.fold-f32 s2_109 6 3 0 8 96)
+      (c420_set.pick -1 100016 100016 100016))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_178.tl
+(import c420_set)
+(define (s2_178 [b : (& (Slice f64))] [c : (& (Slice f64))] [s : (& (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : f64
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : f64)
+    (spmd-broadcast q ln)))
+(define (main) : i64
+  (if (= (c420_set.fold-f64 s2_178 5 2 -6 -3 96)
+      (c420_set.pick -1 -1 100015 100015))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_181.tl
+(import c420_set)
+(define (s2_181 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce max ([i : i64 st en]) (cast 0 : i32)
+    (spmd-shuffle (array-ref b (+ i 7)) (array-ref s (+ i 6)))))
+(define (main) : i64
+  (if (= (c420_set.fold-i32 s2_181 4 2 -3 37 96)
+      (c420_set.pick -1 100007 100006 100006))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_187.tl
+(import c420_set)
+(define (s2_187 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : f32 (cast (program-count) : f32)] (set! (array-ref a i) (spmd-broadcast (array-ref b i) ln)))))
+(define (main) : i64
+  (if (= (c420_set.map-f32 s2_187 2 2 5 21 96)
+      (c420_set.pick -1 658839 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_190.tl
+(import c420_set)
+(define (s2_190 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [j : i64 0] [v : i64 (cast 0 : i64)] (begin (while (< j 1) (set! v (+ v (spmd-broadcast (array-ref b i) 1))) (set! j (+ j 1))) (set! (array-ref a i) v)))))
+(define (main) : i64
+  (if (= (c420_set.map-i64 s2_190 3 3 0 5 96)
+      (c420_set.pick -1 -1 -1 22148))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_199.tl
+(import c420_set)
+(define (s2_199 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (+ (spmd-shuffle q 2) (array-ref b i))) (set! (array-ref d i) (+ (spmd-broadcast (+ q (cast 1 : i32)) ln) (+ (cast 3 : i32) (array-ref c i)))))))
+(define (main) : i64
+  (if (= (c420_set.map-i32 s2_199 5 3 1 41 96)
+      (c420_set.pick -1 728272 728272 728272))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_216.tl
+(import c420_set)
+(define (s2_216 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i32)
+    (spmd-shuffle (cast 3 : i32) 2)))
+(define (main) : i64
+  (if (= (c420_set.fold-i32 s2_216 3 0 3 34 34)
+      (c420_set.pick -1 100093 100093 100093))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_255.tl
+(import c420_set)
+(define (s2_255 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (+ (* (cast (program-count) : f64) (cast 3 : f64)) (spmd-shuffle (cast 1 : f64) (array-ref s (+ i 6))))) (set! (array-ref w i) (program-count)))))
+(define (main) : i64
+  (if (= (c420_set.map-f64 s2_255 4 3 0 9 96)
+      (c420_set.pick -1 613829 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_366.tl
+(import c420_set)
+(define (s2_366 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 4)) (spmd-broadcast q 1)) (set! (array-ref b (+ i 4)) (cast 5 : f32)))))
+(define (main) : i64
+  (if (= (c420_set.map-f32 s2_366 2 3 1 6 96)
+      (c420_set.pick -1 -1 927707 927707))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_396.tl
+(import c420_set)
+(define (s2_396 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (spmd-shuffle (+ (cast 2 : i32) (array-ref b i)) (- (- (program-count) 1) (program-index))))))
+(define (main) : i64
+  (if (= (c420_set.map-i32 s2_396 6 3 0 8 96)
+      (c420_set.pick 276414 965059 87133 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_403.tl
+(import c420_set)
+(define (s2_403 [a : (&mut (Slice f32))] [d : (&mut (Slice f32))] [b : (&mut (Slice f32))]
+  [c : (& (Slice f32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a (+ i 4)) (+ (spmd-broadcast (array-ref b i) 0) (spmd-shuffle (cast (program-index) : f32) 1))) (set! (array-ref d (+ i 4)) (spmd-shuffle (cast (program-count) : f32) (array-ref s (+ i 6)))))))
+(define (main) : i64
+  (if (= (c420_set.map-f32 s2_403 6 3 0 40 96)
+      (c420_set.pick -1 105863 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_463.tl
+(import c420_set)
+(define (s2_463 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a (+ i 4)) (+ (spmd-broadcast (array-ref b i) ln) (array-ref b i)))))
+(define (main) : i64
+  (if (= (c420_set.map-f64 s2_463 1 1 5 45 96)
+      (c420_set.pick -1 344291 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_472.tl
+(import c420_set)
+(define (s2_472 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (spmd-shuffle (program-count) (bit-and (+ (program-index) 1) (- (program-count) 1))))))
+(define (main) : i64
+  (if (= (c420_set.map-i64 s2_472 2 1 0 2 96)
+      (c420_set.pick 800716 713664 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_481.tl
+(import c420_set)
+(define (s2_481 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (set! (array-ref a i) (spmd-shuffle (array-ref a i) 1))))
+(define (main) : i64
+  (if (= (c420_set.map-i64 s2_481 2 2 0 8 4)
+      (c420_set.pick -1 -1 83568 83568))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_605.tl
+(import c420_set)
+(define (s2_605 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i32)
+    (spmd-shuffle (spmd-shuffle (array-ref b (+ i 4)) 0) ln)))
+(define (main) : i64
+  (if (= (c420_set.fold-i32 s2_605 4 2 3 16 96)
+      (c420_set.pick -1 -1 100038 100013))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_632.tl
+(import c420_set)
+(define (s2_632 [a : (&mut (Slice u32))] [d : (&mut (Slice u32))] [b : (&mut (Slice u32))]
+  [c : (& (Slice u32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (+ (array-ref b i) (+ (cast (program-index) : u32) (cast (program-index) : u32)))) (set! (array-ref d i) (+ (spmd-broadcast (array-ref b i) 1) (spmd-shuffle (cast (program-count) : u32) (array-ref s (+ i 6))))))))
+(define (main) : i64
+  (if (= (c420_set.map-u32 s2_632 3 0 0 32 96)
+      (c420_set.pick -1 665081 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_725.tl
+(import c420_set)
+(define (s2_725 [a : (&mut (Slice i64))] [d : (&mut (Slice i64))] [b : (&mut (Slice i64))]
+  [c : (& (Slice i64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (spmd-shuffle (+ (array-ref b i) q) (- (- (program-count) 1) (program-index)))) (set! (array-ref d i) (spmd-broadcast (+ q (cast 1 : i64)) ln)))))
+(define (main) : i64
+  (if (= (c420_set.map-i64 s2_725 2 3 0 40 96)
+      (c420_set.pick -1 -1 646622 989944))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_743.tl
+(import c420_set)
+(define (s2_743 [a : (&mut (Slice f64))] [d : (&mut (Slice f64))] [b : (&mut (Slice f64))]
+  [c : (& (Slice f64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : f64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (spmd-broadcast q 1)) (set! (array-ref d i) (+ (spmd-shuffle (cast (program-index) : f64) 1) (cast (program-count) : f64))))))
+(define (main) : i64
+  (if (= (c420_set.map-f64 s2_743 1 3 1 9 96)
+      (c420_set.pick -1 600070 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_1048.tl
+(import c420_set)
+(define (s2_1048 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce max ([i : i64 st en]) (cast 0 : i32)
+    (+ (spmd-broadcast (array-ref b i) 0) (spmd-shuffle (array-ref c i) (array-ref s (+ i 6))))))
+(define (main) : i64
+  (if (= (c420_set.fold-i32 s2_1048 1 0 5 14 96)
+      (c420_set.pick -1 -1 -1 100007))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_1063.tl
+(import c420_set)
+(define (s2_1063 [a : (&mut (Slice u64))] [d : (&mut (Slice u64))] [b : (&mut (Slice u64))]
+  [c : (& (Slice u64))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : u64] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (spmd-shuffle (+ (array-ref b i) (array-ref c i)) (array-ref s (+ i 6)))) (set! (array-ref d i) (spmd-shuffle (spmd-shuffle (cast (program-index) : u64) (- (- (program-count) 1) (program-index))) (- (- (program-count) 1) (program-index)))))))
+(define (main) : i64
+  (if (= (c420_set.map-u64 s2_1063 6 0 1 17 96)
+      (c420_set.pick -1 414119 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_1076.tl
+(import c420_set)
+(define (s2_1076 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (let [v : i32 (match (array-ref c i) [4 (array-ref b i)] [_ (array-ref c i)])] (set! (array-ref a i) (+ v (spmd-shuffle (cast (program-index) : i32) ln))))))
+(define (main) : i64
+  (if (= (c420_set.map-i32 s2_1076 2 1 5 45 96)
+      (c420_set.pick -1 459074 -1 -1))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_1118.tl
+(import c420_set)
+(define (s2_1118 [a : (&mut (Slice i32))] [d : (&mut (Slice i32))] [b : (&mut (Slice i32))]
+  [c : (& (Slice i32))] [s : (& (Slice i64))] [w : (&mut (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : unit
+  (foreach ([i : i64 st en])
+    (begin (set! (array-ref a i) (spmd-broadcast (array-ref b i) 0)) (set! (array-ref d i) (+ (spmd-broadcast q 0) (spmd-shuffle q 1))))))
+(define (main) : i64
+  (if (= (c420_set.map-i32 s2_1118 5 3 0 9 96)
+      (c420_set.pick -1 -1 -1 884565))
+    42
+    1))
+end-file
+
+file c420_set_trap_s2_1127.tl
+(import c420_set)
+(define (s2_1127 [b : (& (Slice i32))] [c : (& (Slice i32))] [s : (& (Slice i64))]
+  [q : i32] [ln : i64] [st : i64] [en : i64]) (:cold) : i32
+  (spmd-reduce sum ([i : i64 st en]) (cast 0 : i32)
+    (spmd-shuffle (+ (cast (program-count) : i32) q) (- (program-count) 1))))
+(define (main) : i64
+  (if (= (c420_set.fold-i32 s2_1127 6 1 0 8 96)
+      (c420_set.pick 100056 100080 100112 -1))
+    42
+    1))
+end-file
+
+case c420-set-s2-1
+source {{work}}/c420_set_s2_1.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s2-2
+source {{work}}/c420_set_s2_2.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s2-3
+source {{work}}/c420_set_s2_3.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s2-4
+source {{work}}/c420_set_s2_4.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s2-5
+source {{work}}/c420_set_s2_5.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s2-6
+source {{work}}/c420_set_s2_6.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-7
+source {{work}}/c420_set_s2_7.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-8
+source {{work}}/c420_set_s2_8.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-9
+source {{work}}/c420_set_s2_9.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-10
+source {{work}}/c420_set_s2_10.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-11
+source {{work}}/c420_set_s2_11.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-12
+source {{work}}/c420_set_s2_12.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-13
+source {{work}}/c420_set_s2_13.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s2-14
+source {{work}}/c420_set_s2_14.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s1-15
+source {{work}}/c420_set_s1_15.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-16
+source {{work}}/c420_set_s1_16.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-17
+source {{work}}/c420_set_s1_17.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-18
+source {{work}}/c420_set_s1_18.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-19
+source {{work}}/c420_set_s1_19.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-20
+source {{work}}/c420_set_s1_20.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-21
+source {{work}}/c420_set_s1_21.tl
+mode scalar sse2 avx2 avx512
+exit 0
+
+case c420-set-s1-22
+source {{work}}/c420_set_s1_22.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s1-23
+source {{work}}/c420_set_s1_23.tl
+mode scalar sse2
+exit 0
+
+case c420-set-s1-24
+source {{work}}/c420_set_s1_24.tl
+mode scalar sse2
+exit 0
+
+case c420-set-trap-s2-5
+source {{work}}/c420_set_trap_s2_5.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=42 avx2=42 avx512=42
+
+case c420-set-trap-s2-6
+source {{work}}/c420_set_trap_s2_6.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-38
+source {{work}}/c420_set_trap_s2_38.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-50
+source {{work}}/c420_set_trap_s2_50.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=42 avx512=42
+
+case c420-set-trap-s2-62
+source {{work}}/c420_set_trap_s2_62.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-72
+source {{work}}/c420_set_trap_s2_72.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=134 avx512=42
+
+case c420-set-trap-s2-73
+source {{work}}/c420_set_trap_s2_73.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-109
+source {{work}}/c420_set_trap_s2_109.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=42 avx2=42 avx512=42
+
+case c420-set-trap-s2-178
+source {{work}}/c420_set_trap_s2_178.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=42 avx512=42
+
+case c420-set-trap-s2-181
+source {{work}}/c420_set_trap_s2_181.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=42 avx2=42 avx512=42
+
+case c420-set-trap-s2-187
+source {{work}}/c420_set_trap_s2_187.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-190
+source {{work}}/c420_set_trap_s2_190.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=134 avx512=42
+
+case c420-set-trap-s2-199
+source {{work}}/c420_set_trap_s2_199.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=42 avx2=42 avx512=42
+
+case c420-set-trap-s2-216
+source {{work}}/c420_set_trap_s2_216.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=42 avx2=42 avx512=42
+
+case c420-set-trap-s2-255
+source {{work}}/c420_set_trap_s2_255.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-366
+source {{work}}/c420_set_trap_s2_366.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=42 avx512=42
+
+case c420-set-trap-s2-396
+source {{work}}/c420_set_trap_s2_396.tl
+mode scalar sse2 avx2 avx512
+exit scalar=42 sse2=42 avx2=42 avx512=134
+
+case c420-set-trap-s2-403
+source {{work}}/c420_set_trap_s2_403.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-463
+source {{work}}/c420_set_trap_s2_463.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-472
+source {{work}}/c420_set_trap_s2_472.tl
+mode scalar sse2 avx2 avx512
+exit scalar=42 sse2=42 avx2=134 avx512=134
+
+case c420-set-trap-s2-481
+source {{work}}/c420_set_trap_s2_481.tl
+mode scalar avx2 avx512
+exit scalar=134 avx2=42 avx512=42
+
+case c420-set-trap-s2-605
+source {{work}}/c420_set_trap_s2_605.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=42 avx512=42
+
+case c420-set-trap-s2-632
+source {{work}}/c420_set_trap_s2_632.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-725
+source {{work}}/c420_set_trap_s2_725.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=42 avx512=42
+
+case c420-set-trap-s2-743
+source {{work}}/c420_set_trap_s2_743.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-1048
+source {{work}}/c420_set_trap_s2_1048.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=134 avx512=42
+
+case c420-set-trap-s2-1063
+source {{work}}/c420_set_trap_s2_1063.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-1076
+source {{work}}/c420_set_trap_s2_1076.tl
+mode scalar sse2
+exit scalar=134 sse2=42
+
+case c420-set-trap-s2-1118
+source {{work}}/c420_set_trap_s2_1118.tl
+mode scalar sse2 avx2 avx512
+exit scalar=134 sse2=134 avx2=134 avx512=42
+
+case c420-set-trap-s2-1127
+source {{work}}/c420_set_trap_s2_1127.tl
+mode scalar sse2 avx2 avx512
+exit scalar=42 sse2=42 avx2=42 avx512=134

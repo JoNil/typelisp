@@ -33,14 +33,50 @@ file search-repo/src/lib.tl
 (extern (abs [x : i32]) : i32 (:link-search "/usr/lib") (:link-lib "m"))
 (define (remote-add [x : i64]) : i64 (+ x (cast (abs -7) : i64)))
 end-file
-sh for repo in extern-repo search-repo; do git -C "{{dir}}/$repo" init -q && git -C "{{dir}}/$repo" add . && git -C "{{dir}}/$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "extern link fixture" || exit 1; done
+# A relative path starts at the file that declares it, so `native` is
+# `src/native`: `near` has that directory, `far` only a root `native`.
+file near-repo/typelisp.pkg
+(package (name "near_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file near-repo/src/lib.tl
+(unsafe (extern (abs [x : i32]) : i32 (:link-search "native") (:link-search "../root") (:link-lib "m")))
+(define (remote-add [x : i64]) : i64 (+ x (unsafe (cast (abs -7) : i64))))
+end-file
+file near-repo/src/native/README
+Native libraries.
+end-file
+file near-repo/root/README
+Native libraries.
+end-file
+file far-repo/typelisp.pkg
+(package (name "far_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file far-repo/src/lib.tl
+(unsafe (extern (abs [x : i32]) : i32 (:link-search "native") (:link-lib "m")))
+(define (remote-add [x : i64]) : i64 (+ x (unsafe (cast (abs -7) : i64))))
+end-file
+file far-repo/native/README
+Native libraries.
+end-file
+file out-repo/typelisp.pkg
+(package (name "out_wrap") (version "0.1.0") (kind staticlib))
+end-file
+file out-repo/src/lib.tl
+(unsafe (extern (abs [x : i32]) : i32 (:link-search "../../out") (:link-lib "m")))
+(define (remote-add [x : i64]) : i64 (+ x (unsafe (cast (abs -7) : i64))))
+end-file
+sh for repo in extern-repo search-repo near-repo far-repo out-repo; do git -C "{{dir}}/$repo" init -q && git -C "{{dir}}/$repo" add . && git -C "{{dir}}/$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "extern link fixture" || exit 1; done
 sh CCV_extern_rev=$(git -C "{{dir}}/extern-repo" rev-parse HEAD)
 sh CCV_search_rev=$(git -C "{{dir}}/search-repo" rev-parse HEAD)
+sh CCV_near_rev=$(git -C "{{dir}}/near-repo" rev-parse HEAD)
+sh CCV_far_rev=$(git -C "{{dir}}/far-repo" rev-parse HEAD)
+sh CCV_out_rev=$(git -C "{{dir}}/out-repo" rev-parse HEAD)
 sh git -C "{{dir}}/args-repo" init -q && git -C "{{dir}}/args-repo" add . && git -C "{{dir}}/args-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "raw link args fixture"
 sh CCV_args_rev=$(git -C "{{dir}}/args-repo" rev-parse HEAD)
 sh printf '%s\t%s\n' "a/args" "$(cc_native_path "{{dir}}/args-repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "a/extern" "$(cc_native_path "{{dir}}/extern-repo")" >> "{{dir}}/routes"
 sh printf '%s\t%s\n' "a/search" "$(cc_native_path "{{dir}}/search-repo")" >> "{{dir}}/routes"
+sh for repo in near far out; do printf '%s\t%s\n' "a/$repo" "$(cc_native_path "{{dir}}/$repo-repo")" >> "{{dir}}/routes"; done
 sh mkdir -p "{{dir}}/config/typelisp"
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
@@ -78,6 +114,42 @@ file -x search/typelisp.pkg
     (remote (github "a/search" (rev "{{search_rev}}")))))
 end-file
 file search/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+file -x near/typelisp.pkg
+(package
+  (name "near_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/near" (rev "{{near_rev}}")))))
+end-file
+file near/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+file -x far/typelisp.pkg
+(package
+  (name "far_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/far" (rev "{{far_rev}}")))))
+end-file
+file far/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+file -x out/typelisp.pkg
+(package
+  (name "out_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/out" (rev "{{out_rev}}")))))
+end-file
+file out/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-add 35))
 end-file
@@ -136,6 +208,23 @@ exit 1
 stderr contains error[E0410]:
 stderr contains build: fetched package `search_wrap` field `:link-search` path `/usr/lib` is not confined to locked checkout
 test ! -e "{{dir}}/search/target/dev/search_app"
+step fetched-extern-search-at-its-file
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/near/typelisp.pkg" --target linux-x86_64 --opt-level 0
+stderr empty
+exec "{{dir}}/near/target/dev/near_app"
+exit 42
+step fetched-extern-search-not-at-its-root
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/far/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains build: fetched package `far_wrap` field `:link-search` path `src/native` is not confined to locked checkout
+test ! -e "{{dir}}/far/target/dev/far_app"
+step fetched-extern-search-outside
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/out/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains build: fetched package `out_wrap` field `:link-search` path `../out` is not confined to locked checkout
+test ! -e "{{dir}}/out/target/dev/out_app"
 step local-and-root-args-build
 run build --manifest-path "{{dir}}/local/typelisp.pkg" --target linux-x86_64 --opt-level 0
 stderr empty
@@ -146,5 +235,77 @@ in file {{dir}}/local/target/dev/local_app.runtime-inputs
 count-fixed = 1 runtime artifact tool 23:typelisp-dynamic-elf-v1
 count-fixed = 1 native-link-value 15:-Wl,--as-needed
 count-fixed = 1 native-link-value 18:-Wl,--no-undefined
-sh kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
+
+# A fetched library follows the same stdlib rule as a local one (#12757): it
+# reads the application's roots and cannot set its own.
+case package-fetched-stdlib-root
+hosts linux
+file own-repo/typelisp.pkg
+(package (name "own_root") (version "0.1.0") (kind staticlib) (stdlib-root "roots"))
+end-file
+file own-repo/roots/extra.tl
+(define (value) : i64 1)
+end-file
+file own-repo/src/lib.tl
+(import stdlib.extra) (define (answer) : i64 (extra.value))
+end-file
+file plain-repo/typelisp.pkg
+(package (name "plain") (version "0.1.0") (kind staticlib))
+end-file
+file plain-repo/src/lib.tl
+(import stdlib.extra) (define (answer) : i64 (extra.value))
+end-file
+sh for repo in own-repo plain-repo; do git -C "{{dir}}/$repo" init -q && git -C "{{dir}}/$repo" add . && git -C "{{dir}}/$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "stdlib root fixture" || exit 1; done
+sh CCV_own_rev=$(git -C "{{dir}}/own-repo" rev-parse HEAD)
+sh CCV_plain_rev=$(git -C "{{dir}}/plain-repo" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/own" "$(cc_native_path "{{dir}}/own-repo")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "a/plain" "$(cc_native_path "{{dir}}/plain-repo")" >> "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x own/typelisp.pkg
+(package (name "own_app") (version "0.1.0") (kind bin) (stdlib-root "roots") (dependencies (remote (github "a/own" (rev "{{own_rev}}")))))
+end-file
+file own/roots/extra.tl
+(define (value) : i64 42)
+end-file
+file own/src/main.tl
+(import remote.src.lib as remote) (define (main) : i64 (remote.answer))
+end-file
+file -x plain/typelisp.pkg
+(package (name "plain_app") (version "0.1.0") (kind bin) (stdlib-root "roots") (dependencies (remote (github "a/plain" (rev "{{plain_rev}}")))))
+end-file
+file plain/roots/extra.tl
+(define (value) : i64 42)
+end-file
+file plain/src/main.tl
+(import stdlib.extra) (import remote.src.lib as remote) (define (main) : i64 (- (+ (remote.answer) (extra.value)) 42))
+end-file
+step own-root-rejected
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/own/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `own_root` at
+stderr contains sets `stdlib-root`; only the root package chooses the stdlib.
+test ! -e "{{dir}}/own/target/dev/own_app"
+step own-root-rejected-from-cache
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/own/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stderr contains error[E0404]:
+stderr contains dependency `own_root` at
+stderr contains sets `stdlib-root`; only the root package chooses the stdlib.
+test ! -e "{{dir}}/own/target/dev/own_app"
+step application-root
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 42
+step application-root-warm
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 42
+step application-root-source
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{dir}}/plain/typelisp.pkg" --target linux-x86_64 --opt-level 0 --no-prebuilt-stdlib
+exit 42
+sh native_kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"

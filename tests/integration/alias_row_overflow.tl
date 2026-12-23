@@ -199,10 +199,12 @@
       (while (< index n)
         (let
           [edge : i64 (aro-ref (& aro-edge) (+ index bump))]
+          ;; A bound value, not a condition: as the `when` condition itself the
+          ;; call would be inlined, and the loop must keep it.
+          [marked : bool
+            (and (= (aro-ref (& aro-mark) index) 1) (aro-marked? edge index))]
           (begin
-            (when
-              (and (= (aro-ref (& aro-mark) index) 1) (aro-marked? edge index))
-              (set! acc (+ (* acc 31) edge)))
+            (when marked (set! acc (+ (* acc 31) edge)))
             (set! index (+ index 1)))))
       acc)))
 

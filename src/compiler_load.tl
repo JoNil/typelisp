@@ -815,7 +815,7 @@
   (module-ids (__tl_dyn-array sym_i64_env.SymI64Env))
   (embedded-source-paths (__tl_dyn-array sym_i64_env.SymI64Env))
   (equivalence-cache (__tl_dyn-array sym_i64_env.SymI64Env))
-  ;; Physical source path -> stdlib suffix, for each stdlib module read from a
+  ;; Absolute source path -> stdlib suffix, for each stdlib module read from a
   ;; path not already spelled `stdlib/<suffix>` (#8430). The module's name
   ;; identity is `stdlib/<suffix>` wherever its root lies relative to the cwd;
   ;; its path stays physical. -1 marks a path whose suffix another file also
@@ -1010,22 +1010,11 @@
 ;; dependency .tli bundles) and hydrated semantic sidecar. Each bundle owns its
 ;; own arena so `compiler-load-session-state-tli-release!` destroys every byte
 ;; deterministically at job end or reset.
-;: A source-stdlib provider module a dependency archive links (#11970), named
-;: by one of its SYMBOLs and read under that dependency's CFGS and ROOTS.
-(defstruct CompilerLoadStdlibProvider
-  (symbol String)
-  (cfgs cfg_core.CompilerCfgSnapshot)
-  (roots svec.Vec))
-
-;; The providers not loaded yet, and the symbols the entry emits for them.
-(defstruct CompilerLoadStdlibProviders
-  (pending (__tl_dyn-array CompilerLoadStdlibProvider))
-  (roots svec.Vec))
-
 (defstruct CompilerLoadTliCatalogBox
   (multi tli_hydrate.TliMultiCatalog)
   (facts tli_hydrate.TliHydratedFacts)
-  (source-providers CompilerLoadStdlibProviders)
+  ;; The source-stdlib symbols the dependency archives link (#11970).
+  (source-providers svec.Vec)
   (package-tli-hits i64))
 
 (defenum ResultCompilerLoadPackageTliHydrate
@@ -1918,13 +1907,7 @@
             (__tl_make-array CompilerLoadTliCatalogBox 1)]
           (set!
             (array-ref cell 0)
-            (CompilerLoadTliCatalogBox
-              multi
-              facts
-              (CompilerLoadStdlibProviders
-                (__tl_make-array CompilerLoadStdlibProvider 0)
-                (svec.new))
-              0))
+            (CompilerLoadTliCatalogBox multi facts (svec.new) 0))
           (let
             [addr : i64
               (unsafe
@@ -2553,7 +2536,6 @@
   [module-name : (& str)]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
   (let
     [addr : i64
@@ -2593,18 +2575,6 @@
                           module-name
                           seen
                           pools)]
-                      ;; An extra TLI has no runtime binding: its cfg digest
-                      ;; matched this session, whose roots read its providers.
-                      (in-arena
-                        (arena.from-raw-handle multi-v.root-arena)
-                        (for [name (& multi-v.pending-source-stdlib)]
-                          (__tl_array-push!
-                            providers.pending
-                            (CompilerLoadStdlibProvider
-                              (compiler-load-provider-module-record name)
-                              (cfg_core.compiler-cfg-snapshot-from-env cfgs)
-                              (svec.clone-vec stdlib-roots)))))
-                      (set! multi-v.pending-source-stdlib.len 0)
                       (ptr-write!
                         p-rw
                         (CompilerLoadTliCatalogBox
@@ -2625,6 +2595,7 @@
                 (& paths))
               (compiler-load-tli-complete-source-stdlib!
                 state
+                stdlib-roots
                 pools
                 decls
                 paths
@@ -2756,18 +2727,15 @@
             [(ResultCompilerLoadPackageTliHydrate.Err diag)
               (ResultCompilerLoadPackageTliHydrate.Err diag)]))))))
 
-;; The providers in STATE's catalog box, which the caller knows exists.
-(define (compiler-load-tli-providers [state : (& CompilerLoadSessionState)]) : (MutPtr
-    CompilerLoadStdlibProviders)
+;; STATE's catalog box, which the caller knows exists.
+(define (compiler-load-tli-catalog [state : (& CompilerLoadSessionState)]) : (MutPtr
+    CompilerLoadTliCatalogBox)
   (unsafe
     (int->ptr
       (cast
-        (+
-          (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
-          (comptime
-            (offset-of (type CompilerLoadTliCatalogBox) source-providers)))
+        (array-ref (compiler-load-session-data state).tli-catalog-ptr 0)
         : u64)
-      : (MutPtr CompilerLoadStdlibProviders))))
+      : (MutPtr CompilerLoadTliCatalogBox))))
 
 ;: Part PART of a provider symbol `<owner>::<declared module>/<name>`
 ;: (#11970): 0 its owner, 1 its declared module, 2 its name; "" when malformed.
@@ -2801,88 +2769,47 @@
       (set! end (string.index-of-byte text at (cast 10 : u8))))
     out))
 
-;: Register the providers a dependency's runtime inputs at PATH record, each
-;: module read under VIEW's cfgs and roots (a module record names no symbol).
+;: Give the package BUNDLE the stdlib ROOTS it was built with, and register the
+;: provider symbols its runtime INPUTS record. A link reads those; the modules
+;: come from the interface (#12766).
 (define (compiler-load-session-state-tli-add-providers!
   [state : (& CompilerLoadSessionState)]
-  [path : (& str)]
-  [view : CompilerLoadPackageSourceOptions]) : unit
-  (compiler-load-session-state-tli-ensure-box! state)
+  [bundle : i64]
+  [roots : (& svec.Vec)]
+  [inputs : (& str)]) : unit
   (in-arena
     (unsafe
       (arena.from-raw-handle (compiler-load-session-state-tli-arena state)))
     (let
-      [p : (MutPtr CompilerLoadStdlibProviders)
-        (compiler-load-tli-providers state)]
-      [providers : CompilerLoadStdlibProviders
+      [p : (MutPtr CompilerLoadTliCatalogBox) (compiler-load-tli-catalog state)]
+      [catalog : CompilerLoadTliCatalogBox
         (unsafe
           (ptr-read p))]
-      [fields : String
-        (match (compiler-load-try-read-file-text path)
-          [(OkIoString text) (compiler-load-provider-fields (& text))]
-          [(ErrIoString _) ""])]
-      [modules : String ""]
+      [fields : String (compiler-load-provider-fields inputs)]
       [at : i64 0]
+      (set!
+        (array-ref catalog.multi.bundles.slots bundle).stdlib-roots
+        (svec.clone-vec roots))
       (while (< at (string.string-length (& fields)))
         (let
           [end : i64 (string.index-of-byte (& fields) at (cast 10 : u8))]
           [colon : i64
             (+ (string.index-of-byte (& fields) at (cast 58 : u8)) 1)]
           [symbol : String (string.substring (& fields) colon (- end colon))]
-          [module : String
-            (str_cat.str-cat
-              " "
-              (compiler-load-provider-symbol-part (& symbol) 1)
-              " ")]
           (set! at (+ end 1))
-          (when (string.eq (& module) "  ") (continue))
           (unless
             (string.eq (& (compiler-load-provider-symbol-part (& symbol) 2)) "")
-            (svec.push-ref! (&mut providers.roots) (string.copy (& symbol))))
-          (unless
-            (string.contains (& modules) (& module))
-            (set! modules (str_cat.str-cat modules (string.copy (& module))))
-            (__tl_array-push!
-              providers.pending
-              (CompilerLoadStdlibProvider
-                symbol
-                (cfg_core.compiler-cfg-snapshot-from-env view.cfgs)
-                (svec.clone-vec (& view.stdlib-roots)))))))
+            (svec.push-ref! (&mut catalog.source-providers) symbol))))
       (unsafe
-        (ptr-write! p providers)))))
+        (ptr-write! p catalog)))))
 
 ;: The provider symbols the dependencies of the active session link against.
 (define (compiler-load-provider-roots) : svec.Vec
   (if (compiler-load-tli-active?)
     (unsafe
       (ptr-read
-        (compiler-load-tli-providers (& compiler-load-active-session-state)))).roots
+        (compiler-load-tli-catalog (& compiler-load-active-session-state)))).source-providers
     (svec.new)))
-
-;: The provider record of the module MODULE: by the canonical path of the
-;: source this load read for it, else (a prebuilt module) by its dotted path.
-(define (compiler-load-provider-module-record [module : (& str)]) : String
-  (let
-    [module-id : i64 (ci.intern (string.copy module))]
-    [summaries : CompilerLoadSurfaceSummaryList
-      (compiler-load-session-state-surface-summaries
-        (& compiler-load-active-session-state))]
-    [path : String (compiler-load-dotted-module-path-uncached module)]
-    (for [index
-      (iterator.range
-        0
-        (compiler-load-surface-summary-list-count (& summaries)))]
-      (let
-        [summary : CompilerLoadSurfaceSummary
-          (compiler-load-surface-summary-list-at (& summaries) index)]
-        (when
-          (= summary.declaration-module-id module-id)
-          (set!
-            path
-            (compiler-load-canonical-stdlib-path
-              (string.copy (& summary.source-path))))
-          (break))))
-    (str_cat.str-cat path "::" (string.copy module) "/")))
 
 (define (compiler-load-tli-active?) : bool
   (compiler-load-session-state-tli-active?
@@ -5966,34 +5893,36 @@
             index))
         source))))
 
+;: The path STATE first read the module `stdlib/<suffix>` from, or -1.
+(define (compiler-load-session-state-stdlib-claimant
+  [state : (& CompilerLoadSessionState)]
+  [stdlib-path : (& str)]) : i64
+  (let
+    [claims : sym_i64_env.SymI64Env
+      (array-ref
+        (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
+        0)]
+    (if (compiler-load-stdlib-import? stdlib-path)
+      (match (ci.intern-lookup (compiler-load-stdlib-suffix stdlib-path))
+        [(InternLookupFound id)
+          (sym_i64_env.sym-i64-lookup-id-or (& claims) id -1)]
+        [(InternLookupMissing) -1])
+      -1)))
+
 (define (compiler-load-session-state-settled-stdlib-suffix
   [state : (& CompilerLoadSessionState)]
   [normalized : (& str)]
   [path-id : i64]) : String
   (let
-    [paths : sym_i64_env.SymI64Env
-      (array-ref
-        (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
-        0)]
-    [suffix-id : i64 (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id -1)]
-    (if (>= suffix-id 0)
-      (ci.intern-str suffix-id)
-      (if (compiler-load-stdlib-import? normalized)
-        (let
-          [candidate : String (compiler-load-stdlib-suffix normalized)]
-          [claims : sym_i64_env.SymI64Env
-            (array-ref
-              (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
-              0)]
-          (match (ci.intern-lookup (string.copy (& candidate)))
-            [(InternLookupFound cand-id)
-              (if (=
-                (sym_i64_env.sym-i64-lookup-id-or (& claims) cand-id -1)
-                path-id)
-                candidate
-                "")]
-            [(InternLookupMissing) ""]))
-        ""))))
+    [suffix-id : i64
+      (compiler-load-session-state-stdlib-suffix-id state normalized)]
+    (cond
+      [(>= suffix-id 0) (ci.intern-str suffix-id)]
+      [(=
+          (compiler-load-session-state-stdlib-claimant state normalized)
+          path-id)
+        (compiler-load-stdlib-suffix normalized)]
+      [else ""])))
 
 ;; When disk PATH is not under a configured stdlib root, return the embedded
 ;; stdlib suffix it was settled for, so the loader can verify the exact parsed
@@ -6149,6 +6078,8 @@
     [path : String (compiler-load-normalize-path disk-path)]
     [identity? : bool (string.eq path (str_cat.str-cat "stdlib/" suffix))]
     [path-id : i64 (compiler-load-session-state-intern state path)]
+    [cwd : String
+      (string.copy (& (compiler-load-session-invocation-paths-ref state).cwd))]
     [claims : sym_i64_env.SymI64Env
       (array-ref
         (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
@@ -6157,38 +6088,47 @@
       (array-ref
         (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
         0)]
-    [claimant : i64 (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
+    [claimant : i64
+      (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id path-id)]
+    ;; The stdlib image records every interned name, so no checkout path here.
+    [key : i64
+      (if (and identity? (= claimant path-id))
+        path-id
+        (compiler-load-session-state-intern
+          state
+          (compiler-load-canonical-path-at (& cwd) disk-path)))]
+    [claimant-key : i64
+      (if (= claimant path-id)
+        key
+        (compiler-load-session-state-intern
+          state
+          (compiler-load-canonical-path-at (& cwd) (& (ci.intern-str claimant)))))]
     (in-arena
       (unsafe
         (arena.from-raw-handle
           (compiler-load-session-state-embedded-provenance-arena state)))
       (when
-        (< claimant 0)
+        (= (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1) -1)
         (owned_view.compiler-owned-cell-set!
           (compiler-load-session-data state).embedded-stdlib-provenance.suffix-claims
           0
           (sym_i64_env.sym-i64-bind-id claims suffix-id path-id)))
       (cond
-        [(and
-            (>= claimant 0)
-            (or
-              (= claimant path-id)
-              (= (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id 0) -1)))
-          unit]
-        [(or (< claimant 0) (compiler-load-multi-view? state))
+        [(= (sym_i64_env.sym-i64-lookup-id-or (& paths) key 0) -1) unit]
+        [(or (= claimant-key key) (compiler-load-multi-view? state))
           (unless
             identity?
             (owned_view.compiler-owned-cell-set!
               (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
               0
-              (sym_i64_env.sym-i64-bind-id paths path-id suffix-id)))]
+              (sym_i64_env.sym-i64-bind-id paths key suffix-id)))]
         [else
           (owned_view.compiler-owned-cell-set!
             (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
             0
             (sym_i64_env.sym-i64-bind-id
-              (sym_i64_env.sym-i64-bind-id paths claimant -1)
-              path-id
+              (sym_i64_env.sym-i64-bind-id paths claimant-key -1)
+              key
               -1))]))))
 
 (define (compiler-load-session-note-stdlib-path!
@@ -6334,7 +6274,9 @@
           [owned-id : i64
             (ci.intern
               (compiler-load-stdlib-owned-path-from-roots
-                (compiler-load-canonical-stdlib-path (string.copy path))
+                (compiler-load-stdlib-decl-path
+                  (string.copy path)
+                  (& (ci.intern-str module-id)))
                 roots))]
           [parse : CompilerLoadParseLog
             (CompilerLoadParseLog path-id (sym_i64_env.sym-i64-empty) -1)]
@@ -6513,21 +6455,72 @@
 ;: the driver installs the session's own table as the active one.
 (define (compiler-load-canonical-stdlib-path [path : String]) : String
   (let
+    [suffix-id : i64
+      (compiler-load-session-state-stdlib-suffix-id
+        (& compiler-load-active-session-state)
+        (& path))]
+    (if (< suffix-id 0)
+      path
+      (str_cat.str-cat "stdlib/" (ci.intern-str suffix-id)))))
+
+(define (compiler-load-session-state-stdlib-suffix-id
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : i64
+  (let
     [paths : sym_i64_env.SymI64Env
       (array-ref
-        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.canonical-paths
+        (compiler-load-session-data state).embedded-stdlib-provenance.canonical-paths
         0)]
-    (if (< paths.head 0)
+    (if (or (< paths.head 0) (compiler-load-stdlib-import? path))
+      -1
+      (match (ci.intern-lookup (compiler-load-canonical-path path))
+        [(InternLookupFound key)
+          (sym_i64_env.sym-i64-lookup-id-or (& paths) key -1)]
+        [(InternLookupMissing) -1]))))
+
+;: The name identity of a declaration of MODULE read from PATH. One file can be
+;: both `stdlib.<name>` and a package's own module: only the former is stdlib.
+;: Under roots of different depth it is several of them, and each keeps its name.
+;: A module generated into the file, which no file was read as, is the file's.
+(define (compiler-load-stdlib-decl-path [path : String] [module : (& str)]) : String
+  (let
+    [file : String (compiler-load-canonical-stdlib-path (string.copy path))]
+    (if (string.eq (& file) path)
       path
-      (match (ci.intern-lookup (compiler-load-normalize-path (& path)))
-        [(InternLookupFound path-id)
-          (let
-            [suffix-id : i64
-              (sym_i64_env.sym-i64-lookup-id-or (& paths) path-id -1)]
-            (if (< suffix-id 0)
-              path
-              (str_cat.str-cat "stdlib/" (ci.intern-str suffix-id))))]
-        [(InternLookupMissing) path]))))
+      (let
+        [own : String (compiler-load-dotted-module-path-uncached module)]
+        (cond
+          [(>=
+              (compiler-load-session-state-stdlib-claimant
+                (& compiler-load-active-session-state)
+                (& own))
+              0)
+            own]
+          [(or
+              (compiler-load-path-suffix?
+                (& (compiler-load-canonical-path path))
+                (& own))
+              (compiler-load-declared-module? module))
+            path]
+          [else file])))))
+
+;: Whether a file this session read declares itself MODULE.
+(define (compiler-load-declared-module? [module : (& str)]) : bool
+  (let
+    [summaries : CompilerLoadSurfaceSummaryList
+      (compiler-load-surface-summaries)]
+    (match (ci.intern-lookup (string.copy module))
+      [(InternLookupFound id)
+        (any? [index
+          (iterator.range
+            0
+            (compiler-load-surface-summary-list-count (& summaries)))]
+          (=
+            (__tl-project-field
+              (compiler-load-surface-summary-list-at (& summaries) index)
+              declaration-module-id)
+            id))]
+      [(InternLookupMissing) false])))
 
 ;: The file this session read the prelude displayed at PATH from. A prelude
 ;: keeps its canonical path whichever root supplied it, so source-quoting routes
@@ -6546,16 +6539,14 @@
       (compiler-load-stdlib-suffix (& (compiler-load-normalize-path path))))
       [(InternLookupFound suffix-id)
         (let
-          [claims : sym_i64_env.SymI64Env
-            (array-ref
-              (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.suffix-claims
-              0)]
           [failure : CompilerLoadPreludeFailure
             (array-ref
               (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.prelude-failure
               0)]
           [claim : i64
-            (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
+            (compiler-load-session-state-stdlib-claimant
+              (& compiler-load-active-session-state)
+              (& (compiler-load-normalize-path path)))]
           ;; A transitive load failure still quotes its configured importer.
           ;; Its primary may name a working-directory file at a prelude path.
           [from-prelude? : bool
@@ -10128,7 +10119,6 @@
             (& mod-name)
             seen
             stdlib-roots
-            cfgs
             (ast.ast-node-pool-context-capture-active))))))
   (let
     [suffix : String (compiler-load-stdlib-suffix (string.copy path))]
@@ -10228,7 +10218,6 @@
             (& mod-name)
             seen
             stdlib-roots
-            cfgs
             pools)))))
   (let
     [suffix : String (compiler-load-stdlib-suffix (string.copy path))]
@@ -15807,7 +15796,6 @@
                             (& import-path)
                             seen
                             stdlib-roots
-                            cfgs
                             pools)
                           (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
                             load-state
@@ -17920,43 +17908,56 @@
       (ast.ast-node-pool-context-install! pools))
     result))
 
-;; A dependency archive links against the source-stdlib providers its build
-;; recorded (#11970). Each is read from its path under the dependency's view,
-;; which the end-of-load scan checks against every other view of its module.
+;; Read the source stdlib modules that the modules hydrated since the last call
+;; import (#12766), each under the roots and cfgs its bundle was built with,
+;; which the end-of-load scan checks against every other view.
 (define (compiler-load-tli-complete-source-stdlib!
   [state : (&mut CompilerLoadSessionState)]
+  [stdlib-roots : (& svec.Vec)]
   [pools : ast.AstNodePoolContext]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [modules : ast.AstDeclModuleList]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (let
-    [p : (MutPtr CompilerLoadStdlibProviders)
-      (compiler-load-tli-providers state)]
-    [providers : CompilerLoadStdlibProviders
+    [p : (MutPtr CompilerLoadTliCatalogBox) (compiler-load-tli-catalog state)]
+    [catalog : CompilerLoadTliCatalogBox
       (unsafe
         (ptr-read p))]
-    [pending : (__tl_dyn-array CompilerLoadStdlibProvider) providers.pending]
+    [pending : (__tl_dyn-array tli_hydrate.TliSourceStdlibImport)
+      catalog.multi.pending-source-stdlib]
+    [bundles
+      (unsafe
+        (ptr-read p)).multi.bundles]
     [out-decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [out-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
     [out-modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
     [out-seen : sym_i64_env.SymI64Env seen]
-    (set! providers.pending (__tl_make-array CompilerLoadStdlibProvider 0))
+    (set!
+      catalog.multi.pending-source-stdlib
+      (__tl_make-array tli_hydrate.TliSourceStdlibImport 0))
     (unsafe
-      (ptr-write! p providers))
-    (for [provider (& pending)]
+      (ptr-write! p catalog))
+    (for [import (& pending)]
       (let
-        [module-name : String
-          (compiler-load-provider-symbol-part (& provider.symbol) 1)]
-        ;; A module the catalog holds links from its own archive.
-        (when
-          (compiler-load-session-state-tli-has-module? state (& module-name))
-          (continue))
+        [module-name (& import.module-name)]
+        [bundle (& (array-ref bundles.slots import.bundle))]
+        [roots : svec.Vec
+          (if (string.eq (& bundle.package-root) "")
+            (svec.clone-vec stdlib-roots)
+            (svec.clone-vec (& bundle.stdlib-roots)))]
+        [cfgs : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+        (for [name (& bundle.cfg-names)]
+          (set!
+            cfgs
+            (cfg_core.compiler-cfg-enable-id
+              cfgs
+              (ci.intern (string.copy name)))))
         (match (compiler-load-resolve-stdlib-module-path-with-state
           state
           ""
-          (compiler-load-provider-symbol-part (& provider.symbol) 0)
-          (& provider.roots)
+          (compiler-load-dotted-module-path-uncached module-name)
+          (& roots)
           (compiler-load-local-stdlib-tree-or-cwd-with-state state))
           [(ManifestError diag) (return (Err diag))]
           [(Err msg)
@@ -17964,7 +17965,7 @@
               (Err
                 (box
                   (cdiag.compiler-diagnostic-at-start
-                    (string.copy (& module-name))
+                    (string.copy module-name)
                     (str_cat.str-cat
                       (string.copy (& compiler-load-tli-hydration-error-prefix))
                       msg)))))]
@@ -17976,13 +17977,11 @@
                   state
                   (& resolved)
                   out-seen
-                  (& provider.roots)
-                  (Some (ci.intern (string.copy (& module-name))))
-                  (compiler-load-provider-cfgs
-                    (& resolved)
-                    (cfg_core.compiler-cfg-snapshot-to-env provider.cfgs))
-                  (string.copy (& module-name))
-                  (& module-name)
+                  (& roots)
+                  (Some (ci.intern (string.copy module-name)))
+                  (compiler-load-provider-cfgs (& resolved) cfgs)
+                  (string.copy module-name)
+                  module-name
                   pools)]
               (unsafe
                 (ast.ast-pool-selection-restore! previous))
@@ -18292,15 +18291,28 @@
   [package-owner : String]
   [package-root : (& str)]
   [stdlib-roots : (& svec.Vec)]
-  [path : String]) : String
+  [path : String]
+  [module : (& str)]) : String
   (let
     [stdlib-path : String
-      (if (compiler-load-stdlib-import? path)
-        (compiler-load-normalize-path path)
-        (compiler-load-stdlib-owned-path-from-roots
+      (compiler-load-stdlib-owned-path-from-roots
+        (if (= (string.string-length module) 0)
           (string.copy path)
-          stdlib-roots))]
-    (if (compiler-load-stdlib-import? stdlib-path)
+          (compiler-load-canonical-stdlib-path
+            (compiler-load-stdlib-decl-path (string.copy path) module)))
+        stdlib-roots)]
+    (if (and
+      (compiler-load-stdlib-import? stdlib-path)
+      (or
+        (= (string.string-length module) 0)
+        (compiler-load-stdlib-import? path)
+        (string.eq
+          (& (compiler-load-canonical-module-id-from-path (& stdlib-path)))
+          module)
+        (not
+          (compiler-load-path-under-root?
+            (& (compiler-load-canonical-path path))
+            (& (compiler-load-canonical-path package-root))))))
       stdlib-path
       (if (= (string.string-length package-owner) 0)
         path
@@ -18313,6 +18325,7 @@
   [stdlib-roots : (& svec.Vec)]
   [path : String]
   [path-id : i64]
+  [module : (& str)]
   [force-source? : bool]) : i64
   (match (load_i64_i64_map.get cache path-id)
     [(LookupFound owned-id) owned-id]
@@ -18330,7 +18343,8 @@
                 package-owner
                 package-root
                 stdlib-roots
-                path)])]
+                path
+                module)])]
         [owned-id : i64 (ci.intern-generated-canonical-name owned)]
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
@@ -18372,11 +18386,14 @@
         inner-box)]
     [_ false]))
 
+;; Only an executable's entry `main` is unowned: lowering gives a `main` without
+;; a path the symbol `main`. In a library it is a declaration like any other.
 (define (compiler-load-package-owned-paths-for-decls
   [package-owner : (& str)]
   [package-root : (& str)]
   [stdlib-roots : (& svec.Vec)]
   [entry-path : (& str)]
+  [emit-entry : bool]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : ast.AstDeclPathList
   (let
@@ -18386,7 +18403,11 @@
     [owned-cache : load_i64_i64_map.Map
       (load_i64_i64_map.with-capacity (+ (* count 2) 16))]
     [force-source? : bool (compiler-load-dependency-tlci-force-source?)]
+    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module next) (set! module-id next)]
+        [_ unit])
       (let
         [decl-path : String
           (ast.ast-decl-path-list-get paths index (string.copy entry-path))]
@@ -18406,10 +18427,12 @@
             index
             cbi.compiler-builtin-id-fix-empty)]
         [owned-path-id : i64
-          (if (compiler-load-package-owned-decl-entry-main-normalized?
-            (& normalized-entry-path)
-            (& decl-path)
-            (ast.ast-decl-list-ref-borrowed decls index))
+          (if (and
+            emit-entry
+            (compiler-load-package-owned-decl-entry-main-normalized?
+              (& normalized-entry-path)
+              (& decl-path)
+              (ast.ast-decl-list-ref-borrowed decls index)))
             cbi.compiler-builtin-id-fix-empty
             (compiler-load-package-owned-path-cached!
               (&mut owned-cache)
@@ -18417,7 +18440,8 @@
               package-root
               stdlib-roots
               decl-path
-              decl-path-id
+              (ci.intern-composite-pair-id decl-path-id module-id)
+              (& (ci.intern-str module-id))
               force-source?))]
         (ast.ast-decl-path-list-push-with-owner-and-provenance-id
           (&mut out)
@@ -18587,7 +18611,6 @@
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
   [settings : (& CompilerPkgSettings)]
-  [directory : (& str)]
   [fallback-roots : (& svec.Vec)]
   [fallback-cfgs : sym_i64_env.SymI64Env]) : CompilerLoadPackageSourceOptions
   (match (&
@@ -18604,12 +18627,7 @@
           (compiler-load-session-package-profile state)
           (cfg_core.compiler-cfg-snapshot-to-env base)
           disable-debug)
-        (compiler-pkg-merge-stdlib-roots
-          settings
-          directory
-          (target_cfg.clone-compiler-target-cfg target)
-          roots
-          (& (compiler-load-session-invocation-paths-ref state))))]))
+        (svec.clone-vec roots))]))
 
 (define (compiler-load-package-force-source-import
   [resolved : String]
@@ -18629,13 +18647,19 @@
       (match (compiler-load-read-manifest (& manifest-path))
         [(Err diag) (Err diag)]
         [(Ok manifest)
+          (when
+            (compiler-pkg-settings-stdlib-root? (& manifest.settings))
+            (return
+              (Err
+                (compiler-pkg-dependency-stdlib-root-diagnostic
+                  (& manifest-path)
+                  (& manifest)))))
           (let
             [dep-dir : String (compiler-load-dirname manifest-path)]
             [effective : CompilerLoadPackageSourceOptions
               (compiler-load-package-dependency-source-options
                 (& compiler-load-active-session-state)
                 (& manifest.settings)
-                (& dep-dir)
                 stdlib-roots
                 cfgs)]
             (match (compiler-load-package-file-with-paths-and-roots-expect-cache-current-fallback
@@ -18702,7 +18726,8 @@
                 (string.copy entry.owner)
                 (& canonical-root)
                 stdlib-roots
-                (compiler-load-canonical-path (& resolved)))]
+                (compiler-load-canonical-path (& resolved))
+                (& module-id-fallback))]
             (match (compiler-load-session-state-tli-hydrate-package-file!
               (& compiler-load-active-session-state)
               (& canonical-root)
@@ -18746,6 +18771,7 @@
                   primary-mod-id)
                 (match (compiler-load-tli-complete-source-stdlib!
                   (&mut (compiler-load-serial-test-session-state))
+                  stdlib-roots
                   pools
                   imported-decls
                   imported-paths
@@ -19142,7 +19168,6 @@
                             (& import-path)
                             seen
                             stdlib-roots
-                            provider-cfgs
                             preload-pools)]
                         [package-externs
                           (match (compiler-load-package-dependency-import!
@@ -20871,6 +20896,34 @@
           dep.activation.test-only
           (set! out (compiler-pkg-dep-list-push (& out) dep)))))
     (CompilerPkgDeps out)))
+
+;: Whether a manifest sets a stdlib root, for any target.
+(define (compiler-pkg-settings-stdlib-root?
+  [settings : (& CompilerPkgSettings)]) : bool
+  (>
+    (+
+      (svec.len (& settings.project.stdlib-roots))
+      (+
+        (svec.len (& settings.linux.stdlib-roots))
+        (svec.len (& settings.windows.stdlib-roots))))
+    0))
+
+;: Only the root package chooses the stdlib of a graph: the diagnostic for a
+;: dependency manifest that sets a stdlib root.
+(define (compiler-pkg-dependency-stdlib-root-diagnostic
+  [manifest-path : (& str)]
+  [manifest : (& CompilerPkgManifest)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-package-at-start
+      DependencyPolicy
+      (string.copy manifest-path)
+      (str_cat.str-cat
+        "dependency `"
+        (string.copy (& manifest.name))
+        "` at "
+        (string.copy manifest-path)
+        " sets `stdlib-root`; only the root package chooses the stdlib. Remove it, and set `stdlib-root` in the application's manifest or use `--stdlib-root`"))))
 
 ;: Explain the dependency-free library invariant and its supported
 ;: composition/native-link alternatives.

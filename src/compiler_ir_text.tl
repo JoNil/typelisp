@@ -1059,8 +1059,16 @@
             (ir-text-expect! cur "base")
             (ir-text-int! cur))]
         [cases : ir.CompilerIrSwitchCaseSeq (ir-text-switch-cases! cur)]
-        (ir-text-expect! cur "default")
-        (Switch index base cases (ir-text-label! cur)))]
+        [default-label : i64
+          (begin
+            (ir-text-expect! cur "default")
+            (ir-text-label! cur))]
+        (Switch
+          index
+          base
+          cases
+          default-label
+          (ir.ir-type-pack (ir-text-typed! cur))))]
     [else
       (ir-text-error
         cur
@@ -1504,7 +1512,7 @@
   %47 = mov %41 : (IrTextPair ir_text_a)
   %48 = vector_sqrt %15 lanes 8 : f64
   %49 = vector_sqrt %15 mask %19 lanes 8 : f64
-  switch %1 base 0 [0:entry, 1:loop] default exit
+  switch %1 base 0 [0:entry, 1:loop] default exit : i64
 
 loop:
   tailcall ir_text_helper(%1) : i64

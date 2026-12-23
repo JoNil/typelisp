@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-test-library-stdlib.cases	stage2-c415-test-library-stdlib	@corpus	Library stdlib functions under test cases.

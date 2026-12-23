@@ -791,9 +791,9 @@
   (Bytes i64)
   (Unit)
   ;; A global initializer only: a compile-time-constant fixed array, of
-  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369). The global's
-  ;; cell points at its own writable copy of the bytes. The payload layout is
-  ;; read by `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
+  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369),
+  ;; which are the global's own writable cell. The payload layout is read by
+  ;; `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
   (StaticArray i64))
 
 ;; A non-empty string literal inside a `StaticArray` value: its `{data, len}`
@@ -819,6 +819,15 @@
 
 (define (compiler-ir-static-data-size [payload : (& str)]) : i64
   (compiler-ir-static-data-word payload (- (string.string-length payload) 8)))
+
+;; The bytes of the inline cell static data fills, or 0 for a value that is no
+;; static data or has no bytes. `Bytes` fills a `(__tl_dyn-array u8)` pair.
+(define (compiler-ir-static-value-size [value : (& CompilerIrValue)]) : i64
+  (match value
+    [(StaticArray payload)
+      (compiler-ir-static-data-size (& (compiler-ir-payload-text payload)))]
+    [(Bytes _) 16]
+    [_ 0]))
 
 (define (compiler-ir-static-data-relocs [payload : (& str)]) : (__tl_dyn-array
     CompilerIrStaticDataReloc)
@@ -1624,12 +1633,16 @@
   (Return CompilerIrMaybeValue)
   ;; The type is the physical signature, as in CompilerIrInstrCallIndirectPayload.
   (TailCallIndirect CompilerIrValue CompilerIrCallArgs CompilerIrType)
-  (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64)
+  ;; The type is the index's: `i64`, or the narrower integer the cases were
+  ;; tested at once the optimizer has proven the index extended to 64 bits.
+  (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 CompilerIrType)
   ;; `trap-label = compiler-ir-label-none` is the optimizer's pending
   ;; exhaustive-enum proof.  The late total-switch pass materializes the final
   ;; enum case and abort block, then stores that block's explicit label here.
   ;; The ordinary default edge may subsequently point through a jump-only
   ;; preheader; backends never infer this proof from rendered label text.
+  ;; The index is always a 64-bit tag, so it carries no type (and has no room
+  ;; for one within the 64 bytes).
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
   ;; --- 44..54: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
@@ -2212,7 +2225,7 @@
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
     [(VectorBinOp payload) payload.dst]
     [(VectorUnOp payload) payload.dst]
@@ -2272,7 +2285,7 @@
          (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
@@ -2973,12 +2986,18 @@
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-ir-type ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Switch index base cases default-label)
+      [(compiler_ir_types.CompilerIrInstr.Switch
+          index
+          base
+          cases
+          default-label
+          ty)
         (compiler_ir_types.CompilerIrInstr.Switch
           (compiler-ir-map-use value ,condition index ,@use-tail)
           base
           (compiler-ir-map-switch-cases cases ,@label-tail)
-          (compiler-ir-map-field default-label ,@label-tail))]
+          (compiler-ir-map-field default-label ,@label-tail)
+          (compiler-ir-map-ir-type ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
           index
           base
@@ -3240,7 +3259,7 @@
          (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
          (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
          (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
          (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
       unit]))
 
@@ -3405,7 +3424,7 @@
         _
         ,vars?
         ,out)]
-    [(or (Branch src _ _) (Switch src _ _ _) (TotalEnumSwitch src _ _ _ _)
+    [(or (Branch src _ _) (Switch src _ _ _ _) (TotalEnumSwitch src _ _ _ _)
          (TotalEnumBranch src _ _))
       (compiler-ir-short-use-pair
         ,mode
@@ -3632,7 +3651,7 @@
       (compiler-ir-id-push! out on-true)
       (compiler-ir-id-push! out on-false)]
     [(BoundsCheck _ _ ok-label) (compiler-ir-id-push! out ok-label)]
-    [(Switch _ _ cases default-label)
+    [(Switch _ _ cases default-label _)
       (compiler-ir-switch-case-labels-into! cases out)
       (compiler-ir-id-push! out default-label)]
     [(TotalEnumSwitch _ _ cases default-label trap-label)
@@ -3848,7 +3867,7 @@
     [(compiler_ir_types.CompilerIrInstr.Pack _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Word _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label)
+    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label _)
       (,visitor ,@contexts default-label)
       (compiler-ir-switch-cases-visit cases ,visitor ,@contexts)]
     [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
@@ -4677,22 +4696,42 @@
       (+= index 1))
     found))
 
+;; Whether a body contains a raw Linux `syscall`.
+(define (compiler-ir-blocks-have-syscall? [blocks : (& CompilerIrBlockList)])
+  (:cold) : bool
+  (match blocks
+    [(Array block-seq)
+      (for [bi (iterator.range 0 block-seq.len)]
+        (match (& (array-ref block-seq.slots bi))
+          [(Block _ instrs)
+            (for [ii (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots ii))
+                [(Syscall _ _) (return true)]
+                [_ unit]))]))
+      false]))
+
+(define (compiler-ir-function-has-syscall? [func : (& CompilerIrFunction)])
+  (:cold) : bool
+  (match func
+    [(Function _ _ _ _ blocks _ _) (compiler-ir-blocks-have-syscall? blocks)]))
+
 ;; The global cells this unit defines, by symbol id, except those it provides to
-;; a linked archive. Only `compiler-ir-own-cells` may take that for "nobody else
-;; can write them".
+;; a linked archive and the literals it copied from the stdlib's interface, whose
+;; cell is still the stdlib's (#12608). Only `compiler-ir-own-cells` may take that
+;; for "nobody else can write them".
 (define (compiler-ir-defined-cells
   [globals : (& CompilerIrGlobalSeq)]
   [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
   (let
-    [provided : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
+    [shared : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
     [own : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity globals.len)]
     (for [index (iterator.range 0 externs.len)]
       (match (& (array-ref externs.slots index))
-        [(Extern name _ _ _ _ _ _ provided? _ _ _ _)
+        [(Extern name _ _ _ _ _ _ provided? _ body-available? _ _)
           (when
-            provided?
+            (or provided? body-available?)
             (ir_i64_i64_map.insert-ref!
-              (&mut provided)
+              (&mut shared)
               (compiler-ir-symbol-id name)
               1))]))
     (for [index (iterator.range 0 globals.len)]
@@ -4701,7 +4740,7 @@
           (let
             [id : i64 (compiler-ir-symbol-id name)]
             (unless
-              (ir_i64_i64_map.contains? (& provided) id)
+              (ir_i64_i64_map.contains? (& shared) id)
               (ir_i64_i64_map.insert-ref! (&mut own) id 1)))]))
     own))
 
@@ -5092,11 +5131,12 @@
   (len i64))
 
 ;; Where a global's value lives. `Word` cells hold the value itself (a
-;; scalar, a float, a one-word handle, a pointer to static bytes) or, for a
-;; register group, its words. `Inline size align` cells ARE a memory-class
-;; aggregate: the symbol's address is the aggregate's address, so a read of
-;; `Global g` yields that constant address and the `RuntimeGlobal`
-;; initializer writes the value through its leading hidden result pointer.
+;; scalar, a float, a one-word handle) or, for a register group, its words.
+;; `Inline size align` cells ARE a memory-class aggregate: the symbol's address
+;; is the aggregate's address, so a read of `Global g` yields that constant
+;; address. Static data (`StaticArray`, `Bytes`) is the cell's initial bytes; a
+;; `RuntimeGlobal` initializer writes the value through its leading hidden
+;; result pointer.
 (defenum CompilerIrGlobalStorage
   (Word)
   (Inline i64 i64))
@@ -6683,7 +6723,7 @@
     [(CompilerIrInstr.Pack _ _ _) false]
     [(CompilerIrInstr.Word _ _ _ _) false]
     [(CompilerIrInstr.TailCallIndirect _ _ _) false]
-    [(CompilerIrInstr.Switch _ _ _ _) false]
+    [(CompilerIrInstr.Switch _ _ _ _ _) false]
     [(CompilerIrInstr.TotalEnumSwitch _ _ _ _ _) false]))
 
 (define (compiler-ir-instrs-expose-frame?
@@ -6812,6 +6852,18 @@
   [seq : (& seq CompilerIrBlockSeq)]
   [derived : (&mut derived CompilerIrFrameDerived)]) : bool
   (let
+    [blocks : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    (compiler-ir-block-seq-note-escapes! seq derived (&mut blocks))))
+
+;; Whether a var of `derived`, or an address derived from one, escapes. Marks in
+;; `blocks`, one per block, those an escaping use is in; with no marks to fill
+;; it stops at the first.
+(define (compiler-ir-block-seq-note-escapes!
+  [seq : (& seq CompilerIrBlockSeq)]
+  [derived : (&mut derived CompilerIrFrameDerived)]
+  [blocks : (&mut (__tl_dyn-array bool))]) : bool
+  (let
+    [found : bool false]
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
     [taken : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
@@ -6874,9 +6926,16 @@
                     [(CompilerIrInstr.BoundsCheck _ _ _) false]
                     [_ true])
                   (compiler-ir-frame-instr-uses? derived instr (&mut uses) true))
-                (return true))))]))
-    (any? [v (iterator.range 0 (array-length wrote.marks))]
-      (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))))
+                (when (= (array-length (deref blocks)) 0) (return true))
+                (set! (array-ref (deref blocks) b) true)
+                (set! found true))))]))
+    (when
+      (any? [v (iterator.range 0 (array-length wrote.marks))]
+        (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))
+      (for [b (iterator.range 0 (array-length (deref blocks)))]
+        (set! (array-ref (deref blocks) b) true))
+      (set! found true))
+    found))
 
 (define (compiler-ir-blocks-capture-frame?
   [blocks : (& blocks CompilerIrBlockList)]) : bool
@@ -6889,19 +6948,29 @@
     true
     (let
       [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-      [produced? : bool false]
-      (for [b (iterator.range 0 seq.len)]
-        (match (& (array-ref seq.slots b))
-          [(CompilerIrBlock.Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (match (& (array-ref instrs.slots i))
-                [(or (CompilerIrInstr.Alloc dst _)
-                     (CompilerIrInstr.AddrOf dst _ _))
-                  (compiler-ir-frame-derived-add! (&mut derived) dst)
-                  (set! produced? true)]
-                [_ unit]))]))
       ;; Without a producer nothing is derived and no use can escape.
-      (and produced? (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
+      (and
+        (compiler-ir-block-seq-frame-producers! seq (&mut derived))
+        (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
+
+;; Adds each var that holds a frame address this activation creates; whether
+;; there is one.
+(define (compiler-ir-block-seq-frame-producers!
+  [seq : (& seq CompilerIrBlockSeq)]
+  [derived : (&mut derived CompilerIrFrameDerived)]) : bool
+  (let
+    [produced? : bool false]
+    (for [b (iterator.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(CompilerIrBlock.Block _ instrs)
+          (for [i (iterator.range 0 instrs.len)]
+            (match (& (array-ref instrs.slots i))
+              [(or (CompilerIrInstr.Alloc dst _)
+                   (CompilerIrInstr.AddrOf dst _ _))
+                (compiler-ir-frame-derived-add! derived dst)
+                (set! produced? true)]
+              [_ unit]))]))
+    produced?))
 
 ;; Whether any var id in `roots[0..root-count)` (or an address derived from
 ;; one via Mov/Gep/Phi/casts/arithmetic) escapes through a non-Address/Condition
@@ -6926,8 +6995,9 @@
                 (array-ref roots i)))
             (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived))))])))
 
-;; Blocks a frame address may have reached: every block holding a producer and
-;; every block a CFG path leads to from one. Each block is pushed once.
+;; Blocks a captured frame address may have reached: every block holding an
+;; escaping use of one and every block a CFG path leads to from there. Each
+;; block is pushed once.
 (defstruct CompilerIrFrameWalk
   (marks (__tl_dyn-array bool))
   (stack (__tl_dyn-array i64))
@@ -6952,11 +7022,12 @@
     [(ir_i64_i64_map.LookupMissing) (set! walk.unknown true)]))
 
 ;; The per-site form of the guard above, after LLVM's tail-call marking: a
-;; frame address exists only once an Alloc or AddrOf of this activation has
-;; run, and that state flows forward along CFG edges. A tail transfer in block
-;; `label` may retire the frame when no producer is in that block and no block
-;; holding one reaches it. An edge to an unknown label, an unknown `label` or
-;; an invalid sequence answers true.
+;; frame address can outlive the frame only once a use has carried it out, and
+;; that state flows forward along CFG edges. Creating one is not enough: a home
+;; takes its address in the entry block. A tail transfer in block `label` may
+;; retire the frame when no escaping use is in that block and no block holding
+;; one reaches it. An edge to an unknown label, an unknown `label` or an invalid
+;; sequence answers true.
 (define (compiler-ir-blocks-expose-frame-at?
   [blocks : (& blocks CompilerIrBlockList)]
   [label : i64]) : bool
@@ -6994,7 +7065,7 @@
                 (when (= block-label label) (return (array-ref marks index)))]))
           true)])))
 
-;; Per block of `seq`, whether a frame address may exist there: the walk of
+;; Per block of `seq`, whether a captured frame address may exist there: the walk of
 ;; compiler-ir-blocks-expose-frame-at?, for all sites of a function at once.
 ;; An edge to an unknown label marks every block.
 (define (compiler-ir-block-seq-frame-reach [seq : (& seq CompilerIrBlockSeq)]) : (__tl_dyn-array
@@ -7008,13 +7079,17 @@
         (__tl_make-array i64 count)
         0
         false)]
+    [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
+    [escapes : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    (compiler-ir-block-seq-frame-producers! seq (&mut derived))
+    (compiler-ir-block-seq-note-escapes! seq (&mut derived) (&mut escapes))
     (for [index (iterator.range 0 count)]
       (match (& (array-ref seq.slots index))
         [(CompilerIrBlock.Block block-label _)
           (ir_i64_i64_map.insert-ref! (&mut positions) block-label index)]))
     (for [index (iterator.range 0 count)]
       (when
-        (compiler-ir-block-exposes-frame? (& (array-ref seq.slots index)))
+        (array-ref escapes index)
         (compiler-ir-frame-walk-push! (&mut walk) index)))
     (while (> walk.depth 0)
       (-= walk.depth 1)
@@ -8131,12 +8206,13 @@
         callee
         (clone-compiler-ir-call-args args)
         (compiler-ir-clone-packed-type pools ty))]
-    [(Switch value default-label cases min-tag)
+    [(Switch value default-label cases min-tag ty)
       (Switch
         value
         default-label
         (clone-compiler-ir-switch-case-seq cases)
-        min-tag)]
+        min-tag
+        (compiler-ir-clone-packed-type pools ty))]
     [(TotalEnumSwitch value default-label cases min-tag trap-label)
       (TotalEnumSwitch
         value
@@ -8293,9 +8369,9 @@
         source-name-id
         (string.copy name)
         (compiler-ir-clone-type-ref pools ty)
-        (clone-ast-extern-abi abi)
+        (ast.clone-ast-extern-abi abi)
         symbol-id
-        (clone-ast-extern-link-input-list links)
+        (ast.clone-ast-extern-link-input-list links)
         provided
         (compiler-ir-clone-return-storage pools storage)
         body-available
@@ -8315,34 +8391,6 @@
           pools
           (compiler-ir-extern-seq-borrow externs index))))
     (CompilerIrExternSeq slots externs.len)))
-
-(define (clone-ast-extern-abi [abi : (& ast.AstExternAbi)]) : ast.AstExternAbi
-  (match abi
-    [(ast.AstExternAbi.C) ast.AstExternAbi.C]
-    [(ast.AstExternAbi.CVarargsOpen) ast.AstExternAbi.CVarargsOpen]
-    [(ast.AstExternAbi.CVarargsTyped inner)
-      (ast.AstExternAbi.CVarargsTyped inner)]
-    [(ast.AstExternAbi.TypeLisp) ast.AstExternAbi.TypeLisp]))
-
-(define (clone-ast-extern-link-input [item : (& ast.AstExternLinkInput)]) : ast.AstExternLinkInput
-  (match item
-    [(ast.AstExternLinkInput.Lib name)
-      (ast.AstExternLinkInput.Lib (string.copy name))]
-    [(ast.AstExternLinkInput.Search path)
-      (ast.AstExternLinkInput.Search (string.copy path))]
-    [(ast.AstExternLinkInput.Arg arg)
-      (ast.AstExternLinkInput.Arg (string.copy arg))]))
-
-(define (clone-ast-extern-link-input-list
-  [items : (& ast.AstExternLinkInputList)]) : ast.AstExternLinkInputList
-  (let
-    [slots : (__tl_dyn-array ast.AstExternLinkInput)
-      (__tl_make-array ast.AstExternLinkInput items.len)]
-    (for [index (iterator.range 0 items.len)]
-      (set!
-        (array-ref slots index)
-        (clone-ast-extern-link-input (& (array-ref items.slots index)))))
-    (ast.AstExternLinkInputList slots items.len)))
 
 (define (clone-compiler-ir-un-op [op : (& CompilerIrUnOp)]) : CompilerIrUnOp
   (deref op))
@@ -8749,12 +8797,13 @@
         callee
         (clone-compiler-ir-call-args args)
         (clone-compiler-ir-type ty))]
-    [(Switch value default-label cases min-tag)
+    [(Switch value default-label cases min-tag ty)
       (Switch
         value
         default-label
         (clone-compiler-ir-switch-case-seq cases)
-        min-tag)]
+        min-tag
+        ty)]
     [(TotalEnumSwitch value default-label cases min-tag trap-label)
       (TotalEnumSwitch
         value
@@ -8864,9 +8913,9 @@
         source-name-id
         (string.copy name)
         ty
-        (clone-ast-extern-abi abi)
+        (ast.clone-ast-extern-abi abi)
         symbol-id
-        (clone-ast-extern-link-input-list links)
+        (ast.clone-ast-extern-link-input-list links)
         provided
         (clone-compiler-ir-return-storage storage)
         body-available
@@ -10168,17 +10217,31 @@
         (string.int->string index)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(or (Switch index base cases default-label)
-         (TotalEnumSwitch index base cases default-label _))
+    [(Switch index base cases default-label ty)
       (str_cat.str-cat
-        "  switch "
-        (compiler-ir-value-render index)
-        " base "
-        (string.int->string base)
-        " ["
-        (compiler-ir-switch-case-seq-render cases)
-        "] default "
-        (compiler-ir-label-text default-label))]))
+        (compiler-ir-switch-render index base cases default-label)
+        " : "
+        (compiler-ir-type-render
+          structural-session
+          type-segment-bases
+          (& (ir-type-unpack ty))))]
+    [(TotalEnumSwitch index base cases default-label _)
+      (compiler-ir-switch-render index base cases default-label)]))
+
+(define (compiler-ir-switch-render
+  [index : (& CompilerIrValue)]
+  [base : i64]
+  [cases : (& CompilerIrSwitchCaseSeq)]
+  [default-label : i64]) : String
+  (str_cat.str-cat
+    "  switch "
+    (compiler-ir-value-render index)
+    " base "
+    (string.int->string base)
+    " ["
+    (compiler-ir-switch-case-seq-render cases)
+    "] default "
+    (compiler-ir-label-text default-label)))
 
 ;; Render into a segmented text buffer: appending one instruction is O(its
 ;; rendered size), so a full program render is linear in output bytes rather
@@ -10681,7 +10744,7 @@
     [(Call _ name _ _) (compiler-ir-direct-call-effect-id name)]
     [(or (BoundsCheck _ _ _) (TailCall _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       ControlFlow]))
 
 ;; Safe-language faults an instruction can raise. A pass that deletes, skips,
@@ -10766,7 +10829,7 @@
          (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (Store _ _ _) (VectorStore _)
          (PredicatedStore _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (Return _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       None]))
 
@@ -10859,14 +10922,22 @@
   (comptime (size-of (type CompilerSourceSpansInstrKey))))
 
 ;; An instruction's span. The key is stored flat -- its function, its value,
-;; name or label id, and its variant as `kind` -- so the record's 44 bytes of
+;; name or label id, and its variant as `kind` -- so the record's 48 bytes of
 ;; fields fill a 48-byte slot instead of a 24-byte tagged key plus the rest.
+;;
+;; An entry of kind `earlier` belongs to a widened bounds check, one that
+;; bounds_dom moved ahead of checks that ran before it. `id` is that check's
+;; success label, the location is the earlier check's, and `offset` is the
+;; earlier check's index minus the widened check's, modulo 2^64. A check's
+;; entries stand in program order: together they are its record, which the
+;; abort stub reruns to name the first access that fails.
 (defstruct CompilerSourceSpansInstrEntry
   (function CompilerIrSymbolId)
   (id i64)
   (path-id i64)
   (span ast.AstSourceSpan)
-  (kind i32))
+  (kind i32)
+  (offset i32))
 
 ;; `kind` values of the key variants.
 (define (compiler-source-spans-instr-kind-value) : i32
@@ -10877,6 +10948,9 @@
 
 (define (compiler-source-spans-instr-kind-bounds) : i32
   (cast 2 : i32))
+
+(define (compiler-source-spans-instr-kind-earlier) : i32
+  (cast 3 : i32))
 
 (define (compiler-source-spans-instr-entry
   [key : CompilerSourceSpansInstrKey]
@@ -10889,30 +10963,24 @@
         id
         path-id
         span
-        (compiler-source-spans-instr-kind-value))]
+        (compiler-source-spans-instr-kind-value)
+        (cast 0 : i32))]
     [(Store function id)
       (CompilerSourceSpansInstrEntry
         function
         id
         path-id
         span
-        (compiler-source-spans-instr-kind-store))]
+        (compiler-source-spans-instr-kind-store)
+        (cast 0 : i32))]
     [(Bounds function id)
       (CompilerSourceSpansInstrEntry
         function
         id
         path-id
         span
-        (compiler-source-spans-instr-kind-bounds))]))
-
-(define (compiler-source-spans-instr-entry-key
-  [entry : (& entry CompilerSourceSpansInstrEntry)]) : CompilerSourceSpansInstrKey
-  (cond
-    [(= entry.kind (compiler-source-spans-instr-kind-value))
-      (Value (CompilerIrSymbolId entry.function.value) entry.id)]
-    [(= entry.kind (compiler-source-spans-instr-kind-store))
-      (Store (CompilerIrSymbolId entry.function.value) entry.id)]
-    [else (Bounds (CompilerIrSymbolId entry.function.value) entry.id)]))
+        (compiler-source-spans-instr-kind-bounds)
+        (cast 0 : i32))]))
 
 (defstruct CompilerSourceSpansInstrEntryList
   (slots (__tl_dyn-array CompilerSourceSpansInstrEntry))
@@ -10960,9 +11028,7 @@
   (OrderedCompact)
   (ExplicitAtomic)
   (ScalarCrossLane)
-  (IndexType)
   (MapShape)
-  (DuplicateDestination)
   (DependentStores)
   (MixedLaneShape)
   (ReductionValueShape)
@@ -11053,9 +11119,7 @@
       [(OrderedCompact) (OrderedCompact)]
       [(ExplicitAtomic) (ExplicitAtomic)]
       [(ScalarCrossLane) (ScalarCrossLane)]
-      [(IndexType) (IndexType)]
       [(MapShape) (MapShape)]
-      [(DuplicateDestination) (DuplicateDestination)]
       [(DependentStores) (DependentStores)]
       [(MixedLaneShape) (MixedLaneShape)]
       [(ReductionValueShape) (ReductionValueShape)]
@@ -11609,6 +11673,195 @@
         (+ instr-count 1)
         spmd)]))
 
+(define (clone-compiler-source-spans-instr-entry
+  [entry : (& CompilerSourceSpansInstrEntry)]) : CompilerSourceSpansInstrEntry
+  (CompilerSourceSpansInstrEntry
+    (CompilerIrSymbolId entry.function.value)
+    entry.id
+    entry.path-id
+    (clone-ast-source-span (& entry.span))
+    entry.kind
+    entry.offset))
+
+(define (compiler-source-spans-append-instr-entry
+  [spans : CompilerSourceSpans]
+  [entry : CompilerSourceSpansInstrEntry]) : CompilerSourceSpans
+  (match spans
+    [(Spans entries instr-entries instr-count spmd)
+      (Spans
+        entries
+        (compiler-source-spans-instr-entry-list-append instr-entries entry)
+        (+ instr-count 1)
+        spmd)]))
+
+;; Add an earlier check to the record of the widened check `label`.
+(define (compiler-source-spans-insert-earlier
+  [spans : CompilerSourceSpans]
+  [function : CompilerIrSymbolId]
+  [label : i64]
+  [offset : i64]
+  [location : CompilerMaybeSourceLocation]) : CompilerSourceSpans
+  (match location
+    [(Some (CompilerSourceLocation path-id span))
+      (compiler-source-spans-append-instr-entry
+        spans
+        (CompilerSourceSpansInstrEntry
+          function
+          label
+          path-id
+          span
+          (compiler-source-spans-instr-kind-earlier)
+          (cast offset : i32)))]
+    ;; The earlier check still has to run: it aborts without a location.
+    [(No)
+      (compiler-source-spans-insert-earlier
+        spans
+        function
+        label
+        offset
+        (Some (CompilerSourceLocation 0 (ast.AstSourceSpan 0 0 0 0))))]))
+
+(define (compiler-source-spans-earlier?
+  [entry : (& CompilerSourceSpansInstrEntry)]
+  [function : i64]
+  [label : i64]) : bool
+  (and
+    (= entry.id label)
+    (= entry.function.value function)
+    (= entry.kind (compiler-source-spans-instr-kind-earlier))))
+
+;; The last slot below `below` that may belong to the record of `label`, or -1.
+(define (compiler-source-spans-earlier-slot
+  [entries : (& CompilerSourceSpansInstrEntryList)]
+  [function : i64]
+  [label : i64]
+  [below : i64]) : i64
+  (let
+    [next-base : i64
+      (- (array-length entries.index) (array-length entries.slots))]
+    [slot : i64 below]
+    (while true
+      (set!
+        slot
+        (cond
+          [(= (array-length entries.index) 0) (- slot 1)]
+          [(< slot entries.len)
+            (- (array-ref entries.index (+ next-base slot)) 1)]
+          [else
+            (-
+              (array-ref
+                entries.index
+                (compiler-source-spans-instr-bucket
+                  function
+                  label
+                  (compiler-source-spans-instr-kind-earlier)
+                  next-base))
+              1)]))
+      (when
+        (or
+          (< slot 0)
+          (and
+            (< slot entries.len)
+            (compiler-source-spans-earlier?
+              (& (array-ref entries.slots slot))
+              function
+              label)))
+        (return slot)))
+    -1))
+
+;; The record of the widened check `label`, in program order. Empty for every
+;; other check.
+(define (compiler-source-spans-record
+  [entries : (& CompilerSourceSpansInstrEntryList)]
+  [function : i64]
+  [label : i64]) : CompilerSourceSpansInstrEntryList
+  (let
+    [last : i64
+      (compiler-source-spans-earlier-slot entries function label entries.len)]
+    [count : i64 0]
+    [slot : i64 last]
+    (while (>= slot 0)
+      (+= count 1)
+      (set!
+        slot
+        (compiler-source-spans-earlier-slot entries function label slot)))
+    (let
+      [slots : (__tl_dyn-array CompilerSourceSpansInstrEntry)
+        (__tl_make-array CompilerSourceSpansInstrEntry count)]
+      [at : i64 count]
+      (set! slot last)
+      (while (> at 0)
+        (-= at 1)
+        (set!
+          (array-ref slots at)
+          (clone-compiler-source-spans-instr-entry
+            (& (array-ref entries.slots slot))))
+        (set!
+          slot
+          (compiler-source-spans-earlier-slot entries function label slot)))
+      (compiler-source-spans-instr-entry-list-from-slots
+        slots
+        count
+        entries.debug?))))
+
+;; Add `record` to `spans` as the record of `label` of `function`.
+(define (compiler-source-spans-insert-record
+  [spans : CompilerSourceSpans]
+  [record : (& CompilerSourceSpansInstrEntryList)]
+  [function : i64]
+  [label : i64]) : CompilerSourceSpans
+  (let
+    [out : CompilerSourceSpans spans]
+    (for [at (iterator.range 0 record.len)]
+      (let
+        [entry : CompilerSourceSpansInstrEntry
+          (clone-compiler-source-spans-instr-entry
+            (& (array-ref record.slots at)))]
+        (set! entry.function (CompilerIrSymbolId function))
+        (set! entry.id label)
+        (set! out (compiler-source-spans-append-instr-entry out entry))))
+    out))
+
+;; The success label of a widened check with a record of `count` checks ends in
+;; `__run<count>`, before the suffixes of its clones. Both emitters compare the
+;; record they find with this count, so losing any part of one is an internal
+;; error and not a wrong message.
+(define (compiler-ir-widened-label [label : i64] [count : i64]) : i64
+  (compiler-ir-label
+    (&
+      (str_cat.str-cat
+        (compiler-ir-label-text label)
+        "__run"
+        (string.int->string count)))))
+
+;; How many checks the record of the check `label` holds: the count its last
+;; widening wrote, or 0.
+(define (compiler-ir-widened-label-count [label : i64]) : i64
+  (when (or (< label 0) (>= label compiler-ir-label-count)) (return 0))
+  (let
+    [text (& (array-ref compiler-ir-label-slots label))]
+    [end : i64 (string.string-length text)]
+    [at : i64 (- end 6)]
+    [count : i64 0]
+    (while (and (> at 0) (not (string.is-string-prefix-at text "__run" at)))
+      (-= at 1))
+    (when (<= at 0) (return 0))
+    (+= at 5)
+    (while (and (< at end) (compiler-source-spans-label-digit-at? text at))
+      (set!
+        count
+        (+ (* count 10) (- (cast (string.string-ref text at) : i64) 48)))
+      (+= at 1))
+    count))
+
+(define (compiler-source-spans-lookup-bounds-location
+  [spans : (& CompilerSourceSpans)]
+  [function : CompilerIrSymbolId]
+  [label : i64]) : CompilerMaybeSourceLocation
+  (match spans
+    [(Spans _ entries _ _)
+      (compiler-source-spans-lookup-bounds entries function label)]))
+
 (define (compiler-source-spans-insert-instr
   [spans : CompilerSourceSpans]
   [function : CompilerIrSymbolId]
@@ -11618,7 +11871,34 @@
 
 ;; Apply clone edits in creation order. The original key may itself have
 ;; come from an earlier clone, even if neither instruction survives pruning.
+;; A bounds check's clone takes its record along.
 (define (compiler-source-spans-transfer!
+  [spans : (&mut CompilerSourceSpans)]
+  [source : CompilerSourceSpansInstrKey]
+  [target : CompilerSourceSpansInstrKey]) : unit
+  (match source
+    [(Bounds function label)
+      (match target
+        [(Bounds target-function target-label)
+          (let
+            [record : CompilerSourceSpansInstrEntryList
+              (match (& (deref spans))
+                [(Spans _ entries _ _)
+                  (compiler-source-spans-record entries function.value label)])]
+            (when
+              (> record.len 0)
+              (set!
+                (deref spans)
+                (compiler-source-spans-insert-record
+                  (replace! (deref spans) (compiler-source-spans-empty))
+                  (& record)
+                  target-function.value
+                  target-label))))]
+        [_ unit])]
+    [_ unit])
+  (compiler-source-spans-transfer-location! spans source target))
+
+(define (compiler-source-spans-transfer-location!
   [spans : (&mut CompilerSourceSpans)]
   [source : CompilerSourceSpansInstrKey]
   [target : CompilerSourceSpansInstrKey]) : unit
@@ -11721,23 +12001,17 @@
 ;; Length of the one trailing clone suffix `text` carries, or 0.
 (define (compiler-source-spans-bounds-clone-suffix-len [text : (& text str)]) : i64
   (let
-    [fast-part : String "__bce_fast_part"]
-    [fast-part-len : i64
-      (compiler-source-spans-label-suffix-len text (& fast-part))]
-    (if (> fast-part-len 0)
-      fast-part-len
+    [fast : String "__bce_fast"]
+    [fast-len : i64 (compiler-source-spans-label-suffix-len text (& fast))]
+    (if (> fast-len 0)
+      fast-len
       (let
-        [fast : String "__bce_fast"]
-        [fast-len : i64 (compiler-source-spans-label-suffix-len text (& fast))]
-        (if (> fast-len 0)
-          fast-len
-          (let
-            [unswitch : String "__licm_false"]
-            [unswitch-len : i64
-              (compiler-source-spans-label-suffix-len text (& unswitch))]
-            (if (> unswitch-len 0)
-              unswitch-len
-              (compiler-source-spans-label-unroll-suffix-len text))))))))
+        [unswitch : String "__licm_false"]
+        [unswitch-len : i64
+          (compiler-source-spans-label-suffix-len text (& unswitch))]
+        (if (> unswitch-len 0)
+          unswitch-len
+          (compiler-source-spans-label-unroll-suffix-len text))))))
 
 (define (compiler-source-spans-lookup-bounds-with-fuel
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]
@@ -11870,11 +12144,9 @@
                   (& (array-ref instructions.slots index))]
                 (set!
                   out
-                  (compiler-source-spans-insert-instr-entry-located
+                  (compiler-source-spans-append-instr-entry
                     out
-                    (compiler-source-spans-instr-entry-key entry)
-                    entry.path-id
-                    (clone-ast-source-span (& entry.span))))))
+                    (clone-compiler-source-spans-instr-entry entry)))))
             (set!
               out
               (match out
@@ -13667,7 +13939,7 @@
 (define (compiler-ir-instr-terminator? [instr : (& instr CompilerIrInstr)]) : bool
   (match instr
     [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       true]
     [(Call _ _ _ ty) (ir-type-never? ty)]
@@ -13833,7 +14105,7 @@
           (and
             (compiler-ir-cold-target-is-cold? t label-idx cold)
             (compiler-ir-cold-target-is-cold? f label-idx cold))]
-        [(Switch _ _ cases default-label)
+        [(Switch _ _ cases default-label _)
           (and
             (compiler-ir-cold-target-is-cold? default-label label-idx cold)
             (compiler-ir-cold-switch-cases-all-cold? cases label-idx cold))]

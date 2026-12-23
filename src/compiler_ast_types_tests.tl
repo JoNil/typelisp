@@ -2428,3 +2428,84 @@
     (unless
       (compiler-ast-type-pool-flags-and-scalar-cache-ok?)
       (io.panic "ast type pool flags or scalar cache invariant failed"))))
+
+;; A node with two parents gets a copy for the second (#12788). `sum` is
+;; rewritten where it lies, and with a session's floor above it restored.
+(define (compiler-ast-one-parent-per-node-ok?) : bool
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [leaf : i64 (ast.ast-node-pool-context-expr-push pools (Var 7))]
+    [shared : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Spanned leaf (ast.ast-source-span 3 4 3 9)))]
+    [sum : i64
+      (ast.ast-node-pool-context-expr-push pools (Binary (Add) shared shared))]
+    [single : i64
+      (ast.ast-node-pool-context-expr-push pools (Binary (Add) sum leaf))]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    [_decls : unit
+      (for [_ (iterator.range 0 2)]
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (Test
+            1
+            single
+            (ast.ast-test-metadata-new (ast.AstTestIgnoreReason.No) false 0 "")
+            (ast.ast-source-span 1 1 1 1))))]
+    [program : ast.AstProgram (ast.ast-program decls)]
+    [shared? : bool (not (compiler-ast-ids-occur-once? pools (& program)))]
+    [_floor : unit
+      (ast.ast-node-protected-floor-set!
+        (ast.ast-node-pool-context-expr-len pools))]
+    [refused : i64 (ast.ast-program-unshare! pools (&mut program))]
+    [once? : bool (compiler-ast-ids-occur-once? pools (& program))]
+    (ast.ast-node-protected-restore!)
+    (ast.ast-node-protected-floor-set! 0)
+    (and
+      shared?
+      (< refused 0)
+      once?
+      (match (ast.ast-node-pool-context-expr-get pools sum)
+        [(Binary _ left right) (and (= left shared) (= right shared))]
+        [_ false]))))
+
+;; Whether no node under the two tests of `program` occurs twice, and every span
+;; is the one the shared node had.
+(define (compiler-ast-ids-occur-once?
+  [pools : ast.AstNodePoolContext]
+  [program : (& ast.AstProgram)]) : bool
+  (let
+    [ids : ast.AstExprList (ast.ast-expr-list-new)]
+    [at : i64 0]
+    [ok? : bool true]
+    (match program
+      [(Program decls)
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (match (ast.ast-decl-list-ref-borrowed decls index)
+            [(Test _ body _ _) (ast.ast-expr-list-push (&mut ids) body)]
+            [_ (set! ok? false)]))])
+    (while (< at ids.len)
+      (let
+        [id : i64 (ast.ast-expr-list-get (& ids) at -1)]
+        [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools id)]
+        (for [before (iterator.range 0 at)]
+          (when
+            (= (ast.ast-expr-list-get (& ids) before -1) id)
+            (set! ok? false)))
+        (match (& node)
+          [(Spanned _ span)
+            (unless (= (ast.ast-source-span-start-col span) 4) (set! ok? false))]
+          [_ unit])
+        (ast.ast-expr-ref-child-ids-into! (& node) (&mut ids)))
+      (+= at 1))
+    (and ok? (= ids.len 14))))
+
+(cfg
+  test
+  (test
+    compiler-ast-one-parent-per-node
+    (unless
+      (compiler-ast-one-parent-per-node-ok?)
+      (io.panic "an expression node of a checked program has two parents"))))

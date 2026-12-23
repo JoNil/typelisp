@@ -12,15 +12,15 @@ target linux-x86_64 windows-x86_64
 in fn _tl_c40_loop_layout_first_one_from
 after ^[[:space:]]+jge [.]L.*_if_then[.]0$
 next-line ^[.]L.*_if_else[.]1:$
-after ^[[:space:]]+je [.]L.*_if_then[.]3$
-next-line ^[.]L.*_if_else[.]4:$
+after ^[[:space:]]+je [.]L.*_if_then[.]2$
+next-line ^[.]L.*_if_else[.]3:$
 # The sunk exits and bounds stub follow the rotated loop latch.
 after ^[[:space:]]+(jl|jmp) [.]L
-next-line ^[.]L.*(_if_then[.]0|_bounds_ok[.]2[.]cold):$
-match ^[.]L.*_bounds_ok[.]2[.]cold:$
+next-line ^[.]L.*(_if_then[.]0|_bounds_ok[.]4[.]cold):$
+match ^[.]L.*_bounds_ok[.]4[.]cold:$
 match ^[[:space:]]+[.]tl_abort_row _tl_c40_loop_layout_first_one_from,
-order _if_else.4: || _if_then.0:
-order _if_else.4: || _bounds_ok.2.cold:
+order _if_else.3: || _if_then.0:
+order _if_else.3: || _bounds_ok.4.cold:
 
 # Size-optimized and -O1 builds keep the front end's order: the bound test's
 # return arm still follows it.
