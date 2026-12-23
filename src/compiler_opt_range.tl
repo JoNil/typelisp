@@ -41,6 +41,10 @@
 (define opt-range-max-loop-blocks : i64
   256)
 
+;; How many unique-predecessor edges above a latch refine its phi inputs.
+(define opt-range-back-chain-fuel : i64
+  6)
+
 (defstruct OptRangeVal
   (lo i64)
   (hi i64)
@@ -119,7 +123,14 @@
   (next-var i64)
   ;; Reusable per-function visited marks for `opt-range-collect-loop-blocks`.
   (loop-seen (__tl_dyn-array i32))
-  (loop-epoch i64))
+  (loop-epoch i64)
+  ;; The vars a simulation of the current loop evaluates, in visiting order
+  ;; (`opt-range-collect-need!`), and their marks for `loop-epoch`.
+  (need (__tl_dyn-array i64))
+  (need-len i64)
+  (need-seen (__tl_dyn-array i32))
+  ;; Block ids by RPO number.
+  (rpo-blocks (__tl_dyn-array i32)))
 
 (defstruct OptRangeNonneg
   (:lifetimes g)
@@ -2167,7 +2178,12 @@
   [latch : i64]) : unit
   (when
     (!= latch header-id)
-    (opt-range-apply-entry-chain! st cfg header-id latch 6)))
+    (opt-range-apply-entry-chain!
+      st
+      cfg
+      header-id
+      latch
+      opt-range-back-chain-fuel)))
 
 ;; --- BoundsCheck discharge & recording ---------------------------------------
 ;; Decompose `v` as `(base-var, +k)` with `k >= 0` when `v = add base, k`
@@ -2598,8 +2614,8 @@
       (opt-range-top)
       (opt-range-clamp-to-type (& acc) ty))))
 
-;; Collect natural loop blocks for header `hid` (bounded at
-;; `opt-range-max-loop-blocks`) in RPO order.
+;; Mark the natural loop blocks of header `hid` in `st.loop-seen`. Returns their
+;; count, or 0 above `opt-range-max-loop-blocks`.
 (define (opt-range-collect-loop-blocks
   [st : (&mut OptRangeState)]
   [cfg : (& (OptRangeCfg b c g))]
@@ -2656,99 +2672,260 @@
         (+= wi 1)))
     (if overflow?
       0
-      (begin
-        ;; Shell sort by rpo-num so body blocks are simulated in RPO order.
-        (let
-          [gap : i64 (/ cnt 2)]
-          (while (> gap 0)
-            (for [i (iterator.range gap cnt)]
-              (let
-                [key : i64 (array-ref out-ids i)]
-                [kr : i32 (array-ref cfg.rpo-num key)]
-                [j : i64 (- i gap)]
-                (while (and
-                  (>= j 0)
-                  (> (array-ref cfg.rpo-num (array-ref out-ids j)) kr))
-                  (set! (array-ref out-ids (+ j gap)) (array-ref out-ids j))
-                  (-= j gap))
-                (set! (array-ref out-ids (+ j gap)) key)))
-            (set! gap (/ gap 2))))
-        cnt))))
+      cnt)))
 
-;; Simulate instructions of loop blocks in RPO order (read-only: no IR rewrites).
+;; --- The values a loop simulation evaluates ----------------------------------
+;; A simulation is rolled back, and the solver reads only the header phis'
+;; back-edge inputs from it. So it evaluates `st.need`: those inputs, the
+;; conditions of every edge refined on the way to a needed value or to the
+;; header, and all operands of these. That covers what a refinement reads and
+;; writes: from the condition it only steps to operands of definitions
+;; (`opt-range-refine-cond!`, `opt-range-back-refine!`) and to copied values,
+;; which are operands too. Every other value would be evaluated and dropped.
+(define (opt-range-need-value!
+  [st : (&mut OptRangeState)]
+  [val : (& ir.CompilerIrValue)]) : unit
+  (match val
+    [(Var v)
+      (when
+        (and
+          (>= v 0)
+          (< v st.frame)
+          (!= (cast (array-ref st.need-seen v) : i64) st.loop-epoch))
+        (set! (array-ref st.need-seen v) (cast st.loop-epoch : i32))
+        (let
+          [kind : i64 (opt-rm-kind st v)]
+          ;; Without a kind, or as an address, a definition evaluates to top,
+          ;; which the var already is. The header's own phis are the seeds.
+          (when
+            (and
+              (> kind 0)
+              (!= kind 9)
+              (=
+                (cast (array-ref st.loop-seen (opt-rm-blk st v)) : i64)
+                st.loop-epoch)
+              (not (opt-range-flag? st v 8)))
+            (set! (array-ref st.need st.need-len) v)
+            (+= st.need-len 1))))]
+    [_ unit]))
+
+;; The condition `opt-range-refine-edge!` reads on the edges out of `pred-id`.
+(define (opt-range-need-edge!
+  [st : (&mut OptRangeState)]
+  [cfg : (& (OptRangeCfg b c g))]
+  [pred-id : i64]) : unit
+  (match (& (array-ref cfg.block-dense pred-id))
+    [(Block _ instrs)
+      (let
+        [n : i64 (ir.compiler-ir-instr-seq-count instrs)]
+        (when
+          (> n 0)
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- n 1))
+            [(or (Branch val _ _) (TotalEnumBranch val _ _) (Switch val _ _ _ _)
+                 (TotalEnumSwitch val _ _ _ _))
+              (opt-range-need-value! st (& val))]
+            [_ unit])))]))
+
+;; The inputs `opt-range-eval-phi-inputs` reads for a phi of `bid`, and the
+;; conditions on the edges it refines for them.
+(define (opt-range-need-phi-inputs!
+  [st : (&mut OptRangeState)]
+  [cfg : (& (OptRangeCfg b c g))]
+  [bid : i64]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [only-back? : bool]) : unit
+  (for [i (iterator.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
+    (let
+      [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
+      [pid : i64
+        (ir.compiler-ir-label-id-find
+          cfg.block-id-map
+          cfg.block-labels
+          inp.label)]
+      (when
+        (and
+          (>= pid 0)
+          (array-ref cfg.reachable pid)
+          (or (not only-back?) (opt-range-dominates? cfg bid pid)))
+        (opt-range-need-value! st (& inp.value))
+        (opt-range-need-edge! st cfg pid)
+        (if only-back?
+          (let
+            [cur : i64 pid]
+            [fuel : i64 opt-range-back-chain-fuel]
+            (while (and (> fuel 0) (!= cur bid))
+              (set! cur (opt-range-unique-live-entry-pred st cfg cur))
+              (if (< cur 0)
+                (set! fuel 0)
+                (begin
+                  (opt-range-need-edge! st cfg cur)
+                  (-= fuel 1)))))
+          (let
+            [ps : i64 (opt-r32 cfg.pred-off pid)]
+            (when
+              (= (- (opt-r32 cfg.pred-off (+ pid 1)) ps) 1)
+              (opt-range-need-edge! st cfg (opt-r32 cfg.pred-edges ps)))))))))
+
+;; What evaluating `var` in its block reads: its operands, narrowed by the
+;; block's entry edge. A Word or Load reads only its type and static flags.
+(define (opt-range-need-operands!
+  [st : (&mut OptRangeState)]
+  [cfg : (& (OptRangeCfg b c g))]
+  [hid : i64]
+  [var : i64]) : unit
+  (let
+    [bid : i64 (opt-rm-blk st var)]
+    (match (& (array-ref cfg.block-dense bid))
+      [(Block _ instrs)
+        (match (ir.compiler-ir-instr-seq-borrow instrs (opt-rm-pos st var))
+          [(or (Word _ _ _ _) (Load _ _ _)) (return unit)]
+          [(or (Mov _ src _) (UnOp _ _ src _) (Cast _ src _ _))
+            (opt-range-need-value! st (& src))]
+          [(BinOp _ _ lhs rhs _)
+            (opt-range-need-value! st (& lhs))
+            (opt-range-need-value! st (& rhs))]
+          [(Select payload)
+            (opt-range-need-value! st (& payload.mask))
+            (opt-range-need-value! st (& payload.on-true))
+            (opt-range-need-value! st (& payload.on-false))]
+          [(Phi _ inputs _)
+            ;; An inner loop's phi is taken at its type range.
+            (when (opt-range-block-is-loop-header? cfg bid) (return unit))
+            (opt-range-need-phi-inputs! st cfg bid (& inputs) false)]
+          [_ unit])])
+    (when
+      (!= bid hid)
+      (let
+        [pid : i64 (opt-range-unique-live-entry-pred st cfg bid)]
+        (when (>= pid 0) (opt-range-need-edge! st cfg pid))))))
+
+;; Collect `st.need` for the loop `opt-range-collect-loop-blocks` marked last, in
+;; the order a simulation visits it: blocks in RPO, then by position.
+(define (opt-range-collect-need!
+  [st : (&mut OptRangeState)]
+  [cfg : (& (OptRangeCfg b c g))]
+  [hid : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [phi-cnt : i64]) : unit
+  (when
+    (< (array-length st.need) st.frame)
+    (set! st.need-seen (__tl_make-array i32 st.frame))
+    (set!
+      st.need
+      (unsafe
+        (__tl_make-array-uninit i64 st.frame)))
+    (set! st.rpo-blocks (__tl_make-array i32 st.block-count))
+    (for [bid (iterator.range 0 st.block-count)]
+      (when
+        (array-ref cfg.reachable bid)
+        (set!
+          (array-ref st.rpo-blocks (opt-r32 cfg.rpo-num bid))
+          (cast bid : i32)))))
+  (set! st.need-len 0)
+  (for [pi (iterator.range 0 phi-cnt)]
+    (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+      [(Phi _ inputs _) (opt-range-need-phi-inputs! st cfg hid (& inputs) true)]
+      [_ unit]))
+  (let
+    [next : i64 0]
+    (while (< next st.need-len)
+      (opt-range-need-operands! st cfg hid (array-ref st.need next))
+      (+= next 1)))
+  ;; Sort by block RPO and position, then read the vars back.
+  (for [i (iterator.range 0 st.need-len)]
+    (let
+      [var : i64 (array-ref st.need i)]
+      (set!
+        (array-ref st.need i)
+        (+
+          (shl (opt-r32 cfg.rpo-num (opt-rm-blk st var)) 32)
+          (opt-rm-pos st var)))))
+  (let
+    [gap : i64 (/ st.need-len 2)]
+    (while (> gap 0)
+      (for [i (iterator.range gap st.need-len)]
+        (let
+          [key : i64 (array-ref st.need i)]
+          [j : i64 (- i gap)]
+          (while (and (>= j 0) (> (array-ref st.need j) key))
+            (set! (array-ref st.need (+ j gap)) (array-ref st.need j))
+            (-= j gap))
+          (set! (array-ref st.need (+ j gap)) key)))
+      (set! gap (/ gap 2))))
+  (for [i (iterator.range 0 st.need-len)]
+    (let
+      [key : i64 (array-ref st.need i)]
+      (match (&
+        (array-ref cfg.block-dense (opt-r32 st.rpo-blocks (shr key 32))))
+        [(Block _ body)
+          (set!
+            (array-ref st.need i)
+            (ir.compiler-ir-instr-dst
+              (ir.compiler-ir-instr-seq-borrow body (bit-and key 4294967295))))]))))
+
+;; Simulate the needed values of the loop at `hid` (read-only: no IR rewrites).
 ;; Edge refinements applied upon entering a body block `bid != hid` are rolled
 ;; back immediately after simulating `bid`, while SSA definitions produced by
 ;; `bid` stay live for downstream blocks until the caller rolls back the phase.
 (define (opt-range-sim-loop-blocks!
   [st : (&mut st OptRangeState)]
   [cfg : (& (OptRangeCfg b c g))]
-  [hid : i64]
-  [loop-ids : (& (__tl_dyn-array i64))]
-  [loop-cnt : i64]) : unit
-  (for [li (iterator.range 0 loop-cnt)]
-    (let
-      [bid : i64 (array-ref loop-ids li)]
-      [edge-mark : i64 st.trail-len]
-      [rmark : i64 st.rel-len]
-      [inner-header? : bool
-        (and (!= bid hid) (opt-range-block-is-loop-header? cfg bid))]
-      (when
-        (!= bid hid)
-        (let
-          [pid : i64 (opt-range-unique-live-entry-pred st cfg bid)]
-          (when (>= pid 0) (opt-range-refine-edge! st cfg pid bid))))
+  [hid : i64]) : unit
+  (let
+    [next : i64 0]
+    (while (< next st.need-len)
       (let
-        [post-edge-mark : i64 st.trail-len]
-        (match (& (array-ref cfg.block-dense bid))
-          [(Block _ instrs)
-            (let
-              [n : i64 (ir.compiler-ir-instr-seq-count instrs)]
-              (for [pos (iterator.range 0 n)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs pos)
-                  [(Phi dst inputs ty)
-                    (when
-                      (!= bid hid)
-                      (let
-                        [r : OptRangeVal
-                          (if inner-header?
-                            (opt-range-range-for-type (& ty))
-                            (opt-range-eval-phi-inputs
-                              st
-                              cfg
-                              bid
-                              (& inputs)
-                              (& ty)
-                              false
-                              false))]
-                        (opt-range-var-set! st dst (& r))))]
-                  [_
-                    (let
-                      [dst : i64
-                        (ir.compiler-ir-instr-dst
-                          (ir.compiler-ir-instr-seq-borrow instrs pos))]
-                      (when
-                        (>= dst 0)
-                        (let
-                          [r : OptRangeVal
-                            (opt-range-eval-instr
-                              st
-                              cfg
-                              (ir.compiler-ir-instr-seq-borrow instrs pos))]
-                          (opt-range-var-set! st dst (& r)))))])))])
-        ;; Undo edge refinements [edge-mark .. post-edge-mark) so facts from
-        ;; branch arms never leak into sibling or post-merge blocks in RPO.
+        [bid : i64 (opt-rm-blk st (array-ref st.need next))]
+        [edge-mark : i64 st.trail-len]
+        [rmark : i64 st.rel-len]
+        [inner-header? : bool
+          (and (!= bid hid) (opt-range-block-is-loop-header? cfg bid))]
         (when
           (!= bid hid)
           (let
-            [ti : i64 (- post-edge-mark 1)]
-            (while (>= ti edge-mark)
-              (let
-                [te : (& st OptRangeTrailEntry) (& (array-ref st.trail ti))]
-                (when
-                  (!= (opt-rm-blk st te.var) bid)
-                  (set! (array-ref st.vals te.var) (opt-range-trail-value te))))
-              (-= ti 1)))
-          (set! st.rel-len rmark))))))
+            [pid : i64 (opt-range-unique-live-entry-pred st cfg bid)]
+            (when (>= pid 0) (opt-range-refine-edge! st cfg pid bid))))
+        (let
+          [post-edge-mark : i64 st.trail-len]
+          (match (& (array-ref cfg.block-dense bid))
+            [(Block _ instrs)
+              (while (and
+                (< next st.need-len)
+                (= (opt-rm-blk st (array-ref st.need next)) bid))
+                (let
+                  [dst : i64 (array-ref st.need next)]
+                  [instr
+                    (ir.compiler-ir-instr-seq-borrow instrs (opt-rm-pos st dst))]
+                  [r : OptRangeVal
+                    (match instr
+                      [(Phi _ inputs ty)
+                        (if inner-header?
+                          (opt-range-range-for-type (& ty))
+                          (opt-range-eval-phi-inputs
+                            st
+                            cfg
+                            bid
+                            (& inputs)
+                            (& ty)
+                            false
+                            false))]
+                      [_ (opt-range-eval-instr st cfg instr)])]
+                  (opt-range-var-set! st dst (& r)))
+                (+= next 1))])
+          ;; Undo edge refinements [edge-mark .. post-edge-mark) so facts from
+          ;; branch arms never leak into sibling or post-merge blocks in RPO.
+          (when
+            (!= bid hid)
+            (let
+              [ti : i64 (- post-edge-mark 1)]
+              (while (>= ti edge-mark)
+                (let
+                  [te : (& st OptRangeTrailEntry) (& (array-ref st.trail ti))]
+                  (when
+                    (!= (opt-rm-blk st te.var) bid)
+                    (set! (array-ref st.vals te.var) (opt-range-trail-value te))))
+                (-= ti 1)))
+            (set! st.rel-len rmark)))))))
 
 ;; Query the upper bound enforced on a positive linear IV's backedge input
 ;; by the backedge branch guard (e.g. `cmp_lt next_i, ngroup` where `ngroup`
@@ -2881,8 +3058,6 @@
   [phi-cnt : i64]
   [phi-dsts : (& (__tl_dyn-array i64))]
   [seed-vals : (& (__tl_dyn-array OptRangeVal))]
-  [loop-ids : (& (__tl_dyn-array i64))]
-  [loop-cnt : i64]
   [out-back : (&mut (__tl_dyn-array OptRangeVal))]) : unit
   (let
     [mark : i64 st.trail-len]
@@ -2892,7 +3067,7 @@
         st
         (array-ref phi-dsts pi)
         (& (array-ref seed-vals pi))))
-    (opt-range-sim-loop-blocks! st cfg hid loop-ids loop-cnt)
+    (opt-range-sim-loop-blocks! st cfg hid)
     (for [pi (iterator.range 0 phi-cnt)]
       (match (ir.compiler-ir-instr-seq-borrow instrs pi)
         [(Phi _ inputs ty)
@@ -3078,6 +3253,7 @@
                       true
                       false))]
                 [_ unit]))
+            (opt-range-collect-need! st cfg hid instrs phi-cnt)
             ;; Phase 1: simulate with entry seeds to get 1st backedge values.
             (opt-range-sim-backedges!
               st
@@ -3087,8 +3263,6 @@
               phi-cnt
               (& phi-dsts)
               (& entry-vals)
-              (& loop-ids)
-              loop-cnt
               (&mut back-vals))
             (for [pi (iterator.range 0 phi-cnt)]
               (set!
@@ -3105,8 +3279,6 @@
               phi-cnt
               (& phi-dsts)
               (& step1-vals)
-              (& loop-ids)
-              loop-cnt
               (&mut back-vals))
             (for [pi (iterator.range 0 phi-cnt)]
               (let
@@ -3231,8 +3403,6 @@
                   phi-cnt
                   (& phi-dsts)
                   (& cand-vals)
-                  (& loop-ids)
-                  loop-cnt
                   (&mut back-vals))
                 (for [pi (iterator.range 0 phi-cnt)]
                   (when
@@ -4098,7 +4268,11 @@
               false
               frame
               (__tl_make-array i32 0)
-              0)]
+              0
+              (__tl_make-array i64 0)
+              0
+              (__tl_make-array i32 0)
+              (__tl_make-array i32 0))]
           (opt-range-prescan! (&mut st) params cfg)
           (opt-range-sort-dom-children! (&mut st) rpo-num)
           (opt-range-dfs! (&mut st) cfg entry-id)
