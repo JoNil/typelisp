@@ -257,10 +257,7 @@
   [text : (& str)]
   [string-id : i64]) : i64
   (unless
-    (and
-      (lex.symbol-text? text)
-      (not (string.is-string-prefix-at text "__tl_for-owned-" 0))
-      (not (string.eq text "__tl_array-take!")))
+    (and (lex.symbol-text? text) (not (lex.private-step? text)))
     (unsafe
       (set!
         (deref (compiler-ctfe-macro-state-ptr state)).unreadable-name

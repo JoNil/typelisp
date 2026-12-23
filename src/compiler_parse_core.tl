@@ -2762,14 +2762,6 @@
 (define (compiler-parse-user-source-cfgs [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (sym_i64_env.sym-i64-bind-id cfgs compiler-parse-user-source-marker-id 1))
 
-;; The steps that trust their caller to take an element once (#12640, #12562).
-(define (compiler-parse-private-step-tag? [tag : i64]) : bool
-  (or
-    (= tag (compiler-parse-tag-expr-array-take))
-    (= tag (compiler-parse-tag-expr-for-owned-state))
-    (= tag (compiler-parse-tag-expr-for-owned-step))
-    (= tag (compiler-parse-tag-expr-for-owned-step-typed))))
-
 ;; The tokens of SRC. A file marked as user source may not write a private step
 ;; in any position: a macro can turn a mere symbol into the form.
 (define (compiler-parse-source-tokens
@@ -2790,13 +2782,13 @@
           (match (& spanned.tok)
             [(Sym name)
               (let
-                [name-id : i64 (ci.intern-id-value name)]
+                [text : String
+                  (compiler-parse-dispatch-name-text
+                    dispatch
+                    (ci.intern-id-value name))]
                 (when
-                  (compiler-parse-private-step-tag?
-                    (compiler-parse-dispatch-tag-id dispatch name-id))
+                  (lexer.private-step? (& text))
                   (let
-                    [text : String
-                      (compiler-parse-dispatch-name-text dispatch name-id)]
                     [line : i64 (cast spanned.line : i64)]
                     [col : i64 (cast spanned.col : i64)]
                     [end-col : i64 (+ col (string.string-length text))]
