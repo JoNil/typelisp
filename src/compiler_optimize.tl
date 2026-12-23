@@ -13924,6 +13924,397 @@
         [_ (Err "optimizer verify: float_mul_add requires f64 or f32")])]
     [_ (opt-verify-uses uses defs doms block-id pos instr check-dominance?)]))
 
+;; --- operand types ----------------------------------------------------------
+;; An operand's definition must have the lanes and the register class its
+;; instruction states and, for an integer, at least the stated width: the bits
+;; above a value's own width are unspecified. A type code is `lanes * 256 + tag`,
+;; without lanes for a scalar, with an `ast.AstType` tag plus 64 for a register
+;; pair, or a tag below. Tag 0, an i64, is also an address.
+(define opt-vty-word : i64
+  60)
+(define opt-vty-mask : i64
+  61)
+(define opt-vty-unjudged : i64
+  62)
+
+;; The codes of a function's variables, -1 before the definition is seen, and of
+;; its result. `unjudged` counts operands with no stated or no known type.
+;; Without `--verify-ir` there are no codes and nothing is checked: an ordinary
+;; build runs this verifier too, on functions with unreachable blocks
+;; (`opt-verify-gate`), and its output must not depend on a check.
+(defstruct OptOperandTypes
+  (codes (__tl_dyn-array i64))
+  (bases i64)
+  (result i64)
+  (unjudged i64)
+  (vectors? bool))
+
+;; What a tag means to a register: the width of an integer, handle or address,
+;; else -1 f64, -2 f32, -3 bool, -4 a pair, -5 a lane mask, -6 an aggregate and
+;; -7 a word of a pair. An aggregate in one register fills all 64 bits (one of
+;; floats is typed f64); its type alone does not tell that from a pair.
+(define (opt-vty-kind [code : i64]) : i64
+  (match (bit-and code 255)
+    [(or 1 5) 32]
+    [(or 2 6) 16]
+    [(or 3 7 11) 8]
+    [8 -1]
+    [9 -2]
+    [10 -3]
+    [(or 20 21 27 28 29 30) -6]
+    [60 -7]
+    [61 -5]
+    [tag
+      (if (>= tag 64)
+        -4
+        64)]))
+
+;; Whether a value defined as `defined` may stand where `stated` is read. All
+;; lane vectors share one register bank, so only their lane width counts.
+(define (opt-vty-agrees? [stated : i64] [defined : i64]) : bool
+  (let
+    [ks : i64 (opt-vty-kind stated)]
+    [kd : i64 (opt-vty-kind defined)]
+    (cond
+      [(!= (shr stated 8) (shr defined 8)) false]
+      [(= ks kd) true]
+      ;; An f64 lane stands for a 64-bit integer lane, an f32 lane for a 32-bit one.
+      [(>= stated 256)
+        (or
+          (and (= ks -1) (= kd 64))
+          (and (= ks 64) (= kd -1))
+          (and (= ks -2) (= kd 32))
+          (and (= ks 32) (= kd -2)))]
+      [(> ks 0) (or (> kd ks) (= kd -6))]
+      [(= ks -4) (= kd -6)]
+      [(= ks -6) (or (= kd -4) (= kd 64))]
+      [else (and (= ks -7) (or (= kd 64) (= kd -1) (= kd -6)))])))
+
+(define (opt-vty-name [code : i64]) : String
+  (let
+    [kind : i64 (opt-vty-kind code)]
+    [names : (Array String 7)
+      (array "word" "aggregate" "mask" "pair" "bool" "f32" "f64")]
+    (str_cat.str-cat
+      (string.int->string
+        (if (< code 256)
+          1
+          (shr code 8)))
+      " x "
+      (if (> kind 0)
+        (str_cat.str-cat "i" (string.int->string kind))
+        (string.copy (& (array-ref names (+ kind 7))))))))
+
+(define (opt-vty-of [bases : i64] [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(or (Region _ inner) (Invalidate _ inner))
+      (opt-vty-of bases (& (ast.ast-type-segment-bases-get bases inner)))]
+    [_
+      (+
+        (cast (ir.ir-type-tag (ir.ir-type-pack-ref ty)) : i64)
+        (if (opt-verify-fixed-group-type? bases ty)
+          64
+          0))]))
+
+;; The packed form without unpacking a scalar.
+(define (opt-vty-packed [bases : i64] [ty : ir.CompilerIrType]) : i64
+  (let
+    [tag : i64 (cast (ir.ir-type-tag ty) : i64)]
+    (if (<= tag 11)
+      tag
+      (opt-vty-of bases (& (ir-ty ty))))))
+
+;; `lanes` of the scalar `tag`; lanes of bool are a mask.
+(define (opt-vty-lanes [lanes : i64] [tag : i64]) : i64
+  (cond
+    [(> lanes 1)
+      (+
+        (* lanes 256)
+        (if (= tag 10)
+          opt-vty-mask
+          tag))]
+    [(= tag opt-vty-mask) 10]
+    [else tag]))
+
+;; The type `instr` names for the lanes it reads, or for its scalar result.
+(define (opt-vty-own [bases : i64] [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(or (LaneId _ lanes ty) (Splat _ _ lanes ty))
+      (opt-vty-lanes lanes (opt-vty-of bases ty))]
+    [(or (VectorLoad _ _ _ lanes ty) (VectorReduce _ _ _ lanes ty))
+      (opt-vty-lanes lanes (opt-vty-packed bases ty))]
+    [(VectorBinOp p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(VectorUnOp p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(VectorPrefix p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(VectorCompare p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(VectorShuffle p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(VectorStore p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(PredicatedStore p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(PredicatedLoad p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(GatherLoad p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(Select p) (opt-vty-lanes p.lanes (opt-vty-of bases (& p.ty)))]
+    [(or (MaskBinOp _ _ _ _ lanes) (MaskNot _ _ lanes) (MaskReduce _ _ _ lanes)
+         (TailMask _ _ _ lanes))
+      (opt-vty-lanes lanes opt-vty-mask)]
+    [(SpmdCall p) (opt-vty-lanes p.lanes opt-vty-mask)]
+    [_
+      (match (ir.compiler-ir-instr-dst-type-borrowed instr)
+        [(Some ty) (opt-vty-of bases (& ty))]
+        [(No) opt-vty-unjudged])]))
+
+;; A copy holds the lanes its source does; its type `ty` names one of them.
+(define (opt-vty-copy
+  [types : (& OptOperandTypes)]
+  [src : (& ir.CompilerIrValue)]
+  [ty : i64]) : i64
+  (match src
+    ;; The use check, which comes later, reports a variable out of the frame.
+    [(Var var)
+      (let
+        [code : i64
+          (if (< var (array-length types.codes))
+            (array-ref types.codes var)
+            ty)]
+        (cond
+          [(= code opt-vty-unjudged) code]
+          [(< code 256) ty]
+          [(= (opt-vty-kind code) -5) code]
+          [else (opt-vty-lanes (shr code 8) ty)]))]
+    [_ ty]))
+
+;; The code of the value `instr` defines.
+(define (opt-vty-def
+  [types : (& OptOperandTypes)]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _))
+      0]
+    [(Mov _ src ty) (opt-vty-copy types src (opt-vty-of types.bases ty))]
+    [(Phi _ inputs ty)
+      (let
+        [code : i64 (opt-vty-of types.bases ty)]
+        (for [index (iterator.range 0 (cast inputs.len : i64))]
+          (match (ir.compiler-ir-phi-input-seq-borrow inputs index)
+            [(ir.CompilerIrPhiInput value _)
+              (when (< code 256) (set! code (opt-vty-copy types value code)))]))
+        code)]
+    ;; A pack makes a pair whatever its nominal type.
+    [(Pack _ _ ty) (bit-or (opt-vty-of types.bases ty) 64)]
+    [(VectorCompare p) (opt-vty-lanes p.lanes opt-vty-mask)]
+    [(VectorReduce _ _ _ _ ty) (opt-vty-packed types.bases ty)]
+    [(MaskReduce _ _ _ _) 10]
+    [(SpmdCall _) opt-vty-unjudged]
+    [_ (opt-vty-own types.bases instr)]))
+
+;; Final IR may define a variable twice: the narrower definition stands, and a
+;; copy of another class into it is then a violation at that copy.
+(define (opt-vty-define!
+  [types : (&mut OptOperandTypes)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (let
+    [dst : i64 (ir.compiler-ir-instr-dst instr)]
+    (when
+      (>= dst 0)
+      (let
+        [old : i64 (array-ref types.codes dst)]
+        [code : i64 (opt-vty-def (& (deref types)) instr)]
+        (when
+          (or
+            (< old 0)
+            (and (< old 256) (>= code 256))
+            (and (opt-vty-agrees? code old) (not (opt-vty-agrees? old code))))
+          (set! (array-ref types.codes dst) code)
+          (when (>= code 256) (set! types.vectors? true)))))))
+
+(define (opt-operand-types-build
+  [bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : OptOperandTypes
+  (match func
+    [(Function _ params ret-ty vars blocks abi _)
+      (let
+        ;; A private SPMD helper names its lanes and masks in its ABI alone.
+        [helper? : bool
+          (match abi
+            [(SpmdPrivate _) true]
+            [_ false])]
+        [active? : bool compiler-opt-debug-verify-ir]
+        [types : OptOperandTypes
+          (OptOperandTypes
+            (__tl_make-array
+              i64
+              (if active?
+                vars
+                0))
+            bases
+            (if helper?
+              opt-vty-unjudged
+              (opt-vty-of bases ret-ty))
+            0
+            active?)]
+        (for [var (iterator.range 0 (array-length types.codes))]
+          (set! (array-ref types.codes var) -1))
+        (when
+          active?
+          (for [at (iterator.range 0 params.len)]
+            (match (ir.compiler-ir-param-seq-borrow params at)
+              [(Param _ ty var)
+                (set!
+                  (array-ref types.codes var)
+                  (if helper?
+                    opt-vty-unjudged
+                    (opt-vty-of bases ty)))])))
+        ;; A phi can come before a vector it reads: repeat while one gains lanes.
+        (while types.vectors?
+          (set! types.vectors? false)
+          (opt-blocks-visit blocks opt-vty-define! (&mut types)))
+        types)]))
+
+;; The integer a `bit_and` of `ty` reads through a literal: no bit above the
+;; mask reaches the result, so the narrowest that holds the mask.
+(define (opt-vty-masked [other : (& ir.CompilerIrValue)] [ty : i64]) : i64
+  (match other
+    [(I64 mask)
+      (let
+        [narrow : i64
+          (cond
+            [(or (< mask 0) (> mask 4294967295)) 0]
+            [(> mask 65535) 5]
+            [(> mask 255) 6]
+            [else 7])]
+        (if (< (opt-vty-kind narrow) (opt-vty-kind ty))
+          narrow
+          ty))]
+    [_ ty]))
+
+;; Operand `value` where `stated` is read, against its definition.
+(define (opt-verify-operand-type
+  [types : (&mut OptOperandTypes)]
+  [stated : i64]
+  [value : (& ir.CompilerIrValue)]) : ResultCompilerOptimizeVerify
+  (match value
+    [(Var var)
+      (let
+        [defined : i64 (array-ref types.codes var)]
+        (cond
+          [(or (= stated opt-vty-unjudged) (= defined opt-vty-unjudged))
+            (+= types.unjudged 1)]
+          [(not (or (= stated defined) (opt-vty-agrees? stated defined)))
+            (return
+              (Err
+                (str_cat.str-cat
+                  "optimizer verify: operand %"
+                  (string.int->string var)
+                  " is defined as "
+                  (opt-vty-name defined)
+                  " but read as "
+                  (opt-vty-name stated))))]
+          [else unit]))]
+    [_ unit])
+  (Ok))
+
+;; What an instruction that `opt-verify-instr-types` does not list states for an
+;; operand in `role`.
+(define (opt-vty-stated
+  [types : (& OptOperandTypes)]
+  [instr : (& ir.CompilerIrInstr)]
+  [role : ir.CompilerIrOperandRole]) : i64
+  (let
+    [own : i64 (opt-vty-own types.bases instr)]
+    (match role
+      [(Address) 0]
+      [(Mask) (opt-vty-lanes (shr own 8) opt-vty-mask)]
+      [(CallArg) opt-vty-unjudged]
+      [(PhiInput) (array-ref types.codes (ir.compiler-ir-instr-dst instr))]
+      [_
+        (match instr
+          ;; The last word of a struct for C can be narrower, and the type of
+          ;; the pair does not tell its size.
+          [(Pack _ _ ty)
+            (if (opt-verify-fixed-group-type? types.bases ty)
+              opt-vty-word
+              opt-vty-unjudged)]
+          ;; Shuffle selectors have the backend's own lane type.
+          [(or (VectorShuffle _) (SpmdCall _)) opt-vty-unjudged]
+          ;; Apart from their lanes these read an index.
+          [(or (GatherLoad _) (PredicatedLoad _) (VectorStore _)
+               (PredicatedStore _))
+            (match role
+              [(Scalar) 0]
+              [_ own])]
+          [_ own])])))
+
+;; Every variable operand of `instr` against its definition.
+(define (opt-verify-instr-types
+  [types : (&mut OptOperandTypes)]
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [instr : (& ir.CompilerIrInstr)]) : ResultCompilerOptimizeVerify
+  (when (= (array-length types.codes) 0) (return (Ok)))
+  (match instr
+    [(BinOp _ op lhs rhs ty)
+      (let
+        [own : i64 (opt-vty-packed types.bases ty)]
+        [and? : bool
+          (match op
+            [(BitAnd) true]
+            [_ false])]
+        (try
+          (opt-verify-operand-type
+            types
+            (if and?
+              (opt-vty-masked rhs own)
+              own)
+            lhs))
+        (opt-verify-operand-type
+          types
+          (cond
+            [and? (opt-vty-masked lhs own)]
+            [(ir.compiler-ir-binop-shift? op)
+              (opt-vty-of
+                types.bases
+                (& (ir.compiler-ir-binop-shift-count-type op)))]
+            [else own])
+          rhs))]
+    [(Mov dst value _)
+      (opt-verify-operand-type types (array-ref types.codes dst) value)]
+    [(or (Load _ value _) (TotalEnumSwitch value _ _ _ _) (Xgetbv _ value))
+      (opt-verify-operand-type types 0 value)]
+    [(or (Cast _ value ty _) (Bitcast _ value ty _) (Switch value _ _ _ ty))
+      (opt-verify-operand-type types (opt-vty-packed types.bases ty) value)]
+    [(or (Store _ value ty) (UnOp _ _ value ty) (Splat _ value _ ty))
+      (opt-verify-operand-type types (opt-vty-of types.bases ty) value)]
+    [(or (Branch value _ _) (TotalEnumBranch value _ _))
+      (opt-verify-operand-type types 10 value)]
+    [(Word _ value _ _) (opt-verify-operand-type types 64 value)]
+    [(Return (Some value)) (opt-verify-operand-type types types.result value)]
+    ;; An address, an index or a length.
+    [(or (Gep _ a b _) (CopyBytes a b _) (BoundsCheck a b _)
+         (VectorLoad _ a b _ _) (TailMask _ a b _) (CpuId _ a b _))
+      (try (opt-verify-operand-type types 0 a))
+      (opt-verify-operand-type types 0 b)]
+    [(or (StorePtr ptr value ty) (StoreOwned ptr value ty))
+      (try (opt-verify-operand-type types 0 ptr))
+      (opt-verify-operand-type types (opt-vty-of types.bases ty) value)]
+    ;; A call does not carry its parameter types.
+    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
+      (+= types.unjudged (ir.compiler-ir-call-args-count args))
+      (Ok)]
+    [_
+      (set! uses.len 0)
+      (ir.compiler-ir-instr-uses-into! instr uses)
+      (for [index (iterator.range 0 uses.len)]
+        (let
+          [use : ir.CompilerIrUse (array-ref uses.slots index)]
+          (match use.kind
+            [(VarUse)
+              (try
+                (opt-verify-operand-type
+                  types
+                  (opt-vty-stated (& (deref types)) instr use.role)
+                  (& (Var use.id))))]
+            [_ unit])))
+      (Ok)]))
+
 ;; Every use in one block's instruction sequence. `contextual?` names the
 ;; caller that reports a rejection with the block and instruction it came from;
 ;; the final-IR check reads the message alone.
@@ -13932,6 +14323,7 @@
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [proof : (&mut proof (OptSretStorageProof body globals))]
+  [types : (&mut OptOperandTypes)]
   [block-id : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [contextual? : bool]
@@ -13939,7 +14331,7 @@
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-      (match (opt-verify-instr-uses
+      (match (match (opt-verify-instr-uses
         (&mut uses)
         type-segment-bases
         defs
@@ -13949,6 +14341,12 @@
         (+ index 1)
         (ir.compiler-ir-instr-seq-borrow instrs index)
         check-dominance?)
+        [(Ok)
+          (opt-verify-instr-types
+            types
+            (&mut uses)
+            (ir.compiler-ir-instr-seq-borrow instrs index))]
+        [(Err message) (Err message)])
         [(Ok) unit]
         [(Err message)
           (return
@@ -14130,6 +14528,7 @@
   [defs : (& defs OptVerifyDefs)]
   [doms : (& doms OptDomInfo)]
   [proof : (&mut proof (OptSretStorageProof body globals))]
+  [types : (&mut OptOperandTypes)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [block-id : i64]
   [contextual? : bool]
@@ -14147,6 +14546,7 @@
                   defs
                   doms
                   proof
+                  types
                   block-id
                   (& instrs)
                   contextual?
@@ -14156,6 +14556,7 @@
               defs
               doms
               proof
+              types
               rest
               (+ block-id 1)
               contextual?
@@ -14215,11 +14616,16 @@
                 (& empty-globals)
                 (__tl_make-array bool 0)
                 (__tl_make-array i64 0))]
+            [types : OptOperandTypes
+              (opt-operand-types-build
+                (ast.ast-node-pool-reader-type-segment-bases)
+                func)]
             (opt-verify-block-uses
               (ast.ast-node-pool-reader-type-segment-bases)
               defs
               doms
               (&mut proof)
+              (&mut types)
               (ir.compiler-ir-block-list-view blocks)
               0
               false
@@ -14254,6 +14660,8 @@
             globals
             (__tl_make-array bool 0)
             (__tl_make-array i64 0))]
+        [types : OptOperandTypes
+          (opt-operand-types-build type-segment-bases func)]
         [_
           (try
             (opt-verify-block-uses
@@ -14261,6 +14669,7 @@
               defs
               doms
               (&mut proof)
+              (&mut types)
               (ir.compiler-ir-block-list-view blocks)
               0
               true

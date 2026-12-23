@@ -58073,7 +58073,7 @@ done:
     (irt.block
       "header:
            %1 = phi [0, entry], [%2, latch] : i64
-           %3 = lt %1, %0 : bool
+           %3 = lt %1, %0 : i64
            branch %3, body, exit")
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
@@ -59165,7 +59165,7 @@ done:
                jump header
              header:
                %1 = phi [0, entry], [%2, latch] : i64
-               %3 = lt %1, %0 : bool
+               %3 = lt %1, %0 : i64
                branch %3, body, exit
              body:
                %2 = add %1, 1 : i64
@@ -112469,3 +112469,279 @@ return %3"]
     (opt-inline-hot-trial-memo false -1)
     -1
     "no private verdict"))
+
+;; The verdict of the verifier on `func` with `--verify-ir`, which alone checks
+;; operand types.
+(define (opt-operand-type-verdict
+  [func : (& ir.CompilerIrFunction)]
+  [final? : bool]) : String
+  (let
+    [outer
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
+    [verdict : opt.ResultCompilerOptimizeVerify
+      (if final?
+        (opt.opt-verify-final-function func)
+        (opt.opt-verify-function func))]
+    (opt.compiler-opt-debug-leave! outer)
+    (match verdict
+      [(Ok) (string.copy "")]
+      [(Err message) message])))
+
+;; `want` is part of the rejection, or empty when the body is accepted.
+(define (opt-operand-type-expect
+  [params : (& str)]
+  [body : (& str)]
+  [want : (& str)]) : unit
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @t("
+          params
+          ") -> i64 vars 9 {\nentry:\n"
+          body
+          "\n}"))]
+    [got : String (opt-operand-type-verdict (& func) false)]
+    (test.assert-true
+      (if (string.eq want "")
+        (string.eq got "")
+        (string.contains (& got) want))
+      (str_cat.str-cat "`" body "` gave: " (& got)))))
+
+(test
+  operand-types-match-their-definitions
+  ;; integer width
+  (opt-operand-type-expect "p0=%0:i64" "%1 = add %0, 1 : i64
+return 0" "")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = add %0, 1 : i64
+return 0"
+    "operand %0 is defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect "p0=%0:i64" "%1 = add %0, 1 : i32
+return 0" "")
+  ;; register class
+  (opt-operand-type-expect "p0=%0:f64" "%1 = add %0, %0 : f64
+return 0" "")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = add %0, %0 : f64
+return 0"
+    "defined as 1 x i64 but read as 1 x f64")
+  (opt-operand-type-expect
+    "p0=%0:f32"
+    "%1 = add %0, %0 : f64
+return 0"
+    "defined as 1 x f32 but read as 1 x f64")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = select %0, 1, 2 lanes 0 : i64
+return 0"
+    "defined as 1 x i64 but read as 1 x bool")
+  ;; address
+  (opt-operand-type-expect "p0=%0:(Ptr u8)" "%1 = load %0 : u8
+return 0" "")
+  (opt-operand-type-expect
+    "p0=%0:u32"
+    "%1 = load %0 : u8
+return 0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i32"
+    "%2 = gep %0, %1 : u8
+return 0"
+    "operand %1 is defined as 1 x i32")
+  ;; stored value and cast source
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i8"
+    "store_ptr %0, %1 : i8
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i8"
+    "store_ptr %0, %1 : i32
+return 0"
+    "defined as 1 x i8 but read as 1 x i32")
+  (opt-operand-type-expect "p0=%0:i16" "%1 = cast %0 : i16 to i64
+return 0" "")
+  (opt-operand-type-expect
+    "p0=%0:i16"
+    "%1 = cast %0 : i32 to i64
+return 0"
+    "defined as 1 x i16 but read as 1 x i32")
+  ;; shift count
+  (opt-operand-type-expect
+    "p0=%0:i32, p1=%1:i64"
+    "%2 = shl %0, %1 : i32
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:f64"
+    "%2 = shl %0, %1 : i64
+return 0"
+    "operand %1 is defined as 1 x f64")
+  ;; register pair
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i64"
+    "%2 = pack [%0, %1] : String
+%3 = word %2, 0 : i64
+%4 = eq %3, 0 : i64
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i64"
+    "%2 = pack [%0, %1] : String
+%4 = eq %2, 0 : i64
+return 0"
+    "defined as 1 x pair but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:i32"
+    "%2 = pack [%0, %1] : String
+return 0"
+    "operand %1 is defined as 1 x i32 but read as 1 x word")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:u32"
+    "%2 = pack [%0, %1] : (Tuple i64 u32)
+%3 = word %2, 1 : u32
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = word %0, 0 : i64
+return 0"
+    "read as 1 x pair")
+  ;; lanes and masks
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = splat %0 lanes 4 : i64
+%2 = vector_compare_lt %1, %1 lanes 4 : i64
+%3 = mask_and %2, %2 lanes 4
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = splat %0 lanes 4 : i64
+%2 = mask_and %1, %1 lanes 4
+return 0"
+    "defined as 4 x i64 but read as 4 x mask")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = splat %0 lanes 4 : i64
+%2 = add %1, 1 : i64
+return 0"
+    "defined as 4 x i64 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64"
+    "%1 = splat %0 lanes 4 : i64
+%2 = vector_add %1, %1 lanes 8 : i64
+return 0"
+    "defined as 4 x i64 but read as 8 x i64")
+  (opt-operand-type-expect
+    "p0=%0:f64"
+    "%1 = splat %0 lanes 4 : f64
+%2 = vector_reduce_sum %1 lanes 4 : f64
+%3 = add %2, %2 : f64
+return 0"
+    "")
+  ;; a literal mask reads its own bits
+  (opt-operand-type-expect "p0=%0:u8" "%1 = bit_and %0, 255 : u64
+return 0" "")
+  (opt-operand-type-expect
+    "p0=%0:u8"
+    "%1 = bit_and %0, 256 : u64
+return 0"
+    "defined as 1 x i8 but read as 1 x i16")
+  (opt-operand-type-expect
+    "p0=%0:i16"
+    "%1 = bit_and 65535, %0 : u64
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i16"
+    "%1 = bit_and %0, 65536 : u64
+return 0"
+    "defined as 1 x i16 but read as 1 x i32")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = bit_and %0, 4294967295 : u64
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = bit_and %0, 4294967296 : u64
+return 0"
+    "read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "%1 = bit_and %0, -1 : u64
+return 0"
+    "read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:bool"
+    "%1 = bit_and %0, 1 : u64
+return 0"
+    "defined as 1 x bool")
+  (opt-operand-type-expect
+    "p0=%0:u8"
+    "%1 = bit_or %0, 255 : u64
+return 0"
+    "read as 1 x i64")
+  ;; the result and a loop phi that reads a later definition
+  (opt-operand-type-expect
+    "p0=%0:i32"
+    "return %0"
+    "defined as 1 x i32 but read as 1 x i64")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:bool"
+    "%2 = splat %0 lanes 4 : i64
+jump loop
+loop:
+%3 = phi [%2, entry], [%4, loop] : i64
+%4 = vector_add %3, %3 lanes 4 : i64
+branch %1, loop, done
+done:
+return 0"
+    "")
+  (opt-operand-type-expect
+    "p0=%0:i64, p1=%1:bool"
+    "jump loop
+loop:
+%3 = phi [%0, entry], [%4, loop] : i64
+%4 = cast %3 : i64 to i32
+branch %1, loop, done
+done:
+return 0"
+    "operand %4 is defined as 1 x i32 but read as 1 x i64"))
+
+;; Final IR may define a variable twice; a reader gets the narrower one.
+(test
+  operand-types-of-a-variable-defined-twice
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @t(p0=%0:i64, p1=%1:i32, p2=%2:bool) -> i64 vars 5 {
+entry:
+  branch %2, a, b
+a:
+  %3 = mov %0 : i64
+  jump done
+b:
+  %3 = mov %1 : i32
+  jump done
+done:
+  return %3
+}")]
+    (test.assert-true
+      (string.contains
+        (& (opt-operand-type-verdict (& func) true))
+        "operand %3 is defined as 1 x i32 but read as 1 x i64")
+      "a reader sees the narrower of two definitions")
+    ;; An ordinary build runs the same verifier on some functions and must not
+    ;; depend on this check.
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function (& func))))
+      "nothing is checked without --verify-ir")))
