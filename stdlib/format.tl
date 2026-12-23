@@ -485,18 +485,6 @@
 (define (print-sink [write-raw : (-> i64 String i64)]) : PrintSink
   (PrintSink write-raw 0 0 0 256 (make-array u8 256)))
 
-;: Register the sink cell at `address`, which must stay live and in place until
-;: its token is unregistered.
-(unsafe
-  (define (print-sink-open! [address : i64]) : i64
-    (unsafe
-      (set!
-        (deref (int->ptr (cast address : u64) : (MutPtr PrintSink))).data
-        (+ address (comptime (offset-of (type PrintSink) inline))))
-      (format_writer_core.format-writer-register
-        address
-        (format_writer_core.format-writer-key PrintSink)))))
-
 ;: Append to the exclusively leased sink cell at `address`.
 (unsafe
   (define (print-sink-append! [address : i64] [text : (& str)]) : unit
@@ -509,6 +497,11 @@
         (let
           [used : i64 (deref slot).len]
           [required : i64 (+ used count)]
+          (when
+            (= (deref slot).data 0)
+            (set!
+              (deref slot).data
+              (+ address (comptime (offset-of (type PrintSink) inline)))))
           (when
             (> required (deref slot).capacity)
             (let
@@ -4544,7 +4537,10 @@
               : i64))]
         [__tl_format_print_token : i64
           (unsafe
-            (stdlib.format.print-sink-open! __tl_format_print_address))]
+            (stdlib.format_writer_core.format-writer-register
+              __tl_format_print_address
+              (stdlib.format_writer_core.format-writer-key
+                stdlib.format.PrintSink)))]
         [__tl_format_print_formatter
           (stdlib.format.Formatter ,write-raw 0 0 __tl_format_print_token)]
         ,scoped

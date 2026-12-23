@@ -1089,36 +1089,50 @@
 (define (print-check [status : i64]) : unit
   (when (!= status 0) (platform-exit 134)))
 
+;: Sum the lengths of `parts`. Slice patterns need no bounds-abort code.
+(define (parts-length [parts : (& parts (Slice String))]) : i64
+  (match parts
+    [(slice) 0]
+    [(slice part & rest) (+ (string-length part) (parts-length rest))]))
+
+;: Copy `parts` to `buffer` from `offset` on. The buffer must hold all of them.
+(unsafe
+  (define (copy-parts!
+    [parts : (& parts (Slice String))]
+    [buffer : (MutPtr u8)]
+    [offset : i64]) : unit
+    (match parts
+      [(slice) unit]
+      [(slice part & rest)
+        (unsafe
+          (string.str-copy-bytes-into
+            (string-const-ptr part)
+            buffer
+            offset
+            (string-length part))
+          (copy-parts! rest buffer (+ offset (string-length part))))])))
+
 ;: Print the concatenation of `parts` with one write and exit on an error.
 ;:
 ;: The joined bytes live on the stack, or for a long line in a private arena that
 ;: ends with the call, so a loop that prints does not grow the caller's arena.
 (define (write-print-parts [fd : i64] [parts : (& parts (Slice String))]) : unit
   (let
-    [inline : (Array u8 256) (make-array u8 256)]
-    [total : i64 0]
-    (for [part parts]
-      (set! total (+ total (string-length part))))
+    [inline : (Array u8 192) (make-array u8 192)]
+    [total : i64 (parts-length parts)]
     (unsafe
       (let
         [buffer : (MutPtr u8) (ptr-cast (ptr-addr-of inline) : (MutPtr u8))]
         [private : i64 0]
-        [offset : i64 0]
         (when
-          (> total 256)
+          (> total 192)
           (let
             [caller : i64 (format.format-arena-current)]
             (set! private (format.format-arena-make))
             (format.format-arena-set private)
             (set! buffer (string.string-runtime-alloc total))
             (format.format-arena-set caller)))
-        (for [part parts]
-          (string.str-copy-bytes-into
-            (string-const-ptr part)
-            buffer
-            offset
-            (string-length part))
-          (set! offset (+ offset (string-length part))))
+        (copy-parts! parts buffer 0)
         (let
           [text : String (string-from-bytes (ptr-cast buffer : (Ptr u8)) total)]
           [status : i64 (write-print-text fd false (& text))]
@@ -1135,45 +1149,64 @@
           (string-from-bytes (string-const-ptr text) (string-length text)))]
       [parts : (Array String 2) (array view "\n")]
       (write-print-parts fd (& parts)))
-    (begin
-      (write-print-text fd true text)
-      unit)))
+    (print-check (write-print-text fd false text))))
+
+;: Print one scalar's text and an optional LF with one write. Only an f64 can need
+;: more than the stack buffer; its line goes to the arena that holds its text.
+(define (write-print-scalar [fd : i64] [newline? : bool] [text : (& text str)]) : unit
+  (let
+    [line : (Array u8 64) (make-array u8 64)]
+    [count : i64 (string-length text)]
+    [index : i64 0]
+    (unsafe
+      (let
+        [output : (MutPtr u8)
+          (if (< count 64)
+            (ptr-cast (ptr-addr-of line) : (MutPtr u8))
+            (string.string-runtime-alloc (+ count 1)))]
+        (while (< index count)
+          (ptr-write!
+            (ptr-offset output index)
+            (ptr-read (ptr-offset (string-const-ptr text) index)))
+          (set! index (+ index 1)))
+        (when
+          newline?
+          (ptr-write! (ptr-offset output index) (cast 10 : u8))
+          (set! index (+ index 1)))
+        (let
+          [joined : String
+            (string-from-bytes (ptr-cast output : (Ptr u8)) index)]
+          (print-check (write-print-text fd false (& joined))))))))
 
 ;: Format one `i64` value with default Display options and write it.
 (define (write-print-signed [fd : i64] [newline? : bool] [value : i64]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `u64` value with default Display options and write it.
 (define (write-print-unsigned [fd : i64] [newline? : bool] [value : u64]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `f64` value with default Display options and write it.
 (define (write-print-f64 [fd : i64] [newline? : bool] [value : f64]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `f32` value with default Display options and write it.
 (define (write-print-f32 [fd : i64] [newline? : bool] [value : f32]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
-
-;: Format one `bool` value with default Display options and write it.
-(define (write-print-bool [fd : i64] [newline? : bool] [value : bool]) : unit
-  (let
-    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Format one `char` value with default Display options and write it.
 (define (write-print-char [fd : i64] [newline? : bool] [value : char]) : unit
   (let
     [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
-    (write-print-piece fd newline? (& text))))
+    (write-print-scalar fd newline? (& text))))
 
 ;: Write one default-formatted primitive through its typed sink.
 (defmacro (print-default-to-fd
@@ -1208,7 +1241,13 @@
       ["u8" `(stdlib.io.write-print-unsigned ,fd ,newline (cast ,value : u64))]
       ["f64" `(stdlib.io.write-print-f64 ,fd ,newline ,value)]
       ["f32" `(stdlib.io.write-print-f32 ,fd ,newline ,value)]
-      ["bool" `(stdlib.io.write-print-bool ,fd ,newline ,value)]
+      ["bool"
+        `(stdlib.io.write-print-scalar
+          ,fd
+          ,newline
+          (if ,value
+            "true"
+            "false"))]
       ["char" `(stdlib.io.write-print-char ,fd ,newline ,value)]
       ["str" `(stdlib.io.write-print-piece ,fd ,newline ,argument)]
       ["string"
