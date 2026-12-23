@@ -33,7 +33,7 @@ file main.tl
 (import dep)
 (import defs)
 (cfg test (import stdlib.test))
-(define (main) : i64 (dep.total))
+(define (main) : i64 (defs.add (dep.total) 0))
 (test total (test.assert-i64-eq (dep.total) 42 "total"))
 end-file
 file reversed.tl
@@ -58,6 +58,7 @@ frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
 end-file
 
 case inferred-globals-accepted
+sh cd "{{work}}" && cp defs.tl star.tl dep.tl main.tl reversed.tl "{{dir}}/"
 sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
 step check
 run check "{{native-dir}}/main.tl"
@@ -84,7 +85,7 @@ step test
 run test "{{native-dir}}/main.tl"
 exit 0
 step lsp
-sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{dir}}" > "{{dir}}/lsp.in"
+sh sh "{{work}}/lsp-frames.sh" "{{root-uri}}" "{{dir}}" > "{{dir}}/lsp.in"
 run lsp < "{{dir}}/lsp.in"
 stderr empty
 stdout contains "uri":"{{root-uri}}/main.tl","diagnostics":[]
@@ -92,6 +93,7 @@ stdout contains "uri":"{{root-uri}}/dep.tl","diagnostics":[]
 stdout not-contains "code":"E0
 
 case inferred-globals-rejected
+sh cd "{{work}}" && cp defs.tl star.tl dep.tl main.tl reversed.tl "{{dir}}/"
 sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
 sh sed 's/(plus by-name 1)/(plus by-name true)/' "{{dir}}/dep.tl" > "{{dir}}/dep.new" && mv "{{dir}}/dep.new" "{{dir}}/dep.tl"
 step check
@@ -116,11 +118,11 @@ stderr contains error[E0206]
 stderr contains dep.tl:8:33
 step test
 run test "{{native-dir}}/main.tl"
-exit 1
+exit 2
 stderr contains error[E0206]
 stderr contains dep.tl:8:33
 step lsp
-sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{dir}}" > "{{dir}}/lsp.in"
+sh sh "{{work}}/lsp-frames.sh" "{{root-uri}}" "{{dir}}" > "{{dir}}/lsp.in"
 run lsp < "{{dir}}/lsp.in"
 stderr empty
 stdout contains "uri":"{{root-uri}}/dep.tl","diagnostics":[{"range":{"start":{"line":7,"character":32}
@@ -131,7 +133,7 @@ file lib/typelisp.pkg
 (package (name "lib") (version "1") (kind lib))
 end-file
 file lib/src/lib.tl
-(import lib.src.dep)
+(import src.dep as dep)
 (define g (dep.total))
 (define (total) : i64 g)
 (define (add [a : i64] [b : i64]) : i64 (+ a b))
@@ -142,7 +144,7 @@ file app/typelisp.pkg
 (package (name "app") (version "1") (kind bin) (dependencies (lib "../lib")))
 end-file
 file app/src/main.tl
-(import src.side)
+(import src.side as side)
 (define (main) : i64 side.made)
 end-file
 file app/src/side.tl
@@ -152,9 +154,9 @@ file app/src/side.tl
 (define seen (- (t) (+ four 38)))
 (lib.make made seen)
 end-file
-sh sed 's/(import defs/(import lib.src.defs/; s/(import star/(import lib.src.star/' "{{dir}}/dep.tl" > "{{dir}}/lib/src/dep.tl"
-sh sed 's/(import defs/(import lib.src.defs/' "{{dir}}/star.tl" > "{{dir}}/lib/src/star.tl"
-sh cp "{{dir}}/defs.tl" "{{dir}}/lib/src/defs.tl"
+sh sed 's/(import defs/(import src.defs/; s/(import star)/(import src.star as star)/' "{{work}}/dep.tl" > "{{dir}}/lib/src/dep.tl"
+sh sed 's/(import defs/(import src.defs/' "{{work}}/star.tl" > "{{dir}}/lib/src/star.tl"
+sh cp "{{work}}/defs.tl" "{{dir}}/lib/src/defs.tl"
 step cold
 run run --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 42
