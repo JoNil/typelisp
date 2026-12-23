@@ -67,8 +67,8 @@ end-file
 case first-trap-cold-path
 source {{work}}/first_trap_cold.tl
 in fn _tl_first_trap_cold_plain
-count = 3 ^[[:space:]]+jae [.]L[^ ]*__run[.][0-9]+[.]cold$
-count = 2 ^[.]L[^ ]*__run[.][0-9]+[.]cold:$
+count = 3 ^[[:space:]]+jae [.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold$
+count = 2 ^[.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold:$
 not-contains L_tl_bounds_next_
 in fn _tl_first_trap_cold_masked
 count = 3 ^[.]L_tl_bounds_next_[0-9]+:$

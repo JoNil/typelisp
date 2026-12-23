@@ -14413,13 +14413,52 @@ entry:
             (= (ast.ast-source-span-start-col span) 5))]
         [(No) false]))))
 
+;; A record of two checks under the label `lose__run2`, and how many of them the
+;; emitters find after the first KEEP entries.
+(define (compiler-backend-short-record-count [keep : i64]) : i64
+  (let
+    [name : i64 (ci.intern "lose-record")]
+    [label : i64 (ir.compiler-ir-label "lose__run2")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (for [at (iterator.range 0 keep)]
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-earlier
+          spans
+          (ir.compiler-ir-symbol-typed-id name)
+          label
+          (- at 2)
+          (Some
+            (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 at))))))
+    (match (& spans)
+      [(Spans _ entries _ _)
+        (ir.compiler-source-spans-record entries name label).len])))
+
+;; #12658: both emitters ask this about every bounds check. A record that lost
+;; one of its entries stops the compile, like one that is gone.
+(test
+  backend-refuses-a-bounds-record-that-lost-an-entry
+  (for [found (iterator.range 0 4)]
+    (test.assert-true
+      (=
+        (be_scalar.compiler-backend-bounds-record-whole?
+          (ir.compiler-ir-label "lose__run2")
+          (compiler-backend-short-record-count found))
+        (= found 2))
+      "only the two checks the label counts"))
+  (test.assert-true
+    (be_scalar.compiler-backend-bounds-record-whole?
+      (ir.compiler-ir-label "plain")
+      0)
+    "a check that did not move has no record"))
+
 ;; #12658: the backend's renumbering of values keeps every bounds entry and the
 ;; record of a widened check as they are.
 (test
   backend-remap-keeps-the-record-of-a-widened-check
   (let
     [name : i64 (ci.intern "remap-record")]
-    [label : i64 (ir.compiler-ir-label "remap__run")]
+    [label : i64 (ir.compiler-ir-label "remap__run1")]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-earlier
         (ir.compiler-source-spans-insert-instr-entry-located

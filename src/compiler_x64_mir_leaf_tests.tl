@@ -10828,6 +10828,26 @@ good:
         "the same code and record")
       (test.assert-i64-eq b.rows.len 4 "every kept stub has its row"))))
 
+;; The entries of one check are counted alone: those of the next check follow.
+(test
+  mir-earlier-checks-are-counted-per-check
+  (let
+    [earlier : earlier_checks.Vec (earlier_checks.new)]
+    (for [key (array 4 4 8)]
+      (earlier_checks.push-ref!
+        (&mut earlier)
+        (mir_leaf.EarlierCheck (cast key : i64) -1 -1)))
+    (for [row (array 402 801 600)]
+      (let
+        [key : i64 (/ (cast row : i64) 100)]
+        (test.assert-i64-eq
+          (mir_leaf.earlier-count
+            (& earlier)
+            key
+            (mir_leaf.earlier-start (& earlier) key))
+          (% (cast row : i64) 100)
+          "entries of one key")))))
+
 ;; #12450: whatever form enters an emptied stub's block goes to the shared one,
 ;; a `jmp` as well as a `jcc`; the same number elsewhere is no block and stays.
 (test

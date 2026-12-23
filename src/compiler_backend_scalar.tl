@@ -14772,12 +14772,18 @@
             length
             backend-state)))]))
 
-;; bounds_dom marks the success label of a check it moved ahead of earlier ones.
-;; Without its record the abort would name the wrong access, so that is an error.
+;; The success label of a check that bounds_dom moved ahead of earlier ones says
+;; how many checks its record holds. This finds a lost entry, not a wrong one: a
+;; record with the entries out of order or with a wrong distance would pass.
+(define (compiler-backend-bounds-record-whole? [label : i64] [earlier : i64]) : bool
+  (= earlier (compiler_ir_types.compiler-ir-widened-label-count label)))
+
+;; Without its whole record the abort could name the wrong access.
 (define (compiler-backend-check-bounds-record! [label : i64] [earlier : i64]) : unit
-  (when
-    (and (= earlier 0) (compiler_ir_types.compiler-ir-widened-label? label))
-    (io.panic "internal compiler error: a widened bounds check lost its record")))
+  (unless
+    (compiler-backend-bounds-record-whole? label earlier)
+    (io.panic
+      "internal compiler error: a widened bounds check lost part of its record")))
 
 ;; The abort of the check at the active site, with its arguments in place.
 (define (compiler-backend-bounds-abort-call-asm

@@ -15172,7 +15172,10 @@
 ;; One block that checks `idx + offset` for each of OFFSETS under the labels
 ;; c0, c1, ..., widened with the rows of EDITS so far. Answers the labels of the
 ;; checks that are left, then `owner<check@distance` for each new record row.
-(define (opt-bounds-record-blocks [offsets : (& (Slice i64))]) : ir.CompilerIrBlockList
+;; SECOND names the check c1 when an earlier widening left it another label.
+(define (opt-bounds-record-blocks
+  [offsets : (& (Slice i64))]
+  [second : (& str)]) : ir.CompilerIrBlockList
   (let
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 16)]
@@ -15185,7 +15188,9 @@
         (opt-bounds-run-check
           (Var (+ at 4))
           (Var 2)
-          (str_cat.str-cat "c" (string.int->string at)))))
+          (if (= at 1)
+            (string.copy second)
+            (str_cat.str-cat "c" (string.int->string at))))))
     (ir.compiler-ir-instr-builder-push! (&mut builder) (irt.instr "return %1"))
     (ir.compiler-ir-blocks
       (ir.CompilerIrBlock.Block
@@ -15214,10 +15219,11 @@
 
 (define (opt-bounds-record-text
   [edits : (&mut opt.OptCloneSpans)]
-  [offsets : (& (Slice i64))]) : String
+  [offsets : (& (Slice i64))]
+  [second : (& str)]) : String
   (let
     [from : i64 edits.rows.len]
-    [blocks : ir.CompilerIrBlockList (opt-bounds-record-blocks offsets)]
+    [blocks : ir.CompilerIrBlockList (opt-bounds-record-blocks offsets second)]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
     [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
     [next : ir.CompilerIrBlockList
@@ -15250,25 +15256,25 @@
 (define (opt-bounds-record-fresh [offsets : (& (Slice i64))]) : String
   (let
     [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
-    (opt-bounds-record-text (&mut edits) offsets)))
+    (opt-bounds-record-text (&mut edits) offsets "c1")))
 
 (test
   bounds-dom-widened-check-records-the-checks-before-it
   (test.assert-owned-string-eq
     (opt-bounds-record-fresh (& (array 0 1 2 3)))
-    "c0 c3__run | c3__run<c1@-2 c3__run<c2@-1"
+    "c0 c3__run2 | c3__run2<c1@-2 c3__run2<c2@-1"
     "ascending: the first bracket is first anyway and has passed")
   (test.assert-owned-string-eq
     (opt-bounds-record-fresh (& (array 3 2 1 0)))
-    "c0 c3__run | c3__run<c1@2 c3__run<c2@1"
+    "c0 c3__run2 | c3__run2<c1@2 c3__run2<c2@1"
     "descending")
   (test.assert-owned-string-eq
     (opt-bounds-record-fresh (& (array 1 1 3 1 0)))
-    "c2__run c4__run | c4__run<c0@1 c2__run<c0@-2"
+    "c2__run1 c4__run1 | c4__run1<c0@1 c2__run1<c0@-2"
     "each bracket has its own record, with an index once")
   (test.assert-owned-string-eq
     (opt-bounds-record-fresh (& (array 0 5 1073741824)))
-    "c0 c2__run | c2__run<c1@-1073741819"
+    "c0 c2__run1 | c2__run1<c1@-1073741819"
     "the largest literal offset")
   (test.assert-owned-string-eq
     (opt-bounds-record-fresh (& (array 0 1073741824 -1073741824)))
@@ -15281,20 +15287,46 @@
   bounds-dom-second-widening-keeps-the-first-record
   (let
     [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
-    [c1 : i64 (ir.compiler-ir-label "c1")]
-    [old : i64 (ir.compiler-ir-label "old__run")]
+    [copy : i64 (ir.compiler-ir-label "c1__run2__u1")]
+    [old : i64 (ir.compiler-ir-label "old__run2")]
     [e1 : i64 (ir.compiler-ir-label "e1")]
     [e2 : i64 (ir.compiler-ir-label "e2")]
     (for [row
       (array
         (opt.OptCloneSpan.Earlier old e1 -2)
         (opt.OptCloneSpan.Earlier old e2 -1)
-        (opt.OptCloneSpan.Bounds old c1))]
+        (opt.OptCloneSpan.Bounds old copy))]
       (opt_clone_span_vec.push-ref! (&mut edits.rows) row))
     (test.assert-owned-string-eq
-      (opt-bounds-record-text (&mut edits) (& (array 0 3 4 7)))
-      "c0 c3__run | c3__run<e1@-6 c3__run<e2@-5 c3__run<c1@-4 c3__run<c2@-3"
-      "c1 stands for e1, e2 and itself")))
+      (opt-bounds-record-text (&mut edits) (& (array 0 3 4 7)) "c1__run2__u1")
+      "c0 c3__run4 | c3__run4<e1@-6 c3__run4<e2@-5 c3__run4<c1__run2__u1@-4 c3__run4<c2@-3"
+      "the clone stands for e1, e2 and itself")))
+
+;; #12658: a record that lost an entry must not pass for a whole one. The label
+;; says how many entries there were, through clone suffixes and inline prefixes.
+;; A second widening that finds too few keeps the old number, so its own label
+;; never matches and the emitter stops the compile.
+(test
+  bounds-dom-widened-label-counts-the-record
+  (for [row (array "x" "x__u1" "x__running" "__run4")]
+    (test.assert-i64-eq
+      (ir.compiler-ir-widened-label-count (ir.compiler-ir-label (& row)))
+      0
+      (str_cat.str-cat "no record: " row)))
+  (for [row (array "i3.x__run12" "x__run3__run12__u7" "x__run12__bce_fast__u0")]
+    (test.assert-i64-eq
+      (ir.compiler-ir-widened-label-count (ir.compiler-ir-label (& row)))
+      12
+      (str_cat.str-cat "twelve checks: " row)))
+  (let
+    [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
+    (opt_clone_span_vec.push-ref!
+      (&mut edits.rows)
+      (Earlier (ir.compiler-ir-label "c1__run2") (ir.compiler-ir-label "e2") -1))
+    (test.assert-owned-string-eq
+      (opt-bounds-record-text (&mut edits) (& (array 0 3 4 7)) "c1__run2")
+      "c0 c3__run4 | c3__run4<e2@-5 c3__run4<c1__run2@-4 c3__run4<c2@-3"
+      "three entries, but the label still asks for four")))
 
 (define (opt-bounds-record-span [line : i64]) : ast.AstSourceSpan
   (ast.ast-source-span line 7 line 9))
@@ -15339,8 +15371,8 @@
       [a : i64 (ir.compiler-ir-label "ra")]
       [b : i64 (ir.compiler-ir-label "rb")]
       [c : i64 (ir.compiler-ir-label "rc")]
-      [run : i64 (ir.compiler-ir-label "rc__run")]
-      [copy : i64 (ir.compiler-ir-label "rc__run__u1")]
+      [run : i64 (ir.compiler-ir-label "rc__run2")]
+      [copy : i64 (ir.compiler-ir-label "rc__run2__u1")]
       [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
       [edits : opt.OptCloneSpans (opt.opt-clone-spans-empty)]
       [want : String "3:11@-2 0:0@-1 "]

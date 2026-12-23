@@ -60307,9 +60307,11 @@
   [owner : i64]
   [label : i64]
   [offset : i64]
-  [passed : i64]) : bool
+  [passed : i64]
+  [lost : (&mut i64)]) : bool
   (match (opt-bounds-dom-record-rows edits label from)
     [(Rows lo hi)
+      (+= (deref lost) (- (ir.compiler-ir-widened-label-count label) (- hi lo)))
       (for [at (iterator.range lo hi)]
         (let
           [check : i64 -1]
@@ -60336,6 +60338,10 @@
 ;; at `first`, and return the bracket's success label: a new one if there are
 ;; any. `passed` is the position of the other bracket if it comes first, else
 ;; -1. Returns -1 when the record cannot be kept.
+;;
+;; The label counts the entries, and also the ones an earlier record should have
+;; had and has not, so the emitter stops on it. This is no error yet: the
+;; inliner prices bodies whose earlier rounds left no rows, and emits none.
 (define (opt-bounds-dom-record!
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [env : (& env (OptBoundsDomEnv cfg))]
@@ -60346,16 +60352,16 @@
   [passed : i64]) : i64
   (let
     [label : i64 (opt-bounds-dom-check-label instrs pos)]
-    [owner : i64 (ir.compiler-ir-widened-label label)]
+    [lost : i64 0]
     [offset : i64 (opt-bounds-dom-check-offset blocks env instrs pos)]
     ;; A check that had a record keeps one, so its label still tells the truth.
     [skip : i64
-      (if (or (< passed 0) (ir.compiler-ir-widened-label? label))
+      (if (or (< passed 0) (> (ir.compiler-ir-widened-label-count label) 0))
         -9223372036854775808
         (- (opt-bounds-dom-check-offset blocks env instrs passed) offset))]
     [mark : i64 edits.rows.len]
     [_widened : unit
-      (opt_clone_span_vec.push-ref! (&mut edits.rows) (Widened label owner))]
+      (opt_clone_span_vec.push-ref! (&mut edits.rows) (Widened label -1))]
     [from : i64 edits.rows.len]
     [ok? : bool true]
     (for [at (iterator.range first (+ pos 1))]
@@ -60371,17 +60377,32 @@
                 (opt-bounds-dom-record-add-all!
                   edits
                   from
-                  owner
+                  -1
                   check
                   delta
-                  skip)
+                  skip
+                  (&mut lost))
                 (or
                   (= at pos)
                   (= delta skip)
-                  (opt-bounds-dom-record-add! edits from owner check delta)))))]
+                  (opt-bounds-dom-record-add! edits from -1 check delta)))))]
         [_ unit]))
     (cond
-      [(and ok? (> edits.rows.len from)) owner]
+      [(and ok? (> edits.rows.len from))
+        (let
+          [owner : i64
+            (ir.compiler-ir-widened-label
+              label
+              (+ (- edits.rows.len from) lost))]
+          (set! (array-ref edits.rows.slots mark) (Widened label owner))
+          (for [at (iterator.range from edits.rows.len)]
+            (match (array-ref edits.rows.slots at)
+              [(Earlier _ check distance)
+                (set!
+                  (array-ref edits.rows.slots at)
+                  (Earlier owner check distance))]
+              [_ unit]))
+          owner)]
       [else
         (set! edits.rows.len mark)
         (if ok?
@@ -114636,11 +114657,9 @@
             [entry (& (array-ref instructions.slots index))]
             (set!
               out
-              (ir.compiler-source-spans-insert-instr-entry-located
+              (ir.compiler-source-spans-append-instr-entry
                 out
-                (ir.compiler-source-spans-instr-entry-key entry)
-                entry.path-id
-                (ir.clone-ast-source-span (& entry.span))))))])
+                (ir.clone-compiler-source-spans-instr-entry entry)))))])
     out))
 
 (define (opt-inline-multiblock-build-span-site-rewrite-seq

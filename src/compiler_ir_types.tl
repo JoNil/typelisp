@@ -10991,15 +10991,6 @@
         (compiler-source-spans-instr-kind-bounds)
         (cast 0 : i32))]))
 
-(define (compiler-source-spans-instr-entry-key
-  [entry : (& entry CompilerSourceSpansInstrEntry)]) : CompilerSourceSpansInstrKey
-  (cond
-    [(= entry.kind (compiler-source-spans-instr-kind-value))
-      (Value (CompilerIrSymbolId entry.function.value) entry.id)]
-    [(= entry.kind (compiler-source-spans-instr-kind-store))
-      (Store (CompilerIrSymbolId entry.function.value) entry.id)]
-    [else (Bounds (CompilerIrSymbolId entry.function.value) entry.id)]))
-
 (defstruct CompilerSourceSpansInstrEntryList
   (slots (__tl_dyn-array CompilerSourceSpansInstrEntry))
   (len i64)
@@ -11840,18 +11831,37 @@
         (set! out (compiler-source-spans-append-instr-entry out entry))))
     out))
 
-;; The success label of a widened check that has a record ends in this, before
-;; the suffixes of its clones. The stub's emitter holds every such check to its
-;; record, so losing one is an internal error and not a wrong message.
-(define (compiler-ir-widened-label [label : i64]) : i64
+;; The success label of a widened check with a record of `count` checks ends in
+;; `__run<count>`, before the suffixes of its clones. Both emitters compare the
+;; record they find with this count, so losing any part of one is an internal
+;; error and not a wrong message.
+(define (compiler-ir-widened-label [label : i64] [count : i64]) : i64
   (compiler-ir-label
-    (& (str_cat.str-cat (compiler-ir-label-text label) "__run"))))
+    (&
+      (str_cat.str-cat
+        (compiler-ir-label-text label)
+        "__run"
+        (string.int->string count)))))
 
-(define (compiler-ir-widened-label? [label : i64]) : bool
-  (and
-    (>= label 0)
-    (< label compiler-ir-label-count)
-    (string.contains (& (array-ref compiler-ir-label-slots label)) "__run")))
+;; How many checks the record of the check `label` holds: the count its last
+;; widening wrote, or 0.
+(define (compiler-ir-widened-label-count [label : i64]) : i64
+  (when (or (< label 0) (>= label compiler-ir-label-count)) (return 0))
+  (let
+    [text (& (array-ref compiler-ir-label-slots label))]
+    [end : i64 (string.string-length text)]
+    [at : i64 (- end 6)]
+    [count : i64 0]
+    (while (and (> at 0) (not (string.is-string-prefix-at text "__run" at)))
+      (-= at 1))
+    (when (<= at 0) (return 0))
+    (+= at 5)
+    (while (and (< at end) (compiler-source-spans-label-digit-at? text at))
+      (set!
+        count
+        (+ (* count 10) (- (cast (string.string-ref text at) : i64) 48)))
+      (+= at 1))
+    count))
 
 (define (compiler-source-spans-lookup-bounds-location
   [spans : (& CompilerSourceSpans)]

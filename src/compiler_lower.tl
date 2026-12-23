@@ -76962,11 +76962,9 @@
             [e (& (array-ref instructions.slots i))]
             (set!
               out
-              (ir.compiler-source-spans-insert-instr-entry-located
+              (ir.compiler-source-spans-append-instr-entry
                 out
-                (ir.compiler-source-spans-instr-entry-key e)
-                e.path-id
-                (ast.clone-ast-source-span (& e.span))))))
+                (ir.clone-compiler-source-spans-instr-entry e)))))
         (if (and (= facts.decisions.len 0) (= facts.frames.len 0))
           out
           (match out

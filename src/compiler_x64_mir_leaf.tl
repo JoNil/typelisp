@@ -12294,6 +12294,17 @@
     (when (= (array-ref earlier.slots at).key key) (return at)))
   earlier.len)
 
+;; How many entries of `key` stand at `start`.
+(define (earlier-count
+  [earlier : (& earlier_checks.Vec)]
+  [key : i64]
+  [start : i64]) : i64
+  (let
+    [at : i64 start]
+    (while (and (< at earlier.len) (= (array-ref earlier.slots at).key key))
+      (+= at 1))
+    (- at start)))
+
 ;; A widened check failed, with its index in `r1` and its length in `r2`: rerun
 ;; the checks that ran before it in the source, so the first one that fails
 ;; aborts with its own index and position. Each has the same length and this
@@ -12379,7 +12390,7 @@
           [(BoundsCheck _ _ label)
             (bsc.compiler-backend-check-bounds-record!
               label
-              (- ctx.earlier.len earlier))]
+              (earlier-count (& ctx.earlier) key earlier))]
           [_ unit])
         (when
           (or rerun? (>= site 0))

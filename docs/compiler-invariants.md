@@ -1266,7 +1266,8 @@ follows the check through every step that copies or transfers spans, and the
 check's abort path reruns those checks before its own, in typed MIR
 (`emit-earlier-checks!`) and in the text emitter
 (`compiler-backend-bounds-rerun-asm`). The ok-label of such a check contains
-`__run`; emitting its abort without a record is an internal error.
+`__run<count>` with the number of earlier checks; emitting its abort with a
+record of any other length is an internal error.
 
 A copied bounds check derives its unique ok-label from the original check.
 Recognized clone suffixes let span lookup recover the source location without
