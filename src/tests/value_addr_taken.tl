@@ -1,7 +1,6 @@
 ;; Refs #9420 sections 2-6: each pass gates its complete fact region.
 (import compiler_optimize as opt)
 (import compiler_ir_types as ir)
-(import compiler_opt_range as opt_range)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
 (import stdlib.iterator)
@@ -32,6 +31,12 @@
   (test.assert-true
     (opt.opt-verify-ok? (& (opt.opt-verify-function func)))
     "fixture and transformed function verify"))
+
+;; What the final slot leaves: only the final verifier accepts a marked divide.
+(define (finished! [func : (& ir.CompilerIrFunction)]) : unit
+  (test.assert-true
+    (opt.opt-verify-ok? (& (opt.opt-verify-final-function func)))
+    "a function with marked divides verifies"))
 
 ;; Count checked/unchecked division, shift, direct call, or multiplication.
 (define (count-blocks [blocks : (& (Slice ir.CompilerIrBlock))] [kind : i64]) : i64
@@ -81,18 +86,16 @@
       (let
         [_addr-taken : unit
           (opt.opt-function-addr-taken-install! frame (& blocks))]
-        [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
-        (match (opt.opt-range-blocks-with-context
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (&mut ctx)
-          (& params)
-          frame
-          (& (opt.opt-sym-map-empty))
-          0
-          true
-          blocks)
-          [(opt_range.Result next next-frame)
-            (Function name params ret next-frame next abi cold?)]))]))
+        [marked : ir.CompilerIrBlockList
+          (opt.opt-divide-proofs-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            false
+            (& params)
+            frame
+            (& (opt.opt-sym-map-empty))
+            0
+            blocks)]
+        (Function name params ret frame marked abi cold?))]))
 
 (test
   value-gate-divrem
@@ -103,7 +106,9 @@
       (valid! (& func))
       (let
         [out (div-run func)]
-        (valid! (& out))
+        (if (= mode 0)
+          (finished! (& out))
+          (valid! (& out)))
         (test.assert-i64-eq
           (count (& out) 0)
           mode
@@ -420,7 +425,7 @@
         (& (call-memory))
         (& (opt.opt-pure-call-table-empty))
         div)]
-    (valid! (& out))
+    (finished! (& out))
     (test.assert-i64-eq
       (count (& out) 2)
       1
@@ -468,7 +473,7 @@
           (if (= kind 1)
             (opt.opt-const-global-mul-shift-final (& (constants)) func)
             (div-run func))]
-        (valid! (& out))
+        (finished! (& out))
         (test.assert-i64-eq
           (count
             (& out)

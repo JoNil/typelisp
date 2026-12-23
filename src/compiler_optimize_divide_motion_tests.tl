@@ -81,6 +81,17 @@
           [_ false])))
     "a body that runs once may not contain a possible fault"))
 
+(test
+  divide-motion-bounds-pair
+  (opt.opt-function-addr-taken-install!
+    16
+    (& (ir.compiler-ir-block-list-empty)))
+  (test.assert-true
+    (opt-motion-rule-holds?
+      (lambda ([instr : (& ir.CompilerIrInstr)]) : bool
+        (not (opt.opt-bce-mb-pair-barrier? instr))))
+    "bounds checks do not merge across a possible fault"))
+
 ;; Sinking refuses every division: it never pays there.
 (test
   divide-motion-successor-sink
@@ -151,3 +162,133 @@
       (& (opt-motion-licm-text "%5 = div %1, 10 : i64"))
       "entry:\n  %5 = div %1, 10 : i64")
     "a division by a safe literal hoists"))
+
+;; --- the final slot and its checks ------------------------------------------
+;; `head` stands above the guard `b > 0`, `body` below it.
+(define (opt-motion-guarded [name : (& str)] [head : (& str)] [body : (& str)]) : ir.CompilerIrProgram
+  (irt.program
+    (str_cat.str-cat
+      "function @"
+      name
+      "(a=%0:i64, b=%1:i64) -> i64 vars 5 {
+       entry:
+         %4 = mov 0 : i64
+"
+      head
+      "
+         %2 = gt %1, 0 : i64
+         branch %2, body, done
+       body:
+"
+      body
+      "
+         return %3
+       done:
+         return %4
+       dead:
+         return 1
+       }")))
+
+(define (opt-motion-functions [program : ir.CompilerIrProgram]) : ir.CompilerIrFunctionSeq
+  (match program
+    [(Program _ functions _ _) functions]))
+
+;; What the check of the finished marks reports, or "".
+(define (opt-motion-recheck
+  [level : i64]
+  [name : (& str)]
+  [head : (& str)]
+  [body : (& str)]) : String
+  (let
+    [functions (opt-motion-functions (opt-motion-guarded name head body))]
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-verify-divide-marks!
+      (ast.ast-node-pool-reader-type-segment-bases)
+      level
+      (& (opt.opt-sym-map-empty))
+      (& functions))
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      report)))
+
+(test
+  divide-marks-are-proven-again
+  (let
+    [marked "%3 = safe_div %0, %1 : i64"]
+    [want "is a divide marked as proven that the ranges do not prove"]
+    (test.assert-true
+      (string.eq (& (opt-motion-recheck 2 "f" "" marked)) "")
+      "a mark below its guard holds")
+    (test.assert-true
+      (string.eq (& (opt-motion-recheck 2 "f" "" "%3 = div %0, %1 : i64")) "")
+      "a divide without a mark is not asked about")
+    (test.assert-true
+      (string.contains (& (opt-motion-recheck 2 "f" marked "")) want)
+      "a mark above its guard is refused")
+    (test.assert-true
+      (string.contains (& (opt-motion-recheck 1 "f" "" marked)) want)
+      "a level without the final slot has no mark")
+    (test.assert-true
+      (string.eq (& (opt-motion-recheck 2 "f__ipa_pack" marked "")) "")
+      "a clone of argument packing is checked before the packing")))
+
+;; Whether a pass runs hangs on the gate and the commit check, so only the
+;; verifier that asserts knows the rule. The unreachable block makes both ask
+;; the context form.
+(test
+  divide-marks-above-the-final-slot-are-refused
+  (let
+    [functions
+      (opt-motion-functions
+        (opt-motion-guarded "f" "" "%3 = safe_mod %0, %1 : i64"))]
+    [func (ir.compiler-ir-function-seq-borrow (& functions) 0)]
+    [context : opt.OptCfgContext
+      (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (match (opt.opt-verify-function func)
+      [(Ok) (test.assert-true false "the verifier accepts a mark")]
+      [(Err reason)
+        (test.assert-true
+          (string.contains (& reason) "above the final slot")
+          "the verifier names the rule")])
+    (test.assert-true
+      (opt.opt-verify-entry? "test" func (& context))
+      "the gate does not ask")
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (& (opt.opt-function-commit-verify "test" func (& context) false)))
+      "the commit check does not ask")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-final-function func)))
+      "the finished function may hold a mark")))
+
+;; The whole pipeline: `-O2` marks a proven divide and nothing else, `-O1` never.
+(define (opt-motion-optimized [level : i64] [body : (& str)]) : String
+  (match (opt.optimize-program-with-spans-and-level
+    (& (opt-motion-guarded "main" "" body))
+    (ir.compiler-source-spans-empty)
+    level)
+    [(opt.CompilerOptimizedProgram.Program program _)
+      (irt.program-text program)]))
+
+(define (opt-motion-final-slot-ok? [op : String]) : bool
+  (let
+    [marked (str_cat.str-cat " = safe_" (& op) " ")]
+    [divide (str_cat.str-cat "%3 = " (& op) " ")]
+    [proven (str_cat.str-cat (& divide) "%0, %1 : i64")]
+    [other (str_cat.str-cat (& divide) "%1, %0 : i64")]
+    [literal (str_cat.str-cat (& divide) "%0, 7 : i64")]
+    (and
+      (string.contains (& (opt-motion-optimized 2 (& proven))) (& marked))
+      ;; -O1 has no final slot.
+      (not (string.contains (& (opt-motion-optimized 1 (& proven))) (& marked)))
+      ;; The guard says nothing about this divisor.
+      (not (string.contains (& (opt-motion-optimized 2 (& other))) (& marked)))
+      ;; A literal needs no mark.
+      (not
+        (string.contains (& (opt-motion-optimized 2 (& literal))) (& marked))))))
+
+(test
+  divide-marks-come-from-the-final-slot
+  (test.assert-true (opt-motion-final-slot-ok? "div") "div")
+  (test.assert-true (opt-motion-final-slot-ok? "mod") "mod"))

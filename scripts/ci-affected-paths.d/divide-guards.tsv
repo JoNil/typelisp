@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/codegen/divide_guards/*	stage2-global-initializers,stage2-regalloc-backend-asm-shape-gates	@corpus	The runtime.d divide-guards cases build and run these at every level.

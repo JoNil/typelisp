@@ -140,7 +140,7 @@
   (pred-off (& c (__tl_dyn-array i32)))
   (pred-edges (& c (__tl_dyn-array i32)))
   (nonneg-globals (OptRangeNonneg g))
-  ;; Only mark proven divides (`opt-range-divide-proofs`), rewrite nothing else.
+  ;; Only mark proven divides (`opt-divide-proofs-final`), rewrite nothing else.
   (divides-only? bool))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
@@ -1520,12 +1520,12 @@
                 [tr : OptRangeVal (opt-range-range-for-type (& ty))]
                 (match (& op)
                   [(or (Add) (Sub) (Mul)) tr]
-                  [(or (Div) (SafeDiv))
+                  [(Div)
                     (let
                       [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
                       [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
                       (opt-range-eval-div (& ca) (& cb) (& ty)))]
-                  [(or (Mod) (SafeMod))
+                  [(Mod)
                     (let
                       [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
                       [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
@@ -1650,7 +1650,7 @@
                     (when
                       (ir.ir-type-i64? ty)
                       (match (& op)
-                        [(or (Div) (SafeDiv))
+                        [(Div)
                           (when
                             (>= rv.lo 1)
                             (match (& lhs)
@@ -2255,7 +2255,7 @@
                       (or
                         (opt-range-is-len-minus-one? st block-dense (& lhs) len)
                         (opt-range-is-len-minus-one? st block-dense (& rhs) len))]
-                    [(BinOp _ (or (Mod) (SafeMod)) lhs rhs ty)
+                    [(BinOp _ (Mod) lhs rhs ty)
                       (and
                         (= len-r.kind opt-range-kind-known)
                         (not (opt-range-value-addr-taken? st idx))
@@ -2404,7 +2404,7 @@
                     (if (and (>= k 1) (>= lo k))
                       rx
                       -1)]
-                  [(or (Div) (SafeDiv))
+                  [(Div)
                     (if (and (>= k 2) (or (>= phi 0) (>= lo 0)))
                       rx
                       -1)]
@@ -3304,7 +3304,7 @@
 ;; --- Block instruction walk & rewrites ---------------------------------------
 (define (opt-range-divmod-op? [op : (& ir.CompilerIrBinOp)]) : bool
   (match op
-    [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+    [(or (Div) (Mod)) true]
     [_ false]))
 
 ;; A branch on a compare defined above the facts the branch's own block has
