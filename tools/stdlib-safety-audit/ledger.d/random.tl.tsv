@@ -203,6 +203,7 @@ decl	function:stdlib.vector.generated.i64/grow	function	stdlib/random.tl	33	1	or
 decl	function:stdlib.vector.generated.i64/into-iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-live-slots	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-live-slots	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-next	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-next	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	function:stdlib.vector.generated.i64/into-view	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-view	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/is-empty?	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	is-empty?	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator-mut	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator-mut	stdlib.vector:stdlib.vector/vector(type_i64)
@@ -369,6 +370,14 @@ operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 operation	function:stdlib.vector.generated.i64/into-next	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:+
+operation	function:stdlib.vector.generated.i64/into-view	surface:-
+operation	function:stdlib.vector.generated.i64/into-view	surface:<
+operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+operation	function:stdlib.vector.generated.i64/into-view	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+operation	function:stdlib.vector.generated.i64/into-view	surface:while
 operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 operation	function:stdlib.vector.generated.i64/last	surface:-
 operation	function:stdlib.vector.generated.i64/map-build-from	surface:+
@@ -1053,6 +1062,14 @@ reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:+
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:-
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:<
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:-
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:<
@@ -1245,6 +1262,7 @@ scc	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i
 scc	function:stdlib.vector.generated.i64/into-iterator	function:stdlib.vector.generated.i64/into-iterator
 scc	function:stdlib.vector.generated.i64/into-live-slots	function:stdlib.vector.generated.i64/into-live-slots
 scc	function:stdlib.vector.generated.i64/into-next	function:stdlib.vector.generated.i64/into-next
+scc	function:stdlib.vector.generated.i64/into-view	function:stdlib.vector.generated.i64/into-view
 scc	function:stdlib.vector.generated.i64/is-empty?	function:stdlib.vector.generated.i64/is-empty?
 scc	function:stdlib.vector.generated.i64/iterator	function:stdlib.vector.generated.i64/iterator
 scc	function:stdlib.vector.generated.i64/iterator-mut	function:stdlib.vector.generated.i64/iterator-mut
@@ -1528,6 +1546,7 @@ decl	function:stdlib.vector.generated.i64/grow	function	stdlib/random.tl	33	1	or
 decl	function:stdlib.vector.generated.i64/into-iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-live-slots	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-live-slots	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/into-next	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-next	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	function:stdlib.vector.generated.i64/into-view	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	into-view	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/is-empty?	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	is-empty?	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.vector.generated.i64/iterator-mut	function	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	iterator-mut	stdlib.vector:stdlib.vector/vector(type_i64)
@@ -1704,6 +1723,14 @@ operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 operation	function:stdlib.vector.generated.i64/into-next	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:+
+operation	function:stdlib.vector.generated.i64/into-view	surface:-
+operation	function:stdlib.vector.generated.i64/into-view	surface:<
+operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+operation	function:stdlib.vector.generated.i64/into-view	surface:if
+operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+operation	function:stdlib.vector.generated.i64/into-view	surface:while
 operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 operation	function:stdlib.vector.generated.i64/last	surface:-
 operation	function:stdlib.vector.generated.i64/map-build-from	surface:+
@@ -2447,6 +2474,14 @@ reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:__tl_array-take!
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/into-next	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:+
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:-
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:<
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:array-ref
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:begin
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:if
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.i64/into-view	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/is-empty?	surface:<=
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:-
 reaches-operation	function:stdlib.vector.generated.i64/last	surface:<
@@ -2644,6 +2679,7 @@ scc	function:stdlib.vector.generated.i64/grow	function:stdlib.vector.generated.i
 scc	function:stdlib.vector.generated.i64/into-iterator	function:stdlib.vector.generated.i64/into-iterator
 scc	function:stdlib.vector.generated.i64/into-live-slots	function:stdlib.vector.generated.i64/into-live-slots
 scc	function:stdlib.vector.generated.i64/into-next	function:stdlib.vector.generated.i64/into-next
+scc	function:stdlib.vector.generated.i64/into-view	function:stdlib.vector.generated.i64/into-view
 scc	function:stdlib.vector.generated.i64/is-empty?	function:stdlib.vector.generated.i64/is-empty?
 scc	function:stdlib.vector.generated.i64/iterator	function:stdlib.vector.generated.i64/iterator
 scc	function:stdlib.vector.generated.i64/iterator-mut	function:stdlib.vector.generated.i64/iterator-mut

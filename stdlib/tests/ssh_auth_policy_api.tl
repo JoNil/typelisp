@@ -979,7 +979,7 @@
       (begin! (&mut s))
       (expect (auth.peer! (&mut s) (auth.Banner "a\rb" "") 3) "resource"))))
 
-(define (main) : i32
+(define (main) : i64
   (transition-table)
   (initial-extension-after-service-request)
   (requests-and-extensions)

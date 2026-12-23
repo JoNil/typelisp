@@ -4645,8 +4645,8 @@
         "compiler-surface-producer")
       cfgs)))
 
-;; Package lowering names declarations by owned `<package>/...` paths and the
-;; entry `main` by none. Report the declaring file as `check` does.
+;; Package lowering names declarations by owned `<package>/...` paths and an
+;; executable's entry `main` by none. Report the declaring file as `check` does.
 (define (build-package-diagnostic-physical-path
   [source : (& test_cli_core.TlTestDiagnosticSource)]
   [path : String])
@@ -5214,7 +5214,8 @@
           (string.copy package-name)
           manifest-dir
           stdlib-roots
-          (string.copy decl-path))]
+          (string.copy decl-path)
+          "")]
       [canonical : String
         (load.compiler-load-canonical-module-id-from-path (& owned))]
       (if (> (string.string-length (& canonical)) 0)
@@ -5418,7 +5419,7 @@
   (match (build_string_i64_map.get
     owned-sources
     (load.compiler-load-canonical-path path))
-    [(LookupFound _) true]
+    [(LookupFound _) (not (load.compiler-load-stdlib-import? path))]
     [(LookupMissing) false]))
 
 ;; Module bodies inherit their enclosing declaration's path index. At the
@@ -8408,6 +8409,7 @@
           (when
             (and
               (build-package-tlci-source-owned? (& owned-sources) (& raw-p))
+              (not (load.compiler-load-stdlib-import? (& owned-p)))
               (> (string.string-length (& owned-p)) 0))
             (let
               [slot : i64
@@ -8489,7 +8491,8 @@
               (string.copy package-name)
               manifest-dir
               stdlib-roots
-              (string.copy entry-path))]
+              (string.copy entry-path)
+              "")]
           [canon : String
             (load.compiler-load-canonical-module-id-from-path (& entry-owned))]
           [mod-name : String
@@ -8623,11 +8626,13 @@
     (:cold) : build_string_i64_map.Map
     (let
       [out : build_string_i64_map.Map (build_string_i64_map.with-capacity 16)]
+      ;; A stdlib path keeps its spelling, which no package source has.
       (for [index (iterator.range 0 (ast.ast-decl-path-list-len owned-paths))]
-        (build_string_i64_map.insert-ref!
-          (&mut out)
-          (ast.ast-decl-path-list-get owned-paths index "")
-          index))
+        (let
+          [owned : String (ast.ast-decl-path-list-get owned-paths index "")]
+          (unless
+            (load.compiler-load-stdlib-import? (& owned))
+            (build_string_i64_map.insert-ref! (&mut out) owned index))))
       out)))
 
 ;; Pin in-bundle import digests (external ones were snapshotted from the load
@@ -9414,7 +9419,8 @@
                   (string.copy (& request.manifest.name))
                   (> (array-length macro-names) 0)
                   (make-array u8 32)
-                  macro-names)]
+                  macro-names
+                  (tli_extract.tli-extract-template-modules (& templates)))]
               [bundle : tli.TliBundle
                 (tli_extract.tli-extract-checked-with-companion
                   ctx
@@ -10329,6 +10335,7 @@
                   (& request.manifest-dir)
                   (& request.resolved.stdlib-bindings)
                   (& request.entry-path)
+                  request.emit-entry
                   (& decls)
                   (& paths))]
               (if is-lib
@@ -12047,6 +12054,11 @@
     (let
       [why : String (native_tools.selection-problem (& tools))]
       (unless (string.eq (& why) "") (events.report-error why) (return 1)))
+    (unless
+      (build-package-kind-lib? (load.clone-compiler-pkg-kind (& manifest.kind)))
+      (tli_cli.tli-sysroot-settle-archive!
+        (&mut graph-options.paths.sysroot)
+        (& resolved.values)))
     ;; The graph holds the root's test-validation view. Production emission,
     ;; catalogs, and link inputs later narrow it to the normal view.
     (match (build-package-resolve-manifest-deps

@@ -118,7 +118,8 @@ instead, for the `bin` that links it; `typelisp metadata` reports that path. Lin
 only a root build's archive into a C program.
 A library archive built as the `build` root also carries the source stdlib code
 it calls (`--no-prebuilt-stdlib`). With the prebuilt stdlib, a C consumer links
-`<sysroot>/lib/<target>/libstdlib.a` after it, as a `bin` does.
+`<sysroot>/lib/<target>/libstdlib.a` after it (`libstdlib-s.a` for `-Os`), as a
+`bin` does.
 
 Package `build`, `run`, `check`, `test`, `lint`, and `doc` accept
 `--profile dev|release`. `--release` is shorthand for `--profile release`.
@@ -178,13 +179,13 @@ Everything the call allocated is then freed when it returns. The limits:
 - A thread that the library itself starts has no C thread-local data. A C
   function called on such a thread must not use `errno` or a `__thread`
   variable; many functions of the C library set `errno`.
-- A library that allocates needs `libstdlib.a` after it on both stdlib routes,
-  because that holds the allocator. Without it the link fails on an undefined
+- A library that allocates needs `libstdlib.a` (`libstdlib-s.a` for `-Os`) after
+  it on both stdlib routes, because that holds the allocator. Without it the link fails on an undefined
   `tl_` symbol.
 - Two libraries built with `--no-prebuilt-stdlib` can fail to link into one
   program, with `multiple definition` of a stdlib function, depending on their
   order ([#12598](https://github.com/JoNil/typelisp/issues/12598)). Build both
-  with the prebuilt stdlib instead, and link `libstdlib.a` once, after them.
+  with the prebuilt stdlib instead, and link the stdlib archive once, after them.
 - A C shared library (`.so`) that contains a library that allocates does not
   link. One that does not allocate links with `-Wl,-Bsymbolic` or
   `-Wl,--exclude-libs,ALL`, and then works when a program links it or opens it

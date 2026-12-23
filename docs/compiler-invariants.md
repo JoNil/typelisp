@@ -1261,7 +1261,7 @@ no pointer into the arena that built it.
 A copied bounds check derives its unique ok-label from the original check.
 Recognized clone suffixes let span lookup recover the source location without
 crossing function ownership. The unsigned-bound entry check uses the same
-copy-0 suffix as unrolling and single-block versioning; its exit check retains
+copy-0 suffix as unrolling; its exit check retains
 the original label, so both abort sites remain distinct and located.
 
 When the unsigned-bound header is also its latch, phi incoming edges are mapped
@@ -1806,8 +1806,8 @@ checked loads and string literals of checked pointer types, frame objects
 group's pair). Copies and phis pass roots through; phis are joined by an
 optimistic fixpoint. Raw pointers, integers, casts, pointer arithmetic and
 joins with a literal arm are never evidence. An enum pointer spans only its tag
-word, because a nullary variant is an 8-byte tag global. Global extents and
-value representations are captured at program entry, before inlining, so the
+word, because the tag decides which payload words the value has. Global extents
+and value representations are captured at program entry, before inlining, so the
 priced and final pipelines see the same roots. A block holding an
 always-failing literal bounds check hoists nothing.
 
@@ -1831,32 +1831,6 @@ and a frame object that of its typed base copy. Global masks are captured with
 the global extents. The `licm-deref` and `licm-payload` optimizer tests,
 `tests/integration/licm_raw_deref.tl` and
 `tests/integration/licm_payload_speculation.tl` guard these rules.
-
-The multi-block bounds-check versioner clones a loop behind one entry guard
-and drops the checks the guard proves. Its derivations read a counter's value
-range `[seed, bound)`. A top-tested loop's counter may be a monotone cursor:
-its latch value merges `j` and `j + 1`, as in a scanner that stops instead of
-stepping. The cursor still lies in that range on every trip the test lets
-through, so it is recovered as an inexact counter. Rules that count latch
-crossings (derived inductions, phis that share the seed) stay off for it. A
-cursor loop versions only when the clone keeps no check and some check reads
-the cursor. Otherwise the loop is offered to the counter-free shape as before;
-a hash probe's `walked` cursor is that case. The
-`bce-version-mb-monotone-cursor` optimizer test and
-`tests/integration/bce_monotone_cursor.tl` cover it.
-
-A binary search can instead supply a bounded midpoint: two header phis
-hold an inclusive interval, the body computes `(lo + hi) / 2` (or an
-arithmetic shift by one), and each end remains unchanged or becomes
-`mid + 1` / `mid - 1`. The entry guard proves nonnegative initial ends,
-ordered entry and a nonwrapping midpoint sum. Both top-tested and rotated
-loops use the existing versioned clone and descriptor-stability checks.
-The midpoint carries only a value range; it cannot authorize unrolling,
-trip-count-based inductions, or hoisted comparisons about a counter limit.
-Guard failure preserves the original checks and diagnostics. The
-`bce-version-binary-interval` test covers proof refusals, and
-`tests/integration/bce_binary_interval.tl` compares searches against a linear
-reference and pins invalid-range and overflow traps at every optimization level.
 
 Dense IR sequences expose `compiler-ir-*-seq-borrow` for read-only consumers.
 It returns a reference into existing slots and checks the physical array bound;
@@ -2205,9 +2179,8 @@ constant fact naming such a var, as destination or source.
   marks over the whole function before filtering candidates (#8913). Standalone
   collectors borrow instructions and keep functions without `addr_of`
   allocation-free; integrated pass walks collect the same marks in place (#9436).
-- BCE versioning and its clone-free hoist and bound tightening, bounds_narrow,
-  unrolling, fill/copy-call recognition and LFTR refuse, at their entry, a
-  loop that reads or writes a TAINTED value: an address-taken local, or a
+- bounds_narrow, unrolling, fill/copy-call recognition and LFTR refuse, at
+  their entry, a loop that reads or writes a TAINTED value: an address-taken local, or a
   value whose definition reads a tainted one, transitively and through phis.
   An `addr_of` result carries no taint, but a load through a tainted pointer
   does. Every fact these transforms use concerns a value the loop reads or one
@@ -2816,9 +2789,9 @@ GNU readelf and LLVM JSON where available. See the [fixture provenance](../tests
 
 ## Performance gates
 
-Generated code is compared with `clang -O2` using paired cases under
+Program output is compared with `clang -O2` using paired cases under
 [`../benchmarks/`](../benchmarks). Compiler and generated-code performance is
-tracked with deterministic executed-instruction baselines under
+gated on deterministic TypeLisp executed-instruction counts, described in
 [`../perf/`](../perf), avoiding wall-clock noise in required CI gates.
 
 Required verification is one gate table,

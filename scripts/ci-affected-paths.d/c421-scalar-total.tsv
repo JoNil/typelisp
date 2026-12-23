@@ -1,0 +1,2 @@
+path	required	advisory	reason
+benchmarks/c421_scalar_c_calls/baseline.c	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	C side of the scalar C call fixture: float literals, variadic floats and narrow integers.

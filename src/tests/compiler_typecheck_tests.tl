@@ -2091,7 +2091,8 @@
           state
           0
           4242
-          (Struct 8 8 publish-fields))]
+          (Struct 8 8 publish-fields)
+          (tc_core.tc-ctfe-pending-alias-none))]
       [ok : bool
         (and
           (> storage 0)
@@ -2180,13 +2181,15 @@
         state-a
         0
         101
-        (Struct 16 8 publish-fields-a))]
+        (Struct 16 8 publish-fields-a)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [_publish-b : unit
       (tc_core.tc-agg-layout-cache-store-for-state!
         state-b
         0
         202
-        (Struct 12 4 publish-fields-b))]
+        (Struct 12 4 publish-fields-b)
+        (tc_core.tc-ctfe-pending-alias-none))]
     [storage-a : i64
       (tc_core.tc-agg-layout-cache-storage-arena-handle-value-for-state state-a)]
     [storage-b : i64
@@ -2237,7 +2240,8 @@
           state-a
           0
           303
-          (Struct 8 8 publish-reused-a))]
+          (Struct 8 8 publish-reused-a)
+          (tc_core.tc-ctfe-pending-alias-none))]
       (tc_core.tc-agg-layout-cache-storage-reset-for-state! state-b)
       (let
         [a-after-b-destroy? : bool
@@ -6857,7 +6861,7 @@
       "(define (main) : unit (foreach ([i : i64 0 8]) (let [x 3000000000] unit)))"
       "typecheck: integer literal 3000000000 does not fit expected type i32")
     (compiler-typecheck-error-ok?
-      "(define (main) : i32 (spmd-reduce sum ([i : i32 0 8]) 3000000000 i))"
+      "(define (main) : i32 (spmd-reduce sum ([i : i64 0 8]) 3000000000 (cast i : i32)))"
       "typecheck: integer literal 3000000000 does not fit expected type i32")
     (compiler-typecheck-ok?
       "(define (borrow-shared [arr : (& a (Array i64 1))]) : i64
@@ -7562,6 +7566,104 @@
     (compiler-typecheck-error-ok?
       "(define (main [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce min ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "typecheck: spmd-reduce min requires an i32 or i64 type")))
+
+;; A rank-1 range over INDEX-TY from START to END: form 0 is `foreach`, 1
+;; `spmd-reduce` and 2 `spmd-scan`. `n` is an i32, `u` a u32 and `w` an i64.
+(define (compiler-typecheck-spmd-range-source
+  [form : i64]
+  [index-ty : (& str)]
+  [start : (& str)]
+  [end : (& str)]) : String
+  (let
+    [range : String (str_cat.str-cat "[i : " index-ty " " start " " end "]")]
+    (str_cat.str-cat
+      "(define (main [n : i32] [u : u32] [w : i64]) : unit "
+      (cond
+        [(= form 0) (str_cat.str-cat "(foreach (" range ") unit)")]
+        [(= form 1)
+          (str_cat.str-cat
+            "(let [_r : i64 (spmd-reduce sum ("
+            range
+            ") w w)] unit)")]
+        [else
+          (str_cat.str-cat "(spmd-scan sum (" range " [p : i64 0]) 1 unit)")])
+      ")")))
+
+;; The index and both bounds of every rank-1 range are i64 (SPEC 5.15).
+(define (compiler-typecheck-spmd-bound-tests-ok?) : bool
+  (let
+    [names : (Array String 3)
+      (array
+        (string.copy "foreach")
+        (string.copy "spmd-reduce")
+        (string.copy "spmd-scan"))]
+    (for [form (iterator.range 0 3)]
+      (let
+        [message : String
+          (str_cat.str-cat
+            "typecheck: "
+            (& (array-ref names form))
+            " index and bounds must have type i64")]
+        [signed : String
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found i32")]
+        [unsigned : String
+          (str_cat.str-cat
+            (& message)
+            "; cast the bound, for example `(cast n : i64)`: expected i64, found u32")]
+        [index-hint : String
+          (str_cat.str-cat
+            (& message)
+            "; use an `i64` index and cast it in the body, for example `(cast i : ")]
+        (unless
+          (and
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "(- n 1)" "9")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "(- n 1)")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "n" "9")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "n")
+              (string.copy (& signed)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "u" "9")
+              (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "u")
+              (string.copy (& unsigned)))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "true")
+              (str_cat.str-cat (& message) ": expected i64, found bool"))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "u8" "0" "9")
+              (str_cat.str-cat (& index-hint) "u8)`"))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "i32" "0" "w")
+              (str_cat.str-cat (& index-hint) "i32)`"))
+            (compiler-typecheck-error-ok?
+              (compiler-typecheck-spmd-range-source form "bool" "0" "9")
+              (string.copy (& message)))
+            (compiler-typecheck-ok?
+              (compiler-typecheck-spmd-range-source form "i64" "0" "9"))
+            (compiler-typecheck-ok?
+              (compiler-typecheck-spmd-range-source
+                form
+                "i64"
+                "-3"
+                "3000000000"))
+            (compiler-typecheck-ok?
+              (compiler-typecheck-spmd-range-source
+                form
+                "i64"
+                "(- w 1)"
+                "(cast n : i64)")))
+          (return false))))
+    true))
 
 ;; spmd-reduce purity rules (SPEC.md 5.15): the per-lane value
 ;; expression accepts pure arithmetic over dynamic-array reads and the varying
@@ -8905,7 +9007,8 @@
 (define (compiler-typecheck-reflection-tests-ok?) : bool
   (and
     (compiler-typecheck-ok?
-      "(defstruct Point (x i64) (flag bool))
+      "(import stdlib.string)
+(defstruct Point (x i64) (flag bool))
 (defenum Maybe (None) (Some String))
 (define (field-count-helper [comptime T : type]) : i64
   (comptime (struct-field-count (type T))))
@@ -10628,6 +10731,9 @@
   (if (compiler-typecheck-spmd-reduce-op-tests-ok?)
     unit
     (io.panic "typecheck: spmd-reduce operator/type tests failed"))
+  (if (compiler-typecheck-spmd-bound-tests-ok?)
+    unit
+    (io.panic "typecheck: spmd range bound tests failed"))
   (if (compiler-typecheck-spmd-reduce-purity-tests-ok?)
     unit
     (io.panic "typecheck: spmd-reduce purity tests failed"))
@@ -14259,6 +14365,61 @@
       (set! ok? false))
     ok?))
 
+;; Every hidden marker as a name a macro makes, in each position a name can
+;; take: the macro call is rejected before the name can mean anything (#12591).
+(define (compiler-typecheck-macro-made-markers-ok?) : bool
+  (let
+    [markers : svec.Vec (compiler-typecheck-hidden-marker-names)]
+    [positions : (Array String 12)
+      (array
+        "(define (,nm [x : i64]) : i64 x)"
+        "(define (g [,nm : i64]) : i64 42)"
+        "(define ,nm : i64 42)"
+        "(defstruct ,nm (x i64))"
+        "(defstruct S (,nm i64))"
+        "(defenum ,nm (A i64))"
+        "(defenum S (,nm i64))"
+        "(begin (module ,nm) (define (g) : i64 42))"
+        "(import stdlib.string as ,nm)"
+        "(define (g [x : (Ptr ,nm)]) : i64 42)"
+        "(defmacro (,nm [x : Expr]) : Expr x)"
+        "(extern (,nm) : i64)")]
+    [ok? : bool (> (svec.len (& markers)) 0)]
+    (for [position (iterator.range 0 (array-length positions))]
+      (for [index (iterator.range 0 (svec.len (& markers)))]
+        (let
+          [spelling : String
+            (str_cat.str-cat
+              "\\n"
+              (string.trim (& (svec.get (& markers) index ""))))]
+          [want : String
+            (str_cat.str-cat
+              "E0503:5:1:typecheck: macro makes a name that source cannot write: \""
+              (string.copy (& spelling))
+              "\"")]
+          [got : String
+            (compiler-typecheck-first-diagnostic-text
+              (str_cat.str-cat
+                "(import stdlib.comptime)
+(defmacro (mk [name : Expr]) : Decls
+  (let [nm : Expr (comptime.expr-var (comptime.expr-string-value name))]
+    `"
+                (string.copy (& (array-ref positions position)))
+                "))
+(mk \""
+                spelling
+                "\")
+(define (main) : i64 42)"))]
+          (unless
+            (string.eq got want)
+            (io.println
+              "macro-made name in position {} gives `{}`, not `{}`"
+              position
+              got
+              want)
+            (set! ok? false)))))
+    ok?))
+
 (define (compiler-typecheck-self-test) : i64
   (if (compiler-typecheck-lazy-table-storage-ok?)
     unit
@@ -14282,6 +14443,9 @@
   (compiler-typecheck-self-test-diagnostics)
   (compiler-typecheck-self-test-models)
   (compiler-typecheck-self-test-builtins)
+  (if (compiler-typecheck-macro-made-markers-ok?)
+    unit
+    (io.panic "typecheck: macro-made hidden marker test failed"))
   (if (compiler-typecheck-hidden-markers-ok?)
     unit
     (io.panic "typecheck: hidden marker name test failed"))

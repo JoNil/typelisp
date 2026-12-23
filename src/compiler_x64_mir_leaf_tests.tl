@@ -18,6 +18,7 @@
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
+(import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
@@ -46,6 +47,17 @@
 (import (vector.vector i64 core) as i64_vec)
 (import (vector.vector mir_obj.MirInstr core) as mir_instrs)
 (import (vector.vector mir_leaf.PhiTramp core) as phi_tramps)
+
+;; The general register that `ins` writes and its `dst` names, or -1.
+(define (written-dst [ins : mir_obj.MirInstr]) : i64
+  (let
+    [d : i64 (cast ins.dst : i64)]
+    (if (and
+      (< d 16)
+      (fx.mir-field-gp? (& ins) 2)
+      (!= (bit-and (fx.mir-instr-writes (& ins)) (shl 1 d)) 0))
+      d
+      -1)))
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -604,7 +616,7 @@
         3
         "2-cycle must emit exactly 3 moves via a temp register")
       (let
-        [clobber (mir_obj.mir-fn-builder-clobber-gp (& b))]
+        [clobber (fx.mir-clobbers (& b) 0 b.instrs.len)]
         (test.assert-true
           (!= (bit-and clobber (shl 1 abi.compiler-reg-id-rsi)) 0)
           "2-cycle clobber must include rsi")
@@ -1530,11 +1542,11 @@
       0
       0)
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-gp (& b))
+      (bit-and (fx.mir-clobbers (& b) 0 b.instrs.len) 0x0fc7)
       0
       "xorps+movups must not clobber GP")
     (test.assert-i64-eq
-      (mir_obj.mir-fn-builder-clobber-xmm (& b))
+      (shr (fx.mir-clobbers (& b) 0 b.instrs.len) 16)
       16
       "xorps %xmm4 must report xmm4 clobber bit"))
   ;; End-to-end compile (Linux ELF64 + Windows COFF64) and execution parity vs legacy -O2.
@@ -5537,7 +5549,7 @@ entry:
             (set! cold? true)
             (set! i (array-ref u.fn-block-starts.slots ins.imm))]
           [(= op mir_obj.mir-op-push-r) (+= depth 8)]
-          [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
+          [(= (written-dst ins) mir_leaf.r-rsp)
             (test.assert-true
               (and
                 (= op mir_obj.mir-op-alu-ri)
@@ -5794,8 +5806,7 @@ entry:
             [ins (array-ref u.fn-instrs.slots i)]
             (cond
               [(= (cast ins.op : i64) mir_obj.mir-op-push-r) (+= depth 8)]
-              [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
-                (+= depth ins.imm)]
+              [(= (written-dst ins) mir_leaf.r-rsp) (+= depth ins.imm)]
               [else unit]))
           (+= i 1))
         (test.assert-i64-eq depth 40 "home space and alignment at the guard")
@@ -9132,7 +9143,7 @@ out:
           (let
             [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
             [op : i64 (cast ins.op : i64)]
-            [dst : i64 (mir_obj.mir-instr-written-reg ins)]
+            [dst : i64 (written-dst ins)]
             [base : i64 (cast ins.src1 : i64)]
             [at : i64
               (cond
@@ -9922,7 +9933,7 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
             (array-ref row (+ 9 i))
             (str_cat.str-cat "row " (string.int->string k))))
         (test.assert-i64-eq
-          (mir_obj.mir-fn-builder-clobber-xmm (& b))
+          (shr (fx.mir-clobbers (& b) 0 b.instrs.len) 16)
           (* 16 (array-ref row 9))
           "only a function that zeroes %xmm4 clobbers it")))
     ;; Two pairs take one zeroed register, unless a call stands between them.
@@ -15156,8 +15167,8 @@ entry:
 
 (test
   mir-fixed-zero-fill-linux-and-win64
-  ;; The loops that sum an array keep their bounds check while bce_version is
-  ;; off, so the program defines the abort helper the check calls.
+  ;; The loops that sum an array keep a bounds check, so the program defines the
+  ;; abort helper the check calls.
   (let
     [src
       "(define (die [code : i64]) : never
@@ -16360,9 +16371,7 @@ bad:
                               (= (cast nxt.src2 : i64) zreg))
                             (set! zx-store? true)
                             (break))
-                          (when
-                            (= (mir_obj.mir-instr-written-reg (deref nxt)) zreg)
-                            (break)))))))))
+                          (when (= (written-dst (deref nxt)) zreg) (break)))))))))
             (test.assert-true
               (>= zxs 1)
               (str_cat.str-cat
@@ -22105,3 +22114,222 @@ done:
     (test.assert-true
       (string.eq (& target-reason) "precheck:empty-or-phi")
       "an empty block a branch targets falls back with precheck:empty-or-phi")))
+
+;; Asserts that no function of `src` leaves typed MIR on either target at any
+;; level.
+(define (assert-all-mir [src : (& str)] [what : (& str)]) : unit
+  (for [k (iterator.range 0 8)]
+    (let
+      [u
+        (src-unit
+          src
+          (if (< k 4)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))
+          (% k 4))]
+      (test.assert-true (> u.fn-units.len 0) "the program has functions")
+      (when
+        (> u.fn-fallbacks.len 0)
+        (let
+          [fb (& (array-ref u.fn-fallbacks.slots 0))]
+          (io.panic
+            (str_cat.str-cat
+              (string.copy what)
+              ": "
+              (string.copy (& fb.symbol))
+              " "
+              (string.copy (& fb.reason)))))))))
+
+(test
+  mir-unit-values-lower
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(define seen : i64 0)
+(define mark : unit unit)
+(define (note [n : i64]) (:cold) : unit (set! seen (+ seen n)))
+(define (mix [a : i64] [u : unit] [b : f64] [v : unit] [c : i64]) (:cold) : i64
+  (begin u v (+ a (cast b : i64) c)))
+(define (loop [u : unit] [n : i64]) (:cold) : unit (if (= n 0) u (loop u (- n 1))))
+(define (apply [f : (-> unit i64 i64)] [n : i64]) (:cold) : i64 (f unit n))
+(define (main) : i64
+  (let
+    [cells : (Array unit 3) (make-array unit 3)]
+    [k : i64 seen]
+    (set! (array-ref cells 1) (note 1))
+    (set! mark (array-ref cells 2))
+    (loop mark 3)
+    (+ (mix 1 (note 2) 2.0 mark 3) (apply (lambda ([_u : unit] [n : i64]) : i64 (+ n k)) 4))))"]
+    (assert-all-mir (& src) "unit")))
+
+(test
+  mir-c-memory-and-variadic-calls-lower
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(defstruct Pair (:repr c) (a i64) (b f64))
+(defstruct Words (:repr c) (a i64) (b i64) (c i64))
+(extern (take [k : i64] [w : Words] [p : Pair]) : i64 (:symbol \"t_take\"))
+(extern (give [k : i64]) : Pair (:symbol \"t_give\"))
+(extern (vary [k : i32] ...) : i32 (:symbol \"t_vary\"))
+(extern take-ptr (:symbol \"t_take_ptr\") : (CFunc non-null (-> i64 Words Pair i64)))
+(define (direct [k : i64]) (:cold) : i64 (take k (Words 1 2 3) (Pair 4 5.0)))
+(define (through [k : i64]) (:cold) : i64 (take-ptr k (Words 1 2 3) (Pair 4 5.0)))
+(define (result [k : i64]) (:cold) : i64 (let [p : Pair (give k)] (+ p.a (cast p.b : i64))))
+(define (many [k : i32] [x : f64]) (:cold) : i32 (vary k x k x))
+(define (main) : i64
+  (+ (direct 1) (through 2) (result 3) (cast (many 4 1.5) : i64)))"]
+    (assert-all-mir (& src) "C call")
+    (let
+      [elf (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+      [coff (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+      [on-elf (mir_print.mir-object-unit-print-asm (& elf))]
+      [on-coff (mir_print.mir-object-unit-print-asm (& coff))]
+      (test.assert-i64-eq
+        (fn-asm-count (& on-elf) "_many:" "movl $2, %eax")
+        1
+        "a SysV variadic call counts its two XMM arguments in %al")
+      (test.assert-i64-eq
+        (fn-asm-count (& on-coff) "_many:" "movq %xmm1, %rdx")
+        1
+        "a Win64 variadic float is in its position's GP register")
+      (test.assert-i64-eq
+        (fn-asm-count (& on-coff) "_many:" "movq %xmm3, %r9")
+        1
+        "so is a later one")
+      (test.assert-i64-eq
+        (fn-asm-count (& on-elf) "_many:" "%rdx, %xmm")
+        0
+        "SysV has no such copy"))))
+
+(test
+  mir-literal-operands-wide-offsets-and-trapping-shifts-lower
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(import stdlib.string)
+(extern (text [k : i64]) : String (:symbol \"t_text\"))
+(define (inc [x : i64]) (:cold) : i64 (+ x 1))
+(define (dec [x : i64]) (:cold) : i64 (- x 1))
+(define (choose [c : bool]) (:cold) : (-> i64 i64) (if c inc dec))
+(define (word [c : bool]) (:cold) : String (if c \"yes\" \"none\"))
+(define (far [p : (Ptr i64)]) (:cold) : i64 (unsafe (ptr-read (ptr-offset p 536870912))))
+(define (over [x : i32]) (:cold) : i32 (shl x 40))
+(define (under [x : u64]) (:cold) : u64 (shr x 64))
+(define (main) : i64
+  (+
+    ((choose true) 1)
+    (string.string-length (word false))
+    (string.string-length (text 1))
+    (far (unsafe (int->ptr (cast 8 : u64) : (Ptr i64))))
+    (cast (over 1) : i64)
+    (cast (under 1) : i64)))"]
+    (assert-all-mir (& src) "operand")
+    (let
+      [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-true
+        (>= (fn-asm-count (& printed) "_far:" "4294967296") 1)
+        "the offset goes through a register")
+      (test.assert-true
+        (>= (fn-asm-count (& printed) "_over:" "jae") 1)
+        "a constant count above the width takes the shift guard"))))
+
+(test
+  mir-win64-large-export-entry-lowers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [words : i64 560]
+    [src : String
+      "(define cell : (Box i64) (box 3))
+(define (main) : i64 (deref cell))
+(define (wide"]
+    (for [k (iterator.range 0 words)]
+      (set! src (str_cat.str-cat src " [p" (string.int->string k) " : i64]")))
+    (set!
+      src
+      (str_cat.str-cat src ") (:export-symbol \"t_wide\") : i64 (+ p0 p559))"))
+    (assert-all-mir (& src) "entry")
+    (let
+      [u (src-unit (& src) (be_state.CompilerBackendTarget.Windows) 2)]
+      [printed (mir_print.mir-object-unit-print-asm (& u))]
+      (test.assert-i64-eq
+        (fn-asm-count (& printed) "t_wide:" "call __chkstk")
+        1
+        "an entry frame above a page probes the stack"))))
+
+(test
+  mir-atomic-helper-definitions-are-their-inline-form
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [src
+      "(import stdlib.runtime)
+(define (main) : i64
+  (unsafe
+    (let
+      [p : (MutPtr i64) (int->ptr (cast 4096 : u64) : (MutPtr i64))]
+      (runtime.atomic-i64-cas-ptr! p 1 2))))"]
+    (assert-all-mir (& src) "atomic")
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            0)]
+        [printed (mir_print.mir-object-unit-print-asm (& u))]
+        (test.assert-i64-eq
+          (fn-asm-count (& printed) "tl_atomic_i64_cas_ptr" "lock cmpxchgq")
+          (+ k 1)
+          "Win64 has the helper under its C name too, without a bridge")
+        (test.assert-i64-eq
+          (fn-asm-count (& printed) "tl_atomic_i64_cas_ptr" "%rsp")
+          0
+          "the helper takes no stack")))))
+
+;; A constant shift that traps needs what any guard needs: its stub reads the
+;; instruction of the block that jumps there, so no copy of a join holds it,
+;; and it aborts in the framed code, which the unwind range covers.
+(test
+  mir-constant-shift-traps-stay-in-one-framed-block
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [joins
+      "(define (h [x : i64]) (:cold) : i64 (+ x 3))
+(define (left [x : i64] [y : i64] [c : i64]) (:export-symbol \"t_left\") : i64
+  (shl (if (< c 5) x y) 64))
+(define (calls [x : i64] [c : bool]) (:export-symbol \"t_calls\") : i64
+  (shr (if c 5 (begin (h x) (h (h x)))) 65))
+(define (divides [x : i64] [y : i64] [c : bool]) (:export-symbol \"t_divides\") : i64
+  (shr (if c (/ x y) (% x y)) -1))
+(define (narrow [x : u32] [y : u32] [c : bool]) (:export-symbol \"t_narrow\") : u32
+  (shl (if c (/ x y) (+ (/ y x) y)) 32))
+(define (main) : i64
+  (let [c : bool (= (h 1) 4)]
+    (+ (left 1 2 3) (calls 1 c) (divides 3 (h 1) c) (cast (narrow 3 4 c) : i64))))"]
+    [arm
+      "(define (h [x : i64]) (:cold) : i64 (if (< x 0) 0 (+ x (* 3 (h (- x 1))))))
+(define (gate [x : i64] [y : i64] [c : bool]) (:cold) : i64
+  (if c (shl (+ x y) 64) (let [a (h x)] [b (h y)] (+ (* a b) (+ (h (+ a b)) a)))))
+(define (good [x : i64] [y : i64] [c : bool]) (:cold) : i64
+  (if c (shl (+ x y) 63) (let [a (h x)] [b (h y)] (+ (* a b) (+ (h (+ a b)) a)))))
+(define (main) : i64
+  (let [c : bool (= (h 1) 1)] (+ (gate 30 (h 1) c) (good 30 (h 1) c))))"]
+    (assert-all-mir (& joins) "shift at a join")
+    (assert-all-mir (& arm) "shift on an arm")
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& arm) target 2)]
+        (test.assert-i64-eq
+          (late-prologues (& u) "gate")
+          0
+          "the arm that traps has the frame")
+        (test.assert-i64-eq
+          (late-prologues (& u) "good")
+          1
+          "the arm that cannot goes without")))))

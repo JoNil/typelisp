@@ -1,0 +1,9 @@
+# Safety corpus cases: what a `with` result may refer to: not storage the `with` owns, nor storage its cleanup may write (#12646, #12690).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+with_result_cleanup_replaces_variant_reject|check-fail|tests/safety/with_result_cleanup_replaces_variant_reject.tl|tests/safety/with_result_cleanup_replaces_variant_reject.tl:24:7|cannot assign to borrowed place `g`
+with_result_cleanup_writes_ref_reject|check-fail|tests/safety/with_result_cleanup_writes_ref_reject.tl|tests/safety/with_result_cleanup_writes_ref_reject.tl:16:8|cannot assign to borrowed place `g`
+with_result_cleanup_writes_return_reject|check-fail|tests/safety/with_result_cleanup_writes_return_reject.tl|tests/safety/with_result_cleanup_writes_return_reject.tl:14:23|cannot move borrowed place `r`
+with_result_cleanup_writes_view_reject|check-fail|tests/safety/with_result_cleanup_writes_view_reject.tl|tests/safety/with_result_cleanup_writes_view_reject.tl:16:8|cannot assign to borrowed place `g`
+with_result_own_mut_view_reject|check-fail|tests/safety/with_result_own_mut_view_reject.tl|tests/safety/with_result_own_mut_view_reject.tl:14:3|error[E0205]: typecheck: reference value would escape lexical scope
+with_result_own_shared_view_reject|check-fail|tests/safety/with_result_own_shared_view_reject.tl|tests/safety/with_result_own_shared_view_reject.tl:14:3|error[E0205]: typecheck: reference value would escape lexical scope

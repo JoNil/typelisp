@@ -791,9 +791,9 @@
   (Bytes i64)
   (Unit)
   ;; A global initializer only: a compile-time-constant fixed array, of
-  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369). The global's
-  ;; cell points at its own writable copy of the bytes. The payload layout is
-  ;; read by `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
+  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369),
+  ;; which are the global's own writable cell. The payload layout is read by
+  ;; `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
   (StaticArray i64))
 
 ;; A non-empty string literal inside a `StaticArray` value: its `{data, len}`
@@ -819,6 +819,15 @@
 
 (define (compiler-ir-static-data-size [payload : (& str)]) : i64
   (compiler-ir-static-data-word payload (- (string.string-length payload) 8)))
+
+;; The bytes of the inline cell static data fills, or 0 for a value that is no
+;; static data or has no bytes. `Bytes` fills a `(__tl_dyn-array u8)` pair.
+(define (compiler-ir-static-value-size [value : (& CompilerIrValue)]) : i64
+  (match value
+    [(StaticArray payload)
+      (compiler-ir-static-data-size (& (compiler-ir-payload-text payload)))]
+    [(Bytes _) 16]
+    [_ 0]))
 
 (define (compiler-ir-static-data-relocs [payload : (& str)]) : (__tl_dyn-array
     CompilerIrStaticDataReloc)
@@ -4678,21 +4687,22 @@
     found))
 
 ;; The global cells this unit defines, by symbol id, except those it provides to
-;; a linked archive. Only `compiler-ir-own-cells` may take that for "nobody else
-;; can write them".
+;; a linked archive and the literals it copied from the stdlib's interface, whose
+;; cell is still the stdlib's (#12608). Only `compiler-ir-own-cells` may take that
+;; for "nobody else can write them".
 (define (compiler-ir-defined-cells
   [globals : (& CompilerIrGlobalSeq)]
   [externs : (& CompilerIrExternSeq)]) : ir_i64_i64_map.Map
   (let
-    [provided : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
+    [shared : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
     [own : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity globals.len)]
     (for [index (iterator.range 0 externs.len)]
       (match (& (array-ref externs.slots index))
-        [(Extern name _ _ _ _ _ _ provided? _ _ _ _)
+        [(Extern name _ _ _ _ _ _ provided? _ body-available? _ _)
           (when
-            provided?
+            (or provided? body-available?)
             (ir_i64_i64_map.insert-ref!
-              (&mut provided)
+              (&mut shared)
               (compiler-ir-symbol-id name)
               1))]))
     (for [index (iterator.range 0 globals.len)]
@@ -4701,7 +4711,7 @@
           (let
             [id : i64 (compiler-ir-symbol-id name)]
             (unless
-              (ir_i64_i64_map.contains? (& provided) id)
+              (ir_i64_i64_map.contains? (& shared) id)
               (ir_i64_i64_map.insert-ref! (&mut own) id 1)))]))
     own))
 
@@ -5092,11 +5102,12 @@
   (len i64))
 
 ;; Where a global's value lives. `Word` cells hold the value itself (a
-;; scalar, a float, a one-word handle, a pointer to static bytes) or, for a
-;; register group, its words. `Inline size align` cells ARE a memory-class
-;; aggregate: the symbol's address is the aggregate's address, so a read of
-;; `Global g` yields that constant address and the `RuntimeGlobal`
-;; initializer writes the value through its leading hidden result pointer.
+;; scalar, a float, a one-word handle) or, for a register group, its words.
+;; `Inline size align` cells ARE a memory-class aggregate: the symbol's address
+;; is the aggregate's address, so a read of `Global g` yields that constant
+;; address. Static data (`StaticArray`, `Bytes`) is the cell's initial bytes; a
+;; `RuntimeGlobal` initializer writes the value through its leading hidden
+;; result pointer.
 (defenum CompilerIrGlobalStorage
   (Word)
   (Inline i64 i64))
@@ -10960,9 +10971,7 @@
   (OrderedCompact)
   (ExplicitAtomic)
   (ScalarCrossLane)
-  (IndexType)
   (MapShape)
-  (DuplicateDestination)
   (DependentStores)
   (MixedLaneShape)
   (ReductionValueShape)
@@ -11053,9 +11062,7 @@
       [(OrderedCompact) (OrderedCompact)]
       [(ExplicitAtomic) (ExplicitAtomic)]
       [(ScalarCrossLane) (ScalarCrossLane)]
-      [(IndexType) (IndexType)]
       [(MapShape) (MapShape)]
-      [(DuplicateDestination) (DuplicateDestination)]
       [(DependentStores) (DependentStores)]
       [(MixedLaneShape) (MixedLaneShape)]
       [(ReductionValueShape) (ReductionValueShape)]
@@ -11721,23 +11728,17 @@
 ;; Length of the one trailing clone suffix `text` carries, or 0.
 (define (compiler-source-spans-bounds-clone-suffix-len [text : (& text str)]) : i64
   (let
-    [fast-part : String "__bce_fast_part"]
-    [fast-part-len : i64
-      (compiler-source-spans-label-suffix-len text (& fast-part))]
-    (if (> fast-part-len 0)
-      fast-part-len
+    [fast : String "__bce_fast"]
+    [fast-len : i64 (compiler-source-spans-label-suffix-len text (& fast))]
+    (if (> fast-len 0)
+      fast-len
       (let
-        [fast : String "__bce_fast"]
-        [fast-len : i64 (compiler-source-spans-label-suffix-len text (& fast))]
-        (if (> fast-len 0)
-          fast-len
-          (let
-            [unswitch : String "__licm_false"]
-            [unswitch-len : i64
-              (compiler-source-spans-label-suffix-len text (& unswitch))]
-            (if (> unswitch-len 0)
-              unswitch-len
-              (compiler-source-spans-label-unroll-suffix-len text))))))))
+        [unswitch : String "__licm_false"]
+        [unswitch-len : i64
+          (compiler-source-spans-label-suffix-len text (& unswitch))]
+        (if (> unswitch-len 0)
+          unswitch-len
+          (compiler-source-spans-label-unroll-suffix-len text))))))
 
 (define (compiler-source-spans-lookup-bounds-with-fuel
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]

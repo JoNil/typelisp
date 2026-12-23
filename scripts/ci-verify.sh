@@ -523,20 +523,20 @@ gate_compile_profile() {
 # assigns them; Windows runs every case.
 gate_benchmark_correctness() {
     if [ "$HOST_OS" = windows ]; then
-        scripts/bench.sh --correctness
+        scripts/bench.sh
         return $?
     fi
     _ci_cases=$(benchmark_ci_case_csv "$ROOT" benchmark) || return $?
-    scripts/bench.sh --correctness --cases "$_ci_cases"
+    scripts/bench.sh --cases "$_ci_cases"
 }
 
 gate_optimization_opt2_correctness() {
     if [ "$HOST_OS" = windows ]; then
-        scripts/run-optimization-benchmarks.sh --correctness --tl-opt-level 2
+        scripts/run-optimization-benchmarks.sh --tl-opt-level 2
         return $?
     fi
     _ci_cases=$(benchmark_ci_case_csv "$ROOT" optimization-opt2) || return $?
-    scripts/run-optimization-benchmarks.sh --correctness --tl-opt-level 2 \
+    scripts/run-optimization-benchmarks.sh --tl-opt-level 2 \
         --cases "$_ci_cases"
 }
 
