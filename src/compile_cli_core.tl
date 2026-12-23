@@ -2603,7 +2603,8 @@
                             (tli_extract.tli-extract-add-generated-sources
                               ctx
                               (& checked-paths)
-                              (& pre-sources))]
+                              (& pre-sources)
+                              true)]
                           [all-records : (__tl_dyn-array
                             tli_extract.TliExtractModule)
                             (tli_extract.tli-extract-extend-records

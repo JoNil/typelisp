@@ -1,11 +1,10 @@
 # A stdlib module comes from one source per load, whatever the importer and
-# the import order (#10843): the entry's local tree `<root>/stdlib/` (the
-# entry's directory, or the parent of the `stdlib/` tree the entry lies in),
-# then --stdlib-root and TYPELISP_STDLIB_ROOT, then the embedded stdlib, and a
-# `stdlib/` in an unrelated cwd only as a last resort. The loader reads a
-# module the resolver settled on the embedded stdlib from the embedded copy,
-# never from a cwd-relative file of the same spelling. The implicit prelude
-# (runtime, core_macros, clone, comptime) is never shadowed by a local tree.
+# the import order (#10843): --stdlib-root, then the root manifest's
+# `stdlib-root`, then TYPELISP_STDLIB_ROOT, then the embedded stdlib. A
+# `stdlib/` directory nobody named, in the cwd or beside the program, is never
+# read (#12744). The loader reads a module the resolver settled on the embedded
+# stdlib from the embedded copy, never from a cwd-relative file of the same
+# spelling. c415-stdlib-choice.cases has the order itself.
 do none
 opt -
 target linux-x86_64
@@ -82,12 +81,17 @@ exit 0
 stdout contains Type checking passed!
 stderr empty
 
-# #2623: the entry's local tree precedes the configured roots, from any cwd.
-case entry-local-stdlib-shadows-root-from-any-cwd
+# A `stdlib/` beside the entry never precedes a named root, from any cwd, nor
+# does it replace the embedded stdlib without one (#12744).
+case root-shadows-entry-local-stdlib-from-any-cwd
 hosts linux
 file proj/main.tl
 (import stdlib.string)
-(define (main) : i64 (string.local-sentinel))
+(define (main) : i64 (string.root-sentinel))
+end-file
+file proj/plain.tl
+(import stdlib.string)
+(define (main) : i64 (string.string-length "abc"))
 end-file
 file proj/stdlib/string.tl
 (define (local-sentinel) : i64 13)
@@ -98,21 +102,22 @@ end-file
 file decoy/stdlib/string.tl
 (((
 end-file
-file verify-local-shadow.sh
+file verify-root-first.sh
 set -eu
 compiler=$1
 dir=$2
 unset TYPELISP_STDLIB_ROOT
 cd "$dir/decoy"
-"$compiler" check ../proj/main.tl --no-prebuilt-stdlib
+"$compiler" check ../proj/plain.tl --no-prebuilt-stdlib
 "$compiler" check ../proj/main.tl --stdlib-root ../alt --no-prebuilt-stdlib
 "$compiler" check "$dir/proj/main.tl" --stdlib-root "$dir/alt" \
     --no-prebuilt-stdlib
 cd "$dir/proj"
+"$compiler" check plain.tl --no-prebuilt-stdlib
 "$compiler" check main.tl --stdlib-root ../alt --no-prebuilt-stdlib
 TYPELISP_STDLIB_ROOT="$dir/alt" "$compiler" check main.tl --no-prebuilt-stdlib
 end-file
-exec sh "{{dir}}/verify-local-shadow.sh" "{{compiler}}" "{{dir}}"
+exec sh "{{dir}}/verify-root-first.sh" "{{compiler}}" "{{dir}}"
 exit 0
 stdout contains Type checking passed!
 stderr empty
@@ -138,24 +143,30 @@ set -eu
 compiler=$1
 dir=$2
 unset TYPELISP_STDLIB_ROOT
-# A source inside a stdlib tree reaches its siblings in that tree, whatever
-# the cwd and its spelling.
+# A source inside a stdlib tree reaches its siblings in that tree once the
+# tree is named, whatever the cwd and its spelling (#12744).
 cd "$dir/decoy"
-"$compiler" check ../w/stdlib/pkg/user.tl --no-prebuilt-stdlib
-"$compiler" check "$dir/w/stdlib/pkg/user.tl" --stdlib-root ../alt \
+"$compiler" check ../w/stdlib/pkg/user.tl --stdlib-root ../w/stdlib \
     --no-prebuilt-stdlib
+"$compiler" check "$dir/w/stdlib/pkg/user.tl" --stdlib-root ../alt \
+    --stdlib-root "$dir/w/stdlib/" --no-prebuilt-stdlib
 cd "$dir/w"
-"$compiler" check stdlib/pkg/user.tl --no-prebuilt-stdlib
+"$compiler" check stdlib/pkg/user.tl --stdlib-root stdlib --no-prebuilt-stdlib
+if "$compiler" check stdlib/pkg/user.tl --no-prebuilt-stdlib > "$dir/out" 2>&1; then
+    echo "an unnamed stdlib/ was read" >&2
+    exit 1
+fi
+grep -q 'cannot read import stdlib/probe_mod.tl; .*--stdlib-root' "$dir/out"
 end-file
 exec sh "{{dir}}/verify-tree.sh" "{{compiler}}" "{{dir}}"
 exit 0
 stdout contains Type checking passed!
 stderr empty
 
-# A module nothing else supplies still resolves from the cwd's stdlib/, and
-# its own stdlib imports keep the same order: the embedded stdlib before a
-# decoy sibling in the cwd, in either import order.
-case cwd-stdlib-is-last-resort-transitively
+# The cwd's stdlib/ is no last resort either: a module only it holds is an
+# error until the directory is named, and then its own stdlib imports follow
+# the same order, in either import order (#12744).
+case cwd-stdlib-supplies-nothing-until-named
 hosts linux
 file entry/a.tl
 (import stdlib.cwd_only_mod)
@@ -172,20 +183,22 @@ file work/stdlib/cwd_only_mod.tl
 (import stdlib.string)
 (define marker : i64 (string.string-length "five!"))
 end-file
-file work/stdlib/string.tl
-(((
-end-file
-file verify-last-resort.sh
+file verify-named-only.sh
 set -eu
 compiler=$1
 dir=$2
 unset TYPELISP_STDLIB_ROOT
 cd "$dir/work"
-"$compiler" check ../entry/a.tl --no-prebuilt-stdlib
-"$compiler" check ../entry/b.tl --no-prebuilt-stdlib
-"$compiler" check "$dir/entry/b.tl" --no-prebuilt-stdlib
+for entry in ../entry/a.tl ../entry/b.tl "$dir/entry/b.tl"; do
+    "$compiler" check "$entry" --stdlib-root stdlib --no-prebuilt-stdlib
+    if "$compiler" check "$entry" --no-prebuilt-stdlib > "$dir/out" 2>&1; then
+        echo "an unnamed stdlib/ was read for $entry" >&2
+        exit 1
+    fi
+    grep -q 'cannot read import stdlib/cwd_only_mod.tl; .*--stdlib-root' "$dir/out"
+done
 end-file
-exec sh "{{dir}}/verify-last-resort.sh" "{{compiler}}" "{{dir}}"
+exec sh "{{dir}}/verify-named-only.sh" "{{compiler}}" "{{dir}}"
 exit 0
 stdout contains Type checking passed!
 stderr empty

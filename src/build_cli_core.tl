@@ -9480,7 +9480,8 @@
                   (tli_extract.tli-extract-add-generated-sources
                     ctx
                     (& checked-paths)
-                    (& pre-sources)))]
+                    (& pre-sources)
+                    false))]
               [all-records : (__tl_dyn-array tli_extract.TliExtractModule)
                 (tli_extract.tli-extract-extend-records records (& all-sources))]
               [companion : tli_extract.TliPackageCompanionBinding
@@ -10923,8 +10924,7 @@
 
 ;; A fetched library has no package dependencies. For a leaf that reads
 ;; only its checkout and embedded or admitted stdlib roots, pass the proof
-;; for each of those checkouts once. Local sources can name arbitrary disk
-;; paths, so keep the enclosing proofs if a local stdlib is in scope.
+;; for each of those checkouts once.
 (define (build-package-worker-source-scopes
   [paths : (& paths cli_option.CompilerInvocationPaths)]
   [checkout-root : (& str)]
@@ -10933,13 +10933,8 @@
   (:cold) : fs.FsStringVector
   (let
     [scopes : fs.FsStringVector (fs.string-vector-new)]
-    [implicit
-      (source_overlay.compiler-source-canonical-path (& paths.cwd) "stdlib")]
     [count (cli_svec.len roots)]
     (fs.string-vector-push! (&mut scopes) (string.copy checkout-root))
-    (unless
-      (load.compiler-load-source-absent? (& implicit))
-      (fs.string-vector-push! (&mut scopes) implicit))
     (for [i (iterator.range 0 (+ count (cli_svec.len graph-roots)))]
       (let
         [root
