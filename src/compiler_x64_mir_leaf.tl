@@ -909,6 +909,13 @@
 ;;   0..63   -> GP ABI argument register index c
 ;;   64..127 -> XMM ABI argument register index (c - 64)
 ;;   >= 128  -> stack slot index (c - 128)
+;;   >= pos-cell0 -> cell of a vector SPMD helper's argument block (c - pos-cell0)
+(define pos-cell0 : i64
+  4294967296)
+
+(define (pos-is-cell? [c : i64]) : bool
+  (>= c pos-cell0))
+
 (define (pos-mem-code [slot : i64]) : i64
   (- -2 slot))
 
@@ -962,7 +969,7 @@
   (and (>= c 64) (< c 128)))
 
 (define (pos-is-stk? [c : i64]) : bool
-  (>= c 128))
+  (and (>= c 128) (< c pos-cell0)))
 
 (define (pos-xmm-idx [c : i64]) : i64
   (- c 64))
@@ -2493,8 +2500,8 @@
             (match fn-abi
               [(SpmdPrivate p)
                 (match (deref p).backend
-                  [(Scalar) false]
-                  [_ true])]
+                  [(Avx512) true]
+                  [_ false])]
               [_ false])
             (bc.compiler-backend-tls-current-arena-call-id? name)
             (cbi.compiler-builtin-backend-tl-alloc-id? name)
@@ -2505,9 +2512,11 @@
       (let
         [rt : i64 (ty-of bases pi ret-ty true)]
         [ret-unit : bool (!= (bit-and rt 128) 0)]
+        [va : VecAbi (vec-abi func)]
         ;; The function's vector width, once a vector instruction needs it.
-        [width : i64 -1]
-        (when (= rt 0) (return fb-precheck-ret-type))
+        [width : i64 (pick (> va.width 0) va.width -1)]
+        (when (or (= rt 0) (< va.ret 0)) (return fb-precheck-ret-type))
+        (when (> va.width 0) (set! (deref vec-fn) true))
         (match raw-blocks
           [(Array seq)
             (when (<= seq.len 0) (return fb-precheck-empty-or-phi))
@@ -2517,7 +2526,8 @@
                   (when
                     (or
                       (not (arg-ty-ok? bases pi pty))
-                      (not (var-ok? pid vars)))
+                      (not (var-ok? pid vars))
+                      (< (vec-abi-param (& va) p) 0))
                     (return fb-precheck-param-type))]))
             (unless
               (empty-blocks-droppable? st seq)
@@ -2565,13 +2575,15 @@
                           (return fb-precheck-instr-ok)))))]))]))
       ;; The text backend takes a function of such a name for a vector helper. Only
       ;; hand-written IR gives one the ordinary ABI.
-      (if (or
-        (bsc.compiler-backend-spmd-varying-return-function? st name)
-        (bsc.compiler-backend-spmd-mask-return-function? st name)
-        (bsc.compiler-backend-spmd-symbol-prefix?
-          st
-          name
-          "__tl_spmd_ret_uniform_"))
+      (if (and
+        (ir.compiler-ir-function-abi-ordinary? fn-abi)
+        (or
+          (bsc.compiler-backend-spmd-varying-return-function? st name)
+          (bsc.compiler-backend-spmd-mask-return-function? st name)
+          (bsc.compiler-backend-spmd-symbol-prefix?
+            st
+            name
+            "__tl_spmd_ret_uniform_")))
         fb-precheck-sym-runtime
         fb-ok)]))
 
@@ -2872,8 +2884,10 @@
   [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [params : (& ir.CompilerIrParamSeq)]
+  [va : (& VecAbi)]
   [ppos : (&mut (__tl_dyn-array i64))]) : i64
   (let
+    [cell : i64 pos-cell0]
     [gp-rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa (Internal))]
     [fp-rcnt : i64 (abi.compiler-abi-float-arg-register-count fa (Internal))]
     [indep? : bool (abi.compiler-abi-arg-banks-independent? fa (Internal))]
@@ -2882,6 +2896,12 @@
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty _)
+          (when
+            (!= (vec-abi-param va p) 0)
+            (set! (array-ref ppos (* p 2)) cell)
+            (set! (array-ref ppos (+ (* p 2) 1)) cell)
+            (+= cell 1)
+            (continue))
           (arg-step!
             indep?
             sysv?
@@ -2917,20 +2937,32 @@
 ;; empty when the function has no vector value, and `vars + 1` long when the
 ;; class is not closed: a vector value reaching any other instruction, a
 ;; non-vector def of a vector var, or two vector types meeting.
-(define (vec-vars [vars : i64] [seq : (& ir.CompilerIrBlockSeq)]) : (__tl_dyn-array
-    i64)
+(define (vec-vars
+  [vars : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [va : (& VecAbi)]
+  [seq : (& ir.CompilerIrBlockSeq)]) : (__tl_dyn-array i64)
   (unless
-    (any? [bi (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots bi))
-        [(Block _ ins)
-          (any? [i (it.range 0 ins.len)]
-            (vec-instr? (& (array-ref ins.slots i))))]))
+    (or
+      (> va.width 0)
+      (any? [bi (it.range 0 seq.len)]
+        (match (& (array-ref seq.slots bi))
+          [(Block _ ins)
+            (any? [i (it.range 0 ins.len)]
+              (vec-instr? (& (array-ref ins.slots i))))])))
     (return (__tl_make-array i64 0)))
   (let
     [vt : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [any : bool false]
+    [any : bool (> va.width 0)]
     [ok : bool true]
-    [vw : i64 (seq-vec-bytes seq)]
+    ;; A helper's masks may be the only vectors it has.
+    [vw : i64
+      (if (> va.width 0)
+        va.width
+        (seq-vec-bytes seq))]
+    (for [p (it.range 0 (array-length va.params))]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid) (set! (array-ref vt pid) (array-ref va.params p))]))
     (for [bi (it.range 0 seq.len)]
       (match (& (array-ref seq.slots bi))
         [(Block _ ins)
@@ -2999,7 +3031,9 @@
             (for [i (it.range 0 ins.len)]
               (let
                 [instr (& (array-ref ins.slots i))]
-                (unless (vec-slots-ok? (& vt) instr (&mut ids)) (set! ok false))))])))
+                (unless
+                  (vec-slots-ok? (& vt) va.ret instr (&mut ids))
+                  (set! ok false))))])))
     (when ok (vec-non-nan! vars seq (&mut vt)))
     (if ok
       vt
@@ -3075,6 +3109,7 @@
 ;; defines one exactly when it is a vector def (or a move of one).
 (define (vec-slots-ok?
   [vt : (& (__tl_dyn-array i64))]
+  [ret : i64]
   [instr : (& ir.CompilerIrInstr)]
   [ids : (&mut ir.CompilerIrIdList)]) : bool
   (match instr
@@ -3139,6 +3174,7 @@
             (= (vec-of vt (& p.on-true)) t)
             (= (vec-of vt (& p.on-false)) t)))
         (vec-free? vt instr ids))]
+    [(Return (Some v)) (= (vec-of vt v) ret)]
     [_ (vec-free? vt instr ids)]))
 
 ;; Whether `instr` neither reads nor defines a vector var.
@@ -3166,7 +3202,16 @@
   [params : (& ir.CompilerIrParamSeq)]
   [ret-t : i64]
   [seq : (& fn ir.CompilerIrBlockSeq)]) : ScanInfo
-  (scan-fn-with-tail bases tp pi vars params ret-t false seq))
+  (scan-fn-with-tail
+    bases
+    tp
+    pi
+    vars
+    params
+    (& (VecAbi 0 (__tl_make-array i64 0) 0))
+    ret-t
+    false
+    seq))
 
 (define (scan-fn-with-tail
   [bases : i64]
@@ -3174,6 +3219,7 @@
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [params : (& ir.CompilerIrParamSeq)]
+  [va : (& VecAbi)]
   [ret-t : i64]
   [no-tail? : bool]
   [seq : (& fn ir.CompilerIrBlockSeq)]) : ScanInfo
@@ -3207,10 +3253,10 @@
     [var-div : bool false]
     [ok : bool true]
     [ppos : (__tl_dyn-array i64) (__tl_make-array i64 (* params.len 2))]
-    [vt : (__tl_dyn-array i64) (vec-vars vars seq)]
+    [vt : (__tl_dyn-array i64) (vec-vars vars params va seq)]
     [vids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
     [_vt-ok : unit (when (> (array-length vt) vars) (set! ok false))]
-    [in-stack : i64 (param-words bases tp.abi pi params (&mut ppos))]
+    [in-stack : i64 (param-words bases tp.abi pi params va (&mut ppos))]
     [has-mem-param? : bool
       (any? [p (it.range 0 params.len)]
         (pos-is-mem? (array-ref ppos (* p 2))))]
@@ -3224,7 +3270,12 @@
               (not (var-ok? pid vars))
               (and (= t 0) (not (unit-ty? bases pty))))
               (set! ok false)
-              (set! (array-ref tys pid) t)))]))
+              ;; A vector home's type is its vector's, not its element's.
+              (set!
+                (array-ref tys pid)
+                (if (and ok (!= (vec-abi-param va p) 0))
+                  (array-ref vt pid)
+                  t))))]))
     (for [bi (it.range 0 seq.len)]
       (match (& (array-ref seq.slots bi))
         [(Block _ instrs)
@@ -4992,7 +5043,30 @@
 
 ;; General parallel move emitter for GP registers (`kind=0`), 8-byte stack
 ;; slots (`kind=1`), XMM registers (`kind=2`), and 4-byte f32 stack slots
-;; (`kind=3`), breaking cycles with free XMM/GP scratches or `emerg-off`.
+;; (`kind=3`), breaking cycles with free XMM/GP scratches or `emerg-off`. An XMM
+;; register also takes a whole vector of type `t` from the offset `v` in the
+;; argument block at %r10 (`kind = loc-cell + 8t`), a source only: %r10 is busy
+;; until the last such move. No cycle runs through one, for nothing else that
+;; goes to %r10 comes from an XMM register.
+(define loc-cell : i64
+  4)
+
+;; Load vector register `x` from the offset `off` in the argument block.
+(define (cell-load!
+  [b : (&mut mo.MirFnBuilder)]
+  [t : i64]
+  [x : i64]
+  [off : i64]) : unit
+  (if (ty-vw? t)
+    (vec-mem!
+      b
+      (vty-bytes t)
+      (vec-load-row t)
+      x
+      0
+      (MirAddr true false r-r10 no-reg 0 off))
+    (fp-ins! b (ty-w t) mo.mir-fp-load x r-r10 no-reg 0 mo.mir-fp-vec-flag off)))
+
 (define (loc-same? [k1 : i64] [v1 : i64] [k2 : i64] [v2 : i64]) : bool
   (and
     (= v1 v2)
@@ -5031,6 +5105,9 @@
       true]
     [(and (= dk 2) (= sk 3))
       (fp-load-rsp! b 4 dv sv)
+      true]
+    [(and (= dk 2) (>= sk loc-cell))
+      (cell-load! b (/ sk 8) dv sv)
       true]
     [(and (= dk 1) (= sk 2))
       (fp-store-rsp! b 8 sv dv)
@@ -5100,10 +5177,14 @@
                 (= ski 0)
                 (set! busy (bit-or busy (shl 1 (array-ref loc (+ bi 3))))))
               (when
-                (= ski 2)
-                (set!
-                  busy-xmm
-                  (bit-or busy-xmm (shl 1 (array-ref loc (+ bi 3))))))
+                (>= ski 2)
+                (if (= ski 2)
+                  (set!
+                    busy-xmm
+                    (bit-or busy-xmm (shl 1 (array-ref loc (+ bi 3)))))
+                  (when
+                    (>= ski loc-cell)
+                    (set! busy (bit-or busy (shl 1 r-r10))))))
               (when
                 (= (array-ref loc bi) 0)
                 (set! busy (bit-or busy (shl 1 (array-ref loc (+ bi 1))))))
@@ -5128,7 +5209,9 @@
                     (when
                       (and
                         (>= skj 0)
-                        (loc-same? skj (array-ref loc (+ bj 3)) dki dvi))
+                        (if (>= skj loc-cell)
+                          (and (= dki 0) (= dvi r-r10))
+                          (loc-same? skj (array-ref loc (+ bj 3)) dki dvi)))
                       (set! blk true)
                       (break))))
                 (unless blk (set! idx i) (break))))))
@@ -5678,6 +5761,24 @@
                       (+ 128 (- raw rcnt)))))]
               (when (reg-skip? dr) (continue))
               (when
+                (pos-is-cell? p0)
+                (let
+                  [off : i64 (* (- p0 pos-cell0) (vty-bytes vt))]
+                  (if (xmm-reg? dr)
+                    (begin
+                      (set! ldst-xmm (bit-or ldst-xmm (shl 1 (xmm-idx dr))))
+                      (par-add-loc!
+                        (&mut pm)
+                        2
+                        (xmm-idx dr)
+                        (+ loc-cell (* vt 8))
+                        off))
+                    (begin
+                      ;; Through XMM15, which brings no parameter.
+                      (cell-load! b vt 15 off)
+                      (vec-slot-store! b vt 15 (array-ref var-slots pid)))))
+                (continue))
+              (when
                 (pos-is-mem? p0)
                 (cond
                   [(gp-reg? dr)
@@ -6131,6 +6232,24 @@
       (emit-epilogue! b ctx)
       (br! b mo.mir-op-ret 0 0)
       (return true)))
+  (when
+    (ty-v? ctx.ret-ty)
+    (match mv
+      [(Some rv)
+        (let
+          [x : i64 (vin-at! b ctx rv 0)]
+          [vz? : bool b.vzeroupper?]
+          (when (< x 0) (return false))
+          (if (ty-vw? ctx.ret-ty)
+            (ymov! b ctx.ret-ty 0 x)
+            (vmov! b ctx.ret-ty 0 x))
+          ;; The caller reads the upper half.
+          (set! b.vzeroupper? false)
+          (emit-epilogue! b ctx)
+          (set! b.vzeroupper? vz?))]
+      [(No) (return false)])
+    (br! b mo.mir-op-ret 0 0)
+    (return true))
   (when
     (ty-f? ctx.ret-ty)
     (match mv
@@ -13975,21 +14094,27 @@
     (vec-mem! b (vty-bytes t) (vec-store-row t) x 0 (rsp-addr off))
     (fp-ins! b (ty-w t) mo.mir-fp-store no-reg r-rsp x 0 mo.mir-fp-vec-flag off)))
 
-;; The register holding vector operand `v` of `ins`: its home, or the
-;; `vec-reload-home` it is loaded into from its slot. -1 for no such var.
+;; The register holding vector var `v`: its home, or `x` loaded from its slot.
+;; -1 for no such var.
+(define (vin-at!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [v : (& c ir.CompilerIrValue)]
+  [x : i64]) : i64
+  (let
+    [r : i64 (vx ctx v)]
+    [slot : i64 (vec-slot ctx v)]
+    (when (or (>= r 0) (= slot no-slot)) (return r))
+    (vec-slot-load! b (vec-of (& ctx.tys) v) x slot)
+    x))
+
+;; `vin-at!` for vector operand `v` of `ins`, in its `vec-reload-home`.
 (define (vin!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [ins : (& c ir.CompilerIrInstr)]
   [v : (& c ir.CompilerIrValue)]) : i64
-  (let
-    [r : i64 (vx ctx v)]
-    [slot : i64 (vec-slot ctx v)]
-    (when (or (>= r 0) (= slot no-slot)) (return r))
-    (let
-      [x : i64 (- (vec-reload-home ins v false) 32)]
-      (vec-slot-load! b (vec-of (& ctx.tys) v) x slot)
-      x)))
+  (vin-at! b ctx v (- (vec-reload-home ins v false) 32)))
 
 ;; `d = s1 op v` of 256- or 512-bit row `row`, reading a spilled `v` in place.
 (define (vec-op-in!
@@ -17221,12 +17346,92 @@
 
 (define (vec-fn? [func : (& ir.CompilerIrFunction)]) : bool
   (match func
-    [(Function _ _ _ _ (Array seq) _ _)
-      (any? [bi (it.range 0 seq.len)]
-        (match (& (array-ref seq.slots bi))
-          [(Block _ ins)
-            (any? [i (it.range 0 ins.len)]
-              (vec-instr? (& (array-ref ins.slots i))))]))]))
+    [(Function _ _ _ _ (Array seq) fabi _)
+      (or
+        (> (vec-abi-width fabi) 0)
+        (any? [bi (it.range 0 seq.len)]
+          (match (& (array-ref seq.slots bi))
+            [(Block _ ins)
+              (any? [i (it.range 0 ins.len)]
+                (vec-instr? (& (array-ref ins.slots i))))])))]))
+
+;; What a vector SPMD helper takes and returns outside the Internal convention.
+;; Its caller stores the active mask and then each varying and mask argument, in
+;; order, in a block of `width`-byte cells, and passes the block's address in
+;; %r10. A varying or mask result comes back in %xmm0 / %ymm0. Uniform
+;; parameters and results are Internal ones. `width` is 0 for any other function.
+(defstruct VecAbi
+  (width i64)
+  ;; The vector type of each parameter in a cell: 0 for a uniform one, -1 for
+  ;; one of no type MIR lowers.
+  (params (__tl_dyn-array i64))
+  ;; The same for the result.
+  (ret i64))
+
+(define (vec-abi-param [va : (& VecAbi)] [i : i64]) : i64
+  (if (< i (array-length va.params))
+    (array-ref va.params i)
+    0))
+
+(define (vec-abi-width [fabi : (& ir.CompilerIrFunctionAbi)]) : i64
+  (match fabi
+    [(SpmdPrivate p)
+      (match (deref p).backend
+        [(Scalar) 0]
+        [(Sse2) 16]
+        [(Avx2) 32]
+        [(Avx512) 64])]
+    [_ 0]))
+
+;; The type of a `lanes` x `ty` value of `class` in `width`-byte registers.
+(define (spmd-ty
+  [class : (& ir.CompilerIrSpmdValueClass)]
+  [lanes : i64]
+  [ty : (& ast.AstType)]
+  [width : i64]) : i64
+  (let
+    [t : i64
+      (match class
+        [(Uniform) 0]
+        [(Varying) (vec-ty lanes ty)]
+        [(Mask) (mask-ty lanes width)])]
+    (match class
+      [(Uniform) 0]
+      [_ (pick (= (vty-bytes t) width) t -1)])))
+
+(define (vec-abi [func : (& ir.CompilerIrFunction)]) : VecAbi
+  (match func
+    [(Function _ params _ _ _ fabi _)
+      (let
+        [width : i64 (vec-abi-width fabi)]
+        [va : VecAbi (VecAbi width (__tl_make-array i64 0) 0)]
+        (match fabi
+          [(SpmdPrivate p)
+            (when
+              (> width 0)
+              (let
+                [lanes : i64 (deref p).lanes]
+                (set! va.params (__tl_make-array i64 params.len))
+                (for [i (it.range 0 params.len)]
+                  (match (& (array-ref (deref p).params.slots i))
+                    [(Param _ role ty)
+                      (set!
+                        (array-ref va.params i)
+                        (match role
+                          [(ActiveMask)
+                            (spmd-ty
+                              (& (ir.CompilerIrSpmdValueClass.Mask))
+                              lanes
+                              ty
+                              width)]
+                          [(Source _ class _) (spmd-ty class lanes ty width)]
+                          [(IndexBase) 0]))]))
+                (match (& (deref p).result)
+                  [(Unit) unit]
+                  [(Value class ty)
+                    (set! va.ret (spmd-ty class lanes ty width))])))]
+          [_ unit])
+        va)]))
 
 ;; As on the text backend, an SSE2 function takes the SIMD plan: one pass with
 ;; separate scalar and 128-bit vector XMM classes, no call-hole split or
@@ -22160,6 +22365,7 @@
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [params : (& ir.CompilerIrParamSeq)]
+  [va : (& VecAbi)]
   [ret-ty : (& ast.AstType)]
   [cold? : bool]
   [o2? : bool]
@@ -22236,6 +22442,7 @@
                 pi
                 use-vars
                 params
+                va
                 rt-packed
                 (and main? (!= (bit-and rt-packed 128) 0))
                 seq)]
@@ -22602,6 +22809,8 @@
                         (not main?)
                         ;; Frameless blocks would leave the parameters' homes.
                         (not dwarf?)
+                        ;; The entry reads the argument block at once.
+                        (= va.width 0)
                         (not
                           (and
                             c-export?
@@ -22722,7 +22931,7 @@
                               (__tl_make-array i64 0))
                             scan.blk-phi-end
                             scan.lbl-to-blk
-                            (ty-of bases pi ret-ty true)
+                            (pick (> va.ret 0) va.ret rt-packed)
                             used
                             s1
                             s2
@@ -23047,7 +23256,7 @@
   [dst-arena : i64]
   [dst-slot : u64]) : O2Plan
   (match func
-    [(Function orig-fname _ _ _ (Array oseq) _ _)
+    [(Function orig-fname _ _ _ (Array oseq) fabi0 _)
       (let
         [st pi.backend-state]
         [tp (bs.compiler-backend-state-emission-target-policy st)]
@@ -23061,7 +23270,8 @@
           (if (and
             (not crypto?)
             (not (bo.compiler-backend-index-c-export? pi orig-fname))
-            (not (bs.compiler-backend-state-debug-info? st)))
+            (not (bs.compiler-backend-state-debug-info? st))
+            (= (vec-abi-width fabi0) 0))
             (bc.compiler-backend-entry-word-params bases target pi func)
             (__tl_make-array i64 0))]
         [p-owned? (> (array-length words) 0)]
@@ -23380,7 +23590,10 @@
             [indirect : i64
               (match (& graph)
                 [(Graph g)
-                  (if (or (< type-id 0) (array-ref uncertain pid))
+                  (if (or
+                    (< type-id 0)
+                    (array-ref uncertain pid)
+                    (pos-is-cell? (array-ref scan.ppos (* i 2))))
                     -1
                     (bsc.compiler-backend-dwarf-parameter-indirect
                       g
@@ -23566,6 +23779,7 @@
     (match func
       [(Function fname orig-params ret-ty orig-vars orig-blocks _ cold?)
         (let
+          [va : VecAbi (vec-abi func)]
           [planned? : bool (and (>= pos w.lo) (< pos w.hi))]
           [none : O2Plan
             (O2Plan
@@ -23743,6 +23957,7 @@
                           (if (> wp.params.len 0)
                             (& wp.params)
                             orig-params)
+                          (& va)
                           ret-ty
                           cold?
                           vo2?

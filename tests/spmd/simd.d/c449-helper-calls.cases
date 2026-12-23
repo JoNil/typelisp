@@ -10,6 +10,27 @@ mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
+# Varying values and lane masks live across helper calls, more than there are
+# registers, in the foreach body and in a helper.
+case c449-helper-live-values-run
+source tests/spmd/c449_helper_live_values.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# A vector helper is typed MIR. It reads its arguments from the block at %r10
+# and leaves the upper half of a varying result to its caller.
+case c449-vector-helper-typed
+source tests/spmd/c449_helper_calls.tl
+opt 0 1 2 s
+mode sse2 avx2
+args --debug
+in fn _tl___tl_spmd_ret_varying___tl_lambda_c449_helper_calls_fill_0
+match (movdqu|movups|vmovdqu|vmovups) 16\(%r10\), %xmm|vmovdqu 32\(%r10\), %ymm
+not-contains vzeroupper
+contains .Lmir_fn_end
+
 # The scalar backend's helpers and their callers are typed MIR: `.Lmir_fn_end`
 # is only there.
 case c449-scalar-helper-typed
