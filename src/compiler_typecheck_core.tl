@@ -123304,6 +123304,27 @@
             origin-path-id
             macro-name-id
             span)))]
+    ;; Like an import's, a link row's span belongs to that same source file.
+    [(Extern meta name kind metadata ty)
+      (match (& (deref metadata))
+        [(Metadata abi symbol links flags spmd)
+          (let
+            [rows : ast.AstExternLinkInputList
+              (ast.clone-ast-extern-link-input-list links)]
+            (for [index (iterator.range 0 rows.len)]
+              (set! (array-ref rows.slots index).span span))
+            (Extern
+              (ast.clone-ast-decl-meta meta)
+              name
+              kind
+              (box
+                (Metadata
+                  (ast.clone-ast-extern-abi abi)
+                  symbol
+                  rows
+                  flags
+                  (ast.ast-imported-spmd-metadata-clone spmd)))
+              ty))])]
     [_ (ast.clone-ast-decl decl)]))
 
 ;; A declaration macro call another one generated carries the outer
@@ -123359,7 +123380,8 @@
         [decl (ast.ast-decl-list-ref-borrowed (& decls) index)]
         (match decl
           [(or (Import _ _) (Def _ _ _ _) (DefFn _ _ _ _ _ _)
-               (DefMacro _ _ _ _ _) (Test _ _ _ _) (Unsafe _))
+               (DefMacro _ _ _ _ _) (Test _ _ _ _) (Unsafe _)
+               (Extern _ _ _ _ _))
             (ast.ast-decl-list-push
               (&mut out)
               (let
