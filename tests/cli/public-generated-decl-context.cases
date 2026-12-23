@@ -317,6 +317,48 @@ for call in '(string-concat "a" "b")' '(string-eq "a" "b")' '(string-append "a" 
 done
 exit $failed
 end-file
+file order_gen.tl
+(defmacro (emit) : Decls
+  `(begin
+    (import payload as again)
+    (defenum En (Aa i64) (Nz))))
+end-file
+file order_use.tl
+(import order_gen)
+(import reflect)
+(import payload)
+(order_gen.emit)
+(defenum Eo (Aa i64) (Oz))
+(define (ask) : i64 (reflect.nvariants-of (Aa 1)))
+end-file
+file order.tl
+(import order_use)
+(define (main) : i64 (order_use.ask))
+end-file
+file order.expected
+error[E0201]: typecheck: ambiguous variant `Aa`; qualify as Eo.Aa or En.Aa
+  --> order_use.tl:6:44
+   |
+ 6 | (define (ask) : i64 (reflect.nvariants-of (Aa 1)))
+   |                                            ^
+  --> order_use.tl:6:22
+   |
+ 6 | (define (ask) : i64 (reflect.nvariants-of (Aa 1)))
+   |                      ^ in expansion of macro `reflect/nvariants-of` invoked here
+end-file
+file message-order
+# check and build list the enums of an ambiguous variant in one order, also
+# after output that repeats an import.
+failed=0
+for command in 'check' 'check --no-prebuilt-stdlib' 'build -o order.bin' 'build -o order.bin --no-prebuilt-stdlib'; do
+    # shellcheck disable=SC2086
+    "$TYPELISP_UNDER_TEST" $command order.tl 2>&1 | tr -d '\r' > out.txt
+    diff order.expected out.txt >&2 && continue
+    echo "$command" >&2
+    failed=1
+done
+exit $failed
+end-file
 step reflection
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh reflection
 step names
@@ -331,3 +373,5 @@ step early
 sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
 step candidates
 sh cd "{{dir}}" && "{{compiler}}" check ambiguous.tl 2>&1 | tr -d '\r' | head -1 | diff ambiguous.expected - >&2
+step message-order
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh message-order
