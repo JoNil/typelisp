@@ -61999,12 +61999,24 @@ done:
     (ir.ir-gep 5 (GlobalAddr global) (Var 4) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))))
 
-;; Makes the program's global tables know one global, `name`, of type `ty`.
-(define (opt-test-declare-global! [name : i64] [ty : ast.AstType]) : unit
+;; Makes the program's global tables know one global, `name`, of type `ty`. An
+;; `inline?` one is the object itself.
+(define (opt-test-declare-global!
+  [name : i64]
+  [ty : ast.AstType]
+  [inline? : bool]) : unit
   (let
     [builder : ir.CompilerIrGlobalBuilder
       (ir.compiler-ir-global-builder-with-capacity 1)]
-    (opt-test-global-builder-push! (&mut builder) name ty (I64 0))
+    (ir.compiler-ir-global-builder-push!
+      (&mut builder)
+      (ir.CompilerIrGlobal.Global
+        name
+        ty
+        (I64 0)
+        (if inline?
+          (ir.CompilerIrGlobalStorage.Inline 32 8)
+          (ir.CompilerIrGlobalStorage.Word))))
     (let
       [globals : ir.CompilerIrGlobalSeq
         (ir.compiler-ir-global-builder-to-seq builder)]
@@ -62052,9 +62064,9 @@ done:
     (irt.instr "%4 = gep %0, 1 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))))
 
-;; An ELEMENT store writes data-buffer payload, which no named cell overlaps, so
-;; the cell word survives it. Var 0 is a header-typed param whose data pointer
-;; roots the element address; the cell entry belongs to an unrelated global.
+;; An ELEMENT store writes data-buffer payload, never the header of a global
+;; array, so the length survives it. Var 0 is a header-typed param whose data
+;; pointer roots the element address.
 (define (opt-load-cse-global-cell-element-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (ir.ir-gep 2 (Global global) (I64 1) (I64))
@@ -62283,7 +62295,7 @@ done:
   [name : i64]
   [ty : ast.AstType]
   [instrs : ir.CompilerIrInstrSeq]) : i64
-  (opt-test-declare-global! name ty)
+  (opt-test-declare-global! name ty false)
   (let
     [left (opt-load-cse-run-with-array-param instrs)]
     (opt-count-load-instr-seq left)))
@@ -62327,6 +62339,48 @@ done:
         (opt-load-cse-global-cell-element-store-instrs name))
       2
       "an element store leaves the length of a global array alone")))
+
+;; #12611: the pointer itself sits in a cell, and a store through another pointer
+;; can write that. `store` writes at %1, whose origin is unknown.
+(define (opt-load-cse-global-cell-store-loads [store : String]) : i64
+  (let
+    [name : i64 (opt-test-symbol "gvn_pointer")]
+    (opt-test-declare-global! name (MutPtr 0) false)
+    (let
+      [left
+        (opt-load-cse-run-with-params
+          (irt.params "p=%0:(MutPtr u8), i=%1:i64, q=%9:(MutPtr i32), x=%8:f64")
+          (irt.instrs
+            (str_cat.str-cat
+              "%2 = gep @gvn_pointer, 0 : i32
+               %3 = load %2 : i32
+               "
+              store
+              "
+               %6 = gep @gvn_pointer, 0 : i32
+               %7 = load %6 : i32")))]
+      (opt-count-load-instr-seq left))))
+
+(test
+  opt-load-cse-global-pointer-own-cell
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, 0 : i64
+       store_ptr %4, %9 : (MutPtr i32)")
+    2
+    "a field store can change the pointer")
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, %1 : i64
+       store_ptr %4, %9 : (MutPtr i32)")
+    2
+    "so can a store at an unknown offset")
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, 0 : i64
+       store_ptr %4, %8 : f64")
+    1
+    "a float changes neither the pointer nor the i32 behind it"))
 
 ;; #12573: a pointer whose own address is taken can be made to point elsewhere,
 ;; so its definition gives no address for load CSE or dead-store removal.
@@ -63747,7 +63801,7 @@ done:
       (opt-load-cse-run-with-array-param
         (opt-load-cse-element-gep-chain-store-instrs))]
     [global-tokens : i64 (opt-test-symbol "gvn_tokens")]
-    [_tokens : unit (opt-test-declare-global! global-tokens (DynArray 0))]
+    [_tokens : unit (opt-test-declare-global! global-tokens (DynArray 0) false)]
     [global-canonical-gep : ir.CompilerIrInstrSeq
       (opt-load-cse-run
         (opt-load-cse-global-canonical-gep-instrs global-tokens))]

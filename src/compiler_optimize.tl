@@ -132677,6 +132677,24 @@
 (define (opt-load-global-field-own? [global : i64] [value-base? : bool]) : bool
   (or (not value-base?) (opt-licm-global-object? global)))
 
+;; Neither the word of a `GlobalField` nor, when its address is read from the
+;; global's cell, that cell can be what a store of `sty` writes.
+(define (opt-load-global-field-distinct?
+  [type-segment-bases : i64]
+  [value-base? : bool]
+  [global : i64]
+  [sty : (& ast.AstType)]
+  [ety : (& ast.AstType)]) : bool
+  (and
+    (opt-load-alias-classes-distinct? type-segment-bases sty ety)
+    (or
+      (not value-base?)
+      (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 1)
+      (opt-load-alias-classes-distinct?
+        type-segment-bases
+        sty
+        (& (ast.AstType.MutPtr 0))))))
+
 (define (opt-load-entry-survives-store-location-with-headers?
   [type-segment-bases : i64]
   [hs : (& OptLoadHeaderSet)]
@@ -132695,8 +132713,10 @@
         [(GlobalField global _ ety value-base?)
           (or
             (opt-load-global-field-own? global value-base?)
-            (opt-load-alias-classes-distinct?
+            (opt-load-global-field-distinct?
               type-segment-bases
+              value-base?
+              global
               (& sty)
               (& ety)))]
         [(or (Raw _ ety _) (ScaledField _ _ _ _ ety _))
@@ -132720,8 +132740,10 @@
         [(GlobalField global _ ety value-base?)
           (or
             (opt-load-global-field-own? global value-base?)
-            (opt-load-alias-classes-distinct?
+            (opt-load-global-field-distinct?
               type-segment-bases
+              value-base?
+              global
               (& sty)
               (& ety)))]
         [(Raw addr ety _)
@@ -132797,8 +132819,13 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(GlobalField _ _ ety _)
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
+        [(GlobalField global _ ety value-base?)
+          (opt-load-global-field-distinct?
+            type-segment-bases
+            value-base?
+            global
+            (& sty)
+            (& ety))])]
     [(OptLoadStoreObject sbase sty)
       (match (& entry.key)
         [(or (Field ebase _ ety _) (ScaledField ebase _ _ _ ety _))
@@ -132808,7 +132835,14 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(or (Raw _ ety _) (GlobalField _ _ ety _))
+        [(GlobalField global _ ety value-base?)
+          (opt-load-global-field-distinct?
+            type-segment-bases
+            value-base?
+            global
+            (& sty)
+            (& ety))]
+        [(Raw _ ety _)
           (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
     [(OptLoadStoreUnknown) false]))
 
@@ -133311,10 +133345,11 @@
       (and
         (opt-gvn-stable-var? sources base)
         (opt-gvn-stable-var? sources index))]
-    ;; The key names no var at all. The base map that produced it is emptied by
-    ;; every memory write and at every unprocessed-back-edge loop header, so a
-    ;; key of this form can only have been built where the global base still
-    ;; held the value the walk observed.
+    ;; The key names no var. A pointer read from a global into a var gives one
+    ;; only while the base map holds that var, and every write that can change
+    ;; the global drops it there: a store empties the map, a known call filters
+    ;; it. What a store may do to the word behind the key is decided per entry
+    ;; (opt-load-entry-survives-store-location-with-headers?).
     [(GlobalField _ _ _ _) true]))
 
 (define (opt-load-value-gvn-stable?
