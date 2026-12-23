@@ -344,6 +344,63 @@ exit 0
 stdout contains __tl_array-take! is private to the standard library
 end-if
 
+# Which package may write the steps when a directory holds a `core_macros.tl` or
+# lies below a named root: only a file of the root itself, never a package in it.
+case private-steps-package-roots
+each prebuilt source
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(define (steal) : i64
+  (tuple-ref (__tl_array-take! (__tl_make-array i64 1) (__tl_make-array bool 1) 0) 1))
+end-file
+file beside/typelisp.pkg
+(package (name "beside") (version "1.0.0") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file beside/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (+ 42 (dep.steal)))
+end-file
+file own/typelisp.pkg
+(package (name "own") (version "1.0.0") (kind "bin"))
+end-file
+file own/src/main.tl
+(define (main) : i64
+  (+ 42 (tuple-ref (__tl_array-take! (__tl_make-array i64 1) (__tl_make-array bool 1) 0) 1)))
+end-file
+file below/typelisp.pkg
+(package (name "below") (version "1.0.0") (kind "bin") (dependencies (dep "src/vendor/dep")))
+end-file
+file below/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (+ 42 (dep.steal)))
+end-file
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/dep/core_macros.tl" && cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/dep/src/core_macros.tl"
+sh cp "{{root}}/stdlib/core_macros.tl" "{{dir}}/own/src/core_macros.tl"
+sh mkdir -p "{{dir}}/below/src/vendor" && cp -r "{{dir}}/dep" "{{dir}}/below/src/vendor/dep"
+sh CCV_route="$([ {{each}} = source ] && echo --no-prebuilt-stdlib || true)"
+cwd {{dir}}/beside
+step dependency-with-core-macros
+exec "{{compiler}}" check --manifest-path typelisp.pkg {{route}}
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+stderr contains src/lib.tl:2:15
+cwd {{dir}}/own
+step own-src-not-named
+exec "{{compiler}}" check --manifest-path typelisp.pkg {{route}}
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step own-src-named
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src {{route}}
+exit 42
+cwd {{dir}}/below
+step dependency-below-the-root
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src {{route}}
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+stderr contains vendor/dep/src/lib.tl:2:15
+
 # A documentation example is user source, in a package too, where its text is
 # loaded as the entry of the package. The control shows that it is compiled.
 case private-steps-doctest
