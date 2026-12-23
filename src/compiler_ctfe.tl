@@ -1477,7 +1477,7 @@
 ;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
 ;; unknown sentinel until the names its layout needs are published (#11055).
 ;; `alias-name` is the unpublished `alias.Name` it waits for (-1 once known,
-;; -2 when not named), resolved in the context of nominal `alias-owner`.
+;; -2 when not named), resolved in module `alias-module-id`.
 (defstruct CtfeLayoutPending
   (key String)
   (key-id i64)
@@ -1485,7 +1485,7 @@
   (name String)
   (alias-slot i64)
   (alias-name i64)
-  (alias-owner i64))
+  (alias-module-id i64))
 
 (defstruct CtfeLayoutInfoList
   (slots (__tl_dyn-array CtfeLayoutInfo))
@@ -5546,6 +5546,31 @@
   [infos : (& infos CtfeReflectInfoList)]
   [alias-scope : i64]
   [name-id : i64]) : ast.AstMaybeType
+  ;; A name of an incomplete output scope means the type its module declares.
+  (when
+    (not (ci.intern-renderable-id? name-id))
+    (match (cis.intern-structural-session-macro-local-record-for-raw
+      (cis.intern-structural-session-handle-from-source-names
+        (ci.intern-source-name-session-capture-active-handle))
+      name-id)
+      [(Some record)
+        (let
+          [own : i64
+            (if (or
+              (< alias-scope 0)
+              (= alias-scope cbi.compiler-builtin-id-fix-empty))
+              record.source-name-id
+              (ctfe-qualified-name-key-id alias-scope record.source-name-id))]
+          [declared : ast.AstMaybeType
+            (ctfe-reflect-info-canonical-type-for-key infos own)]
+          (return
+            (match declared
+              [(Some (or (Struct id) (Enum id)))
+                (if (= id own)
+                  declared
+                  (No))]
+              [_ (No)])))]
+      [(No) unit]))
   (when
     (and (>= alias-scope 0) (ci.intern-renderable-id? name-id))
     (let
@@ -7218,6 +7243,38 @@
                     [(Err message) (Err (str_cat.str-cat name " " message))])])]
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
+;; Whether TY names a type of an incomplete output scope that is not declared yet.
+(define (ctfe-type-unsettled?
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Struct name) (Enum name) (Var name) (StructArgs name _)
+         (EnumArgs name _) (VarArgs name _))
+      (match (cis.intern-structural-session-macro-local-record-for-raw
+        session
+        name)
+        [(Some _) true]
+        [(No) false])]
+    [_
+      (ast.ast-type-fold-children
+        (deref ty)
+        (ast.ast-node-pool-context-type-segment-bases (& pools))
+        ast.ast-fold-or
+        false
+        ctfe-type-id-unsettled?
+        session
+        pools)]))
+
+(define (ctfe-type-id-unsettled?
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [id : i64]) : bool
+  (ctfe-type-unsettled?
+    session
+    pools
+    (& (ast.ast-node-pool-context-type-get pools id))))
+
 ;; One type reflection query, named by its builtin, over an evaluated type and
 ;; the index operands of the indexed queries (`struct-field-name` and the
 ;; like; `enum-variant-payload-type` takes two).
@@ -7230,6 +7287,8 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
+    [(ctfe-type-unsettled? session pools ty)
+      (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]
     [(string.eq name "type-kind")

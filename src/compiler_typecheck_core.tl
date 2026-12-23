@@ -786,7 +786,7 @@
   ;; The first unpublished `alias.Name` the layout in progress laid out as a
   ;; word, and the nominal whose layout reached it; -1 when none (#11055).
   (ctfe-pending-alias-name i64)
-  (ctfe-pending-alias-owner i64)
+  (ctfe-pending-alias-module-id i64)
   ;; Nonzero when `--verify-ir` is active: normalizer-produced ownership bodies
   ;; run full structural `ownership-validate` instead of the O(1) header guard.
   (verify-ir i64)
@@ -30809,7 +30809,8 @@
 
 (defenum TcAggLayoutCacheSlot
   (Empty)
-  (Full i64 TcInlineAggregateLayout))
+  ;; A layout with the name it waits for, if any.
+  (Full i64 TcInlineAggregateLayout TcCtfePendingAlias))
 
 (defenum TcInlineAggregateLayoutHandle
   (Cached (__tl_dyn-array TcAggLayoutCacheSlot) i64)
@@ -30826,7 +30827,7 @@
   (match handle
     [(Cached slots slot)
       (match (& (array-ref slots slot))
-        [(Full _ layout) layout]
+        [(Full _ layout _) layout]
         [(Empty) (io.panic "typecheck: empty aggregate layout cache slot")])]
     [(Owned layout) layout]))
 
@@ -32864,7 +32865,8 @@
     ;; Materialized generated imports that loaded nothing new and took the
     ;; incremental append instead of a file fallback.
     (tc-profile-segment-incremental-imports
-      "typecheck.macro.walk_segment_incremental_imports")))
+      "typecheck.macro.walk_segment_incremental_imports")
+    (tc-profile-walk-layouts "typecheck.macro.walk_layouts_computed")))
 
 ;; Additive top-env splice accounting: candidates are unresolved cache entries
 ;; revisited against a new symbol surface, updates are entries whose type
@@ -86817,7 +86819,7 @@
     (for [steps (iterator.range 0 tc-agg-layout-cache-capacity)]
       (match (& (array-ref slots cursor))
         [(Empty) (return cursor)]
-        [(Full cached-id _)
+        [(Full cached-id _ _)
           (if (= cached-id name-id)
             (return cursor)
             (set!
@@ -86827,19 +86829,20 @@
 
 ;; Layout arrays are allocated in the persistent program arena at their final
 ;; size, so the completed value can be stored without recursively cloning it.
-;; Only fully-resolved Ok layouts reach this point, so a cached entry can never
-;; participate in a cycle (its computation already terminated).
+;; Only Ok layouts reach this point, so a cached entry can never participate in
+;; a cycle (its computation already terminated).
 (define (tc-agg-layout-cache-store-for-state!
   [state : TcAggLayoutCacheState]
   [slot : i64]
   [name-id : i64]
-  [layout : TcInlineAggregateLayout]) : unit
+  [layout : TcInlineAggregateLayout]
+  [pending : TcCtfePendingAlias]) : unit
   (set!
     (array-ref
       (unsafe
         (deref (tc-agg-layout-cache-state-view state)).agg-layout-cache)
       slot)
-    (TcAggLayoutCacheSlot.Full name-id layout))
+    (TcAggLayoutCacheSlot.Full name-id layout pending))
   (tc-agg-layout-cache-note-filled!
     (unsafe
       (deref (tc-agg-layout-cache-state-view state)).agg-layout-filled)
@@ -86908,22 +86911,15 @@
         name-id
         handle
         (& stack))]
-    [pending : TcCtfePendingAlias
-      (tc-ctfe-pending-alias-owned (tc-ctfe-pending-alias-take! ctx) name-id)]
-    [_restored : unit
-      (tc-ctfe-pending-alias-set!
-        ctx
-        (if (tc-ctfe-pending-alias? (& outer))
-          outer
-          pending))]
-    [layout (try result)]
-    ;; A layout that lays out a not-yet-published `alias.Name` as a word is
-    ;; returned but not cached: once a splice publishes that module the next
-    ;; query computes the real layout (#11055).
-    (when
-      (tc-ctfe-pending-alias? (& pending))
-      (return (Ok (TcInlineAggregateLayoutHandle.Owned layout))))
-    (tc-agg-layout-cache-store-for-state! state slot name-id layout)
+    [pending : TcCtfePendingAlias (tc-ctfe-pending-alias-take! ctx)]
+    (tc-ctfe-pending-alias-set! ctx outer)
+    (tc-ctfe-pending-alias-note! ctx pending)
+    (tc-agg-layout-cache-store-for-state!
+      state
+      slot
+      name-id
+      (try result)
+      pending)
     (Ok
       (TcInlineAggregateLayoutHandle.Cached
         (tc-agg-layout-cache-slots state)
@@ -86968,10 +86964,19 @@
                 (& stack))
                 [(Ok layout) (Ok (TcInlineAggregateLayoutHandle.Owned layout))]
                 [(Err message) (Err message)]))
+            ;; A layout that waits for a name is computed again once the name
+            ;; resolves (#11055); until then whoever embeds it waits as well.
             (let
               [hit? : bool
                 (match (& (array-ref slots slot))
-                  [(Full _ _) true]
+                  [(Full _ _ pending)
+                    (or
+                      (not (tc-ctfe-pending-alias? pending))
+                      (and
+                        (tc-ctfe-pending-alias-unresolved? ctx pending)
+                        (begin
+                          (tc-ctfe-pending-alias-note! ctx pending)
+                          true)))]
                   [(Empty) false])]
               (if hit?
                 (begin
@@ -86982,7 +86987,9 @@
                 (begin
                   (cfg
                     compile-profile
-                    (counters.bump! tc-profile-layout-cache-misses))
+                    (begin
+                      (counters.bump! tc-profile-walk-layouts)
+                      (counters.bump! tc-profile-layout-cache-misses)))
                   (tc-inline-aggregate-layout-fill-cache
                     ctx
                     name
@@ -87002,6 +87009,26 @@
             [(Err message) (Err message)])]
         [(Err _) (Err (str_cat.str-cat "typecheck: unknown aggregate " name))]))))
 
+;; The source name of `name`, or -1. A name of an incomplete output scope
+;; settles to the type its module declares: an import of the same name would
+;; collide with that.
+(define (tc-output-free-name-source [ctx : TcContext] [name : i64]) : i64
+  (let
+    [source : i64
+      (ctfe_support.ctfe-macro-raw-name-id
+        (tc-context-structural-session ctx)
+        name)]
+    (if (and
+      (macro-decl-output-free-name? ctx name)
+      (>=
+        (macro-hygiene-module-declaration-index
+          (tc-context-symbols ctx)
+          (tc-context-module-id ctx)
+          source)
+        0))
+      source
+      -1)))
+
 (define (tc-inline-aggregate-type-layout-with-stack
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]
@@ -87016,7 +87043,18 @@
     [(or (Func _ _) (Box _) (CFunc _ _) (Ptr _) (MutPtr _) (Str))
       (Ok (tc-inline-aggregate-layout-info 8 8))]
     [(or (Var name) (VarArgs name _))
-      (tc-ctfe-pending-alias-note! ctx name)
+      (let
+        [source : i64 (tc-output-free-name-source ctx name)]
+        (when
+          (>= source 0)
+          (return
+            (tc-inline-aggregate-type-layout-with-stack
+              ctx
+              (& (Var source))
+              stack))))
+      (tc-ctfe-pending-alias-note!
+        ctx
+        (TcCtfePendingAlias name (tc-context-module-id ctx)))
       (Ok (tc-inline-aggregate-layout-info 8 8))]
     [(or (String) (DynArray _)) (Ok (tc-inline-aggregate-layout-info 16 8))]
     [(Slice _)
@@ -87471,11 +87509,11 @@
             name)
           (+ index 1))])))
 
-;; The `alias.Name` a layout still lays out unresolved, and the nominal whose
-;; context resolves it. `name` is -1 when there is none.
+;; The name a layout still lays out unresolved, and the module that resolves
+;; it. `name` is -1 when there is none.
 (defstruct TcCtfePendingAlias
   (name i64)
-  (owner i64))
+  (module-id i64))
 
 (define (tc-ctfe-pending-alias-none) : TcCtfePendingAlias
   (TcCtfePendingAlias -1 -1))
@@ -87489,7 +87527,7 @@
   (let
     [state : TcJobState (tc-context-job-state ctx)]
     (tc-job-state-set-field! state ctfe-pending-alias-name alias.name)
-    (tc-job-state-set-field! state ctfe-pending-alias-owner alias.owner)))
+    (tc-job-state-set-field! state ctfe-pending-alias-module-id alias.module-id)))
 
 ;; The pending alias the job state holds, which is then cleared.
 (define (tc-ctfe-pending-alias-take! [ctx : TcContext]) : TcCtfePendingAlias
@@ -87498,60 +87536,40 @@
     [held : TcCtfePendingAlias
       (TcCtfePendingAlias
         (tc-job-state-field state ctfe-pending-alias-name i64)
-        (tc-job-state-field state ctfe-pending-alias-owner i64))]
+        (tc-job-state-field state ctfe-pending-alias-module-id i64))]
     (tc-ctfe-pending-alias-set! ctx (tc-ctfe-pending-alias-none))
     held))
 
-;; Layout lays out a resolved `alias.Name` as a word while a generated module
-;; macro expansion has not published yet (#8614); comptime layout treats it as
-;; unknown instead (#11055). The first such name is kept until the layout that
-;; reached it takes it.
-(define (tc-ctfe-pending-alias-note! [ctx : TcContext] [name : i64]) : unit
-  (let
-    [state : TcJobState (tc-context-job-state ctx)]
-    (when
-      (and
-        (< (tc-job-state-field state ctfe-pending-alias-name i64) 0)
-        (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))
-      (tc-job-state-set-field! state ctfe-pending-alias-name name)
-      (tc-job-state-set-field! state ctfe-pending-alias-owner -1))))
+;; Layout lays out an unresolved name as a word while macro expansion has not
+;; published its type yet (#8614); comptime layout treats it as unknown instead
+;; (#11055). The first such name is kept until the layout that reached it takes
+;; it.
+(define (tc-ctfe-pending-alias-note!
+  [ctx : TcContext]
+  [alias : TcCtfePendingAlias]) : unit
+  (when
+    (<
+      (tc-job-state-field
+        (tc-context-job-state ctx)
+        ctfe-pending-alias-name
+        i64)
+      0)
+    (tc-ctfe-pending-alias-set! ctx alias)))
 
-;; `alias`, owned by `name-id` when the nominal that reached it is not yet
-;; known: the innermost layout that noted it.
-(define (tc-ctfe-pending-alias-owned
-  [alias : TcCtfePendingAlias]
-  [name-id : i64]) : TcCtfePendingAlias
-  (if (and (tc-ctfe-pending-alias? (& alias)) (< alias.owner 0))
-    (TcCtfePendingAlias alias.name name-id)
-    alias))
-
-;; Whether `alias` still names an unresolved `alias.Name`.
+;; Whether `alias` still names no type.
 (define (tc-ctfe-pending-alias-unresolved?
   [ctx : TcContext]
   [alias : (& alias TcCtfePendingAlias)]) : bool
   (let
-    [owner-ctx : TcContext (tc-ctfe-layout-owner-context ctx alias.owner)]
-    (>=
-      (tc-type-unresolved-alias-name
-        owner-ctx
-        (tc-resolve-type owner-ctx (Var alias.name)))
-      0)))
-
-;; The context a nominal's layout resolves its member types in, as
-;; `tc-inline-aggregate-layout-kind-dispatch` builds it.
-(define (tc-ctfe-layout-owner-context [ctx : TcContext] [name-id : i64]) : TcContext
-  (let
-    [handle : i64
-      (tc-type-handle-lookup-id
-        (tc-job-state-nominal-cache (tc-context-job-state ctx))
-        (tc-context-symbols ctx)
-        name-id
-        tc-type-handle-lookup-caller-aggregate-layout)]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (tc-context-with-nominal-owner-index-module
+    [owner-ctx : TcContext
+      (tc-context-with-module-id
         ctx
-        (csym.compiler-symbol-handle-index handle))
-      (tc-inline-aggregate-context-for-name-id ctx name-id))))
+        (tc-env-key-name-text alias.module-id)
+        alias.module-id)]
+    (match (tc-resolve-type owner-ctx (Var alias.name))
+      [(or (Var name) (VarArgs name _))
+        (< (tc-output-free-name-source owner-ctx name) 0)]
+      [_ false])))
 
 ;; A comptime layout entry, and the `alias.Name` it waits for when unknown
 ;; until a splice publishes that name.
@@ -87569,10 +87587,7 @@
       (match (tc-inline-aggregate-layout-for-id ctx type-name-id)
         [(Ok layout-handle)
           (let
-            [alias : TcCtfePendingAlias
-              (tc-ctfe-pending-alias-owned
-                (tc-ctfe-pending-alias-take! ctx)
-                type-name-id)]
+            [alias : TcCtfePendingAlias (tc-ctfe-pending-alias-take! ctx)]
             (if (tc-ctfe-pending-alias? (& alias))
               (TcCtfeLayoutResult
                 (tc-ctfe-unknown-layout-info ctx type-name type-name-id)
@@ -87736,7 +87751,7 @@
             name
             alias-slot
             alias.name
-            alias.owner)))
+            alias.module-id)))
       next)))
 
 (define (tc-ctfe-layout-add-entries
@@ -87771,40 +87786,52 @@
 (define (tc-ctfe-layouts-retry-pending
   [ctx : TcContext]
   [layouts : ctfe_support.CtfeLayoutInfoList]) : ctfe_support.CtfeLayoutInfoList
-  (for [index (iterator.range 0 (array-length layouts.pending))]
-    (let
-      [waiting : TcCtfePendingAlias
-        (TcCtfePendingAlias
-          (array-ref layouts.pending index).alias-name
-          (array-ref layouts.pending index).alias-owner)]
-      (unless
-        (or
-          (not (tc-ctfe-pending-alias? (& waiting)))
-          (tc-ctfe-pending-alias-unresolved? ctx (& waiting)))
-        (let
-          [key-id : i64 (array-ref layouts.pending index).key-id]
-          [slot : i64 (array-ref layouts.pending index).slot]
-          [alias-slot : i64 (array-ref layouts.pending index).alias-slot]
-          [key : String
-            (let
-              [entry (& (array-ref layouts.pending index))]
-              (string.copy entry.key))]
-          [name : String
-            (let
-              [entry (& (array-ref layouts.pending index))]
-              (string.copy entry.name))]
-          [result : TcCtfeLayoutResult
-            (tc-ctfe-type-layout-info ctx key key-id)]
-          (set! (array-ref layouts.pending index).alias-name result.alias.name)
-          (set!
-            (array-ref layouts.pending index).alias-owner
-            result.alias.owner)
-          (unless
-            (< alias-slot 0)
+  (let
+    ;; The last name found unresolved: entries in a row often wait for one.
+    [missing : TcCtfePendingAlias (tc-ctfe-pending-alias-none)]
+    (for [index (iterator.range 0 (array-length layouts.pending))]
+      (let
+        [waiting : TcCtfePendingAlias
+          (TcCtfePendingAlias
+            (array-ref layouts.pending index).alias-name
+            (array-ref layouts.pending index).alias-module-id)]
+        (unless
+          (or
+            (not (tc-ctfe-pending-alias? (& waiting)))
+            (and
+              (= waiting.name missing.name)
+              (= waiting.module-id missing.module-id))
+            (and
+              (tc-ctfe-pending-alias-unresolved? ctx (& waiting))
+              (begin
+                (set! missing waiting)
+                true)))
+          (let
+            [key-id : i64 (array-ref layouts.pending index).key-id]
+            [slot : i64 (array-ref layouts.pending index).slot]
+            [alias-slot : i64 (array-ref layouts.pending index).alias-slot]
+            [key : String
+              (let
+                [entry (& (array-ref layouts.pending index))]
+                (string.copy entry.key))]
+            [name : String
+              (let
+                [entry (& (array-ref layouts.pending index))]
+                (string.copy entry.name))]
+            [result : TcCtfeLayoutResult
+              (tc-ctfe-type-layout-info ctx key key-id)]
             (set!
-              (array-ref layouts.slots alias-slot)
-              (tc-ctfe-type-layout-info ctx name key-id).info))
-          (set! (array-ref layouts.slots slot) result.info)))))
+              (array-ref layouts.pending index).alias-name
+              result.alias.name)
+            (set!
+              (array-ref layouts.pending index).alias-module-id
+              result.alias.module-id)
+            (unless
+              (< alias-slot 0)
+              (set!
+                (array-ref layouts.slots alias-slot)
+                (tc-ctfe-type-layout-info ctx name key-id).info))
+            (set! (array-ref layouts.slots slot) result.info))))))
   layouts)
 
 (define (tc-ctfe-layouts-from-decls
@@ -93477,8 +93504,6 @@
             (tc-module-decl-index-state-ptr (tc-context-macro-state ctx))]
           [_ensure : unit
             (tc-module-decl-index-ensure! (tc-context-macro-state ctx) decls)]
-          [session : cis.InternStructuralSessionHandle
-            (tc-context-structural-session ctx)]
           [module-id : i64 (tc-context-module-id ctx)]
           [slot : i64
             (tc-module-decl-index-slot
@@ -93495,13 +93520,7 @@
           [import-positions : (__tl_dyn-array i64)
             (deref module-index).import-positions]
           [candidates : String
-            (tc-bare-variant-module-candidates
-              (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
-              session
-              decls
-              module-id
-              name-id
-              "")]
+            (tc-bare-variant-module-candidates ctx module-id name-id "")]
           (for [j (iterator.range start end)]
             (let
               [target : i64
@@ -93513,9 +93532,7 @@
                 (set!
                   candidates
                   (tc-bare-variant-module-candidates
-                    (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
-                    session
-                    decls
+                    ctx
                     target
                     name-id
                     candidates)))))
@@ -93556,41 +93573,31 @@
 
 ;; `A.V or B.V` over the enums of `module-id` that declare `name-id`.
 (define (tc-bare-variant-module-candidates
-  [index : (Ptr TcModuleDeclIndexStateData)]
-  [session : cis.InternStructuralSessionHandle]
-  [decls : (& decls ast.AstDeclList)]
+  [ctx : TcContext]
   [module-id : i64]
   [name-id : i64]
-  [prefix : String]) : String
-  (unsafe
-    (let
-      [slot : i64 (tc-module-decl-index-slot index module-id)]
-      [start : i64
-        (if (< slot 0)
-          0
-          (array-ref (deref index).starts slot))]
-      [end : i64
-        (if (< slot 0)
-          0
-          (array-ref (deref index).ends slot))]
-      [positions : (__tl_dyn-array i64) (deref index).positions]
-      [out : String prefix]
-      (for [j (iterator.range start end)]
-        (match (ast.ast-decl-list-unwrapped-ref-at
-          decls
-          (array-ref positions j))
+  [out : String]) : String
+  (let
+    [symbols (tc-context-symbols ctx)]
+    (for [index (iterator.range 0 (csym.compiler-symbols-decl-count symbols))]
+      (when
+        (=
+          (macro-source-module-id
+            (array-ref (csym.compiler-symbols-owner-module-ids symbols) index))
+          (macro-source-module-id module-id))
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index symbols index)
           [(or (DefEnum _ enum-name _ variants)
                (DefEnumLifetimes _ enum-name _ _ variants))
             (set!
               out
               (tc-bare-variant-candidate-append
-                session
+                (tc-context-structural-session ctx)
                 out
                 enum-name
                 variants
                 name-id))]
-          [_ unit]))
-      out)))
+          [_ unit])))
+    out))
 
 (define (tc-raw-deref-place?
   [ctx : TcContext]
@@ -117803,6 +117810,8 @@
   (macro-live-prescan-needs-expansion bool)
   (macro-live-prescan-summary-import bool)
   (macro-live-prescan-visible-names TcNameIdList)
+  ;; The modules that a wildcard or selected import names.
+  (macro-live-import-targets tc_i64_i64_map.Map)
   (macro-expand-scratch-enabled bool)
   (macro-expand-scratch-arena i64)
   (macro-decl-generation-arena i64)
@@ -117986,6 +117995,7 @@
     false
     false
     (Nil)
+    (tc_i64_i64_map.with-capacity 16)
     false
     0
     0
@@ -118512,6 +118522,28 @@
               1))
           CacheUnavailable)])))
 
+;; A full metadata build over the walk's program as spliced so far, which an
+;; appended splice leaves out of `ctx`. The copied rows live only for the build.
+(define (macro-ctfe-env-build-current [ctx : TcContext]) : ctfe_support.CtfeEnv
+  (let
+    [job : TcJobState (tc-context-job-state ctx)]
+    [rows : i64 (arena.tl_arena_make)]
+    [env : ctfe_support.CtfeEnv
+      (tc-ctfe-env
+        (if (macro-segmented-program-active? job)
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle rows))
+            (tc-context-with-program
+              ctx
+              (ast.ast-program (macro-segmented-program-flatten-raw job).decls)))
+          ctx))]
+    (tc-module-decl-index-reset! (tc-context-macro-state ctx))
+    (tc-program-enum-index-reset!)
+    (unsafe
+      (arena.tl_arena_destroy rows))
+    env))
+
 ;; Build the CTFE base env (reflection + layout metadata) once per expansion run
 ;; and reuse it across in-pass splice rebuilds (plan P2). Append-safe reflection
 ;; splices extend it after context rebuild; semantic rejections invalidate and
@@ -118555,7 +118587,7 @@
             (tc-macro-walk-set!
               state
               macro-expand-ctfe-env-value
-              (tc-ctfe-env ctx))
+              (macro-ctfe-env-build-current ctx))
             (tc-macro-walk-set!
               state
               macro-expand-ctfe-env-has-metadata
@@ -118991,7 +119023,8 @@
 (define (macro-live-prescan-append-decls!
   [job-state : TcJobState]
   [decls : (& ast.AstDeclList)]
-  [module-id : i64]) : unit
+  [module-id : i64]
+  [new-module? : bool]) : unit
   (let
     [state : TcMacroState (tc-job-state-macro-state job-state)]
     [expr-bases : i64 (ast.ast-node-pool-active-expr-segment-bases)]
@@ -119017,12 +119050,21 @@
       (or
         (tc-macro-walk-field state macro-live-prescan-summary-import)
         (macro-program-has-summary-macro-import? decls)))
+    ;; Replay retained wildcard and item imports over the new symbols. None names
+    ;; a module that this splice generates.
+    (unless
+      (or
+        new-module?
+        (macro-decls-imports-only? decls)
+        (not
+          (or
+            (cload.compiler-load-decl-list-has-module? decls)
+            (tc_i64_i64_map.contains?
+              (& (tc-macro-walk-field state macro-live-import-targets))
+              module-id))))
+      (macro-alias-cache-build-segmented! job-state BindImportedNames))
     (when
       delta-has-defmacro
-      ;; Replay retained wildcard and item imports over the new symbols before
-      ;; exposing them to the next expansion. The pass visits only
-      ;; module/import events.
-      (macro-alias-cache-build-segmented! job-state BindImportedMacros)
       (tc-macro-walk-set!
         state
         macro-live-prescan-expr-type-names
@@ -119031,20 +119073,9 @@
           decls
           module-id
           (tc-macro-walk-field state macro-live-prescan-expr-type-names)))
-      (tc-macro-walk-set!
-        state
-        macro-live-prescan-visible-names
-        (macro-collect-macro-names-in
-          state
-          decls
-          module-id
-          (tc-macro-walk-field state macro-live-prescan-visible-names)))
       (macro-expand-set-expr-type-macro-names!
         state
-        (tc-macro-walk-field state macro-live-prescan-expr-type-names))
-      (macro-expand-set-macro-names!
-        state
-        (tc-macro-walk-field state macro-live-prescan-visible-names)))
+        (tc-macro-walk-field state macro-live-prescan-expr-type-names)))
     (tc-macro-walk-set! state macro-live-prescan-ready true)))
 
 ;; Whether the current compile needs the CTFE reflection/layout metadata at all
@@ -121588,6 +121619,7 @@
   [state : TcJobState]
   [middle : (& ast.AstDeclList)]
   [middle-paths : (& ast.AstDeclPathList)]
+  [module-id : i64]
   [macro-expansion? : bool]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state state)]
@@ -121595,6 +121627,16 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle storage))
+      ;; Every splice passes here, so this alone keeps the names and import
+      ;; targets that the prescan collected current.
+      (tc-macro-walk-set!
+        macro-state
+        macro-live-prescan-visible-names
+        (macro-collect-macro-names-in
+          macro-state
+          middle
+          module-id
+          (tc-macro-walk-field macro-state macro-live-prescan-visible-names)))
       (macro-segmented-program-splice-current-in-scratch!
         state
         middle
@@ -126282,11 +126324,25 @@
         module-id
         name)
       (tc-name-id-list-add acc name)]
-    [(Import decl-meta (Spec (ModuleItem _) _ _ (Some alias) _))
-      ;; Selected imports can rename a macro. Include the local spelling in
-      ;; the prescan so the call reaches normal symbol-table resolution; a
-      ;; selected value/type is harmless here and resolves as a non-macro.
-      (tc-name-id-list-add acc alias)]
+    [(Import _ (Spec kind _ (Some target) (Some alias) _))
+      (let
+        [item? : bool
+          (match kind
+            [(ModuleItem _) true]
+            [_ false])]
+        (when
+          (or item? (= alias cbi.compiler-builtin-id-fix-empty))
+          (let
+            [targets : tc_i64_i64_map.Map
+              (tc-macro-walk-field state macro-live-import-targets)]
+            (macro-name-set-insert! state (&mut targets) target)
+            (tc-macro-walk-set! state macro-live-import-targets targets)))
+        ;; Selected imports can rename a macro. Include the local spelling in
+        ;; the prescan so the call reaches normal symbol-table resolution; a
+        ;; selected value/type is harmless here and resolves as a non-macro.
+        (if item?
+          (tc-name-id-list-add acc alias)
+          acc))]
     [(Unsafe inner-box) (macro-collect-decl-name state inner-box module-id acc)]
     [_ acc]))
 
@@ -131667,45 +131723,63 @@
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
-  (BindImportedMacros))
+  (BindImportedNames))
 
 ;; Import replay shares the alias index's event traversal, with symbol-map
 ;; publication confined to the generated-delta path.
-(define (macro-imported-macro-alias-replay-at!
+(define (macro-import-replay-at!
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
   [cur-module-id : i64]) : i64
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
-    [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
-      (when
-        (csym.compiler-symbols-handle-found?
-          (csym.compiler-symbols-module-own-macro-handle
-            (& (tc-macro-walk-field state macro-live-symbols-value))
-            target
-            item))
-        (tc-macro-walk-set!
-          state
-          macro-live-symbols-value
-          (csym.compiler-symbols-add-selected-item-alias
-            (tc-macro-walk-field state macro-live-symbols-value)
-            target
-            item
-            cur-module-id
-            alias)))
-      cur-module-id]
-    [(Import _ (Spec _ _ (Some target) (Some alias) _))
-      (when
-        (= alias cbi.compiler-builtin-id-fix-empty)
-        (tc-macro-walk-set!
-          state
-          macro-live-symbols-value
-          (csym.compiler-symbols-replay-module-macro-import
-            (tc-macro-walk-field state macro-live-symbols-value)
-            (tc-macro-walk-field state macro-live-symbols-last-insert-index)
-            target
-            cur-module-id)))
+    [(Import _ (Spec kind _ (Some target) (Some alias) _))
+      (for [row
+        (iterator.range
+          (tc-macro-walk-field state macro-live-symbols-last-insert-index)
+          (csym.compiler-symbols-decl-count
+            (& (tc-macro-walk-field state macro-live-symbols-value))))]
+        (let
+          [symbols : csym.CompilerSymbols
+            (tc-macro-walk-field state macro-live-symbols-value)]
+          [cell : (__tl_dyn-array csym.CompilerRegistries)
+            (tc-macro-walk-field state macro-live-registries-cell)]
+          (when
+            (=
+              (array-ref
+                (csym.compiler-symbols-owner-module-ids (& symbols))
+                row)
+              target)
+            (match kind
+              [(ModuleItem item)
+                (set!
+                  symbols
+                  (csym.compiler-symbols-add-selected-item-alias
+                    symbols
+                    target
+                    item
+                    cur-module-id
+                    alias))]
+              [_
+                (when
+                  (= alias cbi.compiler-builtin-id-fix-empty)
+                  (set!
+                    (array-ref cell 0)
+                    (csym.compiler-registries-add-decl-alias-in-module
+                      (replace!
+                        (array-ref cell 0)
+                        (csym.compiler-registries-empty))
+                      cur-module-id
+                      (csym.compiler-symbols-decl-ref-at-index (& symbols) row)
+                      row))
+                  (set!
+                    symbols
+                    (csym.compiler-symbols-add-decl-alias-at-index
+                      symbols
+                      cur-module-id
+                      row)))])
+            (tc-macro-walk-set! state macro-live-symbols-value symbols))))
       cur-module-id]
     [_ cur-module-id]))
 
@@ -131836,7 +131910,7 @@
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id
             true)
-          (macro-imported-macro-alias-replay-at!
+          (macro-import-replay-at!
             state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
@@ -131879,7 +131953,7 @@
                         (array-ref aliases (+ base 2))))
                     cur-module-id]
                   [else cur-module-id]))
-              (macro-imported-macro-alias-replay-at!
+              (macro-import-replay-at!
                 state
                 (& decls)
                 (- (array-ref events (* next-event 2)) decls.offset)
@@ -147677,7 +147751,8 @@
           (macro-live-prescan-append-decls!
             walk-state
             spliced-decls
-            cur-module-id)
+            cur-module-id
+            has-generated-ext?)
           (begin
             (macro-live-symbols-invalidate! (tc-context-macro-state cur-ctx))
             (macro-live-registries-invalidate! (tc-context-macro-state cur-ctx))
@@ -147688,7 +147763,8 @@
           (macro-live-prescan-append-decls!
             walk-state
             spliced-decls
-            cur-module-id))
+            cur-module-id
+            has-generated-ext?))
         (cfg compile-profile (compiler-tc-walk-decl-sample-note! 6))
         (cfg
           compile-profile
@@ -148069,6 +148145,7 @@
                                         walk-state
                                         (& expanded)
                                         (& expanded-paths)
+                                        cur-module-id
                                         true)]
                                     [_commit-marker-prefix : unit
                                       (let
@@ -148193,6 +148270,7 @@
                                         walk-state
                                         (& expanded)
                                         (& expanded-paths)
+                                        cur-module-id
                                         true)]
                                     [generated-ext : MacroMaybeGeneratedModuleExtension
                                       (macro-generated-module-extension
@@ -148281,6 +148359,7 @@
                                     walk-state
                                     (& materialized-decls)
                                     (& materialized-paths)
+                                    cur-module-id
                                     false)]
                                 (set!
                                   cur-materialize-seen
