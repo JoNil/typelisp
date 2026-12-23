@@ -130,15 +130,15 @@
     (unsafe
       (atomic-store! (ptr-addr-of format-writer-registry-lock) 0))))
 
-;: Find one reusable slot while the caller owns the registry lock.
+;: Find a reusable slot below `limit` while the caller owns the registry lock.
 (unsafe
-  (define (format-writer-registry-find-free-from [start : i64]) : i64
+  (define (format-writer-registry-find-free [limit : i64]) : i64
     (let
       [offset : i64 0]
       [found : i64 -1]
-      (while (and (< offset format-writer-registry-capacity) (< found 0))
+      (while (and (< offset limit) (< found 0))
         (let
-          [slot : i64 (% (+ start offset) format-writer-registry-capacity)]
+          [slot : i64 (% (+ format-writer-registry-next offset) limit)]
           (if (=
             (unsafe
               (format-writer-registry-i64-ref
@@ -156,23 +156,29 @@
     (let
       [token : i64
         (unsafe
-          (format-writer-try-register address writer-key))]
+          (format-writer-try-register
+            address
+            writer-key
+            format-writer-registry-capacity))]
       (if (= token 0)
         (format-writer-registry-abort
           "format: writer capability registry exhausted")
         token))))
 
 ;: Register one caller-proven live writer-cell address and return an opaque
-;: generation token, or zero when no slot is free. The address must stay live
-;: until `unregister` returns.
+;: generation token, or zero when no slot below `limit` is free. The address must
+;: stay live until `unregister` returns. Stdio takes only the first 128 slots.
 (unsafe
-  (define (format-writer-try-register [address : i64] [writer-key : String]) : i64
+  (define (format-writer-try-register
+    [address : i64]
+    [writer-key : String]
+    [limit : i64]) : i64
     (unsafe
       (format-writer-registry-lock!))
     (let
       [slot : i64
         (unsafe
-          (format-writer-registry-find-free-from format-writer-registry-next))]
+          (format-writer-registry-find-free limit))]
       (if (< slot 0)
         (begin
           (unsafe
@@ -196,7 +202,7 @@
               (unsafe
                 (format-writer-registry-unlock!))
               (unsafe
-                (format-writer-try-register address writer-key)))
+                (format-writer-try-register address writer-key limit)))
             (begin
               (unsafe
                 (format-writer-registry-i64-set!

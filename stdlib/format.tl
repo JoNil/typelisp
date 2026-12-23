@@ -4561,7 +4561,8 @@
             (stdlib.format_writer_core.format-writer-try-register
               __tl_format_print_address
               (stdlib.format_writer_core.format-writer-key
-                stdlib.format.PrintSink)))]
+                stdlib.format.PrintSink)
+              128))]
         [__tl_format_print_formatter
           (stdlib.format.Formatter ,write-raw 0 0 __tl_format_print_token)]
         ,scoped
