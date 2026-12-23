@@ -29,3 +29,4 @@ view_move_result_reject|check-fail|tests/safety/view_move_result_reject.tl|tests
 view_move_return_reject|check-fail|tests/safety/view_move_return_reject.tl|tests/safety/view_move_return_reject.tl:23:20|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_set_reject|check-fail|tests/safety/view_move_set_reject.tl|tests/safety/view_move_set_reject.tl:24:17|error[E0208]: typecheck: cannot move a `(K x)` out of
 view_move_tuple_reject|check-fail|tests/safety/view_move_tuple_reject.tl|tests/safety/view_move_tuple_reject.tl:23:20|error[E0208]: typecheck: cannot move a `(K x)` out of
+view_move_handle_ok|run-exit|tests/safety/view_move_handle_ok.tl|42|-

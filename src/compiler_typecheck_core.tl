@@ -10211,19 +10211,23 @@
       ;; A borrowed pattern binds a move-only part as a view. A part with
       ;; loans of its own uses the pattern's existing loan routes, which
       ;; preserve the permissions of each nested reference; one of an owned
-      ;; temporary is no view.
+      ;; temporary is no view, and a `&mut` keeps the route it was read by
+      ;; wherever it moves.
       (match position
         [(TcSelectedMaybePlace.Some _) 0]
         [(TcSelectedMaybePlace.No)
           (match (& entry.ty)
             [(ast.AstType.Region _ _)
-              (cond
-                [(tc-type-copyable-ref? ctx (& entry.ty)) 0]
-                [(tc-selected-type-loan-free?
-                    (tc-selected-strip-regions (& entry.ty)))
-                  1]
-                [cursor.owned? 0]
-                [else 2])]
+              (let
+                [part : ast.AstType (tc-selected-strip-regions (& entry.ty))]
+                (cond
+                  [(tc-type-copyable-ref? ctx (& entry.ty)) 0]
+                  [(tc-selected-type-loan-free? part) 1]
+                  [cursor.owned? 0]
+                  [else
+                    (match (& part)
+                      [(ast.AstType.MutRef _ _) 0]
+                      [_ 2])]))]
             [_ 0])])
       kind
       source)
