@@ -10,13 +10,13 @@
 ;; Build the compiler with `typelisp build src/main.tl --cfg ir-exec`, then
 ;; compile with TYPELISP_IR_EXEC=1. A compile with an alarm exits with status 3;
 ;; TYPELISP_IR_EXEC=report only reports, which suits `compile --batch`.
-;; Owned by the C436 campaign. Delete it if that ends without a CI gate.
+;; scripts/verify-ir-exec.sh runs it in CI on a fixed list of programs.
 ;;
 ;; The module keeps its own arithmetic, sizes and effect scan. Asking the
 ;; optimizer for a fact would hide the mistakes this is meant to find; the only
 ;; ones it takes over are those of `note-fact!`. Where the scan is unsure it
-;; assumes the callee does less, which can miss a wrong pass but never blames a
-;; right one.
+;; assumes the callee does less, which can miss a wrong pass. An alarm can still
+;; be false: confirm it with a program that gives a wrong result.
 ;;
 ;; Values. A var holds two words and a mask with one bit per defined byte. An
 ;; address is (slot + address-base) << 32 plus an offset, so address arithmetic
