@@ -11109,16 +11109,20 @@
         [(Err diag) (Err diag)]))
     (ctfe-eval-error expr "expr-while expects exactly two args")))
 
-;; `(syntax-name-fresh text)`: the generated syntax identity for a spelling.
+;; `(syntax-name-fresh text)`: a template name over the generated spelling.
+;; Hygiene binds it per expansion, as it does a symbol of the macro's template.
 (define (ctfe-syntax-name-fresh
   [state : CompilerCtfeMacroState]
   [text : String]) : CompilerCtfeValue
   (Name
     (string.copy text)
-    (ctfe-note-made-name!
-      state
-      (& text)
-      (ctfe-materialize-generated-name-id (string.copy text)))))
+    (cis.intern-template-source-identity-raw
+      (cis.intern-structural-session-template-source-identity
+        (compiler-ctfe-macro-state-structural-session state)
+        (ctfe-note-made-name!
+          state
+          (& text)
+          (ctfe-materialize-generated-name-id (string.copy text)))))))
 
 (define (ctfe-eval-syntax-name-fresh-call
   [args : (& ast.AstExprList)]

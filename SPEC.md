@@ -1265,9 +1265,12 @@ place without moving it; for an rvalue it first evaluates the expression once
 into a hidden owner whose lifetime encloses the shared-reference binding.
 `expr-begin-unit`, `expr-not`, and `expr-while` provide the remaining generic
 statement-loop composition used by source macros. `syntax-name-fresh` gives
-computed text a reusable fresh syntax identity: builders that bind or refer to
-that returned value preserve the identity even if caller source uses the same
-spelling.
+computed text a fresh syntax identity, scoped to one macro expansion like a
+template symbol (section 3.7.2): the same text gives the same name throughout
+that expansion, also in helper macros its transformer runs. The name is never
+that of caller source, a declaration, a template symbol or another expansion
+with the same spelling. A macro call in the output is its own expansion; pass
+the name to it as an operand.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
 compile-time diagnostic.

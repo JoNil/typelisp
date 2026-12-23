@@ -438,7 +438,8 @@
   body)
 
 ;: Give identifier text a fresh syntax identity for hygienic generated bindings.
-;: Reusing the returned value in builders refers to that same binding.
+;: Within one macro expansion the same text names that same binding; another
+;: expansion's name is always a different one.
 (define (syntax-name-fresh [text : String]) : String
   text)
 
