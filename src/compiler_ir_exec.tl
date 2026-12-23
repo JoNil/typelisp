@@ -2141,14 +2141,18 @@
     (add-effect! own 0 place size)))
 
 ;; The greatest index the gep at `gep` can have whenever a run comes to `pc`, or
-;; -1. The check can be of what the index is a copy or a multiple of; one with
-;; fewer bytes is not greater.
+;; -1. The check can be of what the index is a copy or a multiple of. One of fewer
+;; bytes can be negative, and one with a home can change without a definition.
 (define (greatest [f : (& ExecFn)] [block : i64] [gep : i64] [pc : i64]) : i64
   (let
     [at : i64 gep]
     [var : i64 (array-ref f.code (+ gep 8))]
     [scale : i64 1]
-    (while (and (>= at 0) (< scale open-size) (< (definition f at pc var) 0))
+    (while (and
+      (>= at 0)
+      (< scale open-size)
+      (= (array-ref f.homes var) 0)
+      (< (definition f at pc var) 0))
       (let
         [n (checked f block pc var)]
         (when (> n 0) (return (* scale (- n 1)))))
@@ -2156,10 +2160,14 @@
       (when
         (>= at 0)
         (cond
-          [(!= (array-ref f.code (+ at 5)) k-var) (return -1)]
           [(or
-              (= (array-ref f.code at) op-copy)
-              (= (array-ref f.code at) op-cast))
+              (!= (array-ref f.code (+ at 5)) k-var)
+              (!= (width (array-ref f.code (+ at 3))) 8))
+            (return -1)]
+          [(= (array-ref f.code at) op-copy) unit]
+          [(and
+              (= (array-ref f.code at) op-cast)
+              (= (width (array-ref f.code (+ at 7))) 8))
             unit]
           [(and
               (= (array-ref f.code at) op-mul)
@@ -2186,7 +2194,7 @@
           (= (array-ref f.code (+ at 7)) k-const))
         (set! n (array-ref f.code (+ at 8))))
       (set! at (array-ref f.code (+ at 1))))
-    (if (and (<= n 4096) (= (array-ref f.homes var) 0))
+    (if (<= n 4096)
       n
       0)))
 

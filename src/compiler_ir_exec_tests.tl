@@ -2817,6 +2817,39 @@
        %4 = load %3 : u8
        %5 = cast %4 : u8 to i64")
   (reads-more!
+    "a copy that is stored to after the check"
+    "%6 = mov %2 : i64
+       %7 = addr_of %6 storage 1
+       bounds_check %2, 4 message \"m\"
+       store_ptr %7, %1 : i64
+       %3 = gep %0, %6 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a signed low byte, which can be negative"
+    "bounds_check %1, 256 message \"m\"
+       %6 = mov %1 : i8
+       %7 = gep %0, %6 : u8
+       %3 = gep %7, 8 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "the same as a cast"
+    "bounds_check %1, 256 message \"m\"
+       %6 = cast %1 : i8 to i64
+       %7 = gep %0, %6 : u8
+       %3 = gep %7, 8 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
+    "a multiple in one signed byte"
+    "bounds_check %1, 128 message \"m\"
+       %6 = mul %1, 2 : i8
+       %7 = gep %0, %6 : u8
+       %3 = gep %7, 8 : u8
+       %4 = load %3 : u8
+       %5 = cast %4 : u8 to i64")
+  (reads-more!
     "a copy from before the index changed"
     "%6 = mov %1 : i64
        %1 = and %1, 3 : i64
