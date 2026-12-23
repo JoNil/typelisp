@@ -961,3 +961,119 @@ step source
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
 exit 42
 stderr empty
+
+# A dependency's root is its own stdlib, also where another package calls its
+# `comptime` functions, but not the application's.
+case c431-origin-dependency-own-arena
+cwd {{dir}}
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (stdlib-root "priv"))
+end-file
+sh mkdir -p "{{dir}}/dep/priv" && sed "/^(test/,\$d" "{{root}}/stdlib/arena.tl" > "{{dir}}/dep/priv/arena.tl"
+file dep/src/lib.tl
+(import stdlib.arena)
+(define (mk) : arena.Arena (arena.make))
+(define (work [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (deref b)))
+(define (add [comptime k : i64] [n : i64]) : i64
+  (let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box n))]
+    (+ (deref b) k)))
+(defmacro (expand [n : Expr]) : Expr
+  `(let
+    [a : arena.Arena (arena.make)]
+    [b : (Box i64) (in-arena a (box ,n))]
+    (deref b)))
+end-file
+file calls/typelisp.pkg
+(package (name "calls") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file calls/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let [_a (dep.mk)] (+ (dep.work 20) (dep.add 2 20))))
+end-file
+file handle/typelisp.pkg
+(package (name "handle") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file handle/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (let [a (dep.mk)] [b : (Box i64) (in-arena a (box 42))] (deref b)))
+end-file
+file expands/typelisp.pkg
+(package (name "expands") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file expands/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (dep.expand 42))
+end-file
+step calls-prebuilt-cold
+sh rm -rf "{{dir}}/calls/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/calls/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step handle-prebuilt-cold
+sh rm -rf "{{dir}}/handle/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/handle/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+step calls-prebuilt-warm
+run run --manifest-path "{{dir}}/calls/typelisp.pkg" --opt-level {{opt}}
+exit 42
+stderr empty
+step handle-prebuilt-warm
+run run --manifest-path "{{dir}}/handle/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+# A macro's expansion is code of the module it expands into (SPEC 3.5.4).
+step expands-prebuilt
+sh rm -rf "{{dir}}/expands/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/expands/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+# The application names the same directory itself.
+step handle-named-prebuilt
+sh rm -rf "{{dir}}/handle/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/handle/typelisp.pkg" --stdlib-root "{{dir}}/dep/priv" --opt-level {{opt}}
+exit 42
+stderr empty
+step calls-source-cold
+sh rm -rf "{{dir}}/calls/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/calls/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step handle-source-cold
+sh rm -rf "{{dir}}/handle/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/handle/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+step calls-source-warm
+run run --manifest-path "{{dir}}/calls/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty
+step handle-source-warm
+run run --manifest-path "{{dir}}/handle/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+step expands-source
+sh rm -rf "{{dir}}/expands/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/expands/typelisp.pkg" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0212]: typecheck: in-arena arena must be Arena; `stdlib.arena` was loaded from `
+stderr contains dep/priv/arena.tl`, which is not the stdlib
+step handle-named-source
+sh rm -rf "{{dir}}/handle/target" "{{dir}}/dep/target"
+run run --manifest-path "{{dir}}/handle/typelisp.pkg" --stdlib-root "{{dir}}/dep/priv" --opt-level {{opt}} --no-prebuilt-stdlib
+exit 42
+stderr empty

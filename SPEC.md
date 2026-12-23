@@ -998,7 +998,9 @@ module, which is one family.
 Arena ownership, thread and synchronization checks, and the calls the compiler
 replaces with its own code ask for this provider too: a module that only has a
 stdlib module's name is an ordinary module. A `(stdlib-root ...)` or
-`--stdlib-root` therefore grants trust, as `unsafe` does.
+`--stdlib-root` therefore grants trust, as `unsafe` does. A dependency's own
+`(stdlib-root ...)` grants it to the dependency's code only, which includes its
+`comptime` functions wherever they are called, but not to the application.
 
 Outside the family the type's name stays visible but is usable only as the
 immediate referent of `Ptr`, `MutPtr`, `&` or `&mut`, including inside

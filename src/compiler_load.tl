@@ -17960,9 +17960,39 @@
     result))
 
 ;; A dependency archive links against the source-stdlib providers its build
-;; recorded (#11970). Each is read from its path under the dependency's view,
-;; which the end-of-load scan checks against every other view of its module.
+;; recorded (#11970). Reading them notes the dependency's roots, which say where
+;; its modules are; only STATE's own roots stay providers of its stdlib.
 (define (compiler-load-tli-complete-source-stdlib!
+  [state : (&mut CompilerLoadSessionState)]
+  [pools : ast.AstNodePoolContext]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [modules : ast.AstDeclModuleList]
+  [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
+  (let
+    [own-roots : svec.Vec
+      (compiler-load-session-state-stdlib-roots-snapshot state)]
+    [loaded : ResultCompilerLoadWithPaths
+      (compiler-load-tli-read-source-stdlib!
+        state
+        pools
+        decls
+        paths
+        modules
+        seen)]
+    (owned_view.compiler-owned-cell-set!
+      (compiler-load-session-data state).embedded-stdlib-provenance.roots
+      0
+      (compiler-load-no-stdlib-roots))
+    (for [index (iterator.range 0 (svec.len (& own-roots)))]
+      (compiler-load-session-state-note-stdlib-root!
+        state
+        (& (svec.get (& own-roots) index ""))))
+    loaded))
+
+;; Each provider is read from its path under the dependency's view, which the
+;; end-of-load scan checks against every other view of its module.
+(define (compiler-load-tli-read-source-stdlib!
   [state : (&mut CompilerLoadSessionState)]
   [pools : ast.AstNodePoolContext]
   [decls : ast.AstDeclList]
@@ -24185,10 +24215,14 @@
 ;: session as owned strings, so an intra-file intern reset can restore them
 ;: without retaining pre-reset intern IDs.
 (define (compiler-load-session-stdlib-roots-snapshot) : svec.Vec
+  (compiler-load-session-state-stdlib-roots-snapshot
+    (& compiler-load-active-session-state)))
+
+(define (compiler-load-session-state-stdlib-roots-snapshot
+  [state : (& CompilerLoadSessionState)]) : svec.Vec
   (let
     [cell
-      (&
-        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)]
+      (& (compiler-load-session-data state).embedded-stdlib-provenance.roots)]
     [count : i64 (array-length (& (array-ref cell 0)))]
     [out : svec.Vec (svec.with-capacity count)]
     (for [index (iterator.range 0 count)]
@@ -24543,6 +24577,42 @@
                         (& (compiler-load-dirname (& manifest)))))))
                 (compiler-load-provider-no-package))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
+
+;: Whether the source at physical PATH lies under a stdlib root of the package
+;: that holds it, as that package's own build reads its manifest.
+(define (compiler-load-under-package-stdlib-root? [path : (& str)]) : bool
+  (let
+    [state (& compiler-load-active-session-state)]
+    [source : String (compiler-load-canonical-path path)]
+    (match (compiler-load-discover-manifest-with-state state (& source))
+      [(CompilerLoadNoPath) false]
+      [(CompilerLoadSomePath manifest-path)
+        (match (compiler-load-read-manifest-with-state state (& manifest-path))
+          [(Err _) false]
+          [(Ok manifest)
+            (let
+              [directory : String (compiler-load-dirname (& manifest-path))]
+              [options : CompilerLoadPackageSourceOptions
+                (compiler-load-package-dependency-source-options
+                  state
+                  (& manifest.settings)
+                  (& directory)
+                  (&
+                    (compiler-pkg-merge-stdlib-roots
+                      (& manifest.settings)
+                      (& directory)
+                      (target_cfg.clone-compiler-target-cfg
+                        (& manifest.settings.target))
+                      (& (svec.new))
+                      (& (compiler-load-session-invocation-paths-ref state))))
+                  (sym_i64_env.sym-i64-empty))]
+              (any? [index
+                (iterator.range 0 (svec.len (& options.stdlib-roots)))]
+                (compiler-load-path-under-root?
+                  (& source)
+                  (&
+                    (compiler-load-canonical-path
+                      (& (svec.get (& options.stdlib-roots) index "")))))))])])))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest
 ;: `typelisp.pkg` relative to the importer, then resolving against its deps.

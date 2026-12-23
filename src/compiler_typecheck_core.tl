@@ -54552,8 +54552,26 @@
               "#"
               (string.int->string name-id)))]))))
 
-;; Whether `stdlib.arena` was loaded from the stdlib. A module that only has
-;; its name gets no arena treatment (#12654).
+;; Whether symbol INDEX comes from a stdlib root of the package whose code CTX
+;; checks. A dependency's own root is its stdlib, and no other package's: its
+;; `comptime` functions are checked where another package calls them.
+(define (tc-own-package-stdlib? [ctx : TcContext] [index : i64]) : bool
+  (let
+    [provenance : i64
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        index
+        -1)]
+    (and
+      (ci.intern-renderable-id? provenance)
+      (tc-provider-same?
+        (tc-context-provider-id ctx)
+        (tc-provider-id-for-provenance ctx provenance))
+      (cload.compiler-load-under-package-stdlib-root?
+        (& (ci.intern-str provenance))))))
+
+;; Whether `stdlib.arena` was loaded from the stdlib of the code CTX checks. A
+;; module that only has its name gets no arena treatment (#12654).
 (define (tc-arena-trusted? [ctx : TcContext]) : bool
   (let
     [handle : i64
@@ -54562,7 +54580,9 @@
         cbi.compiler-builtin-id-arena-type
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
-      (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle))
+      (let
+        [index : i64 (csym.compiler-symbol-handle-index handle)]
+        (or (tc-stdlib-provided? ctx index) (tc-own-package-stdlib? ctx index)))
       (= (tc-stdlib-module-state ctx cbi.compiler-builtin-id-arena-module -1) 1))))
 
 ;; MESSAGE, naming `--stdlib-root` when the program's `stdlib.arena` is a file
