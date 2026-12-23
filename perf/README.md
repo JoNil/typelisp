@@ -399,30 +399,6 @@ parser and the files a `self_compile` fallback overlays on an older checkout:
 scripts/measure-instruction-counts.sh --self-test
 ```
 
-### Hardware cycles
-
-`scripts/measure-spmd-mode-instruction-counts.sh` accepts `--cycles`, with
-`--cycle-runs N` for the native sample count (default five). It runs the same
-executables and arguments under `perf stat` collecting six whole-process
-user-mode events (`cycles:u`, `instructions:u`, `branches:u`,
-`branch-misses:u`, `L1-dcache-load-misses:u`, `L1-icache-load-misses:u`),
-including startup. Every counter must report 100% scheduled coverage with zero
-multiplexing (`> 0` for `cycles:u`/`instructions:u`, `>= 0` for branch/miss
-counts). On hosts with fewer than six free PMCs (such as 5 free PMCs when
-`nmi_watchdog=1`), the harness probes 6-in-1 first and falls back to
-un-multiplexed split groups (`5+1`, `3+3`, `2+2+2`, or `1x6`), keeping
-`cycles:u` and `instructions:u` together whenever at least two PMCs are free,
-and records `events` and `counter_groups` in `cycle-metadata.tsv`. Each sample
-run must match the Cachegrind run's observable output and exit status.
-
-The cycle reports hold per-counter samples (`cycle-runs.tsv`), per-counter
-medians, `ipc` (`median_instructions / median_cycles`) and `branch_miss_pct`
-(`cycle-summary.tsv`), `ipc_delta` (`tl - ref`), signed `branch_misses_delta`,
-`l1d_misses_delta`, `l1i_misses_delta`, and miss ratios (`n/a` when the
-reference count is 0) (`cycle-ratios.tsv`), plus matching geomean/delta
-aggregates (`cycle-geomeans.tsv`) and host metadata (`cycle-metadata.tsv`).
-Hardware counters are host-dependent and informational.
-
 ### Suite membership
 
 Per-benchmark manifests under `perf/benchmarks/<case>.tsv` assign positive
@@ -533,11 +509,10 @@ it is on the compiler's own sources.
 mode comparison for the eight SPMD benchmarks. It builds TypeLisp explicitly at
 `--opt-level 2 --backend-mode scalar|avx2`; scalar rows are paired with
 `clang -O2 -fno-vectorize -fno-slp-vectorize`, while AVX2 rows are paired with
-auto-vectorized `clang -O2 -mavx2 -mno-avx512f`. Thus each
-benchmark/mode/implementation row lives in the same checked
-`perf/spmd-mode-insn-baseline.tsv` table: scalar measures like-for-like codegen,
-and AVX2 measures the explicit TypeLisp SPMD backend against clang's
-auto-vectorized end-state target. Every measured pair must return the same exit
+auto-vectorized `clang -O2 -mavx2 -mno-avx512f`. The checked
+`perf/spmd-mode-insn-baseline.tsv` table holds the TypeLisp rows only. Scalar
+measures like-for-like codegen, and AVX2 measures the explicit TypeLisp SPMD
+backend against clang's auto-vectorized end-state target. Every measured pair must return the same exit
 status. The checked support contract is `perf/spmd-mode-support.tsv`; an
 unsupported TypeLisp row must fail with its exact recorded lowering diagnostic
 and is emitted as `unsupported`, never as a missing or zero count.

@@ -106519,6 +106519,16 @@
   [ty : (& ty ast.AstType)]
   [caller? : bool]
   [fallback : i64]) : i64
+  ;; A module interface names a call's bucket by this signature.
+  (when
+    (and
+      caller?
+      (!=
+        (tc-job-state-field (tc-context-job-state ctx) record-arena-calls i64)
+        0))
+    (let
+      [_ : i64 (tc-arena-store-func-node! ctx fallback ty true false)]
+      unit))
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
     [(Func params-box ret-id)
       (let
@@ -106638,21 +106648,30 @@
               collector.bindings.len)]
           (when (< index 0) (return indirect))
           (match (tc-global-effect-binding collector index)
-            [(Binding _ _ init)
-              (when (< init 0) (return indirect))
-              (match (ast.ast-expr-segment-bases-get-unspanned
-                (tc-context-expr-segment-bases ctx)
-                init)
-                [(Lambda payload)
-                  (match (& (deref payload))
-                    [(Lambda params ret _)
-                      (tc-plain-effect-param-bucket!
-                        ctx
-                        params
-                        ret
-                        true
-                        indirect)])]
-                [_ indirect])]))]
+            [(Binding _ _ init) (set! func init)]))]
+      [_ unit])
+    (when (< func 0) (return indirect))
+    (match (ast.ast-expr-segment-bases-get-unspanned
+      (tc-context-expr-segment-bases ctx)
+      func)
+      [(Lambda payload)
+        (match (& (deref payload))
+          [(Lambda params ret _)
+            (let
+              [types (ast.ast-type-list-with-capacity params.len)]
+              [result
+                (match ret
+                  [(Some ty) (tc-resolve-type-ref ctx ty)]
+                  [(No)
+                    (ast.AstType.Var
+                      (ci.intern-borrowed
+                        (& (tli.tli-lambda-callback-return-var))))])]
+              (tc-param-type-list-into ctx params 0 (&mut types))
+              (tc-plain-effect-func-node!
+                ctx
+                (& (ast.ast-ty-func types (& result)))
+                true
+                indirect))])]
       [_ indirect])))
 
 (define (tc-arena-store-name-part-hash [id : i64]) : i64
@@ -108922,6 +108941,21 @@
         (&mut collector.scan-stack)
         (ast.ast-expr-list-get items index 0)))))
 
+;; Whether this scan records reads of globals. An arena scan does for a module
+;; interface, which takes the effects of the library's lambdas from it. Reads of
+;; declarations 0 and 1 share the arena store keys: prelude code, never globals.
+(define (tc-global-effect-records-reads?
+  [ctx : (& ctx TcContext)]
+  [collector : (& collector TcGlobalEffectCollector)]) : bool
+  (or
+    (not collector.arena)
+    (!=
+      (tc-job-state-field
+        (tc-context-job-state (deref ctx))
+        record-arena-calls
+        i64)
+      0)))
+
 ;; The row of expression `id`, addressed through the pool's segment bases.
 ;; Record that `node` reads the global value `handle` names; `raw?` when it
 ;; only derives a raw pointer from it (`raw-operand`).
@@ -109086,7 +109120,7 @@
                     (let
                       [need-read : bool
                         (and
-                          (not collector.arena)
+                          (tc-global-effect-records-reads? ctx collector)
                           (or
                             (not collector.address-only)
                             collector.capture-scan))]
@@ -109294,7 +109328,7 @@
                 (when
                   (and
                     (not collector.prefix-only)
-                    (not collector.arena)
+                    (tc-global-effect-records-reads? ctx collector)
                     (or (not collector.address-only) collector.capture-scan)
                     (= callee collector.graph.indirect))
                   (let
@@ -110607,7 +110641,7 @@
                     false)
                   (when
                     (and
-                      (not collector.arena)
+                      (tc-global-effect-records-reads? (& owner) collector)
                       (tc-spawn-global-value-symbol? owner handle))
                     (tc-global-effect-read! collector index handle false)))))
             ;; The arena graph reaches the union only through what the
@@ -111235,7 +111269,7 @@
                 [(= kind 0)
                   (tc-global-effect-insert-call! collector node target)]
                 [(= kind 2) (tc-global-effect-temporary! collector node target)]
-                [collector.arena unit]
+                [(not (tc-global-effect-records-reads? (& ctx) collector)) unit]
                 [(= kind 1)
                   (tc-global-effect-graph-add-write!
                     (&mut collector.graph)
