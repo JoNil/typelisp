@@ -26864,10 +26864,11 @@
 ;; the string path emits `Gep arr 0 u8` -- a U8-only match would classify array
 ;; data-slot GEPs as Unknown, turning element stores into header-or-unknown
 ;; stores and blocking descriptor-load hoisting.
-;; LICM-GDP: the globals that designate an object of their own: 2 if its declared
-;; type is a header type, 1 for any other object the cell holds inline. A global
-;; that holds any other pointer can point at everything, the frame included, so
-;; it has no entry. Filled once per program by
+;; LICM-GDP: what each global of this program is. 2 and 1 designate an object of
+;; their own: 2 if its declared type is a header type, 1 for any other object the
+;; cell holds inline. 3 is a one-word cell. If that holds a pointer, it can point
+;; at everything, the frame included. A global of another object has no entry:
+;; nothing is known about it. Filled once per program by
 ;; opt-global-cell-summary-build-with-call-memory from the same declared types
 ;; the summary records, and read by the gep classifier (which carries the var
 ;; types, but no global type oracle).
@@ -26887,8 +26888,19 @@
 (define (opt-licm-global-header? [global : i64]) : bool
   (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 2))
 
+;; Is the storage of `global` the object itself, and not an array or a string?
+(define (opt-licm-global-inline? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 1))
+
 (define (opt-licm-global-object? [global : i64]) : bool
-  (opt-sym-map-contains? (& opt-licm-global-headers) global))
+  (let
+    [kind : i64 (opt-sym-map-get-or (& opt-licm-global-headers) global 0)]
+    (or (= kind 1) (= kind 2))))
+
+;; Is `global` a cell of this program that holds a value and not an object? A
+;; global of another object is not in the table, so nothing is known about it.
+(define (opt-licm-global-word? [global : i64]) : bool
+  (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 3))
 
 (define (opt-licm-global-header-mask [global : i64]) : i64
   (opt-sym-map-get-or (& opt-licm-global-header-masks) global 0))
@@ -27207,7 +27219,7 @@
               (opt-sym-map-insert! (&mut headers) sym 2)
               (match storage
                 [(Inline _ _) (opt-sym-map-insert! (&mut headers) sym 1)]
-                [(Word) unit]))
+                [(Word) (opt-sym-map-insert! (&mut headers) sym 3)]))
             (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask))
             (when
               (!= fmask 0)
@@ -27229,6 +27241,12 @@
 ;; stores and element-only callees provably cannot write any of them, which is
 ;; what the header-load proofs need; a store THROUGH one is a
 ;; header-or-unknown store and closes those proofs for the whole loop.
+;;
+;; This holds only because "element" here means a data pointer loaded from an
+;; array or string header. A slice can view an array inside a global or a frame
+;; object, so the data pointer of a slice gets no element kind in this pass and
+;; a store through it counts as unknown. A slice arm in
+;; opt-licm-provenance-note! would break these proofs (#12722).
 (define (opt-licm-header-slot-ptr-kind? [kind : OptLicmPtrKind]) : bool
   (match kind
     [(or (HeaderSlot _) (DataSlot _) (GlobalSlot _) (GlobalDataSlot _)
@@ -27356,7 +27374,9 @@
 ;; scalar element store writes ELEMENT storage: the heap block a descriptor's
 ;; data slot names, which is a different allocation from every `.comm` cell and
 ;; from every descriptor header, and which holds only values of the element
-;; type. That is the same disjointness opt-licm-store-obj-mask states when it
+;; type. A store through a slice is not one of these: a slice can view an array
+;; in g's own storage, and its data pointer has no element kind here
+;; (opt-licm-header-slot-ptr-kind?). That is the same disjointness opt-licm-store-obj-mask states when it
 ;; answers 0 for a `DataBuffer`/`DataElement` address and the same one
 ;; opt-licm-header-slot-ptr-kind? states for `GlobalSlot`. The conjunct that
 ;; reads this predicate has already established the other half of the proof --
@@ -132399,14 +132419,6 @@
   [key : OptLoadKey]
   [value : ir.CompilerIrValue]
   [epoch : i64]) : unit
-  (when
-    (match (& key)
-      [(Raw addr _ _) (opt-addr-taken-operand? addr)]
-      [(Field base _ _ _) (opt-addr-taken-id? base)]
-      [(ScaledField base index _ _ _ _)
-        (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
-      [(GlobalField _ _ _ _) false])
-    (return unit))
   (let
     [found : i64
       (opt-load-table-find-index type-segment-bases (& (deref table)) (& key))]
@@ -132424,6 +132436,20 @@
               (+ table.len 1))
             (>= table.len cap)))
         (when (>= table.len cap) (return unit))))
+    ;; A store through its address changes an address-taken var, and an entry
+    ;; that names it, in its key or as its value, does not follow.
+    (when
+      (and
+        (> (opt-addr-taken-count) 0)
+        (or
+          (opt-addr-taken-operand? (& value))
+          (match (& key)
+            [(Raw addr _ _) (opt-addr-taken-operand? addr)]
+            [(Field base _ _ _) (opt-addr-taken-id? base)]
+            [(ScaledField base index _ _ _ _)
+              (or (opt-addr-taken-id? base) (opt-addr-taken-id? index))]
+            [(GlobalField _ _ _ _) false])))
+      (return unit))
     (opt-load-table-add!
       type-segment-bases
       table
@@ -132567,6 +132593,50 @@
       [mask : i64 (opt-load-header-set-struct-mask hs ebase)]
       (and (!= mask 0) (opt-licm-deref-stable-mask-read? mask eoff 8)))))
 
+;; Is a `GlobalField` word storage of that global? A global that holds a raw
+;; pointer can point into an array or at another global, so a word behind it is
+;; only known like any other word behind a pointer (#12611).
+(define (opt-load-global-field-own? [global : i64] [value-base? : bool]) : bool
+  (or (not value-base?) (opt-licm-global-object? global)))
+
+;; Is a `GlobalField` word outside every element buffer that holds no array
+;; headers? The header words of an array or string global and of an array inside
+;; a struct global are, and so is the cell of a one-word global. Any other word
+;; of an inline object can be an element: a slice can view an array in it
+;; (#12722). The word behind a pointer can be anything.
+(define (opt-load-global-field-outside-elements?
+  [global : i64]
+  [offset : i64]
+  [value-base? : bool]) : bool
+  (cond
+    [(opt-licm-global-header? global) (or (= offset 0) (= offset 8))]
+    [(opt-licm-global-word? global) (not value-base?)]
+    [(not (opt-licm-global-inline? global)) false]
+    [else
+      (let
+        [mask : i64 (opt-licm-global-header-mask global)]
+        (or
+          (opt-licm-mask-has-byte-offset? mask offset)
+          (opt-licm-mask-has-byte-offset? mask (- offset 8))))]))
+
+;; Neither the word of a `GlobalField` nor, when its address is read from the
+;; global's cell, that cell can be what a store of `sty` writes.
+(define (opt-load-global-field-distinct?
+  [type-segment-bases : i64]
+  [value-base? : bool]
+  [global : i64]
+  [sty : (& ast.AstType)]
+  [ety : (& ast.AstType)]) : bool
+  (and
+    (opt-load-alias-classes-distinct? type-segment-bases sty ety)
+    (or
+      (not value-base?)
+      (opt-licm-global-inline? global)
+      (opt-load-alias-classes-distinct?
+        type-segment-bases
+        sty
+        (& (ast.AstType.MutPtr 0))))))
+
 (define (opt-load-entry-survives-store-location-with-headers?
   [type-segment-bases : i64]
   [hs : (& OptLoadHeaderSet)]
@@ -132582,7 +132652,20 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(GlobalField _ _ _ _) true]
+        [(GlobalField global offset ety value-base?)
+          (or
+            (and
+              header-free?
+              (opt-load-global-field-outside-elements?
+                global
+                offset
+                value-base?))
+            (opt-load-global-field-distinct?
+              type-segment-bases
+              value-base?
+              global
+              (& sty)
+              (& ety)))]
         [(or (Raw _ ety _) (ScaledField _ _ _ _ ety _))
           (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
     [(OptLoadStoreSubwordElement sty)
@@ -132601,7 +132684,15 @@
               eoff
               (& sty)
               (& ety)))]
-        [(GlobalField _ _ _ _) true]
+        [(GlobalField global offset ety value-base?)
+          (or
+            (opt-load-global-field-outside-elements? global offset value-base?)
+            (opt-load-global-field-distinct?
+              type-segment-bases
+              value-base?
+              global
+              (& sty)
+              (& ety)))]
         [(Raw addr ety _)
           (or
             (opt-load-alias-classes-distinct?
@@ -132675,8 +132766,13 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(GlobalField _ _ ety _)
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
+        [(GlobalField global _ ety value-base?)
+          (opt-load-global-field-distinct?
+            type-segment-bases
+            value-base?
+            global
+            (& sty)
+            (& ety))])]
     [(OptLoadStoreObject sbase sty)
       (match (& entry.key)
         [(or (Field ebase _ ety _) (ScaledField ebase _ _ _ ety _))
@@ -132686,7 +132782,14 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(or (Raw _ ety _) (GlobalField _ _ ety _))
+        [(GlobalField global _ ety value-base?)
+          (opt-load-global-field-distinct?
+            type-segment-bases
+            value-base?
+            global
+            (& sty)
+            (& ety))]
+        [(Raw _ ety _)
           (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
     [(OptLoadStoreUnknown) false]))
 
@@ -132706,11 +132809,13 @@
   [writes : (OptLoadCellWrites index)]
   [entry : (& entry OptLoadEntry)]) : bool
   (match (& entry.key)
-    [(GlobalField global _ _ _)
-      (match writes
-        [(Single written) (!= written global)]
-        [(Row index row)
-          (not (opt-global-mod-ref-mask-may-write? index row global))])]
+    [(GlobalField global _ _ value-base?)
+      (and
+        (opt-load-global-field-own? global value-base?)
+        (match writes
+          [(Single written) (!= written global)]
+          [(Row index row)
+            (not (opt-global-mod-ref-mask-may-write? index row global))]))]
     [(ScaledField _ _ _ _ _ _) false]
     [(or (Field _ _ _ element?) (Raw _ _ element?))
       (match writes
@@ -133187,10 +133292,11 @@
       (and
         (opt-gvn-stable-var? sources base)
         (opt-gvn-stable-var? sources index))]
-    ;; The key names no var at all. The base map that produced it is emptied by
-    ;; every memory write and at every unprocessed-back-edge loop header, so a
-    ;; key of this form can only have been built where the global base still
-    ;; held the value the walk observed.
+    ;; The key names no var. A pointer read from a global into a var gives one
+    ;; only while the base map holds that var, and every write that can change
+    ;; the global drops it there: a store empties the map, a known call filters
+    ;; it. What a store may do to the word behind the key is decided per entry
+    ;; (opt-load-entry-survives-store-location-with-headers?).
     [(GlobalField _ _ _ _) true]))
 
 (define (opt-load-value-gvn-stable?

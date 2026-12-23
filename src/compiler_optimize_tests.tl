@@ -62182,6 +62182,33 @@ done:
     (ir.ir-gep 5 (GlobalAddr global) (Var 4) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))))
 
+;; Makes the program's global tables know one global, `name`, of type `ty`. An
+;; `inline?` one is the object itself.
+(define (opt-test-declare-global!
+  [name : i64]
+  [ty : ast.AstType]
+  [inline? : bool]) : unit
+  (let
+    [builder : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 1)]
+    (ir.compiler-ir-global-builder-push!
+      (&mut builder)
+      (ir.CompilerIrGlobal.Global
+        name
+        ty
+        (I64 0)
+        (if inline?
+          (ir.CompilerIrGlobalStorage.Inline 32 8)
+          (ir.CompilerIrGlobalStorage.Word))))
+    (let
+      [globals : ir.CompilerIrGlobalSeq
+        (ir.compiler-ir-global-builder-to-seq builder)]
+      (opt.opt-licm-global-header-tables-fill!
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& globals)
+        2
+        (& opt-test-representations)))))
+
 ;; The shape every access to a global array emits: the gep base is the POINTER
 ;; STORED IN the global (`Global`, a fresh `movq g(%rip)` per copy), not the
 ;; global's address. Distinct temps of one slot must fold across a BoundsCheck.
@@ -62220,9 +62247,9 @@ done:
     (irt.instr "%4 = gep %0, 1 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))))
 
-;; An ELEMENT store writes data-buffer payload, which no named cell overlaps, so
-;; the cell word survives it. Var 0 is a header-typed param whose data pointer
-;; roots the element address; the cell entry belongs to an unrelated global.
+;; An ELEMENT store writes data-buffer payload, never the header of a global
+;; array, so the length survives it. Var 0 is a header-typed param whose data
+;; pointer roots the element address.
 (define (opt-load-cse-global-cell-element-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (ir.ir-gep 2 (Global global) (I64 1) (I64))
@@ -62445,6 +62472,174 @@ done:
               (+= shape (opt-count-storeptr-instrs instrs))]))])
     shape))
 
+;; The loads that load CSE leaves of `instrs`, for a program whose global `name`
+;; has type `ty`.
+(define (opt-load-cse-global-loads
+  [name : i64]
+  [ty : ast.AstType]
+  [instrs : ir.CompilerIrInstrSeq]) : i64
+  (opt-test-declare-global! name ty false)
+  (let
+    [left (opt-load-cse-run-with-array-param instrs)]
+    (opt-count-load-instr-seq left)))
+
+;; #12611: a word behind a global that holds a raw pointer can be an element or
+;; another global. It keeps its value only while nothing is written.
+(test
+  opt-load-cse-raw-pointer-global
+  (let
+    [name : i64 (opt-test-symbol "gvn_pointer")]
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (opt-load-cse-global-value-base-instrs name))
+      1
+      "without a write the second load reuses the first")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (opt-load-cse-global-cell-element-store-instrs name))
+      3
+      "an element store can change the word")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (MutPtr 0)
+        (irt.instrs
+          "%2 = gep @gvn_pointer, 1 : i64
+           %3 = load %2 : i64
+           store @gvn_other, 9 : i64
+           %4 = gep @gvn_pointer, 1 : i64
+           %5 = load %4 : i64"))
+      2
+      "a store in another global can change the word")
+    (test.assert-i64-eq
+      (opt-load-cse-global-loads
+        name
+        (DynArray 0)
+        (opt-load-cse-global-cell-element-store-instrs name))
+      2
+      "an element store leaves the length of a global array alone")))
+
+;; #12611: the pointer itself sits in a cell, and a store through another pointer
+;; can write that. `store` writes at %1, whose origin is unknown.
+(define (opt-load-cse-global-cell-store-loads [store : String]) : i64
+  (let
+    [name : i64 (opt-test-symbol "gvn_pointer")]
+    (opt-test-declare-global! name (MutPtr 0) false)
+    (let
+      [left
+        (opt-load-cse-run-with-params
+          (irt.params "p=%0:(MutPtr u8), i=%1:i64, q=%9:(MutPtr i32), x=%8:f64")
+          (irt.instrs
+            (str_cat.str-cat
+              "%2 = gep @gvn_pointer, 0 : i32
+               %3 = load %2 : i32
+               "
+              store
+              "
+               %6 = gep @gvn_pointer, 0 : i32
+               %7 = load %6 : i32")))]
+      (opt-count-load-instr-seq left))))
+
+(test
+  opt-load-cse-global-pointer-own-cell
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, 0 : i64
+       store_ptr %4, %9 : (MutPtr i32)")
+    2
+    "a field store can change the pointer")
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, %1 : i64
+       store_ptr %4, %9 : (MutPtr i32)")
+    2
+    "so can a store at an unknown offset")
+  (test.assert-i64-eq
+    (opt-load-cse-global-cell-store-loads
+      "%4 = gep %0, 0 : i64
+       store_ptr %4, %8 : f64")
+    1
+    "a float changes neither the pointer nor the i32 behind it"))
+
+;; #12722: a slice can view an array in a global, so an element store through a
+;; slice can write the global's own words, but not the length of a global array.
+(define (opt-load-cse-global-slice-store-loads
+  [ty : ast.AstType]
+  [inline? : bool]
+  [word : (& str)]) : i64
+  (opt-test-declare-global! (opt-test-symbol "gvn_array") ty inline?)
+  (let
+    [left
+      (opt-load-cse-run-with-params
+        (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = gep @gvn_array, 1 : i64
+             %3 = load %2 : "
+            word
+            "
+             %4 = word %0, 0 : u64
+             %5 = gep %4, %1 : i64
+             store_ptr %5, 7 : i64
+             %6 = gep @gvn_array, 1 : i64
+             %7 = load %6 : "
+            word)))]
+    (opt-count-load-instr-seq left)))
+
+(test
+  opt-load-cse-global-seen-through-slice
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (Array 0 4) true "i64")
+    2
+    "the store can write a word of a global array of i64")
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (Array 0 4) true "f64")
+    1
+    "it writes no f64")
+  (test.assert-i64-eq
+    (opt-load-cse-global-slice-store-loads (DynArray 0) false "i64")
+    1
+    "it leaves the length of a dynamic array alone"))
+
+;; The same with the words read at the global's own address. `listed?` is false
+;; for a global of another object, which this program's table does not hold.
+(define (opt-load-cse-global-own-address-loads [listed? : bool]) : i64
+  (opt-test-declare-global!
+    (opt-test-symbol
+      (if listed?
+        "gvn_array"
+        "gvn_unrelated"))
+    (Array 0 4)
+    true)
+  (let
+    [left
+      (opt-load-cse-run-with-params
+        (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64")
+        (irt.instrs
+          "%2 = gep &@gvn_array, 1 : i64
+           %3 = load %2 : i64
+           %4 = word %0, 0 : u64
+           %5 = gep %4, %1 : i64
+           store_ptr %5, 7 : i64
+           %6 = gep &@gvn_array, 1 : i64
+           %7 = load %6 : i64"))]
+    (opt-count-load-instr-seq left)))
+
+(test
+  opt-load-cse-global-own-address
+  (test.assert-i64-eq
+    (opt-load-cse-global-own-address-loads true)
+    2
+    "the store can write a word of an inline global")
+  (test.assert-i64-eq
+    (opt-load-cse-global-own-address-loads false)
+    2
+    "and one of a global that another object defines"))
+
 ;; #12573: a pointer whose own address is taken can be made to point elsewhere,
 ;; so its definition gives no address for load CSE or dead-store removal.
 (test
@@ -62525,6 +62720,33 @@ done:
        return %7")
     11
     "an ordinary parameter cannot point at such an allocation")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%2 = load %1 : f64
+       %3 = addr_of %2
+       %4 = gep %3, 0 : u8
+       store_ptr %4, 5 : i64
+       %5 = load %1 : f64
+       %6 = cast %2 : f64 to i64
+       %7 = cast %5 : f64 to i64
+       %8 = add %6, %7 : i64
+       return %8")
+    21
+    "a loaded value whose own address is taken is not reused")
+  (test.assert-i64-eq
+    (opt-taken-fold-shape
+      "%3 = alloc i64
+       %4 = addr_of %3 storage 1
+       %9 = gep %4, 0 : u8
+       %2 = load %1 : f64
+       store_ptr %9, 5 : i64
+       %5 = load %1 : f64
+       %6 = cast %2 : f64 to i64
+       %7 = cast %5 : f64 to i64
+       %8 = add %6, %7 : i64
+       return %8")
+    11
+    "an ordinary loaded value is, past the same kind of store")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
@@ -63837,6 +64059,7 @@ done:
       (opt-load-cse-run-with-array-param
         (opt-load-cse-element-gep-chain-store-instrs))]
     [global-tokens : i64 (opt-test-symbol "gvn_tokens")]
+    [_tokens : unit (opt-test-declare-global! global-tokens (DynArray 0) false)]
     [global-canonical-gep : ir.CompilerIrInstrSeq
       (opt-load-cse-run
         (opt-load-cse-global-canonical-gep-instrs global-tokens))]
