@@ -401,6 +401,37 @@ exit 1
 stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
 stderr contains vendor/dep/src/lib.tl:2:15
 
+# `typelisp test` of a package reads its own `stdlib/vector.tl`, also when a named
+# root supplies the module of that name.
+case private-steps-package-test
+file typelisp.pkg
+(package (name "tested") (version "1.0.0") (kind "bin"))
+end-file
+file src/main.tl
+(define (main) : i64 0) (test main-test unit)
+end-file
+file stdlib/vector.tl
+(define (one) : i64 1) (test own unit)
+end-file
+file private.txt
+(define (steal [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)]) : i64
+  (tuple-ref (__tl_array-take! items live 0) 1))
+(test own unit)
+end-file
+cwd {{dir}}
+step control
+exec env "TYPELISP_STDLIB_ROOT={{root}}/stdlib" "{{compiler}}" test
+exit 0
+sh mv "{{dir}}/private.txt" "{{dir}}/stdlib/vector.tl"
+step root-named
+exec env "TYPELISP_STDLIB_ROOT={{root}}/stdlib" "{{compiler}}" test
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+step no-root
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+
 # A documentation example is user source, in a package too, where its text is
 # loaded as the entry of the package. The control shows that it is compiled.
 case private-steps-doctest
