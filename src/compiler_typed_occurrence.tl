@@ -1334,6 +1334,39 @@
       (set! store.type-slots-used (+ store.type-slots-used 1))
       (TypedTypeIdResult.Ok (TypedTypeId handle)))))
 
+;; Which kind of view (`TypedType.view`) a value of `type` moved out of `place`
+;; comes out of: that of the binder it is an owned part of, and 0 when its path
+;; goes through a reference, which refers to something else, or the value is a
+;; reference itself, which keeps the route it was read by.
+(define (typed-moved-view
+  [store : (& store TypedStore)]
+  [place : (& place TypedPlaceId)]
+  [type : (& type ast.AstType)]) : i64
+  (if (typed-reference-type? type)
+    0
+    (match (& (array-ref store.places place.handle.index).kind)
+      [(TypedPlaceKind.Root binder)
+        (array-ref
+          store.types
+          (array-ref store.binders binder.handle.index).type.handle.index).view]
+      [(TypedPlaceKind.Projection parent step)
+        (let
+          [container : i64
+            (cast
+              (array-ref store.projections step.handle.index).container-type.handle.index
+              : i64)]
+          (typed-moved-view
+            store
+            parent
+            (& (array-ref store.types container).value)))])))
+
+(define (typed-reference-type? [type : (& type ast.AstType)]) : bool
+  (match type
+    [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
+    [(ast.AstType.Region _ inner)
+      (typed-reference-type? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
 (define (typed-origin-ok
   [store : (& store TypedStore)]
   [id : (& id TypedOriginId)]) : TypedResult

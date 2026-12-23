@@ -5313,8 +5313,15 @@
     store
     lease
     (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
-    [(typed.TypedNodeResult.Ok row)
-      (array-ref store.types row.type.handle.index).view]
+    [(typed.TypedNodeResult.Ok _)
+      (let
+        [row (& (array-ref store.occurrences id.handle.index))]
+        [type (& (array-ref store.types row.type.handle.index))]
+        (match (& row.operation)
+          ;; A part moved out of a pattern's view is one too.
+          [(typed.TypedOperation.MovePlace place)
+            (typed.typed-moved-view (& store) place (& type.value))]
+          [_ type.view]))]
     [_ 0]))
 
 ;; An occurrence published with its intrinsic result (`tc-selected-publish`
@@ -11309,7 +11316,7 @@
                             projection.container-type.handle.index))]
                       (when
                         (or
-                          (!= container.view 0)
+                          (= container.view 1)
                           (match (tc-type-strip-region-ref (& container.value))
                             [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
                               true]
@@ -11330,11 +11337,11 @@
             (when
               (and
                 (!= cursor place)
-                (!=
+                (=
                   (array-ref
                     store.types
                     (array-ref store.places cursor).type.handle.index).view
-                  0))
+                  1))
               (return
                 (if element?
                   3

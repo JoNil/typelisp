@@ -10329,35 +10329,6 @@
       (set! index (+ index 1)))
     -1))
 
-;; The type record of the binder that place `index` is an owned part of, or -1
-;; when its path goes through a reference: what that one refers to is not the
-;; binder's.
-(define (normalize-place-root-type
-  [store : (& store typed.TypedStore)]
-  [index : i64]) : i64
-  (match (& (array-ref store.places index).kind)
-    [(typed.TypedPlaceKind.Root binder)
-      (cast
-        (array-ref store.binders binder.handle.index).type.handle.index
-        : i64)]
-    [(typed.TypedPlaceKind.Projection parent step)
-      (let
-        [container : i64
-          (cast
-            (array-ref store.projections step.handle.index).container-type.handle.index
-            : i64)]
-        (if (normalize-reference-ast-type?
-          (& (array-ref store.types container).value))
-          -1
-          (normalize-place-root-type store (cast parent.handle.index : i64))))]))
-
-(define (normalize-reference-ast-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
-    [(ast.AstType.Region _ inner)
-      (normalize-reference-ast-type? (& (ast.ty-node-get inner)))]
-    [_ false]))
-
 ;; Whether occurrence `id` gives a view reached as its part, or moves an owned
 ;; part out of one. A read asks the binder, whatever type it was published
 ;; with. A `&mut` taken out of a view keeps the view's route
@@ -10367,21 +10338,21 @@
   [id : (& id typed.TypedOccurrenceId)]) : bool
   (let
     [occurrence (& (array-ref store.occurrences id.handle.index))]
-    [type : i64
+    (=
       (match (& occurrence.operation)
         ;; Forming the view's place takes nothing by itself.
-        [(typed.TypedOperation.FormPlace _) -1]
+        [(typed.TypedOperation.FormPlace _) 0]
         [(typed.TypedOperation.Read binder)
-          (cast
-            (array-ref store.binders binder.handle.index).type.handle.index
-            : i64)]
+          (array-ref
+            store.types
+            (array-ref store.binders binder.handle.index).type.handle.index).view]
         [(typed.TypedOperation.MovePlace place)
-          (if (normalize-reference-ast-type?
-            (& (array-ref store.types occurrence.type.handle.index).value))
-            -1
-            (normalize-place-root-type store (cast place.handle.index : i64)))]
-        [_ (cast occurrence.type.handle.index : i64)])]
-    (and (>= type 0) (= (array-ref store.types type).view 2))))
+          (typed.typed-moved-view
+            store
+            place
+            (& (array-ref store.types occurrence.type.handle.index).value))]
+        [_ (array-ref store.types occurrence.type.handle.index).view])
+      2)))
 
 ;; A view reached as its part (`typed.TypedType.view` 2) has the type an owned
 ;; value of that part has, so no type tells its move out of the owner behind
