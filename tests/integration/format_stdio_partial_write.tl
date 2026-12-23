@@ -3,8 +3,8 @@
 ;; continues it, which makes the kernel return the bytes written so far. A print
 ;; whose write fails partway exits with status 134 and writes no more. Linux
 ;; only: the manifest row is, and every raw system call is behind `cfg`.
-(import stdlib.format)
-(import stdlib.io)
+(cfg (not windows) (import stdlib.format))
+(cfg (not windows) (import stdlib.io))
 (import stdlib.string)
 
 (define number-count : i64
