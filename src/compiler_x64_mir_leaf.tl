@@ -1252,6 +1252,13 @@
             (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
           (arg-ty-ok? bases pi (& pt)))))))
 
+;; Whether `p` calls a helper of the scalar SPMD backend. It takes the active
+;; mask, one `bool`, and then its arguments as any Internal function.
+(define (spmd-scalar? [p : (& ir.CompilerIrInstrSpmdCallPayload)]) : bool
+  (match p.backend
+    [(Scalar) true]
+    [_ false]))
+
 (define (c-indirect-ok?
   [bases : i64]
   [st : bs.CompilerBackendState]
@@ -1314,15 +1321,6 @@
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
         (unless (val-ok? (& av) vars) (return false))))
-    (when
-      (or
-        (bsc.compiler-backend-spmd-varying-return-function? st name)
-        (bsc.compiler-backend-spmd-mask-return-function? st name)
-        (bsc.compiler-backend-spmd-symbol-prefix?
-          st
-          name
-          "__tl_spmd_ret_uniform_"))
-      (return false))
     (when
       (and
         (bc.compiler-backend-tls-current-arena-call-id? name)
@@ -1438,6 +1436,25 @@
         [s : ast.AstType (ir-ty sig)]
         [rt : ast.AstType (ir.compiler-ir-signature-result s)]
         (indirect-call-ok? bases st pi vars func args (& rt) (& s)))]
+    [(SpmdCall p)
+      (let
+        [args : ir.CompilerIrCallArgs
+          (bc.compiler-backend-spmd-scalar-call-args p)]
+        [ptypes : ast.AstTypeList
+          (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+        (and
+          (all? [i (it.range 0 ptypes.len)]
+            (let
+              [av : ir.CompilerIrValue (call-arg-at (& args) i)]
+              [pt : ast.AstType
+                (ast.ast-type-segment-bases-get
+                  bases
+                  (array-ref ptypes.slots i))]
+              (and (val-ok? (& av) vars) (arg-ty-ok? bases pi (& pt)))))
+          (match (& p.result)
+            [(Unit) true]
+            [(Value d _ ty)
+              (and (var-ok? d vars) (!= (ty-of bases pi ty true) 0))])))]
     [(CallIndirectC p)
       (let
         [rt : i64 (ty-of bases pi (& p.ty) true)]
@@ -2002,6 +2019,7 @@
         (match (& p.ty)
           [(Never) true]
           [_ false]))]
+    [(SpmdCall p) (and (not last?) (spmd-scalar? p))]
     [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
          (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
@@ -2444,7 +2462,12 @@
         (when
           (or
             (< vars 0)
-            (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
+            (match fn-abi
+              [(SpmdPrivate p)
+                (match (deref p).backend
+                  [(Scalar) false]
+                  [_ true])]
+              [_ false])
             (bc.compiler-backend-tls-current-arena-call-id? name)
             (cbi.compiler-builtin-backend-tl-alloc-id? name)
             (= name cbi.compiler-builtin-id-tl-alloc-global)
@@ -2513,6 +2536,8 @@
                         (unless
                           (instr-ok? bases tp st plan pi vars instr)
                           (return fb-precheck-instr-ok)))))]))]))
+      ;; The text backend takes a function of such a name for a vector helper. Only
+      ;; hand-written IR gives one the ordinary ABI.
       (if (or
         (bsc.compiler-backend-spmd-varying-return-function? st name)
         (bsc.compiler-backend-spmd-mask-return-function? st name)
@@ -2763,6 +2788,13 @@
                   (and
                     (not (vgrp? tys f))
                     (args-grp-ok-list? bases pi tys (& pt) args)))]
+              [(SpmdCall p)
+                (let
+                  [pt : ast.AstTypeList
+                    (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+                  [args : ir.CompilerIrCallArgs
+                    (bc.compiler-backend-spmd-scalar-call-args p)]
+                  (args-grp-ok-list? bases pi tys (& pt) (& args)))]
               [(CallIndirectC p) (not (vgrp? tys (& p.callee)))]
               [(CallCAbiStoreResult p)
                 (and
@@ -3347,6 +3379,41 @@
                         p.dst
                         (ty-of bases pi (& p.ty) true))
                       (set! ok false)))]
+                [(SpmdCall p)
+                  (set! has-calls true)
+                  (set! has-real-calls true)
+                  (let
+                    [args : ir.CompilerIrCallArgs
+                      (bc.compiler-backend-spmd-scalar-call-args p)]
+                    [pt : ast.AstTypeList
+                      (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+                    [st : i64
+                      (call-words-from
+                        bases
+                        tp.abi
+                        (Internal)
+                        false
+                        pi
+                        (& pt)
+                        (& args)
+                        (& tys)
+                        pt.len
+                        0
+                        (&mut none))]
+                    [ob : i64 (call-out-bytes-from tp.abi (Internal) st)]
+                    (when (> ob max-out) (set! max-out ob))
+                    (mark-args! (&mut refs) (&mut uses) (& args))
+                    (match (& p.result)
+                      [(Unit) unit]
+                      [(Value d _ ty)
+                        (unless
+                          (note-call-dst!
+                            (&mut refs)
+                            (&mut written)
+                            (&mut tys)
+                            d
+                            (ty-of bases pi ty true))
+                          (set! ok false))]))]
                 [(TailCallIndirect func args sig)
                   (mark-val! (&mut refs) (&mut uses) func)
                   (mark-args! (&mut refs) (&mut uses) args)
@@ -5428,6 +5495,10 @@
               [(or (Mov d _ _) (Phi d _ _) (Call d _ _ _) (Load d _ _))
                 (set! (array-ref st d) 2)]
               [(CallIndirect p) (set! (array-ref st p.dst) 2)]
+              [(SpmdCall p)
+                (match (& p.result)
+                  [(Unit) unit]
+                  [(Value d _ _) (set! (array-ref st d) 2)])]
               [_ unit]))]))
     (for [v (it.range 0 n)]
       (when
@@ -9396,7 +9467,8 @@
                                             [(or (Call _ _ _ _) (CallIndirect _)
                                                  (CallIndirectC _)
                                                  (CallCAbiStoreResult _)
-                                                 (CallIndirectCAbiStoreResult _))
+                                                 (CallIndirectCAbiStoreResult _)
+                                                 (SpmdCall _))
                                               true]
                                             [_ false])
                                           (break)]
@@ -11408,6 +11480,63 @@
           true)]
       [else false])))
 
+;; Home the result of an ordinary call, of type `rt`, in `dst`.
+(define (store-call-result!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [dst : i64]
+  [rt : i64]) : bool
+  (cond
+    [(grp? rt) (emit-gcopy! b ctx pi dst -1 r-rax abi.compiler-reg-id-rdx)]
+    [(ty-f? rt) (store-fp-var! b ctx dst rt 0)]
+    [(= (bit-and rt 128) 0)
+      (if (reg-skip? (array-ref ctx.regs dst))
+        true
+        (store-var! b ctx dst r-rax))]
+    [else true]))
+
+;; A call of a scalar SPMD helper. Its types come from the call: a helper of
+;; another package has no signature in the program index.
+(define (lower-spmd-call!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [fa : abi.CompilerRegTargetAbi]
+  [plan : bs.CompilerBackendRuntimePlan]
+  [pi : bs.CompilerBackendProgramIndex]
+  [clob : (&mut ClobberAcc)]
+  [p : (& c ir.CompilerIrInstrSpmdCallPayload)]) : bool
+  (let
+    [args : ir.CompilerIrCallArgs (bc.compiler-backend-spmd-scalar-call-args p)]
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+    [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
+    [csym : String (bo.compiler-backend-call-symbol-index p.callee plan pi)]
+    (note-callee-ipra! ctx clob (& csym))
+    (unless
+      (emit-call-args-core!
+        b
+        ctx
+        fa
+        (Internal)
+        pi
+        (& ptypes)
+        false
+        (& args)
+        0
+        0
+        caller-gp-mask
+        (& no-val)
+        false
+        (& no-val)
+        -1)
+      (return false))
+    (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& csym)))
+    (match (& p.result)
+      [(Unit) true]
+      [(Value dst _ ty)
+        (store-call-result! b ctx pi dst (ty-of ctx.bases pi ty true))])))
+
 (define (lower-call!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -11564,15 +11693,7 @@
             (emit-epilogue! b ctx)
             (br! b mo.mir-op-ret 0 0)
             true)
-          (cond
-            [(grp? rt)
-              (emit-gcopy! b ctx pi dst -1 r-rax abi.compiler-reg-id-rdx)]
-            [(ty-f? rt) (store-fp-var! b ctx dst rt 0)]
-            [(= (bit-and rt 128) 0)
-              (if (reg-skip? (array-ref ctx.regs dst))
-                true
-                (store-var! b ctx dst r-rax))]
-            [else true]))))))
+          (store-call-result! b ctx pi dst rt))))))
 
 (define (note-fail-closed! [clob : (&mut ClobberAcc)] [xmm? : bool]) : unit
   (set! clob.gp (bit-or clob.gp caller-gp-mask))
@@ -11707,14 +11828,7 @@
         (emit-epilogue! b ctx)
         (br! b mo.mir-op-ret 0 0)
         true)
-      (cond
-        [(grp? rt) (emit-gcopy! b ctx pi dst -1 r-rax abi.compiler-reg-id-rdx)]
-        [(ty-f? rt) (store-fp-var! b ctx dst rt 0)]
-        [(= (bit-and rt 128) 0)
-          (if (reg-skip? (array-ref ctx.regs dst))
-            true
-            (store-var! b ctx dst r-rax))]
-        [else true]))))
+      (store-call-result! b ctx pi dst rt))))
 
 ;; Store the registers of a C struct result into the buffer at `direct-base`,
 ;; or at the address saved at `save-off` when that is negative.
@@ -15630,6 +15744,7 @@
         (ok-next
           (lower-call-indirect! b ctx fa pi clob -1 func args (& rt) (& s) cur)
           ii))]
+    [(SpmdCall p) (ok-next (lower-spmd-call! b ctx fa plan pi clob p) ii)]
     [(CallIndirectC p)
       (let
         [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
@@ -20192,9 +20307,9 @@
   (match ins
     [(or (Call _ _ _ _) (CallIndirect _) (TailCallIndirect _ _ _)
          (CallIndirectC _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (Syscall _ _) (CpuId _ _ _ _)
-         (Xgetbv _ _) (CopyBytes _ _ _) (Alloc _ _) (AddrOf _ _ _)
-         (BoundsCheck _ _ _))
+         (CallIndirectCAbiStoreResult _) (SpmdCall _) (Syscall _ _)
+         (CpuId _ _ _ _) (Xgetbv _ _) (CopyBytes _ _ _) (Alloc _ _)
+         (AddrOf _ _ _) (BoundsCheck _ _ _))
       true]
     [(TailCall name args _)
       (let
@@ -20523,8 +20638,8 @@
         ar-div-mask
         (pick (ir.compiler-ir-binop-shift? op) (shl 1 r-rcx) 0))]
     [(or (CallIndirect _) (TailCallIndirect _ _ _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (Syscall _ _)
-         (CpuId _ _ _ _) (Xgetbv _ _))
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _))
       caller-gp-mask]
     [_ 0]))
 
@@ -21019,9 +21134,10 @@
                       [(or (Call _ _ _ _) (TailCall _ _ _) (CallIndirect _)
                            (TailCallIndirect _ _ _) (CallIndirectC _)
                            (CallCAbiStoreResult _)
-                           (CallIndirectCAbiStoreResult _) (Syscall _ _)
-                           (CpuId _ _ _ _) (Xgetbv _ _) (BoundsCheck _ _ _)
-                           (CopyBytes _ _ _) (Alloc _ _) (AddrOf _ _ _))
+                           (CallIndirectCAbiStoreResult _) (SpmdCall _)
+                           (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _)
+                           (BoundsCheck _ _ _) (CopyBytes _ _ _) (Alloc _ _)
+                           (AddrOf _ _ _))
                         true]
                       [_ false])
                     (set! ok? false)
