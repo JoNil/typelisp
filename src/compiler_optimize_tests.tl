@@ -37409,9 +37409,9 @@ tailcall pos_other() : i64"))]
 
 ;; A bool merge whose consuming branch sits past the merge block: `merge` holds
 ;; the phi and falls through to `gap`, `gap` falls through to `branch-site`, and
-;; only `branch-site` tests the phi. That is what the front end emits whenever a
-;; boolean merge and the `if` reading it land on separate joins, and the fuser
-;; has to look through the run to see the same rewrite. Modes:
+;; only `branch-site` tests the phi. Inlining leaves this where a body starts or
+;; ends between a boolean merge and the branch reading it, and the fuser has to
+;; look through the run to see the same rewrite. Modes:
 ;;   0 -- `gap` is a pure fallthrough owned by the merge: fusible.
 ;;   1 -- `gap` carries a real instruction, so the run cannot simply die.
 ;;   2 -- `side` also reaches `gap`, so the run is not the merge's to retarget.
@@ -37766,6 +37766,75 @@ tailcall pos_other() : i64"))]
      store @g, 1 : i64
      %4 = and %3, %3 : bool"
     6))
+
+;; Both rewrites send some predecessors to one target and the rest to the other,
+;; so a branch whose two targets are the same block is refused.
+(define (opt-bool-branch-equal-targets-check [blocks : ir.CompilerIrBlockList]) : unit
+  (match (opt-bool-branch-fuse-blocks
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (& blocks)
+    16
+    16)
+    [(Result _ changed?)
+      (test.assert-true (not changed?) "equal targets are refused")]))
+
+(test
+  bool-branch-fuse-equal-targets
+  ;; All-literal inputs, with a target phi to repair.
+  (opt-bool-branch-equal-targets-check
+    (irt.blocks
+      "entry:
+         branch %0, left, right
+       left:
+         jump merge
+       right:
+         jump merge
+       merge:
+         %4 = phi [true, left], [false, right] : bool
+         branch %4, done, done
+       done:
+         %5 = phi [7, merge] : i64
+         return %5"))
+  ;; A comparison input, with the branch one block past the phi.
+  (opt-bool-branch-equal-targets-check
+    (irt.blocks
+      "entry:
+         branch %0, left, right
+       left:
+         %1 = eq 1, 2 : bool
+         jump merge
+       right:
+         jump merge
+       merge:
+         %4 = phi [%1, left], [false, right] : bool
+         jump gap
+       gap:
+         branch %4, done, done
+       done:
+         return 7")))
+
+(test
+  bool-branch-chain-equal-targets
+  (let
+    [func
+      (irt.func
+        "function @equal(arg=%0:i64) -> i64 vars 4 {
+           entry:
+             %1 = eq %0, 0 : i64
+             %2 = lt %0, 9 : i64
+             %3 = and %1, %2 : bool
+             branch %3, done, done
+           done:
+             return 7
+         }")]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (match (opt-bool-branch-chain-function-with-context-result
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      false
+      (& func))
+      [(Result _ _ changed?)
+        (test.assert-true (not changed?) "equal targets are refused")])))
 
 (define (opt-bool-branch-chain-compare-branch-block?
   [blocks : (& blocks ir.CompilerIrBlockList)]
