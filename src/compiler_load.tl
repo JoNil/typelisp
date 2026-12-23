@@ -2770,13 +2770,13 @@
     out))
 
 ;: Give the package BUNDLE the stdlib ROOTS it was built with, and register the
-;: provider symbols its runtime inputs at PATH record. A link reads those; the
-;: modules come from the interface (#12766).
+;: provider symbols its runtime INPUTS record. A link reads those; the modules
+;: come from the interface (#12766).
 (define (compiler-load-session-state-tli-add-providers!
   [state : (& CompilerLoadSessionState)]
   [bundle : i64]
   [roots : (& svec.Vec)]
-  [path : (& str)]) : unit
+  [inputs : (& str)]) : unit
   (in-arena
     (unsafe
       (arena.from-raw-handle (compiler-load-session-state-tli-arena state)))
@@ -2785,10 +2785,7 @@
       [catalog : CompilerLoadTliCatalogBox
         (unsafe
           (ptr-read p))]
-      [fields : String
-        (match (compiler-load-try-read-file-text path)
-          [(OkIoString text) (compiler-load-provider-fields (& text))]
-          [(ErrIoString _) ""])]
+      [fields : String (compiler-load-provider-fields inputs)]
       [at : i64 0]
       (set!
         (array-ref catalog.multi.bundles.slots bundle).stdlib-roots

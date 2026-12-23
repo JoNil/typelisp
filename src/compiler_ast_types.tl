@@ -691,10 +691,17 @@
   (Value)
   (Function))
 
-(defenum AstExternLinkInput
-  (Lib String)
-  (Search String)
-  (Arg String))
+(defenum AstExternLinkKind
+  (Lib)
+  (Search)
+  (Arg))
+
+;; One `:link-lib`, `:link-search` or `:link-arg` row. A row read from a `.tli`
+;; has no source: its span is zero.
+(defstruct AstExternLinkInput
+  (kind AstExternLinkKind)
+  (text String)
+  (span AstSourceSpan))
 
 (defstruct AstExternLinkInputList
   (slots (__tl_dyn-array AstExternLinkInput))
@@ -6455,12 +6462,24 @@
     [(AstExternAbi.CVarargsTyped elem) (AstExternAbi.CVarargsTyped elem)]
     [(AstExternAbi.TypeLisp) AstExternAbi.TypeLisp]))
 
+;; The kind's number in the surface AST and in a `.tli`.
+(define (ast-extern-link-kind-tag [kind : (& AstExternLinkKind)]) : i64
+  (match kind
+    [(Lib) 0]
+    [(Search) 1]
+    [(Arg) 2]))
+
+(define (ast-extern-link-kind-from-tag [tag : i64]) : AstExternLinkKind
+  (match tag
+    [0 (Lib)]
+    [1 (Search)]
+    [_ (Arg)]))
+
 (define (clone-ast-extern-link-input [item : (& AstExternLinkInput)]) : AstExternLinkInput
-  (match item
-    [(AstExternLinkInput.Lib text) (AstExternLinkInput.Lib (string.copy text))]
-    [(AstExternLinkInput.Search text)
-      (AstExternLinkInput.Search (string.copy text))]
-    [(AstExternLinkInput.Arg text) (AstExternLinkInput.Arg (string.copy text))]))
+  (AstExternLinkInput
+    (deref (& item.kind))
+    (string.copy (& item.text))
+    (clone-ast-source-span (& item.span))))
 
 (define (clone-ast-extern-link-input-list [items : (& AstExternLinkInputList)]) : AstExternLinkInputList
   (let
@@ -7230,9 +7249,6 @@
           (AstFieldDef.Def name ty cleanup opaque?)]))
     (ast-field-def-list-append-from (&mut out) rest 0)
     out))
-
-(define (ast-extern-link-input-fallback) : AstExternLinkInput
-  (Arg ""))
 
 (dense_list.compiler-dense-list-operations
   AstExternLinkInput
@@ -12353,38 +12369,6 @@
     [(CVarargsTyped ty) (CVarargsTyped (ast-compaction-remap-type remap ty))]
     [(TypeLisp) TypeLisp]))
 
-(define (ast-compaction-remap-extern-link-input
-  [input : (& AstExternLinkInput)]) : AstExternLinkInput
-  (match input
-    [(Lib name) (Lib (string.copy name))]
-    [(Search dir) (Search (string.copy dir))]
-    [(Arg arg) (Arg (string.copy arg))]))
-
-(define (ast-compaction-remap-extern-link-input-list-into
-  [inputs : (& inputs AstExternLinkInputList)]
-  [index : i64]
-  [out : (&mut out AstExternLinkInputList)]) : unit
-  (unless
-    (>= index (ast-extern-link-input-list-len inputs))
-    (ast-extern-link-input-list-push
-      out
-      (ast-compaction-remap-extern-link-input
-        (&
-          (ast-extern-link-input-list-get
-            inputs
-            index
-            (ast-extern-link-input-fallback)))))
-    (ast-compaction-remap-extern-link-input-list-into inputs (+ index 1) out)))
-
-(define (ast-compaction-remap-extern-link-input-list
-  [inputs : (& AstExternLinkInputList)]) : AstExternLinkInputList
-  (let
-    [out : AstExternLinkInputList
-      (ast-extern-link-input-list-with-capacity
-        (ast-extern-link-input-list-len inputs))]
-    (ast-compaction-remap-extern-link-input-list-into inputs 0 (&mut out))
-    out))
-
 (define (ast-compaction-remap-imported-spmd-metadata
   [remap : (& remap AstProgramCompactionRemap)]
   [metadata : (& AstImportedSpmdMetadata)]) : AstImportedSpmdMetadata
@@ -12410,7 +12394,7 @@
       (Metadata
         (ast-compaction-remap-extern-abi remap (& abi))
         symbol
-        (ast-compaction-remap-extern-link-input-list (& links))
+        (clone-ast-extern-link-input-list (& links))
         flags
         (ast-compaction-remap-imported-spmd-metadata remap (& imported-spmd)))]))
 
@@ -12989,6 +12973,175 @@
   (match program
     [(Program decls)
       (Program (box (ast-compaction-remap-decl-list remap decls)))]))
+
+;; The walk that gives every node of a program one parent.
+(defstruct AstUnshare
+  (bases i64)
+  ;; One bit per expression id: whether the walk has met it.
+  (seen (MutPtr i64))
+  ;; No copy is made when the pool has this many nodes.
+  (limit i64)
+  ;; A stack of child ids.
+  (ids AstExprList))
+
+;; A copy of the tree under `id`, with new ids throughout.
+(define (ast-expr-tree-copy
+  [pools : AstNodePoolContext]
+  [walk : (& walk AstUnshare)]
+  [id : i64]) : i64
+  (if (>= (ast-node-pool-context-expr-len pools) walk.limit)
+    id
+    (let
+      [node : AstExpr (ast-expr-segment-bases-get walk.bases id)]
+      [children : AstExprList (ast-expr-ref-child-ids (& node))]
+      (for [index (iterator.range 0 children.len)]
+        (ast-expr-list-set!
+          (&mut children)
+          index
+          (ast-expr-tree-copy
+            pools
+            walk
+            (ast-expr-list-get (& children) index -1))))
+      (ast-node-pool-context-expr-push
+        pools
+        (ast-expr-with-child-ids node (& children))))))
+
+;; Walk the tree under `id`, child `index` of `parent` or a root (-1). If the
+;; walk met it before, the parent gets a copy of the tree, which is returned.
+;; The parent is rewritten where it lies: its content stays the same, and a
+;; session restores the rows it keeps for later programs
+;; (`ast-node-protected-note!`). A wrapper is never rewritten, but copied with
+;; what it wraps: a rewrite would end the memos of every later wrapper
+;; (`ast-expr-unwrap-invalidate!`).
+(define (ast-unshare-expr!
+  [pools : AstNodePoolContext]
+  [walk : (&mut walk AstUnshare)]
+  [parent : i64]
+  [index : i64]
+  [id : i64]) : i64
+  (let
+    [node : i64 id]
+    (unsafe
+      (while true
+        (let
+          [word : (MutPtr i64) (ptr-offset walk.seen (shr node 6))]
+          [marks : i64 (ptr-read word)]
+          [bit : i64 (shl 1 (bit-and node 63))]
+          (when
+            (!= (bit-and marks bit) 0)
+            (return (ast-unshare-attach! pools walk parent index id)))
+          (ptr-write! word (bit-or marks bit))
+          (let
+            [row-addr : u64
+              (cast (ast-expr-segment-bases-row-addr walk.bases node) : u64)]
+            [row : (Box AstExpr)
+              (ptr-read (ptr-cast (ptr-addr-of row-addr) : (Ptr (Box AstExpr))))]
+            (match (& (deref row))
+              [(or (Spanned inner _) (MacroExpansion inner _ _))
+                (set! node inner)]
+              [(or (Var _) (Literal _)) (return id)]
+              [_
+                (let
+                  [start : i64 walk.ids.len]
+                  (ast-expr-ref-child-ids-into! (& (deref row)) (&mut walk.ids))
+                  (for [at (iterator.range start walk.ids.len)]
+                    (ast-unshare-expr!
+                      pools
+                      walk
+                      node
+                      (- at start)
+                      (ast-expr-list-get (& walk.ids) at -1)))
+                  (set! walk.ids.len start))
+                (return id)])))))
+    id))
+
+;; Make a copy of the tree under `id` the child `index` of `parent`, if there is
+;; one.
+(define (ast-unshare-attach!
+  [pools : AstNodePoolContext]
+  [walk : (& walk AstUnshare)]
+  [parent : i64]
+  [index : i64]
+  [id : i64]) : i64
+  (let
+    [copy : i64 (ast-expr-tree-copy pools walk id)]
+    (when
+      (>= parent 0)
+      (let
+        [node : AstExpr (ast-expr-segment-bases-get walk.bases parent)]
+        [children : AstExprList (ast-expr-ref-child-ids (& node))]
+        (ast-expr-list-set! (&mut children) index copy)
+        (ast-node-pool-context-expr-set!
+          pools
+          parent
+          (& (ast-expr-with-child-ids node (& children))))))
+    copy))
+
+;; The expression `decl` evaluates or runs, or -1.
+(define (ast-decl-expr-id [decl : (& AstDecl)]) : i64
+  (match decl
+    [(Def _ _ _ value) value]
+    [(DefFn _ _ _ _ body _) body]
+    [(Test _ body _ _) body]
+    [(Unsafe inner) (ast-decl-expr-id inner)]
+    [_ -1]))
+
+(define (ast-decl-with-expr-id [decl : AstDecl] [id : i64]) : AstDecl
+  (match decl
+    [(Def meta name ty _) (Def meta name ty id)]
+    [(DefFn meta name params ret _ metadata)
+      (DefFn meta name params ret id metadata)]
+    [(Test name _ metadata span) (Test name id metadata span)]
+    [(Unsafe inner) (Unsafe (box (ast-decl-with-expr-id (deref inner) id)))]
+    [_ decl]))
+
+;; Give every expression node of `program` one parent. Macro expansion puts an
+;; operand by its id wherever the macro names it, and the instances of a generic
+;; function share what their types do not change, but a checked body keeps its
+;; facts by expression id, and they can differ from one occurrence to the next.
+;; Returns -1, or the index of a declaration that grew past the limit: nested
+;; macros that each use an operand twice double the nodes at every level. The
+;; program is then unusable.
+(define (ast-program-unshare!
+  [pools : AstNodePoolContext]
+  [program : (&mut AstProgram)]) : i64
+  (let
+    [count : i64 (ast-node-pool-context-expr-len pools)]
+    [marks : (__tl_dyn-array i64) (__tl_make-array i64 (+ (shr count 6) 1))]
+    [walk : AstUnshare
+      (AstUnshare
+        (ast-node-pool-context-expr-segment-bases pools)
+        (unsafe
+          (ptr-cast (__tl_array-data marks) : (MutPtr i64)))
+        0
+        (ast-expr-list-with-capacity 64))]
+    [refused : i64 -1]
+    (match (replace! (deref program) (ast-program (ast-decl-list-new)))
+      [(Program list)
+        (let
+          [decls : AstDeclList (deref list)]
+          (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
+            (let
+              [id : i64 (ast-decl-expr-id (& (array-ref decls.slots index)))]
+              (when
+                (and (< refused 0) (>= id 0))
+                (set!
+                  walk.limit
+                  (+ (ast-node-pool-context-expr-len pools) count 1048576))
+                (let
+                  [next : i64 (ast-unshare-expr! pools (&mut walk) -1 0 id)]
+                  (when
+                    (!= next id)
+                    (set!
+                      (array-ref decls.slots index)
+                      (ast-decl-with-expr-id
+                        (clone-ast-decl (& (array-ref decls.slots index)))
+                        next)))
+                  (when
+                    (>= (ast-node-pool-context-expr-len pools) walk.limit)
+                    (set! refused (- index decls.offset)))))))
+          (set! (deref program) (ast-program decls)))])
+    refused))
 
 ;: Copy `program` from `source-pools` into a reset `dest-pools`, remapping every
 ;: reachable expression id and recursive type id into dense destination ids.
@@ -13675,50 +13828,22 @@
     ast-type-abi-ids-eq?
     bases))
 
-(define (ast-extern-link-input-eq?
-  [a : (& AstExternLinkInput)]
-  [b : (& AstExternLinkInput)]) : bool
-  (match a
-    [(Lib aname)
-      (match b
-        [(Lib bname) (string.eq aname bname)]
-        [_ false])]
-    [(Search adir)
-      (match b
-        [(Search bdir) (string.eq adir bdir)]
-        [_ false])]
-    [(Arg aarg)
-      (match b
-        [(Arg barg) (string.eq aarg barg)]
-        [_ false])]))
-
 (define (ast-extern-link-input-list-eq?
   [a : (& AstExternLinkInputList)]
   [b : (& AstExternLinkInputList)]) : bool
-  (let
-    [alen : i64 (ast-extern-link-input-list-len a)]
-    [blen : i64 (ast-extern-link-input-list-len b)]
-    (and (= alen blen) (ast-extern-link-input-list-eq-at? a b alen))))
-
-(define (ast-extern-link-input-list-eq-at?
-  [a : (& a AstExternLinkInputList)]
-  [b : (& b AstExternLinkInputList)]
-  [len : i64]) : bool
-  (for [index (iterator.range 0 len)]
-    (unless
-      (ast-extern-link-input-eq?
-        (&
-          (ast-extern-link-input-list-get
-            a
-            index
-            (ast-extern-link-input-fallback)))
-        (&
-          (ast-extern-link-input-list-get
-            b
-            index
-            (ast-extern-link-input-fallback))))
-      (return false))
-    unit)
+  (when (!= a.len b.len) (return false))
+  (for [index (iterator.range 0 a.len)]
+    (let
+      [left (& (array-ref a.slots index))]
+      [right (& (array-ref b.slots index))]
+      (unless
+        (and
+          (=
+            (ast-extern-link-kind-tag (& left.kind))
+            (ast-extern-link-kind-tag (& right.kind)))
+          (string.eq (& left.text) (& right.text))
+          (ast-source-span-eq? (deref (& left.span)) (deref (& right.span))))
+        (return false))))
   true)
 
 (define (ast-extern-metadata-symbol [metadata : (& AstExternMetadata)]) : String

@@ -84,7 +84,7 @@
             (string.string-length (& facts.root-package))
             (string.string-length (& facts.root-path))
             (match (& fact.origin)
-              [(or (Extern name path) (Package name path _ _)
+              [(or (Extern name path _) (Package name path _ _)
                    (DependencyArchive name path))
                 (+ (string.string-length name) (string.string-length path))]
               [_ 0]))]
@@ -110,7 +110,7 @@
             "Error: native link input: "
             (nlf.native-link-kind-name (& fact.kind))
             " declared by "
-            (nlf.native-link-declared-by fact)
+            (nlf.native-link-declared-at fact)
             " "
             why))))
     ""))
@@ -304,12 +304,11 @@
     [origin : n.NativeLinkProvenance
       (match (& fact.origin)
         [(Cli _ _) (n.CommandLineOrigin (cast rank : u64))]
-        [(Extern symbol path)
+        [(Extern symbol path span)
           (n.SourceOrigin
             (logical-id l "source" (& l.root) path)
             (string.copy symbol)
-            ;; The surface AST keeps no item span yet.
-            (n.SourceSpan (cast 0 : u64) (cast 0 : u64)))]
+            span)]
         [(or (Package package path _ _) (DependencyArchive package path))
           (set! base (directory l.windows? path))
           (set!
@@ -378,7 +377,7 @@
           (=
             class
             (match (& fact.origin)
-              [(Extern _ _) 1]
+              [(Extern _ _ _) 1]
               [(Cli _ _) 3]
               [(Undeclared) 4]
               [_

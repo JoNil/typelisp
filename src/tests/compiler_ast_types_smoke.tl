@@ -1416,6 +1416,49 @@
         [_ false])]
     [_ false]))
 
+(define (compiler-ast-link-input [text : String] [line : i64]) : ast.AstExternLinkInput
+  (ast.AstExternLinkInput
+    (ast.AstExternLinkKind.Lib)
+    text
+    (ast.ast-source-span line 2 line 9)))
+
+(define (compiler-ast-link-input-list [text : String] [line : i64]) : ast.AstExternLinkInputList
+  (let
+    [items : ast.AstExternLinkInputList (ast.ast-extern-link-input-list-new)]
+    (ast.ast-extern-link-input-list-push
+      (&mut items)
+      (compiler-ast-link-input text line))
+    items))
+
+(test
+  compiler-ast-extern-link-input-equality
+  (let
+    [base : ast.AstExternLinkInputList (compiler-ast-link-input-list "m" 3)]
+    [other-kind : ast.AstExternLinkInputList
+      (ast.clone-ast-extern-link-input-list (& base))]
+    (tl_test.assert-true
+      (ast.ast-extern-link-input-list-eq? (& base) (& other-kind))
+      "a clone is equal")
+    (set! (array-ref other-kind.slots 0).kind (ast.AstExternLinkKind.Arg))
+    (tl_test.assert-false
+      (ast.ast-extern-link-input-list-eq? (& base) (& other-kind))
+      "kind")
+    (tl_test.assert-false
+      (ast.ast-extern-link-input-list-eq?
+        (& base)
+        (& (compiler-ast-link-input-list "n" 3)))
+      "text")
+    (tl_test.assert-false
+      (ast.ast-extern-link-input-list-eq?
+        (& base)
+        (& (compiler-ast-link-input-list "m" 4)))
+      "span")
+    (tl_test.assert-false
+      (ast.ast-extern-link-input-list-eq?
+        (& base)
+        (& (ast.ast-extern-link-input-list-new)))
+      "length")))
+
 (define (compiler-ast-compaction-extern-ok? [decl : ast.AstDecl]) : bool
   (match decl
     [(Extern _ _ _ metadata _)
@@ -1425,12 +1468,10 @@
             (ast.ast-extern-metadata-flags-explicit-abi? flags)
             (not (ast.ast-extern-metadata-flags-symbol-matches-source? flags))
             (string.eq (ci.intern-id-str symbol) "native_symbol")
-            (match (ast.ast-extern-link-input-list-get
+            ;; Compaction keeps a row's span.
+            (ast.ast-extern-link-input-list-eq?
               (& links)
-              0
-              (ast.ast-extern-link-input-fallback))
-              [(Lib name) (string.eq name "m")]
-              [_ false]))]
+              (& (compiler-ast-link-input-list "m" 3))))]
         [_ false])]
     [_ false]))
 
@@ -1497,14 +1538,7 @@
         (Call
           macro-func
           (ast.ast-expr-cons text-expr (& (ast.ast-expr-list-new)))))]
-    [links : ast.AstExternLinkInputList
-      (let
-        [items : ast.AstExternLinkInputList
-          (ast.ast-extern-link-input-list-new)]
-        (ast.ast-extern-link-input-list-push
-          (&mut items)
-          (ast.AstExternLinkInput.Lib "m"))
-        items)]
+    [links : ast.AstExternLinkInputList (compiler-ast-link-input-list "m" 3)]
     [variants : ast.AstDispatchVariantList
       (let
         [items : ast.AstDispatchVariantList (ast.ast-dispatch-variant-list-new)]
@@ -2595,8 +2629,8 @@
       (ast.ast-extern-link-input-list-push
         (&mut links)
         (if (= (bit-and index 1) 0)
-          (ast.AstExternLinkInput.Lib "m")
-          (ast.AstExternLinkInput.Search "native"))))
+          (compiler-ast-link-input "m" 1)
+          (compiler-ast-link-input "native" 1))))
     (ast.ast-variant-payload-cleanup-list-append-from
       (&mut cleanup-copy)
       (& cleanups)
@@ -2631,18 +2665,18 @@
             16
             (ast.ast-expr-clause-fallback))]
         (and (= clause.first 16) (= clause.second 48)))
-      (match (ast.ast-extern-link-input-list-get
-        (& links)
-        0
-        (ast.AstExternLinkInput.Arg "fallback"))
-        [(Lib value) (string.eq value "m")]
-        [_ false])
-      (match (ast.ast-extern-link-input-list-get
-        (& links)
-        17
-        (ast.AstExternLinkInput.Arg "fallback"))
-        [(Arg value) (string.eq value "fallback")]
-        [_ false]))))
+      (string.eq
+        (ast.ast-extern-link-input-list-get
+          (& links)
+          0
+          (compiler-ast-link-input "fallback" 1)).text
+        "m")
+      (string.eq
+        (ast.ast-extern-link-input-list-get
+          (& links)
+          17
+          (compiler-ast-link-input "fallback" 1)).text
+        "fallback"))))
 
 (test
   compiler-ast-generated-dense-list-operations

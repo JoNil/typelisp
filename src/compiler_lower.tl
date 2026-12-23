@@ -77043,11 +77043,9 @@
             [e (& (array-ref instructions.slots i))]
             (set!
               out
-              (ir.compiler-source-spans-insert-instr-entry-located
+              (ir.compiler-source-spans-append-instr-entry
                 out
-                (ir.compiler-source-spans-instr-entry-key e)
-                e.path-id
-                (ast.clone-ast-source-span (& e.span))))))
+                (ir.clone-compiler-source-spans-instr-entry e)))))
         (if (and (= facts.decisions.len 0) (= facts.frames.len 0))
           out
           (match out
@@ -82020,7 +82018,7 @@
           driver.load-state
           driver.prefix-cache
           driver.job-state
-          (& program)
+          (&mut program)
           paths
           stdlib-roots
           cache-scope
@@ -82101,7 +82099,11 @@
           (cfg
             compile-profile
             (compiler-lower-profile-finish driver.lower-state "typecheck"))
-          (Err (box (cdiag.compiler-diagnostic-list-first (deref diag))))])]
+          (Err
+            (box
+              (lower-diagnostic-with-fallback-path
+                (cdiag.compiler-diagnostic-list-first (deref diag))
+                entry-path)))])]
     (ast.ast-node-pool-context-capture-active! driver.pools)
     (ci.intern-compat-state-capture-from-globals!
       (&mut (__tl-box-place intern-box)))

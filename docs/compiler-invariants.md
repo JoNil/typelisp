@@ -1252,11 +1252,22 @@ shared span-base table so reads through any context view fail.
 
 The IR source-span table (`CompilerSourceSpans`) keeps two dense lists of flat
 inline records: function entries (symbol, path id, span; 32 bytes) and
-instruction entries (value, store or bounds key, path id, span; 48 bytes). The
-records carry no variant tag, so a slot costs exactly its fields. An append with
-spare capacity writes the shared slot and growth copies the live prefix;
-escaping a table copies only that prefix into the current arena, which leaves
-no pointer into the arena that built it.
+instruction entries (value, store, bounds or record key, path id, span,
+distance; 48 bytes). The records carry no variant tag, so a slot costs exactly
+its fields. An append with spare capacity writes the shared slot and growth
+copies the live prefix; escaping a table copies only that prefix into the
+current arena, which leaves no pointer into the arena that built it.
+
+`bounds_dom` may move a check ahead of checks that ran before it in the source.
+It then gives the check a new ok-label and a record: the earlier checks in
+program order, each as its location and its index minus the moved check's. The
+record is a list of span entries of a kind of its own under that label, so it
+follows the check through every step that copies or transfers spans, and the
+check's abort path reruns those checks before its own, in typed MIR
+(`emit-earlier-checks!`) and in the text emitter
+(`compiler-backend-bounds-rerun-asm`). The ok-label of such a check contains
+`__run<count>` with the number of earlier checks; emitting its abort with a
+record of any other length is an internal error.
 
 A copied bounds check derives its unique ok-label from the original check.
 Recognized clone suffixes let span lookup recover the source location without

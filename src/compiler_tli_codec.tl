@@ -501,6 +501,9 @@
   (tli-write-u32! ctx (+ row.spawn-write-set 1))
   (tli-write-u32! ctx (+ row.spawn-read-set 1))
   (tli-write-u32! ctx (+ row.spawn-call-set 1))
+  (when
+    (!= (bit-and row.effect-flags tli.tli-fn-has-indirect-effects) 0)
+    (tli-write-u32! ctx (+ row.call-set 1)))
   (for [role (iterator.range 0 4)]
     (tli-write-u64! ctx (array-ref row.call-flow role)))
   (tli-write-u64! ctx row.call-memory)
@@ -2577,6 +2580,10 @@
     [spawn-write-set : i64 (- (tli-read-u32! rd) 1)]
     [spawn-read-set : i64 (- (tli-read-u32! rd) 1)]
     [spawn-call-set : i64 (- (tli-read-u32! rd) 1)]
+    [value-call-set : i64
+      (if (= (bit-and effect-flags tli.tli-fn-has-indirect-effects) 0)
+        -1
+        (- (tli-read-u32! rd) 1))]
     [call-flow : (Array i64 4) (tli-read-call-flow! rd)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
     [call-clean-raw : i64 (cursor.read-u8! (&mut rd.cursor))]
@@ -2624,6 +2631,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      value-call-set
       call-flow
       call-memory
       (cast call-clean-raw : u8)
@@ -2763,6 +2771,9 @@
         (for [_set (iterator.range 0 3)]
           (tli-skim-set! rd (&mut rows.write-sets)))
         (tli-skim-set! rd (&mut rows.call-sets))
+        (when
+          (!= (bit-and flags tli.tli-fn-has-indirect-effects) 0)
+          (tli-skim-set! rd (&mut rows.call-sets)))
         ;; Call flow, call memory and cleanliness, the return alias, then the
         ;; compact body's offset, length and digest.
         (tli-skim-bytes! rd 93)
@@ -3876,13 +3887,15 @@
       (when
         (or
           (>= (array-ref record.functions index).summary.arena-call-set sets)
-          (>= (array-ref record.functions index).summary.spawn-call-set sets))
+          (>= (array-ref record.functions index).summary.spawn-call-set sets)
+          (>= (array-ref record.functions index).summary.call-set sets))
         (set! bad true)))
     (for [index (iterator.range 0 (array-length record.dispatches))]
       (when
         (or
           (>= (array-ref record.dispatches index).summary.arena-call-set sets)
-          (>= (array-ref record.dispatches index).summary.spawn-call-set sets))
+          (>= (array-ref record.dispatches index).summary.spawn-call-set sets)
+          (>= (array-ref record.dispatches index).summary.call-set sets))
         (set! bad true)))
     (for [index (iterator.range 0 sets)]
       (let

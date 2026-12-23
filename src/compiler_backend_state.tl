@@ -4663,20 +4663,6 @@
                 words
                 count))))])))
 
-(define (compiler-backend-remap-source-span-key
-  [key : compiler_ir_types.CompilerSourceSpansInstrKey]
-  [function : i64]
-  [remap : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerSourceSpansInstrKey
-  (match key
-    [(Value key-function var)
-      (if (=
-        (compiler_ir_types.compiler-ir-symbol-id-value key-function)
-        function)
-        (Value key-function (compiler_regalloc.compiler-reg-remap-id remap var))
-        (Value key-function var))]
-    [(Store key-function name) (Store key-function name)]
-    [(Bounds key-function label) (Bounds key-function label)]))
-
 (define (compiler-backend-remap-source-spans
   [spans : compiler_ir_types.CompilerSourceSpans]
   [function : i64]
@@ -4693,17 +4679,18 @@
           (let
             [span-entry : compiler_ir_types.CompilerSourceSpansInstrEntry
               (array-ref instr-entries.slots index)]
-            [key : compiler_ir_types.CompilerSourceSpansInstrKey
-              (compiler_ir_types.compiler-source-spans-instr-entry-key
-                (& span-entry))]
-            [path-id : i64 span-entry.path-id]
-            [span : compiler_ast_types.AstSourceSpan span-entry.span]
-            (set!
-              (array-ref slots index)
-              (compiler_ir_types.compiler-source-spans-instr-entry
-                (compiler-backend-remap-source-span-key key function (& remap))
-                path-id
-                span))))
+            (when
+              (and
+                (= span-entry.function.value function)
+                (=
+                  span-entry.kind
+                  (compiler_ir_types.compiler-source-spans-instr-kind-value)))
+              (set!
+                span-entry.id
+                (compiler_regalloc.compiler-reg-remap-id
+                  (& remap)
+                  span-entry.id)))
+            (set! (array-ref slots index) span-entry)))
         (Spans
           entries
           (compiler_ir_types.compiler-source-spans-instr-entry-list-index

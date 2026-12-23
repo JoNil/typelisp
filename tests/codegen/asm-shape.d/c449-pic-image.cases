@@ -1,0 +1,80 @@
+# stage2-regalloc-backend-asm-shape-gates
+# The data and jump tables of a `--pic` image: absolute pointers live only in
+# the fixup file, and a switch reaches its table and cases from %rip.
+do none
+target -
+opt 0 1 2 s
+
+case c449-pic-fixups
+each linux-x86_64 windows-x86_64
+file data.tl
+(define greeting : String "hi")
+(define (answer) (:cold) : i64 42)
+(define callback : (-> i64) answer)
+(define table : (Array i64 2) (array 41 42))
+(define (main) : i64 (+ (length greeting) (+ (callback) (array-ref table 1))))
+end-file
+file names.tl
+(define names : (Array String 4) (array "left" "" "right" "left"))
+(define (main) : i64 (length (array-ref names 0)))
+end-file
+step data
+run compile "{{dir}}/data.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/data.s"
+in file {{dir}}/data.s
+match ^\.L_tl_pic_image_base:$
+match ^    \.quad 0$
+not-contains  - .L_tl_pic_image_base
+not-match ^[[:space:]]+\.quad[[:space:]]+[._[:alpha:]]
+after ^_tl_data_table:$
+next-line ^[[:space:]]+\.byte 41,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0$
+in file {{dir}}/data.s.fixups
+match ^typelisp-pic-fixups v1$
+match ^data [0-9]+ _tl_data_greeting \.L_tl_str_data_
+match ^rodata 0 \.L_tl_fn_desc_[^ ]+ \.L_tl_fn_entry_
+match ^data [0-9]+ _tl_data_callback \.L_tl_fn_desc_
+not-contains _tl_data_table
+step names
+run compile "{{dir}}/names.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/names.s"
+in file {{dir}}/names.s.fixups
+count = 3 ^data [0-9]+ _tl_names_names \.L_tl_str_data_
+capture left ^data 0 _tl_names_names (\.L_tl_str_data_[^ ]+)$
+match ^data 48 _tl_names_names {{left}}$
+match ^data 32 _tl_names_names \.L_tl_str_data_
+not-match ^data 32 _tl_names_names {{left}}$
+
+# A match over a whole enum has no range check. Its table holds 2-byte offsets,
+# or 4-byte ones in a function that may be too large for them.
+case c449-pic-switch
+each linux-x86_64 windows-x86_64
+opt 2 s
+file switch.tl
+(defenum Op (A) (B) (C) (D) (E) (F))
+(define total : i64 0)
+(define (note [x : i64]) (:cold) : unit (set! total (+ (* total 3) x)))
+(defmacro (x1 [form : Expr]) : Expr form)
+(defmacro (x5 [form : Expr]) : Expr `(begin ,form ,form ,form ,form ,form))
+(define (run [op : (& Op)] [x : i64] [y : i64]) (:cold) : i64
+  (match op
+    [(A) (+ x y)]
+    [(B) (REPEAT (REPEAT (REPEAT (REPEAT (note x))))) 1]
+    [(C) (- y x)] [(D) (bit-xor x y)] [(E) (/ x 7)] [(F) (shl y 3)]))
+end-file
+sh sed s/REPEAT/x1/g "{{dir}}/switch.tl" > "{{dir}}/small.tl"
+sh sed s/REPEAT/x5/g "{{dir}}/switch.tl" > "{{dir}}/large.tl"
+step small
+run compile "{{dir}}/small.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/small.s"
+in file {{dir}}/small.s
+count = 6 ^[[:space:]]+\.word \.Lf[0-9]+_.* - \.Lf[0-9]+_.*_switch_base$
+count = 1 ^[[:space:]]+leaq \.Lf[0-9]+_.*_switch_table\(%rip\), %r
+count = 1 ^[[:space:]]+movswq \(%r[a-z0-9]+,%r[a-z0-9]+,2\), %r
+count = 1 ^[[:space:]]+leaq \.Lf[0-9]+_.*_switch_base\(%rip\), %r
+count = 1 ^[[:space:]]+jmp \*%r
+not-match _switch_table\(,|^[[:space:]]+(cmp[lq] \$5,|ja )
+step large
+run compile "{{dir}}/large.tl" --pic --target {{each}} --opt-level {{opt}} -o "{{dir}}/large.s"
+in file {{dir}}/large.s
+count = 6 ^[[:space:]]+\.long \.Lf[0-9]+_.* - \.Lf[0-9]+_.*_switch_table$
+count = 1 ^[[:space:]]+leaq \.Lf[0-9]+_.*_switch_table\(%rip\), %r
+count = 1 ^[[:space:]]+movslq \(%r[a-z0-9]+,%r[a-z0-9]+,4\), %r
+count = 1 ^[[:space:]]+jmp \*%r
+not-match _switch_table\(,|^[[:space:]]+(cmp[lq] \$5,|ja )

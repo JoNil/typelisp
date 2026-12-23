@@ -1741,28 +1741,35 @@
             [_ false])))]
     [(Err _) false]))
 
+(define (compiler-parse-extern-link-row-ok?
+  [inputs : (& ast.AstExternLinkInputList)]
+  [index : i64]
+  [tag : i64]
+  [text : (& str)]
+  [start-col : i64]
+  [end-col : i64]) : bool
+  (let
+    [row (& (array-ref inputs.slots index))]
+    (and
+      (= (ast.ast-extern-link-kind-tag (& row.kind)) tag)
+      (string.eq (& row.text) text)
+      (ast.ast-source-span-eq?
+        (ast.clone-ast-source-span (& row.span))
+        (ast.ast-source-span 1 start-col 1 end-col)))))
+
 (define (compiler-parse-extern-link-inputs-ok?
   [inputs : ast.AstExternLinkInputList]) : bool
   (and
     (= (ast.ast-extern-link-input-list-len (& inputs)) 3)
-    (match (ast.ast-extern-link-input-list-get
-      (& inputs)
-      0
-      (ast.ast-extern-link-input-fallback))
-      [(Lib lib) (string.eq lib "m")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
-      (& inputs)
-      1
-      (ast.ast-extern-link-input-fallback))
-      [(Search dir) (string.eq dir "native/lib")]
-      [_ false])
-    (match (ast.ast-extern-link-input-list-get
+    (compiler-parse-extern-link-row-ok? (& inputs) 0 0 "m" 76 90)
+    (compiler-parse-extern-link-row-ok? (& inputs) 1 1 "native/lib" 92 118)
+    (compiler-parse-extern-link-row-ok?
       (& inputs)
       2
-      (ast.ast-extern-link-input-fallback))
-      [(Arg arg-value) (string.eq arg-value "-Wl,--as-needed")]
-      [_ false])))
+      2
+      "-Wl,--as-needed"
+      120
+      148)))
 
 (define (compiler-parse-extern-metadata-ok?) : bool
   (match (parser.parse-ast-source

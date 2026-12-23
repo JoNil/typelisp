@@ -1,0 +1,103 @@
+# `typelisp test` keeps the source stdlib functions that only a library's archive
+# calls, from the application's `--stdlib-root` and from the bundled stdlib
+# (#12770). The tests name none of them.
+do none
+target -
+opt -
+
+case c415-test-library-stdlib
+file root/extra.tl
+(define (only-the-library-calls-this [x : i64]) : i64 (+ x 40))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file dep/src/lib.tl
+(import stdlib.extra) (import stdlib.base64)
+(define (from-root) : i64 (extra.only-the-library-calls-this 2))
+(define (from-bundled) : i64
+  (match (base64.encoded-length-count 3 100) [(Base64LengthOk n) n] [(Base64LengthErr _) 0]))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (cfg test (import stdlib.test))
+(define (main) : i64 (+ (dep.from-root) (dep.from-bundled)))
+(test root (test.assert-i64-eq (dep.from-root) 42 "root"))
+(test bundled (test.assert-i64-eq (dep.from-bundled) 4 "bundled"))
+end-file
+cwd app
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step prebuilt-cold
+run test --target {{host-target}} --stdlib-root "{{dir}}/root" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 2 test(s) in 1 file(s)
+step prebuilt-warm
+run test --target {{host-target}} --stdlib-root "{{dir}}/root" --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 2 test(s) in 1 file(s)
+step prebuilt-run
+run run --target {{host-target}} --stdlib-root "{{dir}}/root"
+exit 46
+sh rm -rf "{{dir}}/dep/target" "{{dir}}/app/target"
+step source-cold
+run test --target {{host-target}} --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 2 test(s) in 1 file(s)
+step source-warm
+run test --target {{host-target}} --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib --jobs 1
+exit 0
+stdout contains TypeLisp package tests passed: 2 test(s) in 1 file(s)
+step source-run
+run run --target {{host-target}} --stdlib-root "{{dir}}/root" --no-prebuilt-stdlib
+exit 46
+
+# A fetched library's archive names the stdlib functions it links in a file git
+# does not track. The application calls none of them itself.
+case c415-git-library-stdlib
+file root/extra.tl
+(define (only-the-library-calls-this [x : i64]) : i64 (+ x 40))
+end-file
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib))
+end-file
+file lib/src/lib.tl
+(import stdlib.extra) (import stdlib.base64)
+(define (answer) : i64
+  (+ (extra.only-the-library-calls-this 2)
+    (match (base64.encoded-length-count 3 100) [(Base64LengthOk n) n] [(Base64LengthErr _) 0])))
+end-file
+sh git -C "{{dir}}/lib" init -q && git -C "{{dir}}/lib" add . && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
+sh CCV_rev=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (rev "{{rev}}")))))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib) (define (main) : i64 (lib.answer))
+end-file
+sh rm -rf "{{dir}}/app/target"
+step prebuilt-run-cold
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root"
+exit 46
+step prebuilt-run-warm
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root"
+exit 46
+step prebuilt-build-warm
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root"
+exit 0
+sh rm -rf "{{dir}}/app/target"
+step source-run-cold
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root" --no-prebuilt-stdlib
+exit 46
+step source-run-warm
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root" --no-prebuilt-stdlib
+exit 46
+step source-build-warm
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --target {{host-target}} --stdlib-root "{{native-dir}}/root" --no-prebuilt-stdlib
+exit 0
