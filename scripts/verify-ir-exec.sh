@@ -88,7 +88,7 @@ Each line: function, pass before, suspected pass, input, first difference.
 cmp_sink, gep_split and inlining are not observed: one that ran between the two
 passes can be the cause instead. Reproduce it with the whole list, because the
 inputs depend on what was compiled before:
-  scripts/ci-verify.sh --gates stage2-ir-exec
+  ci-verify.sh --gates stage2-ir-exec (in scripts/)
 The check can be wrong. Confirm a wrong pass with a program that gives a wrong
 result. If the pass is right, correct src/compiler_ir_exec.tl; a program leaves
 the list only with an issue that names its false alarm.
