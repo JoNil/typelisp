@@ -6555,20 +6555,46 @@
 ;: The name identity of a declaration of MODULE read from PATH. One file can be
 ;: both `stdlib.<name>` and a package's own module: only the former is stdlib.
 ;: Under roots of different depth it is several of them, and each keeps its name.
+;: A module generated into the file, which no file was read as, is the file's.
 (define (compiler-load-stdlib-decl-path [path : String] [module : (& str)]) : String
-  (if (string.eq
-    (& (compiler-load-canonical-stdlib-path (string.copy path)))
-    path)
-    path
-    (let
-      [own : String (compiler-load-dotted-module-path-uncached module)]
-      (if (<
-        (compiler-load-session-state-stdlib-claimant
-          (& compiler-load-active-session-state)
-          (& own))
-        0)
-        path
-        own))))
+  (let
+    [file : String (compiler-load-canonical-stdlib-path (string.copy path))]
+    (if (string.eq (& file) path)
+      path
+      (let
+        [own : String (compiler-load-dotted-module-path-uncached module)]
+        (cond
+          [(>=
+              (compiler-load-session-state-stdlib-claimant
+                (& compiler-load-active-session-state)
+                (& own))
+              0)
+            own]
+          [(or
+              (compiler-load-path-suffix?
+                (& (compiler-load-canonical-path path))
+                (& own))
+              (compiler-load-declared-module? module))
+            path]
+          [else file])))))
+
+;: Whether a file this session read declares itself MODULE.
+(define (compiler-load-declared-module? [module : (& str)]) : bool
+  (let
+    [summaries : CompilerLoadSurfaceSummaryList
+      (compiler-load-surface-summaries)]
+    (match (ci.intern-lookup (string.copy module))
+      [(InternLookupFound id)
+        (any? [index
+          (iterator.range
+            0
+            (compiler-load-surface-summary-list-count (& summaries)))]
+          (=
+            (__tl-project-field
+              (compiler-load-surface-summary-list-at (& summaries) index)
+              declaration-module-id)
+            id))]
+      [(InternLookupMissing) false])))
 
 ;: The file this session read the prelude displayed at PATH from. A prelude
 ;: keeps its canonical path whichever root supplied it, so source-quoting routes
