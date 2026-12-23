@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  16)
+  17)
 (define tli-header-size : i64
   144)
 
@@ -341,6 +341,10 @@
   ;; signatures of the calls through function values the function's safe
   ;; code reaches, transitively, else -1 (#11168).
   (spawn-call-set i64)
+  ;; Under HAS_INDIRECT_EFFECTS, the record's `arena-call-sets` row naming the
+  ;; signature of every call through a function value the function reaches,
+  ;; else -1: any (#12633).
+  (call-set i64)
   ;; Whose content (`tli-call-flow-own`) the function may store into a global,
   ;; store through an argument and return, and which parameters it calls
   ;; (#11653).
