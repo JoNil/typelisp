@@ -1,0 +1,306 @@
+# Files of two packages that share a module name are E0305 in both import
+# orders, however the manifest and the dependency are spelled, with both files
+# named. The dependency's file used to replace the root's silently when it was
+# imported first and a path was relative (#12836).
+do none
+target -
+opt -
+
+case c415-module-clash-orders
+each dep-first root-first
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/util.tl"))
+end-file
+file dep/src/util.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file app/src/util.tl
+(module util)
+(define (two) : i64 3)
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/dep-first.tl
+(import dep.src.util as d) (import src.util as mine) (cfg test (import stdlib.test))
+(define (main) : i64 (+ (* 10 (d.two)) (mine.two)))
+(test value (test.assert-i64-eq (main) 23 "value"))
+end-file
+file app/src/root-first.tl
+(import src.util as mine) (import dep.src.util as d) (cfg test (import stdlib.test))
+(define (main) : i64 (+ (* 10 (d.two)) (mine.two)))
+(test value (test.assert-i64-eq (main) 23 "value"))
+end-file
+cwd {{dir}}
+step relative-check
+run check --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step relative-build
+run build --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step relative-run
+run run --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step relative-test
+run test --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step absolute-run
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step source-run
+run run --manifest-path app/typelisp.pkg --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+cwd app
+step found-check
+run check
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match [ ]src[/\\]util[.]tl
+step found-run
+run run
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match [ ]src[/\\]util[.]tl
+cwd {{dir}}/dep
+step other-directory-run
+run run --manifest-path ../app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "{{native-dir}}/dep")))
+end-file
+cwd {{dir}}
+step absolute-dependency-relative-run
+run run --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step absolute-dependency-absolute-run
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+file lsp-frames.sh
+set -eu
+root=$1 name=$2
+text=$(sed 's/"/\\"/g' "$3" | tr '\n' ' ')
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root/app\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/app/src/$name.tl\",\"version\":1,\"text\":\"$text\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "{{each}}" "{{dir}}/app/src/{{each}}.tl" > "{{dir}}/lsp.in"
+step lsp
+run lsp < "{{dir}}/lsp.in"
+exit 0
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout contains "code":"E0305"
+
+# The dependency's entry brings the clashing file in, and the names are
+# inferred ones.
+case c415-module-clash-inside-dependency
+each dep-first root-first
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/dep.tl"))
+end-file
+file dep/src/dep.tl
+(module dep)
+(import src.util as u)
+(define (get) : i64 (u.two))
+end-file
+file dep/src/util.tl
+(define (two) : i64 2)
+end-file
+file app/src/util.tl
+(define (two) : i64 3)
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "../dep")))
+end-file
+file app/src/dep-first.tl
+(import dep.src.dep as d) (import src.util as mine)
+(define (main) : i64 (+ (* 10 (d.get)) (mine.two)))
+end-file
+file app/src/root-first.tl
+(import src.util as mine) (import dep.src.dep as d)
+(define (main) : i64 (+ (* 10 (d.get)) (mine.two)))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+step run
+run run --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'src.util' two sources
+stderr match dep[/\\]src[/\\]util[.]tl
+stderr match app[/\\]src[/\\]util[.]tl
+
+# Two dependencies that share a module name stay E0410 in both orders.
+case c415-module-clash-two-dependencies
+each one-first two-first
+file one/typelisp.pkg
+(package (name "one") (version "1") (kind lib) (entry "src/util.tl"))
+end-file
+file one/src/util.tl
+(module util)
+(define (get) : i64 2)
+end-file
+file two/typelisp.pkg
+(package (name "two") (version "1") (kind lib) (entry "src/util.tl"))
+end-file
+file two/src/util.tl
+(module util)
+(define (get) : i64 4)
+end-file
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (one "../one") (two "../two")))
+end-file
+file app/src/one-first.tl
+(import one.src.util as a) (import two.src.util as b) (define (main) : i64 (+ (* 10 (a.get)) (b.get)))
+end-file
+file app/src/two-first.tl
+(import two.src.util as b) (import one.src.util as a) (define (main) : i64 (+ (* 10 (a.get)) (b.get)))
+end-file
+cwd {{dir}}
+step check
+run check --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0410]
+stderr contains duplicate TLI module name: util
+step run
+run run --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0410]
+stderr contains duplicate TLI module name: util
+
+# One file reached through two aliases or through its own package is one
+# source, and a dependency that lies above the root package does not own the
+# root's files.
+case c415-module-clash-none
+each aliases-one aliases-two inside-one inside-two
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/dep.tl"))
+end-file
+file dep/src/dep.tl
+(module dep)
+(import src.util as u)
+(define (get) : i64 (u.two))
+end-file
+file dep/src/util.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file -x dep/app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/{{each}}.tl") (dependencies (dep "..") (again "../../dep")))
+end-file
+file dep/app/src/aliases-one.tl
+(import dep.src.dep as a) (import again.src.util as b) (define (main) : i64 (+ (* 10 (a.get)) (b.two) 1))
+end-file
+file dep/app/src/aliases-two.tl
+(import again.src.util as b) (import dep.src.dep as a) (define (main) : i64 (+ (* 10 (a.get)) (b.two) 1))
+end-file
+file dep/app/src/own_one.tl
+(module own)
+(define (two) : i64 7)
+end-file
+file dep/app/src/own_two.tl
+(module own)
+(define (two) : i64 3)
+end-file
+file dep/app/src/inside-one.tl
+(import dep.src.dep as a) (import src.own_one as _x) (import src.own_two as y) (define (main) : i64 (+ (* 10 (a.get)) (y.two)))
+end-file
+file dep/app/src/inside-two.tl
+(import src.own_two as y) (import src.own_one as _x) (import dep.src.dep as a) (define (main) : i64 (+ (* 10 (a.get)) (y.two)))
+end-file
+cwd {{dir}}
+step relative
+run run --manifest-path dep/app/typelisp.pkg
+exit 23
+step absolute
+run run --manifest-path "{{dir}}/dep/app/typelisp.pkg"
+exit 23
+
+# A git dependency lies at an absolute path in the package cache.
+case c415-module-clash-git
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib) (entry "src/util.tl"))
+end-file
+file dep/src/util.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file app/src/util.tl
+(module util)
+(define (two) : i64 3)
+end-file
+sh git -C "{{dir}}/dep" init -q && git -C "{{dir}}/dep" add . && git -C "{{dir}}/dep" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
+sh CCV_rev=$(git -C "{{dir}}/dep" rev-parse HEAD)
+sh printf '%s\t%s\n' "a/dep" "$(cc_native_path "{{dir}}/dep")" > "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file -x app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/dep-first.tl") (dependencies (dep (github "a/dep" (rev "{{rev}}")))))
+end-file
+file app/src/dep-first.tl
+(import dep.src.util as d) (import src.util as mine) (define (main) : i64 (+ (* 10 (d.two)) (mine.two)))
+end-file
+cwd {{dir}}
+step relative-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+step relative-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+step relative-build
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+step relative-run
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path app/typelisp.pkg
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+step absolute-build
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources
+step absolute-run
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'util' two sources

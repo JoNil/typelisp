@@ -4282,7 +4282,8 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears.
+appears. A program that loads files of two packages with one module identity is
+rejected, whatever the import order.
 
 Identity resolution maps a dotted identity to a source file:
 
