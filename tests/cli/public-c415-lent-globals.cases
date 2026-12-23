@@ -1440,3 +1440,142 @@ done < own
 end-file
 sh sh "{{dir}}/lambdas.sh" "{{dir}}"
 sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+
+# A temporary's cleanup is known once the function that holds it is typed. The
+# borrow is checked before that when `(define apart ...)` separates the two
+# (`.last`), and `h` may still read the global then (#12561). Rows of `shapes`:
+# name, verdict when the cleanup reads the global, exit code when it does not
+# (`.ok`), the source. `smash` overwrites a string its cleanup still reads;
+# `own` holds a temporary of the program; `open` calls the program's function
+# from a cleanup typed after the borrow.
+case lent-globals-cleanups
+file dep.tl
+(import stdlib.string)
+(defenum Slot (Full String) (Num i64))
+(defstruct Two (a Slot) (b Slot))
+(define cell : Slot (Num 0))
+(define cell2 : Slot (Num 0))
+(define two : Two (Two (Num 0) (Num 0)))
+(define other : i64 5)
+(define cond? : bool true)
+(define (len [s : (& Slot)]) : i64 (match s [(Full v) (string.string-length v)] [(Num n) n]))
+(define (size) : i64 (len (& cell)))
+(define (size2) : i64 (len (& two.b)))
+(define (put [p : (&mut Slot)] [k : i64]) : i64 (begin (set! (deref p) (Num k)) 0))
+(defstruct Tok (:cleanup fin-tok) (a i64 (:cleanup fin)))
+(define (use-tok [t : (& Tok)]) : i64 t.a)
+end-file
+file shapes
+let|E0222 E0222|0|(define (run) : i64 (let [r (&mut cell)] [k (h)] (set! (deref r) (Num k)) 0))
+param|E0222 E0222|0|(define (pk [r : (&mut Slot)]) : i64 (let [k (h)] (set! (deref r) (Num k)) 0)) (define (run) : i64 (pk (&mut cell)))
+chain|E0222 E0222|0|(define (h2) : i64 (h)) (define (run) : i64 (let [r (&mut cell)] [k (h2)] (set! (deref r) (Num k)) 0))
+fnvalue|E0222 E0222|0|(define (ap [f : (-> i64)]) : i64 (let [r (&mut cell)] [k (f)] (set! (deref r) (Num k)) 0)) (define (run) : i64 (ap h))
+lambda|E0222 E0222|0|(define (ap [f : (-> i64)]) : i64 (let [r (&mut cell)] [k (f)] (set! (deref r) (Num k)) 0)) (define (run) : i64 (ap (lambda () : i64 (h))))
+incleanup|E0222 E0222|0|(define (fin2 [d : i64]) : unit (begin (h) unit)) (defstruct Tok2 (:cleanup fin-tok2) (a i64 (:cleanup fin2))) (define (use2 [t : (& Tok2)]) : i64 t.a) (define (run) : i64 (let [r (&mut cell)] [k (use2 (& (Tok2 1)))] (set! (deref r) (Num k)) 0))
+with|E0222 E0222|0|(define (rel [_x : i64]) : unit (begin (h) unit)) (define (run) : i64 (let [r (&mut cell)] [k : i64 1] (with ([x 1 rel]) unit) (set! (deref r) (Num k)) 0))
+two-exits|E0222 E0222|0|(define (rel [_x : i64]) : unit (begin (h) unit)) (define (run) : i64 (let [s (& two.a)] [r (&mut two.b)] [k : i64 1] (while (< k 3) (with ([x 1 rel]) (when cond? (break))) (set! k (+ k 1)) (set! (deref r) (Num k))) (len s)))
+spawn|E0222 E0222|0|(define (j [t : ti.Handle]) : i64 (ti.join-value-or (ti.join t) -1)) (define (ok [r : ti.SpawnResult]) : ti.Handle (match r [(ti.I64SpawnOk t) t] [(ti.I64SpawnErr _) (io.panic "spawn failed")])) (define (run) : i64 (let [r (&mut cell)] [k (j (ok (ti.spawn (lambda () : i64 (h)))))] (set! (deref r) (Num k)) 0))
+later|ok ok 0|0|(define (run) : i64 (let [k (h)] [r (&mut cell)] (set! (deref r) (Num k)) 0))
+twophase|ok ok 0|0|(define (run) : i64 (put (&mut cell) (h)))
+branch|E0222 E0222|0|(define (run) : i64 (let [r (&mut cell)] [k (if cond? (h) 2)] (set! (deref r) (Num k)) 0))
+join|E0222 E0222|0|(define (run) : i64 (let [r (if cond? (&mut two.a) (&mut two.b))] [k (h)] (set! (deref r) (Num k)) 0))
+loop|E0222 E0222|0|(define (run) : i64 (let [r (&mut cell)] [k : i64 0] (while (< k 3) (set! (deref r) (Num k)) (set! k (+ k (h)))) 0))
+loop-break|E0222 E0222|0|(define (run) : i64 (let [r (&mut cell)] [k : i64 0] (while (< k 9) (set! (deref r) (Num k)) (when (> k 5) (break)) (set! k (+ k (h)))) 0))
+loop-return|E0222 E0222|6|(define (run) : i64 (let [r (&mut cell)] [k : i64 0] (while (< k 9) (set! (deref r) (Num k)) (when (> k 5) (return k)) (set! k (+ k (h)))) 0))
+parts|E0222 E0222|0|(define (run) : i64 (let [s (& two.a)] [r (&mut two.b)] [k (h)] (+ (len s) (put r k))))
+shared|ok ok 1|1|(define (run) : i64 (let [r (& cell)] [k (h)] (+ k (len r))))
+end-file
+file smash/base.tl
+(import stdlib.string)
+(defenum Slot (Full String) (Num i64 i64))
+(define cell : Slot (Num 0 0))
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+end-file
+file smash/dep.tl
+(define (fin [p : (&mut Slot)]) : unit
+  (match (& cell) [(Full v) (begin (set! (deref p) (Num 12345 1000000)) (string.string-ref v 0) unit)] [_ unit]))
+(defstruct Hold (:cleanup fin-hold) (:lifetimes a) (p (&mut a Slot) (:cleanup fin)))
+(define (use [t : (& (Hold a))]) : i64 1)
+(define (run) : i64 (begin (setup) (h (&mut cell))))
+(define apart : i64 1)
+(define (h [p : (&mut Slot)]) : i64 (use (& (Hold p))))
+end-file
+file smash/main.tl
+(define (main) : i64 (dep.run))
+end-file
+file own.dep
+(define (fin [d : i64]) : unit unit)
+(define (lend [f : (-> (&mut Slot) i64)]) : i64 (f (&mut cell)))
+end-file
+file own.main
+(define (done [d : i64]) : unit (begin BODY unit))
+(defstruct Mine (:cleanup fin-mine) (a i64 (:cleanup done)))
+(define (use [t : (& Mine)]) : i64 t.a)
+(define (g [p : (&mut dep.Slot)]) : i64 (let [k (h)] (dep.put p k)))
+(define apart : i64 1)
+(define (h) : i64 (use (& (Mine 1))))
+(define (main) : i64 (dep.lend g))
+end-file
+file open.dep
+(define (fin [d : i64]) : unit unit)
+(define (call [f : (-> i64)]) : unit (begin (f) unit))
+(defstruct Late (:cleanup fin-late) (f (-> i64) (:cleanup call)))
+(define (use [t : (& Late)]) : i64 1)
+(define (hold [f : (-> i64)]) : i64 (let [r (&mut cell)] [k (h f)] (set! (deref r) (Num k)) 0))
+(define apart : i64 1)
+(define (h [f : (-> i64)]) : i64 (use (& (Late f))))
+end-file
+file open.main
+(define (g) : i64 BODY)
+(define (main) : i64 (dep.hold g))
+end-file
+file cleanups.sh
+# usage: cleanups.sh DIR: write the rows of `shapes`, `own` and `open` for table.sh
+cd "$1"
+h='(define (h) : i64 (use-tok (& (Tok 1))))'; apart='(define apart : i64 1)'
+row() {
+    mkdir "$1"
+    [ "${1%.*}" != spawn ] || cat thread.tl dep.tl > "$1/base.tl"
+    printf '%s\n' "(define (fin [d : i64]) : unit $2)" "$3" "$4" > "$1/dep.tl"
+    echo '(define (main) : i64 (dep.run))' > "$1/main.tl"
+    echo "$1 $5" >> table
+}
+echo 'smash E0222 E0222' > table
+while IFS='|' read -r name reads code source; do
+    row "$name.first" '(begin (size) (size2) unit)' "$h" "$source" "$reads"
+    row "$name.last" '(begin (size) (size2) unit)' "$source" "$apart $h" "$reads"
+    # A task may not write a global.
+    case $name in spawn) other=unit ;; *) other='(set! other 6)' ;; esac
+    row "$name.ok" "$other" "$source" "$apart $h" "ok ok $code"
+done < shapes
+for name in own open; do
+    for reads in '(dep.size)' 1; do
+        case $reads in 1) at=$name.ok want='ok ok 0' ;; *) at=$name.last want='E0222 E0222' ;; esac
+        mkdir "$at"; cp $name.dep "$at/dep.tl"; sed "s/BODY/$reads/" $name.main > "$at/main.tl"
+        echo "$at $want" >> table
+    done
+done
+end-file
+file thread.tl
+(import stdlib.thread)
+(import stdlib.io)
+(import (thread.handle i64) as ti)
+end-file
+file single.sh
+# usage: single.sh COMPILER DIR: each row of DIR/table as one file, which `check`
+# and a single-file build must judge as they do the packages.
+cd "$2"; bad=0
+while read -r row want _; do
+    base=dep.tl; [ ! -f "$row/base.tl" ] || base=$row/base.tl
+    { cat "$base" "$row/dep.tl"; sed 's/dep\.//g' "$row/main.tl"; } > "$row/single.tl"
+    for route in "check $row/single.tl" "build $row/single.tl -o $row/single"; do
+        if "$1" $route > out 2>&1; then got=ok
+        else got=$(sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p' out | head -n 1); fi
+        [ "$got" = "$want" ] || { echo "$row: $route: got '$got', want '$want'"; bad=1; }
+    done
+done < table
+exit $bad
+end-file
+sh sh "{{dir}}/cleanups.sh" "{{dir}}"
+sh sh "{{work}}/table.sh" "{{compiler}}" "{{dir}}"
+sh sh "{{dir}}/single.sh" "{{compiler}}" "{{dir}}"
