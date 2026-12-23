@@ -103800,7 +103800,7 @@
   [cyclic? : bool]) : OptInlineDepths
   (if (or
     (< (ir.compiler-ir-block-list-count blocks) 2)
-    (and (not cyclic?) (opt-inline-tiny-predicate-acyclic? blocks)))
+    (and (not cyclic?) (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
     (Flat)
     ;; Rewrites reorder blocks. Use the allocator's natural loops, with
     ;; exactly one depth per block in the same dense sequence.
@@ -106658,7 +106658,7 @@
 
 ;; The census also asks before per-caller scratch exists. Only the boolean
 ;; escapes this walk, including the first-occurrence CFG on malformed IR.
-(define (opt-inline-tiny-predicate-acyclic?
+(define (opt-inline-tiny-predicate-acyclic-reclaiming?
   [blocks : (& ir.CompilerIrBlockList)]) : bool
   (let
     [mark (arena.mark)]
@@ -107714,7 +107714,7 @@
   (unless
     facts.ready?
     (unless
-      (opt-inline-tiny-predicate-acyclic? caller-blocks)
+      (opt-inline-tiny-predicate-acyclic-reclaiming? caller-blocks)
       (let
         [natural-loops (opt-cfg-natural-loops caller-blocks)]
         (when
@@ -108631,7 +108631,7 @@
     (or
       (not (opt-inline-bounds-loop-site-in-loop? facts caller-blocks))
       shallow-loop-ok?)
-    (opt-inline-tiny-predicate-acyclic? blocks)))
+    (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
 
 ;; Class 1 is exactly the LLVM predicate: one static reference (a self-call
 ;; would be a second, so a directly recursive callee is never class 1), not
@@ -108672,7 +108672,7 @@
     (or
       (and
         (<= body-cost 64)
-        (opt-inline-tiny-predicate-acyclic? blocks)
+        (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
         (let
           [merged-blocks : i64
             (+ site.caller-blocks (+ site.added-so-far added-blocks))]
@@ -109210,7 +109210,7 @@
   (opt-inline-hot-loop-leaf-ok-with-summary?
     (opt-inline-census-address-taken? index census ctx.callee-name)
     (opt-inline-blocks-call-free? blocks)
-    (opt-inline-tiny-predicate-acyclic? blocks)
+    (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
     facts
     ctx
     blocks))
@@ -112625,7 +112625,7 @@
   (and
     (> facts.site.generation 1)
     (opt-inline-bounds-loop-site-in-loop? facts caller-blocks)
-    (not (opt-inline-tiny-predicate-acyclic? blocks))))
+    (not (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))))
 
 ;; --- what the BANDS decided --------------------------------------------------
 ;;
@@ -114807,27 +114807,28 @@
             (opt-verify-ok?
               (& (opt-verify-phi-predecessors-by-id (& index) blocks))))))]))
 
-;; Inlining retains rewritten IR in the program arena, but its structural
-;; verifier builds only temporary CFG indexes and predecessor maps. Reuse one
-;; scratch arena across the program so those per-function tables do not remain
-;; live until backend emission.
+;; The verifier borrows the rewritten IR. Only its verdict escapes, so reclaim
+;; the label set and any phi tables even when O1 has no dedicated scratch.
 (define (opt-inline-structure-ok-reclaiming?
   [blocks : (& ir.CompilerIrBlockList)]) : bool
   (let
-    [scratch : arena.Arena compiler-opt-owned-state.inline-state.verify-scratch]
-    (if (= (arena.raw-handle scratch) 0)
-      (opt-inline-structure-ok? blocks)
-      (let
-        [enclosing : arena.Arena (arena.current)]
-        [_switch : unit
-          (unsafe
-            (arena.set! scratch))]
-        [mark : arena.ArenaMark (arena.mark)]
-        [ok : bool (opt-inline-structure-ok? blocks)]
-        (unsafe
-          (arena.rewind mark)
-          (arena.set! enclosing))
-        ok))))
+    [scratch compiler-opt-owned-state.inline-state.verify-scratch]
+    [enclosing (arena.current)]
+    [switch?
+      (and
+        (!= (arena.raw-handle scratch) 0)
+        (not (arena.eq? scratch enclosing)))]
+    (when
+      switch?
+      (unsafe
+        (arena.set! scratch)))
+    (let
+      [mark (arena.mark)]
+      [ok (opt-inline-structure-ok? blocks)]
+      (unsafe
+        (arena.rewind mark)
+        (when switch? (arena.set! enclosing)))
+      ok)))
 
 (defstruct OptInlineFunctionSpans
   (function ir.CompilerIrFunction)
@@ -115809,7 +115810,7 @@
             32
             20))
         (or alloc? fold?)
-        (or (= count 1) (opt-inline-tiny-predicate-acyclic? blocks)))
+        (or (= count 1) (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
         (OptInlinePreCleanupPlan true count pre.cost alloc? fold?)
         skip))))
 
@@ -135689,7 +135690,7 @@
           (or
             (< count 2)
             (> count 64)
-            (opt-inline-tiny-predicate-acyclic? blocks)
+            (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
             (= (opt-pure-call-count-blocks memory blocks 0) 0))
           (return (opt-phi-pre-no-change frame)))
         (let

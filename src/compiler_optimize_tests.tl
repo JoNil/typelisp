@@ -21971,8 +21971,8 @@
       (not facts.ready?)
       ;; ...and the shape it separates: a loop behind the bounds check, against
       ;; the same body with none.
-      (not (opt.opt-inline-tiny-predicate-acyclic? (& cyclic)))
-      (opt.opt-inline-tiny-predicate-acyclic? (& acyclic)))))
+      (not (opt.opt-inline-tiny-predicate-acyclic-reclaiming? (& cyclic)))
+      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? (& acyclic)))))
 
 ;; --- static inliner: frozen summaries, canonical ranking, budgets, order -----
 (define (opt-inline-checked-seq-callee-a) : i64
@@ -25273,11 +25273,11 @@ tailcall pos_other() : i64"))]
     ;; them.
     (let
       [blocks (opt-inline-pos-blocks 10)]
-      (opt.opt-inline-tiny-predicate-acyclic? blocks))
+      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
     (not
       (let
         [blocks (opt-inline-pos-blocks 5)]
-        (opt.opt-inline-tiny-predicate-acyclic? blocks)))
+        (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
     ;; THE TRUE ENTRY SITE is untouched by the caller clause: the caller of
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
@@ -108141,7 +108141,7 @@ i0.cont:
     [summary (opt.opt-inline-callee-summary-compute (& func) false 0)]
     (test.assert-bool-eq summary.acyclic? forward? "summary forward edges")
     (test.assert-bool-eq
-      (opt.opt-inline-tiny-predicate-acyclic? body)
+      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? body)
       forward?
       "standalone forward edges")
     (test.assert-bool-eq
@@ -108153,11 +108153,16 @@ i0.cont:
   inline-label-isolation
   (let
     [outer (irt.blocks "entry:\njump shared\nshared:\nreturn 0")]
-    [inner (irt.blocks "shared:\nreturn 0\nentry:\njump shared")]
+    [fixture (irt.blocks "shared:\nreturn 0\nentry:\njump shared")]
     [shared (ir.compiler-ir-label "shared")]
     [entry (ir.compiler-ir-label "entry")]
     [labels (opt.opt-inline-labels 2)]
     [scratch (arena.make)]
+    (test.assert-i64-eq
+      (arena.raw-handle
+        opt.compiler-opt-owned-state.inline-state.verify-scratch)
+      0
+      "structure checks must use the caller arena in this test")
     (test.assert-true
       (opt.opt-inline-add-label! (&mut labels) entry false)
       "outer scan has reached entry")
@@ -108167,6 +108172,7 @@ i0.cont:
         (in-arena
           scratch
           (let
+            [inner (ir.clone-compiler-ir-block-list (& fixture))]
             [other (opt.opt-inline-labels 2)]
             (test.assert-true
               (opt.opt-inline-add-label! (&mut other) shared false)
@@ -108176,14 +108182,23 @@ i0.cont:
               "inner scan cannot see the outer entry")
             (let
               [before (arena.mark)]
-              [forward? (opt.opt-inline-tiny-predicate-acyclic? (& inner))]
+              [valid? (opt.opt-inline-structure-ok-reclaiming? (& inner))]
+              [checked (arena.mark)]
+              [forward?
+                (opt.opt-inline-tiny-predicate-acyclic-reclaiming? (& inner))]
               [after (arena.mark)]
-              (test.assert-false forward? "inner edge goes back")
+              (test.assert-true valid? "inner jump has a known target")
               (test.assert-true
-                (arena.mark-eq? before after)
+                (arena.mark-eq? before checked)
+                "structure check reclaimed its labels without verify scratch")
+              (test.assert-false
+                forward?
+                "inner back edge survives verification")
+              (test.assert-true
+                (arena.mark-eq? checked after)
                 "temporary labels were rewound"))
             (test.assert-true
-              (opt.opt-inline-structure-ok? (& outer))
+              (opt.opt-inline-structure-ok-reclaiming? (& outer))
               "nested structure check")
             (test.assert-false
               (opt.opt-inline-label-seen? (& labels) shared)
