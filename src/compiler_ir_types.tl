@@ -6822,6 +6822,18 @@
   [seq : (& seq CompilerIrBlockSeq)]
   [derived : (&mut derived CompilerIrFrameDerived)]) : bool
   (let
+    [blocks : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    (compiler-ir-block-seq-note-escapes! seq derived (&mut blocks))))
+
+;; Whether a var of `derived`, or an address derived from one, escapes. Marks in
+;; `blocks`, one per block, those an escaping use is in; with no marks to fill
+;; it stops at the first.
+(define (compiler-ir-block-seq-note-escapes!
+  [seq : (& seq CompilerIrBlockSeq)]
+  [derived : (&mut derived CompilerIrFrameDerived)]
+  [blocks : (&mut (__tl_dyn-array bool))]) : bool
+  (let
+    [found : bool false]
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
     [taken : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
@@ -6884,9 +6896,16 @@
                     [(CompilerIrInstr.BoundsCheck _ _ _) false]
                     [_ true])
                   (compiler-ir-frame-instr-uses? derived instr (&mut uses) true))
-                (return true))))]))
-    (any? [v (iterator.range 0 (array-length wrote.marks))]
-      (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))))
+                (when (= (array-length (deref blocks)) 0) (return true))
+                (set! (array-ref (deref blocks) b) true)
+                (set! found true))))]))
+    (when
+      (any? [v (iterator.range 0 (array-length wrote.marks))]
+        (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))
+      (for [b (iterator.range 0 (array-length (deref blocks)))]
+        (set! (array-ref (deref blocks) b) true))
+      (set! found true))
+    found))
 
 (define (compiler-ir-blocks-capture-frame?
   [blocks : (& blocks CompilerIrBlockList)]) : bool
@@ -6899,19 +6918,29 @@
     true
     (let
       [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-      [produced? : bool false]
-      (for [b (iterator.range 0 seq.len)]
-        (match (& (array-ref seq.slots b))
-          [(CompilerIrBlock.Block _ instrs)
-            (for [i (iterator.range 0 instrs.len)]
-              (match (& (array-ref instrs.slots i))
-                [(or (CompilerIrInstr.Alloc dst _)
-                     (CompilerIrInstr.AddrOf dst _ _))
-                  (compiler-ir-frame-derived-add! (&mut derived) dst)
-                  (set! produced? true)]
-                [_ unit]))]))
       ;; Without a producer nothing is derived and no use can escape.
-      (and produced? (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
+      (and
+        (compiler-ir-block-seq-frame-producers! seq (&mut derived))
+        (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
+
+;; Adds each var that holds a frame address this activation creates; whether
+;; there is one.
+(define (compiler-ir-block-seq-frame-producers!
+  [seq : (& seq CompilerIrBlockSeq)]
+  [derived : (&mut derived CompilerIrFrameDerived)]) : bool
+  (let
+    [produced? : bool false]
+    (for [b (iterator.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(CompilerIrBlock.Block _ instrs)
+          (for [i (iterator.range 0 instrs.len)]
+            (match (& (array-ref instrs.slots i))
+              [(or (CompilerIrInstr.Alloc dst _)
+                   (CompilerIrInstr.AddrOf dst _ _))
+                (compiler-ir-frame-derived-add! derived dst)
+                (set! produced? true)]
+              [_ unit]))]))
+    produced?))
 
 ;; Whether any var id in `roots[0..root-count)` (or an address derived from
 ;; one via Mov/Gep/Phi/casts/arithmetic) escapes through a non-Address/Condition
@@ -6936,8 +6965,9 @@
                 (array-ref roots i)))
             (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived))))])))
 
-;; Blocks a frame address may have reached: every block holding a producer and
-;; every block a CFG path leads to from one. Each block is pushed once.
+;; Blocks a captured frame address may have reached: every block holding an
+;; escaping use of one and every block a CFG path leads to from there. Each
+;; block is pushed once.
 (defstruct CompilerIrFrameWalk
   (marks (__tl_dyn-array bool))
   (stack (__tl_dyn-array i64))
@@ -6962,11 +6992,12 @@
     [(ir_i64_i64_map.LookupMissing) (set! walk.unknown true)]))
 
 ;; The per-site form of the guard above, after LLVM's tail-call marking: a
-;; frame address exists only once an Alloc or AddrOf of this activation has
-;; run, and that state flows forward along CFG edges. A tail transfer in block
-;; `label` may retire the frame when no producer is in that block and no block
-;; holding one reaches it. An edge to an unknown label, an unknown `label` or
-;; an invalid sequence answers true.
+;; frame address can outlive the frame only once a use has carried it out, and
+;; that state flows forward along CFG edges. Creating one is not enough: a home
+;; takes its address in the entry block. A tail transfer in block `label` may
+;; retire the frame when no escaping use is in that block and no block holding
+;; one reaches it. An edge to an unknown label, an unknown `label` or an invalid
+;; sequence answers true.
 (define (compiler-ir-blocks-expose-frame-at?
   [blocks : (& blocks CompilerIrBlockList)]
   [label : i64]) : bool
@@ -7004,7 +7035,7 @@
                 (when (= block-label label) (return (array-ref marks index)))]))
           true)])))
 
-;; Per block of `seq`, whether a frame address may exist there: the walk of
+;; Per block of `seq`, whether a captured frame address may exist there: the walk of
 ;; compiler-ir-blocks-expose-frame-at?, for all sites of a function at once.
 ;; An edge to an unknown label marks every block.
 (define (compiler-ir-block-seq-frame-reach [seq : (& seq CompilerIrBlockSeq)]) : (__tl_dyn-array
@@ -7018,13 +7049,17 @@
         (__tl_make-array i64 count)
         0
         false)]
+    [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
+    [escapes : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    (compiler-ir-block-seq-frame-producers! seq (&mut derived))
+    (compiler-ir-block-seq-note-escapes! seq (&mut derived) (&mut escapes))
     (for [index (iterator.range 0 count)]
       (match (& (array-ref seq.slots index))
         [(CompilerIrBlock.Block block-label _)
           (ir_i64_i64_map.insert-ref! (&mut positions) block-label index)]))
     (for [index (iterator.range 0 count)]
       (when
-        (compiler-ir-block-exposes-frame? (& (array-ref seq.slots index)))
+        (array-ref escapes index)
         (compiler-ir-frame-walk-push! (&mut walk) index)))
     (while (> walk.depth 0)
       (-= walk.depth 1)
