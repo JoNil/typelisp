@@ -40,7 +40,6 @@ on:
       - 'scripts/measure-instruction-counts.sh'
       - 'scripts/lib-benchmark.sh'
       - 'scripts/fetch-sde.sh'
-      - 'scripts/lib-c-provenance.sh'
       - 'perf/benchmarks/**'
       - 'perf/insn-exec-declarations/**'
       - 'src/compiler_build_identity.tl'

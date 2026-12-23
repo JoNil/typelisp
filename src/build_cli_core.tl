@@ -5214,7 +5214,8 @@
           (string.copy package-name)
           manifest-dir
           stdlib-roots
-          (string.copy decl-path))]
+          (string.copy decl-path)
+          "")]
       [canonical : String
         (load.compiler-load-canonical-module-id-from-path (& owned))]
       (if (> (string.string-length (& canonical)) 0)
@@ -5418,7 +5419,7 @@
   (match (build_string_i64_map.get
     owned-sources
     (load.compiler-load-canonical-path path))
-    [(LookupFound _) true]
+    [(LookupFound _) (not (load.compiler-load-stdlib-import? path))]
     [(LookupMissing) false]))
 
 ;; Module bodies inherit their enclosing declaration's path index. At the
@@ -8452,6 +8453,7 @@
           (when
             (and
               (build-package-tlci-source-owned? (& owned-sources) (& raw-p))
+              (not (load.compiler-load-stdlib-import? (& owned-p)))
               (> (string.string-length (& owned-p)) 0))
             (let
               [slot : i64
@@ -8533,7 +8535,8 @@
               (string.copy package-name)
               manifest-dir
               stdlib-roots
-              (string.copy entry-path))]
+              (string.copy entry-path)
+              "")]
           [canon : String
             (load.compiler-load-canonical-module-id-from-path (& entry-owned))]
           [mod-name : String
@@ -8667,11 +8670,13 @@
     (:cold) : build_string_i64_map.Map
     (let
       [out : build_string_i64_map.Map (build_string_i64_map.with-capacity 16)]
+      ;; A stdlib path keeps its spelling, which no package source has.
       (for [index (iterator.range 0 (ast.ast-decl-path-list-len owned-paths))]
-        (build_string_i64_map.insert-ref!
-          (&mut out)
-          (ast.ast-decl-path-list-get owned-paths index "")
-          index))
+        (let
+          [owned : String (ast.ast-decl-path-list-get owned-paths index "")]
+          (unless
+            (load.compiler-load-stdlib-import? (& owned))
+            (build_string_i64_map.insert-ref! (&mut out) owned index))))
       out)))
 
 ;; Pin in-bundle import digests (external ones were snapshotted from the load

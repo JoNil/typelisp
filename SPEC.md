@@ -41,8 +41,8 @@ records the implemented subset.
   complexity.
 - **`clang -O2`-class generated-code performance with fast compilation.**
   Generated code quality is a measured target, approaching `clang -O2` on the
-  benchmark corpus and tracked deterministically through paired C baselines
-  and instruction-count CI gates. It is not a claim that every current
+  benchmark corpus. CI gates the TypeLisp instruction counts and compares
+  outputs with paired C programs. It is not a claim that every current
   program already meets it. Compilation itself stays fast as an independent
   guarded target, and optimization work accounts for both.
 - **Lisp simplicity and minimal magic.** The language keeps a small core of
@@ -9116,7 +9116,11 @@ owned by a lexical region.
 
 Each binding has the form `[name init-expr cleanup-fn]`.
 
-- `init-expr` is evaluated and bound to `name`.
+- `init-expr` is evaluated and bound to `name`, as in `let`: `name` owns a copy
+  of a `Copy` value, or the value itself when it is moved. Writing `name` never
+  changes the place the value was read from, and writing that place never
+  changes `name`. The cleanup function receives the value `name` holds when the
+  scope ends.
 - `cleanup-fn` must name or evaluate to a function of type `(-> T unit)`, where
   `T` is the type of `name`. If it is an expression, it is evaluated after
   `init-expr` succeeds and before the next binding begins.
