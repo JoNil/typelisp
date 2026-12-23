@@ -1,6 +1,6 @@
 ;; `syntax-name-fresh` names one variable per expansion and text (#12779).
 (import stdlib.comptime)
-(import macro_fresh_names.names as names)
+(import macro_fresh_names.names)
 
 (define failures : i64
   0)
