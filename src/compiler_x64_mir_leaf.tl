@@ -17592,6 +17592,25 @@
       (return r)))
   -1)
 
+;; What `reg-dead-in-blk?` and the reload scan look past: loads, moves and
+;; arithmetic into registers. A choice, not an effect: more would change code.
+(define (plain-op? [op : i64]) : bool
+  (or
+    (= op mo.mir-op-mov-rr)
+    (= op mo.mir-op-mov-ri)
+    (= op mo.mir-op-load)
+    (= op mo.mir-op-load-sym)
+    (= op mo.mir-op-lea-sym)
+    (= op mo.mir-op-lea-idx)
+    (= op mo.mir-op-alu-rr)
+    (= op mo.mir-op-alu-ri)
+    (= op mo.mir-op-alu-rm)
+    (= op mo.mir-op-alu-rm-sym)
+    (= op mo.mir-op-imul-rr)
+    (= op mo.mir-op-imul-rm-sym)
+    (= op mo.mir-op-shift-imm)
+    (= op mo.mir-op-muldiv)))
+
 ;; True when register `s` is unconditionally overwritten in `b.instrs[from..end)`
 ;; before any instruction reads it.
 (define (reg-dead-in-blk?
@@ -17601,42 +17620,13 @@
   [s : i64]) : bool
   (for [j (it.range from end)]
     (let
-      [ins : mo.MirInstr (array-ref b.instrs.slots j)]
-      [op : i64 (cast ins.op : i64)]
-      [w : i64 (cast ins.width : i64)]
-      [d : i64 (cast ins.dst : i64)]
-      [s1 : i64 (cast ins.src1 : i64)]
-      [s2 : i64 (cast ins.src2 : i64)]
-      (cond
-        [(or
-            (= op mo.mir-op-mov-ri)
-            (= op mo.mir-op-load-sym)
-            (= op mo.mir-op-lea-sym))
-          (when
-            (and (= d s) (or (= op mo.mir-op-lea-sym) (>= w 4)))
-            (return true))]
-        [(or (= op mo.mir-op-load) (= op mo.mir-op-lea-idx))
-          (when (or (= s1 s) (= s2 s)) (return false))
-          (when
-            (and (= d s) (or (= op mo.mir-op-lea-idx) (>= w 4)))
-            (return true))]
-        [(= op mo.mir-op-mov-rr)
-          (when (= s1 s) (return false))
-          (when (and (= d s) (>= w 4)) (return true))]
-        [(or (= op mo.mir-op-alu-rr) (= op mo.mir-op-imul-rr))
-          (when (or (= d s) (= s1 s)) (return false))]
-        [(or
-            (= op mo.mir-op-alu-ri)
-            (= op mo.mir-op-alu-rm-sym)
-            (= op mo.mir-op-imul-rm-sym)
-            (= op mo.mir-op-shift-imm))
-          (when (= d s) (return false))]
-        [(= op mo.mir-op-alu-rm)
-          (when (or (= d s) (= s1 s) (= s2 s)) (return false))]
-        [(and (= op mo.mir-op-muldiv) (<= (cast ins.cc : i64) 1))
-          (when (or (= s r-rax) (= s1 s)) (return false))
-          (when (and (= s 2) (>= w 4)) (return true))]
-        [else (return false)])))
+      [ins (& (array-ref b.instrs.slots j))]
+      (when
+        (or
+          (not (plain-op? (cast ins.op : i64)))
+          (!= (bit-and (fx.mir-instr-reads ins) (shl 1 s)) 0))
+        (return false))
+      (when (!= (bit-and (fx.mir-instr-writes ins) (shl 1 s)) 0) (return true))))
   false)
 
 ;; When a 64-bit `mov s, d` kills `s` inside the block, rename `s` to `d` in
@@ -17682,6 +17672,8 @@
                     (or
                       (= op mo.mir-op-lea-idx)
                       (= op mo.mir-op-lea-sym)
+                      ;; A narrower load writes all of `s` too, but renaming it
+                      ;; would change code.
                       (and
                         (>= w 4)
                         (or
@@ -17850,7 +17842,7 @@
       [ld : mo.MirInstr (array-ref b.instrs.slots i)]
       [d : i64 (cast ld.dst : i64)]
       [wr : i64 (shl 1 r-rsp)]
-      [rd : i64 0]
+      [used : i64 0]
       [p : i64 (- i 1)]
       (while (and (spill-load? ld) (>= p scan-start) (> p (- i 64)))
         (let
@@ -17875,8 +17867,7 @@
               (= (cast c.src1 : i64) r)
               (!= (cast c.src2 : i64) r)
               (!= (cast c.src2 : i64) d)
-              (= (bit-and rd (shl 1 d)) 0)
-              (= (bit-and wr (shl 1 d)) 0))
+              (= (bit-and used (shl 1 d)) 0))
             (set! h.dst ld.dst)
             (set! c.src1 ld.dst)
             (set! (array-ref b.instrs.slots p) h)
@@ -17896,64 +17887,37 @@
                 (unless
                   (or (>= hdisp (+ ld.imm 8)) (<= (+ hdisp hw) ld.imm))
                   (break))
-                (when
-                  (= op mo.mir-op-store-r)
-                  (set! rd (bit-or rd (reg-bit (cast h.src2 : i64)))))
+                (set! used (bit-or used (fx.mir-instr-uses (& h))))
                 (-= p 1))]
             [(or
+              (plain-op? op)
               (reg-compare? op)
               (= op mo.mir-op-cmp-mr)
               (= op mo.mir-op-cmp-mi)
-              (= op mo.mir-op-test-mi))
-              (set!
-                rd
-                (bit-or
-                  rd
-                  (bit-or
-                    (pick (reg-compare? op) 0 (reg-bit (cast h.dst : i64)))
-                    (bit-or
-                      (reg-bit (cast h.src1 : i64))
-                      (reg-bit (cast h.src2 : i64))))))
-              (-= p 1)]
-            [(= op mo.mir-op-muldiv)
-              (set! wr (bit-or wr ar-div-mask))
-              (set!
-                rd
-                (bit-or rd (bit-or ar-div-mask (reg-bit (cast h.src1 : i64)))))
-              (-= p 1)]
-            [(and
-              (< (cast h.dst : i64) 16)
-              (!= (cast h.dst : i64) r-rsp)
-              (or
-                (= op mo.mir-op-load)
-                (= op mo.mir-op-lea-idx)
-                (= op mo.mir-op-mov-rr)
-                (= op mo.mir-op-mov-ri)
-                (= op mo.mir-op-mov-zx)
-                (= op mo.mir-op-mov-sx)
-                (= op mo.mir-op-lea-sym)
-                (= op mo.mir-op-load-sym)
-                (= op mo.mir-op-setcc)
-                (= op mo.mir-op-alu-rr)
-                (= op mo.mir-op-alu-ri)
-                (= op mo.mir-op-alu-rm)
-                (= op mo.mir-op-alu-rm-sym)
-                (= op mo.mir-op-shift-imm)
-                (= op mo.mir-op-imul-rr)
-                (= op mo.mir-op-imul-ri)
-                (= op mo.mir-op-imul-rm-sym)
-                (= op mo.mir-op-inc)
-                (= op mo.mir-op-dec)
-                (= op mo.mir-op-neg)
-                (= op mo.mir-op-not)))
-              (set! wr (bit-or wr (shl 1 (cast h.dst : i64))))
-              (set!
-                rd
-                (bit-or
-                  (bit-or rd (reg-bit (cast h.dst : i64)))
-                  (bit-or
-                    (reg-bit (cast h.src1 : i64))
-                    (reg-bit (cast h.src2 : i64)))))
+              (= op mo.mir-op-test-mi)
+              (= op mo.mir-op-mov-zx)
+              (= op mo.mir-op-mov-sx)
+              (= op mo.mir-op-setcc)
+              (= op mo.mir-op-imul-ri)
+              (= op mo.mir-op-inc)
+              (= op mo.mir-op-dec)
+              (= op mo.mir-op-neg)
+              (= op mo.mir-op-not))
+              (let
+                [writes : i64 (fx.mir-instr-writes (& h))]
+                (when (!= (bit-and writes (shl 1 r-rsp)) 0) (break))
+                (set! wr (bit-or wr writes))
+                (set!
+                  used
+                  (bit-or used (bit-or writes (fx.mir-instr-reads (& h)))))
+                ;; A field `h` ignores is 0, and counts as %rax: without that a
+                ;; few more reloads would go, so code would change.
+                (when
+                  (or
+                    (= (cast h.src1 : i64) r-rax)
+                    (= (cast h.src2 : i64) r-rax)
+                    (and (= (cast h.dst : i64) r-rax) (not (reg-compare? op))))
+                  (set! used (bit-or used (shl 1 r-rax)))))
               (-= p 1)]
             [else (break)])))))
   (rename-dead-copies! b start)
@@ -18067,10 +18031,15 @@
               (or
                 (>= op mo.mir-op-count)
                 (!= (bit-and const-reset-ops (shl 1 op)) 0))]
-            ;; A multiply or divide writes only %rax and %rdx.
+            ;; A multiply or divide keeps the constants it does not overwrite.
             (when
               reset?
-              (set! kmask (pick (= op mo.mir-op-muldiv) (bit-and kmask -6) 0)))
+              (set!
+                kmask
+                (pick
+                  (= op mo.mir-op-muldiv)
+                  (bit-and kmask (bit-not writes))
+                  0)))
             (set!
               same
               (cond
@@ -18084,18 +18053,11 @@
               (= op mo.mir-op-call-sym)
               (= op mo.mir-op-call-helper)
               (= op mo.mir-op-call-r)
-              (= op mo.mir-op-call-m)
-              (= op mo.mir-op-sys)
-              (= op mo.mir-op-rep-stosq)
-              (= op mo.mir-op-atomic)
-              (= op mo.mir-op-muldiv)
-              (= op mo.mir-op-cxt)
-              (= op mo.mir-op-pop-r)
-              (= op mo.mir-op-leave))
+              (= op mo.mir-op-call-m))
               (begin
                 (set! z32 0)
                 (set! s32 0))
-              ;; What is left writes no general register but `dst`.
+              ;; Of what is left, all that adds a fact writes `dst` alone.
               (when
                 (!= writes 0)
                 (let
@@ -18390,7 +18352,7 @@
           (and (!= drop 0) (not (saves? (& ins))))
           (set! drop (bit-and drop (bit-not (fx.mir-instr-uses (& ins))))))
         (when
-          (and (mo.mir-instr-mem? ins) (= (cast ins.src1 : i64) r-rsp))
+          (and (= (cast ins.src1 : i64) r-rsp) (fx.mir-instr-mem? (& ins)))
           (set! frame? true))
         (when
           (or
@@ -18620,9 +18582,9 @@
                   writes))])]
         (cond
           [(and
-              (mo.mir-instr-mem? ins)
-              (!= op mo.mir-op-atomic)
               (= src r-rsp)
+              (fx.mir-instr-mem? (& ins))
+              (!= op mo.mir-op-atomic)
               (>= (mo.mir-instr-disp ins) 0)
               (not (csx-slot? ins csx)))
             (let
@@ -22299,7 +22261,7 @@
               [(and anchor? (anchor-lea? (& ins))) unit]
               [(or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
                 (when (>= (dse-store-word ds ins) 0) (+= dead 1))]
-              [(mo.mir-instr-mem? ins)
+              [(fx.mir-instr-mem? (& ins))
                 ;; A read (or a partial or wide write: kept, and its word too).
                 (let
                   [d0 : i64 (- (mo.mir-instr-disp ins) ds.bias)]

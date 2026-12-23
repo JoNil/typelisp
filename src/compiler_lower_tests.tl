@@ -67,6 +67,7 @@
         owner.address
         0
         false
+        false
         (ast.ast-expr-list-empty-shared)
         -1
         (ci.intern-pool-len)
@@ -126,6 +127,7 @@
               (lower.lower-id-set-empty)
               owner.address
               0
+              false
               false
               (ast.ast-expr-list-empty-shared)
               -1
@@ -3662,62 +3664,59 @@
               "stdlib/math.tl"
               (ast.ast-decl-path-list-new))))))))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-source) : String
-  "(module stdlib.string)
-(define (string.string-length [text : (& text str)]) : i64 0)
-(module stdlib.io)
-(import stdlib.string)
-(import stdlib.vector)
-(define (io-len [text : String]) : i64 (string.string-length text))
-(define (main) : i64 (io-len \"abc\"))")
+;; A literal call of the stdlib's `f64-to-bits` folds, so the function is pruned.
+;; The same program from a file the stdlib does not provide calls the user's own
+;; function, which stays (#12654).
+(define (compiler-lower-math-origin-prune-ok?) : bool
+  (and
+    (= (compiler-lower-math-origin-function-count true) 0)
+    (= (compiler-lower-math-origin-function-count false) 1)))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-paths) : ast.AstDeclPathList
-  (ast.ast-decl-root-path-cons
-    "stdlib/string.tl"
-    (ast.ast-decl-root-path-cons
-      "stdlib/string.tl"
-      (ast.ast-decl-root-path-cons
-        "stdlib/string.tl"
-        (ast.ast-decl-root-path-cons
-          "stdlib/tl"
-          (ast.ast-decl-root-path-cons
-            "stdlib/tl"
-            (ast.ast-decl-root-path-cons
-              "stdlib/tl"
-              (ast.ast-decl-root-path-cons
-                "stdlib/tl"
-                (ast.ast-decl-path-list-new)))))))))
+(test
+  compiler-lower-math-origin-prune
+  (test.assert-true
+    (compiler-lower-math-origin-prune-ok?)
+    "only the stdlib's literal f64-to-bits call drops its function"))
 
-(define (compiler-lower-stdlib-string-wrapper-prune-ok?) : bool
+;; How many `f64-to-bits` functions the lowered program has, or -1.
+(define (compiler-lower-math-origin-function-count [provided? : bool]) : i64
   (match (parser.parse-ast-source
-    (& (compiler-lower-stdlib-string-wrapper-prune-source)))
+    "(module stdlib.math)
+(define (f64-to-bits [_value : f64]) : u64 (cast 7 : u64))
+(define (main) : i64 (cast (stdlib.math.f64-to-bits 0.1) : i64))")
     [(Ok program)
-      (match (lower-test-functions
-        (lower-compiler-program-with-decl-paths
-          "stdlib/tl"
-          program
-          (compiler-lower-stdlib-string-wrapper-prune-paths)))
-        [(Some functions)
-          (and
-            (lower-test-function-defined? functions "tl::stdlib.io/io-len")
-            (not
+      (let
+        [paths : ast.AstDeclPathList
+          (ast.ast-decl-root-path-cons
+            "stdlib/math.tl"
+            (ast.ast-decl-root-path-cons
+              "stdlib/math.tl"
+              (ast.ast-decl-root-path-cons
+                "stdlib/math.tl"
+                (ast.ast-decl-path-list-new))))]
+        (match (lower-test-functions
+          (if provided?
+            (lower-compiler-stdlib-program-with-decl-paths
+              "stdlib/math.tl"
+              program
+              paths)
+            (lower-compiler-program-with-decl-paths
+              "stdlib/math.tl"
+              program
+              paths)))
+          [(Some functions)
+            (if (or
               (lower-test-function-defined?
                 functions
-                "stdlib/string.tl::stdlib.string/string.string-length"))
-            (not
+                "stdlib/math.tl::stdlib.math/f64-to-bits")
               (lower-test-function-defined?
                 functions
-                "string.tl::stdlib.string/string.string-length"))
-            (not
-              (lower-test-function-defined?
-                functions
-                "stdlib/string.tl::stdlib.string/string-length"))
-            (not
-              (lower-test-function-defined?
-                functions
-                "string.tl::stdlib.string/string-length")))]
-        [_ false])]
-    [(Err _) false]))
+                "math.tl::stdlib.math/f64-to-bits")
+              (lower-test-function-defined? functions "stdlib.math/f64-to-bits"))
+              1
+              0)]
+          [_ -1]))]
+    [(Err _) -1]))
 
 (define (compiler-lower-string-runtime-source) : String
   "(define (io.emit-string [text : (& text str)]) : unit
@@ -10301,8 +10300,13 @@
 
 (define (compiler-lower-with-escape-shape-ok?) : bool
   (and
-    (compiler-lower-with-escape-arena-shape-ok?
-      (compiler-lower-with-escape-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-escape-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-escape-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-escape-string-source)))
       [(Some functions)
@@ -10433,8 +10437,13 @@
 
 (define (compiler-lower-with-scratch-shape-ok?) : bool
   (and
-    (compiler-lower-with-scratch-arena-shape-ok?
-      (compiler-lower-with-scratch-scalar-source))
+    (match (lower-test-functions
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-with-scratch-scalar-source))))
+      [(Some functions)
+        (compiler-lower-with-scratch-arena-functions-shape-ok? functions)]
+      [_ false])
     (match (lower-test-functions
       (lower.lower-compiler-source (compiler-lower-with-scratch-string-source)))
       [(Some functions)
@@ -10580,14 +10589,18 @@
 (define (compiler-lower-in-arena-shape-ok?) : bool
   (and
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
           (>= (lower-test-functions-call-count functions "tl_arena_set") 2))]
       [_ false])
     (match (lower-test-functions
-      (lower.lower-compiler-source (compiler-lower-in-arena-return-source)))
+      (lower-compiler-stdlib-source
+        "stdlib/arena.tl"
+        (& (compiler-lower-in-arena-return-source))))
       [(Some functions)
         (and
           (>= (lower-test-functions-call-count functions "tl_arena_current") 1)
@@ -14244,7 +14257,7 @@
     (compiler-lower-float-bitcast-ok?)
     (compiler-lower-literal-float-to-bits-ok?)
     (compiler-lower-public-literal-float-to-bits-ok?)
-    (compiler-lower-stdlib-string-wrapper-prune-ok?)
+    (compiler-lower-math-origin-prune-ok?)
     (compiler-lower-string-runtime-ok?)
     (compiler-lower-string-runtime-shape-ok?
       (compiler-lower-string-runtime-source))

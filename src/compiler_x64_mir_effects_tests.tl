@@ -64,6 +64,11 @@
         (or (= (cast ins.cc : i64) 3) (< (cast ins.src1 : i64) 16)))
       (layout? op))))
 
+(define (reg-bit [r : i64]) : i64
+  (if (< r 16)
+    (shl 1 r)
+    0))
+
 (define (spell-regs [out : String] [file : String] [mask : i64]) : String
   (for [r (iterator.range 0 16)]
     (when
@@ -84,12 +89,23 @@
 
 ;; `ins` prints as the first part of `expected` and writes what follows ` >`.
 (define (spot [ins : mo.MirInstr] [expected : String]) : unit
+  (spot-row ins "" expected))
+
+;; As `spot`, with what it reads after ` |`.
+(define (spot-reads [ins : mo.MirInstr] [expected : String]) : unit
+  (spot-row
+    ins
+    (str_cat.str-cat " |" (spell (fx.mir-instr-reads (& ins))))
+    expected))
+
+(define (spot-row [ins : mo.MirInstr] [reads : String] [expected : String]) : unit
   (test.assert-true
     (emits? (& ins))
     (str_cat.str-cat "encodes: " (string.copy (& expected))))
   (test.assert-string-eq
     (str_cat.str-cat
       (mir_print.mir-instr-format-placeholder (& ins))
+      reads
       " >"
       (spell (fx.mir-instr-writes (& ins))))
     expected
@@ -242,6 +258,70 @@
             [(word? (& name) " pushq popq ret ") 0x0010]
             [else 0]))))))
 
+;; The registers `ins`, whose text is `text`, reads by that and the manual: all
+;; operands but a last one that it only writes, and what the mnemonic implies.
+(define (read-in [ins : (& mo.MirInstr)] [text : (& str)]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    [n : i64 (string.string-length text)]
+    [head : i64
+      (cond
+        [(string.is-string-prefix-at text "lock " 0) 5]
+        [(string.is-string-prefix-at text "rep " 0) 4]
+        [else 0])]
+    [space : i64 (string.index-of-byte text head 32)]
+    [operands : i64
+      (if (< space 0)
+        n
+        space)]
+    [name : String (string.substring text head (- operands head))]
+    [depth : i64 0]
+    [commas : i64 0]
+    [last : i64 operands]
+    (when
+      (= op mo.mir-op-sys)
+      (return
+        (match (cast ins.cc : i64)
+          [0 0x07c5]
+          [1 0x0003]
+          [2 0x0002]
+          [3 0]
+          ;; The arena store reads the arena.
+          [_ (reg-bit (cast ins.src1 : i64))])))
+    ;; Printed as an `xor`.
+    (when (or (= op mo.mir-op-mov-ri) (= op mo.mir-op-xorps-zero)) (return 0))
+    (for [i (iterator.range operands n)]
+      (let
+        [c : char (string.string-ref text i)]
+        (cond
+          [(= c '(') (+= depth 1)]
+          [(= c ')') (-= depth 1)]
+          [(and (= c ',') (= depth 0))
+            (+= commas 1)
+            (set! last (+ i 1))]
+          [else unit])))
+    (bit-or
+      (named-in (& (string.substring text operands (- last operands))))
+      (bit-or
+        (if (and
+          (!= (bare-register text last n) 0)
+          (or
+            (and (= commas 2) (string.is-string-prefix-at (& name) "imul" 0))
+            (any? [only-writes
+              (array "mov" "lea" "set" "cvt" "sqrt" "pop" "bsr" "pmov" "vmov")]
+              (string.is-string-prefix-at (& name) (& only-writes) 0))))
+          0
+          (named-in (& (string.substring text last (- n last)))))
+        (cond
+          [(word? (& name) " mull mulq cltd cqto cmpxchgl cmpxchgq ") 0x0001]
+          [(and (= commas 0) (string.is-string-prefix-at (& name) "imul" 0))
+            0x0001]
+          [(word? (& name) " divl divq idivl idivq ") 0x0005]
+          [(word? (& name) " stosq ") 0x0083]
+          [(word? (& name) " leave ") 0x0020]
+          [(word? (& name) " pushq popq ret call ") 0x0010]
+          [else 0])))))
+
 ;; Whether `name` is one of `words`, each with a space on both sides.
 (define (word? [name : (& str)] [words : (& str)]) : bool
   (string.contains words (& (str_cat.str-cat " " (string.copy name) " "))))
@@ -298,9 +378,45 @@
         0x0080]
       [else 0])))
 
+;; The index register of the memory operand in `text`, as a mask.
+(define (index-named [text : (& str)]) : i64
+  (let
+    [open : i64 (string.index-of-byte text 0 40)]
+    [comma : i64
+      (if (< open 0)
+        -1
+        (string.index-of-byte text open 44))]
+    [close : i64 (string.index-of-byte text (max-i64 open 0) 41)]
+    (if (and (>= comma 0) (< comma close))
+      (named-in (& (string.substring text comma (- close comma))))
+      0)))
+
+(define (max-i64 [a : i64] [b : i64]) : i64
+  (if (> a b)
+    a
+    b))
+
+;; Whether the memory operand that `text` shows is one based on `src1`: it is no
+;; symbol of its own.
+(define (shows-memory? [ins : (& mo.MirInstr)] [text : (& str)]) : bool
+  (and
+    (>= (string.index-of-byte text 0 40) 0)
+    (not
+      (any? [other
+        (array
+          mo.mir-op-lea-sym
+          mo.mir-op-load-sym
+          mo.mir-op-store-sym
+          mo.mir-op-alu-rm-sym
+          mo.mir-op-imul-rm-sym
+          mo.mir-op-load-sym-idx
+          mo.mir-op-sys)]
+        (= (cast ins.op : i64) other)))))
+
 ;; "", or how the masks of `ins`, not one of the layout's, are wrong: it uses
-;; what its text names and the implicit registers, writes just what its text
-;; says, and a field is a general register just when the text has it.
+;; what its text names and the implicit registers, reads and writes just what its
+;; text says, has the memory operand and index of its text, and a field is a
+;; general register just when the text has it.
 (define (check-masks [ins : (& mo.MirInstr)]) : String
   (let
     [text : String (mir_print.mir-instr-format-placeholder ins)]
@@ -317,6 +433,11 @@
     (if (and
       (= uses (bit-or named (implicit ins)))
       (= writes written)
+      (or (vec? ins) (= (fx.mir-instr-reads ins) (read-in ins (& text))))
+      (= (fx.mir-instr-mem? ins) (shows-memory? ins (& text)))
+      (or
+        (not (fx.mir-instr-mem? ins))
+        (= (reg-bit (fx.mir-instr-index ins)) (index-named (& text))))
       (= (bit-and fields (bit-not named)) 0)
       (=
         (bit-and
@@ -439,16 +560,28 @@
       missing
       "9/6 10/6 28/6 52/6 53/6 62/17 62/18 "
       "sub-ops without a form")
-    ;; The layout's print elsewhere: a call needs %rsp, the others nothing.
+    ;; The layout's print elsewhere: a call needs %rsp, the others nothing, and
+    ;; none writes. %rsp is as before once a call returns.
     (for [op (iterator.range 0 mo.mir-op-count)]
       (when
         (layout? op)
-        (test.assert-i64-eq
-          (fx.mir-instr-uses (& (mk op 8 0 1 2 3 0 0 0)))
-          (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-call-helper))
-            0x0010
-            0)
-          "layout")))))
+        (let
+          [ins : mo.MirInstr (mk op 8 0 1 2 3 0 0 0)]
+          [name : String
+            (cond
+              [(= op mo.mir-op-call-sym) "call-sym"]
+              [(= op mo.mir-op-call-helper) "call-helper"]
+              [else (str_cat.str-cat "opcode " (string.int->string op))])]
+          (test.assert-i64-eq
+            (fx.mir-instr-writes (& ins))
+            0
+            (str_cat.str-cat (string.copy (& name)) " writes"))
+          (test.assert-i64-eq
+            (fx.mir-instr-uses (& ins))
+            (if (string.is-string-prefix-at (& name) "call-" 0)
+              0x0010
+              0)
+            (str_cat.str-cat name " uses")))))))
 
 (test
   x64-mir-effects-vector-rows-match-printed-registers
@@ -733,77 +866,125 @@
     [xor : i64 mo.mir-alu-xor]
     [sbb : i64 mo.mir-alu-sbb]
     ;; Moves: `movl` copies four bytes, extensions are none.
-    (spot (mk mo.mir-op-mov-rr 8 0 0 3 0 0 0 0) "movq %rbx, %rax > %rax")
-    (spot (mk mo.mir-op-mov-rr 4 0 0 3 0 0 0 0) "movl %ebx, %eax > %rax")
-    (spot (mk mo.mir-op-mov-zx 1 0 0 3 0 0 0 0) "movzbl %bl, %eax > %rax")
-    (spot (mk mo.mir-op-load 4 0 0 4 no-reg 0 0 8) "movl 8(%rsp), %eax > %rax")
-    (spot
+    (spot-reads
+      (mk mo.mir-op-mov-rr 8 0 0 3 0 0 0 0)
+      "movq %rbx, %rax | %rbx > %rax")
+    (spot-reads
+      (mk mo.mir-op-mov-rr 4 0 0 3 0 0 0 0)
+      "movl %ebx, %eax | %rbx > %rax")
+    (spot-reads
+      (mk mo.mir-op-mov-zx 1 0 0 3 0 0 0 0)
+      "movzbl %bl, %eax | %rbx > %rax")
+    (spot-reads
+      (mk mo.mir-op-load 4 0 0 4 no-reg 0 0 8)
+      "movl 8(%rsp), %eax | %rsp > %rax")
+    (spot-reads
       (mk mo.mir-op-load 4 0 0 4 no-reg 0 1 8)
-      "movslq 8(%rsp), %rax > %rax")
-    (spot (mk mo.mir-op-store-r 8 0 9 4 3 3 0 8) "movq %rbx, 8(%rsp,%r9,8) >")
-    (spot (mk mo.mir-op-store-i 8 0 9 4 0 3 0 1) "movq $1, (%rsp,%r9,8) >")
-    (spot
+      "movslq 8(%rsp), %rax | %rsp > %rax")
+    (spot-reads
+      (mk mo.mir-op-store-r 8 0 9 4 3 3 0 8)
+      "movq %rbx, 8(%rsp,%r9,8) | %rbx %rsp %r9 >")
+    (spot-reads
+      (mk mo.mir-op-store-i 8 0 9 4 0 3 0 1)
+      "movq $1, (%rsp,%r9,8) | %rsp %r9 >")
+    (spot-reads
       (mk mo.mir-op-lea-idx 8 0 0 3 9 3 0 8)
-      "leaq 8(%rbx,%r9,8), %rax > %rax")
-    (spot
+      "leaq 8(%rbx,%r9,8), %rax | %rbx %r9 > %rax")
+    (spot-reads
       (mk mo.mir-op-load 8 0 0 mo.mir-rip-reg no-reg 0 0 0x100000000)
-      "movq sym(%rip), %rax > %rax")
+      "movq sym(%rip), %rax | > %rax")
     ;; Zero idioms; `mov $0` is one.
-    (spot (mk mo.mir-op-mov-ri 8 0 3 0 0 0 0 0) "xorl %ebx, %ebx > %rbx")
-    (spot (mk mo.mir-op-mov-ri 8 0 3 0 0 0 1 0) "movl $0, %ebx > %rbx")
-    (spot (mk mo.mir-op-alu-rr 4 xor 3 3 0 0 0 0) "xorl %ebx, %ebx > %rbx")
-    (spot (mk mo.mir-op-alu-rr 4 xor 3 9 0 0 0 0) "xorl %r9d, %ebx > %rbx")
-    (spot
+    (spot-reads
+      (mk mo.mir-op-mov-ri 8 0 3 0 0 0 0 0)
+      "xorl %ebx, %ebx | > %rbx")
+    (spot-reads (mk mo.mir-op-mov-ri 8 0 3 0 0 0 1 0) "movl $0, %ebx | > %rbx")
+    (spot-reads
+      (mk mo.mir-op-alu-rr 4 xor 3 3 0 0 0 0)
+      "xorl %ebx, %ebx | %rbx > %rbx")
+    (spot-reads
+      (mk mo.mir-op-alu-rr 4 xor 3 9 0 0 0 0)
+      "xorl %r9d, %ebx | %rbx %r9 > %rbx")
+    (spot-reads
       (mk mo.mir-op-alu-rr 8 mo.mir-alu-and 3 3 0 0 0 0)
-      "andq %rbx, %rbx > %rbx")
-    (spot (mk mo.mir-op-alu-rr 8 sbb 3 3 0 0 0 0) "sbbq %rbx, %rbx > %rbx")
-    (spot
+      "andq %rbx, %rbx | %rbx > %rbx")
+    (spot-reads
+      (mk mo.mir-op-alu-rr 8 sbb 3 3 0 0 0 0)
+      "sbbq %rbx, %rbx | %rbx > %rbx")
+    (spot-reads
       (mk mo.mir-op-alu-ri 8 mo.mir-alu-adc 2 0 0 0 0 0)
-      "adcq $0, %rdx > %rdx")
-    (spot
+      "adcq $0, %rdx | %rdx > %rdx")
+    (spot-reads
       (mk mo.mir-op-alu-mr 4 mo.mir-alu-add 0 7 1 2 0 8)
-      "addl %eax, 8(%rdi,%rcx,4) >")
-    (spot
+      "addl %eax, 8(%rdi,%rcx,4) | %rax %rcx %rdi >")
+    (spot-reads
       (mk mo.mir-op-alu-mi 4 mo.mir-alu-add 0 7 1 2 0 8)
-      "addl $8, (%rdi,%rcx,4) >")
+      "addl $8, (%rdi,%rcx,4) | %rcx %rdi >")
     ;; Flags and partial writes.
-    (spot (mk mo.mir-op-setcc 1 4 3 0 0 0 0 0) "sete %bl > %rbx")
-    (spot (mk mo.mir-op-cmovcc 8 4 3 9 0 0 0 0) "cmove %r9, %rbx > %rbx")
-    (spot (mk mo.mir-op-not 8 0 3 0 0 0 0 0) "notq %rbx > %rbx")
-    (spot (mk mo.mir-op-cmp-mr 4 1 0 7 1 2 0 8) "cmpl 8(%rdi,%rcx,4), %eax >")
-    (spot (mk mo.mir-op-test-mi 1 0 1 7 0 2 0 8) "testb $8, (%rdi,%rcx,4) >")
-    (spot (mk mo.mir-op-bt 8 0 3 no-reg 0 0 0 5) "btq $5, %rbx >")
+    (spot-reads (mk mo.mir-op-setcc 1 4 3 0 0 0 0 0) "sete %bl | > %rbx")
+    (spot-reads
+      (mk mo.mir-op-cmovcc 8 4 3 9 0 0 0 0)
+      "cmove %r9, %rbx | %rbx %r9 > %rbx")
+    (spot-reads (mk mo.mir-op-not 8 0 3 0 0 0 0 0) "notq %rbx | %rbx > %rbx")
+    (spot-reads
+      (mk mo.mir-op-cmp-mr 4 1 0 7 1 2 0 8)
+      "cmpl 8(%rdi,%rcx,4), %eax | %rax %rcx %rdi >")
+    (spot-reads
+      (mk mo.mir-op-test-mi 1 0 1 7 0 2 0 8)
+      "testb $8, (%rdi,%rcx,4) | %rcx %rdi >")
+    (spot-reads (mk mo.mir-op-bt 8 0 3 no-reg 0 0 0 5) "btq $5, %rbx | %rbx >")
     ;; Implicit operands.
-    (spot (mk mo.mir-op-shift-cl 8 0 3 0 0 0 0 0) "shlq %cl, %rbx > %rbx")
-    (spot (mk mo.mir-op-muldiv 8 0 0 3 0 0 0 0) "mulq %rbx > %rax %rdx")
-    (spot (mk mo.mir-op-muldiv 4 3 0 3 0 0 0 0) "idivl %ebx > %rax %rdx")
-    (spot (mk mo.mir-op-cxt 8 0 2 0 0 0 0 0) "cqto > %rdx")
-    (spot
+    (spot-reads
+      (mk mo.mir-op-shift-cl 8 0 3 0 0 0 0 0)
+      "shlq %cl, %rbx | %rcx %rbx > %rbx")
+    (spot-reads
+      (mk mo.mir-op-muldiv 8 0 0 3 0 0 0 0)
+      "mulq %rbx | %rax %rbx > %rax %rdx")
+    (spot-reads
+      (mk mo.mir-op-muldiv 4 3 0 3 0 0 0 0)
+      "idivl %ebx | %rax %rdx %rbx > %rax %rdx")
+    (spot-reads (mk mo.mir-op-cxt 8 0 2 0 0 0 0 0) "cqto | %rax > %rdx")
+    (spot-reads
       (mk mo.mir-op-atomic 8 0 2 7 no-reg 0 0 0)
-      "xchgq %rdx, (%rdi) > %rdx")
-    (spot (mk mo.mir-op-atomic 8 1 2 7 no-reg 0 0 0) "lock addq %rdx, (%rdi) >")
-    (spot
+      "xchgq %rdx, (%rdi) | %rdx %rdi > %rdx")
+    (spot-reads
+      (mk mo.mir-op-atomic 8 1 2 7 no-reg 0 0 0)
+      "lock addq %rdx, (%rdi) | %rdx %rdi >")
+    (spot-reads
       (mk mo.mir-op-atomic 4 2 2 7 no-reg 0 0 0)
-      "lock xaddl %edx, (%rdi) > %rdx")
-    (spot
+      "lock xaddl %edx, (%rdi) | %rdx %rdi > %rdx")
+    (spot-reads
       (mk mo.mir-op-atomic 8 3 2 7 no-reg 0 0 0)
-      "lock cmpxchgq %rdx, (%rdi) > %rax")
-    (spot (mk mo.mir-op-rep-stosq 0 0 0 0 0 0 0 0) "rep stosq > %rcx %rdi")
-    (spot (mk mo.mir-op-sys 0 0 0 0 0 0 0 0) "syscall > %rax %rcx %r11")
-    (spot (mk mo.mir-op-sys 0 1 0 0 0 0 0 0) "cpuid > %rax %rcx %rdx %rbx")
-    (spot (mk mo.mir-op-sys 0 2 0 0 0 0 0 0) "xgetbv > %rax %rdx")
-    (spot
+      "lock cmpxchgq %rdx, (%rdi) | %rax %rdx %rdi > %rax")
+    (spot-reads
+      (mk mo.mir-op-rep-stosq 0 0 0 0 0 0 0 0)
+      "rep stosq | %rax %rcx %rdi > %rcx %rdi")
+    (spot-reads
+      (mk mo.mir-op-sys 0 0 0 0 0 0 0 0)
+      "syscall | %rax %rdx %rsi %rdi %r8 %r9 %r10 > %rax %rcx %r11")
+    (spot-reads
+      (mk mo.mir-op-sys 0 1 0 0 0 0 0 0)
+      "cpuid | %rax %rcx > %rax %rcx %rdx %rbx")
+    (spot-reads (mk mo.mir-op-sys 0 2 0 0 0 0 0 0) "xgetbv | %rcx > %rax %rdx")
+    (spot-reads
       (mk mo.mir-op-sys 8 4 0 7 0 0 0 0)
-      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff > %rdi %r11")
-    (spot
+      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rdi %r11")
+    (spot-reads
       (mk mo.mir-op-sys 8 4 0 7 0 0 4 0)
-      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff > %rax %rdi %r11")
-    (spot (mk mo.mir-op-push-r 8 0 0 3 0 0 0 0) "pushq %rbx > %rsp")
-    (spot (mk mo.mir-op-pop-r 8 0 3 0 0 0 0 0) "popq %rbx > %rbx %rsp")
-    (spot (mk mo.mir-op-leave 8 0 0 0 0 0 0 0) "leave > %rsp %rbp")
-    (spot (mk mo.mir-op-call-r 8 0 0 3 0 0 0 0) "call *%rbx >")
-    (spot (mk mo.mir-op-call-m 8 0 0 3 1 3 0 8) "call *8(%rbx,%rcx,8) >")
-    (spot (mk mo.mir-op-ret 0 0 0 0 0 0 0 0) "ret > %rsp")))
+      "leaq .L_tl_null_arena(%rip), %r11\n    testq %rdi, %rdi\n    cmovzq %r11, %rdi\n    movq %rdi, %fs:tl_current_arena@tpoff | %rdi > %rax %rdi %r11")
+    (spot-reads
+      (mk mo.mir-op-push-r 8 0 0 3 0 0 0 0)
+      "pushq %rbx | %rbx %rsp > %rsp")
+    (spot-reads
+      (mk mo.mir-op-pop-r 8 0 3 0 0 0 0 0)
+      "popq %rbx | %rsp > %rbx %rsp")
+    (spot-reads (mk mo.mir-op-leave 8 0 0 0 0 0 0 0) "leave | %rbp > %rsp %rbp")
+    (spot-reads
+      (mk mo.mir-op-call-r 8 0 0 3 0 0 0 0)
+      "call *%rbx | %rbx %rsp >")
+    (spot-reads
+      (mk mo.mir-op-call-m 8 0 0 3 1 3 0 8)
+      "call *8(%rbx,%rcx,8) | %rcx %rbx %rsp >")
+    (spot-reads (mk mo.mir-op-ret 0 0 0 0 0 0 0 0) "ret | %rsp > %rsp")))
 
 (test
   x64-mir-effects-spot-vector-rows

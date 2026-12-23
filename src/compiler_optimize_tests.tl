@@ -2149,7 +2149,7 @@
       (& (ir.compiler-ir-extern-seq-empty))
       level
       spans
-      (& opt-test-representations))))
+      (& (opt.opt-call-inputs (& opt-test-representations))))))
 
 (define (opt-test-inline-program-functions
   [type-segment-bases : i64]
@@ -4768,7 +4768,7 @@
         (& (ir.compiler-ir-extern-seq-empty))
         2
         (ir.compiler-source-spans-empty)
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [out : ir.CompilerIrFunctionSeq
       (match inlined
         [(Program functions _) functions])]
@@ -4981,7 +4981,7 @@
         (& (ir.compiler-ir-extern-seq-empty))
         1
         (ir.compiler-source-spans-empty)
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [out : ir.CompilerIrFunctionSeq
       (match inlined
         [(Program functions _) functions])]
@@ -26569,65 +26569,60 @@ tailcall pos_other() : i64"))]
           (opt-inline-synth-leaf-function (opt-test-symbol "synth_taken"))
           (ir.compiler-ir-function-seq-empty))))))
 
-;; Build the counts for one program and report the count of one function by
-;; name. `mode` selects which reading is wanted: the synthetic count, or the
-;; census's one-level hot reference count over the same program.
-(define (opt-inline-synth-count-of
-  [functions : ir.CompilerIrFunctionSeq]
-  [name : i64]
-  [hot? : bool]) : i64
+(define (opt-test-inline-synth-build!
+  [index : (& opt.OptFunctionIndex)]
+  [census : (&mut opt.OptInlineCensus)]) : unit
   (let
-    [index : opt.OptFunctionIndex (opt.opt-function-index-build functions)]
-    [graph : opt.OptCallGraph (opt.opt-callgraph-build index)]
-    [scc-result : opt.OptSccResult (opt.opt-scc-compute graph)]
-    [census : opt.OptInlineCensus (opt.opt-inline-census-build index)]
+    [graph (opt.opt-callgraph-build index)]
+    [scc-result (opt.opt-scc-compute (& graph))]
     [order
       (opt.opt-inline-slot-order-canonical
         index
-        scc-result
+        (& scc-result)
         (&mut census.pinned))]
-    [_build : unit
-      (opt.opt-inline-synth-build! index census graph scc-result (& order))]
-    [out : i64
-      (if hot?
-        (opt.opt-inline-census-hot-refcount index census name)
-        (opt.opt-inline-synth-for-name index name))]
-    [_reset : unit (opt.opt-inline-synth-reset!)]
-    out))
+    (opt.opt-inline-synth-build!
+      index
+      census
+      (& graph)
+      (& scc-result)
+      (& order))))
+
+(define (opt-inline-synth-count-of
+  [functions : ir.CompilerIrFunctionSeq]
+  [name : i64]) : i64
+  (let
+    [index (opt.opt-function-index-build functions)]
+    [census (opt.opt-inline-census-build (& index))]
+    (opt-test-inline-synth-build! (& index) (&mut census))
+    (opt.opt-inline-synth-for-name (& index) (& census) name)))
 
 ;; THE CHAIN. One census weight is what the tier's frequency floor asks for, and
 ;; the wrapper two levels below the loop delivers it on the propagated count
 ;; while the census's own count for the same function is one.
 (define (compiler-optimize-inline-synth-chain-ok?) : bool
   (let
-    [weight : i64 (opt.opt-inline-census-depth-weight 1)]
-    [wrap-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_wrap")
-        false)]
-    [wrap-hot : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_wrap")
-        true)]
-    [mid-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_mid")
-        false)]
-    [leaf-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_leaf")
-        false)]
-    [outer-synth : i64
-      (opt-inline-synth-count-of
-        (opt-inline-synth-chain-program)
-        (opt-test-symbol "synth_outer")
-        false)]
-    ;; and the counts are gone once the pass that built them is over
-    [after-reset : i64 (opt.opt-inline-synth-at 0)]
+    [index (opt.opt-function-index-build (opt-inline-synth-chain-program))]
+    [census (opt.opt-inline-census-build (& index))]
+    [_build (opt-test-inline-synth-build! (& index) (&mut census))]
+    [weight (opt.opt-inline-census-depth-weight 1)]
+    [wrap (opt-test-symbol "synth_wrap")]
+    [wrap-synth (opt.opt-inline-synth-for-name (& index) (& census) wrap)]
+    [wrap-hot (opt.opt-inline-census-hot-refcount (& index) (& census) wrap)]
+    [mid-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_mid"))]
+    [leaf-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_leaf"))]
+    [outer-synth
+      (opt.opt-inline-synth-for-name
+        (& index)
+        (& census)
+        (opt-test-symbol "synth_outer"))]
     (and
       (> weight 1)
       ;; the entry is reached once; the loop holder is reached once from it
@@ -26640,9 +26635,103 @@ tailcall pos_other() : i64"))]
       ;; count calls cold
       (>= wrap-synth (opt.opt-inline-checked-min-frequency))
       (= wrap-hot 1)
-      (< wrap-hot (opt.opt-inline-checked-min-frequency))
-      (= after-reset 0)
-      (not (opt.opt-inline-synth-ready?)))))
+      (< wrap-hot (opt.opt-inline-checked-min-frequency)))))
+
+(test
+  inline-synth-census-isolation
+  (let
+    [outer (opt.opt-function-index-build (opt-inline-synth-chain-program))]
+    [live (opt.opt-inline-census-build (& outer))]
+    [wrap (opt-test-symbol "synth_wrap")]
+    [count (opt.opt-function-index-count (& outer))]
+    [scratch (arena.make)]
+    [phase (arena.phase scratch)]
+    [leaf (opt-test-symbol "synth_leaf")]
+    (opt-test-inline-synth-build! (& outer) (&mut live))
+    (match (irt.program
+      "function @synth_b() -> i64 vars 2 {
+         entry:
+           %0 = call synth_a() : i64
+           %1 = call synth_leaf() : i64
+           return %1
+         }
+         function @synth_a() -> i64 vars 1 {
+         entry:
+           %0 = call synth_b() : i64
+           return %0
+         }
+         function @main() -> i64 vars 1 {
+         entry:
+           %0 = call synth_a() : i64
+           return %0
+         }
+         function @synth_leaf() -> i64 vars 0 {
+         entry:
+           return 0
+         }
+         function @synth_wrap() -> i64 vars 1 {
+         entry:
+           %0 = call synth_dead() : i64
+           return %0
+         }
+         function @synth_dead() -> i64 vars 1 {
+         entry:
+           %0 = call synth_wrap() : i64
+           return %0
+         }")
+      [(Program _ functions _ _)
+        (in-arena
+          scratch
+          (let
+            [index (opt.opt-function-index-build functions)]
+            [census (opt.opt-inline-census-build (& index))]
+            (test.assert-true
+              (not (opt.opt-inline-synth-ready? (& census)))
+              "another program's counts do not arm this census")
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& index) (& census))
+              1
+              "before propagation the caller uses its own weighted references")
+            (opt-test-inline-synth-build! (& index) (&mut census))
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& index) (& census))
+              0
+              "a closed unseeded component has a real zero count")
+            ;; Canonical a,b rounds take (1,0) to (2,1) and then (5,3).
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-at (& census) 0)
+              3
+              "the first slot is b even though a propagates first")
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-at (& census) 1)
+              5
+              "a receives both recursive rounds")
+            (test.assert-i64-eq
+              (opt.opt-inline-synth-for-name (& index) (& census) leaf)
+              3
+              "b pushes outside its component only once")
+            (test.assert-i64-eq
+              (opt.opt-inline-checked-caller-count wrap (& outer) (& live))
+              8
+              "two live censuses resolve the same name independently")))])
+    (arena.rewind-safe! phase)
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-at (& live) (- count 1))
+      8
+      "the final slot survives the other walk's rewind")
+    (test.assert-i64-eq (opt.opt-inline-synth-at (& live) -1) 0 "negative slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-at (& live) count)
+      0
+      "past the last slot")
+    (test.assert-i64-eq
+      (opt.opt-inline-synth-for-name
+        (& outer)
+        (& live)
+        (opt-test-symbol "synth_dead"))
+      0
+      "absent names have no count")))
 
 ;; THE RECURSIVE COMPONENT. Its members push to each other for a bounded number
 ;; of rounds, so a self-recursive loop holder reads hotter than the one call
@@ -26653,17 +26742,15 @@ tailcall pos_other() : i64"))]
     [rec-first : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-recursive-program)
-        (opt-test-symbol "synth_rec")
-        false)]
+        (opt-test-symbol "synth_rec"))]
     [rec-again : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-recursive-program)
-        (opt-test-symbol "synth_rec")
-        false)]
+        (opt-test-symbol "synth_rec"))]
     [cap : i64 (opt.opt-inline-synth-cap)]
     (and
       ;; one entry call, plus its own loop's repetition
-      (> rec-first weight)
+      (= rec-first (* (+ 1 weight) (+ 1 weight)))
       (<= rec-first cap)
       ;; deterministic: the same program gives the same counts
       (= rec-first rec-again)
@@ -26687,13 +26774,11 @@ tailcall pos_other() : i64"))]
     [plain : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-address-program)
-        (opt-test-symbol "synth_plain")
-        false)]
+        (opt-test-symbol "synth_plain"))]
     [taken : i64
       (opt-inline-synth-count-of
         (opt-inline-synth-address-program)
-        (opt-test-symbol "synth_taken")
-        false)]
+        (opt-test-symbol "synth_taken"))]
     (and
       (= plain weight)
       ;; the same site weight, one call level further down, plus the base
@@ -28873,15 +28958,67 @@ tailcall pos_other() : i64"))]
        return"))
 
 (define (compiler-optimize-inline-depth-multiple-latches-ok?) : bool
-  (opt.opt-inline-census-depths-build!
-    (& (opt-inline-depth-multi-latch-blocks)))
-  (and
-    (= (opt.opt-inline-census-depth-at 0) 0)
-    (= (opt.opt-inline-census-depth-at 1) 1)
-    (= (opt.opt-inline-census-depth-at 2) 1)
-    (= (opt.opt-inline-census-depth-at 3) 1)
-    (= (opt.opt-inline-census-depth-at 4) 1)
-    (= (opt.opt-inline-census-depth-at 5) 0)))
+  (let
+    [blocks (opt-inline-depth-multi-latch-blocks)]
+    [depths (opt.opt-inline-census-depths (& blocks) false)]
+    (and
+      (= (opt.opt-inline-census-depth-at (& depths) 0) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) 1) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 2) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 3) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 4) 1)
+      (= (opt.opt-inline-census-depth-at (& depths) 5) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) 6) 0)
+      (= (opt.opt-inline-census-depth-at (& depths) -1) 0))))
+
+(test
+  inline-census-depth-isolation
+  (let
+    [nested
+      (opt-inline-depth-nested-caller-blocks (opt-test-symbol "depth_leaf"))]
+    [depths : opt.OptInlineDepths (Pending)]
+    [blocks (irt.blocks "entry:
+       jump exit
+     exit:
+       return")]
+    [scratch (arena.make)]
+    (test.assert-i64-eq
+      (opt.opt-inline-census-site-depth! (&mut depths) (& nested) 4)
+      2
+      "inner body has two natural loops")
+    (in-arena
+      scratch
+      (let
+        [flat : opt.OptInlineDepths (Pending)]
+        (test.assert-i64-eq
+          (opt.opt-inline-census-site-depth! (&mut flat) (& blocks) 1)
+          0
+          "acyclic sites use unit weight")
+        (test.assert-true
+          (match (& flat)
+            [(Flat) true]
+            [_ false])
+          "the walk remembers the acyclic fast path")
+        (test.assert-i64-eq
+          (opt.opt-inline-census-depth-at (& depths) 4)
+          2
+          "the acyclic walk leaves nested depths intact")))
+    (arena.destroy-safe! scratch)
+    (test.assert-i64-eq
+      (opt.opt-inline-census-site-depth! (&mut depths) (& nested) 1)
+      1
+      "outer header survives scratch release")
+    (test.assert-true
+      (match (opt.opt-inline-census-depths
+        (& (irt.blocks "entry:\n  jump entry"))
+        true)
+        [(Flat) true]
+        [_ false])
+      "single-block bodies skip depth analysis even with a known cycle")
+    (test.assert-i64-eq
+      (opt.opt-inline-census-depth-weight 3)
+      64
+      "weight saturates at depth two")))
 
 ;; --- branch-chain classifiers ------------------------------------------------
 ;;
@@ -51116,7 +51253,7 @@ exit:
 
 (define (opt-dead-phi-test-run [variant : i64]) : ir.CompilerIrBlockList
   (let
-    [func (opt.opt-dead-phi-function (opt-dead-phi-test-function variant))]
+    [func (opt.opt-dead-phi-function true (opt-dead-phi-test-function variant))]
     (opt.opt-function-take-blocks! (&mut func))))
 
 (define (opt-dead-phi-test-phi-count-instrs
@@ -51177,11 +51314,12 @@ exit:
       (let
         [func
           (opt.opt-dead-phi-function
+            true
             (opt-dead-phi-test-wrap (ir.clone-compiler-ir-block-list (& swept))))]
         (opt.opt-function-take-blocks! (&mut func)))]
     [dense-swept : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-dead-phi-function (opt-dead-phi-test-function 0))]
+        [func (opt.opt-dead-phi-function true (opt-dead-phi-test-function 0))]
         (opt.opt-function-take-blocks! (&mut func)))]
     (cond
       ;; the fixture the negative variants rely on is well formed to start with
@@ -51810,32 +51948,34 @@ exit:
                 [_ unit]))]))])
   false)
 
+(define (opt-cast-hoist-multi-function) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "cast_hoist_multi")
+    (irt.params "ptr=%0:u64")
+    (U64)
+    11
+    (irt.blocks
+      "entry:
+         %1 = load %0 : u32
+         %2 = shr %1, 24 : u32
+         %3 = cast %2 : u32 to i64
+         %4 = shr %1, 16 : u32
+         %5 = bit_and %4, 15 : u32
+         %6 = cast %5 : u32 to i64
+         %7 = bit_and %1, 4095 : u32
+         %8 = cast %7 : u32 to u64
+         %9 = cast %3 : i64 to u64
+         %10 = add %9, %8 : u64
+         return %10")
+    Ordinary
+    false))
+
 (test
   cast-hoist-unsigned-bit-extracts
   (let
     ;; Multiple u32 shr/bit_and extracts zero-extended to i64 and u64 collapse
     ;; to one hoisted `cast %1 : u32 to u64` with extracts running at u64.
-    [multi-func : ir.CompilerIrFunction
-      (Function
-        (opt-test-symbol "cast_hoist_multi")
-        (irt.params "ptr=%0:u64")
-        (U64)
-        11
-        (irt.blocks
-          "entry:
-             %1 = load %0 : u32
-             %2 = shr %1, 24 : u32
-             %3 = cast %2 : u32 to i64
-             %4 = shr %1, 16 : u32
-             %5 = bit_and %4, 15 : u32
-             %6 = cast %5 : u32 to i64
-             %7 = bit_and %1, 4095 : u32
-             %8 = cast %7 : u32 to u64
-             %9 = cast %3 : i64 to u64
-             %10 = add %9, %8 : u64
-             return %10")
-        Ordinary
-        false)]
+    [multi-func : ir.CompilerIrFunction (opt-cast-hoist-multi-function)]
     [multi-out : ir.CompilerIrFunction (opt-cast-hoist-function multi-func)]
     [multi-blocks (opt.opt-function-blocks multi-out)]
     ;; Signed i32 shift must NOT be hoisted.
@@ -55347,19 +55487,20 @@ exit:
             (ir.compiler-ir-function-seq-prepend
               gen-oob-caller-fn
               (ir.compiler-ir-function-seq-empty)))))]
-    (opt.opt-external-summaries-install!
-      (& globals)
-      (& externs)
-      (& ext-summaries))
+    [inputs (opt.opt-call-inputs (& opt-test-representations))]
+    (set! inputs.external ext-summaries)
+    (opt.opt-effect-links-install! (& externs))
+    (opt.opt-external-summaries-install! (& globals) (& externs) (&mut inputs))
     (let
       [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [call-memory : opt_i64_i64_map.Map
-        (opt-call-memory-build bases (& fn-seq) 16)]
-      [call-memory-sym : opt.OptSymMap
-        (opt.opt-sym-map-from-map (& call-memory))]
-      [clean-raw : opt_i64_i64_map.Map
-        (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory-sym) 16)]
-      [clean : opt.OptSymMap (opt.opt-sym-map-from-map (& clean-raw))]
+      [index (opt.opt-program-index-build (& fn-seq))]
+      [summaries
+        (opt.opt-program-call-summaries
+          bases
+          (& globals)
+          (& fn-seq)
+          (& index)
+          (& inputs))]
       ;; Guarded-trap loop: descriptor length load in header, guarded call to
       ;; `check-sym` inside `body` (only executed when `%1` is true). LICM must
       ;; hoist the header load out of the loop while keeping the guarded call
@@ -55406,7 +55547,7 @@ exit:
           bases
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& loop-fn))))
           false
-          (& clean)
+          (& summaries.direct-call-clean)
           (& (opt.opt-sym-map-empty))
           (& (opt.opt-global-cell-summary-empty))
           true
@@ -55470,41 +55611,43 @@ exit:
               [(Block _ instrs)
                 (unless
                   (opt.opt-loop-call-readonly-instrs?
-                    (& call-memory-sym)
+                    (& summaries.call-memory)
                     (& no-addr-taken)
                     instrs)
                   (set! ok? false))]))
           ok?)]
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id check-sym)
           -1)
         0
         "trap-only helper calling seeded noreturn tl_oob_abort summarizes as call-memory 0")
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id local-never-sym)
           -1)
         0
         "local : never function summarizes as call-memory 0 on the returning path")
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id local-caller-sym)
           -1)
         0
         "caller whose only side effect is a local : never call summarizes as call-memory 0")
       (test.assert-i64-eq
-        (opt_i64_i64_map.get-value-or
-          (& call-memory)
+        (opt.opt-sym-map-get-or
+          (& summaries.call-memory)
           (ir.compiler-ir-symbol-id gen-oob-caller-sym)
           -1)
         0
         "caller of an unsummarized non-builtin : never extern summarizes as call-memory 0")
       (test.assert-true
-        (opt.opt-direct-call-memory-clean? (& clean) check-sym)
+        (opt.opt-direct-call-memory-clean?
+          (& summaries.direct-call-clean)
+          check-sym)
         "trap-only bounds-check helper earns direct-call-clean memory-clean bit")
       (test.assert-true
         (opt.opt-direct-call-noreturn? ext-trap)
@@ -64230,7 +64373,7 @@ done:
             (& (ir.compiler-ir-extern-seq-empty))
             (& functions)
             2
-            (& opt-test-representations))]
+            (& (opt.opt-call-inputs (& opt-test-representations))))]
         [pad : i64 (ir.compiler-ir-symbol-id (opt-test-symbol "summary_pad0"))]
         (bit-or
           (if (and
@@ -64633,7 +64776,7 @@ done:
           (& global-element-descriptors)
           index
           8
-          (& opt-test-representations)))]
+          (& (opt.opt-call-inputs (& opt-test-representations)))))]
     [global-element-blind : opt_i64_i64_map.Map
       (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -70884,7 +71027,7 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         functions
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [_rotates : unit (opt-test-pipeline-rotates! (& fixture) (& summaries))]
     ;; the pipeline itself, which lifts the cell without any step by hand
@@ -73564,7 +73707,7 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         functions
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [optimized
       (opt.opt-global-snapshot-function
         (& summaries)
@@ -73761,7 +73904,7 @@ done:
         (& externs)
         (& functions)
         2
-        (& opt-test-representations))]))
+        (& (opt.opt-call-inputs (& opt-test-representations))))]))
 
 ;; #12550: a cell another object can name counts as address-taken once this
 ;; program names it, so no table claims that only a `Store` here can write it.
@@ -74050,7 +74193,7 @@ done:
         (& (ir.compiler-ir-extern-seq-empty))
         (& before-inline)
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [_retained-check : unit
       (let
         [retained (ir.compiler-ir-function-seq-borrow (& before-inline) 0)]
@@ -74589,7 +74732,7 @@ return 0" true)
                   (& externs)
                   (& functions)
                   2
-                  (& opt-test-representations))]
+                  (& (opt.opt-call-inputs (& opt-test-representations))))]
               [cell summaries.global-cell.mod-ref]
               [object summaries.global-cell.obj-mod-ref]
               [queries (array name (opt-test-symbol "wrapper"))]
@@ -74687,7 +74830,7 @@ return 0" true)
           (opt-alias-test-wrapper wrapper)
           (opt-mr-test-functions symbols))))
     2
-    (& opt-test-representations)))
+    (& (opt.opt-call-inputs (& opt-test-representations)))))
 
 ;; `blocks` after load GVN under the program's summaries.
 (define (opt-alias-test-gvn
@@ -74875,7 +75018,7 @@ return 0" true)
                   (& externs)
                   (& functions)
                   2
-                  (& opt-test-representations))]
+                  (& (opt.opt-call-inputs (& opt-test-representations))))]
               [cells summaries.global-cell.mod-ref]
               [storage summaries.global-cell.obj-mod-ref]
               (test.assert-true
@@ -74950,7 +75093,7 @@ return 0" true)
                   (& externs)
                   (& functions)
                   2
-                  (& opt-test-representations))]
+                  (& (opt.opt-call-inputs (& opt-test-representations))))]
               [cells summaries.global-cell.mod-ref]
               (test.assert-true cells.built? "cell table is available")
               (test.assert-true
@@ -74961,6 +75104,161 @@ return 0" true)
                     cell)
                   (< order 2))
                 "conflicting links join to the unknown effect in either order"))])))))
+
+(define (opt-test-external-entry
+  [id : i64]
+  [memory : i64]
+  [clean : i64]
+  [alias : i64]) : opt.OptExternalFnSummary
+  (opt.OptExternalFnSummary id 0 memory clean alias (__tl_make-array i64 0)))
+
+(define (opt-test-external-row
+  [rows : (& opt.OptProgramSummaries)]
+  [id : i64]
+  [memory : i64]
+  [clean : i64]
+  [alias : i64]) : unit
+  (test.assert-i64-eq
+    (opt.opt-sym-map-get-or (& rows.call-memory) id -2)
+    memory
+    "call-memory row, including a known zero")
+  (test.assert-i64-eq
+    (opt.opt-sym-map-get-or (& rows.direct-call-clean) id -2)
+    clean
+    "clean row, with zero absent")
+  (test.assert-i64-eq
+    (opt.opt-sym-map-get-or (& rows.return-alias) id -2)
+    alias
+    "one-based alias row, with zero absent"))
+
+(test
+  external-summary-seed-order-and-isolation
+  (match (irt.program
+    "global @seed_cell : i64 = 0
+     function @seed_local(n=%0:i64) -> i64 vars 1 {
+     entry:
+       return %0
+     }
+     function @main() -> i64 vars 1 {
+     entry:
+       %0 = call seed_link() : i64
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (let
+        [bases (ast.ast-node-pool-reader-type-segment-bases)]
+        [link (opt-test-symbol "seed_link")]
+        [local (opt-test-symbol "seed_local")]
+        [mirror (opt-test-symbol "seed_mirror")]
+        [partial (opt-test-symbol "seed_partial")]
+        [chain (opt-test-symbol "seed_chain")]
+        [provided (opt-test-symbol "seed_provided")]
+        [writer (opt-test-symbol "seed_writer")]
+        [builder (ir.compiler-ir-extern-builder-with-capacity 4)]
+        [entries (__tl_make-array opt.OptExternalFnSummary 8)]
+        [writes (__tl_make-array i64 1)]
+        [inputs (opt.opt-call-inputs (& opt-test-representations))]
+        [empty (opt.opt-call-inputs (& opt-test-representations))]
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern mirror link false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern partial mirror false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern chain partial false))
+        (ir.compiler-ir-extern-builder-push!
+          (&mut builder)
+          (opt-mod-ref-test-extern provided link true))
+        (set! (array-ref entries 0) (opt-test-external-entry link -1 1 0))
+        (set! (array-ref entries 1) (opt-test-external-entry link 7 0 1))
+        (set! (array-ref entries 2) (opt-test-external-entry link 0 2 2))
+        (set! (array-ref entries 3) (opt-test-external-entry link -1 0 0))
+        (set! (array-ref entries 4) (opt-test-external-entry partial -1 4 0))
+        (set! (array-ref entries 5) (opt-test-external-entry local 9 8 2))
+        (set! (array-ref writes 0) (opt-test-symbol "seed_cell"))
+        (set!
+          (array-ref entries 6)
+          (opt.OptExternalFnSummary writer 0 0 0 0 writes))
+        (set!
+          (array-ref entries 7)
+          (opt-test-external-entry cbi.compiler-builtin-id-tl-alloc 3 0 0))
+        (set! inputs.external (opt.OptExternalSummaries entries))
+        (let
+          [externs (ir.compiler-ir-extern-builder-snapshot-seq (& builder))]
+          [index (opt.opt-program-index-build (& functions))]
+          (opt.opt-effect-links-install! (& externs))
+          (opt.opt-external-summaries-install!
+            (& globals)
+            (& externs)
+            (&mut inputs))
+          (opt.opt-pure-call-inline-memory-seed-from-program!
+            bases
+            (& index)
+            (& inputs))
+          (test.assert-i64-eq
+            (opt.opt-sym-map-get-or (& opt.opt-pure-call-inline-memory) link -2)
+            7
+            "the inline table uses the first eligible memory seed")
+          (opt.opt-pure-call-inline-memory-reset!)
+          (test.assert-true
+            (match (opt.opt-external-direct-call-effect link)
+              [(MemoryRead) true]
+              [_ false])
+            "effect lookup uses the last eligible memory value")
+          (test.assert-true
+            (match (opt.opt-external-direct-call-effect writer)
+              [(Unknown) true]
+              [_ false])
+            "an explicit global write excludes MemoryRead")
+          (let
+            [rows
+              (opt.opt-build-program-summaries
+                bases
+                (& globals)
+                (& externs)
+                (& functions)
+                2
+                (& inputs))]
+            (opt-test-external-row (& rows) link 7 1 1)
+            (opt-test-external-row (& rows) mirror 0 2 2)
+            (opt-test-external-row (& rows) partial 0 4 2)
+            (opt-test-external-row (& rows) chain 0 4 2)
+            (opt-test-external-row (& rows) provided -2 -2 -2)
+            (opt-test-external-row (& rows) writer 0 -2 -2)
+            (opt-test-external-row
+              (& rows)
+              local
+              0
+              (opt.opt-direct-call-clean-bits 0)
+              1)
+            (opt-test-external-row
+              (& rows)
+              cbi.compiler-builtin-id-tl-alloc
+              0
+              -2
+              -2))
+          (opt.opt-external-summaries-install!
+            (& globals)
+            (& externs)
+            (&mut empty))
+          (test.assert-true
+            (match (opt.opt-external-direct-call-effect link)
+              [(Unknown) true]
+              [_ false])
+            "an empty program disables the previous effect lookup")
+          (let
+            [rows
+              (opt.opt-program-call-summaries
+                bases
+                (& globals)
+                (& functions)
+                (& index)
+                (& empty))]
+            (opt-test-external-row (& rows) link -2 -2 -2)
+            (opt-test-external-row (& rows) mirror -2 -2 -2))
+          (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))))]))
 
 ;; A prebuilt summary zeroes a callee's global-cell row only with a known
 ;; `call-memory` free of global and unknown writes, and its storage row only
@@ -74997,9 +75295,10 @@ return 0" true)
             0
             0
             (__tl_make-array i64 0))))]
-    [summaries (opt.OptExternalSummaries entries)]
+    [inputs (opt.opt-call-inputs (& opt-test-representations))]
     [writers (array global-writer unknown-writer opaque)]
-    (opt.opt-external-summaries-install! (& globals) (& externs) (& summaries))
+    (set! inputs.external (opt.OptExternalSummaries entries))
+    (opt.opt-external-summaries-install! (& globals) (& externs) (&mut inputs))
     (test.assert-i64-eq
       (bit-or
         (opt.opt-global-mod-ref-external-mask pure false)
@@ -76909,7 +77208,7 @@ return 0" true)
             (opt-test-closed-world-main)
             version-functions))
         2
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     ;; what the pipeline itself promotes; without the cell facts, nothing
     [pipeline-movs : i64
       (opt-lp-test-pipeline-movs (& version-fixture) (&mut version-summaries))]
@@ -86668,12 +86967,8 @@ exit:
         (test.assert-true
           (string.eq
             report
-            (if (and
-              bad-input?
-              (match (& (array-ref paths (/ i 2)))
-                [(Instruction) false]
-                [_ true]))
-              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition"
+            (if bad-input?
+              "optimizer: internal error: pass `commit_test` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
               "optimizer: internal error: pass `commit_test` rewrote verified function `commit_input` into IR the verifier rejects: optimizer verify: use before definition"))
           (str_cat.str-cat
             "report of commit path "
@@ -86687,11 +86982,16 @@ exit:
                 (and changed? (opt-commit-test-kept? (& next)))
                 "the rewrite is kept with and without the check")]))))))
 
-;; A pass the check does not cover loses a definition that is still read. The
-;; next checked pass makes a sound rewrite of its own, and `--verify-ir` stops
-;; there without blaming it.
-(test
-  unchecked-pass-break-stops-the-next-checked-pass
+;; `load_combine` has no assert. It loses a definition that is still read, and
+;; `successor_sink` then makes a sound rewrite of its own. Plain `--verify-ir`
+;; stops there and says how to name the stage; with a dump pass it stops at
+;; `load_combine`.
+(define (opt-unasserted-break-report [dump-pass : String]) : String
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    dump-pass
+    true)
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [state
@@ -86701,7 +87001,7 @@ exit:
           (profile_state.compiler-profile-state-new)
           false
           (opt-successor-sink-test-function
-            "unchecked_break"
+            "unasserted_break"
             (irt.blocks
               "entry:
                  %2 = load %1 : i64
@@ -86715,40 +87015,256 @@ exit:
           false))]
     [entry? : bool (opt.opt-pass-verify-entry! "loop_cluster" (&mut state))]
     [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; The application `dead_phi` and `store_owned_erase` commit through.
     [broken
-      (opt.opt-pass-apply-func
-        2
-        state
-        (opt-successor-sink-test-function
-          "unchecked_break"
-          (irt.blocks
-            "entry:
-               %2 = load %1 : i64
-               branch %0, use, other
-             use:
-               %4 = add %2, 1 : i64
-               return %4
-             other:
-               return %5")))]
-    [silent : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-stage
+        "load_combine"
+        (opt.opt-pass-apply-func
+          2
+          state
+          (opt-successor-sink-test-function
+            "unasserted_break"
+            (irt.blocks
+              "entry:
+                 %2 = load %1 : i64
+                 branch %0, use, other
+               use:
+                 %4 = add %2, 1 : i64
+                 return %4
+               other:
+                 return %5"))))]
+    [stage-report : String (opt.opt-rewrite-ice-last)]
     [broken-gen : i64 broken.body-gen]
     [next (opt.opt-pass-successor-sink bases broken)]
-    [report : String (opt.opt-rewrite-ice-last)]
-    [_release : unit (opt.opt-rewrite-ice-capture! false)]
+    [report : String
+      (if (string.eq stage-report "")
+        (opt.opt-rewrite-ice-last)
+        stage-report)]
+    (opt.opt-rewrite-ice-capture! false)
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      ""
+      false)
     (test.assert-true
-      (and entry? (string.eq silent ""))
-      "the cluster's entry verifies and nothing checks the breaking pass")
-    (test.assert-true
-      (!= next.body-gen broken-gen)
-      "the next checked pass rewrites the broken function")
-    (test.assert-true
-      (string.eq
+      (and entry? (!= next.body-gen broken-gen))
+      "the cluster's entry verifies and the next asserted pass rewrites")
+    report))
+
+(test
+  a-stage-without-an-assert-is-named-on-a-rerun
+  (test.assert-string-eq
+    (opt-unasserted-break-report "")
+    "optimizer: internal error: pass `successor_sink` rewrote function `unasserted_break`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): optimizer verify: use before definition"
+    "plain --verify-ir")
+  (test.assert-string-eq
+    (opt-unasserted-break-report "fold")
+    "optimizer: internal error: stage `load_combine` left function `unasserted_break` invalid: block other instruction 0: optimizer verify: use before definition"
+    "the rerun"))
+
+;; A break the inliner's own cleanup meets: its SSA construction gets a use of the
+;; undefined `%2`. The cleanup's callers suppress the stage check, so the report
+;; must not send anyone to a rerun that would say the same.
+(define (opt-inline-cleanup-break-report [dump-pass : String]) : String
+  (let
+    [session (cis.InternStructuralSessionHandle 0)]
+    [outer
+      (opt.compiler-opt-debug-enter!
+        session
+        false
+        (string.copy (& dump-pass))
+        true)]
+    [suppressed (opt.compiler-opt-debug-enter! session false dump-pass true)]
+    (set! suppressed.suppressed true)
+    (opt.compiler-opt-debug-leave! suppressed)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-inline-pre-cleanup-function
+      (ast.ast-node-pool-reader-context-current)
+      (ast.ast-node-pool-reader-type-segment-bases)
+      true
+      true
+      (&
+        (irt.func
+          "function @cleanup_break() -> i64 vars 3 {
+           entry:
+             %0 = mov 1 : i64
+             %0 = mov 2 : i64
+             jump out
+           out:
+             %1 = add %0, %2 : i64
+             return %1
+           }")))
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (opt.compiler-opt-debug-leave! outer)
+      report)))
+
+(test
+  a-break-in-the-inliner-cleanup-gives-no-rerun-hint
+  (for [stage-check? (array false true)]
+    (test.assert-string-eq
+      (opt-inline-cleanup-break-report
+        (if stage-check?
+          "fold"
+          ""))
+      "optimizer: internal error: pass `ssa` rewrote function `cleanup_break`, which was already invalid when it reached the pass, so an earlier change is at fault (during the inliner's own cleanup, which the stage check does not see): optimizer verify: use before definition"
+      "plain and with a dump pass")))
+
+;; Outside the inliner the hint is for plain `--verify-ir` only: with the stage
+;; check on, a rerun would say the same.
+(test
+  the-rerun-hint-is-left-out-when-the-stage-check-is-on
+  (for [stage-check? (array false true)]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      (if stage-check?
+        "fold"
+        "")
+      true)
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-verify-report!
+      false
+      "licm"
+      (& (opt-commit-test-function true))
+      "reason")
+    (let
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq
         report
-        "optimizer: internal error: pass `successor_sink` rewrote function `unchecked_break`, which was already invalid when it reached the pass, so an earlier change is at fault: optimizer verify: use before definition")
-      (str_cat.str-cat
-        "and its report stops the compile: "
-        (string.copy (& report))))))
+        (if (not stage-check?)
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault (add `--dump-ir after-fold` to this compile, without --pic/--no-entry, to name it): reason"
+          "optimizer: internal error: pass `licm` rewrote function `commit_input`, which was already invalid when it reached the pass, so an earlier change is at fault: reason")
+        "hint")))
+  (opt.compiler-opt-debug-configure!
+    (cis.InternStructuralSessionHandle 0)
+    false
+    ""
+    false))
+
+(define (opt-stage-check-report [pass : String] [text : String]) : String
+  (opt.opt-rewrite-ice-capture! true)
+  (opt.compiler-opt-debug-observe-function!
+    (ast.ast-node-pool-reader-type-segment-bases)
+    pass
+    (& (irt.func text)))
+  (let
+    [report : String (opt.opt-rewrite-ice-last)]
+    (opt.opt-rewrite-ice-capture! false)
+    report))
+
+;; A second definition is fine before `ssa` and an error after it, until the
+;; next round starts.
+(test
+  the-stage-check-follows-ssa-form
+  (let
+    [once
+      "function @form() -> i64 vars 1 {\nentry:\n%0 = mov 1 : i64\nreturn %0\n}"]
+    [twice
+      "function @form() -> i64 vars 1 {\nentry:\n%0 = mov 1 : i64\n%0 = mov 2 : i64\nreturn %0\n}"]
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      "none"
+      true)
+    (test.assert-string-eq
+      (opt-stage-check-report "rotation" (string.copy (& twice)))
+      ""
+      "before ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "ssa" (string.copy (& once)))
+      ""
+      "ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "gvn" (string.copy (& twice)))
+      "optimizer: internal error: stage `gvn` left function `form` invalid: optimizer verify: duplicate var definition"
+      "after ssa")
+    (test.assert-string-eq
+      (opt-stage-check-report "round_input" (string.copy (& twice)))
+      ""
+      "the next round")
+    (opt.compiler-opt-debug-configure!
+      (cis.InternStructuralSessionHandle 0)
+      false
+      ""
+      false)))
+
+(define (opt-store-owned-test-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @store_owned_erase(ptr=%0:u64, value=%1:(__tl_dyn-array i64)) -> i64 vars 2 {
+     entry:
+       store_owned %1 -> %0 : (__tl_dyn-array i64)
+       return 0
+     }"))
+
+(define (opt-counted-version-test-loop) : unit
+  (let
+    [func
+      (irt.func
+        "function @counted(n=%0:i64, len=%1:i64) -> i64 vars 12 {
+         entry:
+           jump loop
+         loop:
+           %6 = phi [0, entry], [%7, loop] : i64
+           bounds_check %6, %1 message \"counted_ok\"
+           %7 = add %6, 1 : i64
+           %8 = lt %7, %0 : i64
+           branch %8, loop, exit
+         exit:
+           return 0
+         }")]
+    (match (& func)
+      [(Function _ _ _ frame blocks _ _)
+        (opt.opt-function-addr-taken-install! frame blocks)])
+    (match (opt.opt-counted-version-function
+      (&mut (opt.opt-clone-spans-empty))
+      0
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
+      true
+      (&mut (opt.opt-use-cache-new))
+      func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-cfg-block-exists?
+            (opt.opt-function-blocks (& next))
+            (ir.compiler-ir-label "loop__bce_fast"))
+          "the counted loop gets its copy")])))
+
+;; `dead_phi` and `store_owned_erase` also run on a function SSA construction
+;; gave up on, which the full verifier always rejects. They must not report it.
+(test
+  passes-outside-ssa-do-not-assert
+  (let
+    [func
+      (irt.func
+        "function @multi_def(ptr=%0:u64, c=%1:bool) -> i64 vars 6 {
+         entry:
+           %2 = mov 1 : i64
+           branch %1, left, right
+         left:
+           %2 = mov 2 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %3 = phi [1, left], [2, right] : i64
+           store_owned %2 -> %0 : i64
+           return %2
+         }")]
+    (opt.opt-rewrite-ice-capture! true)
+    (let
+      [next
+        (opt.opt-store-owned-erase-function
+          false
+          (opt.opt-dead-phi-function false func))]
+      [report : String (opt.opt-rewrite-ice-last)]
+      (opt.opt-rewrite-ice-capture! false)
+      (test.assert-string-eq report "" "no report")
+      (test.assert-i64-eq
+        (opt.opt-blocks-instr-count (opt.opt-function-blocks (& next)))
+        7
+        "the dead phi is gone"))))
 
 ;; Production itself refuses a bad rewrite of a function with an unreachable
 ;; block. The check must not change that fallback, only report it.
@@ -91590,6 +92106,9 @@ return
       "generic loop-call driver actually rewrote"))
   (opt-c179-test-phi-pre-join-loop)
   (opt-identical-block-merge-test-jmp-blocks)
+  (opt-cast-hoist-function (opt-cast-hoist-multi-function))
+  (opt.opt-store-owned-erase-function true (opt-store-owned-test-function))
+  (opt-counted-version-test-loop)
   (opt.opt-verify-test-stop!)
   (let
     [expected : (Array String 54)
@@ -91657,7 +92176,7 @@ return
   ;; Every `opt-verify-assert!` label: a planted bad rewrite must raise an
   ;; internal error that blames the pass itself.
   (let
-    [reports : (Array String 30)
+    [reports : (Array String 34)
       (array
         "ice.ssa"
         "ice.bounds_narrow"
@@ -91686,6 +92205,10 @@ return
         "ice.loop_call"
         "ice.bounds_group"
         "ice.uniform_phi"
+        "ice.cast_hoist"
+        "ice.dead_phi"
+        "ice.store_owned_erase"
+        "ice.counted_version"
         "ice.phi_pre"
         "ice.bit_test"
         "ice.switch")]
@@ -92614,7 +93137,7 @@ return
           (& externs)
           level
           (ir.compiler-source-spans-empty)
-          (& opt-test-representations))
+          (& (opt.opt-call-inputs (& opt-test-representations))))
           [(Program result _)
             (match (opt-function-seq-find (& result) caller)
               [(Some func)
@@ -93147,7 +93670,7 @@ i0.cont:
                 (& lib-externs)
                 (& lib-functions)
                 2
-                (& opt-test-representations))]
+                (& (opt.opt-call-inputs (& opt-test-representations))))]
             (test.assert-i64-eq
               (opt.opt-sym-map-len (& lib-summaries.const-divisors))
               0
@@ -98257,7 +98780,7 @@ i0.cont:
       (& (ir.compiler-ir-extern-seq-empty))
       2
       (ir.compiler-source-spans-empty)
-      (& opt-test-representations))
+      (& (opt.opt-call-inputs (& opt-test-representations))))
       [(Program result _) result])))
 
 (test
@@ -99445,7 +99968,7 @@ i0.cont:
       (& (ir.compiler-ir-extern-seq-empty))
       3
       (ir.compiler-source-spans-empty)
-      (& opt-test-representations))
+      (& (opt.opt-call-inputs (& opt-test-representations))))
       [(Program result _) result])))
 
 (define (opt-test-blocks-has-mov-of-var?
@@ -102599,7 +103122,7 @@ i0.cont:
       (& (opt_i64_i64_map.with-capacity 1))
       index
       capacity
-      (& opt-test-representations))))
+      (& (opt.opt-call-inputs (& opt-test-representations))))))
 
 (define (opt-const-divisor-rewrite-instr
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
@@ -102738,7 +103261,7 @@ i0.cont:
     (opt.opt-pure-call-inline-memory-seed-from-program!
       type-segment-bases
       (& program)
-      (& opt-test-representations))
+      (& (opt.opt-call-inputs (& opt-test-representations))))
     (let
       [index : opt.OptFunctionIndex
         (opt.opt-function-index-build
@@ -103720,14 +104243,14 @@ i0.cont:
         (& descriptors)
         (& index)
         8
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [without-desc : opt_i64_i64_map.Map
       (opt.opt-call-memory-build-with-descriptor-globals
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt_i64_i64_map.with-capacity 1))
         (& index)
         8
-        (& opt-test-representations))]
+        (& (opt.opt-call-inputs (& opt-test-representations))))]
     [u64-class : i64
       (opt.opt-load-type-alias-class
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -110393,7 +110916,8 @@ other:
          exit:
            return %13
          }")]
-    [chain-out : ir.CompilerIrFunction (opt.opt-dead-phi-function chain-fn)]
+    [chain-out : ir.CompilerIrFunction
+      (opt.opt-dead-phi-function true chain-fn)]
     [chain-blocks (opt.opt-function-blocks (& chain-out))]
     ;; 2) Non-prefix phis placed after non-phi instructions: dead phi %4 must be
     ;;    removed while live phi %5 and surrounding non-phi ops stay intact.
@@ -110411,7 +110935,19 @@ other:
             (irt.instr "%5 = phi [%3, entry] : i64")
             (irt.instr "return %5"))))]
     [non-prefix-out : ir.CompilerIrBlockList
-      (opt.opt-dead-phi-blocks non-prefix 8)]
+      (let
+        [func
+          (opt.opt-dead-phi-function
+            false
+            (Function
+              (opt-test-symbol "dead_phi_non_prefix")
+              (irt.params "x=%0:i64")
+              (I64)
+              8
+              non-prefix
+              Ordinary
+              false))]
+        (opt.opt-function-take-blocks! (&mut func)))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-out))))
       "multi-round dead-phi output must pass IR verification")
@@ -112031,7 +112567,7 @@ return %3"]
             3
             2)
           spans
-          (& opt-test-representations))
+          (& (opt.opt-call-inputs (& opt-test-representations))))
           [(Program result locations)
             (match (opt-function-seq-find (& result) "payload")
               [(No) (test.assert-true false "missing original callee")]

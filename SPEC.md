@@ -983,9 +983,10 @@ not change layout or ABI. It keeps the type's representation inside its
 module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
-stdlib, for the embedded stdlib, a `--stdlib-root`, the working directory's
-`stdlib/` once stdlib resolution has read a module from it, and a prebuilt
-stdlib `.tli`; else the package of the nearest `typelisp.pkg` at or above the file
+stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
+a package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+a `stdlib/` directory that is only found beside the program, unless the file is
+the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -993,6 +994,11 @@ family, and so is a file that declares itself a stdlib module. Code from a
 compiler-generated source, such as the inline test harness, has no provider and
 is in no family. Files without a `(module ...)` declaration share the entry
 module, which is one family.
+
+Arena ownership, thread and synchronization checks, and the calls the compiler
+replaces with its own code ask for this provider too: a module that only has a
+stdlib module's name is an ordinary module. A `(stdlib-root ...)` or
+`--stdlib-root` therefore grants trust, as `unsafe` does.
 
 Outside the family the type's name stays visible but is usable only as the
 immediate referent of `Ptr`, `MutPtr`, `&` or `&mut`, including inside
@@ -10016,9 +10022,10 @@ nonzero value is a destination failure.
 first failure and skips every later plan piece and newline. `FormatResult` is
 `(:must-use)`: a caller that relies on the retained status binds the result to
 an underscore-prefixed name. `ByteBuf`, `TextBuf`,
-and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
-while a borrowed `FileHandle` registers its token with the formatter writer
-registry for one `format.write!` call and is unregistered before it returns. Internal
+`FileHandle` and `BufWriter` (section 6.4) provide canonical adapters;
+`ByteBuf` and `TextBuf` use cells, while a borrowed `FileHandle` or `BufWriter`
+registers with the formatter writer registry for one `format.write!` call and
+is unregistered before it returns. Internal
 retained-Arguments String sinks use the same checked cell capability protocol.
 Debug entry points take an exclusive Formatter reference, and child dispatch
 evaluates it once before testing status or depth. A retained Arguments tuple
@@ -10330,6 +10337,44 @@ therefore remain ordinary payload bytes.
   at the current end of file. The whole-file `try-append-file` helper uses the
   recoverable `append-file-status` runtime primitive instead of
   read-modify-write.
+
+**Buffered streams.** `stdlib.io.buffered` adds two move-only cleanup owners,
+`BufWriter` and `BufReader`. Each holds one fixed-size buffer in an arena of its
+own, so the arena active at a call never owns the buffer. A capacity below 1
+selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
+
+| Helper | Signature | Behavior |
+|--------|-----------|----------|
+| `stdout-writer`, `stderr-writer` | `i64 → BufWriter` | Buffer a standard stream with the given capacity. |
+| `file-writer`, `file-reader` | `FileHandle i64 → BufWriter` / `BufReader` | Consume the handle; the buffer owner closes the file. |
+| `write` | `(&mut BufWriter) (& r bytes) → ResultIoUnit` | Append the bytes. |
+| `flush` | `(&mut BufWriter) → ResultIoUnit` | Write out the buffered bytes. It performs no `fsync`. |
+| `finish` | `BufWriter → ResultIoUnit` | Consume the writer: flush, close an owned file, and return the first error. |
+| `read-line` | `(&mut BufReader) → ResultIoRead` | Read the next line without its LF. |
+| `read-bytes` | `(&mut BufReader) i64 → ResultIoRead` | Read exactly `count` bytes, or fewer when the input ends first. |
+
+- A `BufWriter` writes to the host only when its buffer fills and at `flush`,
+  `finish` and cleanup. A stream of `n` bytes without a `flush` takes `n`
+  divided by the capacity, rounded up, host writes unless the host accepts
+  fewer bytes than asked. `format.write!` and `format.writeln!` accept a
+  `BufWriter`.
+- After a host error nothing more is written. That call, every later `write`,
+  `flush` and `finish`, and every later `format.write!` that has a byte to
+  write return the first error. Cleanup after such an error only closes and
+  frees.
+  Cleanup without one flushes; if the flush or the file's close then fails, it
+  prints the error to stderr and exits with status 134.
+- A process exit, a panic or an abort does not flush. `io.print` and
+  `io.println` do not flush either, so the order of their output against a
+  `BufWriter` on the same stream follows its flushes.
+- An operand or hook of `format.write!` that writes to, finishes or cleans up
+  the same `BufWriter` ends the outer call's registration: the outer call
+  writes no further piece, and returns a `FormatErr` if one was left.
+- `eof` is true only when a positive request found nothing left. An
+  unterminated last line therefore has `eof` false, unlike the one from
+  `stdin-read-line`. A line may exceed the buffer. After a read error, every
+  later `read-line` and every later `read-bytes` with a positive count return
+  that first error. On Linux a read that a signal interrupts is issued again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host
