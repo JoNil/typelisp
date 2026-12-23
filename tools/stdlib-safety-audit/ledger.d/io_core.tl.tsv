@@ -66,9 +66,9 @@ decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	282	
 decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	270	1	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	202	1	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	196	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-linux-futex	function	stdlib/io_core.tl	421	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-word-lock!	function	stdlib/io_core.tl	434	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-word-unlock!	function	stdlib/io_core.tl	459	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-linux-futex	function	stdlib/io_core.tl	423	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-lock!	function	stdlib/io_core.tl	440	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-unlock!	function	stdlib/io_core.tl	465	3	unsafe	-	-	-
 decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	183	1	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	53	1	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	37	1	ordinary	-	-	-
@@ -517,9 +517,9 @@ decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	282	
 decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	270	1	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-token-generation	function	stdlib/io_core.tl	202	1	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-token-slot	function	stdlib/io_core.tl	196	1	ordinary	-	-	-
-decl	function:stdlib.io_core/io-linux-futex	function	stdlib/io_core.tl	421	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-word-lock!	function	stdlib/io_core.tl	434	3	unsafe	-	-	-
-decl	function:stdlib.io_core/io-word-unlock!	function	stdlib/io_core.tl	459	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-linux-futex	function	stdlib/io_core.tl	423	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-lock!	function	stdlib/io_core.tl	440	3	unsafe	-	-	-
+decl	function:stdlib.io_core/io-word-unlock!	function	stdlib/io_core.tl	465	3	unsafe	-	-	-
 decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	183	1	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	53	1	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	37	1	ordinary	-	-	-
@@ -637,9 +637,6 @@ operation	function:stdlib.io_core/io-file-token-generation	surface:if
 operation	function:stdlib.io_core/io-file-token-slot	surface:%
 operation	function:stdlib.io_core/io-file-token-slot	surface:>
 operation	function:stdlib.io_core/io-file-token-slot	surface:if
-operation	function:stdlib.io_core/io-linux-futex	surface:begin
-operation	function:stdlib.io_core/io-linux-futex	surface:syscall
-operation	function:stdlib.io_core/io-linux-futex	surface:unsafe
 operation	function:stdlib.io_core/io-word-lock!	surface:!=
 operation	function:stdlib.io_core/io-word-lock!	surface:=
 operation	function:stdlib.io_core/io-word-lock!	surface:atomic-cas!
@@ -799,9 +796,6 @@ reaches-operation	function:stdlib.io_core/io-file-token-generation	surface:if
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:%
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:>
 reaches-operation	function:stdlib.io_core/io-file-token-slot	surface:if
-reaches-operation	function:stdlib.io_core/io-linux-futex	surface:begin
-reaches-operation	function:stdlib.io_core/io-linux-futex	surface:syscall
-reaches-operation	function:stdlib.io_core/io-linux-futex	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:!=
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:=
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:atomic-cas!
@@ -809,7 +803,6 @@ reaches-operation	function:stdlib.io_core/io-word-lock!	surface:begin
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:cast
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:if
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:ptr->int
-reaches-operation	function:stdlib.io_core/io-word-lock!	surface:syscall
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-word-lock!	surface:while
 reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:!=
@@ -819,7 +812,6 @@ reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:begin
 reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:cast
 reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:if
 reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:ptr->int
-reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:syscall
 reaches-operation	function:stdlib.io_core/io-word-unlock!	surface:unsafe
 reaches-operation	value:stdlib.io_core/io-file-eofs-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-fds-addr	surface:cast
