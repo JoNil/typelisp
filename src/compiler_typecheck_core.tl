@@ -106253,6 +106253,16 @@
   [ty : (& ty ast.AstType)]
   [caller? : bool]
   [fallback : i64]) : i64
+  ;; A module interface names a call's bucket by this signature.
+  (when
+    (and
+      caller?
+      (!=
+        (tc-job-state-field (tc-context-job-state ctx) record-arena-calls i64)
+        0))
+    (let
+      [_ : i64 (tc-arena-store-func-node! ctx fallback ty true false)]
+      unit))
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
     [(Func params-box ret-id)
       (let
@@ -106372,21 +106382,30 @@
               collector.bindings.len)]
           (when (< index 0) (return indirect))
           (match (tc-global-effect-binding collector index)
-            [(Binding _ _ init)
-              (when (< init 0) (return indirect))
-              (match (ast.ast-expr-segment-bases-get-unspanned
-                (tc-context-expr-segment-bases ctx)
-                init)
-                [(Lambda payload)
-                  (match (& (deref payload))
-                    [(Lambda params ret _)
-                      (tc-plain-effect-param-bucket!
-                        ctx
-                        params
-                        ret
-                        true
-                        indirect)])]
-                [_ indirect])]))]
+            [(Binding _ _ init) (set! func init)]))]
+      [_ unit])
+    (when (< func 0) (return indirect))
+    (match (ast.ast-expr-segment-bases-get-unspanned
+      (tc-context-expr-segment-bases ctx)
+      func)
+      [(Lambda payload)
+        (match (& (deref payload))
+          [(Lambda params ret _)
+            (let
+              [types (ast.ast-type-list-with-capacity params.len)]
+              [result
+                (match ret
+                  [(Some ty) (tc-resolve-type-ref ctx ty)]
+                  [(No)
+                    (ast.AstType.Var
+                      (ci.intern-borrowed
+                        (& (tli.tli-lambda-callback-return-var))))])]
+              (tc-param-type-list-into ctx params 0 (&mut types))
+              (tc-plain-effect-func-node!
+                ctx
+                (& (ast.ast-ty-func types (& result)))
+                true
+                indirect))])]
       [_ indirect])))
 
 (define (tc-arena-store-name-part-hash [id : i64]) : i64

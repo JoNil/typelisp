@@ -3963,6 +3963,7 @@
     (let
       [result
         (with-scratch
+          ;; lint-allow: unused-unsafe -- only the Windows callbacks need it.
           (unsafe
             ;; unsafe: the connector dispatches through platform callbacks.
             ;; The poll only reads the cancellation state. Every exit closes
