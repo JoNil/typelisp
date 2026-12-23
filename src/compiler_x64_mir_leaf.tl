@@ -1295,9 +1295,48 @@
 ;; Whether `p` calls a helper of the scalar SPMD backend. It takes the active
 ;; mask, one `bool`, and then its arguments as any Internal function.
 (define (spmd-scalar? [p : (& ir.CompilerIrInstrSpmdCallPayload)]) : bool
-  (match p.backend
-    [(Scalar) true]
-    [_ false]))
+  (= (spmd-width (& p.backend)) 0))
+
+;; The register bytes of the vectors of an SPMD backend.
+(define (spmd-width [backend : (& ir.CompilerIrSpmdBackend)]) : i64
+  (match backend
+    [(Scalar) 0]
+    [(Sse2) 16]
+    [(Avx2) 32]
+    [(Avx512) 64]))
+
+;; The vector type of argument `i` of `p`, 0 for a uniform one, -1 for one of no
+;; type MIR lowers.
+(define (spmd-arg-ty [p : (& ir.CompilerIrInstrSpmdCallPayload)] [i : i64]) : i64
+  (match (& (array-ref p.args.slots i))
+    [(Arg class _ ty) (spmd-ty class p.lanes ty (spmd-width (& p.backend)))]))
+
+;; The type of an active mask of `p`.
+(define (spmd-mask-ty [p : (& ir.CompilerIrInstrSpmdCallPayload)]) : i64
+  (spmd-ty
+    (& (ir.CompilerIrSpmdValueClass.Mask))
+    p.lanes
+    (& (ast.AstType.Bool))
+    (spmd-width (& p.backend))))
+
+;; The vector type of the result of `p`: 0 for none or a uniform one, or -1.
+(define (spmd-result-ty [p : (& ir.CompilerIrInstrSpmdCallPayload)]) : i64
+  (match (& p.result)
+    [(Unit) 0]
+    [(Value _ class ty) (spmd-ty class p.lanes ty (spmd-width (& p.backend)))]))
+
+;; Outgoing bytes of `p`, `st` stack words of Internal arguments among them; its
+;; argument block, one cell for each vector, starts at `spmd-block-off`.
+(define (spmd-out-bytes [p : (& ir.CompilerIrInstrSpmdCallPayload)] [st : i64]) : i64
+  (let
+    [cells : i64 (pick (spmd-scalar? p) 0 1)]
+    (when (= cells 0) (return (* st 8)))
+    (for [i (it.range 0 p.args.len)]
+      (when (!= (spmd-arg-ty p i) 0) (+= cells 1)))
+    (+ (spmd-block-off st) (* cells (spmd-width (& p.backend))))))
+
+(define (spmd-block-off [st : i64]) : i64
+  (bit-and (+ (* st 8) 15) (bit-not 15)))
 
 (define (c-indirect-ok?
   [bases : i64]
@@ -1479,9 +1518,9 @@
     [(SpmdCall p)
       (let
         [args : ir.CompilerIrCallArgs
-          (bc.compiler-backend-spmd-scalar-call-args p)]
+          (bc.compiler-backend-spmd-internal-args p)]
         [ptypes : ast.AstTypeList
-          (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+          (bc.compiler-backend-spmd-internal-arg-types p)]
         (and
           (all? [i (it.range 0 ptypes.len)]
             (let
@@ -1491,6 +1530,20 @@
                   bases
                   (array-ref ptypes.slots i))]
               (and (val-ok? (& av) vars) (arg-ty-ok? bases pi (& pt)))))
+          (or
+            (spmd-scalar? p)
+            (and
+              (>= (spmd-result-ty p) 0)
+              (mask-val-ok? (& p.active-mask) vars)
+              (all? [i (it.range 0 p.args.len)]
+                (match (& (array-ref p.args.slots i))
+                  [(Arg class v _)
+                    (match class
+                      [(Uniform) true]
+                      [(Varying)
+                        (and (> (spmd-arg-ty p i) 0) (var-val? v vars))]
+                      [(Mask)
+                        (and (> (spmd-arg-ty p i) 0) (mask-val-ok? v vars))])]))))
           (match (& p.result)
             [(Unit) true]
             [(Value d _ ty)
@@ -1771,6 +1824,12 @@
 ;; `vmaskmovps`, AVX-512 as one opmasked move.
 (define (vec-pred-ok? [lanes : i64] [elem : (& ast.AstType)]) : bool
   (and (!= (vec-ty lanes elem) 0) (!= (mask-of lanes elem) 0)))
+
+;; A lane mask: a var, or the same `bool` in every lane.
+(define (mask-val-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
+  (match v
+    [(Bool _) true]
+    [_ (var-val? v vars)]))
 
 (define (var-val? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
   (match v
@@ -2054,7 +2113,13 @@
         (match (& p.ty)
           [(Never) true]
           [_ false]))]
-    [(SpmdCall p) (and (not last?) (spmd-scalar? p))]
+    [(SpmdCall p)
+      (unless (spmd-scalar? p) (set! (deref vec?) true))
+      (and
+        (not last?)
+        (match p.backend
+          [(Avx512) false]
+          [_ true]))]
     [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
          (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
@@ -2098,6 +2163,7 @@
     [(Select p) (vec-ty p.lanes (& p.ty))]
     [(or (MaskBinOp _ _ _ _ lanes) (TailMask _ _ _ lanes) (MaskNot _ _ lanes))
       (mask-ty lanes vw)]
+    [(SpmdCall p) (pick (spmd-scalar? p) 0 (spmd-mask-ty p))]
     [_ 0]))
 
 ;; The vector register bytes of a function with vectors in a build of `vw`: those
@@ -2119,6 +2185,7 @@
     [(Avx2) 32]
     [(Avx512) 64]))
 
+;; A vector instruction, or a call that passes vectors.
 (define (vec-instr? [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
     [(or (Splat _ _ _ _) (VectorLoad _ _ _ _ _) (VectorStore _) (VectorBinOp _)
@@ -2127,6 +2194,7 @@
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _))
       true]
     [(Select sp) (> sp.lanes 0)]
+    [(SpmdCall p) (not (spmd-scalar? p))]
     [_ false]))
 
 (define (main-fn? [fname : i64] [sym : (& str)]) : bool
@@ -2830,9 +2898,9 @@
               [(SpmdCall p)
                 (let
                   [pt : ast.AstTypeList
-                    (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+                    (bc.compiler-backend-spmd-internal-arg-types p)]
                   [args : ir.CompilerIrCallArgs
-                    (bc.compiler-backend-spmd-scalar-call-args p)]
+                    (bc.compiler-backend-spmd-internal-args p)]
                   (args-grp-ok-list? bases pi tys (& pt) (& args)))]
               [(CallIndirectC p) (not (vgrp? tys (& p.callee)))]
               [(CallCAbiStoreResult p)
@@ -2985,6 +3053,13 @@
                   [(or (MaskBinOp d _ _ _ lanes) (TailMask d _ _ lanes)
                        (MaskNot d _ lanes))
                     (array d (mask-ty lanes vw))]
+                  [(SpmdCall p)
+                    (match (& p.result)
+                      [(Value d (or (Varying) (Mask)) _)
+                        (if (spmd-scalar? p)
+                          (array -1 0)
+                          (array d (spmd-result-ty p)))]
+                      [_ (array -1 0)])]
                   [_ (array -1 0)])]
               (when
                 (>= (array-ref ty-d 0) 0)
@@ -3175,6 +3250,21 @@
             (= (vec-of vt (& p.on-false)) t)))
         (vec-free? vt instr ids))]
     [(Return (Some v)) (= (vec-of vt v) ret)]
+    [(SpmdCall p)
+      (if (spmd-scalar? p)
+        (vec-free? vt instr ids)
+        (and
+          (match (& p.active-mask)
+            [(Bool _) true]
+            [_ (= (vec-of vt (& p.active-mask)) (spmd-mask-ty p))])
+          (all? [i (it.range 0 p.args.len)]
+            (match (& (array-ref p.args.slots i))
+              [(Arg (Mask) (Bool _) _) true]
+              [(Arg _ v _) (= (vec-of vt v) (spmd-arg-ty p i))]))
+          (match (& p.result)
+            [(Unit) true]
+            [(Value d _ _)
+              (= (vec-of vt (& (ir.CompilerIrValue.Var d))) (spmd-result-ty p))])))]
     [_ (vec-free? vt instr ids)]))
 
 ;; Whether `instr` neither reads nor defines a vector var.
@@ -3453,9 +3543,9 @@
                   (set! has-real-calls true)
                   (let
                     [args : ir.CompilerIrCallArgs
-                      (bc.compiler-backend-spmd-scalar-call-args p)]
+                      (bc.compiler-backend-spmd-internal-args p)]
                     [pt : ast.AstTypeList
-                      (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+                      (bc.compiler-backend-spmd-internal-arg-types p)]
                     [st : i64
                       (call-words-from
                         bases
@@ -3469,9 +3559,16 @@
                         pt.len
                         0
                         (&mut none))]
-                    [ob : i64 (call-out-bytes-from tp.abi (Internal) st)]
+                    [ob : i64 (spmd-out-bytes p st)]
                     (when (> ob max-out) (set! max-out ob))
                     (mark-args! (&mut refs) (&mut uses) (& args))
+                    (unless
+                      (spmd-scalar? p)
+                      (mark-val! (&mut refs) (&mut uses) (& p.active-mask))
+                      (for [i (it.range 0 p.args.len)]
+                        (match (& (array-ref p.args.slots i))
+                          [(Arg (Uniform) _ _) unit]
+                          [(Arg _ v _) (mark-val! (&mut refs) (&mut uses) v)])))
                     (match (& p.result)
                       [(Unit) unit]
                       [(Value d _ ty)
@@ -3481,7 +3578,9 @@
                             (&mut written)
                             (&mut tys)
                             d
-                            (ty-of bases pi ty true))
+                            (if (or (spmd-scalar? p) (= (spmd-result-ty p) 0))
+                              (ty-of bases pi ty true)
+                              (array-ref vt d)))
                           (set! ok false))]))]
                 [(TailCallIndirect func args sig)
                   (mark-val! (&mut refs) (&mut uses) func)
@@ -11633,8 +11732,29 @@
         (store-var! b ctx dst r-rax))]
     [else true]))
 
-;; A call of a scalar SPMD helper. Its types come from the call: a helper of
-;; another package has no signature in the program index.
+;; Store the lane mask or varying argument `v` of type `t` at `off`(%rsp).
+;; XMM15 reloads a spilled one: XMM14 may hold a later argument, the vector
+;; defined right before the call (`home-adjacent-vectors!`).
+(define (spmd-store-cell!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [v : (& c ir.CompilerIrValue)]
+  [t : i64]
+  [off : i64]) : bool
+  (match v
+    [(Bool set?)
+      (for [k (it.range 0 (/ (vty-bytes t) 8))]
+        (rsp-store-i! b (pick set? -1 0) (+ off (* k 8))))
+      true]
+    [_
+      (let
+        [x : i64 (vin-at! b ctx v 15)]
+        (when (< x 0) (return false))
+        (vec-slot-store! b t x off)
+        true)]))
+
+;; A call of an SPMD helper (`VecAbi`). Its types come from the call: a helper
+;; of another package has no signature in the program index.
 (define (lower-spmd-call!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -11644,12 +11764,45 @@
   [clob : (&mut ClobberAcc)]
   [p : (& c ir.CompilerIrInstrSpmdCallPayload)]) : bool
   (let
-    [args : ir.CompilerIrCallArgs (bc.compiler-backend-spmd-scalar-call-args p)]
-    [ptypes : ast.AstTypeList
-      (bc.compiler-backend-spmd-scalar-call-types (& p.args))]
+    [args : ir.CompilerIrCallArgs (bc.compiler-backend-spmd-internal-args p)]
+    [ptypes : ast.AstTypeList (bc.compiler-backend-spmd-internal-arg-types p)]
     [no-val : ir.CompilerIrValue (ir.CompilerIrValue.Unit)]
     [csym : String (bo.compiler-backend-call-symbol-index p.callee plan pi)]
+    [width : i64 (spmd-width (& p.backend))]
+    [block : i64 0]
     (note-callee-ipra! ctx clob (& csym))
+    ;; The vectors go first: an Internal argument's register may be the home of
+    ;; one, and the block is no argument's home.
+    (when
+      (> width 0)
+      (let
+        [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        [st : i64
+          (call-words-from
+            ctx.bases
+            fa
+            (Internal)
+            false
+            pi
+            (& ptypes)
+            (& args)
+            (& ctx.tys)
+            ptypes.len
+            0
+            (&mut none))]
+        [off : i64 (spmd-block-off st)]
+        (set! block off)
+        (unless
+          (spmd-store-cell! b ctx (& p.active-mask) (spmd-mask-ty p) off)
+          (return false))
+        (for [i (it.range 0 p.args.len)]
+          (let
+            [t : i64 (spmd-arg-ty p i)]
+            (when (= t 0) (continue))
+            (+= off width)
+            (match (& (array-ref p.args.slots i))
+              [(Arg _ v _)
+                (unless (spmd-store-cell! b ctx v t off) (return false))])))))
     (unless
       (emit-call-args-core!
         b
@@ -11668,11 +11821,28 @@
         (& no-val)
         -1)
       (return false))
+    ;; Nothing but the call follows: %r10 brought an argument until here.
+    (when (> width 0) (lea-addr! b r-r10 (rsp-addr block)))
     (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& csym)))
     (match (& p.result)
       [(Unit) true]
       [(Value dst _ ty)
-        (store-call-result! b ctx pi dst (ty-of ctx.bases pi ty true))])))
+        (let
+          [t : i64 (pick (> width 0) (spmd-result-ty p) 0)]
+          [dr : i64 (array-ref ctx.regs dst)]
+          (cond
+            [(= t 0)
+              (store-call-result! b ctx pi dst (ty-of ctx.bases pi ty true))]
+            [(reg-skip? dr) true]
+            [(xmm-reg? dr)
+              (if (ty-vw? t)
+                (ymov! b t (xmm-idx dr) 0)
+                (vmov! b t (xmm-idx dr) 0))
+              true]
+            [(= dr reg-spill)
+              (vec-slot-store! b t 0 (array-ref ctx.slots dst))
+              true]
+            [else false]))])))
 
 (define (lower-call!
   [b : (&mut mo.MirFnBuilder)]
@@ -17375,12 +17545,7 @@
 
 (define (vec-abi-width [fabi : (& ir.CompilerIrFunctionAbi)]) : i64
   (match fabi
-    [(SpmdPrivate p)
-      (match (deref p).backend
-        [(Scalar) 0]
-        [(Sse2) 16]
-        [(Avx2) 32]
-        [(Avx512) 64])]
+    [(SpmdPrivate p) (spmd-width (& (deref p).backend))]
     [_ 0]))
 
 ;; The type of a `lanes` x `ty` value of `class` in `width`-byte registers.
