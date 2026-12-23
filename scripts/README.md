@@ -237,7 +237,7 @@ the exact PR head; only a push to main can publish releases.
 | Check public CLI behavior | `verify-public-tools.sh` (`cli-transcripts-1` to `cli-transcripts-3` and `corpora`, one gate per part; the transcript parts are the `tests/cli/public-*.cases` transcripts in three balanced groups), `verify-selfhost-cli-build-run.sh`, `check-stage1-wrapper.sh` (CLI transcripts in `tests/cli/`, run by `verify-codegen-cases.sh`) |
 | Check application workflows | `verify-app-corpus.sh` (the projects and scenario manifest in `tests/apps/`; see `tests/apps/README.md`) |
 | Check TLCI containers and package catalogs | `verify-tlci-corpus.sh`, `verify-tlci-native-route-stress.sh`, `verify-stdlib-tlci-identity-differential.sh` (all embedded identities; called by compile-profile), `verify-embedded-stdlib-tlci-resources.sh`, `verify-package-metadata-tlci.sh`, `verify-package-native-tlci.sh`, `verify-package-surface-tlci.sh` |
-| Check native behavior | `verify-integration.sh` (the native manifest corpus, one gate per `--shard` row; `integration_shards` in the script), `verify-native-link-linux.sh` (`tests/codegen/native-link.cases`), `verify-addr-taken-matrix.sh` (`tests/addr-taken-matrix/` at opt0/1/2 against each program's declared exit, Linux), `verify-native-link-windows.sh`, `verify-win64-seh-unwind.sh` (Windows unwind rows and a virtual unwind through framed prologues, `tests/fixtures/win64-seh/`), `verify-fs-rooted-linux.sh`, `verify-process-runtime-linux.sh` |
+| Check native behavior | `verify-integration.sh` (the native manifest corpus, one gate per `--shard` row; `integration_shards` in the script), `verify-native-link-linux.sh` (`tests/codegen/native-link.cases`, `native-link-order.cases`), `verify-addr-taken-matrix.sh` (`tests/addr-taken-matrix/` at opt0/1/2 against each program's declared exit, Linux), `verify-native-link-windows.sh`, `verify-win64-seh-unwind.sh` (Windows unwind rows and a virtual unwind through framed prologues, `tests/fixtures/win64-seh/`), `verify-fs-rooted-linux.sh`, `verify-process-runtime-linux.sh` |
 | Check codegen shape and parity | `verify-cross-mode-differential.sh` (budgeted cross-gate semantic/ABI witnesses), `verify-codegen-cases.sh` (table-driven compile/run/asm-shape cases and CLI transcripts in `tests/codegen/` and `tests/cli/`), `check-codegen-target-parity.sh`, `check-backend-target-asm-parity.sh` |
 | Check SPMD behavior | `verify-spmd-simd.sh`, `verify-spmd-runtime-dispatch.sh`, `verify-spmd-package-calls.sh`, `verify-codegen-cases.sh tests/spmd/gang-width.cases` |
 | Check ISPC corpus contracts | `verify-codegen-cases.sh tests/codegen/ispc.cases` (one gate per case) |
@@ -523,7 +523,7 @@ Some gate-owned helpers deliberately retain measurement-oriented names:
 
 | Helper | Owning gate |
 | --- | --- |
-| `measure-instruction-counts.sh` | `check-instruction-counts.sh`, `self-compile.sh` (gate `linux-self-compile-measurement`) and gate `c-measured-region-instruction-harness-self-tests` |
+| `measure-instruction-counts.sh` | `check-instruction-counts.sh`, `self-compile.sh` (gate `linux-self-compile-measurement`) and gate `instruction-measurement-harness-self-tests` |
 | `measure-spmd-mode-instruction-counts.sh` | gate `spmd-mode-instruction-count-harness-self-tests` and SPMD baseline checks |
 | `measure-compile-batch-memory.ps1` | `verify-compile-profile.sh` |
 | `measure-heavy-closure-profile.sh` | `verify-compile-profile.sh` |
@@ -541,9 +541,6 @@ Keep these at the top level while their owning gate references them.
 - `lib-*` files are sourced support code and are not standalone commands.
   `lib-gate.sh` holds the `fail` helper (prefixed by `GATE_FAIL_PREFIX`) and
   the `TYPELISP_BIN`/stage0 compiler resolution most gate scripts share;
-  `lib-c-provenance.sh` owns C benchmark producer records, validation and
-  diagnostics. It is loaded only for benchmarks or their self-tests, keeping
-  the overlaid `self_compile` procedure usable over older checkouts.
   `lib-benchmark.sh` holds the benchmark harnesses' metadata, build and
   Cachegrind helpers and the CI benchmark case manifest reader.
 - `generate-*` scripts refresh reviewed test vectors or other checked inputs.

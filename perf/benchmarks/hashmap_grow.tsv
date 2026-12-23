@@ -1,2 +1,1 @@
 suites	benchmark,instruction-main
-benchmark/c-scalar/hashmap_grow	1967429

@@ -147,7 +147,7 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
+        false
         true
         "primary.exe")]
     [ledger (string.copy (& explained.explanation))]
@@ -173,7 +173,7 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
+        false
         "primary.exe"
         "primary.pdb"
         true)]
@@ -529,7 +529,7 @@
         (& in.libraries)
         (& (process.args-empty))
         (& (mf.none))
-        0
+        false
         true
         "primary.exe")]
     (match explained.result
@@ -617,7 +617,7 @@
             (& libraries)
             (& (process.args-empty))
             (& (mf.none))
-            0
+            false
             true
             "primary.exe")]
         (match explained.result

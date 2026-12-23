@@ -1,8 +1,8 @@
-;; A user module spelled like a generated stdlib vector, with its own
+;; A user module shaped like a generated stdlib vector, with its own
 ;; `with-capacity`, `zeroed` and a counting `push-ref!`: the optimizer's
 ;; zero-fill rewrite trusts lowering's provenance, not the module name, so this
 ;; zero-push loop stays a loop and exits 8 at every opt level.
-(module stdlib.vector.generated.spoof)
+(module vector.generated.spoof)
 
 (define pushes : i64
   0)
