@@ -888,7 +888,9 @@
       ""]
     [(OkIoBytes contents) (byte_buf.to-string contents)]))
 
-(define (selfhost-expand-run [config : SelfhostExpandConfig])
+(define (selfhost-expand-run
+  [config : SelfhostExpandConfig]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (if (string.eq (& config.manifest-path) "")
     (match (io.try-read-file (& config.input-path))
@@ -923,13 +925,14 @@
             (compiler_load.compiler-package-acquire-local-manifests
               (& source-set.manifest-path)
               (& source-set.manifest)))
-          (selfhost-expand-package config source-set))])))
+          (selfhost-expand-package config source-set builder))])))
 
 ;; Check the package as `typelisp check` does, its dependencies built and
 ;; their interfaces open, and inspect the given source of it or its entry.
 (define (selfhost-expand-package
   [config : SelfhostExpandConfig]
-  [source-set : package_source_core.PackageSourceSet])
+  [source-set : package_source_core.PackageSourceSet]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (let
     [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
@@ -960,13 +963,14 @@
         (& source-set.manifest-path)
         (& options.values))
       (return 1))
-    (match (build_run_core.source-tool-build-package-deps-only!
+    (match (build_run_core.source-tool-build-package-deps!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.values.target))
       (package_dep_core.PackageDepContext.NormalContext)
       (& config.compile)
-      (& manifest))
-      [(Ok) unit]
+      (& manifest)
+      (& builder))
+      [(Ok resolved) (set! deps resolved)]
       [(Err failure)
         (match failure
           [(ManifestFailure manifest)
@@ -1045,13 +1049,16 @@
               (selfhost-expand-read (& inspected))
               answer))]))))
 
-(define (selfhost-expand-run-from [start : i64] [count : i64])
+(define (selfhost-expand-run-from
+  [start : i64]
+  [count : i64]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (match (selfhost-expand-config-from start count)
     [(Ok config)
       (compiler_load.compiler-command-session-finish
         (compiler_load.compiler-command-session-enter (& config.paths))
-        (selfhost-expand-run config))]
+        (selfhost-expand-run config builder))]
     [(Err message)
       (events.report-error (& (str_cat.str-cat message "\n")))
       1]))

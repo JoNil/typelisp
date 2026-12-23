@@ -1,0 +1,260 @@
+# A typed operand of a macro from a prebuilt interface (--extra-tli) is checked as
+# one of a macro read from source: these are the `direct` programs of
+# tests/safety/macro_typed_operand, with the same code, message and place. The
+# programs lie outside the directory of the macros' source, so only the
+# interface can supply them. The package case runs the accepted operands with
+# macros from a dependency's interface.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case extra-tli-macro-operands-i64
+file lib/producer.tl
+(import operand_macros)
+
+(define (main) : i64
+  0)
+end-file
+file use/keep.txt
+keep
+end-file
+sh cp "{{root}}/tests/safety/macro_typed_operand/operand_macros.tl" "{{dir}}/lib/"
+step emit
+run compile "{{dir}}/lib/producer.tl" --emit-tli --target {{host-target}} -o "{{dir}}/macros.tli"
+exit 0
+stderr empty
+step dropped
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_dropped_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_dropped_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got bool
+stderr contains direct_i64_dropped_reject.tl:5:17
+step duplicated
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_duplicated_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_duplicated_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got bool
+stderr contains direct_i64_duplicated_reject.tl:5:16
+step retyped
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_retyped_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_retyped_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got i32
+stderr contains direct_i64_retyped_reject.tl:5:19
+step lambda
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_lambda_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_lambda_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got i32
+stderr contains direct_i64_lambda_reject.tl:5:19
+step binder-same-type
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_binder_same_type_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_binder_same_type_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got bool
+stderr contains direct_i64_binder_same_type_reject.tl:7:28
+step binder-other-type
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_binder_other_type_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_binder_other_type_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got bool
+stderr contains direct_i64_binder_other_type_reject.tl:7:37
+step hidden-binder
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_hidden_binder_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_hidden_binder_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected i64, got bool
+stderr contains direct_i64_hidden_binder_reject.tl:7:19
+step unsafe
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_unsafe_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_unsafe_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0209]: typecheck: macro operand typecheck failed: typecheck: raw-operand requires unsafe context
+stderr contains direct_i64_unsafe_reject.tl:9:19
+step opaque
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_opaque_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_opaque_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of operand_macros/Vault with an opaque field outside its module family
+stderr contains direct_i64_opaque_reject.tl:7:18
+step own-name
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_i64_own_name_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_i64_own_name_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name own-i64-value
+stderr contains direct_i64_own_name_reject.tl:5:17
+
+case extra-tli-macro-operands-string
+file lib/producer.tl
+(import operand_macros)
+
+(define (main) : i64
+  0)
+end-file
+file use/keep.txt
+keep
+end-file
+sh cp "{{root}}/tests/safety/macro_typed_operand/operand_macros.tl" "{{dir}}/lib/"
+step emit
+run compile "{{dir}}/lib/producer.tl" --emit-tli --target {{host-target}} -o "{{dir}}/macros.tli"
+exit 0
+stderr empty
+step dropped
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_dropped_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_dropped_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i32
+stderr contains direct_string_dropped_reject.tl:5:20
+step duplicated
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_duplicated_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_duplicated_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i32
+stderr contains direct_string_duplicated_reject.tl:5:19
+step retyped
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_retyped_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_retyped_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i64
+stderr contains direct_string_retyped_reject.tl:5:22
+step lambda
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_lambda_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_lambda_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i64
+stderr contains direct_string_lambda_reject.tl:5:22
+step binder-same-type
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_binder_same_type_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_binder_same_type_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i64
+stderr contains direct_string_binder_same_type_reject.tl:7:40
+step binder-other-type
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_binder_other_type_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_binder_other_type_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i64
+stderr contains direct_string_binder_other_type_reject.tl:7:33
+step hidden-binder
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_hidden_binder_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_hidden_binder_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected String, got i64
+stderr contains direct_string_hidden_binder_reject.tl:7:22
+step unsafe
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_unsafe_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_unsafe_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0209]: typecheck: macro operand typecheck failed: typecheck: raw-operand requires unsafe context
+stderr contains direct_string_unsafe_reject.tl:9:22
+step opaque
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_opaque_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_opaque_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of operand_macros/Vault with an opaque field outside its module family
+stderr contains direct_string_opaque_reject.tl:7:21
+step own-name
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_string_own_name_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_string_own_name_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name own-string-value
+stderr contains direct_string_own_name_reject.tl:5:20
+
+case extra-tli-macro-operands-unit
+file lib/producer.tl
+(import operand_macros)
+
+(define (main) : i64
+  0)
+end-file
+file use/keep.txt
+keep
+end-file
+sh cp "{{root}}/tests/safety/macro_typed_operand/operand_macros.tl" "{{dir}}/lib/"
+step emit
+run compile "{{dir}}/lib/producer.tl" --emit-tli --target {{host-target}} -o "{{dir}}/macros.tli"
+exit 0
+stderr empty
+step dropped
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_dropped_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_dropped_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i32
+stderr contains direct_unit_dropped_reject.tl:5:18
+step duplicated
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_duplicated_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_duplicated_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i32
+stderr contains direct_unit_duplicated_reject.tl:5:17
+step retyped
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_retyped_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_retyped_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i64
+stderr contains direct_unit_retyped_reject.tl:5:20
+step lambda
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_lambda_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_lambda_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i64
+stderr contains direct_unit_lambda_reject.tl:5:20
+step binder-same-type
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_binder_same_type_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_binder_same_type_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i64
+stderr contains direct_unit_binder_same_type_reject.tl:7:38
+step binder-other-type
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_binder_other_type_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_binder_other_type_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i64
+stderr contains direct_unit_binder_other_type_reject.tl:7:28
+step hidden-binder
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_hidden_binder_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_hidden_binder_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch: expected unit, got i64
+stderr contains direct_unit_hidden_binder_reject.tl:7:20
+step unsafe
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_unsafe_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_unsafe_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0209]: typecheck: macro operand typecheck failed: typecheck: raw-operand requires unsafe context
+stderr contains direct_unit_unsafe_reject.tl:9:20
+step opaque
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_opaque_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_opaque_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0221]: typecheck: cannot access a private field of operand_macros/Vault with an opaque field outside its module family
+stderr contains direct_unit_opaque_reject.tl:7:19
+step own-name
+sh cp "{{root}}/tests/safety/macro_typed_operand/direct_unit_own_name_reject.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/direct_unit_own_name_reject.tl" --extra-tli "{{dir}}/macros.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name own-unit-value
+stderr contains direct_unit_own_name_reject.tl:5:18
+
+case extra-tli-macro-operands-ok
+file ops/typelisp.pkg
+(package (name "ops") (version "1") (kind lib))
+end-file
+file ops/src/keep.txt
+keep
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (ops "../ops")))
+end-file
+file app/src/keep.txt
+keep
+end-file
+sh cp "{{root}}/tests/safety/macro_typed_operand/operand_macros.tl" "{{dir}}/ops/src/lib.tl"
+sh cp "{{root}}/tests/safety/macro_typed_operand/operand_log.tl" "{{dir}}/app/src/"
+sh sed -e 's/(import operand_macros as ops)/(import ops.src.lib as ops)/' -e 's/(import operand_log)/(import src.operand_log as operand_log)/' "{{root}}/tests/safety/macro_typed_operand/direct_ok.tl" > "{{dir}}/app/src/main.tl"
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 42
+step interface
+sh test -s "{{dir}}/ops/target/dev/ops.tli"

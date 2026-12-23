@@ -26,4 +26,4 @@ src/compiler_lower.tl	lower-mode-windows-c-abi?	lower	abi	[(]Windows[)]	1	Lower-
 src/compiler_lower.tl	lower-request-mode-abi	lower	abi	[(]Linux[)]|[(]Windows[)]	4	A lowering request maps its target to the lower-mode ABI.
 src/compiler_lower.tl	lower-source-request-cfgs	lower	target-cfg	[(]Linux[)]|[(]Windows[)]	2	A source request enables the cfgs of its ABI.
 src/compiler_lower.tl	lower-c-abi-pair-on-stack!	lower	abi	[(]Linux[)]	2	System V counts its argument registers to place a two-word C struct; Win64 has no such class.
-src/compiler_lower.tl	lower-c-abi-args-as	lower	abi	lower-mode-windows-c-abi[?]	1	System V callers extend every narrow integer argument; Win64 callers extend only variadic ones.
+src/compiler_lower.tl	lower-c-abi-promoted-arg	lower	abi	lower-mode-windows-c-abi[?]	1	System V callers extend every narrow integer argument; Win64 callers extend only variadic ones.

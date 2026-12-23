@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c428-extern-paths	4	all	stage2 extern link search paths	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c428-extern-paths.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that a relative :link-search starts at its source file from every working directory, from source and from a dependency .tli, for both targets.

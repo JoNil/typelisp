@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c428-extern-paths.cases	stage2-c428-extern-paths	@corpus	Extern link search path cases.

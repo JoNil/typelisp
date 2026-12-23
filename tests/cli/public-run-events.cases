@@ -297,7 +297,7 @@ file git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaa
 end-file
 file private-plan.jq
 def origin($name):
-  .kind == "search-path" and .value == "native" and
+  .kind == "search-path" and .value == "git/<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/native" and
   (.declared_by | gsub("\\\\"; "/") |
     startswith("extern `" + $name + "` (") and
     endswith("git/<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl)"));
@@ -311,3 +311,11 @@ exec "{{compiler}}" build git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo
 exit 0
 sh ! grep -F EXTERN_FIXTURE "{{dir}}/events"
 sh cd "{{dir}}" && jq -es -f private-plan.jq events >/dev/null
+if-host linux
+step missing-library
+exec "{{compiler}}" build git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl --link-lib c428_missing -o missing
+exit 1
+stderr contains no libNAME.so or libNAME.a in git/<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/native,
+stderr contains note: search paths: 'git/<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/native' and the linker's defaults
+stderr not-contains EXTERN_FIXTURE
+end-if
