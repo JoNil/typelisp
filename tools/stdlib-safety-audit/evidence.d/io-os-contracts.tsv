@@ -714,6 +714,10 @@ function:stdlib.io/stderr-write	resource-state	-	-
 function:stdlib.io/stderr-write-line	lifetime-ownership	-	-
 function:stdlib.io/stderr-write-line	memory-validity	-	-
 function:stdlib.io/stderr-write-line	resource-state	-	-
+function:stdlib.io/stdin-hold!	abi-callback	-	-
+function:stdlib.io/stdin-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+function:stdlib.io/stdin-hold!	memory-validity	-	-
+function:stdlib.io/stdin-hold!	resource-state	-	-
 function:stdlib.io/stdin-read-bytes	data-race-ordering	-	-
 function:stdlib.io/stdin-read-bytes	memory-validity	-	-
 function:stdlib.io/stdin-read-bytes	resource-state	-	-

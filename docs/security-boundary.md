@@ -2156,6 +2156,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/stderr-write-line` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
+- `function:stdlib.io/stdin-hold!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
 - `function:stdlib.io/stdin-read-bytes` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/stdin-read-line` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.

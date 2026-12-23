@@ -34,6 +34,52 @@ file sticky.tl
         42
         1))))
 end-file
+file waiters.tl
+(import stdlib.atomic)
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.thread)
+(import stdlib.time)
+(import (thread.handle i64) as ti)
+
+(define started : atomic.AtomicI64Buffer
+  (atomic.i64-buffer 1))
+
+;; Count lines until the end of input. Whoever holds the stdin lock blocks in
+;; the read, so the other workers can only sleep in the lock.
+(define (worker) : i64
+  (atomic.atomic-i64-add! (& started) 0 1)
+  (let
+    [lines : i64 0]
+    (while (not (io.stdin-read-eof? (& (io.stdin-read-line))))
+      (set! lines (+ lines 1)))
+    lines))
+
+(define (fan [n : i64]) : i64
+  (if (= n 0)
+    (begin
+      (while (< (atomic.atomic-i64-load (& started) 0) 4)
+        (match (time.sleep-ms 10)
+          [_ unit]))
+      (io.println "started")
+      0)
+    (match (ti.spawn
+      (lambda () : i64
+        (worker)))
+      [(ti.I64SpawnOk h)
+        (let
+          [rest : i64 (fan (- n 1))]
+          (+ rest (ti.join-value-or (ti.join h) -100)))]
+      [(ti.I64SpawnErr _) -100])))
+
+(define (main) : i64
+  (let
+    [lines : i64 (fan 4)]
+    (io.println "lines {}" lines)
+    (if (= lines 6)
+      42
+      1)))
+end-file
 file converse.sh
 # converse.sh OUTPUT SCRIPT COMMAND... - run COMMAND with its stdin on a pipe.
 # SCRIPT lines are `send TEXT` (a printf format), `pause`, or `expect COUNT
@@ -93,6 +139,18 @@ got:three
 got:
 got:last
 end-file
+file waiters.txt
+expect 1 started
+pause
+pause
+pause
+send a\n
+pause
+send b\nc\nd\n
+pause
+send e\nf\n
+pause
+end-file
 file repl.txt
 expect 1 tl>
 send (+ 40 2)\n
@@ -108,6 +166,10 @@ step line-returned-without-more-input
 exec bash "{{dir}}/converse.sh" "{{dir}}/pieces.out" "{{dir}}/pieces.txt" "{{compiler}}" run "{{dir}}/echo.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 sh cd "{{dir}}" && tr -d '\r' < pieces.out | cmp - pieces.expected
+step waiting-readers-all-finish
+exec bash "{{dir}}/converse.sh" "{{dir}}/waiters.out" "{{dir}}/waiters.txt" "{{compiler}}" run "{{dir}}/waiters.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
+sh grep -F 'lines 6' "{{dir}}/waiters.out"
 step end-of-input-is-permanent
 sh printf 'abc\n' > "{{dir}}/grow.txt"
 exec "{{compiler}}" run "{{dir}}/sticky.tl" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/grow.txt" < "{{dir}}/grow.txt"

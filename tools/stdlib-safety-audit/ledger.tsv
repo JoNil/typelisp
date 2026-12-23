@@ -311,11 +311,12 @@ coverage	enum:stdlib.time/TimeError	unreviewed
 coverage	extern:stdlib.checked_size/size-abort	unreviewed
 coverage	extern:stdlib.fs/fs-win-wide-char-to-multi-byte	unreviewed
 coverage	extern:stdlib.io/io-win-are-file-apis-ansi	unreviewed
+coverage	extern:stdlib.io/io-win-create-semaphore	unreviewed
 coverage	extern:stdlib.io/io-win-get-file-attributes-wide	unreviewed
 coverage	extern:stdlib.io/io-win-get-full-path-name	unreviewed
 coverage	extern:stdlib.io/io-win-multi-byte-to-wide-char	unreviewed
-coverage	extern:stdlib.io_core/io-win-acquire-lock	unreviewed
-coverage	extern:stdlib.io_core/io-win-release-lock	unreviewed
+coverage	extern:stdlib.io/io-win-release-semaphore	unreviewed
+coverage	extern:stdlib.io/io-win-wait	unreviewed
 coverage	extern:stdlib.process_harness/close-handle	unreviewed
 coverage	extern:stdlib.process_harness/create-mapping	unreviewed
 coverage	extern:stdlib.process_harness/map-section-view	unreviewed
@@ -4668,6 +4669,10 @@ evidence	function:stdlib.io/stderr-write	resource-state	-	-
 evidence	function:stdlib.io/stderr-write-line	lifetime-ownership	-	-
 evidence	function:stdlib.io/stderr-write-line	memory-validity	-	-
 evidence	function:stdlib.io/stderr-write-line	resource-state	-	-
+evidence	function:stdlib.io/stdin-hold!	abi-callback	-	-
+evidence	function:stdlib.io/stdin-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+evidence	function:stdlib.io/stdin-hold!	memory-validity	-	-
+evidence	function:stdlib.io/stdin-hold!	resource-state	-	-
 evidence	function:stdlib.io/stdin-read-bytes	data-race-ordering	-	-
 evidence	function:stdlib.io/stdin-read-bytes	memory-validity	-	-
 evidence	function:stdlib.io/stdin-read-bytes	resource-state	-	-
@@ -9030,6 +9035,7 @@ proof	function:stdlib.io/read-stdin-line	safe-wrapper	blocked	Nothing buffered m
 proof	function:stdlib.io/set-error-code	safe-wrapper	blocked	Supply a signed error value.	Publish it for the calling thread independently of the current allocation arena.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stderr-write	safe-wrapper	blocked	The borrowed byte view is live throughout the write.	Write to the designated standard stream and exit 134 on nonzero status.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stderr-write-line	safe-wrapper	blocked	The borrowed data must remain valid through the stderr payload write.	After payload completion, write a separate LF to fd 2. Terminating on a later failure cannot undo the payload.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/stdin-hold!	unsafe-public-api	blocked	The lock and semaphore fields are changed only by this function.	Acquire or release exclusive use of the stdin buffer. Linux uses the futex word lock. Windows counts holder and waiters in the lock word, and under contention waits on or posts one counting semaphore that is published by compare-and-swap and never closed. A failed semaphore call panics.	Acquire once, never recursively, and release once on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdin-read-bytes	safe-wrapper	blocked	Supply a nonnegative byte count. The call blocks until that many bytes or the end of input arrive.	Hold the stdin lock for the whole read. Collect only the initialized prefix, from the shared buffer or straight from the host, and pair it with EOF for a short read or, on a zero request, the sticky state. Release the lock before a panic on a host error.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdin-read-line	safe-wrapper	blocked	Nothing buffered means the call blocks until input or its end arrives.	Hold the stdin lock for the whole line. Return an owned copy of the bytes before the newline, paired with EOF only when no newline ended the line. Release the lock before a panic on a host error.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/stdout-write	safe-wrapper	blocked	The borrowed byte view is live throughout the write.	Write to the designated standard stream and exit 134 on nonzero status.	-	JoNil-Botta/typelisp#7468
@@ -9075,7 +9081,7 @@ proof	function:stdlib.io_core/io-file-ptr-addr	unsafe-public-api	blocked	The byt
 proof	function:stdlib.io_core/io-file-states-ptr	unsafe-public-api	blocked	Initialization published the persistent slot-state table address.	Reconstitute the i64 pointer to the slot-state words.	Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-file-table-init!	safe-wrapper	blocked	First use, initialization in progress, or already published tables.	One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-linux-futex	unsafe-public-api	blocked	The word has process-lifetime storage.	Syscall 202 parks on or wakes the word, selected by op. The caller must recheck the atomic word after any wake or interruption.	Retain an aligned process-live word. The low 32 bits must encode the expected state on Linux x86-64.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io_core/io-word-lock!	unsafe-public-api	blocked	Aligned zero-initialized i64 word used only by io-word-lock! and io-word-unlock!.	Acquire the word exclusively. A waiter sleeps in the kernel, on a futex on Linux and an SRW lock on Windows, for as long as the holder keeps it.	Keep the word live for every user, never lock recursively and release on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io_core/io-word-lock!	unsafe-public-api	blocked	Aligned zero-initialized i64 word used only by io-word-lock! and io-word-unlock!, on Linux.	Acquire the word exclusively. A waiter sleeps on the futex for as long as the holder keeps it.	Keep the word live for every user, never lock recursively and release on the same thread, also before a panic.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io_core/io-word-unlock!	unsafe-public-api	blocked	Current thread holds the word from io-word-lock!.	Release the word and wake one parked waiter when there may be any.	Finish every access to the protected state first and release once.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.json/char-code	safe-wrapper	submitted	A char value.	Widen the char to i64 without reading storage.	-	-
 proof	function:stdlib.json/char-code-at	safe-wrapper	blocked	Readable byte at the specified index.	Return the indexed byte as a character code.	-	JoNil-Botta/typelisp#7467

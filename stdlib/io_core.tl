@@ -2,7 +2,7 @@
 ;#
 ;# This module keeps raw handle-table implementation details out of the public
 ;# `stdlib.io` module surface. User programs should import `stdlib.io`. It also
-;# holds the raw blocking lock that `stdlib.io` and `stdlib.env` put on their own
+;# holds the raw Linux futex lock that `stdlib.io` and `stdlib.env` put on their own
 ;# process-wide state. Application code uses `stdlib.sync`.
 (import stdlib.byte_buf)
 
@@ -414,19 +414,6 @@
           (return false))
         true))))
 
-;: Windows slim reader/writer lock. All zero bits are a free lock, and waiters
-;: sleep in the kernel.
-(cfg
-  windows
-  (unsafe
-    (extern (io-win-acquire-lock [word : (MutPtr i64)]) : unit (:symbol "AcquireSRWLockExclusive"))))
-
-;: Release a Windows slim reader/writer lock held by the calling thread.
-(cfg
-  windows
-  (unsafe
-    (extern (io-win-release-lock [word : (MutPtr i64)]) : unit (:symbol "ReleaseSRWLockExclusive"))))
-
 ;: Linux futex on the 32-bit word at `addr`. With `op` 0, block while the word
 ;: still equals `value`; spurious returns are fine, since every caller rechecks
 ;: its condition. With `op` 1, wake up to `value` threads parked on the word.
@@ -437,52 +424,44 @@
     unit))
 
 ;: Acquire the lock in `word`, sleeping in the kernel while another thread holds
-;: it, for however long that is. On Linux the word is 0 when free, 1 when held
-;: and 2 when held with a possible waiter; the values stay below 2^31, so the
-;: futex's 32-bit comparison sees the whole state in the little-endian low half.
+;: it, for however long that is. The word is 0 when free, 1 when held and 2 when
+;: held with a possible waiter; the values stay below 2^31, so the futex's 32-bit
+;: comparison sees the whole state in the little-endian low half.
 ;: Unsafe: `word` must be a zero-initialized, aligned cell that outlives every
 ;: user and that only these two functions access. The lock is not recursive, and
 ;: the caller must release it on the same thread, also before it panics.
 (unsafe
   (define (io-word-lock! [word : (MutPtr i64)]) : unit
-    (cfg
-      windows
-      (unsafe
-        (io-win-acquire-lock word))
-      (let
-        [seen : i64
+    (let
+      [seen : i64
+        (unsafe
+          (atomic-cas! word 0 1))]
+      (while (!= seen 0)
+        ;; Mark the lock contended before parking so the holder knows to wake.
+        (when
+          (or
+            (= seen 2)
+            (!=
+              (unsafe
+                (atomic-cas! word 1 2))
+              0))
           (unsafe
-            (atomic-cas! word 0 1))]
-        (while (!= seen 0)
-          ;; Mark the lock contended before parking so the holder knows to wake.
-          (when
-            (or
-              (= seen 2)
-              (!=
-                (unsafe
-                  (atomic-cas! word 1 2))
-                0))
-            (unsafe
-              (io-linux-futex (cast (ptr->int word) : i64) 0 2)))
-          (set!
-            seen
-            (unsafe
-              (atomic-cas! word 0 2))))))))
+            (io-linux-futex (cast (ptr->int word) : i64) 0 2)))
+        (set!
+          seen
+          (unsafe
+            (atomic-cas! word 0 2)))))))
 
 ;: Release the lock in `word` and wake one parked waiter if there may be any.
 ;: One is enough: a woken waiter takes the lock as contended, so its own release
 ;: wakes the next. Unsafe: the calling thread must hold it from `io-word-lock!`.
 (unsafe
   (define (io-word-unlock! [word : (MutPtr i64)]) : unit
-    (cfg
-      windows
-      (unsafe
-        (io-win-release-lock word))
-      (when
-        (!=
-          (unsafe
-            (atomic-fetch-add! word -1))
-          1)
+    (when
+      (!=
         (unsafe
-          (atomic-store! word 0)
-          (io-linux-futex (cast (ptr->int word) : i64) 1 1))))))
+          (atomic-fetch-add! word -1))
+        1)
+      (unsafe
+        (atomic-store! word 0)
+        (io-linux-futex (cast (ptr->int word) : i64) 1 1)))))

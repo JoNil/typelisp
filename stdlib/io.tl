@@ -3002,8 +3002,10 @@
 ;; Bytes leave the buffer only by copy, and `(:opaque)` keeps other modules out.
 ;: Stdin read-ahead state. All zero is an unused buffer.
 (defstruct StdinBuffer
-  ;; `io_core.io-word-lock!` word. Its holder may block in a read.
+  ;; `stdin-hold!` word: on Windows it counts the holder and the waiters.
   (lock i64 (:opaque))
+  ;; Windows semaphore handle, or 0 until the lock is first contended.
+  (semaphore i64 (:opaque))
   ;; 1 once a read reported end of input. Never cleared. The buffer is empty.
   (eof i64 (:opaque))
   ;; Address of 65536 bytes, a full default Linux pipe, or 0 before first use.
@@ -3014,7 +3016,76 @@
 
 ;: The shared stdin buffer.
 (define stdin-buffer : StdinBuffer
-  (StdinBuffer 0 0 (cast 0 : u64) 0 0))
+  (StdinBuffer 0 0 0 (cast 0 : u64) 0 0))
+
+;: Windows kernel32 semaphore bindings of the stdin lock.
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-create-semaphore
+      [security : i64]
+      [initial : i32]
+      [maximum : i32]
+      [name : i64]) : i64 (:symbol "CreateSemaphoreA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-release-semaphore
+      [handle : i64]
+      [count : i32]
+      [previous : i64]) : i32 (:symbol "ReleaseSemaphore"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-wait [handle : i64] [ms : u32]) : u32 (:symbol "WaitForSingleObject"))))
+
+;: Acquire (`held`) or release the stdin lock, sleeping while another thread
+;: holds it. On Windows the uncontended path is one atomic add. Under contention
+;: a waiter sleeps on a semaphore and the releaser posts it, which makes the
+;: waiter the holder. The semaphore counts, so a post that comes before the
+;: waiter sleeps is kept for it. Either side can need it first: one publishes
+;: its handle, which then lives as long as the process, and the other closes its
+;: own. A failure panics, because going on without the lock would be a data race.
+;: That covers a failed creation: no semaphore call accepts the 0 handle.
+(unsafe
+  (define (stdin-hold! [held : bool]) : unit
+    (unsafe
+      (let
+        [word : (MutPtr i64) (ptr-addr-of stdin-buffer.lock)]
+        (cfg
+          windows
+          (when
+            (if held
+              (> (atomic-fetch-add! word 1) 0)
+              (> (atomic-fetch-add! word -1) 1))
+            (let
+              [cell : (MutPtr i64) (ptr-addr-of stdin-buffer.semaphore)]
+              (when
+                (= (atomic-load cell) 0)
+                (let
+                  [made : i64 (io-win-create-semaphore 0 0 2147483647 0)]
+                  (when
+                    (!= (atomic-cas! cell 0 made) 0)
+                    (let
+                      [_closed : i32 (io-win-close-handle made)]
+                      unit))))
+              (unless
+                (if held
+                  (=
+                    (io-win-wait (atomic-load cell) (cast 4294967295 : u32))
+                    (cast 0 : u32))
+                  (!=
+                    (io-win-release-semaphore
+                      (atomic-load cell)
+                      (cast 1 : i32)
+                      0)
+                    (cast 0 : i32)))
+                (panic "tl: stdin lock failed\n"))))
+          (if held
+            (io_core.io-word-lock! word)
+            (io_core.io-word-unlock! word)))))))
 
 ;; The helpers below require the stdin lock, which every safe reader takes for
 ;; its whole operation: that is what keeps a line whole when threads read
@@ -3088,10 +3159,10 @@
   (let
     [available : i64
       (unsafe
-        (io_core.io-word-lock! (ptr-addr-of stdin-buffer.lock))
+        (stdin-hold! true)
         (let
           [count : i64 (stdin-fill-locked!)]
-          (io_core.io-word-unlock! (ptr-addr-of stdin-buffer.lock))
+          (stdin-hold! false)
           count))]
     (when (< available 0) (panic "tl: stdin failed\n"))
     (= available 0)))
@@ -3107,7 +3178,7 @@
     [status : i64 1]
     [done : bool false]
     (unsafe
-      (io_core.io-word-lock! (ptr-addr-of stdin-buffer.lock))
+      (stdin-hold! true)
       (while (not done)
         (set! status (stdin-fill-locked!))
         (if (<= status 0)
@@ -3129,7 +3200,7 @@
                   newline
                   status)))
             (when done (set! stdin-buffer.start (+ stdin-buffer.start 1))))))
-      (io_core.io-word-unlock! (ptr-addr-of stdin-buffer.lock)))
+      (stdin-hold! false))
     (when (< status 0) (panic "tl: stdin failed\n"))
     (StdinRead out (= status 0))))
 
@@ -3150,7 +3221,7 @@
     [out : byte_buf.ByteBuf (byte_buf.with-capacity count)]
     [status : i64 1]
     (unsafe
-      (io_core.io-word-lock! (ptr-addr-of stdin-buffer.lock))
+      (stdin-hold! true)
       (while (and (> status 0) (< out.len count))
         (let
           [wanted : i64 (- count out.len)]
@@ -3177,7 +3248,7 @@
                     (if (< status wanted)
                       status
                       wanted))))))))
-      (io_core.io-word-unlock! (ptr-addr-of stdin-buffer.lock)))
+      (stdin-hold! false))
     (when (< status 0) (panic "tl: stdin failed\n"))
     (StdinRead out (= status 0))))
 
