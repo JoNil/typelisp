@@ -1,5 +1,5 @@
-;; The item of a macro-built step over an owned array is a `let` owner.
-(import stdlib.comptime)
+;; The item of an owned `for` that a user macro emits is a `let` owner: moving
+;; one part out leaves the other part to clean up.
 
 (define closed : i64
   0)
@@ -17,21 +17,10 @@
   (b Handle (:owned)))
 
 (defmacro (first-item [items : Expr]) : Expr
-  (let
-    [src (comptime.expr-var (comptime.syntax-name-fresh "src"))]
-    [idx (comptime.expr-var (comptime.syntax-name-fresh "idx"))]
-    [item (comptime.expr-var (comptime.syntax-name-fresh "item"))]
-    (comptime.expr-for-owned-state
-      src
-      idx
-      items
-      (comptime.expr-for-owned-step
-        src
-        idx
-        item
-        (comptime.expr-bool true)
-        `(match ,item
-          [(Pair a _) (close-handle a)])))))
+  `(for
+    [item ,items]
+    (match item
+      [(Pair a _) (close-handle a)])))
 
 (define (main) : i64
   (let
