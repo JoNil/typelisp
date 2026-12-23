@@ -2414,7 +2414,7 @@
   ;; The body of the borrowed enum match arm whose payloads are being bound,
   ;; or -1; set only while `lower-bind-match-variant-payloads` runs.
   (deferred-arm-body i64)
-  ;; Whose patterns are being bound (`lower-match-view`): 0 a value's, 1 a
+  ;; Whose patterns are being bound (`lower-view-expr?`): 0 a value's, 1 a
   ;; view's. Cleared in each arm's body.
   (view-match i64)
   ;; Storage ownership evidence for this function (see "Storage ownership
@@ -2882,6 +2882,11 @@
   (:must-use)
   (No)
   (Some LowerExpr)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(defenum ResultLowerBool
+  (:must-use)
+  (Ok bool)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerExpr
@@ -9360,6 +9365,18 @@
 (define (lower-context-expr-push [ctx : tc_core.TcContext] [expr : ast.AstExpr]) : i64
   (ast.ast-node-pool-context-expr-push (tc_core.tc-context-pools ctx) expr))
 
+;; Push EXPR, a rewrite of expression ID that gives the same value: what the
+;; checker said of ID's value holds for the new node (`lower-view?`).
+(define (lower-context-expr-push-rewrite
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [expr : ast.AstExpr]) : i64
+  (let
+    [next : i64 (lower-context-expr-push ctx expr)]
+    [fact : i64 (lower-view-fact ctx id)]
+    [_noted : bool (or (= fact 0) (tc_core.tc-body-view-note! ctx next fact))]
+    next))
+
 (define (lower-spmd-inline-recursive-message) : String
   "lower: recursive SPMD helper call is not supported")
 
@@ -9960,7 +9977,10 @@
               children))]
         (ast.ast-expr-list-push
           (&mut out)
-          (lower-context-expr-push ctx rewritten-head))))
+          (lower-context-expr-push-rewrite
+            ctx
+            (ast.ast-expr-list-get exprs index 0)
+            rewritten-head))))
     (Ok out)))
 
 (define (lower-spmd-inline-let-bindings
@@ -10006,7 +10026,7 @@
               (ast.ast-let-binding-id
                 bind-id
                 maybe-ty
-                (lower-context-expr-push ctx rewritten-init)))
+                (lower-context-expr-push-rewrite ctx init-box rewritten-init)))
             (set!
               cur-subst
               (if children.spliced
@@ -11193,7 +11213,10 @@
                           (lower-context-expr-push ctx (try res))))))]))
             (Ok
               (Match
-                (box (ast.AstMatch.Match (lower-context-expr-push ctx scr) out)))))])]
+                (box
+                  (ast.AstMatch.Match
+                    (lower-context-expr-push-rewrite ctx scrutinee scr)
+                    out)))))])]
     [(Let let-box)
       (match let-box
         [(Let bindings body-box)
@@ -11280,7 +11303,7 @@
             (& (lower-context-expr-get ctx child))
             (& next-expr))
             child
-            (lower-context-expr-push ctx next-expr))]
+            (lower-context-expr-push-rewrite ctx child next-expr))]
         (when (!= next child) (set! changed? true))
         (ast.ast-expr-list-set! (&mut children.ids) index next)))
     (Ok
@@ -14857,8 +14880,9 @@
       (& (__tl-project-field (__tl-box-place d) storage-root-lent))
       r)))
 
-;; Record that a Copy value of type `ty` read out of the storage `value` points
-;; into stays there while other code runs.
+;; Record that a Copy value of type `ty`, or a raw read, which copies whatever
+;; its type (SPEC 5.20), stays in the storage `value` points into while other
+;; code runs.
 (define (lower-state-storage-lend!
   [ctx : tc_core.TcContext]
   [s : LowerState]
@@ -14869,7 +14893,11 @@
       (let
         [root : i64 (lower-state-storage-root s id)]
         (when
-          (and (>= root 0) (lower-type-copyable-borrowed? ctx ty))
+          (and
+            (>= root 0)
+            (or
+              (> (lower-state-storage-raw-view-kind s id) 0)
+              (lower-type-copyable-borrowed? ctx ty)))
           (let
             [d (lower-state-box s)]
             (lower-state-dense-set!
@@ -14878,16 +14906,19 @@
               1))))]
     [_ unit]))
 
-;; Whether moving a value of type `ty` out of `root` must leave the storage
-;; behind: an earlier Copy read still uses it. The operand of a tail call never
-;; asks (`LowerSnapshotMode`): the call ends this activation and its reads.
+;; Whether taking the value of type `ty` in `var-id` over must leave behind the
+;; storage it points into: an earlier Copy read still uses it, or the value is a
+;; raw read, a copy whose source keeps the storage. The operand of a tail call
+;; never asks (`LowerSnapshotMode`): the call ends this activation and its reads.
 (define (lower-storage-lent-move?
   [ctx : tc_core.TcContext]
   [s : LowerState]
-  [root : i64]
+  [var-id : i64]
   [ty : (& ast.AstType)]) : bool
   (and
-    (= (lower-state-storage-lent s root) 1)
+    (or
+      (> (lower-state-storage-raw-view-kind s var-id) 0)
+      (= (lower-state-storage-lent s (lower-state-storage-root s var-id)) 1))
     (not (lower-type-copyable-borrowed? ctx ty))))
 
 (define (lower-state-storage-raw-view-note-kind!
@@ -19598,7 +19629,11 @@
             (>=
               (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
               mark))
-          (lower-scope-result-view? scope s (& val) (& ty) body))
+          (try
+            (lower-view?
+              scope.ctx
+              (ast.ast-expr-list-get body (- body.len 1) -1)
+              (& ty))))
           (Ok (Expr s val ty))
           (lower-copy-inline-aggregate-to-inline scope.ctx s val (& ty)))
         (Ok
@@ -19608,28 +19643,6 @@
                 (Expr s val ty)
                 (lower-snapshot-one-word scope.ctx s (& val) (& ty)))]
             [_ (Expr s val ty)])))]))
-
-;; Whether `value`, the result of `body`, is a view. A raw read never is, even
-;; one whose pointer's type names a lifetime.
-(define (lower-scope-result-view?
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [value : (& value ir.CompilerIrValue)]
-  [ty : (& ty ast.AstType)]
-  [body : (& body ast.AstExprList)]) : bool
-  (and
-    (> body.len 0)
-    (not (tc_core.tc-type-copyable? scope.ctx (deref ty)))
-    (match value
-      [(ir.CompilerIrValue.Var v)
-        (< (lower-state-storage-raw-view-kind state v) 2)]
-      [_ true])
-    (=
-      (lower-match-view
-        scope.ctx
-        scope.type-env
-        (ast.ast-expr-list-get body (- body.len 1) -1))
-      1)))
 
 (define (lower-store-aggregate-bytes
   [c : tc_core.TcContext]
@@ -27471,7 +27484,7 @@
               [root : i64 (lower-state-storage-root state var-id)]
               (and
                 (>= root 0)
-                (not (lower-storage-lent-move? ctx state root ty))
+                (not (lower-storage-lent-move? ctx state var-id ty))
                 ;; A raw view escapes the borrow checker, so another operand
                 ;; may hold a `&mut` path to its storage. Any such path names
                 ;; the root's owner, so a view is stable only if that name is
@@ -31850,7 +31863,10 @@
           (>= root 0)
           (lower-state-raw-address-free? state)
           (not source-written?)
-          (not (lower-storage-lent-move? ctx state root ty))
+          (not
+            (match value
+              [(Var id) (lower-storage-lent-move? ctx state id ty)]
+              [_ false]))
           (or
             (not written?)
             (and
@@ -32405,6 +32421,8 @@
     [item-body-items : ast.AstExprList (ast.ast-expr-list-with-capacity 2)]
     [item-bindings : ast.AstLetBindingList
       (ast.ast-let-binding-list-with-capacity 1)]
+    ;; An element is moved out of the loop's own array.
+    [_owned : bool (tc_core.tc-body-view-note! ctx item-id 2)]
     (ast.ast-expr-list-push (&mut item-body-items) set-index-id)
     (ast.ast-expr-list-push (&mut item-body-items) body-id)
     (ast.ast-let-binding-list-push
@@ -47044,7 +47062,7 @@
       (lower-state-function-state state)]
     [root : i64 (lower-state-storage-root state var-id)]
     (and
-      (lower-moved-storage-adoptable? ctx state init-ty root)
+      (lower-moved-storage-adoptable? ctx state init-ty var-id root)
       (>= source 0)
       (not (tc_core.tc-dotted-place-name-id? ctx type-env source))
       (not (compiler-lower-function-state-name-written? function-state source))
@@ -47062,33 +47080,29 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [ty : (& ast.AstType)]
+  [var-id : i64]
   [root : i64]) : bool
   (and
     (>= root 0)
     (!= (lower-state-storage-root-kind state root) lower-storage-kind-param)
-    (not (lower-storage-lent-move? ctx state root ty))
+    (not (lower-storage-lent-move? ctx state var-id ty))
     (not (lower-type-copyable-borrowed? ctx ty))
     (lower-state-raw-address-free? state)))
 
-;; Whether a `let` or `with` binding `name` holds its initializer's value where
-;; that value already is, whatever its type. Otherwise the binding needs storage
-;; of its own, unless it takes over a moved value's.
+;; Whether a `let` or `with` binding `name` holds its initializer's value, which
+;; is no view (`lower-view?`), where that value already is. Otherwise the binding
+;; needs storage of its own, unless it takes over a moved value's.
 (define (lower-binding-keeps-storage!
   [ctx : tc_core.TcContext]
   [state : LowerState]
   ;; The bindings around the initializer.
   [env : (& sym_i64_env.SymI64Env)]
   [name : i64]
-  [init-id : i64]
   ;; The first variable the initializer could have made.
   [init-mark : i64]
   [var-id : i64]
   [ty : (& ast.AstType)]) : bool
   (or
-    ;; A mutable view is the viewed storage (SPEC: views read through a
-    ;; reference): its writes must land there, so the binding shares that
-    ;; storage and never owns it.
-    (lower-mutable-view-init? ctx init-id)
     ;; An initializer whose value points into fresh storage reserved while
     ;; lowering this very initializer cannot be reached by any other live
     ;; binding, unless the initializer assigned that storage to one from around
@@ -47212,7 +47226,8 @@
     false))
 
 ;; -1 means sharing is unsafe or unproven. Otherwise the result records
-;; whether memory may have been written by the time the expression completes.
+;; whether memory may have been written by the time the expression completes. A
+;; part of the binding that is a view is no read: what takes it keeps the storage.
 (define (lower-alias-scan
   [proof : (& proof LowerAliasProof)]
   [expr-id : i64]
@@ -47265,7 +47280,10 @@
                       (when
                         (lower-alias-place-roots-at? proof place)
                         (return
-                          (if (or in-call? (= written 1))
+                          (if (or
+                            in-call?
+                            (= written 1)
+                            (= (lower-view-fact (deref (& proof.ctx)) cur) 1))
                             -1
                             written)))]
                     ;; An element of the binding is loaded after its index runs.
@@ -47282,7 +47300,10 @@
                               budget
                               child-ids)]
                           (return
-                            (if (or in-call? (!= after 0))
+                            (if (or
+                              in-call?
+                              (!= after 0)
+                              (= (lower-view-fact (deref (& proof.ctx)) cur) 1))
                               -1
                               after))))]
                     [(ast.AstExpr.Set target value)
@@ -47495,136 +47516,65 @@
     [(or (= left 1) (= right 1)) 1]
     [else 0]))
 
-;; Whether the initializer `init-id` reads or copies a mutable view, a view the
-;; checker certified a write goes through (`tc-selected-mutable-view?`): it is
-;; the viewed storage itself. The checker names the expression that reads the
-;; view, so a form that only passes its result on is looked through; its own type
-;; cannot tell when the view's lifetime is an arena, which arena values carry
-;; too. A mutable view never comes out of a join: the checker makes it shared.
-(define (lower-mutable-view-init? [ctx : tc_core.TcContext] [init-id : i64]) : bool
+;; Whether the value of `expr-id`, of type `ty`, is a view: the storage it was
+;; read from (SPEC 3.9), which a binding must share, since a copy would lose
+;; its writes and give its owned parts a second owner. The checker's answer for
+;; the expression (`tc-selected-row-view`) is the only one: no type or form
+;; tells an arena's value from a view of arena storage. Any other move-only
+;; value is its taker's own. That holds for a join because typechecking rejects
+;; one of a view and a value (E0208, tests/safety/view_value_join_*_reject.tl);
+;; accepting it would need an answer per path here.
+(define (lower-view?
+  [ctx : tc_core.TcContext]
+  [expr-id : i64]
+  [ty : (& ty ast.AstType)]) : ResultLowerBool
+  (if (lower-type-copyable-borrowed? ctx ty)
+    (Ok false)
+    (lower-view-expr? ctx expr-id)))
+
+;; `lower-view?` of an expression whose type is not at hand.
+(define (lower-view-expr? [ctx : tc_core.TcContext] [expr-id : i64]) : ResultLowerBool
   (let
-    [id : i64 init-id]
+    [fact : i64 (lower-view-fact ctx expr-id)]
+    (if (and
+      (= fact 0)
+      (tc_core.tc-job-state-verify-ir? (tc_core.tc-context-job-state ctx)))
+      (Err
+        (lower-err-at-id
+          (& ctx)
+          expr-id
+          (str_cat.str-cat
+            "lower: no certified body says whether this "
+            (ast.ast-expr-kind-name
+              (&
+                (ast.ast-expr-segment-bases-get-unspanned
+                  (tc_core.tc-context-expr-bases ctx)
+                  expr-id)))
+            " of module `"
+            (tc_core.tc-context-module ctx)
+            "` is a view")))
+      (Ok (= fact 1)))))
+
+;; The checker's answer for `expr-id` (`tc-body-view-fact`), which it notes
+;; under what a span, an expansion or an annotation wraps.
+(define (lower-view-fact [ctx : tc_core.TcContext] [expr-id : i64]) : i64
+  (let
+    [id : i64 expr-id]
     (while (>= id 0)
-      (when (tc_core.tc-selected-mutable-view? ctx id) (return true))
-      (set! id (lower-passed-on-result ctx id)))
-    false))
-
-;; The expression whose value `expr-id` gives as its own, or -1.
-(define (lower-passed-on-result [ctx : tc_core.TcContext] [expr-id : i64]) : i64
-  (let
-    [spanned : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
-    (if (>= spanned 0)
-      spanned
-      (match (tc_core.tc-context-expr-get ctx expr-id)
-        [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
-        [(ast.AstExpr.Let let-box)
-          (match (__tl-box-place let-box)
-            [(ast.AstLet.Let _ body) body])]
-        [(or (ast.AstExpr.Begin body) (ast.AstExpr.Unsafe body)
-             (ast.AstExpr.WithRegion _ body) (ast.AstExpr.InArena _ body))
-          (ast.ast-expr-list-get (& body) (- body.len 1) -1)]
-        [(ast.AstExpr.WithResource payload)
-          (match (__tl-box-place payload)
-            [(ast.AstWithResource.WithResource _ body)
-              (ast.ast-expr-list-get (& body) (- body.len 1) -1)])]
-        [_ -1]))))
-
-;; Whose patterns a match on `scrutinee-id` binds: 1 a view's, a move-only
-;; value read through a reference (an enum, struct, tuple or element) and
-;; matched in place, as typing matches a referent's part
-;; (`tc-selected-referent-scrutinee`): a mutable view
-;; (`lower-mutable-view-init?`), or a view by the scrutinee's checked type
-;; whatever its form (`lower-view-binder-type?`); 0 a value's.
-(define (lower-match-view
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [scrutinee-id : i64]) : i64
-  (cond
-    [(lower-mutable-view-init? ctx scrutinee-id) 1]
-    ;; A call's or literal's value is a fresh temporary: binding its parts in
-    ;; place or as copies is the same storage, so it is not typed again.
-    [(match (ast.ast-expr-segment-bases-get-unspanned
-        (tc_core.tc-context-expr-bases ctx)
-        scrutinee-id)
-        [(or (ast.AstExpr.Call _ _) (ast.AstExpr.Literal _)
-             (ast.AstExpr.Borrow _ _ _) (ast.AstExpr.Unary _ _)
-             (ast.AstExpr.Binary _ _ _) (ast.AstExpr.Cast _ _)
-             (ast.AstExpr.PtrNullCheck _) (ast.AstExpr.PtrToInt _)
-             (ast.AstExpr.IntToPtr _ _))
-          true]
-        [_ false])
-      0]
-    [(let
-        [unspanned : ast.AstExpr
-          (ast.ast-expr-segment-bases-get-unspanned
-            (tc_core.tc-context-expr-bases ctx)
-            scrutinee-id)]
-        (match (& unspanned)
-          [(ast.AstExpr.Var name)
-            (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-              false
-              (match (tc_core.tc-lookup-id type-env name)
-                [(Ok ty)
-                  (return
-                    (if (lower-view-binder-type?
-                      ctx
-                      type-env
-                      (& (tc_core.tc-selected-strip-arena-tags ctx type-env ty)))
-                      1
-                      0))]
-                [(Err _) false]))]
-          [_ false]))
-      0]
-    [(let
-        [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-        (match (tc_core.tc-checked-expr-type-fact
-          ctx
-          (lower-checked-type-key-id ctx scrutinee-id)
-          (& no-expected)
-          false)
-          [(Hit ty)
-            (return
-              (if (lower-view-binder-type?
-                ctx
-                type-env
-                (& (tc_core.tc-selected-strip-arena-tags ctx type-env ty)))
-                1
-                0))]
-          [(Miss) false]))
-      0]
-    [(match (lower-query-with-visible-lifetimes
-        type-env
-        (tc_core.tc-expr
-          ctx
-          type-env
-          (& (lower-context-expr-get ctx scrutinee-id))))
-        [(Ok ty)
-          (lower-view-binder-type?
-            ctx
-            type-env
-            (& (tc_core.tc-selected-strip-arena-tags ctx type-env ty)))]
-        [(Err _) false])
-      1]
-    [else 0]))
-
-;; Whether a binder of type `ty` is a view: a move-only value read through a
-;; reference (`tc-selected-view-binder-type?`, not an arena value). The checker
-;; reads it as a reborrow of the referent and gives a borrow of it the
-;; reference's lifetime (SPEC 3.9), so it is the viewed storage, never a copy.
-;; A copyable value read through a reference is a copy the binder owns.
-(define (lower-view-binder-type?
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Region region inner)
-      (and
-        (not (tc_core.tc-selected-arena-region? type-env region))
-        (not
-          (tc_core.tc-type-copyable?
-            ctx
-            (tc_core.tc-context-type-get ctx inner))))]
-    [_ false]))
+      (match (tc_core.tc-body-view-fact ctx id)
+        [0 unit]
+        [fact (return fact)])
+      (set!
+        id
+        (let
+          [spanned : i64 (lower-context-span-wrapper-inner (& ctx) id)]
+          (if (>= spanned 0)
+            spanned
+            (match (tc_core.tc-context-expr-get ctx id)
+              [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
+              [(ast.AstExpr.Ann inner _) inner]
+              [_ -1])))))
+    0))
 
 (define (lower-let-init
   [ctx : tc_core.TcContext]
@@ -47720,6 +47670,12 @@
             [(No) (lower-expr-id expr-scope state init-id)])))]
     (match lowered
       [(LowerExpr.Expr init-state init-value init-ty)
+        (when
+          (and
+            (lower-inline-aggregate-abi-copy-needed? ctx (& init-ty))
+            (try (lower-view? ctx init-id (& init-ty))))
+          (return
+            (ResultLowerExpr.Ok (LowerExpr.Expr init-state init-value init-ty))))
         ;; A value in storage the binding may keep stays there; any other
         ;; may name live storage and is copied.
         (match (& init-value)
@@ -47730,7 +47686,6 @@
                   init-state
                   (& env)
                   name
-                  init-id
                   init-mark
                   id
                   (& init-ty))
@@ -47754,18 +47709,14 @@
                   (LowerExpr.Expr init-state init-value init-ty))]
               ;; Storage nothing writes while the binding can still
               ;; read it is shared, not copied (`lower-let-scope-alias-safe?`).
-              [(or
-                  (lower-let-scope-alias-safe?
-                    ctx
-                    (lower-state-function-state init-state)
-                    type-env
-                    scope
-                    scope-index
-                    body-id
-                    name)
-                  (match source
-                    [(Ok ty) (lower-view-binder-type? ctx type-env ty)]
-                    [(Err _) false]))
+              [(lower-let-scope-alias-safe?
+                  ctx
+                  (lower-state-function-state init-state)
+                  type-env
+                  scope
+                  scope-index
+                  body-id
+                  name)
                 (ResultLowerExpr.Ok
                   (LowerExpr.Expr init-state init-value init-ty))]
               [else
@@ -48192,6 +48143,11 @@
     [init-mark : i64 (lower-state-next-var state)]
     (match (try (lower-expr-expected-id scope state init-id ty init-id))
       [(Expr init-state value init-ty)
+        (when
+          (and
+            (lower-inline-aggregate-abi-copy-needed? scope.ctx (& init-ty))
+            (try (lower-view? scope.ctx init-id (& init-ty))))
+          (return (Ok (Expr init-state value init-ty))))
         (if (match (& value)
           [(Var id)
             (or
@@ -48200,7 +48156,6 @@
                 init-state
                 (& scope.env)
                 name
-                init-id
                 init-mark
                 id
                 (& init-ty))
@@ -48213,6 +48168,7 @@
                     scope.ctx
                     init-state
                     (& init-ty)
+                    id
                     root)
                   (not
                     (lower-resource-scope-writes?
@@ -67722,8 +67678,9 @@
               (let
                 [result : i64
                   (if changed
-                    (lower-context-expr-push
+                    (lower-context-expr-push-rewrite
                       ctx
+                      id
                       (ast.ast-expr-with-child-ids-from
                         (lower-context-expr-get ctx id)
                         children
@@ -69386,13 +69343,11 @@
     [scrutinee : ast.AstExpr
       (tc_core.tc-context-expr-get scope.ctx scrutinee-id)]
     ;; A view's patterns bind the viewed storage
-    ;; (`lower-bind-owned-pattern-name`); a borrowed scrutinee is not one.
+    ;; (`lower-bind-owned-pattern-name`).
     [view : i64
-      (match (ast.ast-expr-segment-bases-get-unspanned
-        (tc_core.tc-context-expr-bases scope.ctx)
-        scrutinee-id)
-        [(ast.AstExpr.Borrow _ _ _) 0]
-        [_ (lower-match-view scope.ctx scope.type-env scrutinee-id)])]
+      (if (try (lower-view-expr? scope.ctx scrutinee-id))
+        1
+        0)]
     (match (lower-borrowed-enum-match-scrutinee
       scope.ctx
       scope.type-env
@@ -69579,7 +69534,7 @@
             "lower: pattern binding copy did not materialize a variable"))])
     (if (or
       ;; A view's move-only binding is a view too, the viewed storage; a
-      ;; copyable one is a copy (SPEC 3.9, `lower-view-binder-type?`).
+      ;; copyable one is a copy (SPEC 3.9, `lower-view?`).
       (and
         (= (lower-state-view-match state) 1)
         (not (lower-type-copyable-borrowed? scope.ctx (& ty))))
@@ -70785,7 +70740,7 @@
   [scrut-ty : (& ast.AstType)]
   [source-arms : ast.AstMatchArmList]
   [cont : LowerMatchCont]
-  ;; Whose patterns these are (`lower-match-view`).
+  ;; Whose patterns these are (`lower-state-view-match`).
   [view : i64]) : ResultLowerExpr
   (let
     [arms : ast.AstMatchArmList
@@ -75036,7 +74991,9 @@
                 arms
                 (deref ret-ty)
                 sret-var
-                (lower-match-view scope.ctx scope.type-env scrutinee-box)))])]
+                (if (try (lower-view-expr? scope.ctx scrutinee-box))
+                  1
+                  0)))])]
       [_
         (if (>= origin-id 0)
           (let
@@ -77715,13 +77672,11 @@
         (match (lower-enum-cleanup-arms lower-state pools pass.ctx variants)
           [(Ok arms)
             (let
+              [value-id : i64
+                (ast.ast-node-pool-context-expr-push pools (Var value-name-id))]
+              [_owned : bool (tc_core.tc-body-view-note! pass.ctx value-id 2)]
               [match-id : i64
-                (ast.ast-expr-match-with-pools
-                  pools
-                  (ast.ast-node-pool-context-expr-push
-                    pools
-                    (Var value-name-id))
-                  arms)]
+                (ast.ast-expr-match-with-pools pools value-id arms)]
               (lower-function-escaping-with-context
                 pass
                 type-cache
