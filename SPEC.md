@@ -10391,6 +10391,28 @@ including append and exclusive creation. Windows captures the failed host
 operation's `GetLastError` before cleanup. Common errors use the stdlib
 status mapping, and synchronous reads still treat a broken pipe as EOF.
 
+**Standard input.** `stdin-read-line`, `stdin-read-bytes`, their
+`read-stdin-line` / `read-stdin-bytes` forms and `stdin-at-eof?` share one
+process-wide, locked buffer:
+
+- Each call is atomic with respect to other threads: no line or byte range is
+  split between readers. A thread waits while another is blocked in a read.
+- A refill is one host read and takes whatever is available. A complete line is
+  returned as soon as it has arrived. `stdin-read-bytes` waits for all `count`
+  bytes or the end of input.
+- `stdin-at-eof?` is true exactly when no byte is left, so it is already true
+  after the last line, terminated or not. With nothing buffered it reads ahead
+  and can block; an interactive program prints its prompt first.
+- `stdin-read-eof?` never blocks. It reports whether that read ran into the end
+  of input: true for an unterminated last line, a short byte read or a read at
+  the end, and false for a line that had its newline. A zero-length read reports
+  whether the end has been seen.
+- End of input is permanent for the process, also on a terminal or a file that
+  grows later. A host read error panics; an interrupted read is retried.
+- Reading ahead takes bytes from the descriptor before the program asks for
+  them. A child process that inherits stdin, or code that reads descriptor 0
+  directly, misses the bytes already buffered. Pass such input on explicitly.
+
 ### 6.5 Task threading and structural thread safety
 
 This section specifies the safe task-threading model for the stdlib surface.

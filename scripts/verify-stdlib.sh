@@ -441,6 +441,7 @@ stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precisio
 stdlib/tests/format_negative_dynamic_width.tl|134|-|literal:format: dynamic width argument must be nonnegative|-
 stdlib/tests/io_stdio_lines.tl|42|printf:stdout-line\n|printf:stderr-line\n|printf:alpha\n\nomega
 stdlib/tests/io_stdio_bytes.tl|42|-|-|literal:abcdef
+stdlib/tests/io_stdio_buffer.tl|42|-|-|-
 stdlib/tests/process_api.tl|42|-|-|-
 stdlib/tests/process_runtime.tl|42|-|-
 stdlib/tests/process_argv.tl|42|-|-|-
