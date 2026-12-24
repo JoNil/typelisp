@@ -492,14 +492,27 @@ fi
 assert_empty "$WORKDIR/run-link-fnptr.stdout"
 assert_empty "$WORKDIR/run-link-fnptr.stderr"
 
+# The link options of a bare extern, and of an unsafe one with and without
+# `(:safe)`.
+for LINK_METADATA_FORM in bare unsafe safe; do
+LINK_METADATA_EXTERN="extern (ffi_add7 [x : i64]) : i64 (:link-search \"$LINK_SEARCH_METADATA\") (:link-lib \"ffi_add7\")"
+LINK_METADATA_CALL="(linkmeta.ffi_add7 35)"
+case "$LINK_METADATA_FORM" in
+    bare) LINK_METADATA_EXTERN="($LINK_METADATA_EXTERN)" ;;
+    unsafe)
+        LINK_METADATA_EXTERN="(unsafe ($LINK_METADATA_EXTERN))"
+        LINK_METADATA_CALL="(unsafe $LINK_METADATA_CALL)"
+        ;;
+    safe) LINK_METADATA_EXTERN="(unsafe ($LINK_METADATA_EXTERN (:safe)))" ;;
+esac
 LINK_METADATA_SRC="$WORKDIR/link-metadata-main.tl"
 LINK_METADATA_MODULE="$WORKDIR/link-metadata-module.tl"
 cat > "$LINK_METADATA_MODULE" <<EOF
-(extern (ffi_add7 [x : i64]) : i64 (:link-search "$LINK_SEARCH_METADATA") (:link-lib "ffi_add7"))
+$LINK_METADATA_EXTERN
 EOF
-cat > "$LINK_METADATA_SRC" <<'EOF'
+cat > "$LINK_METADATA_SRC" <<EOF
 (import link-metadata-module as linkmeta)
-(define (main) : i64 (linkmeta.ffi_add7 35))
+(define (main) : i64 $LINK_METADATA_CALL)
 EOF
 LINK_METADATA_BIN="$WORKDIR/link-metadata-main.exe"
 LINK_METADATA_BIN_DISPLAY=$LINK_METADATA_BIN
@@ -507,7 +520,7 @@ if command -v cygpath >/dev/null 2>&1; then
     LINK_METADATA_BIN_DISPLAY=$(cygpath -m "$LINK_METADATA_BIN")
 fi
 
-echo "[windows-native-link] build --direct extern link metadata"
+echo "[windows-native-link] build --direct extern link metadata ($LINK_METADATA_FORM)"
 if ! "$COMPILER" build \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 -o "$LINK_METADATA_BIN" \
     --link-arg -NOLOGO \
@@ -533,7 +546,7 @@ fi
 assert_empty "$WORKDIR/built-link-metadata.stdout"
 assert_empty "$WORKDIR/built-link-metadata.stderr"
 
-echo "[windows-native-link] run --direct extern link metadata"
+echo "[windows-native-link] run --direct extern link metadata ($LINK_METADATA_FORM)"
 set +e
 "$COMPILER" run \
     --direct "$LINK_METADATA_SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
@@ -548,6 +561,7 @@ if [ "$run_link_metadata_status" -ne 42 ]; then
 fi
 assert_empty "$WORKDIR/run-link-metadata.stdout"
 assert_empty "$WORKDIR/run-link-metadata.stderr"
+done
 
 PUBLIC_LINK_BIN="$WORKDIR/public-link-main.exe"
 PUBLIC_LINK_BIN_DISPLAY=$PUBLIC_LINK_BIN

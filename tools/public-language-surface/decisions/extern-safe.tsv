@@ -1,0 +1,8 @@
+id	surface::safe
+rationale	A foreign declaration is unsafe to use unless its author has checked its contract for every argument. The marker records that check on the declaration, so safe code can call the function without a wrapper and a reader can find every such promise. An ordinary function, typed Lisp macro, or comptime generation cannot change whether calling an extern needs unsafe.
+diagnostic	tests/cli/public-extern-safe.cases
+parser	src/compiler_parse_core_tests.tl
+typechecker	tests/cli/public-extern-safe.cases
+formatter	tests/cli/public-extern-safe.cases
+docs	SPEC.md
+lsp	tests/public-tools/lsp/surface-metadata.spec.json

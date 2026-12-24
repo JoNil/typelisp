@@ -18269,18 +18269,16 @@
     [(<= size 8) 1]
     [else (/ (+ size 7) 8)]))
 
+;; One var per word and one `Alloc`, of the last: `compiler-ir-object-words`.
 (define (lower-reserve-inline-slot-vars
   [state : LowerState]
   [slots : i64]
   [ty : (& ast.AstType)]) : LowerInlineStorage
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
-      (let
-        [next-state : LowerState
-          (lower-state-emit allocated (Alloc var-id (deref ty)))]
-        (if (<= slots 1)
-          (Storage next-state var-id)
-          (lower-reserve-inline-slot-vars next-state (- slots 1) ty)))]))
+      (if (<= slots 1)
+        (Storage (lower-state-emit allocated (Alloc var-id (deref ty))) var-id)
+        (lower-reserve-inline-slot-vars allocated (- slots 1) ty))]))
 
 (define (lower-reserve-inline-words
   [state : LowerState]
@@ -18299,7 +18297,7 @@
             (deref ty))])]))
 
 ;; The native frame rounds up to 16 bytes in signed i64 arithmetic. Check
-;; the object's necessary minimum before emitting an Alloc for each word.
+;; the object's necessary minimum before reserving a var for each word.
 (define (lower-reserve-inline-storage
   [state : LowerState]
   [size : i64]
@@ -76361,6 +76359,14 @@
             [(Ok value)
               (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
             [(Err message) (Err message)]))]
+      ;; `tc-global-initializer-static?` accepts the same one-form `unsafe`.
+      [(Unsafe items)
+        (if (= items.len 1)
+          (let
+            [inner : ast.AstExpr
+              (lower-context-expr-get ctx (ast.ast-expr-list-get items 0 0))]
+            (lower-global-value-ref ctx mode names (& inner) ty))
+          (Err (lower-err "lower: global initializer reads a value at startup")))]
       [(Literal lit)
         (Ok
           (lower-literal-value-with-type

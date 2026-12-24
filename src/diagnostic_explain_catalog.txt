@@ -238,7 +238,8 @@ E0209: unsafe context required
 
 Description:
     A raw pointer, syscall, arena-control, or other unchecked operation was
-    requested outside an `unsafe` form.
+    requested outside an `unsafe` form. Every use of an `(unsafe (extern ...))`
+    declaration is one, unless the extern function is marked `(:safe)`.
 
 Minimal failing example:
     (define (read [pointer : (Ptr i64)]) : i64
@@ -482,11 +483,12 @@ See also:
 E0219: unsafe callable effect erasure
 
 Description:
-    A function or extern declared unsafe was used as a plain function value.
-    The ordinary function-pointer type cannot retain its required unsafe-call
-    effect, so storing, passing, returning, branching over, or capturing the
-    value would allow a later safe call. A defdispatch variant is the same: calls
-    through the dispatch are ordinary safe calls.
+    A function defined unsafe was used as a plain function value. The ordinary
+    function-pointer type cannot retain its required unsafe-call effect, so
+    storing, passing, returning, branching over, or capturing the value would
+    allow a later safe call. A defdispatch variant is the same: calls through the
+    dispatch are ordinary safe calls. An unsafe extern may be a function value
+    inside `unsafe`, but not a defdispatch variant.
 
 Minimal failing example:
     (unsafe (define (danger [value : i64]) : i64 value))

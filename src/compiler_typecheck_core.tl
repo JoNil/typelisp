@@ -45246,15 +45246,42 @@
     (tc-semantic-observe-reference! ctx env lookup-id true)
     (Ok ty)))
 
+;; Whether the value environment key KEY names a foreign declaration. An unsafe
+;; `define` loaded from a `.tli` is an extern with the TypeLisp ABI.
+(define (tc-foreign-value-key? [ctx : TcContext] [key : i64]) : bool
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-id-or
+        symbols
+        key
+        (csym.compiler-symbols-missing-handle))]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-extern))
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        symbols
+        (csym.compiler-symbol-handle-index handle))
+        [(Extern _ _ _ metadata _)
+          (match metadata
+            [(Metadata (TypeLisp) _ _ _ _) false]
+            [_ true])]
+        [_ false]))))
+
+;; A use of the unsafe declaration NAME, whose value environment key is KEY.
+;; Only a foreign one may be a value: an unsafe `define` must be called.
 (define (tc-unsafe-callable-use
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : String]
+  [key : i64]
   [ty : ast.AstType]
   [direct-call-target : bool]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env name))]
-    (if direct-call-target
+    (if (or direct-call-target (tc-foreign-value-key? ctx key))
       (Ok ty)
       (Err
         (str_cat.str-cat
@@ -45292,6 +45319,7 @@
                 (ci.intern-str name-id)
                 name-id
                 lookup-name)
+              lookup-id
               ty
               direct-call-target)
             (Ok ty))]
@@ -45418,7 +45446,13 @@
           [(Ok ty unsafe)
             (tc-semantic-observe-reference! ctx env selected-key true)
             (if unsafe
-              (tc-unsafe-callable-use ctx env name ty direct-call-target)
+              (tc-unsafe-callable-use
+                ctx
+                env
+                name
+                selected-key
+                ty
+                direct-call-target)
               (Ok ty))]
           [(Err message) (Err message)])))))
 
@@ -100036,6 +100070,7 @@
                         ctx
                         env
                         (ci.intern-str global-id)
+                        global-id
                         ty
                         direct-call-target)]
                     [(ResultTcType.Err message) (ResultTcType.Err message)])
@@ -100057,6 +100092,7 @@
                         ctx
                         env
                         global-name
+                        global-id
                         ty
                         direct-call-target)]
                     [(ResultTcType.Err message) (ResultTcType.Err message)])
@@ -100208,6 +100244,7 @@
                     (tc-context-structural-session ctx)
                     lookup-id)
                   (tc-source-lookup-display-name ctx "" name lookup-name))
+                lookup-id
                 ty
                 direct-call-target)
                 [(ResultTcType.Ok unsafe-ty)
@@ -100568,6 +100605,19 @@
             [(TcMaybeString.Some foreign) (TcSelectedResult.Err foreign sink)]
             [(TcMaybeString.No) (TcSelectedResult.Err message sink)]))]
       [(ResultTcBinding.Ok var-ty _ origin)
+        ;; Unsafe extern data is written, as it is read, only in `unsafe`.
+        (when
+          (match (& origin)
+            [(TcBindingOrigin.Unrepresented)
+              (=
+                (csym.compiler-symbol-handle-kind
+                  (tc-selected-value-symbol-handle ctx name))
+                (csym.compiler-symbol-kind-extern))]
+            [_ false])
+          (match (tc-var-binding-lookup-mode ctx env name true)
+            [(ResultTcBinding.Err message)
+              (return (TcSelectedResult.Err message sink))]
+            [_ unit]))
         (if (and
           (match (& var-ty)
             [(ast.AstType.Func _ _) true]
@@ -108449,6 +108499,13 @@
     [(or (Literal _) (BinaryData _) (SpmdProgramIndex) (SpmdProgramCount)) true]
     [(Var name)
       (tc-global-function-symbol? ctx (tc-global-effect-handle ctx Nil name))]
+    [(Unsafe items)
+      (and
+        (= items.len 1)
+        (tc-global-initializer-static?
+          ctx
+          ty
+          (ast.ast-expr-list-get (& items) 0 0)))]
     [(Array values)
       (match (tc-resolve-type ctx ty)
         [(Array elem-id count)
