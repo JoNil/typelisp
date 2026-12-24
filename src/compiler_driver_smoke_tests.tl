@@ -490,7 +490,6 @@
   (let
     [roots : svec.Vec (svec.new)]
     (svec.push-ref! (&mut roots) "stdlib")
-    (svec.push-ref! (&mut roots) "../stdlib")
     roots))
 
 (define (compiler-driver-pic-smoke-contains?

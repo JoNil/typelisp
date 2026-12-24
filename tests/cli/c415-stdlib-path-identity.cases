@@ -983,13 +983,14 @@ step root-first-cli-abs-source-warm
 run run --manifest-path "{{dir}}/root-first/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --stdlib-root ../dep/vendor/sub --opt-level {{opt}}
 exit 14
 
-# A library inside another library whose directory is a root.
+# A library inside another library whose directory is a root. The library's own
+# source directory, a root too, supplies the module to both.
 case c415-identity-two-suffixes-nested
 file big/typelisp.pkg
 (package (name "big") (version "1") (kind lib))
 end-file
 file big/src/lib.tl
-(import stdlib.dep.src.foo as s) (define (answer) : i64 (s.seven))
+(import stdlib.foo as s) (define (answer) : i64 (s.seven))
 end-file
 file big/dep/typelisp.pkg
 (package (name "dep") (version "1") (kind lib))
@@ -1035,6 +1036,45 @@ exit 21
 step app-abs-source-warm
 run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
 exit 21
+
+# The outer root does not supply a file of the inner library, which has a
+# manifest of its own (#12744).
+case c415-identity-two-suffixes-nested-rejected
+opt 0
+file big/typelisp.pkg
+(package (name "big") (version "1") (kind lib))
+end-file
+file big/src/lib.tl
+(import stdlib.dep.src.foo as s) (define (answer) : i64 (s.seven))
+end-file
+file big/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind lib))
+end-file
+file big/dep/src/foo.tl
+(define (seven) : i64 7)
+end-file
+file big/dep/src/lib.tl
+(import src.foo as p) (import stdlib.foo as s) (define (answer) : i64 (+ (p.seven) (s.seven)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "../big/dep/src" "../big") (dependencies (dep "../big/dep") (big "../big")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep) (import big.src.lib as big) (define (main) : i64 (+ (dep.answer) (big.answer)))
+end-file
+cwd app
+step app-default
+sh rm -rf "{{dir}}/app/target" "{{dir}}/big/target" "{{dir}}/big/dep/target"
+run run --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]
+stderr contains stdlib/dep/src/foo.tl
+step app-source
+sh rm -rf "{{dir}}/app/target" "{{dir}}/big/target" "{{dir}}/big/dep/target"
+run run --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}}
+exit 1
+stderr contains error[E0301]
+stderr contains stdlib/dep/src/foo.tl
 
 # A file read as `stdlib.bar` that says `(module stdlib.foo)` is the library's.
 case c415-identity-misnamed

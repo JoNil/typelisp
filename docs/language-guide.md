@@ -222,6 +222,16 @@ local name; `(:symbol "...")` binds an exact foreign symbol (without the
 `_tl_` prefix used for ordinary TypeLisp declarations). Function-head externs
 are direct external functions; bare-name externs are external data symbols,
 and a `CFunc` data type holds a raw C function pointer called with the C ABI.
+Wrapped as `(unsafe (extern ...))`, a declaration can be used only inside
+`unsafe`: calling it, taking it as a function value, and reading or writing
+external data. Add `(:safe)` to such a function when its contract holds for every
+argument, and safe code may call it:
+
+```lisp
+(unsafe (extern (abs [x : i32]) : i32 (:safe)))
+(unsafe (extern (strlen [s : (Ptr u8)]) : u64))
+```
+
 Native pointer data and native function-pointer results require an explicit
 `CFunc` type. Nullable pointers must pass `c-fn-check` before invocation;
 unsafe pointer modes also require an `unsafe` call context.
@@ -242,9 +252,9 @@ dotted module identity for every source import.
 The compile driver prepends the stdlib runtime and the core macro module as
 an implicit prelude, so bare `when`, `unless`, `and`, `or`, scalar `for`,
 `any?`, `all?`, `+=`, `-=`, and bracket-arm `cond` resolve without imports. Stdlib modules otherwise resolve
-local-first, then from `--stdlib-root <dir>` (or the
-`TYPELISP_STDLIB_ROOT` fallback), then from the compiler's embedded copy of
-the checked-in stdlib. Prefer
+from `--stdlib-root <dir>` (or the `TYPELISP_STDLIB_ROOT` fallback), then from
+the compiler's embedded copy of the checked-in stdlib. A `stdlib/` directory
+that neither names is ignored. Prefer
 `--stdlib-root` for CI and reproducible scripts; see
 [../stdlib/README.md](../stdlib/README.md) for the stdlib layout.
 

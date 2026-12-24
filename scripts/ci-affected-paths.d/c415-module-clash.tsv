@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-module-clash.cases	stage2-c415-module-clash	@corpus	Module name of two packages cases.

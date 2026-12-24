@@ -1565,6 +1565,7 @@
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body))
       (compiler-parse-expr-maybe-span pool body)]
     [(Test _ _ _ span) (Some span)]
+    [(Import _ (Spec _ _ _ _ span)) (Some (deref span))]
     [(Unsafe inner-box)
       (compiler-parse-decl-body-span-in-pool pool (& (deref inner-box)))]
     [_ None]))
@@ -2217,7 +2218,7 @@
 
 (defenum ResultAstExternParts
   (:must-use)
-  (Ok ast.AstExternAbi ci.InternId bool ast.AstType)
+  (Ok ast.AstExternAbi ci.InternId bool bool ast.AstType)
   (Err String))
 
 (defenum AstExternHeadItem
@@ -10361,7 +10362,8 @@
   (abi ast.AstExternAbi)
   (symbol ci.InternId)
   (seen-abi bool)
-  (seen-symbol bool))
+  (seen-symbol bool)
+  (safe bool))
 
 (defenum ResultParseExternMetadata
   (:must-use)
@@ -10413,6 +10415,16 @@
                   (set! state.seen-symbol true)
                   (Ok state)]
                 [(Err message) (Err message)]))]
+          [(= id (cbi.compiler-builtin-ctfe ":safe"))
+            (when
+              (or state.safe (!= (length tail) 0))
+              (return
+                (Err
+                  (parse-kind-message
+                    (MalformedForm)
+                    "parse: extern (:safe) takes no arguments and appears once"))))
+            (set! state.safe true)
+            (Ok state)]
           [(or
               (= id (cbi.compiler-builtin-ctfe ":link-lib"))
               (= id (cbi.compiler-builtin-ctfe ":link-search"))
@@ -10492,6 +10504,7 @@
                 final.abi
                 final.symbol
                 final.seen-abi
+                final.safe
                 (if function?
                   (ast.ast-ty-func-with-pools pools params (& ret))
                   ret)))]
@@ -10516,9 +10529,35 @@
             params)))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))]))
 
+;; `(unsafe (extern ...))`, or a bare `(extern ...)` when not IN-UNSAFE. With
+;; `(:safe)` safe code may call the function, so it is the plain extern.
+(define (parse-ast-extern-effect
+  [in-unsafe : bool]
+  [safe : bool]
+  [decl : ast.AstDecl]) : ResultAstDecl
+  (cond
+    [(not safe)
+      (Ok
+        (if in-unsafe
+          (ast.ast-decl-unsafe decl)
+          decl))]
+    [(match (& decl)
+        [(Extern _ _ (Function) metadata _)
+          (or
+            (not in-unsafe)
+            (match metadata
+              [(Metadata abi _ _ _ _) (ast.ast-extern-abi-c-varargs? (& abi))]))]
+        [_ true])
+      (Err
+        (parse-kind-message
+          (MalformedForm)
+          "parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`"))]
+    [else (Ok decl)]))
+
 (define (parse-ast-extern-function-head
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
+  [in-unsafe : bool]
   [head : reader.SpannedSexpr]
   [rest : (& program (Slice reader.SpannedSexpr))]) : ResultAstDecl
   (match (parse-ast-extern-header dispatch pools head)
@@ -10532,12 +10571,14 @@
           dispatch
           pools
           rest
-          (ParseExternMetadata abi source-symbol false false)
+          (ParseExternMetadata abi source-symbol false false false)
           (&mut link-inputs)
           true
           param-types)
-          [(Ok parsed-abi parsed-symbol-id explicit-abi ty)
-            (Ok
+          [(Ok parsed-abi parsed-symbol-id explicit-abi safe ty)
+            (parse-ast-extern-effect
+              in-unsafe
+              safe
               (ast.ast-decl-extern-id
                 name
                 (Function)
@@ -10556,6 +10597,7 @@
 (define (parse-ast-extern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
+  [in-unsafe : bool]
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
     [(List (slice name-node & after-name) _)
@@ -10570,15 +10612,17 @@
               dispatch
               pools
               after-name
-              (ParseExternMetadata (C) source-symbol false false)
+              (ParseExternMetadata (C) source-symbol false false false)
               (&mut link-inputs)
               false
               (ast.ast-type-list-new))
-              [(Ok parsed-abi parsed-symbol-id explicit-abi parsed-ty)
+              [(Ok parsed-abi parsed-symbol-id explicit-abi safe parsed-ty)
                 (when
                   (compiler-parse-callable-type? (& parsed-ty))
                   (try (parse-ast-check-callable-name dispatch false name span)))
-                (Ok
+                (parse-ast-extern-effect
+                  in-unsafe
+                  safe
                   (ast.ast-decl-extern-id
                     name-id
                     (Value)
@@ -10592,7 +10636,13 @@
                       No)
                     parsed-ty))]
               [(Err message) (Err message)]))]
-        [_ (parse-ast-extern-function-head dispatch pools name-node after-name)])]
+        [_
+          (parse-ast-extern-function-head
+            dispatch
+            pools
+            in-unsafe
+            name-node
+            after-name)])]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))]))
 
 (define (parse-ast-defenum
@@ -11522,11 +11572,28 @@
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
     [(List (slice inner) _)
+      (match (reader.sexpr-view inner)
+        [(List (slice (Sym head _) & _))
+          (when
+            (=
+              (compiler-parse-dispatch-tag
+                dispatch
+                (ci.intern-syntax-id-value head))
+              (compiler-parse-tag-decl-extern))
+            (return
+              (parse-ast-error-span-note-decl
+                dispatch
+                inner
+                (parse-ast-extern
+                  dispatch
+                  pools
+                  true
+                  (reader.spanned-sexpr-drop inner 1)))))]
+        [_ unit])
       (let
         [decl (try (parse-ast-decl dispatch pools inner))]
         (match (& decl)
-          [(or (DefFn _ _ _ _ _ _) (Extern _ _ _ _ _))
-            (Ok (ast.ast-decl-unsafe decl))]
+          [(DefFn _ _ _ _ _ _) (Ok (ast.ast-decl-unsafe decl))]
           [_
             (Err
               (parse-kind-message
@@ -11573,7 +11640,7 @@
               [(= tag (compiler-parse-tag-decl-define))
                 (parse-ast-define dispatch pools rest)]
               [(= tag (compiler-parse-tag-decl-extern))
-                (parse-ast-extern dispatch pools rest)]
+                (parse-ast-extern dispatch pools false rest)]
               [(= tag (compiler-parse-tag-decl-defenum))
                 (parse-ast-defenum dispatch pools rest)]
               [(= tag (compiler-parse-tag-decl-defstruct))

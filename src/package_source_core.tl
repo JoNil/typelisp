@@ -971,6 +971,10 @@
                     (compiler_load.compiler-load-stdlib-owned-path-from-roots
                       (string.copy (& path))
                       stdlib-roots)))
+                (not
+                  (compiler_load.compiler-load-stdlib-import?
+                    (compiler_load.compiler-load-canonical-stdlib-path
+                      (string.copy (& path)))))
                 (package-source-relative-parent-eligible?
                   (& root)
                   (& relative)

@@ -190,8 +190,7 @@ compile_crypto_ir() {
     opt_level=$2
     out=$3
 
-    # Compile inside the shadow source tree: the importing source tree has
-    # precedence over explicit stdlib roots, including transitive imports.
+    # Compile inside the shadow source tree, whose stdlib is the named root.
     case "$COMPILER" in /* | [A-Za-z]:*) parity_compiler=$COMPILER ;; *) parity_compiler="$ROOT/$COMPILER" ;; esac
     case "$out" in /* | [A-Za-z]:*) parity_out=$out ;; *) parity_out="$ROOT/$out" ;; esac
     echo "[$target opt$opt_level] crypto_aes128_gcm (shadow) -> $out"

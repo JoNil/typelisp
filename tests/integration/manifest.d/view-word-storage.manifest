@@ -1,0 +1,3 @@
+# Integration case: a name of a view of a `Box` or `String` is the viewed storage (#12739).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+view_word_storage|all|0,1,2|tests/integration/view_word_storage.tl|42|-|-|-|-

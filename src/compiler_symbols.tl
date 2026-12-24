@@ -2100,16 +2100,6 @@
             (set! suffix-id (ci.intern-dotted-tail-id suffix-id)))))
       -1)))
 
-(define (compiler-symbols-dotted-path-owner-module-id
-  [modules : (& modules sym_i64_env.SymI64Env)]
-  [path-owner-id : i64]) : i64
-  (let
-    [exact-owner : i64
-      (sym_i64_env.sym-i64-lookup-id-or modules path-owner-id -1)]
-    [suffix-owner : i64
-      (compiler-symbols-dotted-suffix-owner-module-id modules path-owner-id)]
-    (cond [(>= exact-owner 0) exact-owner] [else suffix-owner])))
-
 (define (compiler-symbols-dotted-modules-list
   [decls : (& ast.AstDeclList)]
   [modules : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
@@ -2799,7 +2789,6 @@
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [symbols : CompilerSymbols]
-  [dotted-modules : sym_i64_env.SymI64Env]
   [index : i64]
   [module-id : i64]) : ResultCompilerSymbols
   (let
@@ -2807,7 +2796,6 @@
     ;; only indexed declarations and include members of nested modules.
     [decl-origin-key : i64 (parser.compiler-parse-decl-list-storage-key decls)]
     [cur-symbols : CompilerSymbols symbols]
-    [cur-dotted-modules : sym_i64_env.SymI64Env dotted-modules]
     [cur-index : i64 index]
     [cur-module-id : i64 module-id]
     (for [position (iterator.range 0 (ast.ast-decl-list-len decls))]
@@ -2847,7 +2835,6 @@
                     body
                     (& body-paths)
                     cur-symbols
-                    cur-dotted-modules
                     cur-index
                     name)))
               (+= cur-index body-count))]
@@ -2877,29 +2864,7 @@
                 cur-symbols
                 decl
                 cur-index
-                (if (and
-                  ;; Source nominal declarations loaded through a legacy path
-                  ;; retain flat aliases and the dotted import's canonical owner.
-                  (not (ast.ast-decl-comptime-only? decl))
-                  (match decl
-                    [(or (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _)) true]
-                    [_ false]))
-                  (let
-                    [resolved-owner : i64
-                      (compiler-symbols-dotted-path-owner-module-id
-                        cur-dotted-modules
-                        path-owner-id)]
-                    (if (>= resolved-owner 0)
-                      (begin
-                        (set!
-                          cur-dotted-modules
-                          (sym_i64_env.sym-i64-bind-id
-                            cur-dotted-modules
-                            path-owner-id
-                            resolved-owner))
-                        resolved-owner)
-                      cur-module-id))
-                  cur-module-id)
+                cur-module-id
                 path-provenance-id))
             (match (compiler-symbols-add-decl-in-module
               cur-symbols
@@ -2949,8 +2914,6 @@
   (match program
     [(Program decls)
       (let
-        [dotted-modules : sym_i64_env.SymI64Env
-          (compiler-symbols-dotted-modules decls)]
         [decl-count : i64 (compiler-decl-list-index-count decls)]
         [symbols
           (try
@@ -2964,7 +2927,6 @@
                 (if (> requested-capacity decl-count)
                   requested-capacity
                   decl-count))
-              dotted-modules
               0
               (compiler-symbol-root-module-id)))]
         [aliased : CompilerSymbols

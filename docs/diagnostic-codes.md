@@ -193,7 +193,7 @@ their code, category, primary/secondary paths and spans, help and notes.
 | E0302 | `compiler-load-include-read-error` (all four include kinds) |
 | E0303 | `compiler-load-expand-include-with-pools`; `compiler-load-package-expand-include`; resolver-error arms of `compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head` and `compiler-load-package-decls-with-module-and-roots`; `compiler-load-check-expected-module`; `compiler-load-seen-expected-module-with-paths` |
 | E0304 | `compiler-load-check-unqualified-imports`; selected-item arms of `compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head` and `compiler-load-package-decls-with-module-and-roots` |
-| E0305 | `compiler-load-import-alias-collision-result`; both import/import and import/local arms of `compiler-load-unqualified-import-collision-result` |
+| E0305 | `compiler-load-import-alias-collision-result`; both import/import and import/local arms of `compiler-load-unqualified-import-collision-result`; `compiler-load-output-collision` for macro output |
 | E0307 | `compiler-load-decls-module-id-loop`; duplicate module-body arm of `compiler-load-decls-with-module-and-roots-cfg-root-with-pools-at-special-head` |
 
 Missing-source diagnostics identify the resolved source path; selected and
