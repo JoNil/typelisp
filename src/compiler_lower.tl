@@ -7700,6 +7700,46 @@
   [entry-path : (& str)]
   [names : LowerNameEnv]
   [path-aware : bool]) : LowerNameEnv
+  (lower-name-env-from-import-aliases
+    lower-state
+    decls
+    paths
+    decls
+    entry-path
+    (lower-name-env-add-decls
+      lower-state
+      decls
+      paths
+      entry-path
+      names
+      path-aware
+      false)
+    cbi.compiler-builtin-id-fix-empty
+    path-aware))
+
+;; Is DECL a template instance that a path owns because its source file, a
+;; package's entry, has no module line? The call spells its bare name, so only
+;; a binding leads to its symbol. A named module's instance needs none.
+(define (lower-decl-path-owned-instance?
+  [decl : (& ast.AstDecl)]
+  [module-id : i64]
+  [owner-id : i64]) : bool
+  (and
+    (csym.compiler-symbol-root-module-id? module-id)
+    (not (csym.compiler-symbol-root-module-id? owner-id))
+    (match decl
+      [(DefFn _ name _ _ _ _) (spec.spec-specialization-instance-id? name)]
+      [_ false])))
+
+;; With INSTANCES?, only the path-owned instances that specialization added.
+(define (lower-name-env-add-decls
+  [lower-state : CompilerLowerState]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [entry-path : (& str)]
+  [names : LowerNameEnv]
+  [path-aware : bool]
+  [instances? : bool]) : LowerNameEnv
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
     [cur-names : LowerNameEnv names]
@@ -7707,11 +7747,11 @@
     (for [index (iterator.range 0 count)]
       (let
         [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        [decl-path : String (lower-decl-path-at (& paths) index entry-path)]
+        [decl-path : String (lower-decl-path-at paths index entry-path)]
         [logical-module-id : i64
           (lower-decl-owner-module-id
             lower-state
-            (& paths)
+            paths
             index
             entry-path
             (& decl-path)
@@ -7722,11 +7762,16 @@
             ;; Standalone sources keep unprefixed function names, but their
             ;; root externs need the same bindings before imports are added.
             (unless
-              (or
-                path-aware
-                (and
-                  (csym.compiler-symbol-root-module-id? logical-module-id)
-                  (lower-decl-extern-only? decl)))
+              (if instances?
+                (lower-decl-path-owned-instance?
+                  decl
+                  cur-module-id
+                  logical-module-id)
+                (or
+                  path-aware
+                  (and
+                    (csym.compiler-symbol-root-module-id? logical-module-id)
+                    (lower-decl-extern-only? decl))))
               (continue))
             (let
               [owner-names : LowerNameEnv
@@ -7735,7 +7780,7 @@
                   cur-names
                   entry-path
                   decl-path
-                  (ast.ast-decl-path-list-provenance-id (& paths) index -1)
+                  (ast.ast-decl-path-list-provenance-id paths index -1)
                   (lower-decl-owner-module-name
                     lower-state
                     cur-module-id
@@ -7752,15 +7797,7 @@
                     owner-names
                     decl)
                   owner-names)))])))
-    (lower-name-env-from-import-aliases
-      lower-state
-      decls
-      paths
-      decls
-      entry-path
-      cur-names
-      cbi.compiler-builtin-id-fix-empty
-      path-aware)))
+    cur-names))
 
 (define (lower-alias-logical-name-id
   [lower-state : CompilerLowerState]
@@ -82489,6 +82526,20 @@
                   (compiler-lower-profile-start driver.lower-state)))
               (ci.intern-compat-state-capture-from-globals!
                 (&mut (__tl-box-place intern-box)))
+              (when
+                needs-specialization
+                (match (& specialized)
+                  [(Program decls)
+                    (set!
+                      names
+                      (lower-name-env-add-decls
+                        driver.lower-state
+                        decls
+                        (& specialized-paths)
+                        entry-path
+                        names
+                        true
+                        true))]))
               (lower-driver-typecheck-and-lower
                 (LowerDriverContext
                   driver.lower-state
