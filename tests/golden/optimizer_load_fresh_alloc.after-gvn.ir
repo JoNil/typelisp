@@ -76,7 +76,7 @@ make_array_len_ok.2:
   %9 = alloc (__tl_dyn-array i64)
   %10 = addr_of %9 storage 2
   %11 = gep %10, 0 : u8
-  store_ptr %11, %6 : u64
+  store_ptr %11, %6 : (ElemPtr 8)
   %12 = gep %10, 8 : u8
   store_ptr %12, %1 : i64
   %13 = call* %0(%10) : i64 abi (-> (__tl_dyn-array i64) i64)
@@ -98,7 +98,7 @@ make_array_len_ok.2:
   %9 = alloc (__tl_dyn-array i64)
   %10 = addr_of %9 storage 2
   %11 = gep %10, 0 : u8
-  store_ptr %11, %6 : u64
+  store_ptr %11, %6 : (ElemPtr 8)
   %12 = gep %10, 8 : u8
   store_ptr %12, 2 : i64
   %13 = call* %0(%10) : i64 abi (-> (__tl_dyn-array i64) i64)
