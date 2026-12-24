@@ -18754,7 +18754,7 @@
         (svec.new)
         (lower.lower-source-language-cfgs)
         (tc_core.tc-prefix-default-cache-scope)
-        tc_api.typecheck-post-expand-keep))))
+        lower.LowerPostExpand.Keep))))
 
 (define (lower-compiler-program-with-path
   [path : String]
@@ -21017,7 +21017,8 @@
               pools
               (ci.intern-source-name-session-capture-active-handle)
               interns
-              (cbi.state-capture))]
+              (cbi.state-capture)
+              lower.LowerPostExpand.Keep)]
           (match result
             [(Err message)
               (load.compiler-load-tli-release!)
@@ -24018,7 +24019,8 @@
               pools
               (ci.intern-source-name-session-capture-active-handle)
               interns
-              (cbi.state-capture))]
+              (cbi.state-capture)
+              lower.LowerPostExpand.Keep)]
           (match result
             [(Err message)
               (load.compiler-load-tli-release!)
@@ -24227,7 +24229,8 @@
               pools
               (ci.intern-source-name-session-capture-active-handle)
               interns
-              (cbi.state-capture))]
+              (cbi.state-capture)
+              lower.LowerPostExpand.Keep)]
           (match result
             [(Err message)
               (load.compiler-load-tli-release!)

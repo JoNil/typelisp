@@ -1445,8 +1445,10 @@ categories:
   generated module flat under the importer, making its top-level items
   visible unqualified. In this section a *flat* generated import means only
   this bare form, not `.*`. The importer's own module-scope declarations
-  (types and values) shadow same-named items of a flat generated import
-  instead of colliding with them. `as` binds a qualified module alias;
+  (types and values), written in its source, shadow same-named items of a flat
+  generated import instead of colliding with them. A name that a declaration
+  macro's output adds to the importer collides (section 4.4).
+  `as` binds a qualified module alias;
   `.*` imports every item unqualified; `.item` imports exactly one item
   unqualified and may combine with `as` to rename that item. `.*` cannot
   combine with `as`. The `.*`, `.item` and `.item as alias` tails on a macro
@@ -1505,7 +1507,7 @@ outside `import`, a macro with `: Decls` used in expression position or
 import syntax, and an expression macro used at module scope are diagnostics.
 
 Two flat generated module imports that bring in the same name are not an
-error at the imports. A value use of that name is ambiguous and rejected;
+error at the imports, also when a macro's output adds one of them. A value use of that name is ambiguous and rejected;
 the diagnostic names both generated module identities and suggests an
 explicit alias or qualified access. A name the importer declares itself is
 not ambiguous, because the importer's declaration shadows both imports. A
@@ -4014,9 +4016,17 @@ For bare-name external data declarations, metadata appears before the `:`:
 
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
 Source `build`/`run` collects extern-owned link inputs from the source and its
-imports, then merges explicit CLI `--link-lib`, `--link-search`, and
+imports after macro expansion, so an `extern` that a macro makes links as if
+written there, then merges explicit CLI `--link-lib`, `--link-search`, and
 `--link-arg` inputs after metadata inputs. They link in that order, as written;
 §4.6 states the order and which repeated values link once.
+
+When a package build has a fetched package, even an unused or test-only one, an
+`extern` that a macro makes outside the fetched packages may only have
+`:link-lib` rows, with the plain names a fetched package may use. Code of a
+fetched package can take part in any expansion, so the rule also refuses other
+rows that the package's own macros make. Write such an `extern` by hand, or put
+it in a local library package.
 
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic
@@ -4262,6 +4272,17 @@ such a collision: the importing module's own declarations shadow the names it
 brings in, whatever the declaration order. Shadowing is per namespace, so a
 local `defenum Vec` hides the generated type `Vec` while the generated
 constructor `Vec` stays callable.
+
+Only declarations written in the source shadow. A macro that runs before
+another macro's output has been added would still see the shadowed name's old
+meaning, so a declaration, or an import with `.*` or `.item`, that a declaration
+macro's output (section 3.7) adds to a module may not bind a name that a flat
+generated import binds there, in the same namespace. This is E0305, whatever the
+order, whether or not the name is used, and also when a macro's output added the
+flat import. The diagnostic labels the flat import and the macro call. Import the
+generated module with `as`, or use another name. The output of a declaration
+macro may not replace a prelude macro either, by a `defmacro` or by any
+unqualified import. The body of a generated module is that module's source.
 
 Multi-item selected imports are deferred in v1. Spellings such as
 `(import stdlib.io :only (read write))` are reserved and rejected until a
@@ -6319,8 +6340,9 @@ struct, variant with a payload, or binding or item import of a function value
 with that name is an error, also when a macro generated it or nothing uses it. A
 value that is not callable, a field, a variant without a payload or a module
 alias may use the name, and a `defmacro` or an imported macro may replace a
-prelude macro. A flat generated import is not checked: the module's own
-declarations shadow the macros it brings in (section 4.4).
+prelude macro unless a declaration macro's output adds it. A flat generated
+import is not checked here: declarations in the module's source shadow the
+macros it brings in, and a macro's output may not bind their names (section 4.4).
 
 ### 5.4 Arithmetic and logical operators
 

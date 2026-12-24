@@ -1,0 +1,13 @@
+(import dmh_um)
+(import lec_gm)
+
+;; A later expansion may import the same names flat (SPEC 3.7).
+(defmacro (shadow) : Decls
+  `(import (lec_gm.other)))
+
+(dmh_um.user)
+
+(shadow)
+
+(define (main) : i64
+  (rd))

@@ -20640,7 +20640,7 @@
     [(= key -2) -2]
     [(< key 0) (csym.compiler-symbols-missing-handle)]
     ;; An entry-module binding a named module cannot see resolves to KEY alone.
-    [(and (!= key name) (tc-entry-hidden-filter-hit? name))
+    [(and (!= key name) (tc-entry-hidden-contains? name))
       (tc-callee-symbol-handle ctx key)]
     [else (tc-declared-symbol-handle ctx name key)]))
 
@@ -144825,7 +144825,7 @@
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)
                 2)
-              (macro-expand-module-import
+              (match (macro-expand-module-import
                 ctx
                 top-env
                 orig-decls
@@ -144837,7 +144837,21 @@
                 (deref span)
                 cfgs
                 decl-path
-                false)]
+                false)
+                [(Ok decls paths)
+                  ;; The last row is the import that replaces `decl`.
+                  (when
+                    (cload.compiler-load-output-decl? (& decl))
+                    (let
+                      [last : i64
+                        (- (+ decls.offset (ast.ast-decl-list-len (& decls))) 1)]
+                      (set!
+                        (array-ref decls.slots last)
+                        (ast.ast-decl-with-aggregate-markers
+                          (ast.clone-ast-decl (& (array-ref decls.slots last)))
+                          cload.compiler-load-output-import-marker))))
+                  (Ok decls paths)]
+                [(Err diag) (Err diag)])]
             [(MacroDecls info)
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)

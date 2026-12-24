@@ -1,0 +1,11 @@
+# A later macro output declares a name that an earlier output's flat import binds (SPEC 4.4, #12652).
+# The error is at the macro call that made the import, and labels the later call.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+lec_capture_reject|check-fail|tests/safety/lec_capture_reject.tl|tests/safety/lec_capture_reject.tl:7:1|error[E0305]: compiler-load: a macro's output binds 'get' in the entry module, where the unqualified import of 'gen.dmh_flat' already binds it
+lec_capture_label_reject|check-fail|tests/safety/lec_capture_reject.tl|tests/safety/lec_capture_reject.tl:7:1|tests/safety/lec_capture_reject.tl:9:1
+lec_forwarded_reject|check-fail|tests/safety/lec_forwarded_reject.tl|tests/safety/lec_forwarded_reject.tl:7:1|error[E0305]: compiler-load: a macro's output binds 'get' in the entry module, where the unqualified import of 'gen.lec_flat' already binds it
+lec_forwarded_label_reject|check-fail|tests/safety/lec_forwarded_reject.tl|tests/safety/lec_forwarded_reject.tl:7:1|tests/safety/lec_forwarded_reject.tl:9:1
+lec_pattern_reject|check-fail|tests/safety/lec_pattern_reject.tl|tests/safety/lec_pattern_reject.tl:7:1|error[E0305]: compiler-load: a macro's output binds 'Sq' in the entry module, where the unqualified import of 'gen.lec_flat' already binds it
+lec_pattern_label_reject|check-fail|tests/safety/lec_pattern_reject.tl|tests/safety/lec_pattern_reject.tl:7:1|tests/safety/lec_pattern_reject.tl:9:1
+lec_type_reject|check-fail|tests/safety/lec_type_reject.tl|tests/safety/lec_type_reject.tl:8:1|error[E0305]: compiler-load: a macro's output binds 'Cell' in the entry module, where the unqualified import of 'gen.lec_flat' already binds it
+lec_type_label_reject|check-fail|tests/safety/lec_type_reject.tl|tests/safety/lec_type_reject.tl:8:1|tests/safety/lec_type_reject.tl:10:1

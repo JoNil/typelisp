@@ -1,0 +1,4 @@
+# Safety corpus case: `replace!` or `&mut` of a name that is a view of a `Box` or `String` changes the owner (#12739).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_12739_whole_write|run-exit|tests/safety/view_whole_write.tl|15|-
