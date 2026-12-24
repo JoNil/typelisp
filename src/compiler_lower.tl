@@ -21271,6 +21271,44 @@
                 origin
                 "lower: field projection borrow requires struct place"))])])))
 
+;; Whether `id` is a variable or a projection of one that passes through no
+;; reference, box or raw pointer. A `&mut` borrow or `replace!` of an element
+;; elsewhere reads its receiver after the index: the borrow checker reserves the
+;; element of what the receiver refers to by then, so an index that rebinds the
+;; reference must select from the new referent.
+(define (lower-owned-place?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx id)]
+    [uview (ast.ast-expr-unspan-view (& expr))]
+    (and
+      (match (lower-expr-result-type-or-check-id scope state id)
+        [(Ok ty)
+          (match (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type scope.ctx ty))
+            [(or (Ref _ _) (MutRef _ _) (Box _) (Ptr _) (MutPtr _)) false]
+            [_ true])]
+        [(Err _) false])
+      (match (ast.ast-expr-unspan-view-ref (& uview))
+        [(or (StructGet inner _) (TupleRef inner _) (ArrayRef inner _))
+          (lower-owned-place? scope state inner)]
+        [(Var name)
+          (or
+            (not
+              (tc_core.tc-dotted-local-field-name-id?
+                scope.ctx
+                scope.type-env
+                name))
+            (match (tc_core.tc-dotted-local-field-expr-id
+              scope.ctx
+              scope.type-env
+              name)
+              [(Ok virtual-id) (lower-owned-place? scope state virtual-id)]
+              [(Err _) false]))]
+        [_ false]))))
+
 ;; Whether `id` is a tuple stored in a field, tuple slot or array element.
 (define (lower-projected-tuple-place?
   [scope : LowerExprScope]
@@ -21303,7 +21341,8 @@
       (match (& result-ty)
         [(MutRef _ _) true]
         [_ false])
-      (lower-projected-tuple-place? scope state tuple-expr-id))
+      (lower-projected-tuple-place? scope state tuple-expr-id)
+      (lower-owned-place? scope state tuple-expr-id))
       ;; Address the tuple as a store does: reading its value first would leave
       ;; an array index to select an element of the array it replaced.
       (lower-releasing-home-pins
@@ -21338,31 +21377,34 @@
   [origin : i64]
   [source : (& ir.CompilerMaybeSourceLocation)]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (& result-ty)
-    [(MutRef _ _)
-      (match (try
-        (lower-releasing-home-pins
+  (when
+    (and
+      (match (& result-ty)
+        [(MutRef _ _) true]
+        [_ false])
+      (lower-owned-place? scope state arr-id))
+    (match (try
+      (lower-releasing-home-pins
+        state
+        (lower-captured-array-element-address
+          scope
           state
-          (lower-captured-array-element-address
-            scope
-            state
-            arr-id
-            index-id
-            origin)))
-        [(LowerExpr.Expr addressed elem-ptr elem-type)
-          (return
-            (Ok
-              (lower-borrow-place-slot-reference
-                scope.ctx
-                (lower-state-record-latest-bounds-check
-                  addressed
-                  "bounds_ok"
-                  source)
-                elem-ptr
-                (& elem-type)
-                result-ty
-                false)))])]
-    [_ unit])
+          arr-id
+          index-id
+          origin)))
+      [(LowerExpr.Expr addressed elem-ptr elem-type)
+        (return
+          (Ok
+            (lower-borrow-place-slot-reference
+              scope.ctx
+              (lower-state-record-latest-bounds-check
+                addressed
+                "bounds_ok"
+                source)
+              elem-ptr
+              (& elem-type)
+              result-ty
+              false)))]))
   (match (lower-expr-result-type-or-check-id scope state arr-id)
     [(Ok arr-ty)
       ;; A reference-valued iterator field is already an address of its array
@@ -44774,18 +44816,6 @@
       origin
       later)))
 
-;; The array or slice type an element step selects from: its receiver's own type,
-;; or what a mutable reference receiver refers to.
-(define (lower-store-receiver-container
-  [ctx : tc_core.TcContext]
-  [receiver-ty : ast.AstType]) : ast.AstType
-  (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type
-      ctx
-      (match (lower-resolve-strip-region-borrowed ctx (& receiver-ty))
-        [(ast.AstType.MutRef _ inner) (tc_core.tc-context-type-get ctx inner)]
-        [_ receiver-ty]))))
-
 ;; An element step evaluates its receiver and index now and leaves its bounds
 ;; check pending (`LowerPendingBounds`): the store runs it after the value
 ;; unless a later step reads the element first (SPEC 5.10).
@@ -44802,8 +44832,12 @@
     [(tc_core.ResultTcType.Ok receiver-ty)
       (let
         [container : ast.AstType
-          (lower-store-receiver-container scope.ctx receiver-ty)]
-        (match container
+          (match (lower-resolve-strip-region-borrowed scope.ctx (& receiver-ty))
+            [(ast.AstType.MutRef _ inner)
+              (tc_core.tc-context-type-get scope.ctx inner)]
+            [_ receiver-ty])]
+        (match (tc_core.tc-type-strip-region
+          (tc_core.tc-resolve-type scope.ctx container))
           [(ast.AstType.DynArray elem)
             (match (if (and
               (>= later 0)
@@ -44921,12 +44955,11 @@
               later
               elem)]
           [_
-            (lower-capture-array-element-store-place
-              scope
-              state
-              arr-id
-              index-id
-              origin)]))]
+            (ResultLowerStorePlace.Err
+              (lower-err-at-id
+                scope.ctx
+                arr-id
+                "lower: an element place's receiver is not an array"))]))]
     [(tc_core.ResultTcType.Err error)
       (ResultLowerStorePlace.Err (lower-err-at-id scope.ctx arr-id error))]))
 
@@ -44960,25 +44993,6 @@
         [(LowerExpr.Expr addressed descriptor _)
           (set! element.base descriptor)
           (ResultLowerStorePlace.Ok addressed element)]))))
-
-(define (lower-capture-array-element-store-place
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [arr-id : i64]
-  [index-id : i64]
-  [origin : i64]) : ResultLowerStorePlace
-  (let
-    [source (lower-expression-id-location scope.ctx state origin)]
-    (match (lower-mutable-array-element-address
-      scope
-      state
-      arr-id
-      index-id
-      origin
-      (& source))
-      [(ResultLowerExpr.Ok (LowerExpr.Expr addressed address ty))
-        (lower-store-place-fixed addressed address ty)]
-      [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)])))
 
 ;; Element `index` of the array at `place`, of fixed or captured `length`,
 ;; owing its bounds check (SPEC 5.10). Its receiver `place` was checked when
@@ -45605,6 +45619,8 @@
             (lower-store-place-fixed addressed address ty)])]
       [_ (lower-capture-store-value scope state place-id)])))
 
+;; The slot of a mutable array element: `replace!` reads the old value from it
+;; and stores the replacement there.
 (define (lower-mutable-array-element-address
   [scope : LowerExprScope]
   [state : LowerState]
@@ -45612,87 +45628,54 @@
   [index-id : i64]
   [origin : i64]
   [source : (& ir.CompilerMaybeSourceLocation)]) : ResultLowerExpr
-  (match (lower-expr-result-type-or-check-id scope state arr-id)
-    [(Ok arr-ty)
-      (match (tc_core.tc-array-set-receiver scope.ctx arr-ty)
-        [(Ok receiver)
-          (match receiver
-            [(TcArrayReceiver container-ty elem-ty)
-              ;; The element's own slot: `replace!` reads the old value
-              ;; from it and stores the replacement there.
-              (lower-borrow-array-element-address
-                scope
-                state
-                arr-id
-                index-id
-                origin
-                source
-                (tc_core.tc-type-without-regions elem-ty))])]
-        [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
-    [(Err message) (Err (lower-err-at-id scope.ctx arr-id message))]))
+  (if (lower-owned-place? scope state arr-id)
+    (match (try
+      (lower-captured-array-element-address scope state arr-id index-id origin))
+      [(LowerExpr.Expr addressed address ty)
+        (ResultLowerExpr.Ok
+          (LowerExpr.Expr
+            (lower-state-record-latest-bounds-check
+              addressed
+              "bounds_ok"
+              source)
+            address
+            ty))])
+    (match (lower-expr-result-type-or-check-id scope state arr-id)
+      [(Ok arr-ty)
+        (match (tc_core.tc-array-set-receiver scope.ctx arr-ty)
+          [(Ok (TcArrayReceiver _ elem-ty))
+            (lower-borrow-array-element-address
+              scope
+              state
+              arr-id
+              index-id
+              origin
+              source
+              (tc_core.tc-type-without-regions elem-ty))]
+          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
+      [(Err message) (Err (lower-err-at-id scope.ctx arr-id message))])))
 
-;; The address of a mutable array element that nothing but its own index can
-;; move before it is used: a `&mut` borrow or `replace!`. It is captured as a
-;; store's place is, so an index that assigns the array selects the element of
-;; the array it assigned.
+;; The address of an element of an array in an owned place (`lower-owned-place?`),
+;; for a `&mut` borrow or `replace!`: nothing but its own index can move it before
+;; it is used. It is captured as a store's place is, so an index that assigns the
+;; array selects the element of the array it assigned.
 (define (lower-captured-array-element-address
   [scope : LowerExprScope]
   [state : LowerState]
   [arr-id : i64]
   [index-id : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-expr-result-type-or-check-id scope state arr-id)
-    [(tc_core.ResultTcType.Ok arr-ty)
-      (match (lower-store-receiver-container scope.ctx arr-ty)
-        [(ast.AstType.Slice elem)
-          (lower-mutable-slice-element-address scope state arr-id index-id elem)]
-        [_
-          (match (lower-capture-array-store-place
-            scope
-            state
-            arr-id
-            index-id
-            origin
-            index-id)
-            [(ResultLowerStorePlace.Ok captured place)
-              (ResultLowerExpr.Ok
-                (lower-store-place-address scope.ctx captured (& place) origin))]
-            [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])])]
-    [(tc_core.ResultTcType.Err error)
-      (ResultLowerExpr.Err (lower-err-at-id scope.ctx arr-id error))]))
-
-;; An index that rebinds a slice leaves the element in the slice it selected. The
-;; slice is copied before the index runs, and its data pointer and length are read
-;; from the copy next to the check that uses them. The optimizer removes the copy
-;; of a slice that is not rebound.
-(define (lower-mutable-slice-element-address
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [arr-id : i64]
-  [index-id : i64]
-  [elem : i64]) : ResultLowerExpr
-  (match (try (lower-expr-id scope state arr-id))
-    [(LowerExpr.Expr evaluated value value-ty)
-      (match (try
-        (lower-snapshot-argument scope.ctx evaluated value value-ty true))
-        [(LowerExpr.Expr copied slice slice-ty)
-          (match (try (lower-store-index scope copied index-id index-id))
-            [(LowerExpr.Expr indexed idx idx-ty)
-              (let
-                [elem-ty : ast.AstType
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-context-type-get scope.ctx elem))]
-                (match (lower-slice-element-addr
-                  scope.ctx
-                  indexed
-                  slice
-                  slice-ty
-                  idx
-                  idx-ty
-                  (& elem-ty))
-                  [(LowerExpr.Expr addressed address _)
-                    (ResultLowerExpr.Ok
-                      (LowerExpr.Expr addressed address elem-ty))]))])])]))
+  (match (lower-capture-array-store-place
+    scope
+    state
+    arr-id
+    index-id
+    origin
+    index-id)
+    [(ResultLowerStorePlace.Ok captured place)
+      (ResultLowerExpr.Ok
+        (lower-store-place-address scope.ctx captured (& place) origin))]
+    [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))
 
 (define (lower-mutable-place-address
   [scope : LowerExprScope]
@@ -45783,22 +45766,13 @@
                 index
                 origin)]))]
       [(ArrayRef arr-box index-box)
-        (match (try
-          (lower-captured-array-element-address
-            scope
-            state
-            arr-box
-            index-box
-            origin))
-          [(LowerExpr.Expr addressed address ty)
-            (ResultLowerExpr.Ok
-              (LowerExpr.Expr
-                (lower-state-record-latest-bounds-check
-                  addressed
-                  "bounds_ok"
-                  source)
-                address
-                ty))])]
+        (lower-mutable-array-element-address
+          scope
+          state
+          arr-box
+          index-box
+          origin
+          source)]
       [(or (BoxGet box-box) (BoxTake box-box))
         (match (lower-expr-result-type-or-check-id scope state box-box)
           [(Ok box-ty)

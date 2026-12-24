@@ -1682,12 +1682,13 @@ the old buffer (#9057). An array stored in a dynamic element, as in
 `(set! (array-ref (array-ref a i) j) v)`, likewise keeps that element as the
 holder of its descriptor (`LowerDescriptorHolder`), and the store finds the
 descriptor again in `a`'s current buffer. A branch arm that publishes such a
-place to its join resolves the descriptor first. `&mut` borrows and `replace!`
-capture an array element as a store does (`lower-captured-array-element-address`)
-and resolve its address right after the index. A slice element is instead selected
-from a copy of the slice taken before the index, which may rebind it
-(`lower-mutable-slice-element-address`); the copy's pointer and length are read
-after the index, so the optimizer drops the copy of a slice that keeps its value.
+place to its join resolves the descriptor first. A `&mut` borrow, `+=` included, or
+`replace!` of an element in an owned place (`lower-owned-place?`) captures it as a
+store does (`lower-captured-array-element-address`) and resolves its address right
+after the index. When the receiver passes through a reference, box or raw pointer,
+they read it after the index instead: the borrow checker reserves the element of
+what the receiver refers to by then, so taking the element from the reference an
+index replaced would change it under another live name.
 
 A by-value memory-class `Struct` or `Enum` parameter arrives as the address of
 the caller's storage, yet SPEC 4.7.2 makes it private callee storage (#7901).

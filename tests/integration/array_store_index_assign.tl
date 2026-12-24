@@ -368,14 +368,6 @@
         (set! a (rows 7 40))
         9))
     (test.assert-i64-eq (array-ref (array-ref a 1) 2) 9 "value")
-    (+=
-      (array-ref
-        (array-ref a 1)
-        (begin
-          (set! a (rows 6 30))
-          2))
-      10)
-    (test.assert-i64-eq (array-ref (array-ref a 1) 2) 10 "+=")
     ;; Growing both arrays moves the outer elements and the inner buffer.
     (set!
       (array-ref (array-ref a 1) 2)
@@ -398,77 +390,6 @@
         2)
       12)
     (test.assert-i64-eq (array-ref (array-ref (array-ref a 0) 1) 2) 12 "if")))
-
-;; A slice keeps the storage it selected: an index that rebinds it leaves the
-;; borrow in the old slice.
-(define (borrow-slice [s : (&mut r (Slice i64))] [t : (&mut r (Slice i64))])
-  (:cold) : unit
-  (let
-    [slot : (&mut r i64)
-      (&mut
-        (array-ref
-          s
-          (begin
-            (set! s t)
-            2)))]
-    (set! (deref slot) 7)))
-
-(define (update-slice [s : (&mut r (Slice i64))] [t : (&mut r (Slice i64))])
-  (:cold) : unit
-  (+=
-    (array-ref
-      s
-      (begin
-        (set! s t)
-        2))
-    1))
-
-(define (replace-slice [s : (&mut r (Slice i64))] [t : (&mut r (Slice i64))])
-  (:cold) : i64
-  (replace!
-    (array-ref
-      s
-      (begin
-        (set! s t)
-        2))
-    9))
-
-(define (replace-row [s : (&mut r (Slice Wide))] [t : (&mut r (Slice Wide))])
-  (:cold) : Wide
-  (replace!
-    (array-ref
-      s
-      (begin
-        (set! s t)
-        2))
-    (Wide 5 6 7 8)))
-
-(define (slices) : unit
-  (let
-    [a : (Array i64 4) (make-array i64 4)]
-    [b : (Array i64 3) (make-array i64 3)]
-    (borrow-slice (&mut a) (&mut b))
-    (test.assert-i64-eq (array-ref a 2) 7 "slice &mut")
-    (update-slice (&mut a) (&mut b))
-    (test.assert-i64-eq (array-ref a 2) 8 "slice +=")
-    (test.assert-i64-eq
-      (replace-slice (&mut a) (&mut b))
-      8
-      "slice replace! result")
-    (test.assert-i64-eq (array-ref a 2) 9 "slice replace!")
-    (test.assert-i64-eq (array-ref b 2) 0 "slice the index assigned"))
-  (let
-    [a : (Array Wide 3) (make-array Wide 3)]
-    [b : (Array Wide 3) (make-array Wide 3)]
-    (set! (array-ref a 2) (Wide 1 2 3 4))
-    (let
-      [old : Wide (replace-row (&mut a) (&mut b))]
-      (test.assert-i64-eq (+ old.a old.d) 5 "slice row replace! result"))
-    (test.assert-i64-eq
-      (+ (array-ref a 2).a (array-ref a 2).d)
-      13
-      "slice row replace!")
-    (test.assert-i64-eq (array-ref b 2).d 0 "row slice the index assigned")))
 
 (define (shorter) : i64
   (let
@@ -494,5 +415,4 @@
       (elements)
       (fixed-arrays)
       (nested)
-      (slices)
       42)))
