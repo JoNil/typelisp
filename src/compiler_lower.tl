@@ -7700,6 +7700,46 @@
   [entry-path : (& str)]
   [names : LowerNameEnv]
   [path-aware : bool]) : LowerNameEnv
+  (lower-name-env-from-import-aliases
+    lower-state
+    decls
+    paths
+    decls
+    entry-path
+    (lower-name-env-add-decls
+      lower-state
+      decls
+      paths
+      entry-path
+      names
+      path-aware
+      false)
+    cbi.compiler-builtin-id-fix-empty
+    path-aware))
+
+;; Is DECL a template instance that a path owns because its source file, a
+;; package's entry, has no module line? The call spells its bare name, so only
+;; a binding leads to its symbol. A named module's instance needs none.
+(define (lower-decl-path-owned-instance?
+  [decl : (& ast.AstDecl)]
+  [module-id : i64]
+  [owner-id : i64]) : bool
+  (and
+    (csym.compiler-symbol-root-module-id? module-id)
+    (not (csym.compiler-symbol-root-module-id? owner-id))
+    (match decl
+      [(DefFn _ name _ _ _ _) (spec.spec-specialization-instance-id? name)]
+      [_ false])))
+
+;; With INSTANCES?, only the path-owned instances that specialization added.
+(define (lower-name-env-add-decls
+  [lower-state : CompilerLowerState]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [entry-path : (& str)]
+  [names : LowerNameEnv]
+  [path-aware : bool]
+  [instances? : bool]) : LowerNameEnv
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
     [cur-names : LowerNameEnv names]
@@ -7707,11 +7747,11 @@
     (for [index (iterator.range 0 count)]
       (let
         [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        [decl-path : String (lower-decl-path-at (& paths) index entry-path)]
+        [decl-path : String (lower-decl-path-at paths index entry-path)]
         [logical-module-id : i64
           (lower-decl-owner-module-id
             lower-state
-            (& paths)
+            paths
             index
             entry-path
             (& decl-path)
@@ -7722,11 +7762,16 @@
             ;; Standalone sources keep unprefixed function names, but their
             ;; root externs need the same bindings before imports are added.
             (unless
-              (or
-                path-aware
-                (and
-                  (csym.compiler-symbol-root-module-id? logical-module-id)
-                  (lower-decl-extern-only? decl)))
+              (if instances?
+                (lower-decl-path-owned-instance?
+                  decl
+                  cur-module-id
+                  logical-module-id)
+                (or
+                  path-aware
+                  (and
+                    (csym.compiler-symbol-root-module-id? logical-module-id)
+                    (lower-decl-extern-only? decl))))
               (continue))
             (let
               [owner-names : LowerNameEnv
@@ -7735,7 +7780,7 @@
                   cur-names
                   entry-path
                   decl-path
-                  (ast.ast-decl-path-list-provenance-id (& paths) index -1)
+                  (ast.ast-decl-path-list-provenance-id paths index -1)
                   (lower-decl-owner-module-name
                     lower-state
                     cur-module-id
@@ -7752,15 +7797,7 @@
                     owner-names
                     decl)
                   owner-names)))])))
-    (lower-name-env-from-import-aliases
-      lower-state
-      decls
-      paths
-      decls
-      entry-path
-      cur-names
-      cbi.compiler-builtin-id-fix-empty
-      path-aware)))
+    cur-names))
 
 (define (lower-alias-logical-name-id
   [lower-state : CompilerLowerState]
@@ -66905,12 +66942,20 @@
 (define lower-spmd-array-view-bound : i64
   8)
 
+;; The bits from this one up count the names the scan met before this name.
+(define lower-spmd-array-view-order : i64
+  16)
+
 (define (lower-spmd-array-view-note!
   [flags : (&mut flags lower_i64_i64_map.Map)]
   [name : i64]
   [flag : i64]) : unit
   (let
-    [prior : i64 (lower_i64_i64_map.get-value-or flags name 0)]
+    [prior : i64
+      (lower_i64_i64_map.get-value-or
+        flags
+        name
+        (* (lower_i64_i64_map.len flags) lower-spmd-array-view-order))]
     (lower_i64_i64_map.insert-ref! flags name (bit-or prior flag))))
 
 (define (lower-spmd-array-view-base-name
@@ -67176,43 +67221,45 @@
                                     "lower: internal SPMD fixed-array view pack failed"))])])])]))]
             [_ (Ok (Views state env type-env))])])]))
 
+;; Bind the views in the order of first use in BODY. The slots of the map
+;; follow the names' intern ids, which depend on everything loaded before.
 (define (lower-spmd-array-views
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [body : ast.AstExpr]) : ResultLowerSpmdArrayViews
-  (if (lower-mode-simd? (lower-state-mode state))
-    (let
-      [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
-      [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
-      [capacity : i64 (lower_i64_i64_map.iter-end (& flags))]
-      [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
-      [views : LowerSpmdArrayViews (Views state env type-env)]
-      [failed : ResultLowerSpmdArrayViews (Ok (Views state env type-env))]
-      [ok : bool true]
-      (while (and ok (< slot capacity))
-        (match (lower_i64_i64_map.entry-at (& flags) slot)
-          [(EntrySome name bits)
-            (if (and
+  (let
+    [views : LowerSpmdArrayViews (Views state env type-env)]
+    (when
+      (lower-mode-simd? (lower-state-mode state))
+      (let
+        [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+        [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
+        [count : i64 (lower_i64_i64_map.len (& flags))]
+        [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
+        (while (< slot (lower_i64_i64_map.iter-end (& flags)))
+          (match (lower_i64_i64_map.entry-at (& flags) slot)
+            [(EntrySome name bits)
+              (set! (array-ref names (/ bits lower-spmd-array-view-order)) name)]
+            [(EntryNone) unit])
+          (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
+        (for [at (iterator.range 0 count)]
+          (let
+            [name : i64 (array-ref names at)]
+            [bits : i64 (lower_i64_i64_map.get-value-or (& flags) name 0)]
+            (when
               (= (bit-and bits lower-spmd-array-view-other) 0)
-              (> bits 0))
-              (match (lower-spmd-array-view-bind
-                ctx
+              (set!
                 views
-                name
-                (> (bit-and bits lower-spmd-array-view-write) 0))
-                [(Ok next) (set! views next)]
-                [(Err diag)
-                  (set! failed (Err diag))
-                  (set! ok false)])
-              unit)]
-          [(EntryNone) unit])
-        (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
-      (if ok
-        (Ok views)
-        failed))
-    (Ok (Views state env type-env))))
+                (try
+                  (lower-spmd-array-view-bind
+                    ctx
+                    views
+                    name
+                    (> (bit-and bits lower-spmd-array-view-write) 0)))))))))
+    (Ok views)))
 
 ;; --- Row-origin array views (#7191) ---
 ;; A rank-2 row reads and writes its arrays at row-major indexes such as
@@ -82489,6 +82536,20 @@
                   (compiler-lower-profile-start driver.lower-state)))
               (ci.intern-compat-state-capture-from-globals!
                 (&mut (__tl-box-place intern-box)))
+              (when
+                needs-specialization
+                (match (& specialized)
+                  [(Program decls)
+                    (set!
+                      names
+                      (lower-name-env-add-decls
+                        driver.lower-state
+                        decls
+                        (& specialized-paths)
+                        entry-path
+                        names
+                        true
+                        true))]))
               (lower-driver-typecheck-and-lower
                 (LowerDriverContext
                   driver.lower-state

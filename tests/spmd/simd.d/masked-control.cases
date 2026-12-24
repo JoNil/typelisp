@@ -199,8 +199,8 @@ contains vmaskmovps
 contains vpblendvb
 not-match _load_skip_|_store_skip_
 in fn _tl_masked_if_value_types_fill_f64_foreach
-contains vmaskmovpd
-contains vpblendvb
+contains vpmaskmovq
+contains vblendvpd
 not-match _load_skip_|_store_skip_
 in fn _tl_masked_if_value_types_fill_bool_foreach
 not-match vpmaskmov|vmaskmov

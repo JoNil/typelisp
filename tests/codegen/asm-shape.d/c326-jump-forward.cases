@@ -1,16 +1,27 @@
 # Jump forwarding keeps a jump-only block whose phi takes a forwarded local
 # address: the edge recomputes the address (#11695). Both targets have to build,
 # and the conditional jump has to land on the block that holds the `leaq`. The
-# table belongs to the text generator, so only `lend`, which stays there, fails
-# to build when it is made before address forwarding is known. `pick` compiles
-# through typed MIR and its local has storage with one address (C442).
+# table belongs to the text generator, so only `lend`, which stays there in
+# avx512, fails to build when it is made before address forwarding is known.
+# `pick`, and `lend` in scalar mode, compile through typed MIR (C442, C449).
 
 args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+
+case jump-forward-forwarded-address-typed
+source tests/integration/jump_forward_forwarded_address.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+mode scalar
+in fn _tl_jump_forward_forwarded_address_pick
+metric jumps-into-jump-only-blocks = 0
+in fn _tl_jump_forward_forwarded_address_lend
+metric jumps-into-jump-only-blocks = 0
 
 case jump-forward-forwarded-address
 source tests/integration/jump_forward_forwarded_address.tl
 target linux-x86_64 windows-x86_64
 opt 2 s
+mode avx512
 in fn _tl_jump_forward_forwarded_address_pick
 metric jumps-into-jump-only-blocks = 0
 in fn _tl_jump_forward_forwarded_address_lend

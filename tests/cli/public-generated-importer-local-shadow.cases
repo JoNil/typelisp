@@ -80,3 +80,164 @@ not-contains _tl_main_generated_b_len
 step run
 run run "{{dir}}/main.tl" --target {{host-target}}
 exit 42
+
+# #12858: every name a module declares itself shadows its flat generated import,
+# also a name that is an enum variant on either side. Bare `B` used to mean the
+# generated variant when the import came after the enum, without an error where
+# no type was expected.
+case generated-importer-own-variant-shadow
+target -
+opt -
+file rx.tl
+(import stdlib.comptime)
+(defmacro (count [e : Expr]) : i64
+  (comptime.expr-int (enum-variant-count (comptime.expr-type e))))
+end-file
+file g.tl
+(defmacro (emit-m) : Module
+  `(begin
+    (module gen.m)
+    (defenum Choice (A i64) (B) (C bool) (Z))
+    (defenum Taken (fun) (glob) (Rec bool) (mac))
+    (defstruct Cell (p i64) (q i64))
+    (define (Fn) : i64 1)
+    (define Glob : i64 1)
+    (define (from-m) : i64 4)))
+(defmacro (emit-o) : Module
+  `(begin (module gen.o) (defenum Other (B) (Q))))
+end-file
+file typed.tl
+(import g)
+(defenum Near (B) (Own i64))
+(import (g.emit-m))
+(define (tag [n : Near]) : i64
+  (match n [(B) 2] [(Own _) 1]))
+(define (go) : i64 (tag B))
+end-file
+file silent.tl
+(import g)
+(defenum Near (B) (A i64))
+(import (g.emit-m))
+(define (go) : i64
+  (let
+    [x B]
+    (match x [(B) 2] [_ 1])))
+end-file
+file kinds.tl
+(import g)
+(import rx)
+(defenum Near (B) (A i64) (C i64))
+(defenum Own (Cell) (Fn) (Glob))
+(define (fun) : i64 2)
+(define glob : i64 3)
+(defstruct Rec (v i64))
+(defmacro (mac) : i64 `5)
+(import (g.emit-m))
+(define (tag [o : Own]) : i64
+  (match o [(Cell) 1] [(Fn) 2] [(Glob) 3]))
+(define (go) : i64
+  (let
+    [r (Rec 6)]
+    [c : Near (C 7)]
+    (+
+      (+ (+ (fun) glob) (+ r.v (mac)))
+      (+
+        (+ (rx.count (A 1)) (+ (rx.count Near.B) (match c [(C v) v] [_ 0])))
+        (+ (+ (tag Cell) (tag Fn)) (+ (tag Glob) (from-m)))))))
+end-file
+file h.tl
+(defmacro (emit-n) : Module
+  `(begin
+    (module gen.n)
+    (import g)
+    (import rx)
+    (defenum Near (B) (Own i64))
+    (import (g.emit-m))
+    (define (go) : i64 (rx.count B))))
+end-file
+file main.tl
+(import typed)
+(import silent)
+(import kinds)
+(import h)
+(import (h.emit-n) as n)
+(define (main) : i64
+  (+ (kinds.go) (* 30 (+ (typed.go) (- (silent.go) (n.go))))))
+end-file
+file silent-main.tl
+(import silent)
+(define (main) : i64 (silent.go))
+end-file
+file two.tl
+(import g)
+(import (g.emit-m))
+(import (g.emit-o))
+(define (go) : i64
+  (let
+    [x B]
+    1))
+end-file
+file two-main.tl
+(import two)
+(define (main) : i64 (two.go))
+end-file
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import src.own as o)
+(define (go) : i64 (o.go))
+end-file
+file dep/src/own.tl
+(import src.gen as g)
+(defenum Near (B) (A i64))
+(import (g.emit-m))
+(define (go) : i64
+  (let
+    [x B]
+    (match x [(B) 2] [_ 1])))
+end-file
+file dep/src/gen.tl
+(defmacro (emit-m) : Module
+  `(begin (module gen.m) (defenum Choice (A i64) (B))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as l)
+(define (main) : i64 (l.go))
+end-file
+cwd {{dir}}
+step check
+run check main.tl
+stderr empty
+step run
+run run main.tl
+exit 99
+stderr empty
+step silent
+run run silent-main.tl
+exit 2
+stderr empty
+step run-source-stdlib-o2
+run run main.tl --no-prebuilt-stdlib --opt-level 2
+exit 99
+stderr empty
+step two-imports-ambiguous
+run check two-main.tl
+exit 1
+stderr contains ambiguous
+step package-source
+run build --manifest-path app/typelisp.pkg --target {{host-target}}
+stderr empty
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 2
+step package-interface
+sh printf '\n; changed\n' >> "{{dir}}/app/src/main.tl"
+run build --manifest-path app/typelisp.pkg --target {{host-target}}
+stderr empty
+test -s "{{dir}}/dep/target/dev/dep.tli"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 2

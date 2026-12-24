@@ -359,12 +359,11 @@ sh CCV_short=$(mktemp -d "{{root}}/target/exp/q.XXXXXX")
 sh jq -n --arg cache "$(cc_native_path "{{short}}")" --arg origin "$(cat "{{dir}}/origin")" '{version:1, "cache-dir":$cache, "github-refs-origin":$origin}' > "{{dir}}/prefs/typelisp/config.json"
 sh CCV_cfg=$(cc_native_path "{{dir}}/prefs"); CCV_gitlog=$(cc_native_path "{{dir}}/git.log")
 file plant
-# Hold the fetch, put ENTRY into the claimed cache stage, then release it.
+# Put ENTRY into the claimed cache stage of a held fetch, then release it. The caller
+# creates `fetch-pause` before it starts the build, or the fetch may not be held.
 set -eu
 dir=$1
 root=$2
-: > "$dir/fetch-pause"
-rm -f "$dir/fetch-paused"
 tries=0
 while [ ! -e "$dir/fetch-paused" ]; do
     tries=$((tries + 1)); [ "$tries" -lt 600 ] || { echo "fetch did not pause" >&2; exit 1; }
@@ -391,6 +390,7 @@ sh CCV_entry="{{root}}/git/{{slot}}"
 
 # An initial checkout admits no untracked entry beside its tracked tree.
 step reject-initial-generated-output
+sh : > "{{dir}}/fetch-pause" && rm -f "{{dir}}/fetch-paused"
 sh sh "{{dir}}/plant" "{{dir}}" "{{root}}" generated.txt & CCV_planter=$!
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
 exit 1

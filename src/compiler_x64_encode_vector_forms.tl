@@ -2510,8 +2510,16 @@
 ;; table moves the ones after it; `x64-mir-vector-row-numbers` pins each number
 ;; to its mnemonic and signatures. `-z` is the 512-bit EVEX form, `-i` a shift
 ;; or permutation by an immediate, `-gk` and `-g` a GP source.
+(define addpd : i64
+  0)
 (define addps : i64
   1)
+(define cmppd : i64
+  6)
+(define cmpps : i64
+  7)
+(define divpd : i64
+  29)
 (define divps : i64
   30)
 (define kandw : i64
@@ -2526,6 +2534,8 @@
   57)
 (define knotw : i64
   60)
+(define mulpd : i64
+  121)
 (define mulps : i64
   122)
 (define paddq : i64
@@ -2536,6 +2546,8 @@
   131)
 (define pcmpeqd : i64
   133)
+(define pcmpgtd : i64
+  136)
 (define pmuludq : i64
   153)
 (define por : i64
@@ -2560,10 +2572,18 @@
   184)
 (define shufps : i64
   185)
+(define sqrtpd : i64
+  186)
 (define sqrtps : i64
   187)
+(define subpd : i64
+  190)
 (define subps : i64
   191)
+(define vaddpd : i64
+  200)
+(define vaddpd-z : i64
+  201)
 (define vaddps : i64
   202)
 (define vaddps-z : i64
@@ -2572,10 +2592,22 @@
   209)
 (define vblendvpd : i64
   210)
+(define vbroadcastsd : i64
+  213)
+(define vbroadcastsd-z : i64
+  214)
 (define vbroadcastss : i64
   215)
 (define vbroadcastss-z : i64
   216)
+(define vcmppd : i64
+  217)
+(define vcmppd-z : i64
+  218)
+(define vcmpps : i64
+  219)
+(define vcmpps-z : i64
+  220)
 (define vextracti128 : i64
   226)
 (define vextracti64x4-z : i64
@@ -2600,6 +2632,10 @@
   286)
 (define vmovups-z-store : i64
   287)
+(define vmulpd : i64
+  288)
+(define vmulpd-z : i64
+  289)
 (define vmulps : i64
   290)
 (define vmulps-z : i64
@@ -2612,6 +2648,8 @@
   306)
 (define vpandq-z : i64
   311)
+(define vpblendvb : i64
+  313)
 (define vpbroadcastq : i64
   320)
 (define vpbroadcastq-z : i64
@@ -2622,6 +2660,8 @@
   330)
 (define vpcmpeqq : i64
   332)
+(define vpcmpgtq : i64
+  340)
 (define vpcmpq-z : i64
   344)
 (define vperm2i128 : i64
@@ -2636,8 +2676,10 @@
   401)
 (define vpmuludq : i64
   404)
-(define vpshufd : i64
-  411)
+(define vpor : i64
+  406)
+(define vporq-z : i64
+  408)
 (define vpslldq-i : i64
   418)
 (define vpsllq-i : i64
@@ -2656,10 +2698,20 @@
   472)
 (define vpxord-z : i64
   473)
+(define vpxorq-z : i64
+  474)
+(define vsqrtpd : i64
+  477)
+(define vsqrtpd-z : i64
+  478)
 (define vsqrtps : i64
   479)
 (define vsqrtps-z : i64
   480)
+(define vsubpd : i64
+  481)
+(define vsubpd-z : i64
+  482)
 (define vsubps : i64
   483)
 (define vsubps-z : i64
