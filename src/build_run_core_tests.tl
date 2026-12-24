@@ -6,6 +6,7 @@
 (import (vector.vector String) as cli_svec)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
+(import compiler_intern as ci)
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.byte_buf)
@@ -1245,7 +1246,10 @@
   source-tool-link-extern-rows-keep-their-place
   (let
     [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
-    (ast.ast-decl-path-list-push-with-owner-id (&mut paths) "a.tl" 0)
+    (ast.ast-decl-path-list-push-with-owner-id
+      (&mut paths)
+      "a.tl"
+      (ci.intern "a.tl"))
     (match (parser.parse-ast-source
       "(extern (first) : i64
   (:link-search \"native\")
@@ -1301,7 +1305,7 @@
         (ast.ast-decl-path-list-push-with-owner-id
           (&mut paths)
           (string.copy (& file))
-          0))
+          (ci.intern (string.copy (& file)))))
       (match (parser.parse-ast-source
         "(module dep.lib)
 (unsafe (extern (f) : i64 (:link-lib \"m\") (:link-search \"./native/lib\")
@@ -1400,6 +1404,37 @@ two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
                     "]\n")))
               "rows"))]
         [(Err _) (test.assert-true false "load")]))))
+
+;; A package lowers its declarations under the names its symbols use, and their
+;; provenance keeps the file. A synthetic provenance names none.
+(test
+  source-tool-link-extern-file-is-its-provenance
+  (for [synthetic? (iterator.range 0 2)]
+    (let
+      [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut paths)
+        "app/src/main.tl"
+        (ci.intern "app/src/main.tl")
+        (ci.intern
+          (if (= synthetic? 1)
+            "<generated>"
+            "/work/app/src/main.tl")))
+      (match (parser.parse-ast-source
+        "(unsafe (extern (f) : i64 (:link-search \"native\")))")
+        [(Ok (Program decls))
+          (test.assert-string-eq
+            (&
+              (source-tool-link-test-rows
+                (&
+                  (build_run.source-tool-link-inputs-from-decls
+                    (& (deref decls))
+                    (& paths)))))
+            (if (= synthetic? 1)
+              "search-path app/src/native <- extern `f` (app/src/main.tl)\n"
+              "search-path /work/app/src/native <- extern `f` (/work/app/src/main.tl)\n")
+            "declaring file")]
+        [_ (test.assert-true false "extern source")]))))
 
 ;; A hydrated archive links but is nobody's declaration.
 (test

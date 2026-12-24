@@ -1160,7 +1160,8 @@
                 (doc_svec.clone-vec roots)
                 cfgs
                 opt-level
-                (compiler_load.compiler-load-dirname path))
+                (compiler_load.compiler-load-dirname path)
+                lower.LowerPostExpand.Keep)
               target
               true
               (be_state.clone-compiler-backend-mode (& package-run.mode))

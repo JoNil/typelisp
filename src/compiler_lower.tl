@@ -61886,14 +61886,7 @@
               (Unit))))])))
 
 (define (lower-ir-copy-value [value : (& value ir.CompilerIrValue)]) : ir.CompilerIrValue
-  (match value
-    [(Var id) (Var id)]
-    [(I64 n) (I64 n)]
-    [(F64 bits) (F64 bits)]
-    [(Bool b) (Bool b)]
-    [(Char c) (Char c)]
-    [(Unit) Unit]
-    [_ Unit]))
+  (deref value))
 
 (define (lower-avx512-masked-if
   [m : (& LowerMaskedEmitCtx)]
@@ -69160,6 +69153,55 @@
         body-id))
       [(Expr body-state _ _) (Ok (Expr body-state Unit (Unit)))])))
 
+;; A rank-1 bound is evaluated once, before the loop (SPEC 5.15), and the loop
+;; reads its value again on every iteration. The value of a variable's name is
+;; the variable itself, so copy a global, and a local that the later bound
+;; `later-id` (-1 for none) or the body may write.
+(define (lower-foreach-bound
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [bound-id : i64]
+  [ty : (& ast.AstType)]
+  [later-id : i64]
+  [body-id : i64]) : ResultLowerExpr
+  (let
+    [first-var : i64 (lower-state-next-var state)]
+    (match (try (lower-expr-expected-id scope state bound-id ty bound-id))
+      [(Expr s value value-ty)
+        (if (match (& value)
+          [(I64 _) true]
+          [(Var var)
+            (or
+              (>= var first-var)
+              (match (lower-context-expr-get
+                scope.ctx
+                (lower-context-semantic-id (& scope.ctx) bound-id))
+                [(Var name)
+                  (let
+                    [budget : i64 lower-snapshot-scan-budget]
+                    (not
+                      (or
+                        (lower-snapshot-writes-root?
+                          scope.ctx
+                          scope.type-env
+                          later-id
+                          name
+                          (&mut budget)
+                          false)
+                        (lower-snapshot-writes-root?
+                          scope.ctx
+                          scope.type-env
+                          body-id
+                          name
+                          (&mut budget)
+                          false))))]
+                [_ false]))]
+          [_ false])
+          (Ok (Expr s value value-ty))
+          (let
+            [held : i64 (lower-spmd-hold-value s value ty)]
+            (Ok (Expr s (Var held) (deref ty)))))])))
+
 (define (lower-foreach
   [scope : LowerExprScope]
   [state : LowerState]
@@ -69170,10 +69212,10 @@
   [end-id : i64]
   [body-id : i64]) : ResultLowerExpr
   (match (try
-    (lower-expr-expected-id scope state start-id (& index-ty) start-id))
+    (lower-foreach-bound scope state start-id (& index-ty) end-id body-id))
     [(Expr start-state start-value _)
       (match (try
-        (lower-expr-expected-id scope start-state end-id (& index-ty) end-id))
+        (lower-foreach-bound scope start-state end-id (& index-ty) -1 body-id))
         [(Expr end-state end-value _)
           (lower-foreach-lowered
             (LowerSpmdForeachBinding
@@ -82280,6 +82322,14 @@
         prev-module-id)
       result)))
 
+;; What a caller does with the program between macro expansion and
+;; specialization: a test harness prunes it to what its tests reach (#11196), a
+;; build reads its `extern` link rows. `Inspect` passes its first field on.
+(defenum LowerPostExpand
+  (Keep)
+  (Rewrite (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand))
+  (Inspect i64 (-> i64 (& ast.AstDeclList) (& ast.AstDeclPathList) unit)))
+
 ;; Staged driver pipeline: generate -> macro-expand -> detach -> specialize ->
 ;; prune -> typecheck -> lower.
 (define (lower-driver-run-program
@@ -82292,7 +82342,7 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
-  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
+  [post-expand : LowerPostExpand]) : ResultCompilerLower
   (compiler-lower-state-use-intern-state-and-source-names!
     driver.lower-state
     intern-state
@@ -82374,7 +82424,15 @@
                   cfgs
                   (&mut (__tl-box-place intern-box)))]
               [macro-result : tc_core.ResultMacroExpand
-                (post-expand expanded-result)]
+                (match post-expand
+                  [(Keep) expanded-result]
+                  [(Rewrite rewrite) (rewrite expanded-result)]
+                  [(Inspect context inspect)
+                    (match (& expanded-result)
+                      [(Ok (Program decls) expanded-paths)
+                        (inspect context (& (deref decls)) expanded-paths)]
+                      [(Err _) unit])
+                    expanded-result])]
               (ci.intern-compat-state-capture-from-globals!
                 (&mut (__tl-box-place intern-box)))
               (let
@@ -82594,7 +82652,7 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
-  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
+  [post-expand : LowerPostExpand]) : ResultCompilerLower
   (let
     [serial-load-state : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
@@ -82639,7 +82697,7 @@
         stdlib-roots
         cfgs
         cache-scope
-        tc_api.typecheck-post-expand-keep))))
+        LowerPostExpand.Keep))))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
   [lower-state : CompilerLowerState]
@@ -82657,7 +82715,8 @@
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]
   [intern-state-input : ci.InternCompatState]
-  [builtin-state : cbi.CompilerBuiltinIdsState]) : ResultCompilerLower
+  [builtin-state : cbi.CompilerBuiltinIdsState]
+  [post-expand : LowerPostExpand]) : ResultCompilerLower
   (lower-driver-run-program
     (LowerDriverContext
       lower-state
@@ -82676,7 +82735,7 @@
     stdlib-roots
     cfgs
     cache-scope
-    tc_api.typecheck-post-expand-keep))
+    post-expand))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools
   [entry-path : String]
@@ -82710,7 +82769,7 @@
         stdlib-roots
         cfgs
         cache-scope
-        tc_api.typecheck-post-expand-keep))))
+        LowerPostExpand.Keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
   (lower-compiler-source-with-path-mode "<source>" src (Scalar)))
@@ -82942,7 +83001,7 @@
               (svec.clone-vec (& context.stdlib-roots))
               (lower-clone-sym-i64-env (& context.cfgs))
               (string.copy (& context.cache-scope))
-              tc_api.typecheck-post-expand-keep)]
+              LowerPostExpand.Keep)]
           [(Err diagnostic) (Err diagnostic)])]
       ;; No checked context escapes this boundary: successful IR and spans own
       ;; their escaped data, and failures already live in the caller's arena.
