@@ -61640,9 +61640,8 @@
               [(Ann _ ty-id) (Ok (tc-resolve-type ctx (ast.ty-node-get ty-id)))]
               [_ (Err "typecheck: top-level value requires annotation")])]))]
     [(DefFn decl-meta _ params ret _ _)
-      ;; No template can skip `spec-own-type-params!` unnoticed.
       (unless
-        (spec.spec-params-owned? params)
+        (spec.spec-signature-owned? (tc-context-pools ctx) params (& ret))
         (return (Err "internal: a template's type parameter was not renamed")))
       (let
         [signature
@@ -74577,7 +74576,9 @@
               (tc-context-expr-bases ctx)
               (ast.ast-expr-list-get args index 0))
               [(TypeLiteral ty-id)
-                (set! (array-ref names len) name)
+                (set!
+                  (array-ref names len)
+                  (spec.spec-type-param-own-name name index))
                 (set!
                   (array-ref types len)
                   (tc-resolve-type ctx (tc-context-type-get ctx ty-id)))
@@ -88772,12 +88773,14 @@
         (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx)
         representation
-        ctx.shared)
+        ctx.shared
+        (tc-macro-walk-field state macro-template-type-params))
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (ctfe_support.ctfe-env-with-representation
           (tc-ctfe-env-unbound ctx)
           representation
-          ctx.shared)
+          ctx.shared
+          (tc-macro-walk-field state macro-template-type-params))
         (ctfe_support.ctfe-env-empty-with-representation-and-pools-and-source-names-and-macro-state
           (tc-context-pools ctx)
           (tc-context-source-names ctx)
@@ -118536,6 +118539,8 @@
   (macro-expression-capture-roots MacroPendingOperands)
   ;; See `macro-bool-operand-deferred?`.
   (macro-bool-operands-main-checked bool)
+  ;; The `[comptime T : type]` parameters of the function whose body is walked.
+  (macro-template-type-params (__tl_dyn-array i64))
   (macro-deferred-bool-operands ast.AstExprList)
   ;; Count of scratch forms expanded with no expected type, so lazy
   ;; expected-type providers retry if a macro synthesized a scratch form.
@@ -118695,6 +118700,7 @@
     false
     (MacroPendingOperands.Unchecked)
     false
+    (__tl_make-array i64 0)
     (ast.ast-expr-list-with-capacity 0)
     0
     false
@@ -130477,18 +130483,15 @@
   [env : MacroHygieneEnv]
   [macro-name : MacroHygieneContext]
   [name : i64]) : i64
-  (when
-    (and (tc-comptime-params-present?) (ci.intern-renderable-id? name))
-    (let
-      [own : i64
-        (cis.intern-structural-session-type-param-id
-          (macro-hygiene-env-structural-session env)
-          name
-          0)]
-      (match (tc-macro-walk-field env.state macro-hygiene-callee)
-        [(Some _ type-env _)
-          (when (tc-name-lexically-bound-id? type-env own) (return own))]
-        [(No) unit])))
+  (let
+    [params : (__tl_dyn-array i64)
+      (tc-macro-walk-field env.state macro-template-type-params)]
+    (when
+      (and (> (array-length params) 0) (ci.intern-renderable-id? name))
+      (let
+        [own : i64 (spec.spec-type-param-own-name name 0)]
+        (for [param (& params)]
+          (when (= (deref param) own) (return own))))))
   (macro-hygiene-rename-var-id env macro-name -1 name))
 
 (define (macro-hygiene-type
@@ -143491,6 +143494,21 @@
             (& call-expr)
             "typecheck: module-scope macro placeholder must be a call"))])))
 
+(define (macro-type-param-names [params : (& ast.AstParamList)]) : (__tl_dyn-array
+    i64)
+  (let
+    [count : i64 (ast.ast-param-list-len params)]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+        [(Param name ty comptime?)
+          (set!
+            (array-ref names index)
+            (if (and comptime? (tc-macro-type-param-kind? (& ty)))
+              (spec.spec-type-param-own-name name index)
+              -1))]))
+    names))
+
 (define (macro-expand-decl
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -143560,6 +143578,15 @@
                 (or
                   comptime-only?
                   (parser.ast-param-list-has-comptime? (& params)))))]
+          [saved-type-params : (__tl_dyn-array i64)
+            (tc-macro-walk-field macro-state macro-template-type-params)]
+          [_type-params : unit
+            (when
+              (parser.ast-param-list-has-comptime? (& params))
+              (tc-macro-walk-set!
+                macro-state
+                macro-template-type-params
+                (macro-type-param-names (& params))))]
           [params-env : TcTypeEnv (tc-bind-plain-params ctx global-env params)]
           [resolved-ret : ast.AstType (tc-resolve-type-ref ctx (& ret))]
           [body-env : TcTypeEnv
@@ -143583,6 +143610,10 @@
                 macro-state
                 macro-bool-operands-main-checked
                 saved-main-checked)
+              (tc-macro-walk-set!
+                macro-state
+                macro-template-type-params
+                saved-type-params)
               (tc-macro-scratch-without-expected-restore!
                 macro-state
                 scratch-mark))]

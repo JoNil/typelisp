@@ -222,6 +222,75 @@ echo '(import g) (import (g.make) as l) (define (main) : i64 (l.via 3))' > main.
 [ $? = 5 ] || { echo loaded >&2; cat out.txt >&2; failed=1; }
 exit $failed
 end-file
+file names.tl
+(define y : i64 50)
+(define B : i64 60)
+end-file
+file name-rows
+# body of a template with `[comptime T : type] [comptime n : i64]`|value
+(let [s : i64 0] (for [T (& (ps))] (set! s (+ s T.y))) s)|6
+(let [s : i64 0] (for [T (ps)] (set! s (+ s T.y))) s)|6
+(let [v (ps)] (for [T (&mut v)] (set! T.y 9)) (array-ref v 0).y)|9
+(let [T (P 7 8)] (begin (+= T.y 1) (+ T.y (rd (& T.y)))))|18
+((lambda ([T : P]) : i64 T.y) (P 4 5))|5
+(match (P 5 6) [T T.y])|6
+(match (S (P 5 6)) [(S T) T.y] [_ 0])|6
+(let [T : i64 5] [r : (& T i64) (& T)] (deref r))|5
+(let [s : i64 0] (for [w : T (is)] (set! s (+ s (cast w : i64)))) s)|6
+(let [T : i64 4] [s : i64 0] (for [w : T (is)] (set! s (+ s (cast w : i64)))) (+ s T))|10
+(let [s : i64 0] (for [T : T (is)] (set! s (+ s (cast T : i64)))) s)|6
+(rd (& (cast (cast 5 : T) : i64)))|5
+(+ n (let [n : i64 4] (rd (& n))))|11
+end-file
+file name-errors
+# declarations|body|value or error
+(defenum T (A) (B))|(let [s : i64 0] (for [T (iterator.range 0 2)] (set! s T.B)) s)|E0206]: typecheck: field projection .B requires struct, got i64
+|(rd (& n))|E0201]: typecheck: unbound name n
+|(begin (inc! (&mut n)) n)|E0201]: typecheck: unbound name n
+|(+ T.y 1)|E0200]: typecheck: unknown qualified name T.y
+(import names as T)|(+ T.y 1)|51
+(defmacro (T [e : Expr]) : Expr `(+ ,e 1))|(T 4)|5
+(define (T [a : i64]) : i64 a)|(T 4)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
+end-file
+file names
+# Only a type means the parameter. Every other name keeps its meaning, whatever
+# the module calls `T`.
+failed=0
+# answer DECLARATIONS: the exit code of the program in `body.txt`, or its error.
+answer() {
+    cat - body.txt > main.tl <<EOF
+(import stdlib.iterator)
+$1
+(defstruct P (x i64) (y i64))
+(defenum E (S P) (N))
+(define (ps) : (Array P 2) (array (P 1 2) (P 3 4)))
+(define (is) : (Array i64 3) (array 1 2 3))
+(define (rd [a : (& i64)]) : i64 (deref a))
+(define (inc! [a : (&mut i64)]) : unit (set! (deref a) 9))
+EOF
+    "$TYPELISP_UNDER_TEST" run main.tl < /dev/null > out.txt 2>&1
+    got=$?
+    error=$(tr -d '\r' < out.txt | sed -n 's/^error\[//p' | head -1)
+}
+grep -v '^#' name-rows | awk -F'|' '{
+    print "(define (f" NR " [comptime T : type] [comptime n : i64]) : i64 " $1 ")"
+    t = t "    [(!= (f" NR " (type i64) 7) " $2 ") " NR "]\n"
+} END { print "(define (main) : i64\n  (cond\n" t "    [else 0]))" }' > body.txt
+for decl in '' '(import names as T)' '(defenum T (A) (B))' '(defstruct T (y i64))' \
+    '(defmacro (T [e : Expr]) : Expr `(+ ,e 1))'; do
+    answer "$decl"
+    [ $got = 0 ] || { echo "[$decl]: row $got" >&2; cat out.txt >&2; failed=1; }
+done
+while IFS='|' read -r decl body want; do
+    case $decl in '#'*) continue ;; esac
+    echo "(define (f [comptime T : type] [comptime n : i64]) : i64 $body)
+(define (main) : i64 (f (type i64) 7))" > body.txt
+    answer "$decl"
+    case $error in "$want"*) [ -z "$error" ] || continue ;; esac
+    [ "$got" = "$want" ] || { echo "[$decl] $body: $got $error" >&2; failed=1; }
+done < name-errors
+exit $failed
+end-file
 step accepted
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh accepted
 step accepted-source-stdlib
@@ -230,3 +299,5 @@ step rejected
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected
 step decls
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh decls
+step names
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
