@@ -7283,17 +7283,22 @@
     (for [i (iterator.range 0 (svec.len (& paths.stdlib-root-spellings)))]
       (let
         [spelling : String (svec.get (& paths.stdlib-root-spellings) i "")]
+        [path : String
+          (compiler-load-normalize-path
+            (compiler-load-join-root-path spelling (string.copy suffix)))]
         (when
           (string.eq
             root
             (cli_option.compiler-invocation-path (& spelling) (& paths.cwd)))
           (if (or
             (fs.path-absolute? (& spelling))
-            (not (string.eq (& paths.cwd) (fs.current-dir))))
+            (not (string.eq (& paths.cwd) (fs.current-dir)))
+            ;; It would spell another module.
+            (and
+              (compiler-load-stdlib-import? (& path))
+              (not (string.eq (compiler-load-stdlib-suffix (& path)) suffix))))
             (return candidate)
-            (return
-              (compiler-load-normalize-path
-                (compiler-load-join-root-path spelling (string.copy suffix)))))))))
+            (return path))))))
   candidate)
 
 (define (compiler-load-resolve-stdlib-root-raw-with-state

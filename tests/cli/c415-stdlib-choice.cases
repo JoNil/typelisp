@@ -576,6 +576,33 @@ step absolute
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{dir}}/p/stdlib"
 exit 15
 
+# A root that holds a directory called `stdlib`: `stdlib/base64.tl` below it is
+# `stdlib.stdlib.base64`, never `stdlib.base64` (#12744).
+case c415-stdlib-root-holds-stdlib-directory
+each . ./ stdlib/.. ../p
+file p/helper.tl
+(import stdlib.stdlib.base64 as c) (define (v) : i64 (c.s))
+end-file
+file p/stdlib/base64.tl
+(define (s) : i64 77)
+end-file
+file p/alt/base64.tl
+(define (s) : i64 5)
+end-file
+file p/src/helper-last.tl
+(import stdlib.base64 as b) (import stdlib.helper as h) (define (main) : i64 (+ (h.v) (b.s)))
+end-file
+file p/src/helper-first.tl
+(import stdlib.helper as h) (import stdlib.base64 as b) (define (main) : i64 (+ (h.v) (b.s)))
+end-file
+cwd {{dir}}/p
+step helper-last
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-last.tl --stdlib-root "{{each}}" --stdlib-root alt
+exit 82
+step helper-first
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-first.tl --stdlib-root "{{each}}" --stdlib-root alt
+exit 82
+
 # The compiled program names the root's file alike for every spelling (#12744).
 case c415-stdlib-root-spelling-output
 each ./stdlib stdlib/ ../p/stdlib

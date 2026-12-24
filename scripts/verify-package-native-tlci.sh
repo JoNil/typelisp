@@ -370,7 +370,8 @@ export TYPELISP_DEPENDENCY_TLCI_VERIFY
 unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
 
 echo "[package-native-tlci] TLI multi-bundle unit tests"
-"$COMPILER" test src/compiler_tli_hydrate_tests.tl \
+# The test program is built without the embedded stdlib (#12744).
+TYPELISP_STDLIB_ROOT="$ROOT/stdlib" "$COMPILER" test src/compiler_tli_hydrate_tests.tl \
     --stdlib-root src --stdlib-root stdlib
 
 echo "[package-native-tlci] trusted native dependency build"
