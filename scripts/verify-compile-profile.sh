@@ -953,7 +953,7 @@ run_profile_fixtures_a() {
     step "verify package-test native structural equality"
     run_logged "$BUILD_CLI_TEST_STDOUT" "$BUILD_CLI_TEST_STDERR" "profile package-test native structural equality failed" \
         "$PROFILE_BIN" test --check src/build_cli_core_tests.tl --target "$NL_BOOTSTRAP_TARGET" \
-        --stdlib-root stdlib
+        --stdlib-root stdlib --stdlib-root src
 
     step "verify hydrated prelude bypass and source parity"
     run_logged "$SURFACE_HYDRATED_STDOUT" "$SURFACE_HYDRATED_STDERR" "hydrated prelude profile fixture failed" \
