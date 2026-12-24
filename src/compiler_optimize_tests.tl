@@ -18,6 +18,8 @@
 
 (import compiler_owned_view as owned_view)
 (import compiler_ast_types as ast)
+(import compiler_opt_range as opt_range)
+(import compiler_regalloc as reg)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_float as cfloat)
@@ -33231,6 +33233,209 @@ tailcall pos_other() : i64"))]
       "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\njump join\njoin:\n%3 = phi [%2, left], [%7, right] : i64\nreturn %3\n")
     ""
     "a phi reads no var of another edge"))
+
+;; The error the ElemPtr rule gives a function of `body`, or "" when it holds.
+(define (opt-verify-elem-ptr-test [body : (& str)]) : String
+  (match (opt.opt-verify-elem-ptrs
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @elems(a=%0:(& a (__tl_dyn-array i64)), s=%1:(& a (Slice i64)), i=%2:i64, c=%3:bool, w=%4:u64) -> i64 vars 16 {\nentry:\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-elem-ptr-accepts
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = gep %10, %2 : i64\n%12 = load %11 : i64\nreturn %12\n")
+    ""
+    "a load through an array header")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test "%10 = word %1, 0 : (ElemPtr 8)\nreturn 0\n")
+    ""
+    "word 0 of a slice")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = call tl_alloc(%2) : u64\nstore_ptr %4, %10 : (ElemPtr 8)\nreturn 0\n")
+    ""
+    "a new header's first word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : u64\n%13 = mov %12 : u64\nreturn 0\n")
+    ""
+    "where paths meet the word is u64"))
+
+(test
+  opt-verify-elem-ptr-refuses
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test "%10 = cast %4 : u64 to (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a cast from a raw word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = bitcast %4 : u64 to (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a bitcast from a raw word")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = cast %10 : (ElemPtr 8) to i64\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a cast that names its source")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = call tl_alloc(%2) : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a call result")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = add %10, 8 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "arithmetic")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = mov %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a mov")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = lend %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a lend")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : (ElemPtr 8)\nreturn 0\n")
+    "block join instruction 0: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
+    "a phi of a safe and a raw pointer")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test "%10 = word %1, 1 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 0: optimizer verify: misplaced ElemPtr: word 1 of a slice is its length"
+    "the length word of a slice")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = gep %0, 1 : i64\n%11 = load %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: the word is an array's length"
+    "the length word of a header")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = gep %0, 8 : u8\n%11 = load %10 : (ElemPtr 8)\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: the word is an array's length"
+    "the length word by its byte offset"))
+
+;; Every predicate a load, word or store asks its type takes `ElemPtr`
+;; for `U64`: one that does not makes its pass silently skip array data pointers.
+(test
+  elem-ptr-answers-as-u64
+  (let
+    [elem : ast.AstType (ElemPtr 24)]
+    [word : ast.AstType (U64)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [same : (-> (& str) bool bool unit)
+      (lambda ([name : (& str)] [a : bool] [b : bool]) : unit
+        (test.assert-bool-eq a b (string.copy name)))]
+    [width : (-> (& str) i64 i64 unit)
+      (lambda ([name : (& str)] [a : i64] [b : i64]) : unit
+        (test.assert-i64-eq a b (string.copy name)))]
+    (same "u64" (ir.ir-type-ref-u64? (& elem)) (ir.ir-type-ref-u64? (& word)))
+    (same
+      "opt-integer-type?"
+      (opt.opt-integer-type? (& elem))
+      (opt.opt-integer-type? (& word)))
+    (same
+      "opt-signed-integer-type?"
+      (opt.opt-signed-integer-type? (& elem))
+      (opt.opt-signed-integer-type? (& word)))
+    (same
+      "opt-unsigned-integer-type?"
+      (opt.opt-unsigned-integer-type? (& elem))
+      (opt.opt-unsigned-integer-type? (& word)))
+    (same
+      "opt-int-or-char-type?"
+      (opt.opt-int-or-char-type? (& elem))
+      (opt.opt-int-or-char-type? (& word)))
+    (same
+      "opt-affine-64bit-type?"
+      (opt.opt-affine-64bit-type? (& elem))
+      (opt.opt-affine-64bit-type? (& word)))
+    (same
+      "opt-aggregate-split-word-type?"
+      (opt.opt-aggregate-split-word-type? (& elem))
+      (opt.opt-aggregate-split-word-type? (& word)))
+    (same
+      "opt-ssa-fixed-register-value-type?"
+      (opt.opt-ssa-fixed-register-value-type? (& elem))
+      (opt.opt-ssa-fixed-register-value-type? (& word)))
+    (same
+      "opt-licm-data-pointer-type?"
+      (opt.opt-licm-data-pointer-type? (& elem))
+      (opt.opt-licm-data-pointer-type? (& word)))
+    (width
+      "opt-int-width"
+      (opt.opt-int-width (& elem))
+      (opt.opt-int-width (& word)))
+    (width
+      "opt-loop-promote-type-code"
+      (opt.opt-loop-promote-type-code (& elem))
+      (opt.opt-loop-promote-type-code (& word)))
+    (width
+      "opt-ctor-fwd-store-byte-size"
+      (opt.opt-ctor-fwd-store-byte-size (& elem))
+      (opt.opt-ctor-fwd-store-byte-size (& word)))
+    (width
+      "opt-slot-fwd-scalar-width"
+      (opt.opt-slot-fwd-scalar-width (& elem))
+      (opt.opt-slot-fwd-scalar-width (& word)))
+    (width
+      "opt-load-loc-type-size"
+      (opt.opt-load-loc-type-size bases (& elem))
+      (opt.opt-load-loc-type-size bases (& word)))
+    (width
+      "opt-load-type-alias-class"
+      (opt.opt-load-type-alias-class bases (& elem))
+      (opt.opt-load-type-alias-class bases (& word)))
+    (width
+      "opt-licm-word-alias-class"
+      (opt.opt-licm-word-alias-class bases (& elem))
+      (opt.opt-licm-word-alias-class bases (& word)))
+    (same
+      "opt-range-type-unsigned?"
+      (opt_range.opt-range-type-unsigned? (& elem))
+      (opt_range.opt-range-type-unsigned? (& word)))
+    (width
+      "opt-range-type-int-width"
+      (opt_range.opt-range-type-int-width (& elem))
+      (opt_range.opt-range-type-int-width (& word)))
+    (same
+      "opt-global-obj-scalar-type?"
+      (opt.opt-global-obj-scalar-type? (& elem))
+      (opt.opt-global-obj-scalar-type? (& word)))
+    (same
+      "opt-global-cell-word-type?"
+      (opt.opt-global-cell-word-type? (& elem))
+      (opt.opt-global-cell-word-type? (& word)))
+    (same
+      "compiler-reg-scalar-type?"
+      (reg.compiler-reg-scalar-type? (& elem))
+      (reg.compiler-reg-scalar-type? (& word)))
+    (width
+      "opt-switch-type-tag"
+      (opt.opt-switch-type-tag (& elem))
+      (opt.opt-switch-type-tag (& word)))
+    (width
+      "opt-copy-call-elem-width"
+      (opt.opt-copy-call-elem-width (& elem))
+      (opt.opt-copy-call-elem-width (& word)))
+    (same
+      "register word"
+      (opt.opt-load-register-word-covers? (& elem) (& (I32)))
+      (opt.opt-load-register-word-covers? (& word) (& (I32))))
+    (same
+      "allocator scalar"
+      (reg.compiler-reg-scalar-type? (& elem))
+      (reg.compiler-reg-scalar-type? (& word)))))
 
 (test
   opt-verify-address-taken-storage

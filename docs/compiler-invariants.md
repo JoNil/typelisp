@@ -2246,6 +2246,33 @@ The rules below predate this. They read the marks of `addr_of` sources, which no
 are storage and never an operand; hand-written IR in tests can still contain what
 they guard.
 
+The data pointer of a dynamic array or slice that safe code reads has the IR type
+`(ElemPtr SIZE)`: the word a `load` takes from the header, or word 0 of a slice,
+whose elements take SIZE bytes. Every access through it was checked by safe code.
+`__tl_array-data` and pointer casts name `Ptr` or `MutPtr`, so what they lead to
+is raw.
+- Only the read says so: a `load` or `word`. The `store_ptr` that writes a header or a
+  packed argument's slot (`ipa-slot-type`) names it as the type of that word.
+  Everything else is `u64`, also a `mov`, `phi` or `lend` that carries the pointer,
+  since a pass can replace what they read without looking at them. `--verify-ir`
+  rejects any other place, and the length word, after lowering and after every pass
+  (`opt-verify-elem-ptrs`).
+- To learn where an address comes from, follow it back to the read. If the trail ends
+  before that, at a `phi`, cast, parameter or call, the access counts as raw. Losing
+  the trail costs speed, never correctness, and raw wins where paths meet.
+- A load may take the word a `u64` store left, a `u64` load never takes one an
+  `ElemPtr` load or store left: a raw pointer would pass for a safe one.
+- A pass that asks one of those three for `U64` asks `ir-type-ref-u64?` or a predicate
+  built on `ir-type-ref-tag`. One that lists `U64` alone silently stops
+  seeing array data pointers: slower code, never wrong code. The test
+  `elem-ptr-answers-as-u64` holds the shared predicates to it.
+- A fixed array has no such load. Its type is on its `alloc` or its parameter.
+- The type ends with the optimizer. The backend's first walk over the program spells
+  it `U64` (`compiler-backend-erase-elem-ptrs!`), so a check that needs it runs after
+  the last pass and before the allocator. What the allocator does later stays
+  invisible to such a check, for example reading a header again instead of saving
+  the word, after a store has changed it (#12603).
+
 A local whose address is taken (`addr_of v` anywhere in the function) is
 memory, not a value: a store or call through the exposed address redefines it
 without naming it. No pass that forwards values by definition records a copy or

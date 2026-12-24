@@ -14167,7 +14167,114 @@
                           (string.int->string index)
                           ": "
                           reason)))]))]))])
-    (Ok)))
+    (opt-verify-elem-ptrs bases func)))
+
+;; --- where an `ElemPtr` may stand --------------------------------------------
+;;
+;; `(ElemPtr SIZE)` says that a word is the data pointer of a dynamic array or a
+;; slice whose elements take SIZE bytes, so an access through it is one that safe
+;; code checked. Only the read says so: a load of a header's first word or of a packed
+;; argument, or word 0 of a slice. The store that writes that word names it too. A
+;; `mov` or `phi` is `u64` whatever it carries, since a pass can replace what it
+;; reads without looking at it. So where paths meet nothing is known: raw wins.
+;; The rule `instr` breaks, or "". `length` marks the addresses of array lengths.
+(define (opt-elem-ptr-misplaced
+  [length : (& (__tl_dyn-array bool))]
+  [instr : (& ir.CompilerIrInstr)]) : String
+  (match instr
+    [(Word _ _ index (ElemPtr _))
+      (if (= index 0)
+        ""
+        "word 1 of a slice is its length")]
+    [(Load _ (Var address) (ElemPtr _))
+      (if (array-ref length address)
+        "the word is an array's length"
+        "")]
+    [(or (Load _ _ _) (Word _ _ _ _) (StorePtr _ _ _)) ""]
+    [_
+      (if (or
+        (match (ir.compiler-ir-instr-dst-type-borrowed instr)
+          [(Some (ElemPtr _)) true]
+          [_ false])
+        (match instr
+          [(or (Cast _ _ from _) (Bitcast _ _ from _))
+            (match (ir-ty from)
+              [(ElemPtr _) true]
+              [_ false])]
+          [(or (StoreOwned _ _ (ElemPtr _)) (Store _ _ (ElemPtr _))
+               (TailCall _ _ (ElemPtr _)) (Alloc _ (ElemPtr _))
+               (Lend _ _ (ElemPtr _)))
+            true]
+          [_ false]))
+        "only a load, word 0 or a store may name it"
+        "")]))
+
+;; Marks the destination in `header` when its type says it is an array header's
+;; address, and in `length` when it is the address of such a header's length.
+(define (opt-elem-ptr-note-def!
+  [bases : i64]
+  [header : (&mut (__tl_dyn-array bool))]
+  [length : (&mut (__tl_dyn-array bool))]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match (ir.compiler-ir-instr-dst-type-borrowed instr)
+    [(Some ty)
+      (when
+        (opt-licm-array-header-type? bases (& ty))
+        (set! (array-ref header (ir.compiler-ir-instr-dst instr)) true))]
+    [(No) unit])
+  (match instr
+    [(Gep dst (Var base) (I64 offset) ty)
+      (when
+        (and
+          (array-ref header base)
+          (= (* offset (opt-load-loc-ir-type-size bases ty)) 8))
+        (set! (array-ref length dst) true))]
+    [_ unit]))
+
+(define (opt-verify-elem-ptrs [bases : i64] [func : (& ir.CompilerIrFunction)])
+  (:cold) : ResultCompilerOptimizeVerify
+  (match func
+    [(Function _ params _ frame (Array seq) _ _)
+      (let
+        [header : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        [length : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        (for [at (iterator.range 0 params.len)]
+          (match (ir.compiler-ir-param-seq-borrow params at)
+            [(Param _ (ElemPtr _) _)
+              (return
+                (Err "optimizer verify: misplaced ElemPtr: a parameter is u64"))]
+            [(Param _ ty var)
+              (set!
+                (array-ref header var)
+                (opt-licm-array-header-type? bases (& ty)))]))
+        (for [round (iterator.range 0 2)]
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block label instrs)
+                (for [k (iterator.range 0 instrs.len)]
+                  (let
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs k)]
+                    (if (= round 0)
+                      (opt-elem-ptr-note-def!
+                        bases
+                        (&mut header)
+                        (&mut length)
+                        instr)
+                      (let
+                        [reason : String
+                          (opt-elem-ptr-misplaced (& length) instr)]
+                        (when
+                          (> (string.string-length reason) 0)
+                          (return
+                            (Err
+                              (str_cat.str-cat
+                                "block "
+                                (ir.compiler-ir-label-text label)
+                                " instruction "
+                                (string.int->string k)
+                                ": optimizer verify: misplaced ElemPtr: "
+                                reason))))))))])))
+        (Ok))]))
 
 ;; A pass can turn a wrong operand type into valid IR for something else, as `fold`
 ;; did in #12533, and a use without a definition into any value: check each function
@@ -131404,9 +131511,11 @@
   [ety : (& ast.AstType)]) : bool
   (and
     (opt-load-scalar-subword-elem-type? type-segment-bases sty)
-    (match ety
-      [(or (I64) (U64) (ElemPtr _) (F64) (Ptr _) (MutPtr _)) true]
-      [_ false])
+    (or
+      (ir.ir-type-ref-int64? ety)
+      (match ety
+        [(or (F64) (Ptr _) (MutPtr _)) true]
+        [_ false]))
     (>= eoff 0)
     (= (% eoff 8) 0)
     (let

@@ -1,0 +1,65 @@
+# The IR type of a safe array's data pointer, `(ElemPtr SIZE)`, survives a prebuilt
+# interface: a body that reads one is inlined from the stdlib's `.tli`. A reader that
+# refuses it drops the body without a word, and the call that stays is all that
+# shows. The assembly tells: `--dump-ir` reads the stdlib from source. A package's
+# interface has no bodies, so there the calls stay and only the program's result is
+# checked.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case elem-ptr-prebuilt-stdlib
+file main.tl
+(import stdlib.byte_buf)
+(define (pick [buf : (& byte_buf.ByteBuf)] [i : i64]) (:cold) : i64
+  (cast (byte_buf.ref buf i) : i64))
+(define (main) : i64
+  (let [bytes : (__tl_dyn-array u8) (__tl_make-array u8 2)]
+    (set! (array-ref bytes 1) (cast 42 : u8))
+    (let [buf : byte_buf.ByteBuf (byte_buf.from-array bytes)]
+      (pick (& buf) 1))))
+end-file
+step inlined
+run compile "{{dir}}/main.tl" --target {{host-target}} --opt-level 2 --verify-ir -o "{{dir}}/main.s"
+exit 0
+stderr empty
+in file {{dir}}/main.s
+contains tl_oob_abort
+# Defined here only when the stdlib is compiled from source.
+not-contains tl_oob_abort:
+not-contains byte_buf_ref
+step runs
+run run "{{dir}}/main.tl" --opt-level 2
+exit 42
+
+case elem-ptr-package-dependency
+file vendor/rows/typelisp.pkg
+(package (name "rows") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file vendor/rows/src/lib.tl
+(define (cell [rows : (& (__tl_dyn-array (__tl_dyn-array i32)))] [r : i64] [c : i64]) : i64
+  (cast (array-ref (array-ref rows r) c) : i64))
+(define (bump! [xs : (&mut (Slice i64))] [i : i64]) : unit
+  (set! (array-ref xs i) (+ (array-ref xs i) 1)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (rows "../vendor/rows")))
+end-file
+file app/src/main.tl
+(import rows.src.lib as r)
+(define (work [rows : (& (__tl_dyn-array (__tl_dyn-array i32)))] [xs : (&mut (Slice i64))]) (:cold) : i64
+  (begin (r.bump! xs 1) (+ (r.cell rows 0 1) (array-ref xs 1))))
+(define (main) : i64
+  (let [rows : (__tl_dyn-array (__tl_dyn-array i32)) (__tl_make-array (__tl_dyn-array i32) 1)]
+    [xs : (Array i64 2) (array (ann 5 : i64) 10)]
+    (set! (array-ref rows 0) (__tl_make-array i32 2))
+    (set! (array-ref (array-ref rows 0) 1) (cast 31 : i32))
+    (work (& rows) (&mut xs))))
+end-file
+step build
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --release --target {{host-target}}
+exit 0
+exec "{{dir}}/app/target/release/app{{exe}}"
+exit 42
