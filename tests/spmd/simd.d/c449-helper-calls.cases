@@ -1,0 +1,38 @@
+# C449: calls of out-of-line foreach helpers on typed MIR.
+target -
+
+# Helper calls in tail position, as arguments of each other, and with uniforms
+# in registers and on the stack.
+case c449-helper-calls-run
+source tests/spmd/c449_helper_calls.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# The scalar backend's helpers and their callers are typed MIR: `.Lmir_fn_end`
+# is only there.
+case c449-scalar-helper-typed
+source tests/spmd/c449_helper_calls.tl
+opt 0 1 2 s
+mode scalar
+args --debug
+in fn _tl_c449_helper_calls_fill
+contains call _tl___tl_lambda_c449_helper_calls_fill_
+contains .Lmir_fn_end
+in fn _tl___tl_lambda_c449_helper_calls_fill_0
+contains .Lmir_fn_end
+
+# A dispatch variant with vector code is typed MIR in its own width, whatever
+# the mode of the build.
+case c449-dispatch-variant-typed
+source tests/spmd/dispatch_shared_only.tl
+opt 0 1 2 s
+mode scalar avx2 avx512
+args --debug
+in fn _tl___tl_dispatch_variant_avx2_dispatch_shared_only_fill_auto_bang__dispatch_shared_only_fill_bang
+contains %ymm
+contains .Lmir_fn_end
+in fn _tl___tl_dispatch_variant_avx512_dispatch_shared_only_fill_auto_bang__dispatch_shared_only_fill_bang
+contains %zmm
+contains .Lmir_fn_end

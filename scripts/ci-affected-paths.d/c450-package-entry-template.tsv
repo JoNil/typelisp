@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c450-package-entry-template.cases	stage2-c450-package-entry-template	@corpus	Templates that a package entry file declares and calls.

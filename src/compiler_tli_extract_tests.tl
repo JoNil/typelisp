@@ -289,8 +289,8 @@
       [mutate (extract-fixture-fn (& row) "mutate")]
       (test.assert-i64-eq
         (bit-and explicit.summary.effect-flags 16)
-        0
-        "explicit arena global write does not use the ambient arena")
+        16
+        "a caller's handle may be the ambient arena's")
       (test.assert-i64-eq
         (bit-and put.summary.effect-flags 288)
         256
@@ -1697,6 +1697,32 @@
         (array-ref fn.summary.call-flow role)
         (array-ref expected role)
         (string.copy name)))))
+
+(test
+  tli-explicit-arena-rows
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(import stdlib.arena)
+(import stdlib.string)
+(define kept : String \"\")
+(define home : arena.Arena (arena.make))
+(define (at-home) : unit (in-arena home (set! kept (string.append \"a\" \"b\"))))
+(define (at-handle [a : (& arena.Arena)]) : unit
+  (in-arena (deref a) (set! kept (string.append \"a\" \"b\"))))
+"))]
+    [at-home (extract-fixture-fn (& row) "at-home")]
+    [at-handle (extract-fixture-fn (& row) "at-handle")]
+    (test.assert-i64-eq
+      (bit-and at-home.summary.effect-flags 16)
+      0
+      "a global's arena is not the ambient one")
+    (test.assert-i64-eq
+      (bit-and at-handle.summary.effect-flags 16)
+      16
+      "a caller's handle may be the ambient arena's")))
 
 (test
   tli-call-flow-rows

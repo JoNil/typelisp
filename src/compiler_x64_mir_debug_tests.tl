@@ -1805,7 +1805,8 @@ f2:
     (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
     (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
 
-;; -O0 `foreach` still goes through legacy text: one object describes both.
+;; A shuffle in a `foreach` still goes through legacy text: one object describes
+;; both.
 (test
   mir-debug-o0-unit-mixes-mir-and-text
   (let
@@ -1817,9 +1818,9 @@ f2:
   [k : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (let
-      [x : i64 (array-ref xs i)]
-      (set! (array-ref out i) (if (> x k) (+ x k) (- x k))))))
+    (set!
+      (array-ref out i)
+      (+ (spmd-shuffle (array-ref xs i) (- 3 (program-index))) k))))
 (define (plain [a : i64] [b : i64]) : i64
   (+ (* a 3) b))
 (define (main) : i64
@@ -1833,10 +1834,17 @@ f2:
     [mir
       (o0-debug-asm
         (& src)
-        (be_state.CompilerBackendMode.Sse2)
+        (be_state.CompilerBackendMode.Avx2)
         true
         (&mut fallbacks))]
     [legacy
+      (o0-debug-asm
+        (& src)
+        (be_state.CompilerBackendMode.Avx2)
+        false
+        (&mut fallbacks))]
+    ;; The text route writes formals only in the scalar and SSE2 modes.
+    [legacy-sse2
       (o0-debug-asm
         (& src)
         (be_state.CompilerBackendMode.Sse2)
@@ -1846,7 +1854,7 @@ f2:
     (test.assert-true
       (string.contains (& (names.get (& fallbacks) 0 "")) "scale")
       "the kernel falls back")
-    (assert-formals! (& mir) (& legacy) "plain" "vv")
+    (assert-formals! (& mir) (& legacy-sse2) "plain" "vv")
     (test.assert-true
       (string.eq
         (& (dwarf-fn-text (& mir) "scale"))

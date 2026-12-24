@@ -1,0 +1,91 @@
+# A `foreach` packs the views of its fixed arrays in the order the body first
+# uses them (#12834, #12452). They came out in the order of the names' intern
+# ids, so a function or a path loaded before changed the assembly. Each array
+# has its own length, which is the bound its loop limit is compared with.
+target -
+opt 0
+mode sse2 avx2 avx512
+
+file view_alone.tl
+(define (fill
+  [a : (& a (Array i64 31))]
+  [b : (& b (Array i64 32))]
+  [c : (& c (Array i64 33))]
+  [d : (& d (Array i64 34))]
+  [e : (& e (Array i64 35))]
+  [out : (&mut out (Array i64 36))]
+  [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (+ (array-ref c i)
+        (+ (array-ref a i) (+ (array-ref e i) (+ (array-ref b i) (array-ref d i))))))))
+(define (main) : i64
+  (let
+    [a (make-array i64 31)] [b (make-array i64 32)] [c (make-array i64 33)]
+    [d (make-array i64 34)] [e (make-array i64 35)] [out (make-array i64 36)]
+    (fill (& a) (& b) (& c) (& d) (& e) (&mut out) 20)
+    (array-ref out 3)))
+end-file
+
+file view_after.tl
+(define (unrelated [d : i64] [b : i64] [e : i64] [a : i64] [c : i64] [out : i64]) : i64 1)
+(define (fill
+  [a : (& a (Array i64 31))]
+  [b : (& b (Array i64 32))]
+  [c : (& c (Array i64 33))]
+  [d : (& d (Array i64 34))]
+  [e : (& e (Array i64 35))]
+  [out : (&mut out (Array i64 36))]
+  [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (+ (array-ref c i)
+        (+ (array-ref a i) (+ (array-ref e i) (+ (array-ref b i) (array-ref d i))))))))
+(define (main) : i64
+  (let
+    [a (make-array i64 31)] [b (make-array i64 32)] [c (make-array i64 33)]
+    [d (make-array i64 34)] [e (make-array i64 35)] [out (make-array i64 36)]
+    (fill (& a) (& b) (& c) (& d) (& e) (&mut out) 20)
+    (array-ref out 3)))
+end-file
+
+file view_other.tl
+(define (unrelated [out : i64] [e : i64] [c : i64] [d : i64] [a : i64] [b : i64]) : i64 1)
+(define (fill
+  [a : (& a (Array i64 31))]
+  [b : (& b (Array i64 32))]
+  [c : (& c (Array i64 33))]
+  [d : (& d (Array i64 34))]
+  [e : (& e (Array i64 35))]
+  [out : (&mut out (Array i64 36))]
+  [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i)
+      (+ (array-ref c i)
+        (+ (array-ref a i) (+ (array-ref e i) (+ (array-ref b i) (array-ref d i))))))))
+(define (main) : i64
+  (let
+    [a (make-array i64 31)] [b (make-array i64 32)] [c (make-array i64 33)]
+    [d (make-array i64 34)] [e (make-array i64 35)] [out (make-array i64 36)]
+    (fill (& a) (& b) (& c) (& d) (& e) (&mut out) 20)
+    (array-ref out 3)))
+end-file
+
+case c449-array-view-order-alone
+source {{work}}/view_alone.tl
+do compile
+in fn _tl_view_alone_fill
+order $36, || $33, || $31, || $35, || $32, || $34,
+
+case c449-array-view-order-after
+source {{work}}/view_after.tl
+do compile
+in fn _tl_view_after_fill
+order $36, || $33, || $31, || $35, || $32, || $34,
+
+case c449-array-view-order-other
+source {{work}}/view_other.tl
+do compile
+in fn _tl_view_other_fill
+order $36, || $33, || $31, || $35, || $32, || $34,
+

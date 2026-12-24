@@ -1,0 +1,103 @@
+# Safety corpus cases: an `in-arena` hides the caller's arena only if its handle is known to be another's
+# (#12612, #12796, #12852), and a value counts as new in it only if that is known.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c454_arena_function_value_reject|check-fail|tests/safety/c454_arena_function_value_reject.tl|-|a possible cause is an `in-arena` in `save`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_function_value_ok|run-exit|tests/safety/c454_arena_function_value_ok.tl|42|-
+c454_arena_reference_reject|check-fail|tests/safety/c454_arena_reference_reject.tl|-|a possible cause is an `in-arena` in `via`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_reference_ok|run-exit|tests/safety/c454_arena_reference_ok.tl|42|-
+c454_arena_captured_parameter_reject|check-fail|tests/safety/c454_arena_captured_parameter_reject.tl|-|a possible cause is an `in-arena` in `<indirect call/lambda>`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_captured_parameter_ok|run-exit|tests/safety/c454_arena_captured_parameter_ok.tl|42|-
+c454_arena_captured_loop_reject|check-fail|tests/safety/c454_arena_captured_loop_reject.tl|-|a possible cause is an `in-arena` in `<indirect call/lambda>`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_captured_loop_ok|run-exit|tests/safety/c454_arena_captured_loop_ok.tl|42|-
+c454_arena_dispatch_reject|check-fail|tests/safety/c454_arena_dispatch_reject.tl|-|a possible cause is an `in-arena` in `save-scalar`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_dispatch_ok|run-exit|tests/safety/c454_arena_dispatch_ok.tl|42|-
+c454_arena_cleanup_reject|check-fail|tests/safety/c454_arena_cleanup_reject.tl|-|a possible cause is an `in-arena` in `log-close`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_cleanup_ok|run-exit|tests/safety/c454_arena_cleanup_ok.tl|42|-
+c454_arena_function_result_reject|check-fail|tests/safety/c454_arena_function_result_reject.tl|-|a possible cause is an `in-arena` in `flush`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_function_result_ok|run-exit|tests/safety/c454_arena_function_result_ok.tl|42|-
+c454_arena_same_scope_reject|check-fail|tests/safety/c454_arena_same_scope_reject.tl|-|a possible cause is an `in-arena` in `via`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_same_scope_ok|run-exit|tests/safety/c454_arena_same_scope_ok.tl|42|-
+c454_arena_lambda_stored_reject|check-fail|tests/safety/c454_arena_lambda_stored_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena
+c454_arena_lambda_stored_ok|run-exit|tests/safety/c454_arena_lambda_stored_ok.tl|42|-
+c454_arena_lambda_scoped_reject|check-fail|tests/safety/c454_arena_lambda_scoped_reject.tl|-|typecheck: cannot pass `<indirect call/lambda>` to `run`: the function may be called inside an arena scope
+c454_arena_lambda_scoped_ok|run-exit|tests/safety/c454_arena_lambda_scoped_ok.tl|42|-
+c454_arena_ends_field_ok|run-exit|tests/safety/c454_arena_ends_field_ok.tl|42|-
+c454_arena_ends_local_ok|run-exit|tests/safety/c454_arena_ends_local_ok.tl|42|-
+c454_arena_ends_if_ok|run-exit|tests/safety/c454_arena_ends_if_ok.tl|42|-
+c454_arena_ends_set_ok|run-exit|tests/safety/c454_arena_ends_set_ok.tl|42|-
+c454_arena_ends_handle_field_ok|run-exit|tests/safety/c454_arena_ends_handle_field_ok.tl|42|-
+c454_arena_current_nested_reject|check-fail|tests/safety/c454_arena_current_nested_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
+c454_arena_current_nested_ok|run-exit|tests/safety/c454_arena_current_nested_ok.tl|42|-
+c454_arena_local_assigned_reject|check-fail|tests/safety/c454_arena_local_assigned_reject.tl|-|a possible cause is an `in-arena` in `job`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_local_borrowed_reject|check-fail|tests/safety/c454_arena_local_borrowed_reject.tl|-|a possible cause is an `in-arena` in `job`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_local_loop_reject|check-fail|tests/safety/c454_arena_local_loop_reject.tl|-|a possible cause is an `in-arena` in `job`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_local_kept_ok|run-exit|tests/safety/c454_arena_local_kept_ok.tl|42|-
+c454_arena_chosen_by_if_reject|check-fail|tests/safety/c454_arena_chosen_by_if_reject.tl|-|a possible cause is an `in-arena` in `pick`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_chosen_by_if_ok|run-exit|tests/safety/c454_arena_chosen_by_if_ok.tl|42|-
+c454_arena_lambda_inside_reject|check-fail|tests/safety/c454_arena_lambda_inside_reject.tl|-|a possible cause is an `in-arena` in `<indirect call/lambda>`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_lambda_inside_ok|run-exit|tests/safety/c454_arena_lambda_inside_ok.tl|42|-
+c454_arena_raw_value_ok|run-exit|tests/safety/c454_arena_raw_value_ok.tl|42|-
+c454_arena_ordinary_store_reject|check-fail|tests/safety/c454_arena_ordinary_store_reject.tl|-|(via job -> keep); region value would escape
+c454_arena_global_direct_reject|check-fail|tests/safety/c454_arena_global_direct_reject.tl|-|error[E0205]: typecheck: cannot call `
+c454_arena_global_direct_ok|run-exit|tests/safety/c454_arena_global_direct_ok.tl|42|-
+c454_arena_global_struct_reject|check-fail|tests/safety/c454_arena_global_struct_reject.tl|-|error[E0205]: typecheck: cannot call `
+c454_arena_global_struct_ok|run-exit|tests/safety/c454_arena_global_struct_ok.tl|42|-
+c454_arena_global_borrowed_reject|check-fail|tests/safety/c454_arena_global_borrowed_reject.tl|-|error[E0205]: typecheck: cannot call `
+c454_arena_global_borrowed_ok|run-exit|tests/safety/c454_arena_global_borrowed_ok.tl|42|-
+c454_arena_global_parameter_reject|check-fail|tests/safety/c454_arena_global_parameter_reject.tl|-|error[E0205]: typecheck: cannot call `
+c454_arena_global_parameter_ok|run-exit|tests/safety/c454_arena_global_parameter_ok.tl|42|-
+c454_arena_changed_set_reject|check-fail|tests/safety/c454_arena_changed_set_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_set_ok|run-exit|tests/safety/c454_arena_changed_set_ok.tl|42|-
+c454_arena_changed_field_reject|check-fail|tests/safety/c454_arena_changed_field_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_field_ok|run-exit|tests/safety/c454_arena_changed_field_ok.tl|42|-
+c454_arena_changed_element_reject|check-fail|tests/safety/c454_arena_changed_element_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_element_ok|run-exit|tests/safety/c454_arena_changed_element_ok.tl|42|-
+c454_arena_changed_push_reject|check-fail|tests/safety/c454_arena_changed_push_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_push_ok|run-exit|tests/safety/c454_arena_changed_push_ok.tl|42|-
+c454_arena_changed_box_reject|check-fail|tests/safety/c454_arena_changed_box_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_box_ok|run-exit|tests/safety/c454_arena_changed_box_ok.tl|42|-
+c454_arena_changed_replace_reject|check-fail|tests/safety/c454_arena_changed_replace_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_replace_ok|run-exit|tests/safety/c454_arena_changed_replace_ok.tl|42|-
+c454_arena_changed_borrow_reject|check-fail|tests/safety/c454_arena_changed_borrow_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_borrow_ok|run-exit|tests/safety/c454_arena_changed_borrow_ok.tl|42|-
+c454_arena_changed_macro_reject|check-fail|tests/safety/c454_arena_changed_macro_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_changed_macro_ok|run-exit|tests/safety/c454_arena_changed_macro_ok.tl|42|-
+c454_arena_chosen_value_reject|check-fail|tests/safety/c454_arena_chosen_value_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_chosen_value_ok|run-exit|tests/safety/c454_arena_chosen_value_ok.tl|42|-
+c454_arena_lambda_result_reject|check-fail|tests/safety/c454_arena_lambda_result_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_lambda_result_ok|run-exit|tests/safety/c454_arena_lambda_result_ok.tl|42|-
+c454_arena_global_changed_reject|check-fail|tests/safety/c454_arena_global_changed_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_changed_ok|run-exit|tests/safety/c454_arena_global_changed_ok.tl|42|-
+c454_arena_global_changed_borrow_reject|check-fail|tests/safety/c454_arena_global_changed_borrow_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_changed_borrow_ok|run-exit|tests/safety/c454_arena_global_changed_borrow_ok.tl|42|-
+c454_arena_global_changed_loop_reject|check-fail|tests/safety/c454_arena_global_changed_loop_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_changed_loop_ok|run-exit|tests/safety/c454_arena_global_changed_loop_ok.tl|42|-
+c454_arena_global_lambda_field_reject|check-fail|tests/safety/c454_arena_global_lambda_field_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_lambda_field_ok|run-exit|tests/safety/c454_arena_global_lambda_field_ok.tl|42|-
+c454_arena_global_changed_field_reject|check-fail|tests/safety/c454_arena_global_changed_field_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_changed_field_ok|run-exit|tests/safety/c454_arena_global_changed_field_ok.tl|42|-
+c454_arena_global_lambda_reject|check-fail|tests/safety/c454_arena_global_lambda_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_lambda_ok|run-exit|tests/safety/c454_arena_global_lambda_ok.tl|42|-
+c454_arena_global_function_parameter_reject|check-fail|tests/safety/c454_arena_global_function_parameter_reject.tl|-|typecheck: cannot call `job` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via 
+c454_arena_global_function_parameter_ok|run-exit|tests/safety/c454_arena_global_function_parameter_ok.tl|42|-
+c454_arena_item_field_reject|check-fail|tests/safety/c454_arena_item_field_reject.tl|-|may store an allocation into a global
+c454_arena_item_field_typed_ok|run-exit|tests/safety/c454_arena_item_field_typed_ok.tl|42|-
+c454_arena_item_field_helper_ok|run-exit|tests/safety/c454_arena_item_field_helper_ok.tl|42|-
+c454_arena_boxed_value_reject|check-fail|tests/safety/c454_arena_boxed_value_reject.tl|-|may store an allocation into a global
+c454_arena_boxed_value_ok|run-exit|tests/safety/c454_arena_boxed_value_ok.tl|42|-
+c454_arena_filled_local_reject|check-fail|tests/safety/c454_arena_filled_local_reject.tl|-|may store an allocation into a global, which would outlive the arena (via job
+c454_arena_filled_local_ok|run-exit|tests/safety/c454_arena_filled_local_ok.tl|42|-
+c454_arena_getter_reject|check-fail|tests/safety/c454_arena_getter_reject.tl|-|a possible cause is an `in-arena` in `job`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_parameter_global_reject|check-fail|tests/safety/c454_arena_parameter_global_reject.tl|-|a possible cause is an `in-arena` in `via`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_named_global_ok|run-exit|tests/safety/c454_arena_named_global_ok.tl|42|-
+c454_arena_pool_string_branded_ok|run-exit|tests/safety/c454_arena_pool_string_branded_ok.tl|42|-
+c454_arena_pool_string_global_handle_ok|run-exit|tests/safety/c454_arena_pool_string_global_handle_ok.tl|42|-
+c454_arena_pool_string_unbranded_reject|check-fail|tests/safety/c454_arena_pool_string_unbranded_reject.tl|-|(via store!); a possible cause is an `in-arena` in `store!`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_pool_tree_branded_ok|run-exit|tests/safety/c454_arena_pool_tree_branded_ok.tl|42|-
+c454_arena_pool_tree_global_handle_reject|check-fail|tests/safety/c454_arena_pool_tree_global_handle_reject.tl|-|outlive the arena (via store!); region value would escape
+c454_arena_pool_tree_globals_ok|run-exit|tests/safety/c454_arena_pool_tree_globals_ok.tl|42|-
+c454_arena_pool_tree_unbranded_reject|check-fail|tests/safety/c454_arena_pool_tree_unbranded_reject.tl|-|(via store!); a possible cause is an `in-arena` in `store!`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
+c454_arena_pool_vector_globals_ok|run-exit|tests/safety/c454_arena_pool_vector_globals_ok.tl|42|-
+c454_arena_pool_vector_branded_reject|check-fail|tests/safety/c454_arena_pool_vector_branded_reject.tl|-|typecheck: cannot call `store!` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena (via store! -> push-ref!
+call_flow_helper_handle_reject|check-fail|tests/safety/call_flow_helper_handle_reject.tl|-|a possible cause is an `in-arena` in `grow`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
