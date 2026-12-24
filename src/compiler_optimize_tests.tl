@@ -10971,12 +10971,60 @@
      check:
        %7 = phi [%5, change], [%6, skip] : unit
        %8 = load &@pos : i64
-       %9 = mov %8 : i64
        %10 = gep &@buf, 1 : i64
        %11 = load %10 : i64
        bounds_check %8, %11 message \"keep\"
        jump guard__ok
      guard__ok:
+       %9 = mov %8 : i64
+       jump done
+     done:
+       %12 = phi [0, entry], [%8, guard__ok] : i64
+       return %12"))
+
+;; A `let` names the reload: one use reads the load, another its copy.
+(test
+  bounds-bypass-named-reload
+  (opt-check-bounds-bypass
+    (string.replace
+      (string.replace
+        (opt-bounds-bypass-fixture)
+        "%9 = mov %8 : i64"
+        "%9 = mov %8 : i64\n%14 = mov %8 : i64")
+      "jump done\n   done"
+      "%13 = add %8, 1 : i64\nstore @pos, %9 : i64\njump done\n   done")
+    "entry:
+       branch %0, guard, done
+     guard:
+       %1 = load &@pos : i64
+       %2 = gep &@buf, 1 : i64
+       %3 = load %2 : i64
+       %8 = mov %1 : i64
+       %16 = cast %1 : i64 to u64
+       %17 = cast %3 : i64 to u64
+       %18 = lt %16, %17 : u64
+       branch %18, guard__ok, guard__slow
+     guard__slow:
+       %4 = ge %1, 0 : i64
+       branch %4, change, skip
+     change:
+       %5 = call mutate() : unit
+       jump check
+     skip:
+       %6 = mov unit : unit
+       jump check
+     check:
+       %7 = phi [%5, change], [%6, skip] : unit
+       %8 = load &@pos : i64
+       %10 = gep &@buf, 1 : i64
+       %11 = load %10 : i64
+       bounds_check %8, %11 message \"keep\"
+       jump guard__ok
+     guard__ok:
+       %9 = mov %8 : i64
+       %14 = mov %8 : i64
+       %13 = add %8, 1 : i64
+       store @pos, %9 : i64
        jump done
      done:
        %12 = phi [0, entry], [%8, guard__ok] : i64
@@ -11000,7 +11048,7 @@
     "%6 = mov unit"
     "store @pos, 7 : i64\n%6 = mov unit")
   (opt-refuse-bounds-bypass "%9 = mov %8" "%9 = div 42, %8")
-  (opt-refuse-bounds-bypass "[%8, check]" "[%9, check]")
+  (opt-refuse-bounds-bypass "bounds_check %8" "bounds_check %9")
   (opt-refuse-bounds-bypass "jump done" "%13 = add %11, 1 : i64\njump done")
   (opt-refuse-bounds-bypass
     "jump done"

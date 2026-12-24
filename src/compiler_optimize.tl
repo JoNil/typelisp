@@ -98153,7 +98153,7 @@
   [len : i64]
   [cond : i64]
   [dst : i64]
-  [cut : i64]) : ir.CompilerIrFunction
+  [at : i64]) : ir.CompilerIrFunction
   (match func
     [(Function fname params ret-ty frame blocks function-abi cold?)
       (let
@@ -98166,6 +98166,7 @@
             (let
               [slow (opt-ubound-fresh-label (& blocks) head "__slow" 0)]
               [ok (opt-ubound-fresh-label (& blocks) head "__ok" 0)]
+              [cut (+ at 3)]
               ;; SSA joins this move with the post-call snapshot.
               [guard
                 (ir.compiler-ir-instr-seq5
@@ -98175,8 +98176,15 @@
                   (ir.ir-binop cmp (Lt) (Var i) (Var n) (U64))
                   (Branch (Var cmp) ok slow))]
               [pre (opt-rotate-ssa-instr-seq-range h 0 (- h.len 2))]
-              [check (opt-rotate-ssa-instr-seq-range j 0 cut)]
-              [tail (opt-rotate-ssa-instr-seq-range j cut j.len)]
+              ;; The copies of the snapshot are made once, where both ways meet.
+              [check
+                (opt-instr-seq-concat
+                  (opt-rotate-ssa-instr-seq-range j 0 2)
+                  (opt-rotate-ssa-instr-seq-range j at cut))]
+              [tail
+                (opt-instr-seq-concat
+                  (opt-rotate-ssa-instr-seq-range j 2 at)
+                  (opt-rotate-ssa-instr-seq-range j cut j.len))]
               [sign (ir.ir-binop cond (Ge) (Var idx) (I64 0) (I64))]
               [br
                 (ir.clone-compiler-ir-instr
@@ -98273,12 +98281,8 @@
                     [(Some (DynArray _)) true]
                     [_ false]))
                 (continue))
-              (match (slice-view j.slots 0 j.len)
-                [(slice
-                  (Phi d inputs (Unit))
-                  (Load dst (GlobalAddr g) (I64))
-                  &
-                  rest)
+              (match (slice-view j.slots 0 2)
+                [(slice (Phi d inputs (Unit)) (Load dst (GlobalAddr g) (I64)))
                   (unless (= count g) (continue))
                   (let
                     [u
@@ -98293,16 +98297,14 @@
                           [(Some _ (Var k)) (= k u)]
                           [_ false])
                         (continue))]
-                    [copy
-                      (match (& (array-ref rest 0))
-                        [(Mov v (Var k) (I64))
-                          (unless (= k dst) (continue))
-                          v]
-                        [_ d])]
-                    [at : i64
-                      (if (= copy d)
-                        2
-                        3)]
+                    ;; The copies of the snapshot end in front of `at`.
+                    [at : i64 2]
+                    (while (and
+                      (< at j.len)
+                      (match (& (array-ref j.slots at))
+                        [(Mov _ (Var k) (I64)) (= k dst)]
+                        [_ false]))
+                      (+= at 1))
                     (when (<= j.len (+ at 3)) (continue))
                     (match (slice-view j.slots at 3)
                       [(slice
@@ -98325,7 +98327,6 @@
                             (unless
                               (and
                                 (= (opt-bool-branch-use-count uses d) 0)
-                                (= (opt-bool-branch-use-count uses copy) 0)
                                 (= (opt-bool-branch-use-count uses cmp) 1)
                                 (= (opt-bool-branch-use-count uses u) 1)
                                 (= (opt-bool-branch-use-count uses p) 1)
@@ -98333,20 +98334,13 @@
                               (continue))]
                           [params (opt-function-params (& func))]
                           [facts (opt-bounds-dom-sources frame params blocks)]
-                          [defs (array idx ptr len cmp u d dst copy p n)]
+                          [defs (array idx ptr len cmp u d dst p n)]
                           (for [v (& defs)]
                             (unless
                               (opt-gvn-stable-var? (& facts) (deref v))
                               (return func)))
                           (return
-                            (opt-bounds-bypass-split
-                              func
-                              b
-                              idx
-                              len
-                              cmp
-                              dst
-                              (+ at 3))))]
+                            (opt-bounds-bypass-split func b idx len cmp dst at)))]
                       [_ unit]))]
                 [_ unit])]
             [_ unit])]
