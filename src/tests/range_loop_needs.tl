@@ -237,3 +237,42 @@
         "2"))
     1
     "a growing phi keeps its check"))
+
+;; What the branch into `small` says must not reach `latch`, which `body` enters
+;; too. There %0 is unbounded again, and %13 can be false.
+(test
+  range-loop-needs-undo-branch-facts
+  (test.assert-i64-eq
+    (needs-checks
+      (needs-loop
+        "%11"
+        "%4 = cast %0 : i64 to u64
+         %5 = lt %4, 8 : u64
+         branch %5, small, latch
+         small:
+         %8 = add %0, 0 : i64
+         jump latch
+         latch:
+         %9 = phi [0, body], [%8, small] : i64
+         %11 = add %9, %0 : i64
+         jump header"
+        "15"))
+    1
+    "the range of a value")
+  (test.assert-i64-eq
+    (needs-checks
+      (needs-loop
+        "%12"
+        "%4 = lt %0, %1 : i64
+         branch %4, small, latch
+         small:
+         %8 = bit_and %0, 3 : i64
+         jump latch
+         latch:
+         %9 = phi [0, body], [%8, small] : i64
+         %13 = lt %0, %1 : i64
+         %12 = select %13, %9, 7 lanes 0 : i64
+         jump header"
+        "5"))
+    1
+    "the order of two values"))

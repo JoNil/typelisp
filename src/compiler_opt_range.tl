@@ -2617,23 +2617,24 @@
       (opt-range-top)
       (opt-range-clamp-to-type (& acc) ty))))
 
-;; Mark the natural loop blocks of header `hid` in `st.loop-seen`. Returns their
-;; count, or 0 above `opt-range-max-loop-blocks`.
+;; Mark the natural loop blocks of header `hid` in `st.loop-seen`. False if they
+;; are more than `opt-range-max-loop-blocks`.
 (define (opt-range-collect-loop-blocks
   [st : (&mut OptRangeState)]
   [cfg : (& (OptRangeCfg b c g))]
-  [hid : i64]
-  [out-ids : (&mut (__tl_dyn-array i64))]) : i64
+  [hid : i64]) : bool
   (when
     (< (array-length st.loop-seen) st.block-count)
     (set! st.loop-seen (__tl_make-array i32 st.block-count)))
   (+= st.loop-epoch 1)
   (let
     [epoch : i32 (cast st.loop-epoch : i32)]
+    [loop-ids : (__tl_dyn-array i64)
+      (opt-range-i64-arr opt-range-max-loop-blocks)]
     [cnt : i64 1]
     [overflow? : bool false]
     (set! (array-ref st.loop-seen hid) epoch)
-    (set! (array-ref out-ids 0) hid)
+    (set! (array-ref loop-ids 0) hid)
     (let
       [ps : i64 (opt-r32 cfg.pred-off hid)]
       [pe : i64 (opt-r32 cfg.pred-off (+ hid 1))]
@@ -2648,14 +2649,14 @@
             (set! (array-ref st.loop-seen pid) epoch)
             (if (< cnt opt-range-max-loop-blocks)
               (begin
-                (set! (array-ref out-ids cnt) pid)
+                (set! (array-ref loop-ids cnt) pid)
                 (+= cnt 1))
               (set! overflow? true))))))
     (let
       [wi : i64 1]
       (while (and (< wi cnt) (not overflow?))
         (let
-          [cur : i64 (array-ref out-ids wi)]
+          [cur : i64 (array-ref loop-ids wi)]
           [ps : i64 (opt-r32 cfg.pred-off cur)]
           [pe : i64 (opt-r32 cfg.pred-off (+ cur 1))]
           (for [e (iterator.range ps pe)]
@@ -2669,13 +2670,11 @@
                 (set! (array-ref st.loop-seen pid) epoch)
                 (if (< cnt opt-range-max-loop-blocks)
                   (begin
-                    (set! (array-ref out-ids cnt) pid)
+                    (set! (array-ref loop-ids cnt) pid)
                     (+= cnt 1))
                   (set! overflow? true))))))
         (+= wi 1)))
-    (if overflow?
-      0
-      cnt)))
+    (not overflow?)))
 
 ;; --- The values a loop simulation evaluates ----------------------------------
 ;; A simulation is rolled back, and the solver reads only the header phis'
@@ -2825,8 +2824,10 @@
     (while (< next st.need-len)
       (opt-range-need-operands! st cfg hid (array-ref st.need next))
       (+= next 1)))
+  ;; Shell sort. An even gap would leave the odd and even places, often two
+  ;; independent chains, for the last pass to merge in quadratic time.
   (let
-    [gap : i64 (/ st.need-len 2)]
+    [gap : i64 (bit-or (/ st.need-len 2) 1)]
     (while (> gap 0)
       (for [i (iterator.range gap st.need-len)]
         (let
@@ -2839,7 +2840,11 @@
             (set! (array-ref st.need (+ j gap)) (array-ref st.need j))
             (-= j gap))
           (set! (array-ref st.need (+ j gap)) var)))
-      (set! gap (/ gap 2)))))
+      (set!
+        gap
+        (if (= gap 1)
+          0
+          (bit-or (/ gap 2) 1))))))
 
 ;; Simulate the needed values of the loop at `hid` (read-only: no IR rewrites).
 ;; Edge refinements applied upon entering a body block `bid != hid` are rolled
@@ -3168,264 +3173,255 @@
             [_ false]))
           (+= phi-cnt 1))
         (when (= phi-cnt 0) (return unit))
-        (let
-          [loop-ids : (__tl_dyn-array i64)
-            (opt-range-i64-arr opt-range-max-loop-blocks)]
-          [loop-cnt : i64
-            (opt-range-collect-loop-blocks st cfg hid (&mut loop-ids))]
-          (when
-            (= loop-cnt 0)
-            (for [pi (iterator.range 0 phi-cnt)]
-              (match (ir.compiler-ir-instr-seq-borrow instrs pi)
-                [(Phi dst _ ty)
-                  (opt-range-var-set!
-                    st
-                    dst
-                    (& (opt-range-range-for-type (& ty))))]
-                [_ unit]))
-            (return unit))
-          (let
-            [phi-dsts : (__tl_dyn-array i64) (opt-range-i64-arr phi-cnt)]
-            [phi-top : (__tl_dyn-array OptRangeVal) (opt-range-val-arr phi-cnt)]
-            [entry-vals : (__tl_dyn-array OptRangeVal)
-              (opt-range-val-arr phi-cnt)]
-            [step1-vals : (__tl_dyn-array OptRangeVal)
-              (opt-range-val-arr phi-cnt)]
-            [cand-vals : (__tl_dyn-array OptRangeVal)
-              (opt-range-val-arr phi-cnt)]
-            [back-vals : (__tl_dyn-array OptRangeVal)
-              (opt-range-val-arr phi-cnt)]
-            [iv-steps : (__tl_dyn-array i64) (opt-range-i64-arr phi-cnt)]
-            [coupled : (__tl_dyn-array bool) (opt-range-bool-arr phi-cnt)]
-            [back-edge-cnt : i64 0]
-            (for [e
-              (iterator.range
-                (opt-r32 cfg.pred-off hid)
-                (opt-r32 cfg.pred-off (+ hid 1)))]
-              (let
-                [pid : i64 (opt-r32 cfg.pred-edges e)]
-                (when
-                  (and
-                    (array-ref cfg.reachable pid)
-                    (opt-range-dominates? cfg hid pid))
-                  (+= back-edge-cnt 1))))
-            ;; Phase 0: seed each header phi from live entry edges only.
-            (for [pi (iterator.range 0 phi-cnt)]
-              (match (ir.compiler-ir-instr-seq-borrow instrs pi)
-                [(Phi dst inputs ty)
-                  (set! (array-ref phi-dsts pi) dst)
-                  (set!
-                    (array-ref phi-top pi)
-                    (opt-range-range-for-type (& ty)))
-                  (set!
-                    (array-ref iv-steps pi)
-                    (opt-range-phi-positive-step st cfg hid dst inputs))
-                  (set!
-                    (array-ref entry-vals pi)
-                    (opt-range-eval-phi-inputs
-                      st
-                      cfg
-                      hid
-                      inputs
-                      (& ty)
-                      true
-                      false))]
-                [_ unit]))
-            (opt-range-collect-need! st cfg hid instrs phi-cnt)
-            ;; Phase 1: simulate with entry seeds to get 1st backedge values.
-            (opt-range-sim-backedges!
-              st
-              cfg
-              hid
-              instrs
-              phi-cnt
-              (& phi-dsts)
-              (& entry-vals)
-              (&mut back-vals))
-            (for [pi (iterator.range 0 phi-cnt)]
-              (set!
-                (array-ref step1-vals pi)
-                (opt-range-join
-                  (& (array-ref entry-vals pi))
-                  (& (array-ref back-vals pi)))))
-            ;; Phase 2: simulate with 1-step joined values & widen candidates.
-            (opt-range-sim-backedges!
-              st
-              cfg
-              hid
-              instrs
-              phi-cnt
-              (& phi-dsts)
-              (& step1-vals)
-              (&mut back-vals))
-            (for [pi (iterator.range 0 phi-cnt)]
-              (let
-                [bv2 : OptRangeVal (array-ref back-vals pi)]
-                [s1 : OptRangeVal (array-ref step1-vals pi)]
-                [ev : OptRangeVal (array-ref entry-vals pi)]
-                [tr : OptRangeVal (array-ref phi-top pi)]
-                (if (opt-range-subset? (& bv2) (& s1))
-                  (set! (array-ref cand-vals pi) s1)
-                  (let
-                    [step : i64 (array-ref iv-steps pi)]
-                    [guard-hi : i64
-                      (if (and (> step 0) (= back-edge-cnt 1) (>= ev.lo 0))
-                        (match (ir.compiler-ir-instr-seq-borrow instrs pi)
-                          [(Phi _ inputs _)
-                            (opt-range-phi-backedge-guard-hi
-                              st
-                              cfg
-                              hid
-                              inputs
-                              ev.lo)]
-                          [_ opt-range-i64-max])
-                        opt-range-i64-max)]
-                    [cand : OptRangeVal
-                      (cond
-                        [(and
-                            (> step 0)
-                            (= back-edge-cnt 1)
-                            (= ev.kind opt-range-kind-known)
-                            (>= ev.lo 0)
-                            (<= ev.hi (- opt-range-i64-max step))
-                            (< guard-hi opt-range-i64-max)
-                            (<= guard-hi (- opt-range-i64-max step)))
-                          (opt-range-stepped-iv-cand (& ev) step guard-hi)]
-                        [(and
-                            (= step 0)
-                            (= bv2.kind opt-range-kind-known)
-                            (or (> bv2.lo tr.lo) (< bv2.hi tr.hi)))
-                          (opt-range-join (& s1) (& bv2))]
-                        [else
-                          (let
-                            [low-mask : u64
-                              (if (and
-                                (> step 0)
-                                (= back-edge-cnt 1)
-                                (= ev.kind opt-range-kind-known))
-                                (opt-range-step-low-mask step)
-                                (cast 0 : u64))]
-                            (opt-range-tighten
-                              (if (< bv2.lo s1.lo)
-                                (opt-range-max-i64 tr.lo opt-range-i64-min)
-                                s1.lo)
-                              (if (> bv2.hi s1.hi)
-                                (opt-range-min-i64 tr.hi opt-range-i64-max)
-                                s1.hi)
-                              (bit-and ev.kz low-mask)
-                              (bit-and ev.ko low-mask)))])]
-                    (set! (array-ref cand-vals pi) cand)))))
-            ;; Coupled linear-IV refinement (sound when back-edge-cnt == 1).
-            (when
-              (= back-edge-cnt 1)
-              (let
-                [best-k : i64 -1]
-                (for [pi (iterator.range 0 phi-cnt)]
-                  (let
-                    [sp : i64 (array-ref iv-steps pi)]
-                    [ev : OptRangeVal (array-ref entry-vals pi)]
-                    [cv : OptRangeVal (array-ref cand-vals pi)]
-                    (when
-                      (and
-                        (> sp 0)
-                        (opt-range-is-const? (& ev))
-                        (>= ev.lo 0)
-                        (= cv.kind opt-range-kind-known)
-                        (>= cv.lo ev.lo)
-                        (<= cv.hi (- opt-range-i64-max sp)))
-                      (let
-                        [kmax : i64 (/ (- cv.hi ev.lo) sp)]
-                        (when
-                          (or (< best-k 0) (< kmax best-k))
-                          (set! best-k kmax))))))
-                (when
-                  (>= best-k 0)
-                  (for [qi (iterator.range 0 phi-cnt)]
-                    (let
-                      [sq : i64 (array-ref iv-steps qi)]
-                      [eq : OptRangeVal (array-ref entry-vals qi)]
-                      [cq : OptRangeVal (array-ref cand-vals qi)]
-                      (when
-                        (and
-                          (> sq 0)
-                          (= eq.kind opt-range-kind-known)
-                          (>= eq.lo 0)
-                          (> cq.hi (- opt-range-i64-max sq)))
-                        (match (opt-range-safe-mul best-k sq)
-                          [(Some delta)
-                            (match (opt-range-safe-add eq.hi delta)
-                              [(Some qhi)
-                                (when
-                                  (< qhi cq.hi)
-                                  (let
-                                    [qmask : u64 (opt-range-step-low-mask sq)]
-                                    (set!
-                                      (array-ref cand-vals qi)
-                                      (opt-range-tighten
-                                        eq.lo
-                                        qhi
-                                        (bit-and eq.kz qmask)
-                                        (bit-and eq.ko qmask))))
-                                  (set! (array-ref coupled qi) true))]
-                              [(None) unit])]
-                          [(None) unit])))))))
-            ;; Phase 3: sound post-fixpoint verification pass.
-            (for [_round (iterator.range 0 2)]
-              (let
-                [all-ok? : bool true]
-                (opt-range-sim-backedges!
+        (when
+          (not (opt-range-collect-loop-blocks st cfg hid))
+          (for [pi (iterator.range 0 phi-cnt)]
+            (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+              [(Phi dst _ ty)
+                (opt-range-var-set!
                   st
-                  cfg
-                  hid
-                  instrs
-                  phi-cnt
-                  (& phi-dsts)
-                  (& cand-vals)
-                  (&mut back-vals))
-                (for [pi (iterator.range 0 phi-cnt)]
-                  (when
-                    (and
-                      (not (array-ref coupled pi))
-                      (let
-                        [bv-chk : OptRangeVal
-                          (if (= back-edge-cnt 1)
-                            (opt-range-stepped-iv-back-tighten
-                              (& (array-ref entry-vals pi))
-                              (& (array-ref cand-vals pi))
-                              (& (array-ref back-vals pi))
-                              (array-ref iv-steps pi))
-                            (opt-range-val-copy (& (array-ref back-vals pi))))]
-                        (not
-                          (opt-range-subset?
-                            (& bv-chk)
-                            (& (array-ref cand-vals pi))))))
-                    (set! all-ok? false)
-                    (set!
-                      (array-ref cand-vals pi)
-                      (opt-range-val-copy (& (array-ref phi-top pi))))))
-                ;; A clean round needs no second check.
-                (when all-ok? (break))
-                (for [qi (iterator.range 0 phi-cnt)]
-                  (when
-                    (= (array-ref coupled qi) (= _round 0))
-                    (set! (array-ref coupled qi) false)
-                    (set!
-                      (array-ref cand-vals qi)
-                      (opt-range-val-copy (& (array-ref phi-top qi))))))))
-            (for [pi (iterator.range 0 phi-cnt)]
-              (let
-                [dst : i64 (array-ref phi-dsts pi)]
-                [cv (& (array-ref cand-vals pi))]
-                (opt-range-var-set! st dst cv)
-                (when
-                  (= back-edge-cnt 1)
-                  (opt-range-record-dec-phi!
+                  dst
+                  (& (opt-range-range-for-type (& ty))))]
+              [_ unit]))
+          (return unit))
+        (let
+          [phi-dsts : (__tl_dyn-array i64) (opt-range-i64-arr phi-cnt)]
+          [phi-top : (__tl_dyn-array OptRangeVal) (opt-range-val-arr phi-cnt)]
+          [entry-vals : (__tl_dyn-array OptRangeVal)
+            (opt-range-val-arr phi-cnt)]
+          [step1-vals : (__tl_dyn-array OptRangeVal)
+            (opt-range-val-arr phi-cnt)]
+          [cand-vals : (__tl_dyn-array OptRangeVal) (opt-range-val-arr phi-cnt)]
+          [back-vals : (__tl_dyn-array OptRangeVal) (opt-range-val-arr phi-cnt)]
+          [iv-steps : (__tl_dyn-array i64) (opt-range-i64-arr phi-cnt)]
+          [coupled : (__tl_dyn-array bool) (opt-range-bool-arr phi-cnt)]
+          [back-edge-cnt : i64 0]
+          (for [e
+            (iterator.range
+              (opt-r32 cfg.pred-off hid)
+              (opt-r32 cfg.pred-off (+ hid 1)))]
+            (let
+              [pid : i64 (opt-r32 cfg.pred-edges e)]
+              (when
+                (and
+                  (array-ref cfg.reachable pid)
+                  (opt-range-dominates? cfg hid pid))
+                (+= back-edge-cnt 1))))
+          ;; Phase 0: seed each header phi from live entry edges only.
+          (for [pi (iterator.range 0 phi-cnt)]
+            (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+              [(Phi dst inputs ty)
+                (set! (array-ref phi-dsts pi) dst)
+                (set! (array-ref phi-top pi) (opt-range-range-for-type (& ty)))
+                (set!
+                  (array-ref iv-steps pi)
+                  (opt-range-phi-positive-step st cfg hid dst inputs))
+                (set!
+                  (array-ref entry-vals pi)
+                  (opt-range-eval-phi-inputs
                     st
                     cfg
                     hid
-                    dst
-                    cv
-                    (ir.compiler-ir-instr-seq-borrow instrs pi))))))))]))
+                    inputs
+                    (& ty)
+                    true
+                    false))]
+              [_ unit]))
+          (opt-range-collect-need! st cfg hid instrs phi-cnt)
+          ;; Phase 1: simulate with entry seeds to get 1st backedge values.
+          (opt-range-sim-backedges!
+            st
+            cfg
+            hid
+            instrs
+            phi-cnt
+            (& phi-dsts)
+            (& entry-vals)
+            (&mut back-vals))
+          (for [pi (iterator.range 0 phi-cnt)]
+            (set!
+              (array-ref step1-vals pi)
+              (opt-range-join
+                (& (array-ref entry-vals pi))
+                (& (array-ref back-vals pi)))))
+          ;; Phase 2: simulate with 1-step joined values & widen candidates.
+          (opt-range-sim-backedges!
+            st
+            cfg
+            hid
+            instrs
+            phi-cnt
+            (& phi-dsts)
+            (& step1-vals)
+            (&mut back-vals))
+          (for [pi (iterator.range 0 phi-cnt)]
+            (let
+              [bv2 : OptRangeVal (array-ref back-vals pi)]
+              [s1 : OptRangeVal (array-ref step1-vals pi)]
+              [ev : OptRangeVal (array-ref entry-vals pi)]
+              [tr : OptRangeVal (array-ref phi-top pi)]
+              (if (opt-range-subset? (& bv2) (& s1))
+                (set! (array-ref cand-vals pi) s1)
+                (let
+                  [step : i64 (array-ref iv-steps pi)]
+                  [guard-hi : i64
+                    (if (and (> step 0) (= back-edge-cnt 1) (>= ev.lo 0))
+                      (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+                        [(Phi _ inputs _)
+                          (opt-range-phi-backedge-guard-hi
+                            st
+                            cfg
+                            hid
+                            inputs
+                            ev.lo)]
+                        [_ opt-range-i64-max])
+                      opt-range-i64-max)]
+                  [cand : OptRangeVal
+                    (cond
+                      [(and
+                          (> step 0)
+                          (= back-edge-cnt 1)
+                          (= ev.kind opt-range-kind-known)
+                          (>= ev.lo 0)
+                          (<= ev.hi (- opt-range-i64-max step))
+                          (< guard-hi opt-range-i64-max)
+                          (<= guard-hi (- opt-range-i64-max step)))
+                        (opt-range-stepped-iv-cand (& ev) step guard-hi)]
+                      [(and
+                          (= step 0)
+                          (= bv2.kind opt-range-kind-known)
+                          (or (> bv2.lo tr.lo) (< bv2.hi tr.hi)))
+                        (opt-range-join (& s1) (& bv2))]
+                      [else
+                        (let
+                          [low-mask : u64
+                            (if (and
+                              (> step 0)
+                              (= back-edge-cnt 1)
+                              (= ev.kind opt-range-kind-known))
+                              (opt-range-step-low-mask step)
+                              (cast 0 : u64))]
+                          (opt-range-tighten
+                            (if (< bv2.lo s1.lo)
+                              (opt-range-max-i64 tr.lo opt-range-i64-min)
+                              s1.lo)
+                            (if (> bv2.hi s1.hi)
+                              (opt-range-min-i64 tr.hi opt-range-i64-max)
+                              s1.hi)
+                            (bit-and ev.kz low-mask)
+                            (bit-and ev.ko low-mask)))])]
+                  (set! (array-ref cand-vals pi) cand)))))
+          ;; Coupled linear-IV refinement (sound when back-edge-cnt == 1).
+          (when
+            (= back-edge-cnt 1)
+            (let
+              [best-k : i64 -1]
+              (for [pi (iterator.range 0 phi-cnt)]
+                (let
+                  [sp : i64 (array-ref iv-steps pi)]
+                  [ev : OptRangeVal (array-ref entry-vals pi)]
+                  [cv : OptRangeVal (array-ref cand-vals pi)]
+                  (when
+                    (and
+                      (> sp 0)
+                      (opt-range-is-const? (& ev))
+                      (>= ev.lo 0)
+                      (= cv.kind opt-range-kind-known)
+                      (>= cv.lo ev.lo)
+                      (<= cv.hi (- opt-range-i64-max sp)))
+                    (let
+                      [kmax : i64 (/ (- cv.hi ev.lo) sp)]
+                      (when
+                        (or (< best-k 0) (< kmax best-k))
+                        (set! best-k kmax))))))
+              (when
+                (>= best-k 0)
+                (for [qi (iterator.range 0 phi-cnt)]
+                  (let
+                    [sq : i64 (array-ref iv-steps qi)]
+                    [eq : OptRangeVal (array-ref entry-vals qi)]
+                    [cq : OptRangeVal (array-ref cand-vals qi)]
+                    (when
+                      (and
+                        (> sq 0)
+                        (= eq.kind opt-range-kind-known)
+                        (>= eq.lo 0)
+                        (> cq.hi (- opt-range-i64-max sq)))
+                      (match (opt-range-safe-mul best-k sq)
+                        [(Some delta)
+                          (match (opt-range-safe-add eq.hi delta)
+                            [(Some qhi)
+                              (when
+                                (< qhi cq.hi)
+                                (let
+                                  [qmask : u64 (opt-range-step-low-mask sq)]
+                                  (set!
+                                    (array-ref cand-vals qi)
+                                    (opt-range-tighten
+                                      eq.lo
+                                      qhi
+                                      (bit-and eq.kz qmask)
+                                      (bit-and eq.ko qmask))))
+                                (set! (array-ref coupled qi) true))]
+                            [(None) unit])]
+                        [(None) unit])))))))
+          ;; Phase 3: sound post-fixpoint verification pass.
+          (for [_round (iterator.range 0 2)]
+            (let
+              [all-ok? : bool true]
+              (opt-range-sim-backedges!
+                st
+                cfg
+                hid
+                instrs
+                phi-cnt
+                (& phi-dsts)
+                (& cand-vals)
+                (&mut back-vals))
+              (for [pi (iterator.range 0 phi-cnt)]
+                (when
+                  (and
+                    (not (array-ref coupled pi))
+                    (let
+                      [bv-chk : OptRangeVal
+                        (if (= back-edge-cnt 1)
+                          (opt-range-stepped-iv-back-tighten
+                            (& (array-ref entry-vals pi))
+                            (& (array-ref cand-vals pi))
+                            (& (array-ref back-vals pi))
+                            (array-ref iv-steps pi))
+                          (opt-range-val-copy (& (array-ref back-vals pi))))]
+                      (not
+                        (opt-range-subset?
+                          (& bv-chk)
+                          (& (array-ref cand-vals pi))))))
+                  (set! all-ok? false)
+                  (set!
+                    (array-ref cand-vals pi)
+                    (opt-range-val-copy (& (array-ref phi-top pi))))))
+              ;; A clean round needs no second check.
+              (when all-ok? (break))
+              (for [qi (iterator.range 0 phi-cnt)]
+                (when
+                  (= (array-ref coupled qi) (= _round 0))
+                  (set! (array-ref coupled qi) false)
+                  (set!
+                    (array-ref cand-vals qi)
+                    (opt-range-val-copy (& (array-ref phi-top qi))))))))
+          (for [pi (iterator.range 0 phi-cnt)]
+            (let
+              [dst : i64 (array-ref phi-dsts pi)]
+              [cv (& (array-ref cand-vals pi))]
+              (opt-range-var-set! st dst cv)
+              (when
+                (= back-edge-cnt 1)
+                (opt-range-record-dec-phi!
+                  st
+                  cfg
+                  hid
+                  dst
+                  cv
+                  (ir.compiler-ir-instr-seq-borrow instrs pi)))))))]))
 
 (define (opt-range-val-width
   [st : (& OptRangeState)]
