@@ -68,8 +68,8 @@ for route in "" --no-prebuilt-stdlib; do
   out=$("$@" $route 2>&1 < /dev/null) || status=$?
   case $want in
     *:*)
-      module=${want%%:*} files=${want#*:} advice='rename one module'
-      [ "$module" != root ] || { module=$files; files=.tl:stdlib; advice='--stdlib-root'; }
+      module=${want%%:*} files=${want#*:} advice='rename one module, or give the file its own `(module ...)` line'
+      [ "$module" != root ] || { module=$files; files=".tl:the compiler's own $module"; advice='--stdlib-root'; }
       [ "$status" -ne 0 ] || { echo "exit $status, want E0305: $* $route" >&2; echo "$out" >&2; exit 1; }
       for text in 'error[E0305]: compiler-load: ' "module '$module' two sources" "${files%%:*}" "${files#*:}" "$advice"; do
         case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
@@ -173,6 +173,60 @@ exec sh "{{work}}/want.sh" 23 "{{compiler}}" run
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
 exec sh "{{work}}/want.sh" 0 "{{compiler}}" test
 exec sh "{{work}}/want.sh" 23 "{{compiler}}" run file/ab.tl
+
+# Lying below a stdlib root makes a file neither the stdlib's nor another file's
+# equal: a root supplies the module a file is found as, and nothing else.
+case c447-one-identity-below-root
+each dot dot-slash absolute variable
+sh sh "{{work}}/program.sh" alias "{{dir}}/p"
+sh sh "{{work}}/program.sh" entry "{{dir}}/e"
+sh mkdir -p "{{dir}}/q/src" "{{dir}}/r/stdlib" && cp "{{dir}}/p/a.tl" "{{dir}}/p/b.tl" "{{dir}}/p/ab.tl" "{{dir}}/p/ba.tl" "{{dir}}/q/src/"
+sh { cat "{{root}}/stdlib/clone.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/r/stdlib/clone.tl"
+file with-root.sh
+# with-root.sh KIND ROOT WANT-SH WANT COMPILER ARG...: names ROOT, spelled as KIND.
+set -eu
+kind=$1 root=$2; shift 2
+case $kind in
+  dot) set -- "$@" --stdlib-root "$root" ;;
+  dot-slash) set -- "$@" --stdlib-root "./$root" ;;
+  absolute) set -- "$@" --stdlib-root "$(pwd)/$root" ;;
+  variable) TYPELISP_STDLIB_ROOT=$root; export TYPELISP_STDLIB_ROOT ;;
+esac
+exec sh "$@"
+end-file
+cwd p
+step here
+exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run ab.tl
+exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run ba.tl
+cwd {{dir}}/e
+exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" util:ab.tl:b.tl "{{compiler}}" run ab.tl
+exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" util:ba.tl:b.tl "{{compiler}}" check ba.tl
+cwd {{dir}}/q
+step src
+exec sh "{{dir}}/with-root.sh" {{each}} src "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run src/ab.tl
+exec sh "{{dir}}/with-root.sh" {{each}} src "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" check src/ba.tl
+# The root supplies `stdlib.stdlib.clone`, not the edited `stdlib.clone`.
+cwd {{dir}}/r
+step edited
+exec sh "{{dir}}/with-root.sh" {{each}} . "{{work}}/want.sh" root:stdlib.clone "{{compiler}}" check stdlib/clone.tl
+
+# The same through a manifest's root.
+case c447-one-identity-below-manifest-root
+sh sh "{{work}}/program.sh" alias "{{dir}}/src" src.
+file ab.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ab.tl") (stdlib-root "."))
+end-file
+file ba.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ba.tl") (stdlib-root "src"))
+end-file
+cwd {{dir}}
+sh cp "{{dir}}/ab.pkg" "{{dir}}/typelisp.pkg"
+step ab
+exec sh "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run
+exec sh "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" check
+sh cp "{{dir}}/ba.pkg" "{{dir}}/typelisp.pkg"
+step ba
+exec sh "{{work}}/want.sh" util:a.tl:b.tl "{{compiler}}" run
 
 # A `(module ...)` body belongs to no file: it joins the module of a file with
 # its name, and a name that both declare is an error.
@@ -288,7 +342,8 @@ step lsp
 exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" {{each}}.tl
 stdout contains "code":"E0305"
 
-# Every command loads the runtime, also one that emits no entry point.
+# Every program links the runtime, so no file can take its name: not in a
+# library, whose build loads no runtime, and not in a program that uses it.
 case c447-one-identity-runtime
 each macro foreach comptime
 sh CCV_name=c254_private_intrinsic_forged_runtime_{{each}}_reject
@@ -298,6 +353,41 @@ step forged
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" check forged.tl
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" build forged.tl -o "{{native-dir}}/out{{exe}}"
 exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" compile forged.tl --no-entry -o "{{native-dir}}/out.s"
+
+case c447-one-identity-runtime-library
+each entry import
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file entry.tl
+(module stdlib.runtime)
+(define (hey) : i64 5)
+end-file
+file import.tl
+(module good)
+(import src.entry as r)
+(define (hey) : i64 (r.hey))
+end-file
+sh mkdir -p "{{dir}}/lib/src" && cp "{{dir}}/{{each}}.tl" "{{dir}}/lib/src/lib.tl" && cp "{{dir}}/entry.tl" "{{dir}}/lib/src/entry.tl"
+sh [ {{each}} = import ] || rm "{{dir}}/lib/src/entry.tl"
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (lib "../lib")))
+end-file
+file app/src/main.tl
+(import lib.src.lib as l)
+(define (main) : i64 (l.hey))
+end-file
+cwd {{dir}}/lib
+step library
+exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" check
+exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" test
+exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
+sh ! find "{{dir}}/lib" -name "*.tli" -o -name "*.a" -o -name "*.lib" | grep .
+cwd {{dir}}/app
+step user
+exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" check
+exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" build
+exec sh "{{work}}/want.sh" stdlib.runtime:.tl:stdlib "{{compiler}}" run
 
 # A stdlib name that no loaded module has is the program's own.
 case c447-one-identity-stdlib-free
@@ -357,6 +447,25 @@ step check-dot-source
 run check ./stdlib/{{each}}.tl --no-prebuilt-stdlib
 exit 1
 stderr not-contains E0305
+
+# The file that a named root supplies is the stdlib module however file and root
+# are spelled, edited or not.
+case c447-one-identity-root-spellings
+hosts linux
+each clone runtime eq
+sh mkdir -p "{{dir}}/p" && cp -R "{{root}}/stdlib" "{{dir}}/p/stdlib" && ln -s p "{{dir}}/link"
+sh printf ';; edited\n' >> "{{dir}}/p/stdlib/{{each}}.tl"
+cwd {{dir}}/p
+step check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check stdlib/{{each}}.tl --stdlib-root stdlib
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ./stdlib/{{each}}.tl --stdlib-root ./stdlib
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check stdlib/{{each}}.tl --stdlib-root "{{dir}}/p/stdlib"
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check "{{dir}}/p/stdlib/{{each}}.tl" --stdlib-root stdlib
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ../p/stdlib/{{each}}.tl --stdlib-root ../p/stdlib
+# Through a linked root it is still one file (the runtime's private names are
+# unbound then, #12818).
+step linked
+exec sh -c '! "$1" check "$2" --stdlib-root "$3" 2>&1 | grep E0305' _ "{{compiler}}" stdlib/{{each}}.tl "{{dir}}/link/stdlib"
 
 # An unchanged copy is the stdlib.
 case c447-one-identity-stdlib-copy
@@ -435,25 +544,85 @@ exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path ../q/typelisp.p
 exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path "{{dir}}/q/typelisp.pkg"
 exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path "{{dir}}/qlink/typelisp.pkg"
 
-# An entry file without a (module ...) line holds its file name, however its path
-# is spelled.
+# An entry file without a (module ...) line that lies in no package holds its
+# file name, however its path is spelled and whatever stdlib root is named. The
+# checkout is a package, so this one runs outside it.
 case c447-one-identity-entry-name
-file p/gen.tl
-(import lib.same as s)
-(define (two) : i64 9)
-(define (main) : i64 (s.two))
+file outside.sh
+# outside.sh: a new folder with no typelisp.pkg above it. TMPDIR may be in one.
+for base in "${TMPDIR:-/tmp}" /tmp "${HOME:-/}" "${USERPROFILE:-/}"; do
+  up=$(cd "$base" 2>/dev/null && pwd -P) || continue
+  while [ ! -e "$up/typelisp.pkg" ] && [ "$up" != "$(dirname "$up")" ]; do up=$(dirname "$up"); done
+  [ -e "$up/typelisp.pkg" ] || { mktemp -d "$base/c447-outside.XXXXXX"; exit; }
+done
+echo "no folder outside every TypeLisp package: tried TMPDIR, /tmp and HOME" >&2
+exit 1
 end-file
-file p/lib/same.tl
-(module gen)
-(define (two) : i64 2)
-end-file
-cwd {{dir}}/p
+sh CCV_made=$(sh "{{dir}}/outside.sh") && CCV_out=$(cc_native_path "$CCV_made")
+sh mkdir -p "{{out}}/p/lib"
+sh printf '(import lib.same as s)\n(define (two) : i64 9)\n(define (main) : i64 (s.two))\n' > "{{out}}/p/gen.tl"
+sh printf '(module gen)\n(define (two) : i64 2)\n' > "{{out}}/p/lib/same.tl"
+cwd {{out}}/p
 step spelled
 exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" check gen.tl
 exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run gen.tl
 exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run ./gen.tl
 exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run ../p/gen.tl
-exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run "{{native-dir}}/p/gen.tl"
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run "{{out}}/p/gen.tl"
+step root
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run gen.tl --stdlib-root .
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" check gen.tl --stdlib-root "{{out}}/p"
+exec env TYPELISP_STDLIB_ROOT=. sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run gen.tl
+cwd {{dir}}
+sh rm -rf "{{out}}"
+
+# In a package a file goes by its path, so its bare name is free for a module of
+# a dependency or of the package, also when the file is run by its path.
+case c447-one-identity-package-file-name
+file json/typelisp.pkg
+(package (name "json") (version "1") (kind lib) (entry "src/json.tl"))
+end-file
+file json/src/json.tl
+(module json)
+(define (two) : i64 2)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl") (dependencies (json "../json")))
+end-file
+file app/src/main.tl
+(define (main) : i64 0)
+end-file
+file app/src/own.tl
+(module tool)
+(define (two) : i64 2)
+end-file
+file app/examples/json.tl
+(import json.src.json as j) (cfg test (import stdlib.test))
+(define (two) : i64 9)
+(define (main) : i64 (+ (* 10 (two)) (j.two)))
+(test value (test.assert-i64-eq (main) 92 "value"))
+end-file
+file app/src/tool.tl
+(import own as o) (cfg test (import stdlib.test))
+(define (two) : i64 9)
+(define (main) : i64 (+ (* 10 (two)) (o.two)))
+(test value (test.assert-i64-eq (main) 92 "value"))
+end-file
+cwd {{dir}}/app
+step dependency
+exec sh "{{work}}/want.sh" 92 "{{compiler}}" run examples/json.tl
+exec sh "{{work}}/want.sh" 92 "{{compiler}}" run "{{native-dir}}/app/examples/json.tl"
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check examples/json.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test examples/json.tl
+step own
+exec sh "{{work}}/want.sh" 92 "{{compiler}}" run src/tool.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check src/tool.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test src/tool.tl
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step lsp
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}/app" "{{root-uri}}/app" examples/json.tl
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout not-contains "code":"E
 
 # Files without a (module ...) line that share a name in different folders of a
 # package, and one file reached under two spellings, stay apart and together.

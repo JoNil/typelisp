@@ -18616,15 +18616,9 @@
 (define (compiler-load-entry-key-id [name-id : i64]) : i64
   (ci.intern-composite-pair-id name-id name-id))
 
-;; The source SEEN records for NAME, or -1.
-(define (compiler-load-seen-holder
-  [seen : (& sym_i64_env.SymI64Env)]
-  [name : i64]) : i64
-  (sym_i64_env.sym-i64-lookup-id-or seen name -1))
-
 ;; SEEN with the entry file SOURCE-PATH-ID as the holder of its name: of its
-;; file name, however its path is spelled, if it has no `(module ...)` line. A
-;; load that starts with an empty SEEN is a prelude.
+;; file name, however its path is spelled, if it has no `(module ...)` line and
+;; no package names it by its path. A load with an empty SEEN is a prelude.
 (define (compiler-load-seen-entry-bind
   [seen : sym_i64_env.SymI64Env]
   [entry? : bool]
@@ -18635,7 +18629,14 @@
     (sym_i64_env.sym-i64-bind-id
       seen
       (compiler-load-entry-key-id
-        (if (and file-name? (not (compiler-load-stdlib-module-id? module-id)))
+        (if (and
+          file-name?
+          (not (compiler-load-stdlib-module-id? module-id))
+          (match (compiler-load-source-package-dir
+            (& compiler-load-active-session-state)
+            (& (ci.intern-str source-path-id)))
+            [(CompilerLoadNoPath) true]
+            [_ false]))
           (compiler-load-parse-context-name-id
             (&
               (compiler-load-canonical-module-id-from-path
@@ -18644,67 +18645,81 @@
       source-path-id)
     seen))
 
-;; The source that holds MODULE-ID, 1 if it is no file, or -1. A cached prelude
-;; surface records its stdlib modules as 1. Every program loads
-;; `stdlib.runtime`, but `check` does not yet: count it as held until `check`
-;; loads the prelude that `build` loads (C451).
-(define (compiler-load-module-holder
-  [seen : (& sym_i64_env.SymI64Env)]
-  [module-id : i64]) : i64
+;; Whether the resolver settled MODULE-PATH on SOURCE-ID, not just a root above.
+(define (compiler-load-source-settled?
+  [state : (& CompilerLoadSessionState)]
+  [source-id : i64]
+  [module-path : (& str)]) : bool
   (let
-    [holder : i64 (compiler-load-seen-holder seen module-id)]
-    (cond
-      [(not (compiler-load-stdlib-module-id? module-id))
-        (if (< holder 0)
-          (compiler-load-seen-holder
-            seen
-            (compiler-load-entry-key-id module-id))
-          holder)]
-      [(or
-          (= holder 1)
-          (and
-            (< holder 0)
-            (= module-id (ci.intern "stdlib.runtime"))
-            (>= seen.head 0)))
-        (compiler-load-source-path-id
-          (&
-            (compiler-load-embedded-stdlib-provenance-path
-              (&
-                (compiler-load-dotted-module-path-uncached
-                  (& (ci.intern-str module-id)))))))]
-      [else holder])))
+    [path : String (compiler-load-normalize-path (ci.intern-str source-id))]
+    [suffix : String (compiler-load-stdlib-suffix module-path)]
+    (or
+      (string.eq
+        (compiler-load-session-state-settled-stdlib-suffix
+          state
+          (& path)
+          (compiler-load-source-path-id (& path)))
+        suffix)
+      ;; For the unloaded runtime below: the file a named root would supply.
+      (and
+        (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
+        (match (compiler-load-resolve-stdlib-root
+          (& suffix)
+          (& (compiler-load-session-stdlib-roots-snapshot)))
+          [(RootFound file)
+            (compiler-load-same-source-path-id?
+              source-id
+              (compiler-load-source-path-id (& file)))]
+          [_ false])))))
 
-;; Whether the stdlib supplied SOURCE-ID as MODULE-ID: from a root, from the
-;; compiler, or as an unchanged copy. An ENTRY? path always names a disk file,
-;; also one the resolver settled on the embedded stdlib.
+;; SOURCE-ID, or the embedded copy's id if it is the compiler's own source of the
+;; stdlib module at MODULE-PATH. That one can go by the module's path, or by 1 in
+;; a cached prelude surface. An ENTRY? is a disk file, whatever its path.
+(define (compiler-load-stdlib-source-id
+  [state : (& CompilerLoadSessionState)]
+  [source-id : i64]
+  [module-path : (& str)]
+  [entry? : bool]) : i64
+  (if (or
+    (= source-id 1)
+    (and
+      (not entry?)
+      (= source-id (compiler-load-source-path-id module-path))
+      (not (compiler-load-source-settled? state source-id module-path))))
+    (compiler-load-source-path-id
+      (& (compiler-load-embedded-stdlib-provenance-path module-path)))
+    source-id))
+
+;; Whether the stdlib supplied SOURCE-ID as the module at MODULE-PATH: the
+;; compiler, the resolver or, if no root has the module, an unchanged copy.
 (define (compiler-load-source-from-stdlib?
   [state : (& CompilerLoadSessionState)]
   [source-id : i64]
-  [module-id : i64]
-  [entry? : bool]) : bool
+  [module-path : (& str)]) : bool
   (let
     [path : String (ci.intern-str source-id)]
     (or
+      (compiler-load-synthetic-provenance-path? (& path))
+      (compiler-load-source-settled? state source-id module-path)
       (and
-        (or (not entry?) (compiler-load-synthetic-provenance-path? (& path)))
-        (not (compiler-load-module-source-on-disk? state (& path))))
-      (=
-        (compiler-load-provider-id-for-path (& path))
-        (compiler-load-provider-stdlib))
-      (and
-        (compiler-load-stdlib-module-id? module-id)
+        (< (compiler-load-session-state-stdlib-claimant state module-path) 0)
         (match (compiler-load-session-state-peek-source-text state (& path))
           [(OkIoString text)
             (match (compiler-load-verified-embedded-projection-for-disk
               state
-              (&
-                (compiler-load-stdlib-suffix
-                  (compiler-load-dotted-module-path-uncached
-                    (& (ci.intern-str module-id)))))
+              (& (compiler-load-stdlib-suffix module-path))
               (& text))
               [(CompilerEmbeddedStdlibSomeSource _) true]
               [_ false])]
           [_ false])))))
+
+(define (compiler-load-source-label [source-id : i64] [module-id : i64])
+  (:cold) : String
+  (cond
+    [(<= source-id 1) "a prebuilt interface"]
+    [(compiler-load-string-prefix-at? (& (ci.intern-str source-id)) "<" 0)
+      (str_cat.str-cat "the compiler's own " (ci.intern-str module-id))]
+    [else (ci.intern-str source-id)]))
 
 ;; One module identity, one file: a second file's declarations would be lost and
 ;; its importers would use the first one's. Reject the file SOURCE-PATH-ID if
@@ -18716,54 +18731,80 @@
   [seen : sym_i64_env.SymI64Env]
   [package-externs : bool]) : ResultCompilerLoadAliasCheck
   (let
-    [holder : i64 (compiler-load-module-holder (& seen) module-id)]
+    [stdlib? : bool (compiler-load-stdlib-module-id? module-id)]
     [entry : i64
-      (compiler-load-seen-holder
+      (sym_i64_env.sym-i64-lookup-id-or
         (& seen)
-        (compiler-load-entry-key-id module-id))]
-    (if (or
-      (= module-id cbi.compiler-builtin-id-fix-empty)
-      (<
+        (compiler-load-entry-key-id module-id)
+        -1)]
+    [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
+    [source : i64 source-path-id]
+    [path : String ""]
+    (when
+      (< holder 0)
+      ;; A library build and `check` don't load the runtime every program links.
+      ;; Until one prelude serves all (C451) or #12654 reserves `stdlib.` names.
+      (set!
         holder
-        (if package-externs
-          0
-          2))
-      ;; An entry `stdlib/x.tl` shares its spelling with the compiler's module.
-      (and
-        (or (< entry 0) (not (compiler-load-stdlib-module-id? module-id)))
-        (compiler-load-same-source-path-id? holder source-path-id))
-      ;; The provider registry decides between two stdlib sources.
-      (and
-        (> holder 1)
-        (compiler-load-source-from-stdlib?
-          state
-          source-path-id
-          module-id
-          (and (= source-path-id entry) (!= holder entry)))
-        (compiler-load-source-from-stdlib?
+        (cond
+          [(not stdlib?) entry]
+          [(= module-id (ci.intern "stdlib.runtime")) 1]
+          [else holder])))
+    (when
+      (or
+        (= module-id cbi.compiler-builtin-id-fix-empty)
+        (<
+          holder
+          (if (or package-externs stdlib?)
+            0
+            2))
+        (and (= holder source) (< entry 0)))
+      (return (Ok)))
+    (when
+      stdlib?
+      (set!
+        path
+        (compiler-load-dotted-module-path-uncached
+          (& (ci.intern-str module-id))))
+      ;; With one spelling for both, the source is the entry, not the holder.
+      (set!
+        holder
+        (compiler-load-stdlib-source-id
           state
           holder
-          module-id
-          (= holder entry))))
+          (& path)
+          (and (= holder entry) (!= holder source))))
+      (set!
+        source
+        (compiler-load-stdlib-source-id state source (& path) (= source entry))))
+    (if (or
+      (compiler-load-same-source-path-id? holder source)
+      ;; The provider registry decides between two stdlib sources.
+      (and
+        stdlib?
+        (compiler-load-source-from-stdlib? state holder (& path))
+        (compiler-load-source-from-stdlib? state source (& path))))
       (Ok)
       (Err
         (box
           (cdiag.compiler-diagnostic-load
             AmbiguousImport
             (cdiag.compiler-diagnostic-at-start
-              (ci.intern-str source-path-id)
+              (ci.intern-str
+                (if (= source source-path-id)
+                  source
+                  holder))
               (str_cat.str-cat
                 "compiler-load: import gives module '"
                 (ci.intern-str module-id)
                 "' two sources, "
-                (if (> holder 1)
-                  (ci.intern-str holder)
-                  "a prebuilt interface")
+                (compiler-load-source-label holder module-id)
                 " and "
-                (ci.intern-str source-path-id)
-                (if (compiler-load-stdlib-module-id? module-id)
-                  "; rename one module, or name the directory of an edited stdlib file with --stdlib-root"
-                  "; rename one module")))))))))
+                (compiler-load-source-label source module-id)
+                "; rename one module, or give the file its own `(module ...)` line"
+                (if stdlib?
+                  ", or name the directory of an edited stdlib file with --stdlib-root"
+                  "")))))))))
 
 ;; Check every module hydrated in the transitive closure of an import against
 ;; the holders before it: the first module another source holds.
@@ -24641,6 +24682,23 @@
         (& compiler-load-active-session-state)
         (& (compiler-load-canonical-path path))))))
 
+;: The canonical directory of the nearest `typelisp.pkg` at or above the source
+;: at PATH, whatever stdlib roots are named. The walk ends at the cwd's manifest
+;: once it passes the filesystem root; that relative one isn't above PATH.
+(define (compiler-load-source-package-dir
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : CompilerLoadMaybePath
+  (match (compiler-load-discover-manifest-with-state
+    state
+    (& (compiler-load-canonical-path path)))
+    [(CompilerLoadSomePath manifest)
+      (if (fs.path-absolute? (& manifest))
+        (CompilerLoadSomePath
+          (compiler-load-canonical-path
+            (& (compiler-load-dirname (& manifest)))))
+        (CompilerLoadNoPath))]
+    [(CompilerLoadNoPath) (CompilerLoadNoPath)]))
+
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it
 ;: (the root package or the dependency package that holds the file, as import
@@ -24666,19 +24724,11 @@
           (& compiler-load-active-session-state)
           (& source))
           (compiler-load-provider-stdlib)
-          ;; The walk ends at the cwd's manifest once it passes the filesystem
-          ;; root; only a manifest above SOURCE itself names its provider.
-          (match (compiler-load-discover-manifest-with-state
+          (match (compiler-load-source-package-dir
             (& compiler-load-active-session-state)
             (& source))
-            [(CompilerLoadSomePath manifest)
-              (if (fs.path-absolute? (& manifest))
-                (ci.intern
-                  (source_overlay.compiler-source-path-fold
-                    (&
-                      (compiler-load-canonical-path
-                        (& (compiler-load-dirname (& manifest)))))))
-                (compiler-load-provider-no-package))]
+            [(CompilerLoadSomePath dir)
+              (ci.intern (source_overlay.compiler-source-path-fold (& dir)))]
             [(CompilerLoadNoPath) (compiler-load-provider-no-package)])))]))
 
 ;: Resolve a `pkg:<alias>/...` import by discovering and parsing the nearest

@@ -4337,8 +4337,9 @@ appears.
 One module identity belongs to one file. A program that loads a second file for
 an identity that another file holds, the entry file included, is rejected with
 E0305, whatever the import order. The error names both files. Rename one of the
-modules, or name the directory of an edited stdlib file with `--stdlib-root`. An
-entry file without a module declaration also holds its file name. An unchanged
+modules, give a file its own module declaration, or name the directory of an
+edited stdlib file with `--stdlib-root`. An entry file that has no module
+declaration and belongs to no package also holds its file name. An unchanged
 copy of a stdlib module counts as that module. An aliased import of a file with
 a module declaration loads no file and does not count when the importing file
 uses neither the alias nor a name that the module declares. Any other import,
