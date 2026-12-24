@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-check-build-agree.cases	stage2-public-tool-cli-transcripts-2	@corpus	check and build accept the same programs and print the same errors.
