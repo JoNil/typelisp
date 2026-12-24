@@ -135677,7 +135677,7 @@
     (tc-cache-map-clear! (&mut modules))
     (macro-body-epoch-cache-invalidate! (&mut bodies))
     (macro-inert-bodies-clear! state)
-    (tc-macro-walk-set! state macro-call-targets 0)
+    (tc-macro-walk-set! state macro-call-target-bases 0)
     (tc-macro-walk-set! state macro-provider-cache providers)
     (tc-macro-walk-set! state macro-type-literal-bodies bodies)
     (tc-macro-walk-set! state macro-opaque-module-providers modules)
@@ -137272,22 +137272,31 @@
             helper))])))
 
 ;; The current pools' map of what each call head of a transformer body calls;
-;; the last record of a head counts.
+;; the last record of a head counts. The job has one, emptied for each phase
+;; (`macro-provider-caches-reset!`) and for other pools. So an address that new
+;; pools reuse finds no old facts: pools outlive the phase that reads them.
 (define (macro-call-targets! [ctx : TcContext]) : i64
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
     [bases : i64 (tc-context-expr-bases ctx)]
+    [targets : i64 (tc-macro-walk-field state macro-call-targets)]
     (when
-      (or
-        (= (tc-macro-walk-field state macro-call-targets) 0)
-        (!= (tc-macro-walk-field state macro-call-target-bases) bases))
-      (let
-        [targets : i64
-          (ctfe_support.ctfe-kinds-new (tc-macro-state-owner-arena state) -2)]
-        (ctfe_support.ctfe-call-targets-checked! targets)
-        (tc-macro-walk-set! state macro-call-targets targets)
-        (tc-macro-walk-set! state macro-call-target-bases bases)))
-    (tc-macro-walk-field state macro-call-targets)))
+      (!= (tc-macro-walk-field state macro-call-target-bases) bases)
+      (when
+        (!=
+          (ctfe_support.ctfe-macro-call-targets
+            (tc-context-ctfe-macro-state ctx))
+          0)
+        (io.panic "typecheck: cannot empty the call targets of a running macro"))
+      (if (= targets 0)
+        (set!
+          targets
+          (ctfe_support.ctfe-kinds-new (tc-macro-state-owner-arena state) -2))
+        (ctfe_support.ctfe-kinds-clear! targets))
+      (ctfe_support.ctfe-call-targets-checked! targets)
+      (tc-macro-walk-set! state macro-call-targets targets)
+      (tc-macro-walk-set! state macro-call-target-bases bases))
+    targets))
 
 ;; Record in TARGETS what each call head that evaluating EXPR-ID can reach
 ;; calls. Syntax quoted twice is never evaluated. Whether one is the bare name

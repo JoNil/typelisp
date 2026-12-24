@@ -3692,6 +3692,15 @@
         [b (box (CtfeKinds owner (ctfe_key_map.with-capacity 8) undo 0 0))]
         (ptr-read (ptr-cast (ptr-addr-of b) : (Ptr i64)))))))
 
+;; Empty KINDS, which nothing is probing, and keep its storage.
+(define (ctfe-kinds-clear! [kinds : i64]) : unit
+  (unsafe
+    (let
+      [cell (int->ptr (cast kinds : u64) : (MutPtr CtfeKinds))]
+      [s (ptr-read cell)]
+      (ctfe_key_map.clear-ref! (&mut s.map))
+      (ptr-write! cell s))))
+
 ;; The reserved writer slot and mask for each 25-bit endpoint of a run.
 (define ctfe-kinds-writer-occ : i64
   33554431)
