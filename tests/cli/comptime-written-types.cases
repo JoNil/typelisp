@@ -169,6 +169,26 @@ file lib-own.tl
 (defstruct T (a i64) (b i64) (c i64))
 (define (kind [comptime T : type] [x : T]) : String (k.kind x))
 end-file
+file splice.tl
+(import stdlib.comptime)
+(defmacro (late) : Decls
+  `(defstruct Late (z i64)))
+(defmacro (made) : Module
+  `(begin
+    (module made)
+    (defstruct Made (a i64))))
+end-file
+file splices
+# before the template|after it: what is spliced in resolves names once more.
+|
+(import other)|
+(import splice) (import (splice.made))|
+(import splice) (import (splice.made) as sm)|
+(import splice) (splice.late)|
+|(import splice) (import (splice.made))
+|(import splice) (import (splice.made) as sm)
+|(import splice) (splice.late)
+end-file
 file template-rows
 # declarations|query in a template with `[comptime T : type] [x : T]`|answer
 |(k.kind x)|type-var
@@ -197,29 +217,31 @@ file templates
 # A template's type parameter is a bound name: it answers `type-var`, and no
 # `T` answers for it, neither another module's nor one its own module declares,
 # imports or generates (#12853). A declaration of that module still means its
-# own `T`.
+# own `T`. A splice changes no answer.
+# The source stdlib route runs the first three of `splices`.
 failed=0
 grep -v '^#' template-rows | while IFS='|' read -r decls query answer; do
-    for other in '' '(import other)'; do
+    grep -v '^#' splices | { if [ -n "$1" ]; then head -3; else cat; fi; } | while IFS='|' read -r before after; do
         cat > main.tl <<EOF
 (import stdlib.string)
 (import kinds as k)
 (import lib-template as lt)
 (import lib-own as lo)
-$other
+$before
 $decls
 (defstruct P (x i64) (y i64))
 (define (f [comptime T : type] [x : T]) : bool
   (string.eq $query "$answer"))
+$after
 (define (main) : i64
   (if (f (type P) (P 1 2)) 0 1))
 EOF
         "$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1 || {
-            echo "$decls $query $other: not $answer" >&2
+            echo "$decls $query [$before] [$after]: not $answer" >&2
             cat out.txt >&2
             exit 1
         }
-    done
+    done || exit 1
 done || failed=1
 exit $failed
 end-file
@@ -236,12 +258,14 @@ file template-rejected.txt
 end-file
 file template-rejected
 # A query that needs the type of a template's type parameter gives the same
-# error with and without a type of that name in the template's module.
+# error with and without a type of that name in the template's module, also after
+# a splice.
 failed=0
 for decls in '' '(defstruct T (a i64) (b i64) (c i64))' '(defenum T (A) (B))' \
     '(import dep.V as T)' '(import other.T)' '(import other.*)' \
     '(import (dep.made))' '(dep.late)'; do
     while IFS='|' read -r query message; do
+      for after in '' '(import splice) (import (splice.made) as sm)'; do
         cat > main.tl <<EOF
 (import stdlib.comptime)
 (import reflect)
@@ -252,13 +276,15 @@ $decls
   (comptime.expr-int (size-of (comptime.expr-type e))))
 (defstruct P (x i64) (y i64))
 (define (f [comptime T : type] [x : T]) : i64 $query)
+$after
 (define (main) : i64 (f (type P) (P 1 2)))
 EOF
         "$TYPELISP_UNDER_TEST" check main.tl $1 < /dev/null 2>&1 | tr -d '\r' | head -1 > out.txt
         case "$(cat out.txt)" in
             "error[$message"*) ;;
-            *) echo "$decls $query: $(cat out.txt)" >&2; failed=1 ;;
+            *) echo "$decls $query $after: $(cat out.txt)" >&2; failed=1 ;;
         esac
+      done
     done < template-rejected.txt
 done
 exit $failed

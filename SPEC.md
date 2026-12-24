@@ -1132,9 +1132,11 @@ module; and an instance is declared in its template's module in the template's
 place, so its body sees that module's own declarations, whichever module
 asked for the instance. An imported template can be called through the default
 or explicit module alias, including from a package dependency. Inside the
-template, a `[comptime T : type]` parameter shadows every type of that name.
-Macros in the body expand before the parameter has a value: `type-kind` answers
-`"type-var"` for it there, and a query that needs the type is an error.
+template, a `[comptime T : type]` parameter shadows every declared, imported or
+generated type of that name, but no builtin type. A local value named `T` hides
+it where a value is meant, not where a type is. Macros in the body expand before
+the parameter has a value: `type-kind` answers `"type-var"` for it there, and a
+query that needs the type is an error.
 
 #### 3.7.1 Typed expression macros
 
