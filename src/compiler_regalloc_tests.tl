@@ -25390,7 +25390,8 @@ entry:
             (string.copy (& use))
             true)
           (string.copy between))))
-    ;; calls, system calls and what may order another thread's write pass none
+    ;; calls, system calls and what may order another thread's write pass none; a cell
+    ;; that nothing writes is read at each use, so nothing matters in front of one
     (for [between
       (array
         "%5 = call g(%0) : i64"
@@ -25401,10 +25402,140 @@ entry:
         "%5 = xgetbv 0")]
       (for [frozen? (array false true)]
         (test.assert-true
-          (not
+          (=
             (compiler-reg-reads-at-use?
               "i64"
               (string.copy between)
               (string.copy (& use))
-              frozen?))
+              frozen?)
+            frozen?)
           (string.copy between))))))
+
+;; Whether each use of `%2`, a load of `@rae_cell`, reads the cell. `globals` and
+;; `others` say who can write it; `body` follows the load.
+(cfg
+  test
+  (define (compiler-reg-reads-at-every-use?
+    [globals : String]
+    [others : String]
+    [ty : String]
+    [written? : bool]
+    [body : String]) : bool
+    (match (irt.program
+      (str_cat.str-cat
+        globals
+        "
+function @main(a=%0:i64, p=%1:(MutPtr i64)) -> i64 vars 16 {
+entry:
+  %2 = load &@rae_cell : "
+        ty
+        "
+  "
+        body
+        "
+}"
+        others))
+      [(Program globals functions externs _)
+        (begin
+          (reg.compiler-reg-frozen-globals-begin!)
+          (reg.compiler-reg-frozen-globals-finish! globals functions externs)
+          (when
+            written?
+            (reg.compiler-reg-add-nonfrozen-global!
+              (ir.compiler-ir-symbol-id (irt.ir-text-symbol "rae_cell"))))
+          (match (ir.compiler-ir-function-seq-borrow (& functions) 0)
+            [(Function _ params ret-ty vars blocks _ _)
+              (let
+                [cells : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                (for [v (iterator.range 0 vars)]
+                  (set! (array-ref cells v) -1))
+                (reg.compiler-reg-note-cell-reads-at-use!
+                  params
+                  ret-ty
+                  blocks
+                  (&mut cells))
+                (reg.compiler-reg-frozen-globals-begin!)
+                (>= (array-ref cells 2) 0))]))])))
+
+(test
+  cell-read-at-every-use-of-a-constant
+  (let
+    [cell "global @rae_cell : i64 = 7"]
+    [uses
+      (array
+        "%4 = add %2, %2 : i64\n  return %4"
+        "%4 = add %0, %2 : i64\n  %5 = mul %4, %2 : i64\n  return %5"
+        "%4 = call g(%0) : i64\n  %5 = add %4, %2 : i64\n  return %5"
+        "branch %0, one, two\n\none:\n  return %2\n\ntwo:\n  %4 = add %0, %2 : i64\n  return %4"
+        "store_ptr %1, 9 : i64\n  %4 = shl %0, %2 : i64\n  return %4")]
+    (for [use uses]
+      (test.assert-true
+        (compiler-reg-reads-at-every-use?
+          (string.copy (& cell))
+          ""
+          "i64"
+          false
+          (string.copy use))
+        (string.copy use))
+      ;; a store in any function, or an address that is handed on
+      (test.assert-true
+        (not
+          (compiler-reg-reads-at-every-use?
+            (string.copy (& cell))
+            ""
+            "i64"
+            true
+            (string.copy use)))
+        (string.copy use))
+      ;; another object defines the cell, or can name it (#12603)
+      (for [foreign
+        (array
+          "global @rae_other : i64 = 7\nextern @rae_cell symbol \"rae_cell\" : i64 abi typelisp"
+          "global @rae_cell : i64 = 7\nextern @rae_cell symbol \"rae_cell\" : i64 abi typelisp weak")]
+        (test.assert-true
+          (not
+            (compiler-reg-reads-at-every-use?
+              (string.copy foreign)
+              ""
+              "i64"
+              false
+              (string.copy use)))
+          (string.copy foreign)))
+      ;; startup fills it
+      (test.assert-true
+        (not
+          (compiler-reg-reads-at-every-use?
+            "global @rae_cell : i64 = runtime-init@rae_init"
+            "\nfunction @rae_init() -> i64 vars 0 {\nentry:\n  return 5\n}"
+            "i64"
+            false
+            (string.copy use)))
+        (string.copy use)))
+    ;; the var has another value too, or the cell is narrow or an aggregate
+    (test.assert-true
+      (not
+        (compiler-reg-reads-at-every-use?
+          (string.copy (& cell))
+          ""
+          "i64"
+          false
+          "%4 = add %2, %2 : i64\n  %2 = mov 1 : i64\n  return %4"))
+      "another value")
+    (test.assert-true
+      (not
+        (compiler-reg-reads-at-every-use?
+          "global @rae_cell : i32 = 7"
+          ""
+          "i32"
+          false
+          "%4 = add %2, %2 : i32\n  return %0"))
+      "narrow")
+    (test.assert-true
+      (not
+        (compiler-reg-reads-at-every-use?
+          "global @rae_cell : (Array i64 2) = unit inline 16 8"
+          ""
+          "i64"
+          false
+          "%4 = add %2, %2 : i64\n  return %4"))
+      "the first word of an array")))

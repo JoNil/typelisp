@@ -22123,8 +22123,8 @@
                     (&mut rloads)
                     (&mut used-xmm))
                   (begin
-                    ;; The slots of a crypto function are shared. With debug info the code
-                    ;; is the same: only a parameter has a location there.
+                    ;; The slots of a crypto function are shared. This holds with debug
+                    ;; info too, where only a parameter has a location.
                     (unless
                       crypto?
                       (read-cells-at-uses!

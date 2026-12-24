@@ -14189,8 +14189,24 @@
         false)]
     [_ false]))
 
-;; Note in `cells` the global of each load whose use reads the cell; -1 for any other
-;; var. Returns whether there is one.
+;; Whether each use of the cell `instrs[at]` loads can read it, however many and in
+;; whichever block: nothing in the program writes it (compiler-reg-remat-cell?, which
+;; answers this for a spilled var at -O2). A cell that startup fills is not taken.
+(define (compiler-reg-cell-read-at-every-use?
+  [instr : (& ir.CompilerIrInstr)]
+  [def-counts : (& (__tl_dyn-array i64))]) : bool
+  (match instr
+    [(Load dst (GlobalAddr name) ty)
+      (and
+        (compiler-reg-sv-single-def? def-counts dst)
+        (compiler-reg-remat-cell? name ty false)
+        (not
+          (compiler-reg-global-filled-at-startup?
+            (ir.compiler-ir-symbol-id name))))]
+    [_ false]))
+
+;; Note in `cells` the global of each load whose use, or uses, read the cell; -1 for any
+;; other var. Returns whether there is one.
 (define (compiler-reg-note-cell-reads-at-use!
   [params : (& ir.CompilerIrParamSeq)]
   [ret-ty : (& ast.AstType)]
@@ -14217,12 +14233,16 @@
                       (compiler-reg-count-block-defs! blocks (&mut defs))
                       (compiler-reg-alu-use-counts-blocks! blocks (&mut uses)))
                     (when
-                      (compiler-reg-cell-read-at-use?
-                        instrs
-                        at
-                        (& uses)
-                        (& defs)
-                        ret-ty)
+                      (or
+                        (compiler-reg-cell-read-at-every-use?
+                          (ir.compiler-ir-instr-seq-borrow instrs at)
+                          (& defs))
+                        (compiler-reg-cell-read-at-use?
+                          instrs
+                          at
+                          (& uses)
+                          (& defs)
+                          ret-ty))
                       (set! (array-ref cells dst) name)
                       (set! found? true))]
                   [_ unit]))]))])
@@ -25760,6 +25780,7 @@
 ;; already checked (#12603). `compiler-ir-own-cells` answers it; a cell not in
 ;; that set, and every cell of a program without `main`, is never frozen. Nor is
 ;; an inline aggregate: writes of its elements do not name it as a cell.
+;; The value is 2 for a cell that an initializer fills at startup, else 1.
 (define compiler-reg-own-globals : reg_i64_i64_map.Map
   (reg_i64_i64_map.with-capacity 8))
 (define compiler-reg-nonfrozen-globals : reg_i64_i64_map.Map
@@ -25782,13 +25803,15 @@
     (set! compiler-reg-own-globals (reg_i64_i64_map.with-capacity own.len))
     (for [index (iterator.range 0 globals.len)]
       (match (& (array-ref globals.slots index))
-        [(Global name _ _ (Word))
+        [(Global name _ initial (Word))
           (when
             (reg_i64_i64_map.contains? (& own) (ir.compiler-ir-symbol-id name))
             (reg_i64_i64_map.insert-ref!
               (&mut compiler-reg-own-globals)
               (ir.compiler-ir-symbol-id name)
-              1))]
+              (match initial
+                [(Runtime _) 2]
+                [_ 1])))]
         [_ unit]))))
 
 ;; Whether `name` is a word cell that no other object can write.
@@ -25796,6 +25819,10 @@
   (and
     (not compiler-reg-program-maps-suppressed?)
     (reg_i64_i64_map.contains? (& compiler-reg-own-globals) name)))
+
+;; Whether an initializer that runs at startup fills the program's own cell `name`.
+(define (compiler-reg-global-filled-at-startup? [name : i64]) : bool
+  (= (reg_i64_i64_map.get-value-or (& compiler-reg-own-globals) name 0) 2))
 
 ;; Whether nothing writes the cell `name` while any function runs.
 (define (compiler-reg-global-frozen? [name : i64]) : bool
