@@ -62,6 +62,9 @@ PATH_SEP=:
 [ "$HOST_OS" = windows ] && PATH_SEP=';'
 unset TYPELISP_STDLIB_TEST_MISSING_854
 export TYPELISP_STDLIB_TEST_EMPTY=
+# The compiler's own tests are built without the embedded stdlib, so the loads
+# they run need a named one (#12744).
+export TYPELISP_STDLIB_ROOT="$ROOT/stdlib"
 export TYPELISP_STDLIB_TEST_VALUE=env-value-854
 export TYPELISP_STDLIB_TEST_PATH="one${PATH_SEP}two${PATH_SEP}three"
 

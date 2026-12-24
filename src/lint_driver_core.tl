@@ -5256,6 +5256,9 @@
   [print-headers : bool]
   [status : i64]
   [invocation : (& SelfhostLintInvocation)]) : i64
+  (unless
+    (build_run_core.source-tool-validate-stdlib-roots (& stdlib-roots))
+    (return 1))
   (selfhost-lint-unsafe-surface-cache-reset!)
   (tli_cli.tli-batch-cache-begin!)
   (let
@@ -5556,9 +5559,12 @@
         address
         resolved.policy)]
     (unless
-      (build_run_core.source-tool-validate-package-target-cfg
-        (& source-set.manifest-path)
-        (& options))
+      (and
+        (build_run_core.source-tool-validate-package-target-cfg
+          (& source-set.manifest-path)
+          (& options))
+        (build_run_core.source-tool-validate-stdlib-roots
+          (& resolved.compiler.stdlib-bindings)))
       (return 1))
     (match (build_run_core.source-tool-build-package-deps!
       (& source-set.manifest-path)

@@ -9,6 +9,7 @@
 (import compiler_diagnostic as diag)
 (import compiler_incremental_binary as binary)
 (import compiler_intern as ci)
+(import compiler_ir_text as irt)
 (import compiler_symbols as csym)
 (import compiler_typecheck_core as tc)
 (import sym_i64_env)
@@ -2022,3 +2023,29 @@
             (array-ref (deref borrows) (+ (* 2 at) 1))))
         1
         "one signature is called"))))
+
+;; A frame object counts once per word towards the 16 of a helper that every
+;; module's archive member may copy.
+(test
+  extract-tiny-helper-counts-object-words
+  (ci.intern-reset!)
+  (test.assert-true
+    (extract.tli-partition-cross-module-tiny-helper?
+      (&
+        (irt.blocks
+          "entry:
+             %13 = alloc (Array i64 13)
+             %14 = addr_of %13 storage 13
+             store_ptr %14, %0 : i64
+             return %0")))
+    "a body of 16")
+  (test.assert-false
+    (extract.tli-partition-cross-module-tiny-helper?
+      (&
+        (irt.blocks
+          "entry:
+             %14 = alloc (Array i64 14)
+             %15 = addr_of %14 storage 14
+             store_ptr %15, %0 : i64
+             return %0")))
+    "a body of 17"))

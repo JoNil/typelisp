@@ -897,6 +897,106 @@
        return %1
      }"))
 
+;; One `alloc` makes the whole object: its words follow from `addr_of`'s extent.
+(define (last-word) : String
+  "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = alloc (Array i64 4)
+       %6 = addr_of %5 storage 4
+       store_ptr %6, 1 : i64
+       %7 = gep %6, 2 : i64
+       store_ptr %7, 3 : i64
+       %8 = gep %6, 3 : i64
+       store_ptr %8, 4 : i64
+       %9 = load %8 : i64
+       return %9
+     }")
+
+(test
+  ir-exec-frame-object-words
+  (same!
+    "a read of the last word became its value"
+    (last-word)
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       return 4
+     }")
+  (differs!
+    "a read of the last word became one of its neighbour"
+    "return 4|return 3"
+    (last-word)
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = alloc (Array i64 4)
+       %6 = addr_of %5 storage 4
+       store_ptr %6, 1 : i64
+       %7 = gep %6, 2 : i64
+       store_ptr %7, 3 : i64
+       %9 = load %7 : i64
+       return %9
+     }")
+  (differs!
+    "the store to the last word is gone"
+    "return 4|return undefined"
+    (last-word)
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = alloc (Array i64 4)
+       %6 = addr_of %5 storage 4
+       store_ptr %6, 1 : i64
+       %8 = gep %6, 3 : i64
+       %9 = load %8 : i64
+       return %9
+     }")
+  (differs!
+    "the object lost its last two words"
+    "return 4|"
+    (last-word)
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = alloc (Array i64 4)
+       %6 = addr_of %5 storage 2
+       store_ptr %6, 1 : i64
+       %8 = gep %6, 3 : i64
+       store_ptr %8, 4 : i64
+       %9 = load %8 : i64
+       return %9
+     }")
+  (differs!
+    "each trip now gets a fresh object, in its last word too"
+    "undefined"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       %5 = alloc (Array i64 4)
+       %6 = addr_of %5 storage 4
+       %8 = gep %6, 3 : i64
+       store_ptr %8, 4 : i64
+       jump head
+     head:
+       %1 = phi [0, entry], [%10, head] : i64
+       %9 = load %8 : i64
+       %10 = add %1, 1 : i64
+       %11 = lt %10, 3 : i64
+       branch %11, head, done
+     done:
+       return %9
+     }"
+    "function @f(a=%0:i64) -> i64 vars 20 {
+     entry:
+       jump head
+     head:
+       %1 = phi [0, entry], [%10, head] : i64
+       %5 = alloc (Array i64 4)
+       %6 = addr_of %5 storage 4
+       %8 = gep %6, 3 : i64
+       %9 = load %8 : i64
+       %10 = add %1, 1 : i64
+       %11 = lt %10, 3 : i64
+       branch %11, head, done
+     done:
+       return %9
+     }"))
+
 (test
   ir-exec-result-memory
   (same!

@@ -262,10 +262,17 @@ file cycle_nine.tl
   `(nine))
 end-file
 file cycles.txt
-late-prelude-name|2|(import (cycle.prelude) as m)|m.value
 late-macro-file|9|(import (cycle.macro-file) as m)|m.value
 late-macro-module|9|(import (cycle.macro-module) as m)|m.value
 late-type|32|(import (cycle.type-module) as m)(import (cycle.type-user) as n)|(reflect.size n.Wrap)
+end-file
+file prelude.tl
+(import cycle)
+(import (cycle.prelude) as m)
+(define (main) : i64 m.value)
+end-file
+file prelude.expected
+error[E0305]: compiler-load: a macro's output binds 'and' in module 'generated.cycle_prelude', where it is a prelude macro
 end-file
 file cycles
 # A module imported without an alias while it is still being generated: the
@@ -296,7 +303,57 @@ step nesting
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
 step cycles
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh cycles
+step late-prelude-name
+sh cd "{{dir}}" && "{{compiler}}" check prelude.tl 2>&1 | tr -d '\r' | head -1 | diff prelude.expected - >&2
 step early
 sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
 step candidates
 sh cd "{{dir}}" && "{{compiler}}" check ambiguous.tl 2>&1 | tr -d '\r' | head -1 | diff ambiguous.expected - >&2
+
+# An enum belongs to the module its file declares, also when a macro output
+# imports the file again after a macro of a generated module has used it
+# (#12759).
+case generated-enum-declared-owner
+file f.tl
+(module deep.g)
+(defenum E (Xa i64) (Xb))
+(defenum View (:lifetimes a) (Of (& a i64)))
+end-file
+file rx.tl
+(import stdlib.comptime)
+(defmacro (key [e : Expr]) : i64
+  (comptime.expr-int (enum-variant-count (comptime.expr-type e))))
+end-file
+file gen.tl
+(defmacro (emit) : Decls
+  `(begin
+    (import (mm) as y)
+    (defmacro (mm) : Module
+      `(begin
+        (module gen.x)
+        (import rx)
+        (import f as q)
+        (define (mv) : i64 (rx.key (q.E.Xa 4)))
+        (define (viewed [v : (& a i64)]) : i64 (rx.key (q.View.Of v)))))
+    (import f as q2)))
+end-file
+file main.tl
+(import gen)
+(gen.emit)
+(define (main) : i64
+  (let
+    [n : i64 40]
+    (+ (* 10 (y.mv)) (y.viewed (& n)))))
+end-file
+cwd {{dir}}
+step check
+run check main.tl
+stderr empty
+step run
+run run main.tl
+exit 21
+stderr empty
+step source-stdlib
+run run main.tl --no-prebuilt-stdlib
+exit 21
+stderr empty

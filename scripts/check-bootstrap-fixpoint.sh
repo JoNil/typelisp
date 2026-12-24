@@ -222,6 +222,7 @@ configure_toolchain linker-only
 BOOTSTRAP_SOURCE_ROOT=$ROOT
 BOOTSTRAP_ORIGINAL_SENTINEL=core-when-missing-body
 BOOTSTRAP_MUTATION_SENTINEL=core-when-missing-body-mutated
+BOOTSTRAP_LINKED_SENTINEL='tl: read-file mutated'
 if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
     BOOTSTRAP_SOURCE_ROOT="$WORKDIR/tlci-mutation-tree"
     mkdir -p "$BOOTSTRAP_SOURCE_ROOT"
@@ -240,7 +241,16 @@ if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
         echo "bootstrap tlci mutation did not install its changed body witness" >&2
         exit 1
     fi
-    echo "[bootstrap] isolated stdlib mutation prepared: stdlib.core_macros/when"
+    # The compiler links stdlib.io, so each stage's assembly shows its stdlib.
+    MUTATION_SOURCE="$BOOTSTRAP_SOURCE_ROOT/stdlib/io.tl"
+    sed 's/tl: read-file failed/tl: read-file mutated/' \
+        "$MUTATION_SOURCE" > "$MUTATION_SOURCE.tmp"
+    mv "$MUTATION_SOURCE.tmp" "$MUTATION_SOURCE"
+    if ! grep -Fq "$BOOTSTRAP_LINKED_SENTINEL" "$MUTATION_SOURCE"; then
+        echo "bootstrap tlci mutation did not install its linked text" >&2
+        exit 1
+    fi
+    echo "[bootstrap] isolated stdlib mutation prepared: stdlib.core_macros/when, stdlib.io"
 fi
 # Fatal sites retain source paths in release builds. Use the same logical
 # paths when a compile addresses the sources from its isolated cwd.
@@ -454,11 +464,10 @@ publish_bootstrap_stage2_image() {
 # stage2 -> stage3.s and stage3 -> stage4.s compile from the isolated workdir
 # (which has no stdlib/ directory) with TYPELISP_STDLIB_ROOT unset so every
 # stdlib module loads strictly from the embedded payload in both normal and
-# mutation modes. Earlier disk stages in mutation mode run from the mutation
-# tree's root, so the loader's cwd-relative stdlib fallback reads the mutated
-# copy, never the checkout's; symbols of stdlib modules loaded from disk derive
-# from their path relative to the cwd (#8430), giving them the same canonical
-# names as the embedded stdlib so stage2.s can equal stage3.s.
+# mutation modes. Earlier disk stages name the stdlib root they read; symbols of
+# stdlib modules loaded from disk derive from their suffix below that root
+# (#8430), giving them the same canonical names as the embedded stdlib so
+# stage2.s can equal stage3.s.
 run_bootstrap_compile_only() {
     _btc_label=$1
     shift
@@ -567,6 +576,15 @@ bootstrap_tlci_mutation_snapshot() {
             "$WORKDIR/tlci-mutation-stage1.inspect" \
             "$_btms_inspect" \
             "stage1/$_btms_label inspected provenance"
+    fi
+}
+
+# A stage compiled without its stdlib root silently takes the producer's own
+# embedded stdlib (#12744): the mutated text is then missing from ASM.
+bootstrap_mutation_linked() {
+    if ! grep -aFq "$BOOTSTRAP_LINKED_SENTINEL" "$2"; then
+        echo "bootstrap $1 was not compiled from the selected stdlib tree" >&2
+        return 1
     fi
 }
 
@@ -840,6 +858,7 @@ EOF
     )
     assert_contains "$WORKDIR/stage2-check-cli-stdlib-root-over-env.stdout" "Type checking passed!"
 
+    # A `stdlib/` beside the program never replaces a named root (#12744).
     LOCAL_SHADOW_DIR="$WORKDIR/stage2-local-stdlib-shadow"
     mkdir -p "$LOCAL_SHADOW_DIR/stdlib"
     cat > "$LOCAL_SHADOW_DIR/stdlib/string.tl" <<'EOF'
@@ -847,7 +866,7 @@ EOF
 EOF
     cat > "$LOCAL_SHADOW_DIR/main.tl" <<'EOF'
 (import stdlib.string)
-(define (main) : i64 (string.local-root-sentinel))
+(define (main) : i64 (string.cli-root-sentinel))
 EOF
     (
         cd "$LOCAL_SHADOW_DIR"
@@ -1036,6 +1055,7 @@ bootstrap_compiler_phase() {
 
     echo "[bootstrap] stage0 -> stage1.s"
     bootstrap_step stage0 compile run_bootstrap_compile "stage0 -> stage1.s" "$COMPILER" compile "$BOOTSTRAP_SRC" -o "$STAGE1_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2
+    bootstrap_mutation_step stage0 linked bootstrap_mutation_linked stage1.s "$STAGE1_ASM"
 
     if [ "$BOOTSTRAP_OVERLAP" != 0 ]; then
         BOOTSTRAP_SEED_IMAGE_STATUS=0
@@ -1063,6 +1083,7 @@ bootstrap_compiler_phase() {
 
     echo "[bootstrap] stage1 -> stage2.s"
     bootstrap_step stage1 compile run_bootstrap_compile "stage1 -> stage2.s" "$STAGE1_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE2_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    bootstrap_mutation_step stage1 linked bootstrap_mutation_linked stage2.s "$STAGE2_ASM"
 
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
         bootstrap_join_bg "stage1 mutation snapshot/witness"
@@ -1121,9 +1142,20 @@ bootstrap_verify_stage3_route() {
     fi
 }
 
+# Compile with stage2 from the stdlib at ROOT into ASM.
+bootstrap_disk_compile() {
+    run_with_heartbeat "stage2 disk parity" env -u TYPELISP_STDLIB_ROOT -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$2" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$1" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+}
+
 bootstrap_disk_parity() {
     _bdp_asm="$WORKDIR/stage3-disk.s"
-    run_with_heartbeat "stage2 disk parity" env -u TYPELISP_STDLIB_ROOT -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$_bdp_asm" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    # Without its stdlib root the compile would compare the embedded stdlib with
+    # itself (#12744). A root that does not exist must therefore fail it.
+    if bootstrap_disk_compile "$WORKDIR/no-stdlib" "$_bdp_asm" > /dev/null 2>&1; then
+        echo "disk parity does not read its stdlib root" >&2
+        return 1
+    fi
+    bootstrap_disk_compile "$BOOTSTRAP_STDLIB_ROOT" "$_bdp_asm" || return $?
     if ! cmp -s "$STAGE3_ASM" "$_bdp_asm"; then
         echo "disk-provenance stage2 output differs from stage3.s" >&2
         return 1

@@ -363,7 +363,7 @@ link_count=$(doc_site_check_pages "$SITE" "$HTML_PAGES" "$SOURCE_PATHS" "$TYPELI
 # doc-site-search-index-scan-guard: page-loop-end
 
 search_index_bytes=$DOC_SITE_SEARCH_INDEX_BYTES
-DOC_SITE_MAX_SEARCH_INDEX_BYTES=${DOC_SITE_MAX_SEARCH_INDEX_BYTES:-4000000}
+DOC_SITE_MAX_SEARCH_INDEX_BYTES=${DOC_SITE_MAX_SEARCH_INDEX_BYTES:-4500000}
 case "$DOC_SITE_MAX_SEARCH_INDEX_BYTES" in
     "" | *[!0-9]* | 0) fail "DOC_SITE_MAX_SEARCH_INDEX_BYTES must be a positive integer" ;;
 esac

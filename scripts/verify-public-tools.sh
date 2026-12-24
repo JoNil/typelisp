@@ -88,6 +88,7 @@ cli_transcripts_files() {
                 tests/cli/public-c358-dep-arena-handle.cases \
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
+                tests/cli/public-c451-entry-name-buckets.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
@@ -102,8 +103,11 @@ cli_transcripts_files() {
                 tests/cli/public-macro-names.cases \
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-generated-decl-context.cases \
+                tests/cli/public-generated-name-collision.cases \
                 tests/cli/public-for-callable-names.cases \
                 tests/cli/public-extern-value-types.cases \
+                tests/cli/public-extern-safe.cases \
+                tests/cli/public-qualified-helper-unimported.cases \
                 tests/cli/public-constructor-function-value.cases
             ;;
         3)

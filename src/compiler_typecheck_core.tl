@@ -20632,7 +20632,7 @@
     [(= key -2) -2]
     [(< key 0) (csym.compiler-symbols-missing-handle)]
     ;; An entry-module binding a named module cannot see resolves to KEY alone.
-    [(and (!= key name) (tc-entry-hidden-filter-hit? name))
+    [(and (!= key name) (tc-entry-hidden-contains? name))
       (tc-callee-symbol-handle ctx key)]
     [else (tc-declared-symbol-handle ctx name key)]))
 
@@ -34483,6 +34483,8 @@
         [(None) diag])
       diag)))
 
+;; MESSAGE located at EXPR. For caller syntax a macro spliced into its template,
+;; the span is in the caller's file, which its caller-origin marker names.
 (define (tc-locate-error-at-expr-ref
   [pools : (& pools ast.AstNodePoolContext)]
   [expr : (& ast.AstExpr)]
@@ -34492,9 +34494,26 @@
     message
     (match (tc-expr-maybe-span-ref pools expr)
       [(Some span)
-        (if (tc-borrow-place-error-message? message)
-          (tc-rich-borrow-place-error span message)
-          (tc-located-error span message))]
+        (let
+          [located : String
+            (if (tc-borrow-place-error-message? message)
+              (tc-rich-borrow-place-error span message)
+              (tc-located-error span message))]
+          (match expr
+            [(Spanned inner _)
+              (match (ast.ast-node-pool-context-expr-get pools inner)
+                [(MacroExpansion _ provenance-id macro-name-id)
+                  (if (< macro-name-id 0)
+                    (tc-framed-error
+                      (tc-macro-framed-error-prefix)
+                      -1
+                      span
+                      (macro-expansion-origin-path-id provenance-id)
+                      macro-name-id
+                      located)
+                    located)]
+                [_ located])]
+            [_ located]))]
       [(No) message])))
 
 (define (tc-locate-error-at-expr-id
@@ -34502,14 +34521,12 @@
   [expr-id : i64]
   [message : String])
   (:cold) : String
-  (if (tc-encoded-error? message)
+  (if (< expr-id 0)
     message
-    (match (tc-expr-id-maybe-span-with-pools pools expr-id)
-      [(Some span)
-        (if (tc-borrow-place-error-message? message)
-          (tc-rich-borrow-place-error span message)
-          (tc-located-error span message))]
-      [(No) message])))
+    (tc-locate-error-at-expr-ref
+      pools
+      (& (ast.ast-node-pool-context-expr-get pools expr-id))
+      message)))
 
 (define (tc-ctx-locate-error
   [ctx : TcContext]
@@ -45219,15 +45236,42 @@
     (tc-semantic-observe-reference! ctx env lookup-id true)
     (Ok ty)))
 
+;; Whether the value environment key KEY names a foreign declaration. An unsafe
+;; `define` loaded from a `.tli` is an extern with the TypeLisp ABI.
+(define (tc-foreign-value-key? [ctx : TcContext] [key : i64]) : bool
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-id-or
+        symbols
+        key
+        (csym.compiler-symbols-missing-handle))]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-extern))
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        symbols
+        (csym.compiler-symbol-handle-index handle))
+        [(Extern _ _ _ metadata _)
+          (match metadata
+            [(Metadata (TypeLisp) _ _ _ _) false]
+            [_ true])]
+        [_ false]))))
+
+;; A use of the unsafe declaration NAME, whose value environment key is KEY.
+;; Only a foreign one may be a value: an unsafe `define` must be called.
 (define (tc-unsafe-callable-use
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : String]
+  [key : i64]
   [ty : ast.AstType]
   [direct-call-target : bool]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env name))]
-    (if direct-call-target
+    (if (or direct-call-target (tc-foreign-value-key? ctx key))
       (Ok ty)
       (Err
         (str_cat.str-cat
@@ -45265,6 +45309,7 @@
                 (ci.intern-str name-id)
                 name-id
                 lookup-name)
+              lookup-id
               ty
               direct-call-target)
             (Ok ty))]
@@ -45391,7 +45436,13 @@
           [(Ok ty unsafe)
             (tc-semantic-observe-reference! ctx env selected-key true)
             (if unsafe
-              (tc-unsafe-callable-use ctx env name ty direct-call-target)
+              (tc-unsafe-callable-use
+                ctx
+                env
+                name
+                selected-key
+                ty
+                direct-call-target)
               (Ok ty))]
           [(Err message) (Err message)])))))
 
@@ -52721,12 +52772,21 @@
         [(TcMaybeNameId.Some target-module-id) target-module-id]
         [(TcMaybeNameId.No) fallback])]))
 
+;; The bare helper that `string.x` or `comptime.x` names in a transformer body
+;; without the import: `tc-macro-helper-env` binds it. Any other environment
+;; binds the bare name only to something the qualified name does not mean.
 (define (tc-comptime-helper-qualified-lookup-key-id
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [name : (& str)]
   [name-id : i64]
   [first-dot : i64]) : TcMaybeNameId
-  (if (if (<= first-dot 0)
+  (if (if (or
+    (<= first-dot 0)
+    (not
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        defmacro-transformer-active)))
     false
     ;; The prefixes are builtin ids, which already follow the active intern
     ;; table; mirroring them in generation-stamped cells added only state.
@@ -52775,13 +52835,6 @@
         name-id
         first-dot))
     (return (Ok name name-id)))
-  (match (tc-comptime-helper-qualified-lookup-key-id
-    env
-    (& name)
-    name-id
-    first-dot)
-    [(Some key-id) (return (Ok (ci.intern-str key-id) key-id))]
-    [(No) unit])
   ;; The environment binds no variant, and a module's value can have the
   ;; variant's key, so a variant keeps its own spelling.
   (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
@@ -52821,6 +52874,14 @@
                 current-module-id
                 name-id)
               -1)))]
+      [(No) unit])
+    (match (tc-comptime-helper-qualified-lookup-key-id
+      ctx
+      env
+      (& name)
+      name-id
+      first-dot)
+      [(Some key-id) (return (Ok (ci.intern-str key-id) key-id))]
       [(No) unit])
     (if (tc-source-name-bound-exact-id? env name-id)
       (Ok name name-id)
@@ -100037,6 +100098,7 @@
                         ctx
                         env
                         (ci.intern-str global-id)
+                        global-id
                         ty
                         direct-call-target)]
                     [(ResultTcType.Err message) (ResultTcType.Err message)])
@@ -100058,6 +100120,7 @@
                         ctx
                         env
                         global-name
+                        global-id
                         ty
                         direct-call-target)]
                     [(ResultTcType.Err message) (ResultTcType.Err message)])
@@ -100209,6 +100272,7 @@
                     (tc-context-structural-session ctx)
                     lookup-id)
                   (tc-source-lookup-display-name ctx "" name lookup-name))
+                lookup-id
                 ty
                 direct-call-target)
                 [(ResultTcType.Ok unsafe-ty)
@@ -100569,6 +100633,19 @@
             [(TcMaybeString.Some foreign) (TcSelectedResult.Err foreign sink)]
             [(TcMaybeString.No) (TcSelectedResult.Err message sink)]))]
       [(ResultTcBinding.Ok var-ty _ origin)
+        ;; Unsafe extern data is written, as it is read, only in `unsafe`.
+        (when
+          (match (& origin)
+            [(TcBindingOrigin.Unrepresented)
+              (=
+                (csym.compiler-symbol-handle-kind
+                  (tc-selected-value-symbol-handle ctx name))
+                (csym.compiler-symbol-kind-extern))]
+            [_ false])
+          (match (tc-var-binding-lookup-mode ctx env name true)
+            [(ResultTcBinding.Err message)
+              (return (TcSelectedResult.Err message sink))]
+            [_ unit]))
         (if (and
           (match (& var-ty)
             [(ast.AstType.Func _ _) true]
@@ -108636,6 +108713,13 @@
     [(or (Literal _) (BinaryData _) (SpmdProgramIndex) (SpmdProgramCount)) true]
     [(Var name)
       (tc-global-function-symbol? ctx (tc-global-effect-handle ctx Nil name))]
+    [(Unsafe items)
+      (and
+        (= items.len 1)
+        (tc-global-initializer-static?
+          ctx
+          ty
+          (ast.ast-expr-list-get (& items) 0 0)))]
     [(Array values)
       (match (tc-resolve-type ctx ty)
         [(Array elem-id count)
@@ -144981,7 +145065,7 @@
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)
                 2)
-              (macro-expand-module-import
+              (match (macro-expand-module-import
                 ctx
                 top-env
                 orig-decls
@@ -144993,7 +145077,21 @@
                 (deref span)
                 cfgs
                 decl-path
-                false)]
+                false)
+                [(Ok decls paths)
+                  ;; The last row is the import that replaces `decl`.
+                  (when
+                    (cload.compiler-load-output-decl? (& decl))
+                    (let
+                      [last : i64
+                        (- (+ decls.offset (ast.ast-decl-list-len (& decls))) 1)]
+                      (set!
+                        (array-ref decls.slots last)
+                        (ast.ast-decl-with-aggregate-markers
+                          (ast.clone-ast-decl (& (array-ref decls.slots last)))
+                          cload.compiler-load-output-import-marker))))
+                  (Ok decls paths)]
+                [(Err diag) (Err diag)])]
             [(MacroDecls info)
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)

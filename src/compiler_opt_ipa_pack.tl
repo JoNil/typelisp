@@ -341,10 +341,9 @@
   (let
     [arr-ty : ast.AstType
       (ast.ast-ty-array-with-pools pools (& (ast.AstType.U64)) slot-count)]
-    (for [k (iterator.range 0 slot-count)]
-      (ir.compiler-ir-instr-builder-push!
-        out
-        (ir.CompilerIrInstr.Alloc (+ v0 k) (deref (& arr-ty)))))
+    (ir.compiler-ir-instr-builder-push!
+      out
+      (ir.CompilerIrInstr.Alloc (+ v0 (- slot-count 1)) arr-ty))
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.AddrOf ctx-addr (+ v0 (- slot-count 1)) slot-count))))
@@ -2325,7 +2324,7 @@
       (match (ir.compiler-ir-instr-seq-borrow instrs insert-pos)
         [(or (Phi _ _ _) (Alloc _ _) (AddrOf _ _ _)) (+= insert-pos 1)]
         [_ (break)]))
-    ;; 1. Leading Phis and Alloc/AddrOf runs.
+    ;; 1. Leading Phis and frame objects.
     (for [i (iterator.range 0 insert-pos)]
       (ir.compiler-ir-instr-builder-push!
         (&mut out)

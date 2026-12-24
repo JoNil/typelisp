@@ -6477,15 +6477,6 @@ entry:
       "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
 function @large(x=%0:i64) -> i64 vars 15 cold {
 entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
-  %6 = alloc i64
-  %7 = alloc i64
-  %8 = alloc i64
-  %9 = alloc i64
   %10 = alloc i64
   %11 = addr_of %10 storage 10
   store_ptr %11, %0 : i64
@@ -6496,11 +6487,6 @@ entry:
 }
 function @little(x=%0:i64) -> i64 vars 11 cold {
 entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
   %6 = alloc i64
   %7 = addr_of %6 storage 6
   store_ptr %7, %0 : i64
@@ -6511,15 +6497,6 @@ entry:
 }
 function @bare(x=%0:i64) -> i64 vars 13 cold {
 entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
-  %6 = alloc i64
-  %7 = alloc i64
-  %8 = alloc i64
-  %9 = alloc i64
   %10 = alloc i64
   %11 = addr_of %10 storage 10
   store_ptr %11, %0 : i64
@@ -6528,15 +6505,6 @@ entry:
 }
 function @warm(x=%0:i64) -> i64 vars 15 {
 entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
-  %6 = alloc i64
-  %7 = alloc i64
-  %8 = alloc i64
-  %9 = alloc i64
   %10 = alloc i64
   %11 = addr_of %10 storage 10
   store_ptr %11, %0 : i64
@@ -7852,7 +7820,6 @@ ok:
 extern @nine symbol \"nine\" : (-> i64 i64 i64 i64 i64 i64 i64 (Ptr i64) i64 i64) abi c
 function @inside(x=%0:i64) -> i64 vars 7 cold {
 entry:
-  %1 = alloc i64
   %2 = alloc i64
   %3 = addr_of %2 storage 2
   %4 = gep %3, 1 : i64
@@ -7864,7 +7831,6 @@ entry:
 }
 function @stacked(x=%0:i64) -> i64 vars 7 cold {
 entry:
-  %1 = alloc i64
   %2 = alloc i64
   %3 = addr_of %2 storage 2
   %4 = gep %3, 1 : i64
@@ -7875,7 +7841,6 @@ entry:
 }
 function @outside(x=%0:i64) -> i64 vars 7 cold {
 entry:
-  %1 = alloc i64
   %2 = alloc i64
   %3 = addr_of %2 storage 2
   %4 = gep %3, 3 : i64
@@ -7918,13 +7883,6 @@ entry:
 }
 function @copies(p=%0:(Ptr i64)) -> i64 vars 12 cold {
 entry:
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
-  %6 = alloc i64
-  %7 = alloc i64
   %8 = alloc i64
   %9 = addr_of %8 storage 8
   %10 = call see(%9) : i64
@@ -9355,11 +9313,6 @@ extern @see2 symbol \"see2\" : (-> (Ptr i64) i64) abi c
 extern @see2 symbol \"see2\" : (-> (Ptr i64) i64) abi c
 function @copied(a=%0:i64) -> i64 vars 22 {
 entry:
-  %16 = alloc i64
-  %17 = alloc i64
-  %18 = alloc i64
-  %19 = alloc i64
-  %20 = alloc i64
   %21 = alloc i64
   %1 = addr_of %21 storage 6
   %2 = gep %1, 2 : i64
@@ -9374,11 +9327,6 @@ entry:
 }
 function @refilled(a=%0:i64) -> i64 vars 22 {
 entry:
-  %16 = alloc i64
-  %17 = alloc i64
-  %18 = alloc i64
-  %19 = alloc i64
-  %20 = alloc i64
   %21 = alloc i64
   %1 = addr_of %21 storage 6
   %2 = gep %1, 2 : i64
@@ -9394,11 +9342,6 @@ entry:
 }
 function @chained(a=%0:i64) -> i64 vars 22 {
 entry:
-  %16 = alloc i64
-  %17 = alloc i64
-  %18 = alloc i64
-  %19 = alloc i64
-  %20 = alloc i64
   %21 = alloc i64
   %1 = addr_of %21 storage 6
   %2 = gep %1, 2 : i64
@@ -9413,11 +9356,6 @@ entry:
 }
 function @swapped(a=%0:i64) -> i64 vars 22 {
 entry:
-  %16 = alloc i64
-  %17 = alloc i64
-  %18 = alloc i64
-  %19 = alloc i64
-  %20 = alloc i64
   %21 = alloc i64
   %1 = addr_of %21 storage 6
   %2 = gep %1, 2 : i64
@@ -14306,7 +14244,6 @@ no:
       "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
 function @reread(x=%0:i64) -> i64 vars 12 {
 entry:
-  %1 = alloc i64
   %2 = alloc i64
   %3 = addr_of %2 storage 2
   store_ptr %3, %0 : i64
@@ -20038,9 +19975,6 @@ done:
 }
 function @test_shadow_gep() -> i64 vars 12 {
 entry:
-  %0 = alloc f64
-  %1 = alloc f64
-  %2 = alloc f64
   %3 = alloc f64
   %4 = addr_of %3 storage 4
   %5 = gep %4, 0 : f64
@@ -20211,11 +20145,6 @@ tail:
 }
 function @test_addrof_src() -> i64 vars 20 {
 entry:
-  %0 = alloc i64
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
   %5 = alloc i64
   %6 = addr_of %5 storage 6
   %7 = gep %6, 0 : i64
@@ -20273,21 +20202,6 @@ _tl_start:
       "extern @ext_sink symbol \"ext_sink\" : (-> (Ptr i64) i64) abi c
 function @dirty_stack() -> i64 vars 36 {
 entry:
-  %0 = alloc i64
-  %1 = alloc i64
-  %2 = alloc i64
-  %3 = alloc i64
-  %4 = alloc i64
-  %5 = alloc i64
-  %6 = alloc i64
-  %7 = alloc i64
-  %8 = alloc i64
-  %9 = alloc i64
-  %10 = alloc i64
-  %11 = alloc i64
-  %12 = alloc i64
-  %13 = alloc i64
-  %14 = alloc i64
   %15 = alloc i64
   %16 = addr_of %15 storage 16
   %17 = gep %16, 0 : i64
@@ -20443,9 +20357,6 @@ tail:
 }
 function @test_addrof_tmp() -> i64 vars 16 {
 entry:
-  %0 = alloc i64
-  %1 = alloc i64
-  %2 = alloc i64
   %3 = alloc i64
   %4 = addr_of %3 storage 4
   %5 = gep %4, 0 : i64

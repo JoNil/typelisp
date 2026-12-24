@@ -3235,6 +3235,7 @@
                           (set! (array-ref awords src) w))
                         (for [k (it.range lo (+ src 1))]
                           (set! (array-ref fstack k) true)
+                          (set! (array-ref written k) true)
                           (set! (array-ref refs k) true))))
                     (unless
                       (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
