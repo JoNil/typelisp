@@ -1,7 +1,7 @@
 ;; A lent owner whose value is a global's address. That address is a constant, which a
 ;; pass may put wherever the owner's value is read. What the `lend` hands out is the
-;; address of the owner's storage, so the owner keeps its definition for it, also when
-;; the `lend` is its only use left.
+;; address of the owner's storage, so the owner keeps its definition for it. Here the
+;; owner has other readers too; c442-lend-only-reader-left.tl has none.
 ;; Expected exit 42
 (defstruct Cell
   (a i64)
