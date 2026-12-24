@@ -33091,6 +33091,56 @@ tailcall pos_other() : i64"))]
     [(Ok) ""]
     [(Err reason) reason]))
 
+;; `%7` is defined twice in each function, so dominance is not asked.
+(define (opt-verify-defined-test [body : String]) : String
+  (match (opt.opt-verify-final-function
+    (&
+      (irt.func
+        (str_cat.str-cat
+          "function @paths(x=%0:i64, c=%1:bool) -> i64 vars 8 {\nentry:\n%7 = mov 1 : i64\n%7 = mov 2 : i64\n"
+          body
+          "}"))))
+    [(Ok) ""]
+    [(Err reason) reason]))
+
+(test
+  opt-verify-definition-on-every-path
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "jump head\nhead:\n%3 = lt %2, 8 : i64\nbranch %3, body, done\nbody:\n%2 = add %7, 1 : i64\njump head\ndone:\nreturn %7\n")
+    "block head instruction 0: optimizer verify: a path reaches the use of %2 before any definition"
+    "a loop's own definition comes after the first test")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, join\nleft:\n%2 = mov %0 : i64\njump join\njoin:\nreturn %2\n")
+    "block join instruction 0: optimizer verify: a path reaches the use of %2 before any definition"
+    "one of two paths defines the var")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\n%2 = mov %7 : i64\njump join\njoin:\nreturn %2\n")
+    ""
+    "both paths define the var")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "%3 = add %2, 1 : i64\n%2 = mov %0 : i64\nreturn %3\n")
+    "block entry instruction 2: optimizer verify: a path reaches the use of %2 before any definition"
+    "a definition later in the block")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "%2 = mov %0 : i64\njump head\nhead:\n%3 = lt %2, 8 : i64\nbranch %3, body, done\nbody:\n%2 = add %2, 1 : i64\njump head\ndone:\nreturn %2\n")
+    ""
+    "a loop variable")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\njump join\njoin:\n%3 = phi [%2, left], [%2, right] : i64\nreturn %3\n")
+    "block join instruction 0: optimizer verify: a path reaches the use of %2 before any definition"
+    "a phi reads the var at the end of each edge's block")
+  (test.assert-string-eq
+    (opt-verify-defined-test
+      "branch %1, left, right\nleft:\n%2 = mov %0 : i64\njump join\nright:\njump join\njoin:\n%3 = phi [%2, left], [%7, right] : i64\nreturn %3\n")
+    ""
+    "a phi reads no var of another edge"))
+
 (test
   opt-verify-address-taken-storage
   (test.assert-string-eq

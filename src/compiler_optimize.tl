@@ -14156,9 +14156,10 @@
                           reason)))]))]))])
     (Ok)))
 
-;; A pass can turn a wrong operand type into valid IR for something else, as
-;; `fold` did in #12533: check them as lowering delivers them.
-(define (opt-verify-lowered-types!
+;; A pass can turn a wrong operand type into valid IR for something else, as `fold`
+;; did in #12533, and a use without a definition into any value: check each function
+;; as lowering delivers it.
+(define (opt-verify-lowered!
   [bases : i64]
   [functions : (& ir.CompilerIrFunctionSeq)])
   (:cold) : unit
@@ -14166,7 +14167,7 @@
     (let
       [func (ir.compiler-ir-function-seq-borrow functions at)]
       (match (match (opt-verify-divides-unmarked func)
-        [(Ok) (opt-verify-operand-types bases func)]
+        [(Ok) (opt-verify-final-function-allowing-dead-phis bases func)]
         [(Err reason) (Err reason)])
         [(Ok) unit]
         [(Err reason)
@@ -14478,6 +14479,188 @@
               false
               true))])]))
 
+;; Dominance says nothing in a function that defines some var twice. There, every use
+;; still needs a definition before it on every path.
+(define (opt-verify-defined-before-uses
+  [params : (& ir.CompilerIrParamSeq)]
+  [vars : i64]
+  [index : (& OptCfgIndex)]
+  [blocks : (& ir.CompilerIrBlockList)])
+  (:cold) : ResultCompilerOptimizeVerify
+  (match blocks
+    [(Array seq)
+      (let
+        [words : i64 (/ (+ vars 63) 64)]
+        ;; Row `b`: the vars defined on every path to the end of block `b`.
+        [ends : (__tl_dyn-array i64) (__tl_make-array i64 (* seq.len words))]
+        [defined : (__tl_dyn-array i64) (__tl_make-array i64 words)]
+        [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+        [changed? : bool true]
+        (for [at (iterator.range 0 (array-length ends))]
+          (set! (array-ref ends at) -1))
+        (while changed?
+          (set! changed? false)
+          (for [slot (iterator.range 0 index.reach-count)]
+            (let
+              [block : i64 (opt-cfg-index-rpo-id index slot)]
+              (opt-defined-at-start!
+                (&mut defined)
+                params
+                index
+                (& ends)
+                block
+                (= slot 0))
+              (match (ir.compiler-ir-block-seq-borrow seq block)
+                [(Block _ instrs)
+                  (for [at (iterator.range 0 instrs.len)]
+                    (opt-defined-add!
+                      (&mut defined)
+                      (ir.compiler-ir-instr-seq-borrow instrs at)))])
+              (for [word (iterator.range 0 words)]
+                (when
+                  (!=
+                    (array-ref ends (+ (* block words) word))
+                    (array-ref defined word))
+                  (set! changed? true)
+                  (set!
+                    (array-ref ends (+ (* block words) word))
+                    (array-ref defined word)))))))
+        (for [slot (iterator.range 0 index.reach-count)]
+          (let
+            [block : i64 (opt-cfg-index-rpo-id index slot)]
+            (opt-defined-at-start!
+              (&mut defined)
+              params
+              index
+              (& ends)
+              block
+              (= slot 0))
+            (match (ir.compiler-ir-block-seq-borrow seq block)
+              [(Block label instrs)
+                (for [at (iterator.range 0 instrs.len)]
+                  (let
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+                    [undefined : i64
+                      (match instr
+                        [(AddrOf _ _ _) -1]
+                        [(Phi _ inputs _)
+                          (opt-phi-undefined-input index (& ends) words inputs)]
+                        [_
+                          (set! uses.len 0)
+                          (ir.compiler-ir-instr-uses-into! instr (&mut uses))
+                          (opt-undefined-use (& defined) (& uses))])]
+                    (when
+                      (>= undefined 0)
+                      (return
+                        (Err
+                          (str_cat.str-cat
+                            "block "
+                            (ir.compiler-ir-label-text label)
+                            " instruction "
+                            (string.int->string at)
+                            ": optimizer verify: a path reaches the use of %"
+                            (string.int->string undefined)
+                            " before any definition"))))
+                    (opt-defined-add! (&mut defined) instr)))])))
+        (Ok))]))
+
+(define (opt-defined-has?
+  [rows : (& (__tl_dyn-array i64))]
+  [row : i64]
+  [var : i64]) : bool
+  (!=
+    (bit-and
+      (array-ref rows (+ row (shr var 6)))
+      (shl (ann 1 : i64) (bit-and var 63)))
+    0))
+
+(define (opt-defined-add-var!
+  [defined : (&mut (__tl_dyn-array i64))]
+  [var : i64]) : unit
+  (when
+    (>= var 0)
+    (set!
+      (array-ref defined (shr var 6))
+      (bit-or
+        (array-ref defined (shr var 6))
+        (shl (ann 1 : i64) (bit-and var 63))))))
+
+(define (opt-defined-add!
+  [defined : (&mut (__tl_dyn-array i64))]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match (opt-instr-def-var instr)
+    [(Some var) (opt-defined-add-var! defined var)]
+    [(None) unit]))
+
+;; The vars defined on every path to the start of `block`.
+(define (opt-defined-at-start!
+  [defined : (&mut (__tl_dyn-array i64))]
+  [params : (& ir.CompilerIrParamSeq)]
+  [index : (& OptCfgIndex)]
+  [ends : (& (__tl_dyn-array i64))]
+  [block : i64]
+  [entry? : bool]) : unit
+  (let
+    [words : i64 (array-length (deref defined))]
+    (for [word (iterator.range 0 words)]
+      (set!
+        (array-ref defined word)
+        (if entry?
+          0
+          -1)))
+    (if entry?
+      (for [at (iterator.range 0 params.len)]
+        (match (ir.compiler-ir-param-seq-borrow params at)
+          [(Param _ _ var) (opt-defined-add-var! defined var)]))
+      (for [edge
+        (iterator.range
+          (opt-i32-at (& index.preds.offsets) block)
+          (opt-i32-at (& index.preds.offsets) (+ block 1)))]
+        (let
+          [pred : i64 (opt-i32-at (& index.preds.edges) edge)]
+          (when
+            (array-ref index.reachable pred)
+            (for [word (iterator.range 0 words)]
+              (set!
+                (array-ref defined word)
+                (bit-and
+                  (array-ref defined word)
+                  (array-ref ends (+ (* pred words) word)))))))))))
+
+;; A var `uses` reads that is not in `defined`, or -1.
+(define (opt-undefined-use
+  [defined : (& (__tl_dyn-array i64))]
+  [uses : (& ir.CompilerIrUseList)]) : i64
+  (for [at (iterator.range 0 uses.len)]
+    (let
+      [use (& (array-ref uses.slots at))]
+      (match use.kind
+        [(VarUse) (unless (opt-defined-has? defined 0 use.id) (return use.id))]
+        [_ unit])))
+  -1)
+
+;; An input of a phi that is not defined at the end of its edge's block, or -1.
+(define (opt-phi-undefined-input
+  [index : (& OptCfgIndex)]
+  [ends : (& (__tl_dyn-array i64))]
+  [words : i64]
+  [inputs : (& ir.CompilerIrPhiInputSeq)]) : i64
+  (for [at (iterator.range 0 (cast inputs.len : i64))]
+    (let
+      [input (ir.compiler-ir-phi-input-seq-borrow inputs at)]
+      (match (& input.value)
+        [(Var var)
+          (match (opt-cfg-index-id index input.label)
+            [(Some pred)
+              (when
+                (and
+                  (array-ref index.reachable pred)
+                  (not (opt-defined-has? ends (* pred words) var)))
+                (return var))]
+            [(None) unit])]
+        [_ unit])))
+  -1)
+
 ;; The caller derived the index (and with it the single-definition vs multi-def
 ;; proof) for exactly this function.
 (define (opt-verify-final-function-body-with-defs
@@ -14490,7 +14673,7 @@
   [check-dead-phis? : bool])
   (:cold) : ResultCompilerOptimizeVerify
   (match func
-    [(Function _ _ _ vars blocks _ _)
+    [(Function _ params _ vars blocks _ _)
       (let
         [_ (try (opt-verify-phi-predecessors-by-id (& index) blocks))]
         [doms : OptDomInfo
@@ -14518,6 +14701,11 @@
               0
               true
               check-dominance?))]
+        [_
+          (if check-dominance?
+            unit
+            (try
+              (opt-verify-defined-before-uses params vars (& doms.index) blocks)))]
         [_ (try (opt-verify-operand-types type-segment-bases func))]
         (if check-dead-phis?
           (opt-verify-no-dead-phis vars blocks)
@@ -127081,7 +127269,7 @@
         (begin
           (when
             compiler-opt-debug-verify-ir
-            (opt-verify-lowered-types!
+            (opt-verify-lowered!
               (ast.ast-node-pool-context-type-segment-bases request.pools)
               (& functions)))
           (cfg
