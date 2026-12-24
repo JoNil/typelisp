@@ -25386,7 +25386,8 @@
   ;; CopyBytes, an unmodelled type -- sets ALL the bits, so it kills every
   ;; class and the unknown case needs no flag of its own.
   ;; A summary with no element write at all carries 0, which the readers gate
-  ;; behind the two flags above.
+  ;; behind the two flags above. Bit 0 is a write that may change an array header
+  ;; held by an element (#12914).
   (element-classes i64)
   ;; FRAME-STORE. A store through the address of an object `alloc` created in
   ;; THIS activation (OptLicmPtrKind.LocalObject / LocalSlot), or a direct
@@ -25475,8 +25476,13 @@
 ;;
 ;; Each var has a single pointer kind. A missing slot or Unknown carries no
 ;; provenance. Only the function-wide walk updates the table.
+;; `elements` holds the pointers into a buffer whose elements provably hold no
+;; array header, from the walk of the call summaries (opt-call-memory-element-ptrs).
+;; Until `elements?` says it ran, every element store may change a header.
 (defstruct OptLicmPtrEnv
-  (kinds opt_licm_ptr_kind_vec.Vec))
+  (kinds opt_licm_ptr_kind_vec.Vec)
+  (elements opt_i64_i64_map.Map)
+  (elements? bool))
 
 (defenum OptLicmRoot
   (NoRoot)
@@ -26852,7 +26858,10 @@
 
 (define (opt-licm-store-summary-header-load-safe?
   [summary : OptLicmStoreSummary]) : bool
-  (and (not summary.call-or-unknown?) (not summary.header-or-unknown-store?)))
+  (and
+    (not summary.call-or-unknown?)
+    (not summary.header-or-unknown-store?)
+    (= (bit-and summary.element-classes 1) 0)))
 
 ;; FRAME-STORE: the header-load question asked for a FRAME-WORD load, which a
 ;; frame store can reach. Same answer as before the flag existed.
@@ -27102,7 +27111,10 @@
         [_ (opt-licm-store-summary-call-or-unknown)]))))
 
 (define (opt-licm-ptr-env-new) : OptLicmPtrEnv
-  (OptLicmPtrEnv (opt_licm_ptr_kind_vec.new)))
+  (OptLicmPtrEnv
+    (opt_licm_ptr_kind_vec.new)
+    (opt_i64_i64_map.with-capacity 1)
+    false))
 
 ;; Drop a var's class. A var the table has never reached is already `Unknown`,
 ;; so an out-of-range id is a no-op rather than a reason to grow the table.
@@ -27591,8 +27603,8 @@
 
 ;; Subset of `opt-licm-global-header-masks` whose inline DynArray element type
 ;; is provably header-free.
-(define opt-licm-global-header-free-masks : OptSymMap
-  (opt-sym-map-empty))
+(define opt-licm-global-header-free-masks : opt_i64_i64_map.Map
+  (opt_i64_i64_map.with-capacity 1))
 
 (define (opt-licm-global-header? [global : i64]) : bool
   (= (opt-sym-map-get-or (& opt-licm-global-headers) global 0) 2))
@@ -27615,7 +27627,7 @@
   (opt-sym-map-get-or (& opt-licm-global-header-masks) global 0))
 
 (define (opt-licm-global-header-free-mask [global : i64]) : i64
-  (opt-sym-map-get-or (& opt-licm-global-header-free-masks) global 0))
+  (opt_i64_i64_map.get-value-or (& opt-licm-global-header-free-masks) global 0))
 
 (define (opt-licm-global-header-at-byte-zero? [global : i64]) : bool
   (or
@@ -27893,7 +27905,7 @@
   (set! opt-licm-global-data-slot-on false)
   (set! opt-licm-global-headers (opt-sym-map-empty))
   (set! opt-licm-global-header-masks (opt-sym-map-empty))
-  (set! opt-licm-global-header-free-masks (opt-sym-map-empty)))
+  (set! opt-licm-global-header-free-masks (opt_i64_i64_map.with-capacity 1)))
 
 (define (opt-licm-global-header-tables-fill!
   [type-segment-bases : i64]
@@ -27903,7 +27915,6 @@
   (let
     [headers : OptSymMap (opt-sym-map-for-globals globals)]
     [masks : OptSymMap (opt-sym-map-for-globals globals)]
-    [free-masks : OptSymMap (opt-sym-map-for-globals globals)]
     (for [index (iterator.range 0 (ir.compiler-ir-global-seq-count globals))]
       (match (ir.compiler-ir-global-seq-borrow globals index)
         [(Global name ty _ storage)
@@ -27914,28 +27925,22 @@
                 type-segment-bases
                 (& ty)
                 representations)]
-            [fmask : i64
-              (if (opt-licm-global-header-free-type?
-                type-segment-bases
-                (& ty)
-                representations)
-                1
-                (opt-licm-nominal-header-free-mask
-                  type-segment-bases
-                  (& ty)
-                  representations))]
             (if (opt-licm-global-header-type? type-segment-bases (& ty))
               (opt-sym-map-insert! (&mut headers) sym 2)
               (match storage
                 [(Inline _ _) (opt-sym-map-insert! (&mut headers) sym 1)]
                 [(Word) (opt-sym-map-insert! (&mut headers) sym 3)]))
-            (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask))
-            (when
-              (!= fmask 0)
-              (opt-sym-map-insert! (&mut free-masks) sym fmask)))]))
+            (when (!= mask 0) (opt-sym-map-insert! (&mut masks) sym mask)))]))
     (set! opt-licm-global-headers headers)
     (set! opt-licm-global-header-masks masks)
-    (set! opt-licm-global-header-free-masks free-masks)))
+    (set!
+      opt-licm-global-header-free-masks
+      (opt-call-memory-descriptor-globals
+        type-segment-bases
+        globals
+        (opt_i64_i64_map.with-capacity
+          (opt-function-index-capacity globals.len))
+        representations))))
 
 (define (opt-licm-data-slot?
   [offset : (& offset ir.CompilerIrValue)]
@@ -28652,12 +28657,22 @@
     [(Var ptr-var)
       (match (opt-licm-ptr-lookup ptrs ptr-var)
         [(or (DataBuffer _) (DataElement _))
-          (opt-licm-store-summary-element-only-store classes)]
+          (opt-licm-store-summary-element-only-store
+            (if (opt-call-memory-element-ptr? (& ptrs.elements) ptr)
+              classes
+              (bit-or (opt-licm-element-class-any) 1)))]
         ;; FRAME-STORE: a word of this activation's own object.
         [(or (LocalObject _) (LocalSlot _) (LocalHeader _))
           (opt-licm-store-summary-frame-store)]
         [_ (opt-licm-store-summary-header-or-unknown-store)])]
     [_ (opt-licm-store-summary-header-or-unknown-store)]))
+
+;; Can a load of this type be a load of an array's data pointer? Not one of a
+;; reference: the header masks look through it, at what it points to.
+(define (opt-licm-data-pointer-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (U64) (I64) (Ptr _) (MutPtr _)) true]
+    [_ false]))
 
 (define (opt-licm-provenance-classify-load!
   [type-segment-bases : i64]
@@ -28667,38 +28682,27 @@
   [src : (& ir.CompilerIrValue)]
   [load-ty : (& ast.AstType)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
-  (match src
-    [(Var ptr-var)
-      (match (opt-licm-ptr-lookup ptrs ptr-var)
-        [(or (DataSlot object) (InlineHeader object) (LocalHeader object))
-          (opt-licm-ptr-bind! ptrs dst (DataBuffer object))]
-        [(GlobalDataSlot _)
-          (if (not (opt-licm-array-header-type? type-segment-bases load-ty))
-            (opt-licm-ptr-bind! ptrs dst (DataBuffer dst))
-            (when
-              (opt-licm-array-header-var? type-segment-bases types ptr-var)
-              (opt-licm-ptr-bind! ptrs dst (DataBuffer ptr-var))))]
-        [_
-          (when
-            (or
-              (opt-licm-array-header-var? type-segment-bases types ptr-var)
-              (and
-                (not (opt-licm-array-header-type? type-segment-bases load-ty))
-                (= (opt-load-loc-type-size type-segment-bases load-ty) 8)
+  (when
+    (and
+      (opt-licm-data-pointer-type? load-ty)
+      (match src
+        [(Var ptr-var)
+          (match (opt-licm-ptr-lookup ptrs ptr-var)
+            [(or (DataSlot _) (InlineHeader _) (LocalHeader _)
+                 (GlobalDataSlot _))
+              true]
+            [_
+              (or
+                (opt-licm-array-header-var? type-segment-bases types ptr-var)
                 (opt-licm-var-header-at-byte-zero?
                   type-segment-bases
                   types
                   ptr-var
-                  representations)))
-            (opt-licm-ptr-bind! ptrs dst (DataBuffer ptr-var)))])]
-    [(or (Global name) (GlobalAddr name))
-      (when
-        (and
-          (opt-licm-global-header-at-byte-zero? (ir.compiler-ir-symbol-id name))
-          (not (opt-licm-array-header-type? type-segment-bases load-ty))
-          (= (opt-load-loc-type-size type-segment-bases load-ty) 8))
-        (opt-licm-ptr-bind! ptrs dst (DataBuffer dst)))]
-    [_ unit]))
+                  representations))])]
+        [(or (Global name) (GlobalAddr name))
+          (opt-licm-global-header-at-byte-zero? (ir.compiler-ir-symbol-id name))]
+        [_ false]))
+    (opt-licm-ptr-bind! ptrs dst (DataBuffer dst))))
 
 (define (opt-licm-provenance-note!
   [type-segment-bases : i64]
@@ -33592,6 +33596,55 @@
   (frame i64)
   (func (& func ir.CompilerIrFunction)))
 
+;; What the loop writes. Only a loop whose element stores are all that could change
+;; an array header needs the walk of `elements`: then it runs, once per function.
+(define (opt-licm-loop-store-state
+  [facts : (& (OptLicmApplyFacts calls cells context loops func))]
+  [analysis : (&mut analysis OptLicmFunctionAnalysis)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
+  [body : (& OptLoopBody)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : OptLicmStoreState
+  (let
+    [state : OptLicmStoreState
+      (opt-licm-store-state-blocks
+        (& opt-function-addr-taken.marks)
+        facts.type-segment-bases
+        (& analysis.provenance)
+        blocks
+        index
+        body
+        facts.direct-call-clean
+        facts.global-cells
+        (opt-licm-store-state-new
+          (opt-licm-global-cell-writes-seed facts.global-cells)
+          (opt-licm-global-obj-writes-seed facts.global-cells)))]
+    [summary (opt-licm-store-summary-merge state.summary state.rooted-summary)]
+    (if (or
+      analysis.provenance.ptrs.elements?
+      summary.call-or-unknown?
+      summary.header-or-unknown-store?
+      (opt-licm-store-summary-header-load-safe? summary))
+      state
+      (begin
+        (set! analysis.provenance.ptrs.elements? true)
+        (set!
+          analysis.provenance.ptrs.elements
+          (opt-call-memory-element-ptrs
+            facts.type-segment-bases
+            (& opt-licm-global-header-free-masks)
+            (& analysis.sources)
+            (& analysis.types)
+            blocks
+            representations))
+        (opt-licm-loop-store-state
+          facts
+          analysis
+          blocks
+          index
+          body
+          representations)))))
+
 (define (opt-licm-apply-loop
   [facts : (& (OptLicmApplyFacts calls cells context loops func))]
   [analysis : (&mut analysis OptLicmFunctionAnalysis)]
@@ -33617,18 +33670,13 @@
         [loop-defs : (__tl_dyn-array i32)
           (opt-licm-loop-def-rows blocks index body (array-ref frame-cell 0))]
         [store-state : OptLicmStoreState
-          (opt-licm-store-state-blocks
-            (& opt-function-addr-taken.marks)
-            type-segment-bases
-            (& analysis.provenance)
+          (opt-licm-loop-store-state
+            facts
+            analysis
             blocks
             index
             body
-            facts.direct-call-clean
-            global-cells
-            (opt-licm-store-state-new
-              (opt-licm-global-cell-writes-seed global-cells)
-              (opt-licm-global-obj-writes-seed global-cells)))]
+            representations)]
         [raw-summary : OptLicmStoreSummary store-state.summary]
         [raw-rooted-summary : OptLicmStoreSummary store-state.rooted-summary]
         [raw-legacy-summary : OptLicmStoreSummary
@@ -118612,7 +118660,7 @@
 ;; SUM-3. The global CELLS whose declared type is a descriptor handle
 ;; (opt-licm-array-header-type?), keyed by symbol id. `Gep <that global>, 0`
 ;; names its data slot exactly as `Gep <descriptor-typed var>, 0` does in
-;; opt-call-memory-element-kind-for-instr. Only buffers whose element type is
+;; opt-call-memory-element-data-slot?. Only buffers whose element type is
 ;; provably header-free are admitted here: a write into an element buffer that
 ;; can contain inline DynArray descriptors (`(__tl_dyn-array (__tl_dyn-array T))`
 ;; / `(__tl_dyn-array Vec)`) is NOT header-clean and must summarize as `unknown`.
@@ -118645,96 +118693,51 @@
                 mask)))]))
     next))
 
-(define (opt-call-memory-element-bind!
-  [elements : (&mut elements opt_i64_i64_map.Map)]
-  [var : i64]
-  [kind : i64]) : unit
-  (if (= kind 0)
-    (begin
-      (opt_i64_i64_map.remove-ref! elements var)
-      unit)
-    (opt_i64_i64_map.insert-ref! elements var kind)))
-
-(define (opt-call-memory-element-kind-for-instr
+;; Is `base` + `offset` the data slot of an array whose elements hold no array
+;; header? The slot of a header is its literal word 0, never its length.
+(define (opt-call-memory-element-data-slot?
   [type-segment-bases : i64]
   [descriptor-globals : (& descriptor-globals opt_i64_i64_map.Map)]
   [sources : (& sources OptValueSources)]
   [types : (& types OptSsaVarTypes)]
   [elements : (& elements opt_i64_i64_map.Map)]
-  [instr : (& ir.CompilerIrInstr)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
-  (match instr
-    ;; Inside the buffer stays inside the buffer; otherwise only the literal-
-    ;; zero slot of a descriptor-typed base names the data pointer (the length
-    ;; slot and every other offset do not).
-    [(Gep _ base offset ty)
-      (match (& base)
-        ;; SUM-3: a descriptor-typed GLOBAL's word 0 (or an inline DynArray
-        ;; field word of a struct global) is its data slot; see
-        ;; opt-call-memory-descriptor-globals.
-        [(or (Global name) (GlobalAddr name))
-          (match (opt_i64_i64_map.get
-            (& descriptor-globals)
-            (ir.compiler-ir-symbol-id name))
-            [(LookupFound mask)
-              (if (opt-licm-mask-has-byte-offset?
-                mask
-                (opt-licm-gep-byte-offset
-                  type-segment-bases
-                  offset
-                  (& (ir-ty ty))))
-                (opt-call-memory-element-kind-data-slot)
-                0)]
-            [(LookupMissing) 0])]
-        [_
-          (if (opt-call-memory-element-ptr? elements base)
-            (opt-call-memory-element-kind-buffer)
-            (if (and
-              (or
-                (=
-                  (opt-call-memory-element-kind elements base)
-                  (opt-call-memory-element-kind-data-slot))
-                (opt-call-memory-element-header-base?
-                  type-segment-bases
-                  sources
-                  types
-                  (& base)
-                  representations))
-              (match offset
-                [(I64 v) (= v 0)]
-                [_ false]))
-              (opt-call-memory-element-kind-data-slot)
-              (match (& base)
-                [(Var base-var)
-                  (if (and
-                    (opt-gvn-stable-var? sources base-var)
-                    (opt-licm-var-header-free-at-offset?
-                      type-segment-bases
-                      types
-                      base-var
-                      offset
-                      (& (ir-ty ty))
-                      representations))
-                    (opt-call-memory-element-kind-data-slot)
-                    0)]
-                [_ 0])))])]
-    ;; The data pointer read out of a slot address, or out of a
-    ;; descriptor-typed var directly (offset 0 is the same word).
-    [(Load _ src _)
-      (if (or
-        (=
-          (opt-call-memory-element-kind elements src)
-          (opt-call-memory-element-kind-data-slot))
-        (opt-call-memory-element-header-base?
-          type-segment-bases
-          sources
-          types
-          (& src)
-          representations))
-        (opt-call-memory-element-kind-buffer)
-        0)]
-    [(Mov _ src _) (opt-call-memory-element-kind elements src)]
-    [_ 0]))
+  [base : (& ir.CompilerIrValue)]
+  [offset : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
+  (match base
+    ;; SUM-3: see opt-call-memory-descriptor-globals.
+    [(or (Global name) (GlobalAddr name))
+      (opt-licm-mask-has-byte-offset?
+        (opt_i64_i64_map.get-value-or
+          descriptor-globals
+          (ir.compiler-ir-symbol-id name)
+          0)
+        (opt-licm-gep-byte-offset type-segment-bases offset ty))]
+    [(Var var)
+      (or
+        (and
+          (opt-licm-data-slot? offset ty)
+          (or
+            (=
+              (opt-call-memory-element-kind elements base)
+              (opt-call-memory-element-kind-data-slot))
+            (opt-call-memory-element-header-base?
+              type-segment-bases
+              sources
+              types
+              base
+              representations)))
+        (and
+          (opt-gvn-stable-var? sources var)
+          (opt-licm-var-header-free-at-offset?
+            type-segment-bases
+            types
+            var
+            offset
+            ty
+            representations)))]
+    [_ false]))
 
 (define (opt-call-memory-element-update-instr!
   [type-segment-bases : i64]
@@ -118744,36 +118747,64 @@
   [elements : (&mut elements opt_i64_i64_map.Map)]
   [instr : (& ir.CompilerIrInstr)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
-  (match (opt-instr-def-var instr)
-    [(None) unit]
-    [(Some dst)
-      (let
-        [kind : i64
-          (if (not (opt-gvn-stable-var? sources dst))
-            0
-            (opt-call-memory-element-kind-for-instr
+  (let
+    [known (& (deref elements))]
+    [kind : i64
+      (match instr
+        ;; Inside the buffer stays inside the buffer.
+        [(Gep _ base offset ty)
+          (cond
+            [(opt-call-memory-element-ptr? known base)
+              (opt-call-memory-element-kind-buffer)]
+            [(opt-call-memory-element-data-slot?
+                type-segment-bases
+                descriptor-globals
+                sources
+                types
+                known
+                base
+                offset
+                (& (ir-ty ty))
+                representations)
+              (opt-call-memory-element-kind-data-slot)]
+            [else 0])]
+        ;; The data pointer read out of a slot address, or out of the var or
+        ;; global whose word 0 the slot is.
+        [(Load _ src ty)
+          (if (and
+            (opt-licm-data-pointer-type? (& ty))
+            (opt-call-memory-element-data-slot?
               type-segment-bases
               descriptor-globals
               sources
               types
-              elements
-              instr
-              representations))]
-        (opt-call-memory-element-bind! elements dst kind))]))
+              known
+              src
+              (& (ir.CompilerIrValue.I64 0))
+              (& (ast.AstType.U8))
+              representations))
+            (opt-call-memory-element-kind-buffer)
+            0)]
+        [(Mov _ src _) (opt-call-memory-element-kind known src)]
+        [_ 0])]
+    ;; A var with one definition has no earlier kind to forget.
+    (when
+      (!= kind 0)
+      (match (opt-instr-def-var instr)
+        [(Some dst)
+          (when
+            (opt-gvn-stable-var? sources dst)
+            (opt_i64_i64_map.insert-ref! elements dst kind))]
+        [(None) unit]))))
 
 (define (opt-call-memory-element-ptrs
   [type-segment-bases : i64]
   [descriptor-globals : (& descriptor-globals opt_i64_i64_map.Map)]
   [sources : (& sources OptValueSources)]
-  [params : (& ir.CompilerIrParamSeq)]
+  [types : (& types OptSsaVarTypes)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : opt_i64_i64_map.Map
   (let
-    [types : OptSsaVarTypes
-      (opt-licm-type-env-from-function
-        (array-length sources.counts)
-        params
-        blocks)]
     [elements : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 17)]
     (match blocks
       [(Array bseq)
@@ -119110,7 +119141,11 @@
                                           type-segment-bases
                                           descriptor-globals
                                           (& sources)
-                                          params
+                                          (&
+                                            (opt-licm-type-env-from-function
+                                              (array-length sources.counts)
+                                              params
+                                              blocks))
                                           blocks
                                           representations))
                                       (when
