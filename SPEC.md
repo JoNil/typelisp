@@ -4457,7 +4457,9 @@ follow-up specifies their shadowing and re-export rules.
 Each module loads once per program: different import spellings that resolve to
 the same module load one instance, and non-macro import cycles terminate
 through that load-once rule rather than being rejected. Cycles through macro
-tables are rejected; see §4.4.4.
+tables are rejected; see §4.4.4. The modules of a library package may not
+import each other in a cycle yet: building the library reports the two files
+(#12935).
 
 String-path imports from earlier revisions are rejected. Filesystem strings
 remain valid for include forms such as `include-str` and `include-bin`.
@@ -4479,8 +4481,11 @@ an identity that another file holds, the entry file included, is rejected with
 E0305, whatever the import order. The error names both files. Rename one of the
 modules, give a file its own module declaration, or name the directory of an
 edited stdlib file with `--stdlib-root`. An entry file that has no module
-declaration and belongs to no package also holds its file name. An unchanged
-copy of a stdlib module counts as that module. An aliased import of a file with
+declaration holds the identity that its path below the package directory gives,
+or its file name when it belongs to no package, also when no import names it. An
+import that reaches the entry file under any other spelling than a `stdlib.` one
+names that same module. An unchanged copy of a stdlib module counts as that
+module. An aliased import of a file with
 a module declaration loads no file and does not count when the importing file
 uses neither the alias nor a name that the module declares, unless another
 loaded module triggers reflection or macro materialization of lazy imports. Any

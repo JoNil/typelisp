@@ -8975,10 +8975,11 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-encode-interface [bundle : (&mut tli.TliBundle)])
     (:cold) : ResultBuildPackageLibInterface
-    (if (tli_extract.tli-extract-pin-imports! bundle)
-      (ResultBuildPackageLibInterface.Ok (tli_codec.tli-encode-bundle bundle))
-      (ResultBuildPackageLibInterface.Err
-        "build: TLI import cycle cannot pin module record digests"))))
+    (match (tli_extract.tli-extract-pin-imports! bundle)
+      [(Ok)
+        (ResultBuildPackageLibInterface.Ok (tli_codec.tli-encode-bundle bundle))]
+      [(Err message)
+        (ResultBuildPackageLibInterface.Err (str_cat.str-cat "build: " message))])))
 
 ;; Stamp the companion digest into an encoded interface after the package
 ;; runtime is gone: decode the owned bytes, stamp, re-pin and re-encode.

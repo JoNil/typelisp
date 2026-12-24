@@ -1,0 +1,5 @@
+# Safety corpus cases: a root file without a `(module ...)` line that another file imports back (#12907, #12929).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+entry_back_import_state|run-exit|tests/safety/entry_back_import/state_ok.tl|42|-
+entry_back_import_function_value|run-exit|tests/safety/entry_back_import/function_value_ok.tl|42|-
