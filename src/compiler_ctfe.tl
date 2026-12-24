@@ -5401,11 +5401,27 @@
     [(Invalidate _ _) (ast.ast-ty-invalidate-id lifetime child)]
     [_ (deref ty)]))
 
+(define (ctfe-type-free-name?
+  [pools : ast.AstNodePoolContext]
+  [infos : (& CtfeReflectInfoList)]
+  [ty : (& ast.AstType)]) : bool
+  (ctfe-type-unsettled?
+    (cis.intern-structural-session-handle-from-source-names
+      (ci.intern-source-name-session-capture-active-handle))
+    pools
+    infos
+    true
+    ty))
+
+;; What a written type denotes. A free name of a template names no type here,
+;; whatever the asking module declares (#12920); in a field it may still settle.
 (define (ctfe-reflect-resolve-type
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : ast.AstType
-  (ctfe-reflect-resolve-type-in-scope pools infos infos.alias-scope ty))
+  (if (ctfe-type-free-name? pools infos ty)
+    (deref ty)
+    (ctfe-reflect-resolve-type-in-scope pools infos infos.alias-scope ty)))
 
 (define (ctfe-reflect-resolve-type-in-scope
   [pools : ast.AstNodePoolContext]
@@ -6568,13 +6584,18 @@
     [(TypeLiteral ty-id)
       (let
         [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
-        (Ok
-          (Type
-            (ctfe-reflect-resolve-type-with-pools
-              (ctfe-env-pools env)
-              reflections
-              (ctfe-type-literal-type env ty-id)))
-          fuel))]
+        [ty : ast.AstType
+          (ctfe-reflect-resolve-type-with-pools
+            (ctfe-env-pools env)
+            reflections
+            (ctfe-type-literal-type env ty-id))]
+        (if (ctfe-type-free-name? (ctfe-env-pools env) reflections (& ty))
+          (ctfe-eval-error
+            expr
+            (cdiag.compiler-diagnostic-typecheck-tagged
+              (UnboundName)
+              "typecheck: unknown type in a macro's template; to use a type of the caller, take it as an operand `[t : Expr]` and write `(type ,t)`"))
+          (Ok (Type ty) fuel)))]
     [(Quote template-box) (ctfe-eval-quote template-box env fuel false)]
     [(Quasiquote template-box) (ctfe-eval-quote template-box env fuel true)]
     [(Unquote _)
@@ -6753,8 +6774,8 @@
         8)]
     ;; A nominal type without a recorded layout is unknown (-1), never a
     ;; guessed word: every query and enclosing aggregate rejects it (#11045).
-    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _)
-         (Var name) (VarArgs name _))
+    [(or (Var _) (VarArgs _ _)) (ctfe-layout-failed -1)]
+    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _))
       (CtfeTypeLayout
         (ctfe-layout-or false layouts name -1)
         (ctfe-layout-or true layouts name -1))]))
@@ -7280,16 +7301,18 @@
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
 ;; Whether TY names a type of an incomplete output scope that is not declared
-;; yet or, when `infos` knows the modules, a name that nothing binds.
+;; yet or, unless it is only `written?`, a name that nothing binds.
 (define (ctfe-type-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]
+  [written? : bool]
   [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (Var name) (VarArgs name _))
       (when
         (and
+          (not written?)
           (!= infos.symbols (cast 0 : u64))
           (not (ctfe-type-param? infos name)))
         (return true))]
@@ -7311,7 +7334,8 @@
         ctfe-type-id-unsettled?
         session
         pools
-        infos)]))
+        infos
+        written?)]))
 
 (define (ctfe-type-param? [infos : (& CtfeReflectInfoList)] [name : i64]) : bool
   (for [index (iterator.range 0 (array-length infos.type-params))]
@@ -7322,11 +7346,13 @@
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& CtfeReflectInfoList)]
+  [written? : bool]
   [id : i64]) : bool
   (ctfe-type-unsettled?
     session
     pools
     infos
+    written?
     (& (ast.ast-node-pool-context-type-get pools id))))
 
 ;; One type reflection query, named by its builtin, over an evaluated type and
@@ -7341,7 +7367,7 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
-    [(ctfe-type-unsettled? session pools infos ty)
+    [(ctfe-type-unsettled? session pools infos false ty)
       (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]
@@ -12226,10 +12252,11 @@
                 (Ok
                   (TypeField
                     (ci.intern-str name)
-                    (ctfe-reflect-resolve-type-with-pools
+                    (ctfe-reflect-resolve-type-in-scope
                       (ctfe-env-pools env)
-                      reflections
-                      ty))
+                      (& reflections)
+                      reflections.alias-scope
+                      (& ty)))
                   fuel))])))]
     [(TypeVariantPayloadList payloads)
       (let

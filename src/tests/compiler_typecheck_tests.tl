@@ -9772,27 +9772,27 @@
         (compiler-typecheck-macro-hygiene-env-extend parent 0 80)]
       (and
         (compiler-typecheck-hygiene-name-missing?
-          (tc_core.macro-hygiene-env-lookup empty 7))
+          (tc_core.macro-hygiene-env-lookup empty 7 false))
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup parent 7)
+          (tc_core.macro-hygiene-env-lookup parent 7 false)
           70)
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup left 8)
+          (tc_core.macro-hygiene-env-lookup left 8 false)
           80)
         (compiler-typecheck-hygiene-name-missing?
-          (tc_core.macro-hygiene-env-lookup left 9))
+          (tc_core.macro-hygiene-env-lookup left 9 false))
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup right 9)
+          (tc_core.macro-hygiene-env-lookup right 9 false)
           90)
         (compiler-typecheck-hygiene-name-missing?
-          (tc_core.macro-hygiene-env-lookup right 8))
+          (tc_core.macro-hygiene-env-lookup right 8 false))
         (compiler-typecheck-hygiene-name-missing?
-          (tc_core.macro-hygiene-env-lookup parent 8))
+          (tc_core.macro-hygiene-env-lookup parent 8 false))
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup shadow-two 7)
+          (tc_core.macro-hygiene-env-lookup shadow-two 7 false)
           72)
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup pattern-with-bind 10)
+          (tc_core.macro-hygiene-env-lookup pattern-with-bind 10 false)
           101)
         (compiler-typecheck-hygiene-name-is?
           (tc_core.macro-hygiene-env-lookup-kind
@@ -9812,10 +9812,10 @@
             8
             (tc_core.macro-hygiene-env-pattern-name-kind)))
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup parent 7)
+          (tc_core.macro-hygiene-env-lookup parent 7 false)
           70)
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup deep 179)
+          (tc_core.macro-hygiene-env-lookup deep 179 false)
           1079)))))
 
 (define (compiler-typecheck-macro-ownership-tests-ok?) : bool

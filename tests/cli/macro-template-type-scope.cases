@@ -1,0 +1,150 @@
+# A type name that a macro's template writes means what the macro's module, or
+# the output itself, binds. The use site and the entry file never decide it (SPEC
+# 3.7.2, #12920): a name that nothing there binds is an error, in every query.
+do none
+target -
+opt -
+
+case macro-template-type-scope
+file lib.tl
+(defstruct T (a i64) (b i64))
+(defstruct L (a i64))
+end-file
+file q.tl
+(import stdlib.comptime)
+(defmacro (size [t : type]) : i64 (comptime.expr-int (size-of t)))
+(defmacro (field-size [t : type]) : i64
+  (comptime.expr-int (size-of (struct-field-type t 1))))
+(defmacro (operand-size [t : Expr]) : i64 `(comptime (size-of (type ,t))))
+(defmacro (declare [n : Expr]) : Decls `(defstruct ,n (a i64) (b i64)))
+(defmacro (template [n : Expr] [body : Expr]) : Decls
+  `(define (f [comptime ,n : type] [x : ,n]) : i64 ,body))
+end-file
+file shapes
+(defstruct T (a i64) (b i64) (c i64))
+(defenum T (A i64) (B i64 i64))
+(defstruct T (:lifetimes k) (a (& k i64)) (b i64) (c i64))
+(import lib.T as T)
+(q.declare T)
+end-file
+file unbound
+# An expression that a template writes; no `T` that it could mean exists.
+(cast (comptime (size-of (type T))) : i64)
+(cast (comptime (align-of (type T))) : i64)
+(cast (comptime (offset-of (type T) b)) : i64)
+(cast (comptime (size-of (type (Array T 2)))) : i64)
+(cast (comptime (size-of (type (Tuple T i64)))) : i64)
+(comptime (struct-field-count (type T)))
+(comptime (enum-variant-count (type T)))
+(string.string-length (comptime (type-key (type T))))
+(let [T : i64 20] (cast (comptime (size-of (type T))) : i64))
+(q.size (type T))
+(let [p (unsafe (int->ptr (cast 64 : u64) : (Ptr T)))] (cast (unsafe (ptr->int (ptr-offset p 1))) : i64))
+(let [p (ptr-null : (Ptr T))] 1)
+(let [p (make-array (Ptr T) 3)] (array-length p))
+end-file
+file dotted
+# As above, with a module that only the use site imports.
+(cast (comptime (size-of (type lib.T))) : i64)
+(cast (comptime (size-of (type l.T))) : i64)
+end-file
+file answers
+# declarations of g.tl~declarations of main.tl~the expression~answer
+# The macro's module, the output's own declarations and its own imports.
+(defstruct T (z i64)) (defmacro (e) : i64 `(comptime (size-of (type T))))~~(g.e)~8
+(defstruct T (z i64)) (defmacro (e) : i64 `(let [T : i64 20] (cast (comptime (size-of (type T))) : i64)))~~(g.e)~8
+(import lib as l) (defmacro (e) : i64 `(comptime (size-of (type l.T))))~(import q as l)~(g.e)~16
+(defmacro (d) : Decls `(begin (import lib as l) (define (h) : i64 (comptime (size-of (type l.T))))))~(g.d)~(h)~16
+(defmacro (d) : Decls `(begin (define (h) : i64 (q.size (type U))) (import lib.L as K) (q.declare U)))~(g.d)~(h)~16
+(defmacro (d) : Decls `(begin (defstruct U (a i64)) (define (h) : i64 (let [U : i64 2] (cast (comptime (size-of (type U))) : i64)))))~(g.d)~(h)~8
+(defmacro (m) : Module `(begin (module made) (defstruct T (a i64)) (define (h) : i64 (let [T : i64 2] (cast (comptime (size-of (type T))) : i64)))))~(import (g.m) as m)~(m.h)~8
+(defmacro (m) : Module `(begin (module made) (import lib.T as T) (define (h) : i64 (comptime (size-of (type T))))))~(import (g.m) as m)~(m.h)~16
+# The type of a field, asked for while the output is still being published: `U`
+# means the output's own struct, before and after the struct is declared.
+(defmacro (d) : Decls `(begin (q.declare U) (defstruct W (x U) (y (Array U 2)))))~(g.d)~(q.field-size W)~32
+(defmacro (d) : Decls `(begin (defstruct W (x U) (y (Array U 2))) (q.declare U)))~(g.d)~(q.field-size W)~32
+(defmacro (d) : Decls `(defstruct W (x T) (y T)))~(g.d)~(q.field-size W)~E0201
+# A type parameter that the template declares.
+(defmacro (d) : Decls `(define (f [comptime T : type] [x : T]) : i64 (comptime (size-of (type T)))))~(g.d)~(f (type i32) (cast 1 : i32))~4
+(defmacro (d) : Decls `(define (f [comptime T : type] [x : T]) : i64 (q.operand-size T)))~(g.d)~(f (type i32) (cast 1 : i32))~4
+(defmacro (d) : Decls `(define (f [comptime T : type] [x : T]) : i64 (let [T : i64 2] (cast (comptime (size-of (type T))) : i64))))~(g.d)~(f (type i32) (cast 1 : i32))~4
+(defmacro (d) : Decls `(q.template T (comptime (size-of (type T)))))~(g.d)~(f (type i32) (cast 1 : i32))~4
+(defmacro (m) : Module `(begin (module made) (define (f [comptime T : type] [x : T]) : i64 (comptime (size-of (type T))))))~(import (g.m) as m)~(m.f (type i32) (cast 1 : i32))~4
+# A macro's quoted `T` is not the parameter of the template that calls it, nor
+# a parameter whose name is made from text. Hand the type over as an operand.
+(defmacro (e) : i64 `(comptime (size-of (type T))))~(define (f [comptime T : type] [x : T]) : i64 (g.e))~(f (type i32) (cast 1 : i32))~E0201 with the rewrite
+(defmacro (e [t : Expr]) : i64 `(comptime (size-of (type ,t))))~(define (f [comptime T : type] [x : T]) : i64 (g.e T))~(f (type i32) (cast 1 : i32))~4
+(defmacro (d) : Decls (let [t : Expr (comptime.expr-var "T")] `(define (f [comptime ,t : type]) : i64 (comptime (size-of (type T))))))~(g.d)~(f (type i32))~E0201 with the rewrite
+(defmacro (d) : Decls (let [t : Expr (comptime.expr-var "T")] `(define (f [comptime ,t : type]) : i64 (comptime (size-of (type ,t))))))~(g.d)~(f (type i32))~4
+end-file
+file run.sh
+# run.sh FLAGS: the exit code, or the code of the first error and whether it
+# names the rewrite.
+"$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
+got=$?
+error=$(tr -d '\r' < out.txt | sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p' | head -1)
+grep -q '^error.*`\[t : Expr\]` and write `(type ,t)`' out.txt &&
+    error="$error with the rewrite"
+echo "${error:-$got}"
+end-file
+file rejected
+failed=0
+imports='(import stdlib.comptime)
+(import stdlib.string)
+(import q)'
+# rejected FORM SHAPE EXPRESSION, in the entry file and in a module of its own.
+rejected() {
+    case $1 in
+    expression) macro="(defmacro (e) : i64 \`$3)" use= call='(g.e)' ;;
+    decls) macro="(defmacro (e) : Decls \`(define (h) : i64 $3))" use='(g.e)' call='(h)' ;;
+    module)
+        macro="(defmacro (e) : Module \`(begin (module made) (import stdlib.string) (import q) (define (h) : i64 $3)))"
+        use='(import (g.e) as m)' call='(m.h)' ;;
+    esac
+    printf '%s\n' "$imports" "$macro" > g.tl
+    printf '%s\n' "$imports" '(import g)' "$2" "$use" "(define (main) : i64 $call)" > main.tl
+    got=$(sh run.sh $flags)
+    [ "${got%% *}" = E0201 ] || [ "$1 $got" = "module E0506" ] || { echo "$1 $2 $3: $got" >&2; failed=1; }
+    printf '%s\n' "$imports" '(import g)' "$use" "(define (go) : i64 $call)" > user.tl
+    printf '%s\n' '(import q)' '(import user)' "$2" "(define (main) : i64 (user.go))" > main.tl
+    got=$(sh run.sh $flags)
+    [ "${got%% *}" = E0201 ] || [ "$1 $got" = "module E0506" ] || { echo "user module: $1 $2 $3: $got" >&2; failed=1; }
+}
+flags=$1
+grep -v '^#' unbound > queries
+for form in expression decls module; do
+    while IFS= read -r query; do
+        rejected $form '(defstruct T (a i64) (b i64) (c i64))' "$query"
+    done < queries
+    while IFS= read -r shape; do
+        rejected $form "$shape" '(cast (comptime (size-of (type T))) : i64)'
+    done < shapes
+done
+grep -v '^#' dotted > queries
+for form in expression decls; do
+    while IFS= read -r query; do
+        rejected $form '(import lib) (import lib as l)' "$query"
+    done < queries
+done
+exit $failed
+end-file
+file answered
+failed=0
+while IFS='~' read -r macro declarations call want; do
+    case $macro in '#'*) continue ;; esac
+    printf '%s\n' '(import stdlib.comptime)' '(import q)' "$macro" > g.tl
+    printf '%s\n' '(import g)' '(import q)' "$declarations" \
+        '(defstruct T (a i64) (b i64) (c i64))' "(define (main) : i64 $call)" > main.tl
+    got=$(sh run.sh $1)
+    [ "$got" = "$want" ] || { echo "$macro: $got, not $want" >&2; failed=1; }
+done < answers
+exit $failed
+end-file
+step rejected
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected
+step rejected-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected --no-prebuilt-stdlib
+step answered
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh answered
+step answered-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh answered --no-prebuilt-stdlib

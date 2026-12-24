@@ -8193,7 +8193,7 @@
                       [(= kind 0)
                         (if (tc-raw-pointer-type?
                           (& (tc-resolve-type ctx operand-ty)))
-                          (ResultTcType.Ok target)
+                          (tc-known-type ctx target)
                           (ResultTcType.Err
                             "typecheck: ptr-cast requires a raw pointer operand"))]
                       [(= kind 1)
@@ -8204,7 +8204,7 @@
                             "typecheck: ptr->int requires a raw pointer operand"))]
                       [(= kind 2)
                         (if (tc-integer-type? operand-ty)
-                          (ResultTcType.Ok target)
+                          (tc-known-type ctx target)
                           (ResultTcType.Err
                             "typecheck: int->ptr requires an integer operand"))]
                       [else
@@ -8455,8 +8455,8 @@
             (ResultTcType.Ok resolved)
             (ResultTcType.Err
               "typecheck: ptr-null cannot create a non-null C function pointer"))]
-        [(ast.AstType.Ptr _) (ResultTcType.Ok resolved)]
-        [(ast.AstType.MutPtr _) (ResultTcType.Ok resolved)]
+        [(or (ast.AstType.Ptr _) (ast.AstType.MutPtr _))
+          (tc-known-type ctx resolved)]
         [_
           (ResultTcType.Err
             "typecheck: ptr-null requires a pointer type, e.g. (ptr-null : (Ptr i64))")])]
@@ -97467,6 +97467,14 @@
       unit))
   Ok)
 
+;; TY, a type operand, if every name in it is known. The source policy reads a
+;; program before its macros expand, so generated operands are checked here.
+(define (tc-known-type [ctx : TcContext] [ty : ast.AstType]) : ResultTcType
+  (when
+    (tc-type-needs-resolution-for-reader-context? ctx (& ty))
+    (try (tc-source-type-policy-ok ctx (& ty))))
+  (Ok ty))
+
 ;; Keep the representation and foreign construction checks before the ZII
 ;; diagnostic.
 (define (tc-make-array-element-ok
@@ -97475,6 +97483,7 @@
   [construct? : bool]
   [elem : ast.AstType]) : ResultTcUnit
   (let
+    [_ (try (tc-known-type ctx elem))]
     [_ (try (tc-opaque-representation-ok ctx (& elem) "cannot initialize the"))]
     [_
       (when
@@ -117881,7 +117890,8 @@
   (macro-name-id i64)
   (definition-module-id i64)
   (declaration-id i64)
-  (use-context TcContext))
+  (use-context TcContext)
+  (depth i64))
 
 (define (macro-hygiene-symbols [hygiene : (& hygiene MacroHygieneContext)]) : (&
     hygiene
@@ -128383,7 +128393,11 @@
       env.output?
       env.generated?)))
 
-(define (macro-hygiene-env-lookup [env : MacroHygieneEnv] [name-id : i64]) : MacroMaybeHygieneName
+;; What ENV binds NAME-ID to. A template's local values never hide a TYPE?.
+(define (macro-hygiene-env-lookup
+  [env : MacroHygieneEnv]
+  [name-id : i64]
+  [type? : bool]) : MacroMaybeHygieneName
   (let
     [state : TcMacroState env.state]
     [kinds : (__tl_dyn-array i64)
@@ -128400,7 +128414,13 @@
         (= (array-ref keys cursor) name-id)
         (!=
           (bit-and (array-ref kinds cursor) (macro-hygiene-env-kind-mask))
-          (macro-hygiene-env-expression-binder-kind)))
+          (macro-hygiene-env-expression-binder-kind))
+        (not
+          (and
+            type?
+            (macro-hygiene-local-id?
+              (tc-macro-state-structural-session state)
+              (array-ref values cursor)))))
         (return (Some (array-ref values cursor)))
         (set! cursor (array-ref parents cursor))))
     (No)))
@@ -129272,7 +129292,7 @@
               (tc-hygiene-template-base name))]
           [syntax-tag : i64
             (parser.compiler-parse-default-dispatch-tag-id template-source-id)]
-          (match (macro-hygiene-env-lookup env name-id)
+          (match (macro-hygiene-env-lookup env name-id false)
             [(Some renamed-id) renamed-id]
             [(No)
               (if (or
@@ -129290,7 +129310,8 @@
                         (cis.intern-template-source-identity-raw
                           (cis.intern-structural-session-template-source-identity
                             session
-                            leading-id)))
+                            leading-id))
+                        false)
                         [(Some renamed-id) renamed-id]
                         [(No) -1])
                       -1)]
@@ -129642,7 +129663,7 @@
   (match (if (and
     env.output?
     (macro-hygiene-local-id? (macro-hygiene-env-structural-session env) name-id))
-    (macro-hygiene-env-lookup env name-id)
+    (macro-hygiene-env-lookup env name-id false)
     (MacroMaybeHygieneName.No))
     [(Some renamed-id) renamed-id]
     [(No) name-id]))
@@ -130430,7 +130451,7 @@
   [env : MacroHygieneEnv]
   [macro-name : MacroHygieneContext]
   [name-id : i64]) : i64
-  (match (macro-hygiene-env-lookup env name-id)
+  (match (macro-hygiene-env-lookup env name-id false)
     [(Some renamed-id) renamed-id]
     [(No)
       (let
@@ -130466,6 +130487,51 @@
             env
             macro-name))))
     out))
+
+;; A type name in the output of MACRO-NAME. A quoted name that nothing at the
+;; definition site binds takes a value reference's free-name identity: no type of
+;; the use site answers for it (SPEC section 3.7.2). In a Module output it stays
+;; plain and means what the generated module binds.
+(define (macro-hygiene-type-name
+  [env : MacroHygieneEnv]
+  [macro-name : MacroHygieneContext]
+  [name : i64]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (macro-hygiene-env-structural-session env)]
+    [ctx : TcContext macro-name.use-context]
+    [module-id : i64 macro-name.definition-module-id]
+    [source : i64 (tc-hygiene-template-source-id-or session name -1)]
+    [renamed : i64 (macro-hygiene-rename-var-id env macro-name -1 name)]
+    (when (< source 0) (return renamed))
+    (match (macro-hygiene-env-lookup env name true)
+      [(Some declared) (return declared)]
+      [(No) unit])
+    (when
+      (macro-hygiene-local-id? session renamed)
+      (set!
+        renamed
+        (macro-hygiene-global-name-id env.state source macro-name true false)))
+    (let
+      [path : i64 (ci.intern-dotted-prefix-id source)]
+      (if (or
+        (and env.generated? (not env.output?))
+        (macro-hygiene-builtin-spelling? source)
+        (not (macro-hygiene-cross-module? ctx macro-name))
+        ;; An unbound path is plain or a path of the definition module.
+        (!=
+          renamed
+          (if (or (< path 0) (= renamed source))
+            source
+            (macro-hygiene-global-id session module-id source false)))
+        (= path (macro-source-module-id module-id))
+        (and
+          (>= path 0)
+          (tc-imported-module-identity-id?
+            (macro-hygiene-definition-context ctx module-id)
+            path)))
+        renamed
+        (macro-hygiene-free-local-id env macro-name macro-name.depth source)))))
 
 (define (macro-hygiene-type
   [ty : ast.AstType]
@@ -130516,7 +130582,7 @@
           macro-name))]
     [(VarArgs name lifetimes)
       (ast.ast-ty-var-args
-        (macro-hygiene-rename-var-id env macro-name -1 name)
+        (macro-hygiene-type-name env macro-name name)
         (macro-hygiene-lifetime-list
           (& (ast.ty-node-lifetimes lifetimes))
           env
@@ -130526,7 +130592,7 @@
     ;; its binding: a macro parameter, a declaration's own generic parameter, or
     ;; a caller-spliced type, whose ids hygiene leaves as the caller spelled
     ;; them.
-    [(Var name) (Var (macro-hygiene-rename-var-id env macro-name -1 name))]
+    [(Var name) (Var (macro-hygiene-type-name env macro-name name))]
     [(Struct name)
       (Struct (macro-hygiene-rename-var-id env macro-name -1 name))]
     [(Enum name) (Enum (macro-hygiene-rename-var-id env macro-name -1 name))]
@@ -139541,7 +139607,8 @@
         macro-name-id
         definition-module-id
         declaration-id
-        ctx)]
+        ctx
+        (+ depth 1))]
     [rewalk-result : ResultMacroExpr
       (if private-bridge?
         (macro-hygiene-rewalk-expansion
@@ -144745,7 +144812,8 @@
                                             macro-name
                                             definition-module
                                             declaration-id
-                                            call-ctx)]
+                                            call-ctx
+                                            1)]
                                         [output? : bool (not is-module)]
                                         [depth : i64 1]
                                         (match (& value)
