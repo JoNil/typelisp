@@ -106223,8 +106223,8 @@
 (define tc-arena-store-chosen-key : i64
   -4611686018427387903)
 
-;; The key a function writes that has an `in-arena` whose handle may be the
-;; caller's arena's, for diagnostics.
+;; The key a function writes, for diagnostics, that has an `in-arena` whose
+;; handle may be the caller's arena's, or a local that changed in one.
 (define tc-arena-store-handle-key : i64
   -4611686018427387905)
 
@@ -107374,9 +107374,7 @@
         (array
           (tc-arena-store-global-key collector.graph.indirect)
           (tc-arena-store-argument-key collector.graph.indirect)
-          (if (= (bit-and known 6) 6)
-            tc-arena-store-handle-key
-            (tc-arena-store-global-key collector.graph.indirect)))]
+          tc-arena-store-handle-key)]
         (tc-global-effect-graph-add-write!
           (&mut collector.graph)
           collector.storer
@@ -113030,8 +113028,8 @@
         (set! prev-synthetic synthetic)))
     chain))
 
-;; The rewrite if the store at the end of `path` may count only because of an
-;; `in-arena` on it whose handle may be the caller's arena's.
+;; The rewrites if the store at the end of `path` may count because of an
+;; `in-arena` on it (`tc-arena-store-handle-key`).
 (define (tc-arena-store-handle-hint
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -113049,9 +113047,9 @@
             tc-arena-store-handle-key)
           (return
             (str_cat.str-cat
-              "; the handle of an `in-arena` in `"
+              "; a possible cause is an `in-arena` in `"
               (tc-global-effect-node-name ctx node)
-              "` may be the active arena's: keep the handle and what it fills in globals, or, to replace a field, brand its type, `(arena.Arena r)`")))))
+              "`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own")))))
     ""))
 
 ;; --- function-value flow (#12001, #12005, #12076) ----------------------------

@@ -8028,6 +8028,9 @@ all it is given or holds. So these are rejected although they are safe:
 | A function that stores an allocation in a global, of a type whose function values a package dependency calls inside an arena of its own, though it never reaches the dependency | the interface names the type, not the values, as one package checks them | give the function another type, or store a literal or scalar |
 | An `arena.current` handle that a call inside a `with-escape` body stores outside it, though that arena outlives the body | the handle counts as an allocation of the active arena | pass the `with-escape` arena itself |
 | The same inside an `in-arena` over an arena the function did not make, such as a parameter or a field, or by a function called inside any `in-arena` | the handle counts as content the function was handed, or as an allocation of the active arena | make the arena in the function and call `arena.current` there |
+| A function that stores what it allocates in an `in-arena` whose handle comes from a parameter, a getter or an `if`, called inside an arena scope, though the handle is a global's | the handle may be the active arena's | name the global in the `in-arena` itself |
+| The same under a global's handle, when the form borrows a field of a `for` item or a boxed value for the call that allocates | the type of that place is not known where the store is checked | bind the item with its type, `(let [y : (& r J) x] ...)`, or do the store in a function that takes the reference |
+| A new local that the `in-arena` fills through `&mut`, as `push-ref!` does, and then stores in a global | the callee may put in the local what it was given | build the value in a function of its own, and store that function's result |
 | A function of a package dependency that stores an arena handle through a `&mut` argument, called inside an arena scope, even an `arena.make` handle it made itself | its interface says that it stores through the argument, not what | make the call outside the scope, or keep the function in the calling package |
 | A callback that stores an allocation in a global, passed inside an arena to an imported function or an indirect call that ignores it | the callee may call any callback it receives | pass it outside the arena or store a literal or scalar |
 | A dependency stores or returns a callback and can call an unrelated external function value under an arena | the interface cannot distinguish which stored or returned values reach that call | keep the callback in the calling package or store a literal or scalar |
@@ -8330,8 +8333,8 @@ an unbranded field cannot be called inside an arena scope:
     (string.string-length pool.last)))
 ```
 
-Keep the handle in a global, and in a global too any container that the
-function grows:
+Name a global that holds the handle in the `in-arena` itself. A container that
+the function grows has to be in a global too:
 
 ```lisp test=run name=arena-pool-global-handle exit=2 stdout=""
 (import stdlib.arena)
