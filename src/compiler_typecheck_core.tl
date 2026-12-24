@@ -115314,7 +115314,18 @@
               (tc-flow-unfollowed! c at held true)
               ;; Nor is what it allocates in the arena selected here (#12789). If
               ;; that is the function's own, its callers ask with what they select:
-              ;; the interface needs no assumption.
+              ;; the interface needs no assumption, only to say that it calls one.
+              (when
+                (and calls? (= c.subject -2))
+                (tc-flow-add!
+                  c
+                  at
+                  0
+                  (if (tc-flow-takes-handle?
+                    ctx
+                    (tc-global-effect-known-type ctx c arg c.bindings.len))
+                    (tc-flow-allocated c)
+                    tli.tli-call-flow-values)))
               (let
                 [state : (MutPtr TcGlobalCallEffects)
                   (tc-global-call-effects-ensure! ctx)]
