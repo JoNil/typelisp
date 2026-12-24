@@ -1732,7 +1732,8 @@
               u64
               cases
               u32
-              u64))]
+              u64)
+            (r 27 "Lend" tli.TliCompactInstr.Lend u32 val ty))]
         [is-spmd?
           `(rows
             (r 0 "Literal" tli.TliSpmdExpr.Literal lit)

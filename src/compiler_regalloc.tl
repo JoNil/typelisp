@@ -1558,7 +1558,7 @@
     (when
       (>= dst 0)
       (match instr
-        [(or (AddrOf _ _ _) (Gep _ _ _ _))
+        [(or (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _))
           (compiler-reg-var-type-array-set!
             present
             types
@@ -1928,7 +1928,7 @@
                   [d : i64 (ir.compiler-ir-instr-dst ins)]
                   [m : i64 (compiler-reg-ext-instr types ins)]
                   (match ins
-                    [(AddrOf _ s _)
+                    [(or (AddrOf _ s _) (Lend _ (Var s) _))
                       (when (and (>= s 0) (< s vars)) (set! (array-ref e s) 1))]
                     [_ unit])
                   (when
@@ -7621,7 +7621,7 @@
                   (match (ir.compiler-ir-instr-seq-borrow instrs j)
                     [(Alloc dst _)
                       (compiler-reg-bit-builder-set! (&mut buf) 4 dst)]
-                    [(AddrOf _ src _storage-words)
+                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
                       (compiler-reg-bit-builder-set! (&mut buf) 4 src)]
                     [_ unit])))]))
         (compiler-reg-bit-builder-freeze (& buf)))]))
@@ -14315,7 +14315,7 @@
             [_ unit])]
         ;; Taking a var's address needs its real storage; poison it so it is
         ;; never rematerialised (its slot must hold the value).
-        [(AddrOf _ src _storage-words)
+        [(or (AddrOf _ src _) (Lend _ (Var src) _))
           (when
             (if (>= src 0)
               (< src (array-length flags))
@@ -30443,7 +30443,7 @@
                 (for [ii
                   (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
                   (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                    [(AddrOf _ src _)
+                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
                       (when
                         (live.compiler-live-set-contains? group-vars src)
                         (set! out (live.compiler-live-set-insert out src)))]
@@ -32721,7 +32721,7 @@
                                 (&mut storage-buf)
                                 var-words
                                 dst)]
-                            [(AddrOf _ src _)
+                            [(or (AddrOf _ src _) (Lend _ (Var src) _))
                               (compiler-reg-bit-builder-set!
                                 (&mut storage-buf)
                                 var-words
@@ -36002,7 +36002,7 @@
   [roots : (&mut roots (__tl_dyn-array i64))]
   [invalid : (&mut invalid (__tl_dyn-array bool))]) : i64
   (match instr
-    [(AddrOf dst src _)
+    [(or (AddrOf dst src _) (Lend dst (Var src) _))
       (compiler-reg-color-propagate-root-code
         (if (and (>= src 0) (< src (array-length range-of-var)))
           (compiler-reg-color-set-root!
@@ -37748,6 +37748,10 @@
             (when
               (and (>= slot 0) (< slot vars))
               (set! (array-ref addr-taken slot) true)))))]
+    [(Lend _ (Var src) _)
+      (when
+        (and (>= src 0) (< src vars))
+        (set! (array-ref addr-taken src) true))]
     [_ unit])
   (when
     empty-assignments?
@@ -37804,7 +37808,7 @@
                 [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
                 (for [i (iterator.range 0 len)]
                   (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                    [(AddrOf _ _ _)
+                    [(or (AddrOf _ _ _) (Lend _ _ _))
                       (set! has-addr-of? true)
                       (break)]
                     [_ unit])))]))])
@@ -37845,7 +37849,7 @@
                   [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
                   (for [i (iterator.range 0 len)]
                     (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                      [(AddrOf dst src _)
+                      [(or (AddrOf dst src _) (Lend dst (Var src) _))
                         (when
                           (and
                             (>= dst 0)
@@ -42285,7 +42289,7 @@
           (compiler-reg-remat-load? src narrow-allow))
           (set! (array-ref candidates dst) 1)
           unit)]
-      [(AddrOf _ src _)
+      [(or (AddrOf _ src _) (Lend _ (Var src) _))
         ;; Address-taken values need stable storage. Mark the source as
         ;; poisoned so it is never treated as rematerialisable.
         (when

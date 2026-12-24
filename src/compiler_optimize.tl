@@ -816,6 +816,7 @@
           "planted_fault"
           (& (compiler-opt-ir-exec-planted-fault func)))))
     unit)
+  ;; `opt-verify-function` holds the same rule, but not every pass asserts it.
   (when
     compiler-opt-debug-verify-ir
     (match (opt-verify-address-taken func)
@@ -4336,8 +4337,8 @@
             (& (array-ref inputs.slots phi-at).value)
             ,update
             ,@contexts)))]
-    [(or (ir.CompilerIrInstr.UnOp _ _ src _) (ir.CompilerIrInstr.Word _ src _ _)
-         (ir.CompilerIrInstr.Cast _ src _ _)
+    [(or (ir.CompilerIrInstr.Lend _ src _) (ir.CompilerIrInstr.UnOp _ _ src _)
+         (ir.CompilerIrInstr.Word _ src _ _) (ir.CompilerIrInstr.Cast _ src _ _)
          (ir.CompilerIrInstr.Bitcast _ src _ _)
          (ir.CompilerIrInstr.Store _ src _)
          (ir.CompilerIrInstr.Switch src _ _ _ _)
@@ -5283,7 +5284,7 @@
 ;; in the array-backed use set the pipeline DCE runs on. Calls (side-effecting)
 ;; and control-flow instructions are never dead here.
 ;;
-;; Address creation (`CompilerIrInstr.AddrOf`), address arithmetic
+;; Address creation (`AddrOf`, `Lend`), address arithmetic
 ;; (`CompilerIrInstr.Gep`), value conversions (`CompilerIrInstr.Cast`), and
 ;; non-volatile reads (`CompilerIrInstr.Load`) are pure or read-only
 ;; (`compiler-ir-instr-effect` classes `CompilerIrEffect.Pure` /
@@ -5297,8 +5298,8 @@
 ;; here (#12622). `Alloc` is decided in the sweep.
 (define (opt-dce-retires-unused? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Load _ _ _)
-         (Phi _ _ _) (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+         (Load _ _ _) (Phi _ _ _) (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _)
          (VectorReduce _ _ _ _ _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
          (MaskReduce _ _ _ _) (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
          (VectorBinOp _) (VectorUnOp _) (VectorPrefix _) (VectorCompare _)
@@ -7152,20 +7153,19 @@
                   function-abi
                   cold?))))))]))
 
-;; --- read-only AddrOf of 2-word GP RegisterGroup -> Word ---------------------
+;; --- lend of 2-word GP RegisterGroup -> Word ----------------------------------
 ;;
 ;; When a by-value 2-word integer RegisterGroup (such as inline 16B `String`)
 ;; is borrowed into an inlined callee taking `(& r str)`, lowering emits
-;; `%p = addr_of %v` (`storage-words == 0`) followed by constant-offset loads
-;; at bytes 0 and 8. When EVERY use of EVERY pointer derived from every
-;; `AddrOf` of `%v` is a whole-word GP load at offset 0 or 8 (no stores, no
-;; escapes, no dynamic geps, no storage-run `Alloc`), rewrite those loads to
-;; `Word dst (Var %v) 0/1 ty` and drop the dead `AddrOf` and derived pointer
-;; chain so `%v` is no longer address-taken and downstream `opt-bounds-dom`
-;; proves `Word %v 1 >= 0`.
+;; `%p = lend %v` followed by constant-offset loads at bytes 0 and 8. When
+;; EVERY use of EVERY pointer derived from every `Lend` of `%v` is a whole-word
+;; GP load at offset 0 or 8 (no escapes, no dynamic geps), rewrite those loads
+;; to `Word dst (Var %v) 0/1 ty` and drop the dead `Lend` and derived pointer
+;; chain, so `%v` needs no memory home and downstream `opt-bounds-dom` proves
+;; `Word %v 1 >= 0`.
 (define (opt-group-addrof-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(AddrOf _ _ 0) true]
+    [(Lend _ (Var _) _) true]
     [_ false]))
 
 (define (opt-group-addrof-two-word-gp?
@@ -7190,8 +7190,7 @@
 (defstruct OptGroupAddrOfScan
   (is-group2 (__tl_dyn-array bool))
   (non-group (__tl_dyn-array bool))
-  (is-alloc (__tl_dyn-array bool))
-  (has-zero-addrof (__tl_dyn-array bool))
+  (lent (__tl_dyn-array bool))
   (bad-root (__tl_dyn-array bool))
   (def-count (__tl_dyn-array i64)))
 
@@ -7216,16 +7215,10 @@
   [scan : (&mut OptGroupAddrOfScan)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
-    [(Alloc dst _)
-      (when
-        (and (>= dst 0) (< dst types.frame))
-        (set! (array-ref scan.is-alloc dst) true))]
-    [(AddrOf _ src storage-words)
+    [(Lend _ (Var src) _)
       (when
         (and (>= src 0) (< src types.frame))
-        (if (= storage-words 0)
-          (set! (array-ref scan.has-zero-addrof src) true)
-          (set! (array-ref scan.bad-root src) true)))]
+        (set! (array-ref scan.lent src) true))]
     [_ unit])
   (match (opt-instr-def-var instr)
     [(Some dst)
@@ -7252,7 +7245,7 @@
   [builder : (&mut builder ir.CompilerIrInstrBuilder)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
-    [(AddrOf _ src 0)
+    [(Lend _ (Var src) _)
       (unless
         (and
           (>= src 0)
@@ -7303,7 +7296,7 @@
   [paths : (&mut OptGroupAddrOfPaths)]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
-    [(AddrOf dst src 0)
+    [(Lend dst (Var src) _)
       (when
         (and (>= src 0) (< src frame) (not (array-ref scan.bad-root src)))
         (if (or (< dst 0) (>= dst frame) (!= (array-ref scan.def-count dst) 1))
@@ -7458,7 +7451,6 @@
             (__tl_make-array bool frame)
             (__tl_make-array bool frame)
             (__tl_make-array bool frame)
-            (__tl_make-array bool frame)
             (__tl_make-array i64 frame))]
         [any-candidate? : bool false]
         (for [i (iterator.range 0 params.len)]
@@ -7470,10 +7462,9 @@
         (opt-blocks-visit blocks opt-group-addrof-scan-instr! types (&mut scan))
         (for [var (iterator.range 0 frame)]
           (if (and
-            (array-ref scan.has-zero-addrof var)
+            (array-ref scan.lent var)
             (array-ref scan.is-group2 var)
             (not (array-ref scan.non-group var))
-            (not (array-ref scan.is-alloc var))
             (not (array-ref scan.bad-root var)))
             (set! any-candidate? true)
             (set! (array-ref scan.bad-root var) true)))
@@ -9068,6 +9059,7 @@
       (Mov = value type)
       (Alloc = type)
       (AddrOf = = =)
+      (Lend = value type)
       (Gep = value value ir-type)
       (Load = value type)
       (Cast = value ir-type ir-type)
@@ -10042,11 +10034,34 @@
   (GlobalCopy (& facts OptGlobalFactTable) (& doms OptDomInfo) i64 i64 bool)
   (Rename (& renames-arr (__tl_dyn-array i64))))
 
+;; Whether a pass that replaces an operand by another of equal value has to leave
+;; those of `instr` alone. The address a `Lend` gives out stands for the var it
+;; names, not for its value: `=` on two owners compares their addresses, so two
+;; vars of one value may not become one, and one var may not become two. A
+;; constant has no address at all. There is also no gain: the operand needs a home
+;; in memory, which the source of a copy, often a loop's counter, is better off
+;; without.
+;;
+;; Renaming is another matter. A pass that gives a var a new name, for all its reads
+;; or for those of one copy of a loop, renames a `Lend` with them
+;; (`opt-copy-rename-instr`, region clones).
+(define (opt-lend-keeps-operand? [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Lend _ _ _) true]
+    [_ false]))
+
 (define (opt-rewrite-instr
   [rw : (&mut ir.CompilerIrInstrRewrite)]
   [ctx : (OptRewriteCtx operands renames copies facts doms renames-arr)]
   [instr : ir.CompilerIrInstr]
   [dst : i64]) : ir.CompilerIrInstr
+  (when
+    (and
+      (opt-lend-keeps-operand? (& instr))
+      (match ctx
+        [(or (Ssa _) (Guard _)) false]
+        [_ true]))
+    (return instr))
   (ir.compiler-ir-instr-rewrite-begin! rw (& instr))
   (for [index (iterator.range 0 rw.uses.len)]
     (let
@@ -10105,7 +10120,8 @@
 ;; environment are not valid SIMD constants, and the boxed vector memory forms
 ;; keep their scalar and address operands. The raw var id of `AddrOf` is no
 ;; use; phi inputs belong to predecessor edges and are not block-local copies;
-;; VectorLoad, GatherLoad, VectorShuffle and TailMask keep every operand.
+;; VectorLoad, GatherLoad, VectorShuffle and TailMask keep every operand, and so
+;; does `Lend` (`opt-lend-keeps-operand?`).
 (define (opt-copy-subst-instr!
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [env : (& OptCopyEnv)]
@@ -10117,7 +10133,7 @@
     [vector-only? : bool false]
     (match (& (deref instr))
       [(or (VectorLoad _ _ _ _ _) (GatherLoad _) (VectorShuffle _)
-           (TailMask _ _ _ _) (Phi _ _ _))
+           (TailMask _ _ _ _) (Phi _ _ _) (Lend _ _ _))
         (set! skip? true)]
       [(or (VectorPrefix _) (VectorStore _) (PredicatedStore _)
            (PredicatedLoad _))
@@ -10163,6 +10179,19 @@
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (opt-copy-subst-instr! rw env (&mut instr))
   instr)
+
+;; `opt-copy-subst-instr` for an env of new names: each entry gives a var the name
+;; that some of its reads have to use from now on, and a `Lend` is such a read.
+(define (opt-copy-rename-instr
+  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
+  [env : (& OptCopyEnv)]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (match instr
+    [(Lend dst (Var src) ty)
+      (match (opt-copy-lookup env src)
+        [(Some (Var name)) (Lend dst (Var name) ty)]
+        [_ (Lend dst (Var src) ty)])]
+    [_ (opt-copy-subst-instr rw env instr)]))
 
 ;; Update the copy env after an instruction. A `Mov dst src` (with `src` already
 ;; substituted) records a copy when `src` is a safe, non-self source. Every other
@@ -13883,8 +13912,8 @@
   [types : (& OptOperandTypes)]
   [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (EntryArgc _) (EntryArgv _)
-         (EntryEnvp _) (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _))
+    [(or (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _))
       0]
     [(Mov _ src ty) (opt-vty-copy types src (opt-vty-of types.bases ty))]
     [(Phi _ inputs ty)
@@ -14090,7 +14119,8 @@
       (opt-verify-operand-type types 0 value)]
     [(or (Cast _ value ty _) (Bitcast _ value ty _) (Switch value _ _ _ ty))
       (opt-verify-operand-type types (opt-vty-packed types.bases ty) value)]
-    [(or (Store _ value ty) (UnOp _ _ value ty) (Splat _ value _ ty))
+    [(or (Store _ value ty) (UnOp _ _ value ty) (Splat _ value _ ty)
+         (Lend _ value ty))
       (opt-verify-operand-type types (opt-vty-of types.bases ty) value)]
     [(or (Branch value _ _) (TotalEnumBranch value _ _))
       (opt-verify-operand-type types 10 value)]
@@ -14724,14 +14754,6 @@
                 (return label)))]))])
   (ir.compiler-ir-label-none))
 
-;; What the source var of an `AddrOf` is (docs/compiler-invariants.md).
-;; `Reserved`: storage an `Alloc` makes, named by nothing but `AddrOf`.
-;; `Lent`: a value with one definition; the address is read-only.
-(defenum OptAddressTaken
-  (Untaken)
-  (Reserved)
-  (Lent))
-
 ;; The address an instruction writes through, if it writes memory itself.
 (define (opt-verify-written-address [instr : (& instr ir.CompilerIrInstr)]) : i64
   (match instr
@@ -14747,22 +14769,24 @@
       (opt-aggregate-split-value-var-or (& payload.base) -1)]
     [_ -1]))
 
-;; An operand never reads memory a store can change. So the source of an
-;; `AddrOf` is either storage only, or a value nothing redefines and no store
-;; reaches through its address.
+;; An operand never reads memory a store can change (docs/compiler-invariants.md).
+;; So the var an `AddrOf` names is storage only: an `Alloc` defines it and nothing
+;; but `AddrOf` names it. And the operand of a `Lend` is a var with a value: it has one
+;; definition, which dominates the `Lend`, and nothing stores through the address
+;; or a pointer derived from it.
 (define (opt-verify-address-taken [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (match func
     [(Function _ params _ vars blocks _ _)
       (let
         [view : (& blocks (Slice ir.CompilerIrBlock))
           (ir.compiler-ir-block-list-view blocks)]
-        [taken : (__tl_dyn-array OptAddressTaken)
-          (__tl_make-array OptAddressTaken 0)]
+        ;; Per var, whether an `AddrOf` names it.
+        [storage : (__tl_dyn-array bool) (__tl_make-array bool 0)]
         [definitions : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        ;; Per var, the lent var whose address it holds, or -1.
-        [lender : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        ;; Per var, the `Lend` result it is or may derive from, or -1.
+        [lent : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [any? : bool false]
-        [lent? : bool false]
+        [lends? : bool false]
         ;; Per var, the block and position of its definition; a parameter's
         ;; block is -1.
         [def-labels : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
@@ -14773,71 +14797,61 @@
           (match block
             [(Block _ instrs)
               (for [at (iterator.range 0 instrs.len)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs at)
-                  [(AddrOf dst src slots)
-                    (when
-                      (or (< src 0) (>= src vars) (< dst 0) (>= dst vars))
-                      (return (Err "optimizer verify: var out of frame bounds")))
-                    (unless
-                      any?
-                      (set! any? true)
-                      (for [var (iterator.range 0 vars)]
-                        (__tl_array-push! taken (Untaken))
-                        (set! (array-ref lender var) -1)))
-                    (match (& (array-ref taken src))
-                      [(Untaken) unit]
-                      [(Reserved)
-                        (when
-                          (= slots 0)
-                          (return
-                            (opt-verify-address-taken-error "is also lent" src)))]
-                      [(Lent)
-                        (when
-                          (!= slots 0)
-                          (return
-                            (opt-verify-address-taken-error "is also lent" src)))])
-                    (set!
-                      (array-ref taken src)
-                      (if (= slots 0)
-                        (Lent)
-                        (Reserved)))
-                    (when
-                      (= slots 0)
-                      (set! lent? true)
-                      (set! (array-ref lender dst) src))]
-                  [_ unit]))]))
+                (let
+                  [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+                  [named : i64
+                    (match instr
+                      [(AddrOf _ src _) src]
+                      [(Lend _ (Var src) _) src]
+                      [(Lend dst _ _) dst]
+                      [_ (continue)])]
+                  [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                  (when
+                    (or (< named 0) (>= named vars) (< dst 0) (>= dst vars))
+                    (return (Err "optimizer verify: var out of frame bounds")))
+                  (unless
+                    any?
+                    (set! any? true)
+                    (set! storage (__tl_make-array bool vars))
+                    (for [var (iterator.range 0 vars)]
+                      (set! (array-ref lent var) -1)))
+                  (match instr
+                    [(AddrOf _ src words)
+                      (when
+                        (<= words 0)
+                        (return
+                          (opt-verify-address-taken-error
+                            "is addressed without an extent"
+                            src)))
+                      (set! (array-ref storage src) true)]
+                    [(Lend _ (Var _) _)
+                      (set! lends? true)
+                      (set! (array-ref lent dst) dst)]
+                    [_
+                      (return
+                        (opt-verify-lend-error
+                          "is the address of a constant"
+                          dst))])))]))
         (unless any? (return (Ok)))
         (for [at (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params at)
             [(Param _ _ var)
               (+= (array-ref definitions var) 1)
               (set! (array-ref def-labels var) -1)
-              (match (& (array-ref taken var))
-                [(Reserved)
-                  (return (opt-verify-address-taken-error "is a parameter" var))]
-                [_ unit])]))
-        (while changed?
+              (when
+                (array-ref storage var)
+                (return (opt-verify-address-taken-error "is a parameter" var)))]))
+        (while (and lends? changed?)
           (set! changed? false)
           (for [block (& view)]
             (match block
               [(Block _ instrs)
                 (for [at (iterator.range 0 instrs.len)]
-                  (match (ir.compiler-ir-instr-seq-borrow instrs at)
-                    [(or (Mov dst base _) (Gep dst base _ _) (Cast dst base _ _)
-                         (Bitcast dst base _ _))
-                      (let
-                        [var : i64 (opt-aggregate-split-value-var-or base -1)]
-                        (when
-                          (and
-                            (>= var 0)
-                            (< var vars)
-                            (>= dst 0)
-                            (< dst vars)
-                            (>= (array-ref lender var) 0)
-                            (< (array-ref lender dst) 0))
-                          (set! (array-ref lender dst) (array-ref lender var))
-                          (set! changed? true)))]
-                    [_ unit]))])))
+                  (when
+                    (opt-verify-lent-step!
+                      (&mut lent)
+                      (ir.compiler-ir-instr-seq-borrow instrs at))
+                    (set! changed? true)))])))
         (for [block (& view)]
           (match block
             [(Block label instrs)
@@ -14846,66 +14860,114 @@
                   [instr : (& instrs ir.CompilerIrInstr)
                     (ir.compiler-ir-instr-seq-borrow instrs at)]
                   [dst : i64 (ir.compiler-ir-instr-dst instr)]
-                  [written : i64 (opt-verify-written-address instr)]
+                  [written : i64
+                    (opt-verify-lent-var
+                      (& lent)
+                      (opt-verify-written-address instr))]
                   (when
                     (and (>= dst 0) (< dst vars))
                     (+= (array-ref definitions dst) 1)
                     (set! (array-ref def-labels dst) label)
                     (set! (array-ref def-positions dst) at)
-                    (match (& (array-ref taken dst))
-                      [(Untaken) unit]
-                      [_
-                        (when
-                          (> (array-ref definitions dst) 1)
+                    (when
+                      (array-ref storage dst)
+                      (when
+                        (> (array-ref definitions dst) 1)
+                        (return
+                          (opt-verify-address-taken-error
+                            "is defined twice"
+                            dst)))
+                      (match instr
+                        [(Alloc _ _) unit]
+                        [_
                           (return
                             (opt-verify-address-taken-error
-                              "is defined twice"
-                              dst)))])
-                    (match (& (array-ref taken dst))
-                      [(Reserved)
-                        (match instr
-                          [(Alloc _ _) unit]
-                          [_
-                            (return
-                              (opt-verify-address-taken-error
-                                "is defined as a value"
-                                dst))])]
-                      [_ unit]))
+                              "is defined as a value"
+                              dst))])))
                   (when
-                    (and
-                      (>= written 0)
-                      (< written vars)
-                      (>= (array-ref lender written) 0))
+                    (>= written 0)
                     (return
-                      (opt-verify-address-taken-error
-                        "is lent, but written through its address"
-                        (array-ref lender written))))
+                      (opt-verify-lend-error
+                        "is written through its address"
+                        written)))
                   (set! uses.len 0)
                   (ir.compiler-ir-instr-use-var-ids-into! instr (&mut uses))
                   (for [index (iterator.range 0 uses.len)]
                     (let
                       [var : i64 (array-ref uses.slots index)]
                       (when
-                        (and (>= var 0) (< var vars))
-                        (match (& (array-ref taken var))
-                          [(Reserved)
-                            (return
-                              (opt-verify-address-taken-error
-                                "is read as a value"
-                                var))]
-                          [_ unit]))))))]))
-        (if lent?
-          (opt-verify-lent-dominance
+                        (and (>= var 0) (< var vars) (array-ref storage var))
+                        (return
+                          (opt-verify-address-taken-error
+                            "is read as a value"
+                            var)))))))]))
+        (if lends?
+          (opt-verify-lend-dominance
             blocks
             (& definitions)
             (& def-labels)
             (& def-positions))
           (Ok)))]))
 
-;; The definition of a lent var dominates each `AddrOf` of it. The address is
-;; the same on every trip of a loop but the value is not: an `AddrOf` above the
-;; definition would let a load above it too, which reads the last trip's value.
-(define (opt-verify-lent-dominance
+(define (opt-verify-lent-var [lent : (& (__tl_dyn-array i64))] [var : i64]) : i64
+  (if (and (>= var 0) (< var (array-length lent)))
+    (array-ref lent var)
+    -1))
+
+;; Marks what `instr` defines as lent when an operand it can pass on is. Whether
+;; that is a change.
+(define (opt-verify-lent-step!
+  [lent : (&mut (__tl_dyn-array i64))]
+  [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (let
+    [dst : i64 (ir.compiler-ir-instr-dst instr)]
+    [from : i64 -1]
+    (when
+      (or
+        (< dst 0)
+        (>= dst (array-length (deref lent)))
+        (>= (array-ref (deref lent) dst) 0))
+      (return false))
+    (match instr
+      [(or (Mov _ base _) (Gep _ base _ _) (Cast _ base _ _)
+           (Bitcast _ base _ _))
+        (set!
+          from
+          (opt-verify-lent-var
+            (& (deref lent))
+            (opt-aggregate-split-value-var-or base -1)))]
+      [(Phi _ inputs _)
+        (for [at (iterator.range 0 (cast inputs.len : i64))]
+          (match (ir.compiler-ir-phi-input-seq-borrow inputs at)
+            [(ir.CompilerIrPhiInput value _)
+              (when
+                (< from 0)
+                (set!
+                  from
+                  (opt-verify-lent-var
+                    (& (deref lent))
+                    (opt-aggregate-split-value-var-or value -1))))]))]
+      [(Select payload)
+        (set!
+          from
+          (opt-verify-lent-var
+            (& (deref lent))
+            (opt-aggregate-split-value-var-or (& payload.on-true) -1)))
+        (when
+          (< from 0)
+          (set!
+            from
+            (opt-verify-lent-var
+              (& (deref lent))
+              (opt-aggregate-split-value-var-or (& payload.on-false) -1))))]
+      [_ unit])
+    (when (>= from 0) (set! (array-ref (deref lent) dst) from))
+    (>= from 0)))
+
+;; The operand of a `Lend` has one definition, and it dominates the `Lend`. In
+;; IR that is not SSA the general dominance check does not run, yet a second
+;; definition would change storage that a live address still points to.
+(define (opt-verify-lend-dominance
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [definitions : (& (__tl_dyn-array i64))]
   [def-labels : (& (__tl_dyn-array i64))]
@@ -14920,27 +14982,33 @@
             (opt-cfg-index-reachable? (& context.doms.index) label)
             (for [at (iterator.range 0 instrs.len)]
               (match (ir.compiler-ir-instr-seq-borrow instrs at)
-                [(AddrOf _ src 0)
+                [(Lend _ (Var src) _)
                   (let
                     [def-label : i64 (array-ref def-labels src)]
-                    (unless
-                      (and
-                        (= (array-ref definitions src) 1)
-                        (cond
-                          [(= def-label -1) true]
-                          [(= def-label label)
-                            (< (array-ref def-positions src) at)]
-                          [else
-                            (opt-dom-dominates?
-                              (& context.doms)
-                              def-label
-                              label)]))
+                    (when
+                      (!= (array-ref definitions src) 1)
                       (return
-                        (opt-verify-address-taken-error
+                        (opt-verify-lend-error
+                          "is lent without one definition"
+                          src)))
+                    (unless
+                      (cond
+                        [(= def-label -1) true]
+                        [(= def-label label)
+                          (< (array-ref def-positions src) at)]
+                        [else
+                          (opt-dom-dominates? (& context.doms) def-label label)])
+                      (return
+                        (opt-verify-lend-error
                           "is lent where its definition does not dominate"
                           src))))]
                 [_ unit])))]))
     (Ok)))
+
+(define (opt-verify-lend-error [problem : String] [var : i64])
+  (:cold) : ResultCompilerOptimizeVerify
+  (Err
+    (str_cat.str-cat "optimizer verify: %" (string.int->string var) " " problem)))
 
 (define (opt-verify-address-taken-error [problem : String] [var : i64])
   (:cold) : ResultCompilerOptimizeVerify
@@ -15353,6 +15421,9 @@
         [context (opt-cfg-context-build-borrowed blocks)]
         [_ (try (opt-verify-function-with-context func context))]
         [_ (try (opt-verify-divides-unmarked func))]
+        ;; Not in the context form: that one also decides whether a pass runs,
+        ;; and `--verify-ir` must not change the output.
+        [_ (try (opt-verify-address-taken func))]
         (opt-verify-operand-types
           (ast.ast-node-pool-reader-type-segment-bases)
           func))]))
@@ -16715,8 +16786,9 @@
             (let
               [instr (opt-aggregate-split-at (& flat) index)]
               (match instr
-                ;; The raw slot of an address-of is the var itself.
-                [(AddrOf _ src _) (set! (array-ref bad src) (cast 1 : u8))]
+                ;; A lent group is one object with one home. Split, each `lend`
+                ;; would pack its words into another.
+                [(Lend _ (Var src) _) (set! (array-ref bad src) (cast 1 : u8))]
                 [_
                   (match instr
                     [(Phi dst inputs _)
@@ -19547,8 +19619,9 @@
     ;; Pack operands remain unchanged. A dominated Word of a known Pack becomes
     ;; an ordinary copy; the pass's second copy sweep forwards that copy into
     ;; all non-phi uses, and late DCE retires the dead Word/Pack chain.
+    ;; A `Lend` keeps its operand: `opt-lend-keeps-operand?`.
     [(or (VectorLoad _ _ _ _ _) (GatherLoad _) (VectorShuffle _)
-         (TailMask _ _ _ _) (Pack _ _ _))
+         (TailMask _ _ _ _) (Pack _ _ _) (Lend _ _ _))
       (set! (deref did?) false)
       instr]
     [(BinOp dst op lhs rhs ty)
@@ -24701,7 +24774,7 @@
   (match instr
     [(Phi dst inputs ty)
       (Phi dst (opt-rewrite-phi-inputs (Uniform env) inputs) ty)]
-    [_ (opt-copy-subst-instr rw env (ir.clone-compiler-ir-instr instr))]))
+    [_ (opt-copy-rename-instr rw env (ir.clone-compiler-ir-instr instr))]))
 
 ;; A single-exit loop's whole outside region is class 1 by construction.
 (define (opt-rotate-ssa-plan-class
@@ -24734,7 +24807,7 @@
       (Phi dst (opt-rewrite-phi-inputs (Classified plan doms) (& inputs)) ty)]
     [_
       (if (= block-class 1)
-        (opt-copy-subst-instr rw (& plan.exit-env) instr)
+        (opt-copy-rename-instr rw (& plan.exit-env) instr)
         instr)]))
 
 (define (opt-rotate-ssa-rewrite-instr-seq
@@ -29487,12 +29560,12 @@
 ;; (opt-licm-deref-defs-fill-instrs!).
 (defstruct OptLicmDerefScan
   ;; var -> the extent (opt-licm-deref-type-extent) of a root known before any
-  ;; walk: a parameter of a checked type, or an `addr_of` -- of a frame object,
-  ;; which spans its whole `alloc` run, or of any other var's home, which holds
-  ;; that var's value (opt-licm-deref-home-extent). 0 elsewhere.
+  ;; walk: a parameter of a checked type, an `addr_of`, whose object spans its
+  ;; whole `alloc`, or a `lend`, whose storage holds its operand
+  ;; (opt-licm-deref-home-extent). 0 elsewhere.
   (roots (__tl_dyn-array i64))
   ;; var -> the type-stable words of what such a root points at: a parameter's
-  ;; pointee (opt-licm-deref-pointee-mask) or a home's value
+  ;; pointee (opt-licm-deref-pointee-mask) or a lent value
   ;; (opt-licm-deref-value-mask). 0 for a frame object, whose type only a typed
   ;; copy of its base gives, and elsewhere.
   (root-masks (__tl_dyn-array i64))
@@ -29548,9 +29621,10 @@
 (define (opt-licm-deref-may-exit? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     ;; Jump is a block's own terminator: the chain walk decides where it leads.
-    [(or (Mov _ _ _) (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Load _ _ _)
-         (StorePtr _ _ _) (StoreOwned _ _ _) (Store _ _ _) (Cast _ _ _ _)
-         (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (Jump _) (Branch _ _ _))
+    [(or (Mov _ _ _) (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _)
+         (Load _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _) (Store _ _ _)
+         (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (Jump _)
+         (Branch _ _ _))
       false]
     [(BinOp _ op _ rhs ty)
       (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty)]
@@ -29610,33 +29684,30 @@
         [dst : i64
           (match instr
             [(or (Gep dst _ _ _) (Load dst _ _) (Mov dst _ _)
-                 (BinOp dst _ _ _ _) (AddrOf dst _ _) (Call dst _ _ _)
-                 (Phi dst _ _))
+                 (BinOp dst _ _ _ _) (AddrOf dst _ _) (Lend dst _ _)
+                 (Call dst _ _ _) (Phi dst _ _))
               dst]
             [_ (- 0 1)])]
         (match instr
-          [(AddrOf var src _)
+          [(AddrOf var _ words)
             (when
               (and (>= var 0) (< var (array-length scan.roots)))
-              (if (> (ir.compiler-ir-object-words instrs index) 0)
-                (set!
-                  (array-ref scan.roots var)
-                  (* (ir.compiler-ir-object-words instrs index) 8))
-                (match (opt-ssa-var-types-lookup types src)
-                  [(Some ty)
-                    (set!
-                      (array-ref scan.roots var)
-                      (opt-licm-deref-home-extent
-                        type-segment-bases
-                        (& ty)
-                        representations))
-                    (set!
-                      (array-ref scan.root-masks var)
-                      (opt-licm-deref-value-mask
-                        type-segment-bases
-                        (& ty)
-                        representations))]
-                  [(No) (set! (array-ref scan.roots var) 0)])))]
+              (set! (array-ref scan.roots var) (* words 8)))]
+          [(Lend var _ ty)
+            (when
+              (and (>= var 0) (< var (array-length scan.roots)))
+              (set!
+                (array-ref scan.roots var)
+                (opt-licm-deref-home-extent
+                  type-segment-bases
+                  ty
+                  representations))
+              (set!
+                (array-ref scan.root-masks var)
+                (opt-licm-deref-value-mask
+                  type-segment-bases
+                  ty
+                  representations)))]
           [(Jump target)
             (if block?
               (match (opt-cfg-index-id cfg-index target)
@@ -30672,7 +30743,7 @@
               type-segment-bases
               (& (ir-ty ty))
               representations)]
-          [(No) recorded]
+          [(or (No) (Some (Lend _ _ _) _)) recorded]
           [_ 0]))]
     [(GlobalAddr name)
       (opt-sym-map-get-or
@@ -31362,12 +31433,14 @@
           hoisted
           (& payload.lhs)
           (& payload.rhs)))]
-    [(AddrOf dst src words)
+    ;; The operand has one definition, so where it is invariant the storage
+    ;; holds the same value on every trip.
+    [(Lend dst src _)
       (and
-        (= words 0)
         (not cfg.any-call?)
         (opt-gvn-stable-var? (& cfg.analysis.sources) dst)
-        (opt-used-array-contains (& cfg.loop.hot-uses) dst))]
+        (opt-used-array-contains (& cfg.loop.hot-uses) dst)
+        (opt-licm-value-invariant? (& cfg.loop.loop-defs) hoisted (& src)))]
     [(Gep dst base offset ty)
       (and
         (or
@@ -31702,10 +31775,6 @@
             header-check?
             (and
               (not (opt-addr-taken-write? instr))
-              (match instr
-                [(AddrOf _ src _)
-                  (not (opt-bce-mb-loop-defines? blocks index body src))]
-                [_ true])
               (opt-licm-candidate?
                 cfg
                 need-deref?
@@ -33764,7 +33833,7 @@
           loop-defs
           (& payload.on-true)
           (& payload.on-false)))]
-    [(AddrOf _ _ words) (= words 0)]
+    [(Lend _ src _) (opt-licm-seed-value? loop-defs (& src))]
     [(Gep _ base offset _)
       (opt-licm-seed-values? loop-defs (& base) (& offset))]
     [_ false]))
@@ -33815,7 +33884,8 @@
                               (>= (opt-indexed-aggregate cells instr) 0)))))
                       (set! may? true))
                     (match instr
-                      [(or (Load _ _ _) (Gep _ _ _ _) (AddrOf _ _ _))
+                      [(or (Load _ _ _) (Gep _ _ _ _) (AddrOf _ _ _)
+                           (Lend _ _ _))
                         (set! src? true)
                         (set! prov? true)]
                       [(Mov _ (Var _) _) (set! src? true)]
@@ -38776,7 +38846,7 @@
 (define (opt-flag-exit-pure-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Phi _ _ _) (Mov _ _ _) (UnOp _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (Gep _ _ _ _) (AddrOf _ _ _))
+         (Gep _ _ _ _) (AddrOf _ _ _) (Lend _ _ _))
       true]
     [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? (& op) (& rhs) ty))]
     [_ false]))
@@ -40720,7 +40790,7 @@
         [(and last? site.clear-pred?)
           (opt-flag-exit-retarget instr site.label plan)]
         [(and last? site.gate?) (Jump plan.continue-label)]
-        [site.class1? (opt-copy-subst-instr rw (& plan.mint-env) instr)]
+        [site.class1? (opt-copy-rename-instr rw (& plan.mint-env) instr)]
         [else instr])]))
 
 ;; The gate's single-use helper goes with the branch it fed.
@@ -49725,6 +49795,7 @@
       (match instr
         [(Mov _ src _) (hash.combine 1 (opt-bm-nonvar-hash src))]
         [(AddrOf _ _ offset) (hash.combine 2 (hash.i64 offset))]
+        [(Lend _ src _) (hash.combine 27 (opt-bm-nonvar-hash src))]
         [(Gep _ _ _ _) (hash.i64 3)]
         [(Load _ _ _) (hash.i64 4)]
         [(Cast _ _ _ _) (hash.i64 5)]
@@ -51494,6 +51565,7 @@
   [rw : (&mut ir.CompilerIrInstrRewrite)]
   [env : (& OptSccpEnv)]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (when (opt-lend-keeps-operand? (& instr)) (return instr))
   (ir.compiler-ir-instr-rewrite-begin! rw (& instr))
   (for [slot (iterator.range 0 rw.uses.len)]
     (let
@@ -65830,8 +65902,8 @@
       (OptCallGraph count offsets (opt_dense_i64_vec.Vec targets len))]
     (opt-scc-compute (& graph)).scc-of))
 
-;; The parameters `AddrOf _ v 0` names: values lent to shared borrows, which
-;; keep one definition (`opt-verify-address-taken`).
+;; The parameters a `Lend` names: values lent to shared borrows, which keep one
+;; definition (`opt-verify-address-taken`).
 (define (opt-tailrec-lent-params
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -65844,7 +65916,7 @@
         [(Block _ instrs)
           (for [at (iterator.range 0 instrs.len)]
             (match (ir.compiler-ir-instr-seq-borrow instrs at)
-              [(AddrOf _ src 0) (set! (array-ref taken src) true)]
+              [(Lend _ (Var src) _) (set! (array-ref taken src) true)]
               [_ unit]))]))
     (for [at (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params at)
@@ -65907,7 +65979,7 @@
         (ir.compiler-ir-instr-builder-push! (&mut out) instr)))
     (ir.compiler-ir-instr-builder-to-seq out)))
 
-;; Every use of `from`, and every `AddrOf` of it, names `to` instead.
+;; Every use of `from` names `to` instead.
 (define (opt-tailrec-rename-lent
   [instrs : ir.CompilerIrInstrSeq]
   [from : i64]
@@ -65918,32 +65990,10 @@
       (let
         [instr : ir.CompilerIrInstr
           (ir.compiler-ir-instr-seq-take! (&mut instrs) index)]
-        [next : ir.CompilerIrInstr
-          (match instr
-            [(AddrOf dst src words)
-              (AddrOf
-                dst
-                (if (= src from)
-                  to
-                  src)
-                words)]
-            [_
-              (ir.compiler-ir-instr-rewrite-begin! (&mut rewrite) (& instr))
-              (for [at (iterator.range 0 rewrite.uses.len)]
-                (let
-                  [use : ir.CompilerIrUse
-                    (ir.compiler-ir-instr-rewrite-use-at (& rewrite) at)]
-                  (match use.kind
-                    [(VarUse)
-                      (when
-                        (= use.id from)
-                        (ir.compiler-ir-instr-rewrite-use!
-                          (&mut rewrite)
-                          at
-                          (Var to)))]
-                    [_ unit])))
-              (ir.compiler-ir-instr-rewrite-finish (&mut rewrite) instr)])]
-        (ir.compiler-ir-instr-seq-set! (&mut instrs) index next)))
+        (ir.compiler-ir-instr-seq-set!
+          (&mut instrs)
+          index
+          (opt-fwd-replace-var (&mut rewrite) instr from to))))
     instrs))
 
 (defstruct OptTailrecLent
@@ -65951,9 +66001,9 @@
   (phis ir.CompilerIrInstrBuilder)
   (vars i64))
 
-;; A lent parameter may not be assigned: `AddrOf _ v 0` wants one definition of
-;; `v`. So the loop header joins its values in a phi, and its reads and its
-;; `AddrOf` name that phi. The phi is written again on every back edge, over the
+;; A lent parameter may not be assigned: a `Lend` wants one definition of its
+;; operand. So the loop header joins its values in a phi, and its reads and its
+;; `Lend` name that phi. The phi is written again on every back edge, over the
 ;; storage an earlier trip's borrows point to. None of them is live there:
 ;;   - one that a use carried out of the activation refuses the rewrite, because
 ;;     `opt-tailrec-sites-frame-safe?` lets no captured frame address reach a
@@ -74246,9 +74296,9 @@
          (VectorReduce _ _ _ _ _) (VectorCompare _) (Select _)
          (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
          (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
-         (AddrOf _ _ _) (Alloc _ _) (LaneId _ _ _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (SpmdCall _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _))
+         (AddrOf _ _ _) (Lend _ _ _) (Alloc _ _) (LaneId _ _ _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (SpmdCall _)
+         (EntryArgc _) (EntryArgv _) (EntryEnvp _))
       false]
     [_ true]))
 
@@ -80526,7 +80576,7 @@
 (define (opt-gep-offset-strandable? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Cast _ _ _ _) (Mov _ _ _) (UnOp _ _ _ _) (BinOp _ _ _ _ _)
-         (Gep _ _ _ _) (AddrOf _ _ _))
+         (Gep _ _ _ _) (AddrOf _ _ _) (Lend _ _ _))
       (opt-dce-retires-unused? instr)]
     [_ false]))
 
@@ -84425,7 +84475,7 @@
           (for [index
             (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
             (match (ir.compiler-ir-instr-seq-borrow instrs index)
-              [(AddrOf dst _ _)
+              [(or (AddrOf dst _ _) (Lend dst _ _))
                 (when
                   (and (>= dst 0) (< dst (array-length is-addrof)))
                   (set! (array-ref is-addrof dst) true))]
@@ -84946,6 +84996,10 @@
       [(AddrOf d src _)
         (set! (array-ref plan src).exposed? true)
         (set! (array-ref plan d).exposed? true)]
+      [(Lend d (Var src) _)
+        (set! (array-ref plan src).exposed? true)
+        (set! (array-ref plan d).exposed? true)]
+      [(Lend d _ _) (set! (array-ref plan d).exposed? true)]
       [(BinOp d (Mul) (Var x) (I64 k) _irty0)
         (when
           (<= _irty0.bits 1)
@@ -89200,6 +89254,7 @@
 (define (opt-uniform-phi-collect-seq
   [env : OptCopyEnv]
   [outside : (& outside OptVarSet)]
+  [lent : (& lent OptVarSet)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [at : i64]) : OptCopyEnv
   (if (>= at (ir.compiler-ir-instr-seq-count instrs))
@@ -89207,17 +89262,20 @@
     (match (ir.compiler-ir-instr-seq-borrow instrs at)
       [(Phi dst inputs _)
         (match (opt-phi-uniform-value (& inputs) dst)
-          [(No) (opt-uniform-phi-collect-seq env outside instrs (+ at 1))]
+          [(No) (opt-uniform-phi-collect-seq env outside lent instrs (+ at 1))]
           [(Some value)
             (if (and
               (opt-uniform-phi-literal? value)
-              (opt-var-set-contains? outside dst))
+              (opt-var-set-contains? outside dst)
+              ;; The phi goes, and a `lend` cannot name a literal instead.
+              (not (opt-var-set-contains? lent dst)))
               (opt-uniform-phi-collect-seq
                 (opt-copy-env-push env (OptCopyEntry.Copy dst value))
                 outside
+                lent
                 instrs
                 (+ at 1))
-              (opt-uniform-phi-collect-seq env outside instrs (+ at 1)))])]
+              (opt-uniform-phi-collect-seq env outside lent instrs (+ at 1)))])]
       [_ env])))
 
 ;; IN SERVICE OF SINKING, and the phrase is the admission rule rather than a
@@ -89280,6 +89338,19 @@
                 (opt-var-set-add-seq! (&mut local) instrs)
                 (opt-uniform-phi-sinkable-from? instrs (& local) (& body)))])])]))
 
+;; The vars a `lend` in `blocks` names.
+(define (opt-lent-vars [blocks : (& ir.CompilerIrBlockList)]) : OptVarSet
+  (let
+    [lent : OptVarSet (opt-var-set-new 64)]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 instrs.len)]
+            (match (ir.compiler-ir-instr-seq-borrow instrs at)
+              [(Lend _ (Var src) _) (opt-var-set-add! (&mut lent) src)]
+              [_ unit]))]))
+    lent))
+
 (define (opt-uniform-phi-collect-loop
   [env : OptCopyEnv]
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -89297,7 +89368,12 @@
                 (opt-rotate-ssa-uses-outside-body
                   (ir.compiler-ir-block-list-view blocks)
                   (opt-natural-loop-body loop))]
-              (opt-uniform-phi-collect-seq env (& outside) instrs 0))])])))
+              (opt-uniform-phi-collect-seq
+                env
+                (& outside)
+                (& (opt-lent-vars blocks))
+                instrs
+                0))])])))
 
 (define (opt-uniform-phi-collect-loops
   [env : OptCopyEnv]
@@ -95967,9 +96043,9 @@
 
 (define (opt-bg-filler? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _)
-         (Bitcast _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Select _)
-         (Pack _ _ _) (Word _ _ _ _))
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Load _ _ _)
+         (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _)
+         (Select _) (Pack _ _ _) (Word _ _ _ _))
       true]
     [(BinOp _ op _ _ _) (opt-successor-sink-binop? (& op))]
     [_ false]))
@@ -97639,7 +97715,9 @@
           (let
             [instr (ir.compiler-ir-instr-seq-borrow instrs j)]
             (match instr
-              [(AddrOf _ src _) (when (= src var) (return -1))]
+              ;; Neither can name the counter instead of the item.
+              [(or (AddrOf _ src _) (Lend _ (Var src) _))
+                (when (= src var) (return -1))]
               [_ (+= count (opt-instr-var-read-count (&mut ids) instr var))])))
         count)]))
 
@@ -105315,7 +105393,9 @@
   [np : i64]) : bool
   (match instr
     [(Alloc dst _) (>= dst np)]
-    [(AddrOf dst src _) (and (>= dst np) (>= src np))]
+    [(or (AddrOf dst src _) (Lend dst (Var src) _))
+      (and (>= dst np) (>= src np))]
+    [(Lend dst _ _) (>= dst np)]
     [_ (opt-inline-body-instr-ok? instr np)]))
 
 (define (opt-inline-single-block-alloc-seq-ok?
@@ -105584,7 +105664,7 @@
     ;;     dropped (no staging) or silently retype the staged copy. Lowering
     ;;     never emits it -- params are defined by the signature -- so refusing
     ;;     it costs nothing and keeps the clone's rebasing total.
-    ;;   - `addr_of` of a param would hand the body the address of the CALLER's
+    ;;   - a `lend` of a param would hand the body the address of the CALLER's
     ;;     value. The callee only ever had the address of its own copy, and
     ;;     whether a copy exists at all is a per-SITE property (`stage-args?`)
     ;;     while this verdict is cached per CALLEE, so the sound reading is the
@@ -105594,10 +105674,11 @@
       (if (>= dst np)
         (opt-inline-shape-ok)
         (opt-inline-shape-alloc))]
-    [(AddrOf dst src _)
+    [(or (AddrOf dst src _) (Lend dst (Var src) _))
       (if (and (>= dst np) (>= src np))
         (opt-inline-shape-ok)
         (opt-inline-shape-addr-of))]
+    [(Lend _ _ _) (opt-inline-shape-ok)]
     [(Phi dst _ _)
       (if (>= dst 0)
         (opt-inline-shape-ok)
@@ -105697,7 +105778,7 @@
         ;; one-block struct-building body reports the useless `other-instr:other`
         ;; and the census cannot tell it from an unclassified kind.
         [(Alloc _ _) (opt-inline-shape-alloc)]
-        [(AddrOf _ _ _) (opt-inline-shape-addr-of)]
+        [(or (AddrOf _ _ _) (Lend _ _ _)) (opt-inline-shape-addr-of)]
         [_ (+ (opt-inline-shape-other-base) (opt-inline-instr-kind-code instr))]))))
 
 (define (opt-inline-single-seq-reason-from
@@ -110135,7 +110216,8 @@
   (match instr
     [(or (Mov _ v _) (Load _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
          (UnOp _ _ v _) (Store _ v _) (Branch v _ _) (TotalEnumBranch v _ _)
-         (Word _ v _ _) (Switch v _ _ _ _) (TotalEnumSwitch v _ _ _ _))
+         (Lend _ v _) (Word _ v _ _) (Switch v _ _ _ _)
+         (TotalEnumSwitch v _ _ _ _))
       (opt-inline-live-note-value! tr v pos)]
     [(or (Gep _ a b _) (StoreOwned a b _) (StorePtr a b _) (CopyBytes a b _)
          (BoundsCheck a b _) (BinOp _ _ a b _))
@@ -110445,7 +110527,7 @@
           (bit-or
             (opt-inline-param-bit a acc.np)
             (opt-inline-param-bit b acc.np))))]
-    [(or (Alloc _ _) (AddrOf _ _ _)) (set! acc.has-alloc? true)]
+    [(or (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _)) (set! acc.has-alloc? true)]
     [(Jump label) (opt-inline-fwd-note! acc label)]
     [(or (Branch v yes no) (TotalEnumBranch v yes no))
       (set!
@@ -110920,14 +111002,21 @@
                         (set!
                           (array-ref literal-kind v)
                           (opt-inline-literal-kind (& value)))]
-                      [(AddrOf _ storage words)
+                      [(AddrOf _ _ words)
                         (when
                           (opt-inline-checked-addr-of-string-literal-indexed?
                             (& table)
                             blocks
                             v
-                            storage
                             words)
+                          (set! (array-ref literal-kind v) 2))]
+                      [(Lend _ value _)
+                        (when
+                          (opt-inline-checked-resolve-string-literal-indexed
+                            (& table)
+                            blocks
+                            value
+                            4)
                           (set! (array-ref literal-kind v) 2))]
                       [_ unit])])])))))
     (OptInlineLiteralFacts prev literal-kind)))
@@ -111131,7 +111220,6 @@
   [table : (& table OptInlineLiteralTable)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [addr-var : i64]
-  [storage-var : i64]
   [words : i64]) : bool
   (if (or (< addr-var 0) (>= addr-var table.dense-cap))
     false
@@ -111142,14 +111230,6 @@
           (array-ref table.stores base)
           0)]
       (cond
-        [(= words 0)
-          (and
-            (= word0-stores 0)
-            (opt-inline-checked-resolve-string-literal-indexed
-              table
-              blocks
-              (& (ir.CompilerIrValue.Var storage-var))
-              4))]
         [(= words 2)
           (if (= word0-stores 1)
             (let
@@ -117504,7 +117584,7 @@
         (match instr
           [(Alloc _ _) (opt-licm-root-env-bind! roots dst (Fresh dst))]
           ;; SRET-SITE: `addr_of` always names storage of this function's own
-          ;; frame: the object of an `alloc`, or the home of any other var.
+          ;; frame, and so does `lend`.
           ;; Without this arm every address-taken local was unrooted here, so a
           ;; callee's stores into its OWN frame -- the temporaries every
           ;; aggregate-building function fills before copying them out -- were
@@ -117513,6 +117593,7 @@
           ;; invisible to the caller. It says nothing about the object a
           ;; pointer in such a home points at.
           [(AddrOf _ src _) (opt-licm-root-env-bind! roots dst (Fresh src))]
+          [(Lend _ _ _) (opt-licm-root-env-bind! roots dst (Fresh dst))]
           [(or (Gep _ base _ _) (Mov _ base _) (Cast _ base _ _)
                (Bitcast _ base _ _))
             (opt-licm-root-env-copy! roots dst (& base))]
@@ -122378,7 +122459,7 @@
          (Gep _ src _ _) (StorePtr src _ _) (StoreOwned src _ _)
          (CopyBytes src _ _))
       (opt-global-obj-value-var src)]
-    ;; `AddrOf` gives the address of the var that holds the cell address: a load
+    ;; `Lend` gives the address of storage that holds the cell address: a load
     ;; through it gives the cell address back, with no owner.
     [_ -1]))
 
@@ -124361,7 +124442,7 @@
       (opt-len-eq-check-args! ctx taint bad 0 false false (& payload.args))]
     [(or (UnOp _ _ src _) (Branch src _ _) (TotalEnumBranch src _ _)
          (Switch src _ _ _ _) (TotalEnumSwitch src _ _ _ _) (Word _ src _ _)
-         (Splat _ src _ _))
+         (Splat _ src _ _) (Lend _ src _))
       (opt-len-eq-refuse-value! ctx taint bad (& src))]
     [(or (Jump _) (Alloc _ _) (AddrOf _ _ _) (EntryArgc _) (EntryArgv _)
          (EntryEnvp _) (LaneId _ _ _))
@@ -126550,7 +126631,7 @@
 ;; storage see g.
 ;; Nothing can invalidate it, so there is no window to check. A copy with several
 ;; uses that are not all gep bases stays, since each would form the address again.
-;; Phi and Pack operands keep their var.
+;; Phi and Pack operands keep their var, and so does a lend, whose address stands for it.
 (define (opt-global-address-copy? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(Mov _ (GlobalAddr _) _) true]
@@ -126561,7 +126642,7 @@
   [geps : (&mut (__tl_dyn-array i32))]
   [instr : (& instr ir.CompilerIrInstr)]) : unit
   (match instr
-    [(or (Phi _ _ _) (Pack _ _ _)) unit]
+    [(or (Phi _ _ _) (Pack _ _ _) (Lend _ _ _)) unit]
     ;; An indexed access wants its base in a register.
     [(Gep _ _ (Var _) _) unit]
     [(Gep _ _ _ _)

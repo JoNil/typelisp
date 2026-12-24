@@ -687,6 +687,11 @@
         (tli-compact-type-from-ast pools interns ty))]
     [(ir.CompilerIrInstr.AddrOf dst src words)
       (tli.TliCompactInstr.AddrOf dst src words)]
+    [(ir.CompilerIrInstr.Lend dst v ty)
+      (tli.TliCompactInstr.Lend
+        dst
+        (tli-ir-enc-value! tables interns st whole-externs v)
+        (tli-compact-type-from-ast pools interns ty))]
     [(ir.CompilerIrInstr.Gep dst base idx ty)
       (tli.TliCompactInstr.Gep
         dst
@@ -1719,6 +1724,7 @@
     [(Mov d v t) (Mov d (tli-cv v) (tli-ct t))]
     [(Alloc d t) (Alloc d (tli-ct t))]
     [(AddrOf d s w) (AddrOf d s w)]
+    [(Lend d v t) (Lend d (tli-cv v) (tli-ct t))]
     [(Gep d b i t) (Gep d (tli-cv b) (tli-cv i) (tli-ct t))]
     [(Load d p t) (Load d (tli-cv p) (tli-ct t))]
     [(StoreOwned d v t) (StoreOwned (tli-cv d) (tli-cv v) (tli-ct t))]
@@ -2030,6 +2036,11 @@
     [(tli.TliCompactInstr.Alloc d t)
       (ir.CompilerIrInstr.Alloc d (tli-compact-type-to-ast pools t))]
     [(tli.TliCompactInstr.AddrOf d s w) (ir.CompilerIrInstr.AddrOf d s w)]
+    [(tli.TliCompactInstr.Lend d v t)
+      (ir.CompilerIrInstr.Lend
+        d
+        (tli-compact-dec-value v)
+        (tli-compact-type-to-ast pools t))]
     [(tli.TliCompactInstr.Gep d b i t)
       (ir.ir-gep
         d

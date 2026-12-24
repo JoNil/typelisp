@@ -2439,13 +2439,19 @@
               source-instr
               ctx.func-diag)]
           [(or (Alloc _ _) (Phi _ _ _)) (Ok "")]
-          [(AddrOf dst src _storage-words)
+          [(or (AddrOf dst src _) (Lend dst (Var src) _))
             (compiler-backend-with-instr-diagnostic
               (compiler-backend-emit-addr-of assignments dst src backend-state)
               ctx.spans
               ctx.source-function
               source-instr
               ctx.func-diag)]
+          ;; The verifier wants a var (`opt-verify-address-taken`).
+          [(Lend _ _ _)
+            (Err
+              (box
+                (compiler_diagnostic.compiler-diagnostic-internal-at-start
+                  "backend: a lent constant has no home in the frame")))]
           [(Gep dst base offset elem-ty)
             (compiler-backend-with-instr-diagnostic
               (let
@@ -3925,7 +3931,7 @@
         [dst : i64 -1]
         [src : i64 -1]
         (match instr
-          [(AddrOf d r _)
+          [(or (AddrOf d r _) (Lend d (Var r) _))
             (set! kind 1)
             (set! dst d)
             (set! src r)]
@@ -15596,7 +15602,7 @@
       [_ (return remaining)]))
   (match instr
     [(TailCallIndirect _ _ _) (return 0)]
-    [(AddrOf _ src _)
+    [(or (AddrOf _ src _) (Lend _ (Var src) _))
       (when
         (and
           (>= src 0)

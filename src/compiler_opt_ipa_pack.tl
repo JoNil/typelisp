@@ -228,7 +228,7 @@
                         mask
                         (bit-not (ipa-mask-bit (array-ref var-to-p dst))))))
                   (match instr
-                    [(AddrOf _ src _)
+                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
                       (when
                         (and
                           (>= src 0)
@@ -1264,7 +1264,7 @@
                         b
                         -2)))
                   (match instr
-                    [(AddrOf _ src _)
+                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
                       (when
                         (and (>= src 0) (< src vars))
                         (set! (array-ref def-blk src) -2))]
@@ -2077,7 +2077,7 @@
                         (set! (array-ref loop-has-call cur-l) true)
                         (set! cur-l (array-ref cfg.loop-parent cur-l)))))
                   (match instr
-                    [(AddrOf _ src _)
+                    [(or (AddrOf _ src _) (Lend _ (Var src) _))
                       (when
                         (and (>= src 0) (< src vars))
                         (set! (array-ref addr-taken src) true))]

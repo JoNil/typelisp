@@ -312,7 +312,7 @@
   [out : compiler_liveness.CompilerLiveI64Set]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : compiler_liveness.CompilerLiveI64Set
   (match instr
-    [(AddrOf _ src _storage-words)
+    [(or (AddrOf _ src _) (Lend _ (Var src) _))
       (if (compiler_liveness.compiler-live-set-contains? groups src)
         (compiler_liveness.compiler-live-set-insert out src)
         out)]
@@ -12839,7 +12839,7 @@
         (match (compiler_ir_types.compiler-ir-instr-seq-borrow
           instrs
           (% def stride))
-          [(AddrOf _ _ _)
+          [(or (AddrOf _ _ _) (Lend _ _ _))
             (for [j (iterator.range (+ (% at stride) 1) instrs.len)]
               (let
                 [instr

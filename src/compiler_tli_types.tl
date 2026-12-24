@@ -547,6 +547,7 @@
   (Mov i64 TliCompactValue TliType)
   (Alloc i64 TliType)
   (AddrOf i64 i64 i64)
+  (Lend i64 TliCompactValue TliType)
   (Gep i64 TliCompactValue TliCompactValue TliType)
   (Load i64 TliCompactValue TliType)
   (StoreOwned TliCompactValue TliCompactValue TliType)
