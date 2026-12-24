@@ -132599,39 +132599,22 @@
 
 ;; Load-GVN treats alias roots as pointer VALUE provenance, not as cached
 ;; memory contents. Calls/stores still clear the load table, but they do not
-;; make an unchanged checked-reference parameter stop being exclusive. A load
-;; from byte offset 0 of a recognized descriptor header is the descriptor's
-;; data pointer and inherits the descriptor's canonical checked/allocation
-;; root; ordinary loads and untracked copies stay absent (equivalent to
-;; MayAlias for every reader) so moved dominator-chain states do not grow
-;; linearly with scalar copies.
+;; make an unchanged checked-reference parameter stop being exclusive. A loaded
+;; pointer has no root, whatever it is loaded from: opt-licm-root-disjoint-store?
+;; needs that, because a header can hold a pointer to any allocation (#12887).
+;; Untracked vars stay absent (equivalent to MayAlias for every reader) so moved
+;; dominator-chain states do not grow linearly with scalar copies.
 ;; `epoch` is the state's allocation counter AFTER `opt-load-cse-epoch-step`,
 ;; i.e. the epoch a fresh allocation in `instr` must be tagged with.
 (define (opt-load-alias-update-facts!
-  [type-segment-bases : i64]
   [hs : (& hs OptLoadHeaderSet)]
   [facts : (&mut OptAliasFacts)]
-  [work : (& OptLoadKindsDenseWork)]
-  [kinds : (& kinds OptLoadPtrKinds)]
   [instr : (& instr ir.CompilerIrInstr)]
   [epoch : i64]) : unit
   (match (opt-instr-def-var instr)
     [(Some dst) (opt-alias-remove-var! facts dst)]
     [(None) unit])
   (match instr
-    [(Load dst src ty)
-      (match src
-        [(Var ptr)
-          (match (opt-load-kinds-lookup work kinds ptr)
-            [(OptLoadLocField _ off _ header?)
-              (when
-                (and
-                  header?
-                  (= off 0)
-                  (= (opt-load-loc-type-size type-segment-bases ty) 8))
-                (opt-alias-derive-root! facts dst ptr))]
-            [_ unit])]
-        [_ unit])]
     ;; Word zero of a native Slice parameter is its data pointer. The header
     ;; set distinguishes that by-value register group from general aggregate
     ;; Word operations, whose backing may be mutable.
@@ -134415,11 +134398,8 @@
     [next-epoch : i64 (opt-load-cse-epoch-step state.epoch instr)]
     (set! state.epoch next-epoch)
     (opt-load-alias-update-facts!
-      load.type-segment-bases
       load.headers
       (&mut state.facts)
-      (& run.work)
-      (& state.kinds)
       instr
       next-epoch)
     (match step
