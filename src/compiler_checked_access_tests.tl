@@ -8,19 +8,16 @@
 (define (gang) : checked.GuardedArrays
   (let
     [guards : checked.GuardedArrays (checked.guarded-arrays-empty 5 16)]
-    (checked.guarded-arrays-add! (&mut guards) (Var 1) 2 (Var 11))
-    (checked.guarded-arrays-add! (&mut guards) (Var 2) 0 (Var 12))
+    (checked.guarded-arrays-add! (&mut guards) (Var 1) 2)
+    (checked.guarded-arrays-add! (&mut guards) (Var 2) 0)
     guards))
 
 (define (part [guards : (& checked.GuardedArrays)] [first : i64] [lanes : i64]) : checked.GuardedArrays
   (let
     [instrs : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
     [next-var : i64 30]
-    (checked.guarded-arrays-part!
-      guards
-      (&mut instrs)
-      (&mut next-var)
-      first
+    (checked.guarded-arrays-part
+      (& (checked.gang-element! guards (&mut instrs) (&mut next-var) first))
       lanes)))
 
 ;; The lanes of the access that GUARDS allows, or 0 if it covers none.
@@ -67,7 +64,7 @@
   (let
     [guards : checked.GuardedArrays (gang)]
     [tail : checked.GuardedArrays (checked.guarded-arrays-tail guards (Var 9))]
-    (checked.guarded-arrays-add! (&mut guards) (Var 3) 0 (Var 13))
+    (checked.guarded-arrays-add! (&mut guards) (Var 3) 0)
     (test.assert-i64-eq (lanes (& guards) (Var 3) 0 (No)) 16 "added")
     (test.assert-i64-eq (lanes (& tail) (Var 3) 0 (Some (Var 9))) 0 "the copy")
     (test.assert-i64-eq (lanes (& tail) (Var 1) 0 (Some (Var 9))) 16 "shared")))
