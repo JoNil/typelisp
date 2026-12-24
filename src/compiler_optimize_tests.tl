@@ -78138,6 +78138,99 @@ return 0" true)
     42
     "a write through a mutable reference parameter every direct call site hands the same global is attributed to that global and to no other, the same write through a shared reference parameter is attributed to nothing, a parameter two sites disagree about and an indirect call are attributed to every global, a caller picks its callee's row up through the call graph, and a cell address put into memory escapes into every row while a GlobalAddr anywhere withdraws the table"))
 
+;; Whether the address of `oe_a`, passed to a parameter of type `ty`, escapes: a
+;; function that writes nothing then may write it too, as far as the table says. The
+;; other global never does.
+(define (opt-og-address-escapes? [ty : String] [run : String]) : bool
+  (match (irt.program
+    (str_cat.str-cat
+      "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_n : i64 = 7
+       global @oe_m : i64 = 8
+       function @oe_put(p=%0:"
+      ty
+      ") -> unit vars 1 {
+       entry:
+         store_ptr %0, 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_run() -> unit vars 4 {
+       entry:
+         "
+      run
+      "
+         return
+       }"))
+    [(Program globals functions _ _)
+      (let
+        [obj : opt.OptGlobalModRef
+          (opt-test-global-obj-build globals functions false 64)]
+        [quiet (irt.ir-text-symbol "oe_quiet")]
+        (test.assert-true obj.built? "the table is there")
+        (test.assert-true
+          (not (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_b")))
+          "nothing writes the other global")
+        (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_a")))]))
+
+(test
+  global-obj-address-escapes-by-default
+  (for [ty
+    (array "(MutPtr i64)" "(Ptr i64)" "u64" "i64" "OeHold" "(Box i64)" "f64")]
+    (for [address
+      (array
+        "%1 = mov @oe_a : u64"
+        "%1 = gep @oe_a, 8 : u8"
+        "%1 = mov &@oe_a : u64")]
+      (test.assert-true
+        (opt-og-address-escapes?
+          (string.copy ty)
+          (str_cat.str-cat
+            (string.copy address)
+            "\n%0 = call oe_put(%1) : unit"))
+        (string.copy ty))))
+  (for [ty
+    (array
+      "(&mut a (__tl_dyn-array i64))"
+      "(& a (__tl_dyn-array i64))"
+      "(Region a (&mut a (__tl_dyn-array i64)))")]
+    (test.assert-true
+      (not
+        (opt-og-address-escapes?
+          (string.copy ty)
+          "%1 = mov @oe_a : u64\n%0 = call oe_put(%1) : unit"))
+      "a borrow has an owner, or writes nothing"))
+  (for [run
+    (array
+      "%1 = mov @oe_a : u64\n%2 = addr_of %1\n%3 = load %2 : u64"
+      "%1 = mov @oe_a : u64\nstore_ptr %1, %1 : u64"
+      "%1 = mov @oe_a : u64\n%2 = add %1, 8 : u64"
+      "%1 = mov @oe_a : u64\n%2 = call* fn@oe_put(%1) : unit"
+      "%1 = mov @oe_a : u64\n%2 = pack [%1, 1] : (Tuple u64 i64)")]
+    (test.assert-true
+      (opt-og-address-escapes?
+        "(&mut a (__tl_dyn-array i64))"
+        (string.copy run))
+      (string.copy run)))
+  (test.assert-true
+    (not
+      (opt-og-address-escapes?
+        "(&mut a (__tl_dyn-array i64))"
+        "%1 = gep @oe_a, 8 : u8\nstore_ptr %1, 7 : i64\n%2 = load %1 : i64"))
+    "a store through the address and a load are no escape")
+  (for [run
+    (array
+      "%0 = call oe_put(@oe_n) : unit\n%1 = call oe_put(@oe_m) : unit"
+      "%1 = mov @oe_n : i64\n%1 = mov @oe_m : i64\n%0 = call oe_put(%1) : unit"
+      "jump next\nnext:\n%1 = phi [@oe_n, entry], [@oe_m, entry] : i64\n%0 = call oe_put(%1) : unit")]
+    (test.assert-true
+      (not (opt-og-address-escapes? "i64" (string.copy run)))
+      "the values of two scalar globals are no addresses")))
+
 (test
   licm-global-header-hoist-chain-split
   (test.assert-i64-eq

@@ -5,6 +5,8 @@
 # rewrites those loops. The others were picked from the integration tests and
 # benchmarks for many different functions and passes per second of checking.
 # nonneg_global_load.tl raised a false alarm: a pass used a fact it had not reported.
+# The 12901 programs write a global through a raw pointer that a function takes: licm
+# kept the old value.
 # Each was clean in nine orders of this list: the inputs depend on what the process
 # compiled before. Most programs left out repeat stdlib code already covered.
 tests/fixtures/ir-exec/issue_11745.tl
@@ -24,6 +26,10 @@ tests/fixtures/ir-exec/issue_12622.tl
 tests/fixtures/ir-exec/nonneg_global_load.tl
 benchmarks/hashmap_get/bench.tl
 benchmarks/ray_bvh_trace/bench.tl
+tests/addr-taken-matrix/12901-array-int.tl
+tests/addr-taken-matrix/12901-array-mutptr.tl
+tests/addr-taken-matrix/12901-inner-mutptr.tl
+tests/addr-taken-matrix/12901-word-second.tl
 tests/integration/alu_mem_operand_tie.tl
 tests/integration/arena_early_exits.tl
 tests/integration/arg_global_len_eq_pair.tl
