@@ -106,6 +106,7 @@ file provider/typelisp.pkg
 end-file
 file provider/src/lib.tl
 (module greads.src.lib)
+(import stdlib.string)
 
 (defstruct P (x i64) (y i64))
 
@@ -179,6 +180,7 @@ file app/typelisp.pkg
 end-file
 file app/src/main.tl
 (import greads.src.lib as dep)
+(import stdlib.string)
 
 (define (main) : i64
   (let
