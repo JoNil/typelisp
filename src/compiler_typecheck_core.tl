@@ -62237,8 +62237,11 @@
               fields)]
           (tc-bind-enum-variant-aliases-at
             ctx
-            (let
-              [_note : unit
+            (if (and
+              import-unqualified
+              (tc-own-decl? ctx importer-module-id name))
+              env
+              (begin
                 (tc-unqualified-import-note-value!
                   ctx
                   env
@@ -62246,11 +62249,11 @@
                   importer-module-id
                   source-module-id
                   import-unqualified
-                  name)]
-              (tc-bind-alias-id-if-free
-                env
-                (tc-module-name-id-by-id alias-id name)
-                constructor-ty))
+                  name)
+                (tc-bind-alias-id-if-free
+                  env
+                  (tc-module-name-id-by-id alias-id name)
+                  constructor-ty)))
             alias-id
             importer-module-id
             source-module-id
@@ -93810,21 +93813,29 @@
     [(or (Enum enum-id) (EnumArgs enum-id _)) enum-id]
     [_ -1]))
 
-;; A struct constructor that the current module declares, or that a module other
-;; than the root imports unqualified, under the variant's name.
-(define (tc-bare-variant-struct-conflict? [ctx : TcContext] [handle : i64]) : bool
-  (and
-    (csym.compiler-symbols-handle-found? handle)
-    (=
-      (csym.compiler-symbol-handle-kind handle)
-      (csym.compiler-symbol-kind-defstruct))
-    (or
-      (not (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx)))
-      (csym.compiler-symbol-root-module-id?
-        (csym.compiler-symbols-owner-module-id-at-index-or
+;; A struct constructor that the current module declares under the variant's
+;; name, or that a module other than the root imports unqualified without having
+;; a declaration of its own there.
+(define (tc-bare-variant-struct-conflict?
+  [ctx : TcContext]
+  [handle : i64]
+  [name-id : i64]) : bool
+  (let
+    [module-id : i64 (tc-context-module-id ctx)]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-defstruct))
+      (or
+        (csym.compiler-symbols-handle-declared-in?
           (tc-context-symbols ctx)
-          (csym.compiler-symbol-handle-index handle)
-          cbi.compiler-builtin-id-runtime-module)))))
+          handle
+          module-id)
+        (not
+          (or
+            (csym.compiler-symbol-root-module-id? module-id)
+            (tc-own-decl? ctx module-id name-id)))))))
 
 (define (tc-bare-variant-enum-name-id [ctx : TcContext] [handle : i64]) : i64
   (let
@@ -94010,7 +94021,8 @@
               (tc-context-symbols ctx)
               (tc-context-module-id ctx)
               name-id
-              (csym.compiler-symbols-missing-handle))))
+              (csym.compiler-symbols-missing-handle))
+            name-id))
         (if (tc-name-lexically-bound-id? env name-id)
           (Ok name-id)
           (Err
