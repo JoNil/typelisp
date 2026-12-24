@@ -18743,7 +18743,7 @@
     (when
       (< holder 0)
       ;; A library build and `check` don't load the runtime every program links.
-      ;; Until one prelude serves all (C451) or #12654 reserves `stdlib.` names.
+      ;; Goes when #12654 step 2 reserves the `stdlib.` names.
       (set!
         holder
         (cond
