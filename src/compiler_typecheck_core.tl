@@ -107429,8 +107429,8 @@
     [(No) false]))
 
 ;; Whether value `id`, below binding `limit`, is allocated inside the current
-;; explicit `in-arena` (or is a literal or scalar) and holds no value from
-;; outside it.
+;; explicit `in-arena` (or is a literal or scalar, or its type rules out an
+;; allocation, a handle and a function value) and holds no value from outside it.
 (define (tc-arena-store-fresh?
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
