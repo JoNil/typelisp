@@ -61640,6 +61640,13 @@
               [(Ann _ ty-id) (Ok (tc-resolve-type ctx (ast.ty-node-get ty-id)))]
               [_ (Err "typecheck: top-level value requires annotation")])]))]
     [(DefFn decl-meta _ params ret _ _)
+      ;; Every signature is read here first, so no way into the program can
+      ;; skip `spec-own-type-params!` unnoticed.
+      (when
+        (and
+          (tc-comptime-params-present?)
+          (not (spec.spec-params-owned? params)))
+        (return (Err "internal: a template's type parameter was not renamed")))
       (let
         [signature
           (try

@@ -442,8 +442,8 @@
   (slots-address u64)
   (len i64))
 
-;: The comptime bindings of one specialization body: type-valued parameters and
-;: value parameters. A binder shadows its name in both maps.
+;: The comptime bindings of one specialization body: what each parameter means
+;: as a type, and as a value, where a binder can shadow it.
 (defstruct SpecSubst
   (types SpecTypeSubst)
   (values SpecValueSubst))
@@ -3685,9 +3685,9 @@
   [subs : (& subs SpecSubst)]
   [name-id : i64]
   [expr : (& ast.AstExpr)]) : ResultSpecSubExpr
-  (match (spec-type-subst-type (& subs.types) name-id)
-    [(Var name) (Ok name)]
-    [_
+  (match (spec-value-subst-value (& subs.values) name-id)
+    [(Type (Var name)) (Ok name)]
+    [(Type _)
       (Err
         (box
           (spec-diagnostic-at-expr
@@ -3698,7 +3698,8 @@
               (ast.ast-nominal-name-id-display name-id)
               (match expr
                 [(Set _ _) "' cannot be assigned"]
-                [_ "' cannot be used as a runtime value"])))))]))
+                [_ "' cannot be used as a runtime value"])))))]
+    [_ (Ok name-id)]))
 
 (define (spec-value-subst-find [subs : (& subs SpecValueSubst)] [name-id : i64]) : i64
   (for [at (iterator.range 0 subs.len)]
@@ -3748,29 +3749,13 @@
               (+= kept 1))]))
       (spec-value-subst-from-slots (& slots) kept))))
 
-(define (spec-type-subst-remove-name
-  [subs : (& subs SpecTypeSubst)]
-  [name-id : i64]) : SpecTypeSubst
-  (if (< (spec-type-subst-find subs name-id) 0)
-    (deref subs)
-    (let
-      [slots : (__tl_dyn-array SpecTypeBinding)
-        (__tl_make-array SpecTypeBinding subs.len)]
-      [kept : i64 0]
-      (for [at (iterator.range 0 subs.len)]
-        (match (spec-type-subst-at subs at)
-          [(Bind key-id _)
-            (unless
-              (= key-id name-id)
-              (set! (array-ref slots kept) (spec-type-subst-at subs at))
-              (+= kept 1))]))
-      (spec-type-subst-from-slots (& slots) kept))))
-
-;; A binder shadows its name in both maps.
+;; A binder shadows a value of its name, and a type parameter used as one. It
+;; is no type, so `(type T)` under a local `T` still means the parameter.
 (define (spec-subst-remove-name [subs : (& subs SpecSubst)] [name-id : i64]) : SpecSubst
-  (SpecSubst
-    (spec-type-subst-remove-name (& subs.types) name-id)
-    (spec-value-subst-remove-name (& subs.values) name-id)))
+  (let
+    [scope : SpecSubst (deref subs)]
+    (set! scope.values (spec-value-subst-remove-name (& subs.values) name-id))
+    scope))
 
 (define (spec-subst-remove-params
   [subs : (& subs SpecSubst)]
@@ -4429,8 +4414,31 @@
                       (ast.ast-expr-cons rewritten-arg (& rest-runtime)))]
                   [(Err diag) (Err diag)])))]))]))
 
-;; DECL with the type parameters of a template renamed to names that no
-;; declaration can have (#12853), or `(Keep)`.
+;; What the compiler calls parameter NAME: a type parameter has a name that no
+;; declaration can have (#12853).
+(define (spec-param-own-name
+  [name : i64]
+  [ty : (& ast.AstType)]
+  [comptime? : bool]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (cis.intern-structural-session-handle-from-source-names
+        (spec_ci.intern-source-name-session-capture-active-handle))]
+    (if (and
+      comptime?
+      (spec-type-kind? ty)
+      (not (cis.intern-structural-session-fresh-local-id? session name)))
+      (cis.intern-structural-session-type-param-id session name)
+      name)))
+
+(define (spec-params-owned? [params : (& ast.AstParamList)]) : bool
+  (all? [at (iterator.range 0 params.len)]
+    (match (ast.ast-param-list-get params at (ast.ast-param-fallback))
+      [(Param name ty comptime?)
+        (= name (spec-param-own-name name (& ty) comptime?))])))
+
+;; DECL with the type parameters of a template renamed to their own names, or
+;; `(Keep)`.
 (define (spec-own-template-type-params
   [owner : (& owner SpecOwnerContext)]
   [decl : (& ast.AstDecl)]) : SpecMaybeDecl
@@ -4447,25 +4455,19 @@
     [(DefFn decl-meta name params ret body metadata)
       (let
         [types : SpecTypeSubst (spec-type-subst-new)]
+        [values : SpecValueSubst (spec-value-subst-new)]
         [owned : ast.AstParamList (ast.ast-param-list-with-capacity 0)]
-        (for [index (iterator.range 0 params.len)]
-          (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+        (for [at (iterator.range 0 params.len)]
+          (match (ast.ast-param-list-get params at (ast.ast-param-fallback))
             [(Param param ty comptime?)
               (let
-                [own : i64
-                  (if (and
-                    comptime?
-                    (spec-type-kind? (& ty))
-                    (spec_ci.intern-renderable-id? param))
-                    (cis.intern-structural-session-type-param-id
-                      (cis.intern-structural-session-handle-from-source-names
-                        (spec_ci.intern-source-name-session-handle-from-state
-                          (spec-owner-intern-state owner)))
-                      param)
-                    param)]
+                [own : i64 (spec-param-own-name param (& ty) comptime?)]
                 (when
                   (!= own param)
-                  (set! types (spec-type-subst-cons param (Var own) types)))
+                  (set! types (spec-type-subst-cons param (Var own) types))
+                  (set!
+                    values
+                    (spec-value-subst-cons param (Type (Var own)) ty values)))
                 (ast.ast-param-list-push
                   (&mut owned)
                   (ast.ast-param-id own ty comptime?)))]))
@@ -4473,7 +4475,7 @@
         (match (spec-substitute-expr-with-owner
           owner
           (& (spec-owner-expr-get owner body))
-          (& (SpecSubst types (spec-value-subst-new))))
+          (& (SpecSubst types values)))
           [(Ok owned-body)
             (Some
               (ast.ast-decl-def-fn-metadata-id
@@ -4543,7 +4545,11 @@
                     [(Type actual-ty)
                       (Ok
                         runtime
-                        value-subs
+                        (spec-value-subst-cons
+                          name
+                          (Type actual-ty)
+                          ty
+                          value-subs)
                         (spec-type-subst-cons name actual-ty type-subs))]
                     [_
                       (Err
@@ -5272,32 +5278,31 @@
     [p : ast.AstNodePoolContext (spec-owner-pools owner)]
     (match expr-view
       [(Var name)
-        (match (spec-type-subst-lookup (& subs.types) name)
-          [(Some _)
-            (let
-              [own : i64 (try (spec-type-param-expr-name subs name expr))]
-              (Ok (spec-owner-expr-push owner (& (Var own)))))]
-          [(None)
-            (match (spec-value-subst-lookup (& subs.values) name)
-              [(Some _)
-                (let
-                  ;; At its declared type, as the parameter's runtime twin.
-                  [ty : ast.AstType
-                    (spec-substitute-type-with-owner
-                      owner
-                      (spec-value-subst-type (& subs.values) name)
-                      (& subs.types))]
-                  (match (spec-ctfe-value-to-expr-with-owner
+        (let
+          [own : i64 (try (spec-type-param-expr-name subs name expr))]
+          (when
+            (!= own name)
+            (return (Ok (spec-owner-expr-push owner (& (Var own))))))
+          (match (spec-value-subst-lookup (& subs.values) name)
+            [(Some _)
+              (let
+                ;; At its declared type, as the parameter's runtime twin.
+                [ty : ast.AstType
+                  (spec-substitute-type-with-owner
                     owner
-                    (& (spec-value-subst-value (& subs.values) name))
-                    (& ty)
-                    expr)
-                    [(Ok literal)
-                      (Ok (ast.ast-expr-ann-with-pools p literal (& ty)))]
-                    [(Err diag)
-                      (spec-subst-hold-value-failure! (&mut walk.held) diag)
-                      (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]
-              [(None) (Ok (spec-substitute-keep-or-push owner expr-id expr))])])]
+                    (spec-value-subst-type (& subs.values) name)
+                    (& subs.types))]
+                (match (spec-ctfe-value-to-expr-with-owner
+                  owner
+                  (& (spec-value-subst-value (& subs.values) name))
+                  (& ty)
+                  expr)
+                  [(Ok literal)
+                    (Ok (ast.ast-expr-ann-with-pools p literal (& ty)))]
+                  [(Err diag)
+                    (spec-subst-hold-value-failure! (&mut walk.held) diag)
+                    (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]
+            [(None) (Ok (spec-substitute-keep-or-push owner expr-id expr))]))]
       [(Lambda lambda-box)
         (match (& (__tl-box-place lambda-box))
           [(Lambda params ret body-box)
@@ -5419,21 +5424,20 @@
       [(Set name value-box)
         (let
           [own : i64 (try (spec-type-param-expr-name subs name expr))]
-          (match (spec-value-subst-lookup (& subs.values) name)
-            [(Some _)
-              (spec-subst-hold-value-failure!
-                (&mut walk.held)
-                (box
-                  (spec-diagnostic-at-expr
-                    (RuntimeSubstitution)
-                    expr
-                    (str_cat.str-cat
-                      "cannot assign to comptime parameter '"
-                      (spec_ci.intern-compat-state-str
-                        (spec-owner-intern-state owner)
-                        name)
-                      "'"))))]
-            [(None) unit])
+          (when
+            (and
+              (= own name)
+              (>= (spec-value-subst-find (& subs.values) name) 0))
+            (spec-subst-hold-value-failure!
+              (&mut walk.held)
+              (box
+                (spec-diagnostic-at-expr
+                  (RuntimeSubstitution)
+                  expr
+                  (str_cat.str-cat
+                    "cannot assign to comptime parameter '"
+                    (ast.ast-nominal-name-id-display name)
+                    "'")))))
           (let
             [rewritten : i64
               (try (spec-substitute-walk-with-owner owner subs walk value-box))]
