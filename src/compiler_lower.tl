@@ -3314,6 +3314,7 @@
 
 (define (lower-clear-macro-expanded-source-caches-into-pools!
   [job-state : tc_core.TcJobState]
+  [source-names : ci.InternSourceNameSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]) : unit
   (let
     [base-arena : arena.Arena
@@ -3323,7 +3324,8 @@
       base-arena
       (load.compiler-load-dotted-path-cache-reset!)
       (tc_core.compiler-typecheck-clear-macro-expanded-source-caches-for-job!
-        job-state))))
+        job-state
+        source-names))))
 
 (define (lower-name-env-copy-active [names : (& LowerNameEnv)]) : LowerNameEnv
   (match names
@@ -82591,6 +82593,7 @@
               checked-detach?
               (lower-clear-macro-expanded-source-caches-into-pools!
                 driver.job-state
+                driver.source-names
                 driver.pools)
               (load.compiler-load-session-state-program-cache-clear!
                 driver.load-state)
@@ -82677,6 +82680,7 @@
                             checked-detach?
                             (lower-clear-macro-expanded-source-caches-into-pools!
                               driver.job-state
+                              driver.source-names
                               post-macro.pools)
                             (lower-checked-dest-pools-commit!
                               driver.lower-state

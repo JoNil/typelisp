@@ -177,6 +177,10 @@
     (ci.intern-compat-state-install! intern-state)
     (match generated-result
       [(Ok generated generated-paths)
+        ;; Expansion starts from the generated program alone, as in `build`.
+        (tc_core.compiler-typecheck-clear-macro-expanded-source-caches-for-job!
+          job-state
+          (ci.intern-source-name-session-handle-from-state intern-state))
         (let
           [expanded : tc_core.ResultMacroExpand
             (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state

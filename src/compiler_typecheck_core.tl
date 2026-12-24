@@ -159773,12 +159773,16 @@
   (tc-macro-walk-set! macro-state ctfe-needs-metadata true))
 
 (define (compiler-typecheck-clear-macro-expanded-source-caches-for-job!
-  [job-state : TcJobState]) : unit
+  [job-state : TcJobState]
+  [source-names : ci.InternSourceNameSessionHandle]) : unit
   (let
     [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
     ;; Surface summaries are about to be destroyed, but lazy macro bodies may
     ;; still need their definition-site import aliases. Distill those aliases
-    ;; into the id-only stub table while the summary strings are alive.
+    ;; into the id-only stub table while the summary strings are alive. A reused
+    ;; job is still bound to its last program's names; stubs stamped with those
+    ;; would be dropped once expansion binds SOURCE-NAMES.
+    (tc-macro-state-bind-source-names! macro-state source-names)
     (tc-lazy-import-surface-stubs-record-for-job! job-state)
     (tc-unbound-suggestion-snapshot-reset!)
     (tc-reset-shared-macro-and-job-caches! job-state macro-state)
