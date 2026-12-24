@@ -151894,12 +151894,12 @@
 ;; --- Reference holding of nominal declarations, memoized per job (#8449) ---
 ;;
 ;; Whether a struct or enum declaration holds a reference is a property of its
-;; fields and payloads as the asking context resolves them, and the selected
-;; walk asks it of every type it classifies, call signature it admits and
-;; constructor it checks. Each answer is kept in a direct-mapped table in the
-;; job's resolution cache. An entry is keyed by the declaration's name, kind
-;; and `mut?`, and by every word of the resolving context that is not the job
-;; itself (shared state, module, type module and program). The table belongs
+;; fields and payloads as its own module resolves them, whichever module asks
+;; (#12882), and the selected walk asks it of every type it classifies, call
+;; signature it admits and constructor it checks. Each answer is kept in a
+;; direct-mapped table in the job's resolution cache. An entry is keyed by the
+;; declaration's resolved name (which tells modules apart), kind and `mut?`, and
+;; by the shared state and program of the context. The table belongs
 ;; to one stamp of everything resolution and declaration lookup read: the
 ;; type-name resolution generation (declarations, import aliases, module rows
 ;; and lazy import stubs; `tc-top-env-resolution-inputs-changed!`), the
@@ -151918,22 +151918,15 @@
 (define tc-selected-holds-memo-header : i64
   12)
 (define tc-selected-holds-memo-stride : i64
-  10)
+  6)
 
 ;; The job's memo, rebound to the current stamp: the address of its header,
 ;; whose word 0 is the live generation (entries follow the header).
 ;; The entry offset (in words, from the header) of a declaration's slot.
-(define (tc-selected-holds-memo-entry
-  [ctx : TcContext]
-  [name : i64]
-  [flags : i64]) : i64
+(define (tc-selected-holds-memo-entry [name : i64] [flags : i64]) : i64
   (let
     [mixed : i64
-      (bit-xor
-        (bit-xor (* name 2654435761) (shr name 29))
-        (bit-xor
-          (* (+ ctx.module-id (* flags 7919)) 40503)
-          (* ctx.type-module-id 9973)))]
+      (bit-xor (bit-xor (* name 2654435761) (shr name 29)) (* flags 320742957))]
     (+
       tc-selected-holds-memo-header
       (*
@@ -151956,19 +151949,15 @@
       (unsafe
         (ptr-offset
           (int->ptr (cast memo : u64) : (MutPtr i64))
-          (tc-selected-holds-memo-entry ctx name flags)))]
+          (tc-selected-holds-memo-entry name flags)))]
     (unsafe
       (ptr-write! entry (ptr-read header))
       (ptr-write! (ptr-offset entry 1) name)
       (ptr-write! (ptr-offset entry 2) flags)
       (ptr-write! (ptr-offset entry 3) (cast ctx.shared : i64))
-      (ptr-write! (ptr-offset entry 4) ctx.module-id)
-      (ptr-write! (ptr-offset entry 5) ctx.type-module-id)
-      (ptr-write! (ptr-offset entry 6) (cast ctx.module-data : i64))
-      (ptr-write! (ptr-offset entry 7) ctx.module-len)
-      (ptr-write! (ptr-offset entry 8) (cast ctx.program-decls : i64))
+      (ptr-write! (ptr-offset entry 4) (cast ctx.program-decls : i64))
       (ptr-write!
-        (ptr-offset entry 9)
+        (ptr-offset entry 5)
         (if found
           1
           0)))))
@@ -152206,29 +152195,24 @@
                 (int->ptr (cast memo : u64) : (Ptr i64)))]
             [entry : (Ptr i64)
               (unsafe
-                (ptr-offset
-                  header
-                  (tc-selected-holds-memo-entry ctx name flags)))]
+                (ptr-offset header (tc-selected-holds-memo-entry name flags)))]
             (unsafe
               (if (and
                 (= (ptr-read entry) (ptr-read header))
                 (= (ptr-read (ptr-offset entry 1)) name)
                 (= (ptr-read (ptr-offset entry 2)) flags)
                 (= (ptr-read (ptr-offset entry 3)) (cast ctx.shared : i64))
-                (= (ptr-read (ptr-offset entry 4)) ctx.module-id)
-                (= (ptr-read (ptr-offset entry 5)) ctx.type-module-id)
-                (= (ptr-read (ptr-offset entry 6)) (cast ctx.module-data : i64))
-                (= (ptr-read (ptr-offset entry 7)) ctx.module-len)
                 (=
-                  (ptr-read (ptr-offset entry 8))
+                  (ptr-read (ptr-offset entry 4))
                   (cast ctx.program-decls : i64)))
-                (ptr-read (ptr-offset entry 9))
+                (ptr-read (ptr-offset entry 5))
                 -1)))]
         (if (>= known 0)
           (= known 1)
           (let
             [outer-low : i64 walk.low]
             [first : i64 walk.entered]
+            [field-ctx : TcContext (tc-nominal-field-context ctx name)]
             (tc-selected-holds-walk-reserve! walk)
             (set! (array-ref walk.stack depth) name)
             (set! walk.depth (+ depth 1))
@@ -152262,7 +152246,7 @@
                                       (set!
                                         found
                                         (tc-selected-types-hold-reference?
-                                          ctx
+                                          field-ctx
                                           walk
                                           (ast.ty-node-list-intern
                                             (& payload.slots)
@@ -152287,7 +152271,7 @@
                                       (set!
                                         found
                                         (tc-selected-holds-reference-in?
-                                          ctx
+                                          field-ctx
                                           walk
                                           (& field-ty)))])
                                   (set! index (+ index 1))))

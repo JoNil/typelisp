@@ -1,0 +1,371 @@
+do none
+target -
+opt -
+
+# Whether a struct or enum holds a reference is asked of its own module, not of
+# the one that uses it (#12882). Each unsafe program writes a payload while its
+# contents are borrowed; the payload is refused only because a part of it holds
+# a reference, and that part's type is out of reach of the asking module.
+case imported-types-hold-references
+file far.tl
+(defstruct T
+  (:lifetimes p)
+  (r (& p i64)))
+
+(defstruct Plain
+  (:lifetimes p)
+  (n i64))
+end-file
+file lib.tl
+(import far)
+
+(defstruct S
+  (n (Box i64))
+  (x i64))
+
+(defenum V
+  (A S)
+  (B i64 i64))
+
+(defstruct Part
+  (:lifetimes p)
+  (r (& p i64)))
+
+(defenum Choice
+  (:lifetimes p)
+  (Some (& p i64))
+  (None))
+
+;; The name of a type it holds, of another module.
+(defstruct T
+  (:lifetimes p)
+  (n i64)
+  (t (far.T p)))
+
+(defenum List
+  (:lifetimes p)
+  (Cons (Box (List p)) (Part p))
+  (End))
+
+(defenum Numbers
+  (:lifetimes p)
+  (Cons i64 (Box (Numbers p)))
+  (End))
+
+(defstruct KFar
+  (:lifetimes p)
+  (t (T p))
+  (v V))
+
+(defenum OfFar
+  (:lifetimes p)
+  (Y (KFar p)))
+
+(defstruct KStruct
+  (:lifetimes p)
+  (t (Part p))
+  (v V))
+
+(defenum InStruct
+  (:lifetimes p)
+  (Y (KStruct p)))
+
+(defstruct KEnum
+  (:lifetimes p)
+  (t (Choice p))
+  (v V))
+
+(defenum InEnum
+  (:lifetimes p)
+  (Y (KEnum p)))
+
+(defstruct KList
+  (:lifetimes p)
+  (t (List p))
+  (v V))
+
+(defenum InList
+  (:lifetimes p)
+  (Y (KList p)))
+
+(defstruct KPlain
+  (:lifetimes p)
+  (t (far.Plain p))
+  (l (Numbers p))
+  (v V))
+
+(defenum InPlain
+  (:lifetimes p)
+  (Y (KPlain p)))
+
+(defstruct Text
+  (:lifetimes a)
+  (r (& a str)))
+
+(defstruct Held
+  (t (Text program)))
+
+(define (text) : (Text program)
+  (Text "x"))
+
+(defstruct Cell
+  (:lifetimes a)
+  (r (&mut a (& a i64))))
+
+(defstruct Cells
+  (:lifetimes a)
+  (t (Cell a)))
+
+(define (put [w : (Cells a)] [v : (& a i64)]) : i64
+  (let
+    [t w.t]
+    (set! (deref t.r) v)
+    1))
+end-file
+file producer.tl
+(import far)
+(import lib)
+
+(define (main) : i64
+  0)
+end-file
+file struct_reject.tl
+(import stdlib.arena)
+(import lib)
+
+(define (go [_o : (& (arena.Arena p))] [a : (in p (lib.InStruct p))]) : i64
+  (match a
+    [(Y k)
+      (match (& k.v)
+        [(A s)
+          (begin
+            (match a
+              [(Y m) (set! m.v (lib.V.B 1234567 1))])
+            (deref s.n))]
+        [_ 90])]))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [i (in-arena (& o) (box (cast 1 : i64)))]
+    (go
+      (& o)
+      (in-arena
+        (& o)
+        (lib.InStruct.Y (lib.KStruct (lib.Part (& (deref i))) (lib.V.A (lib.S (box 7) 1))))))))
+end-file
+file enum_reject.tl
+(import stdlib.arena)
+(import lib)
+
+(define (go [_o : (& (arena.Arena p))] [a : (in p (lib.InEnum p))]) : i64
+  (match a
+    [(Y k)
+      (match (& k.v)
+        [(A s)
+          (begin
+            (match a
+              [(Y m) (set! m.v (lib.V.B 1234567 1))])
+            (deref s.n))]
+        [_ 90])]))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [i (in-arena (& o) (box (cast 1 : i64)))]
+    (go
+      (& o)
+      (in-arena
+        (& o)
+        (lib.InEnum.Y (lib.KEnum (lib.Choice.Some (& (deref i))) (lib.V.A (lib.S (box 7) 1))))))))
+end-file
+file third_reject.tl
+(import stdlib.arena)
+(import far)
+(import lib)
+
+(define (go [_o : (& (arena.Arena p))] [a : (in p (lib.OfFar p))]) : i64
+  (match a
+    [(Y k)
+      (match (& k.v)
+        [(A s)
+          (begin
+            (match a
+              [(Y m) (set! m.v (lib.V.B 1234567 1))])
+            (deref s.n))]
+        [_ 90])]))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [i (in-arena (& o) (box (cast 1 : i64)))]
+    (go
+      (& o)
+      (in-arena
+        (& o)
+        (lib.OfFar.Y (lib.KFar (lib.T 1 (far.T (& (deref i)))) (lib.V.A (lib.S (box 7) 1))))))))
+end-file
+file list_reject.tl
+(import stdlib.arena)
+(import lib)
+
+(define (go [_o : (& (arena.Arena p))] [a : (in p (lib.InList p))]) : i64
+  (match a
+    [(Y k)
+      (match (& k.v)
+        [(A s)
+          (begin
+            (match a
+              [(Y m) (set! m.v (lib.V.B 1234567 1))])
+            (deref s.n))]
+        [_ 90])]))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [i (in-arena (& o) (box (cast 1 : i64)))]
+    (go
+      (& o)
+      (in-arena
+        (& o)
+        (lib.InList.Y (lib.KList (lib.List.Cons (box lib.List.End) (lib.Part (& (deref i)))) (lib.V.A (lib.S (box 7) 1))))))))
+end-file
+file tag.tl
+(import stdlib.comptime)
+(import stdlib.string)
+
+(defmacro (tag [e : Expr]) : i64
+  (comptime.expr-int (string.string-length (type-key (comptime.expr-type e)))))
+end-file
+file undeclared_reject.tl
+(import lib)
+(import tag)
+
+(define (main) : i64
+  (tag.tag (lib.Held (lib.text))))
+end-file
+file nested_mut_reject.tl
+(import lib)
+
+(define (store [c : (&mut a (& a i64))] [v : (& a i64)]) : i64
+  (lib.put (lib.Cells (lib.Cell c)) v))
+
+(define (main) : i64
+  0)
+end-file
+file ok.tl
+(import stdlib.arena)
+(import far)
+(import lib)
+
+;; Read under a borrow: 7 + 4.
+(define (reads [_o : (& (arena.Arena p))] [a : (in p (lib.OfFar p))]) : i64
+  (match a
+    [(Y k)
+      (match (& k.v)
+        [(A s) (+ (deref s.n) (deref k.t.t.r))]
+        [_ 90])]))
+
+;; Nothing here holds a reference, so a payload may be written: 31.
+(define (writes [_o : (& (arena.Arena p))] [a : (in p (lib.InPlain p))]) : i64
+  (begin
+    (match a
+      [(Y m) (set! m.v (lib.V.B 31 1))])
+    (match a
+      [(Y k)
+        (match (& k.v)
+          [(B n _) n]
+          [_ 90])])))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [i (in-arena (& o) (box (cast 4 : i64)))]
+    (+
+      (reads
+        (& o)
+        (in-arena
+          (& o)
+          (lib.OfFar.Y
+            (lib.KFar
+              (lib.T 1 (far.T (& (deref i))))
+              (lib.V.A (lib.S (box 7) 1))))))
+      (writes
+        (& o)
+        (in-arena
+          (& o)
+          (lib.InPlain.Y
+            (lib.KPlain
+              (far.Plain 1)
+              (lib.Numbers.Cons 1 (box lib.Numbers.End))
+              (lib.V.A (lib.S (box 7) 1)))))))))
+end-file
+cwd {{dir}}
+step emit-tli
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o lib.tli
+exit 0
+stderr empty
+step source-struct-reject
+run compile struct_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o struct_reject-source.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step source-enum-reject
+run compile enum_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o enum_reject-source.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step source-third-reject
+run compile third_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o third_reject-source.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step source-list-reject
+run compile list_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o list_reject-source.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step source-undeclared-reject
+run compile undeclared_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o undeclared_reject-source.s
+exit nonzero
+stderr contains error[E0210]: typecheck: `lib/Held` holds a reference but declares no lifetimes
+step source-nested-mut-reject
+run compile nested_mut_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o nested_mut_reject-source.s
+exit nonzero
+stderr contains error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+step source-ok
+run compile ok.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o ok-source.s
+exit 0
+stderr empty
+step build-ok
+run build ok.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/ok{{exe}}"
+exit 0
+step run-ok
+exec "{{dir}}/ok{{exe}}"
+exit 42
+step hide-library-source
+sh mv "{{dir}}/lib.tl" "{{dir}}/lib.saved.tl" && mv "{{dir}}/far.tl" "{{dir}}/far.saved.tl"
+step tli-struct-reject
+run compile struct_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o struct_reject-tli.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step tli-enum-reject
+run compile enum_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o enum_reject-tli.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step tli-third-reject
+run compile third_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o third_reject-tli.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step tli-list-reject
+run compile list_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o list_reject-tli.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow `m.v` behind a shared reference
+step tli-undeclared-reject
+run compile undeclared_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o undeclared_reject-tli.s
+exit nonzero
+stderr contains error[E0210]: typecheck: `lib/Held` holds a reference but declares no lifetimes
+step tli-nested-mut-reject
+run compile nested_mut_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o nested_mut_reject-tli.s
+exit nonzero
+stderr contains error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+step tli-ok
+run compile ok.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli lib.tli -o ok-tli.s
+exit 0
+stderr empty
