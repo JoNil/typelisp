@@ -2784,7 +2784,7 @@
           [(Phi _ inputs _)
             ;; An inner loop's phi is taken at its type range.
             (when (opt-range-block-is-loop-header? cfg bid) (return unit))
-            (opt-range-need-phi-inputs! st cfg bid (& inputs) 1)]
+            (opt-range-need-phi-inputs! st cfg bid inputs 1)]
           ;; Nothing else gets into `st.need`: it evaluates to top.
           [_ unit])])
     (when
@@ -2818,12 +2818,7 @@
   (for [pi (iterator.range 0 phi-cnt)]
     (match (ir.compiler-ir-instr-seq-borrow instrs pi)
       [(Phi _ inputs _)
-        (opt-range-need-phi-inputs!
-          st
-          cfg
-          hid
-          (& inputs)
-          opt-range-back-chain-fuel)]
+        (opt-range-need-phi-inputs! st cfg hid inputs opt-range-back-chain-fuel)]
       [_ unit]))
   (let
     [next : i64 0]
