@@ -411,8 +411,6 @@
   (ex-id-to-idx i64_map.Map)
   (fn-skip (__tl_dyn-array bool))
   (gl-literal (__tl_dyn-array bool))
-  ;; The global's cell is its inline aggregate.
-  (gl-inline (__tl_dyn-array bool))
   (fn-link-syms (__tl_dyn-array String))
   (gl-link-syms (__tl_dyn-array String)))
 
@@ -525,30 +523,6 @@
                         (intern.intern-compat-state-str interns link-id)))])]
               [(LookupMissing) (ir.compiler-ir-symbol-text sym-id)])])])))
 
-;; A consumer sees this library's cells through word-storage externs, so a
-;; read of an inline cell travels as its address (the same value it has here).
-;; A literal global travels with its storage as a compact global, so its reads
-;; stay reads: one address operand would count as an escape and cost the whole
-;; consumer its facts about globals.
-(define (tli-ir-enc-inline-cell?
-  [tables : (& TliIrEncodeTables)]
-  [whole-externs : (& ir.CompilerIrExternSeq)]
-  [sym-id : i64]) : bool
-  (let
-    [sid : i64 (ir.compiler-ir-symbol-id sym-id)]
-    (match (i64_map.get (& tables.gl-id-to-idx) sid)
-      [(LookupFound gidx)
-        (and
-          (array-ref tables.gl-inline gidx)
-          (not (array-ref tables.gl-literal gidx)))]
-      [(LookupMissing)
-        (match (i64_map.get (& tables.ex-id-to-idx) sid)
-          [(LookupFound eidx)
-            (match (ir.compiler-ir-extern-seq-borrow whole-externs eidx)
-              [(ir.CompilerIrExtern.Extern _ _ _ _ _ _ _ _ _ _ storage _)
-                (> (ir.compiler-ir-global-storage-inline-size (& storage)) 0)])]
-          [(LookupMissing) false])])))
-
 (define (tli-ir-enc-value!
   [tables : (& TliIrEncodeTables)]
   [interns : (& intern.InternCompatState)]
@@ -557,12 +531,6 @@
   [value : (& ir.CompilerIrValue)]) : tli.TliCompactValue
   (match value
     [(ir.CompilerIrValue.Var v) (tli.TliCompactValue.Var v)]
-    [(ir.CompilerIrValue.Global g)
-      (if (tli-ir-enc-inline-cell? tables whole-externs g)
-        (tli.TliCompactValue.GlobalAddr
-          (tli-ir-enc-global-symbol! tables interns st whole-externs g))
-        (tli.TliCompactValue.Global
-          (tli-ir-enc-global-symbol! tables interns st whole-externs g)))]
     [(ir.CompilerIrValue.GlobalAddr g)
       (tli.TliCompactValue.GlobalAddr
         (tli-ir-enc-global-symbol! tables interns st whole-externs g))]
@@ -583,13 +551,7 @@
     [(ir.CompilerIrValue.Bytes s)
       (tli.TliCompactValue.Bytes
         (tli-compact-bytes-from-string (& (ir.compiler-ir-payload-text s))))]
-    [(ir.CompilerIrValue.Unit) (tli.TliCompactValue.Unit)]
-    [(ir.CompilerIrValue.StaticArray s)
-      (tli.TliCompactValue.StaticArray
-        (tli-compact-bytes-from-string (& (ir.compiler-ir-payload-text s))))]
-    [(ir.CompilerIrValue.RuntimeGlobal _)
-      (set! st.ok? false)
-      (tli.TliCompactValue.Unit)]))
+    [(ir.CompilerIrValue.Unit) (tli.TliCompactValue.Unit)]))
 
 (define (tli-ir-enc-call-args!
   [tables : (& TliIrEncodeTables)]
@@ -1196,7 +1158,6 @@
     [fn-skip-copy : (__tl_dyn-array bool) (__tl_make-array bool fn-count)]
     [fn-links-copy : (__tl_dyn-array String) (__tl_make-array String fn-count)]
     [gl-lit-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
-    [gl-inline-copy : (__tl_dyn-array bool) (__tl_make-array bool gl-count)]
     [gl-links-copy : (__tl_dyn-array String) (__tl_make-array String gl-count)]
     [out-globals : global_vec.Vec (global_vec.new)]
     (for [i (iterator.range 0 fn-count)]
@@ -1234,25 +1195,27 @@
         (array-ref gl-links-copy i)
         (string.copy (& (array-ref (deref gl-link-syms) i))))
       (match (ir.compiler-ir-global-seq-borrow whole-globals i)
-        [(ir.CompilerIrGlobal.Global gl-name gl-ty gl-init gl-storage)
+        [(ir.CompilerIrGlobal.Global gl-name gl-ty gl-init _)
           (let
             [gid : i64 (ir.compiler-ir-symbol-id gl-name)]
             [written? : bool
               (i64_map.contains? (& lib-summaries.written-globals) gid)]
-            (set!
-              (array-ref gl-inline-copy i)
-              (> (ir.compiler-ir-global-storage-inline-size (& gl-storage)) 0))
             (i64_map.insert-ref! (&mut gl-id-to-idx) gid i)
             (when
               (not written?)
               (let
                 [lit-ok? : bool
                   (match gl-init
-                    [(or (ir.CompilerIrValue.I64 _) (ir.CompilerIrValue.F64 _)
-                         (ir.CompilerIrValue.Bool _) (ir.CompilerIrValue.Char _)
-                         (ir.CompilerIrValue.String _)
-                         (ir.CompilerIrValue.Bytes _) (ir.CompilerIrValue.Unit)
-                         (ir.CompilerIrValue.StaticArray _))
+                    [(or (StaticArray _)
+                         (Const
+                           (or
+                             (I64 _)
+                             (F64 _)
+                             (Bool _)
+                             (Char _)
+                             (String _)
+                             (Bytes _)
+                             (Unit))))
                       true]
                     [_ false])]
                 (when
@@ -1261,27 +1224,27 @@
                   (let
                     [gsym : String
                       (string.copy (& (array-ref gl-links-copy i)))]
-                    [gval : tli.TliCompactValue
+                    [gval : tli.TliCompactGlobalInit
                       (match gl-init
-                        [(ir.CompilerIrValue.I64 n) (tli.TliCompactValue.I64 n)]
-                        [(ir.CompilerIrValue.F64 bits)
-                          (tli.TliCompactValue.F64Bits (cast bits : i64))]
-                        [(ir.CompilerIrValue.Bool b)
-                          (tli.TliCompactValue.Bool b)]
-                        [(ir.CompilerIrValue.Char c)
-                          (tli.TliCompactValue.Char (cast c : i64))]
-                        [(ir.CompilerIrValue.String s)
-                          (tli.TliCompactValue.String
-                            (string.copy (& (ir.compiler-ir-payload-text s))))]
-                        [(ir.CompilerIrValue.Bytes s)
-                          (tli.TliCompactValue.Bytes
+                        [(StaticArray s)
+                          (StaticArray
                             (tli-compact-bytes-from-string
                               (& (ir.compiler-ir-payload-text s))))]
-                        [(ir.CompilerIrValue.StaticArray s)
-                          (tli.TliCompactValue.StaticArray
-                            (tli-compact-bytes-from-string
-                              (& (ir.compiler-ir-payload-text s))))]
-                        [_ (tli.TliCompactValue.Unit)])]
+                        [(Const (I64 n)) (Const (I64 n))]
+                        [(Const (F64 bits)) (Const (F64Bits (cast bits : i64)))]
+                        [(Const (Bool b)) (Const (Bool b))]
+                        [(Const (Char c)) (Const (Char (cast c : i64)))]
+                        [(Const (String s))
+                          (Const
+                            (String
+                              (string.copy (& (ir.compiler-ir-payload-text s)))))]
+                        [(Const (Bytes s))
+                          (Const
+                            (Bytes
+                              (tli-compact-bytes-from-string
+                                (& (ir.compiler-ir-payload-text s)))))]
+                        ;; `lit-ok?` admits only one more: a zero-filled cell.
+                        [_ (Const (Unit))])]
                     (global_vec.push-ref!
                       (&mut out-globals)
                       (tli.TliCompactGlobal
@@ -1299,7 +1262,6 @@
           ex-id-to-idx
           fn-skip-copy
           gl-lit-copy
-          gl-inline-copy
           fn-links-copy
           gl-links-copy)]
       [existing-count : i64 (array-length bundle.compact-bodies)]
@@ -1343,13 +1305,13 @@
               unit)]))
       (set! (array-ref edge-starts fn-count) (i64_vec.len (& edge-targets)))
       ;; Seed the prebuilt stdlib's NO_MODULE_INITS analysis with every
-      ;; RuntimeGlobal. Source globals schedule their own startup calls
+      ;; `Runtime` global. Source globals schedule their own startup calls
       ;; regardless of whether a function reads their values.
       (for [gi (iterator.range 0 gl-count)]
         (match (ir.compiler-ir-global-seq-borrow whole-globals gi)
           [(ir.CompilerIrGlobal.Global gl-name _ gl-init _)
             (match gl-init
-              [(ir.CompilerIrValue.RuntimeGlobal _)
+              [(ir.CompilerIrGlobalInit.Runtime _)
                 (i64_map.insert-ref!
                   (&mut needs-init-syms)
                   (ir.compiler-ir-symbol-id gl-name)
@@ -1370,9 +1332,7 @@
                   (unless
                     (i64_map.contains? (& needs-init-syms) gsid)
                     (match gl-init
-                      [(or (ir.CompilerIrValue.Function sym)
-                           (ir.CompilerIrValue.Global sym)
-                           (ir.CompilerIrValue.GlobalAddr sym))
+                      [(Const (or (Function sym) (GlobalAddr sym)))
                         (when
                           (i64_map.contains?
                             (& needs-init-syms)
@@ -1617,8 +1577,6 @@
 (define (tli-clone-compact-value [v : (& tli.TliCompactValue)]) : tli.TliCompactValue
   (match v
     [(tli.TliCompactValue.Var id) (tli.TliCompactValue.Var id)]
-    [(tli.TliCompactValue.Global s)
-      (tli.TliCompactValue.Global (string.copy s))]
     [(tli.TliCompactValue.GlobalAddr s)
       (tli.TliCompactValue.GlobalAddr (string.copy s))]
     [(tli.TliCompactValue.Function s)
@@ -1633,16 +1591,19 @@
       (tli.TliCompactValue.StrDesc (string.copy s))]
     [(tli.TliCompactValue.Bytes b)
       (tli.TliCompactValue.Bytes (tli-clone-u8-array b))]
-    [(tli.TliCompactValue.Unit) (tli.TliCompactValue.Unit)]
-    [(tli.TliCompactValue.StaticArray b)
-      (tli.TliCompactValue.StaticArray (tli-clone-u8-array b))]))
+    [(tli.TliCompactValue.Unit) (tli.TliCompactValue.Unit)]))
+
+(define (tli-clone-compact-global-init [init : (& tli.TliCompactGlobalInit)]) : tli.TliCompactGlobalInit
+  (match init
+    [(Const value) (Const (tli-clone-compact-value value))]
+    [(StaticArray bytes) (StaticArray (tli-clone-u8-array bytes))]))
 
 (define (tli-clone-compact-global [g : (& tli.TliCompactGlobal)]) : tli.TliCompactGlobal
   (tli.TliCompactGlobal
     (string.copy (& g.symbol))
     (tli.tli-clone-type (& g.ty))
     g.flags
-    (tli-clone-compact-value (& g.init))))
+    (tli-clone-compact-global-init (& g.init))))
 
 (define (tli-clone-compact-call-args [args : (& tli.TliCompactCallArgs)]) : tli.TliCompactCallArgs
   (let
@@ -1935,8 +1896,6 @@
 (define (tli-compact-dec-value [v : (& tli.TliCompactValue)]) : ir.CompilerIrValue
   (match v
     [(tli.TliCompactValue.Var id) (ir.CompilerIrValue.Var id)]
-    [(tli.TliCompactValue.Global s)
-      (ir.CompilerIrValue.Global (tli-compact-dec-symbol s))]
     [(tli.TliCompactValue.GlobalAddr s)
       (ir.CompilerIrValue.GlobalAddr (tli-compact-dec-symbol s))]
     [(tli.TliCompactValue.Function s)
@@ -1953,10 +1912,7 @@
     [(tli.TliCompactValue.Bytes raw)
       (ir.CompilerIrValue.Bytes
         (ir.compiler-ir-payload (& (tli-compact-string-from-bytes raw))))]
-    [(tli.TliCompactValue.Unit) (ir.CompilerIrValue.Unit)]
-    [(tli.TliCompactValue.StaticArray raw)
-      (ir.CompilerIrValue.StaticArray
-        (ir.compiler-ir-payload (& (tli-compact-string-from-bytes raw))))]))
+    [(tli.TliCompactValue.Unit) (ir.CompilerIrValue.Unit)]))
 
 (define (tli-compact-dec-call-args [args : (& tli.TliCompactCallArgs)]) : ir.CompilerIrCallArgs
   (let
@@ -2331,12 +2287,17 @@
   ;; its cell, which the backend aligns to at least 8, more than any element that
   ;; static data can hold; every other literal is one word.
   (let
-    [value : ir.CompilerIrValue (tli-compact-dec-value (& g.init))]
-    [size : i64 (ir.compiler-ir-static-value-size (& value))]
+    [init : ir.CompilerIrGlobalInit
+      (match (& g.init)
+        [(Const value) (Const (tli-compact-dec-value value))]
+        [(StaticArray raw)
+          (StaticArray
+            (ir.compiler-ir-payload (& (tli-compact-string-from-bytes raw))))])]
+    [size : i64 (ir.compiler-ir-static-init-size (& init))]
     (ir.CompilerIrGlobal.Global
       (tli-compact-dec-symbol (& g.symbol))
       (tli-compact-type-to-ast pools (& g.ty))
-      value
+      init
       (if (> size 0)
         (ir.CompilerIrGlobalStorage.Inline size 8)
         (ir.CompilerIrGlobalStorage.Word)))))
@@ -2378,7 +2339,7 @@
           (i64_map.contains? fn-seen sid)
           (i64_map.insert-ref! fn-seen sid 1)
           (i64_vec.push-ref! fn-syms sid)))]
-    [(or (ir.CompilerIrValue.Global sym) (ir.CompilerIrValue.GlobalAddr sym))
+    [(ir.CompilerIrValue.GlobalAddr sym)
       (str_map.insert-ref! gl-syms (ir.compiler-ir-symbol-text sym) 1)]
     [_ unit]))
 
@@ -2415,7 +2376,7 @@
   [v : (& tli.TliCompactValue)]
   [gl-syms : (&mut str_map.Map)]) : unit
   (match v
-    [(or (tli.TliCompactValue.Global s) (tli.TliCompactValue.GlobalAddr s))
+    [(tli.TliCompactValue.GlobalAddr s)
       (str_map.insert-ref! gl-syms (string.copy s) 1)]
     [_ unit]))
 
@@ -2501,8 +2462,7 @@
   [syms : (&mut i64_map.Map)]
   [out : (&mut i64_vec.Vec)]) : unit
   (match v
-    [(or (ir.CompilerIrValue.Function sym) (ir.CompilerIrValue.Global sym)
-         (ir.CompilerIrValue.GlobalAddr sym))
+    [(or (ir.CompilerIrValue.Function sym) (ir.CompilerIrValue.GlobalAddr sym))
       (tli-compact-scan-ir-all-syms-add!
         (ir.compiler-ir-symbol-id sym)
         syms
@@ -2570,7 +2530,15 @@
     (for [gi (iterator.range 0 globals.len)]
       (match (ir.compiler-ir-global-seq-borrow globals gi)
         [(ir.CompilerIrGlobal.Global _ _ ginit _)
-          (tli-compact-scan-ir-all-syms-value! ginit (&mut syms) (&mut unused))]))
+          (match ginit
+            [(Const value)
+              (tli-compact-scan-ir-all-syms-value!
+                (& value)
+                (&mut syms)
+                (&mut unused))]
+            ;; An initializer function belongs to the global's own program, and
+            ;; static data names only string literals.
+            [(or (Runtime _) (StaticArray _)) unit])]))
     syms))
 
 ;; Owning bundle of hydrated summary row `slot`, or `-1` when the row's bundle
@@ -3262,11 +3230,14 @@
                       (&mut defined-gls)
                       (ir.compiler-ir-symbol-id gname)
                       1)
-                    (tli-compact-scan-ir-value!
-                      ginit
-                      (&mut init-fn-syms)
-                      (&mut init-fn-seen)
-                      (&mut ref-globals))]))
+                    (match ginit
+                      [(Const value)
+                        (tli-compact-scan-ir-value!
+                          (& value)
+                          (&mut init-fn-syms)
+                          (&mut init-fn-seen)
+                          (&mut ref-globals))]
+                      [(or (Runtime _) (StaticArray _)) unit])]))
               (for [i (iterator.range 0 externs.len)]
                 (match (ir.compiler-ir-extern-seq-borrow (& externs) i)
                   [(ir.CompilerIrExtern.Extern

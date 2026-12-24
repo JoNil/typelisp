@@ -4260,10 +4260,10 @@
                     1)
                   "a block ending in a noreturn call must emit via -O1 MIR")
                 (test.assert-true
-                  (>=
-                    (unit-fn-op-count (& u) "slot_read" mir_obj.mir-op-load-sym)
-                    1)
-                  "a Global Gep offset must load from its symbol in MIR")
+                  (string.contains
+                    (& (mir_print.mir-object-unit-print-asm (& u)))
+                    "g_slot(%rip), %r")
+                  "a Gep offset read from a global must load from its symbol")
                 (test.assert-i64-eq
                   (unit-fn-op-count (& u) "mk_box" mir_obj.mir-op-call-sym)
                   1
@@ -7346,12 +7346,12 @@ entry:
 extern @imported symbol \"imported_table\" : (Array i64 4) abi typelisp
 function @defined() -> (Ptr i64) vars 2 cold {
 entry:
-  %0 = gep @table, 1 : i64
+  %0 = gep &@table, 1 : i64
   return %0
 }
 function @foreign() -> (Ptr i64) vars 2 cold {
 entry:
-  %0 = gep @imported, 1 : i64
+  %0 = gep &@imported, 1 : i64
   return %0
 }"]
     [op : i64 mir_obj.mir-op-lea-sym]
@@ -7459,33 +7459,36 @@ global @buf : (Array i64 4) = 0 inline 32 8
 global @words : (Array i32 4) = 0 inline 16 8
 function @unaligned() -> i64 vars 1 cold {
 entry:
-  %0 = gep @words, 1 : i32
+  %0 = gep &@words, 1 : i32
   store_ptr %0, 9 : i32
   return 0
 }
 function @reused(x=%0:i64) -> i64 vars 6 cold {
 entry:
-  %1 = gep @buf, 1 : i64
+  %1 = gep &@buf, 1 : i64
   %2 = gep %1, %0 : i64
   %3 = load %2 : i64
   %4 = load %1 : i64
   %5 = sub %3, %4 : i64
   return %5
 }
-function @update(x=%0:i64) -> i64 vars 4 cold {
+function @update(x=%0:i64) -> i64 vars 9 cold {
 entry:
-  %1 = add @cell, 1 : i64
+  %6 = load &@cell : i64
+  %1 = add %6, 1 : i64
   store @cell, %1 : i64
-  %2 = sub @cell, %0 : i64
+  %7 = load &@cell : i64
+  %2 = sub %7, %0 : i64
   store @cell, %2 : i64
-  %3 = add @small, -5 : i8
+  %8 = load &@small : i8
+  %3 = add %8, -5 : i8
   store @small, %3 : i8
   store @cell, 5 : i64
   return 0
 }
 function @chained() -> i64 vars 5 cold {
 entry:
-  %0 = gep @buf, 0 : i64
+  %0 = gep &@buf, 0 : i64
   %1 = gep %0, 3 : i64
   %2 = load %1 : i64
   %3 = load %0 : i64
@@ -7495,15 +7498,15 @@ entry:
 function @fixed(x=%0:i64) -> i64 vars 4 cold {
 entry:
   store_ptr &@cell, -1 : i64
-  %1 = gep @buf, 1 : i64
+  %1 = gep &@buf, 1 : i64
   store_ptr %1, %0 : i64
-  %2 = gep @buf, 3 : i64
+  %2 = gep &@buf, 3 : i64
   %3 = load %2 : i64
   return %3
 }
 function @constant() -> i64 vars 2 cold {
 entry:
-  %0 = gep @buf, 2 : i64
+  %0 = gep &@buf, 2 : i64
   store_ptr %0, 0 : i64
   store_ptr &@cell, 2147483648 : i64
   return 0
@@ -7511,17 +7514,17 @@ entry:
 function @zeros() -> i64 vars 4 cold {
 entry:
   store_ptr &@cell, 0 : i64
-  %0 = gep @buf, 1 : i64
+  %0 = gep &@buf, 1 : i64
   store_ptr %0, 0 : i64
-  %1 = gep @buf, 2 : i64
+  %1 = gep &@buf, 2 : i64
   store_ptr %1, 0 : i64
-  %2 = gep @buf, 3 : i64
+  %2 = gep &@buf, 3 : i64
   store_ptr %2, 0 : i64
   return 0
 }
 function @outside() -> i64 vars 2 cold {
 entry:
-  %0 = gep @buf, 2097152 : i64
+  %0 = gep &@buf, 2097152 : i64
   %1 = load %0 : i64
   return %1
 }
@@ -7533,18 +7536,20 @@ entry:
 }
 function @indexed(x=%0:i64) -> i64 vars 3 cold {
 entry:
-  %1 = gep @buf, %0 : i64
+  %1 = gep &@buf, %0 : i64
   %2 = load %1 : i64
   return %2
 }
-function @less(x=%0:i64) -> bool vars 2 cold {
+function @less(x=%0:i64) -> bool vars 5 cold {
 entry:
-  %1 = lt %0, @cell : i64
+  %4 = load &@cell : i64
+  %1 = lt %0, %4 : i64
   return %1
 }
-function @less_than_five() -> bool vars 1 cold {
+function @less_than_five() -> bool vars 6 cold {
 entry:
-  %0 = lt @cell, 5 : i64
+  %5 = load &@cell : i64
+  %0 = lt %5, 5 : i64
   return %0
 }"]
     (for [lvl (iterator.range 1 3)]
@@ -7669,18 +7674,19 @@ entry:
     [text
       "extern @buffer symbol \"imported_buffer\" : (Array i64 4) abi typelisp
 extern @word symbol \"imported_word\" : i64 abi typelisp
-function @guarded(x=%0:i64) -> i64 vars 9 {
+function @guarded(x=%0:i64) -> i64 vars 10 {
 entry:
   %1 = lt %0, 0 : i64
   branch %1, far, ok
 far:
-  %2 = gep @buffer, 1048576 : i64
+  %2 = gep &@buffer, 1048576 : i64
   %3 = load %2 : i64
   %4 = gep &@buffer, 1048577 : i64
   store_ptr %4, %3 : i64
   %5 = load &@word : i64
   %6 = add %5, %3 : i64
-  %7 = lt %6, @word : i64
+  %9 = load &@word : i64
+  %7 = lt %6, %9 : i64
   %8 = cast %7 : bool to i64
   return %8
 ok:
@@ -12777,12 +12783,12 @@ entry:
 }
 function @dz_main(i=%0:i64) -> i64 vars 7 cold {
 entry:
-  %1 = gep @dz_tab, 0 : i64
-  %2 = gep @dz_tab, 2 : i64
+  %1 = gep &@dz_tab, 0 : i64
+  %2 = gep &@dz_tab, 2 : i64
   store_ptr %2, 3 : i64
-  %3 = gep @dz_tab, 7 : i64
+  %3 = gep &@dz_tab, 7 : i64
   store_ptr %3, 11 : i64
-  %4 = gep @dz_tab, 1 : i64
+  %4 = gep &@dz_tab, 1 : i64
   store_ptr %4, 4 : i64
   %5 = call dz_bump(%1, 0) : i64
   %6 = call dz_run(%1, %0) : i64
@@ -16967,7 +16973,8 @@ extern @ext_pair symbol \"ext_pair\" : (Array i32 2) abi c
 extern @ext_huge symbol \"ext_huge\" : (Array u8 1048576) abi c
 function @cmp_ext(x=%0:i64) -> i64 vars 4 {
 entry:
-  %1 = lt %0, @ext_word : i64
+  %3 = load &@ext_word : i64
+  %1 = lt %0, %3 : i64
   branch %1, t, f
 t:
   return 1
@@ -16976,41 +16983,41 @@ f:
 }
 function @field_ext() -> i64 vars 4 {
 entry:
-  %0 = gep @ext_pair, 1 : i32
+  %0 = gep &@ext_pair, 1 : i32
   %1 = load %0 : i32
   %2 = cast %1 : i32 to i64
   return %2
 }
 function @huge_ext() -> i64 vars 4 {
 entry:
-  %0 = gep @ext_huge, 131072 : u8
+  %0 = gep &@ext_huge, 131072 : u8
   %1 = load %0 : i64
   return %1
 }
 function @chained_huge_ext() -> i64 vars 4 {
 entry:
-  %0 = gep @ext_huge, 65536 : u8
+  %0 = gep &@ext_huge, 65536 : u8
   %1 = gep %0, 8388608 : u8
   %2 = load %1 : i64
   return %2
 }
 function @chained_over_cap_ext() -> i64 vars 4 {
 entry:
-  %0 = gep @ext_huge, 65536 : u8
+  %0 = gep &@ext_huge, 65536 : u8
   %1 = gep %0, 1 : u8
   %2 = load %1 : i64
   return %2
 }
 function @chained_in_cap_ext() -> i64 vars 4 {
 entry:
-  %0 = gep @ext_huge, 32768 : u8
+  %0 = gep &@ext_huge, 32768 : u8
   %1 = gep %0, 32768 : u8
   %2 = load %1 : i64
   return %2
 }
 function @chained_neg_ext() -> i64 vars 4 {
 entry:
-  %0 = gep @ext_huge, 16 : u8
+  %0 = gep &@ext_huge, 16 : u8
   %1 = gep %0, -32 : u8
   %2 = load %1 : i64
   return %2
@@ -17622,17 +17629,18 @@ entry:
     [text
       "extern @ext_val symbol \"ext_val\" : i64 abi typelisp
 extern @ext_i32 symbol \"ext_i32\" : i32 abi typelisp
-function @so_use_ext(x=%0:i64) -> i64 vars 4 {
+function @so_use_ext(x=%0:i64) -> i64 vars 5 {
 entry:
-  %1 = mov @ext_val : i64
-  %2 = add %0, @ext_val : i64
+  %1 = load &@ext_val : i64
+  %4 = load &@ext_val : i64
+  %2 = add %0, %4 : i64
   %3 = add %1, %2 : i64
   store @ext_val, %3 : i64
   return %3
 }
 function @so_read_ext_i32() -> i32 vars 1 {
 entry:
-  %0 = mov @ext_i32 : i32
+  %0 = load &@ext_i32 : i32
   return %0
 }
 function @so_addr_ext() -> (Ptr i64) vars 1 {
@@ -18710,7 +18718,7 @@ entry:
 }
 function @copy_inline_agg(src=%0:(Ptr i64)) -> i64 vars 4 cold {
 entry:
-  %1 = call tl_memcpy(@g_agg, %0, 8) : unit
+  %1 = call tl_memcpy(&@g_agg, %0, 8) : unit
   %3 = mov &@g_agg : (Ptr i64)
   %2 = load %3 : i64
   return %2
@@ -18764,7 +18772,7 @@ entry:
 }
 function @so_agg_memcpy(src=%0:(Ptr i64)) -> i64 vars 2 cold {
 entry:
-  %1 = call tl_memcpy(@g_agg, %0, 32) : unit
+  %1 = call tl_memcpy(&@g_agg, %0, 32) : unit
   return 1
 }"]
       [prog (ir-text-program (& so-text) false)]
@@ -18891,8 +18899,8 @@ entry:
 (test
   mir-pic-extern-fp-select-cmp-store-no-s1-clobber
   ;; Under the shared-object (PIC) code model, extern FP globals materialize via
-  ;; `mir-op-lea-sym` (rewritten to @GOTPCREL). Verify `load-fp-scr!` never
-  ;; clobbers live `ctx.s1` in FP Select, spilled FP Eq/Ne, or extern->extern
+  ;; `mir-op-lea-sym` (rewritten to @GOTPCREL). Verify that the register for that
+  ;; address holds nothing live in FP Select, spilled FP Eq/Ne, or extern->extern
   ;; FP Store.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -18900,15 +18908,21 @@ entry:
       "extern @ext_fa symbol \"ext_fa\" : f64 abi typelisp
 extern @ext_fb symbol \"ext_fb\" : f64 abi typelisp
 extern @ext_sink symbol \"ext_sink\" : (-> i64) abi c
-function @so_fp_sel(c=%0:bool) -> f64 vars 2 {
+function @so_fp_sel(c=%0:bool) -> f64 vars 21 {
 entry:
-  %1 = select %0, @ext_fa, @ext_fb lanes 0 : f64
+  %19 = load &@ext_fa : f64
+  %20 = load &@ext_fb : f64
+  %1 = select %0, %19, %20 lanes 0 : f64
   return %1
 }
-function @so_fp_cmp_spill(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars 24 {
+function @so_fp_cmp_spill(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars 25 {
 entry:
-  %6 = eq @ext_fa, @ext_fb : bool
-  %7 = ne @ext_fa, @ext_fb : bool
+  %21 = load &@ext_fa : f64
+  %22 = load &@ext_fb : f64
+  %6 = eq %21, %22 : bool
+  %23 = load &@ext_fa : f64
+  %24 = load &@ext_fb : f64
+  %7 = ne %23, %24 : bool
   %8 = call @ext_sink() : i64
   %9 = cast %6 : bool to i64
   %10 = cast %7 : bool to i64
@@ -18922,9 +18936,10 @@ entry:
   %18 = add %17, %10 : i64
   return %18
 }
-function @so_fp_store() -> i64 vars 0 {
+function @so_fp_store() -> i64 vars 1 {
 entry:
-  store @ext_fb, @ext_fa : f64
+  %0 = load &@ext_fa : f64
+  store @ext_fb, %0 : f64
   return 0
 }"]
     [prog (ir-text-program (& text) false)]
@@ -18960,15 +18975,19 @@ entry:
             (string.contains sym "so_fp_sel")
             (set! saw-sel? true)
             (let
-              [first-lea : i64 -1]
+              [cond-written? : bool false]
               [g2x-pos : i64 -1]
               (for [i (iterator.range lo hi)]
                 (let
                   [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
                   [op : i64 (cast ins.op : i64)]
+                  ;; The condition arrives in %rdi.
                   (when
-                    (and (= op mir_obj.mir-op-lea-sym) (< first-lea 0))
-                    (set! first-lea i))
+                    (and
+                      (= op mir_obj.mir-op-lea-sym)
+                      (< g2x-pos 0)
+                      (= (cast ins.dst : i64) 7))
+                    (set! cond-written? true))
                   (when
                     (and
                       (= op mir_obj.mir-op-fp)
@@ -18976,8 +18995,8 @@ entry:
                       (= (cast ins.dst : i64) 1))
                     (set! g2x-pos i))))
               (test.assert-true
-                (and (>= g2x-pos 0) (>= first-lea 0) (< g2x-pos first-lea))
-                "PIC FP Select computes %xmm1 mask before any GOT lea-sym")))
+                (and (>= g2x-pos 0) (not cond-written?))
+                "no GOT address overwrites the PIC FP Select condition")))
           (when
             (string.contains sym "so_fp_cmp_spill")
             (set! saw-cmp? true)
@@ -19026,24 +19045,24 @@ entry:
             (string.contains sym "so_fp_store")
             (set! saw-store? true)
             (let
-              [dst-reg : i64 -1]
-              [src-reg : i64 -1]
-              (for [i (iterator.range lo hi)]
+              [accesses : i64 0]
+              (for [i (iterator.range lo (- hi 1))]
                 (let
                   [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                  [next : mir_obj.MirInstr
+                    (array-ref u.fn-instrs.slots (+ i 1))]
                   (when
                     (= (cast ins.op : i64) mir_obj.mir-op-lea-sym)
-                    (let
-                      [sn (& (array-ref u.fn-syms.slots ins.imm))]
-                      (when
-                        (string.eq sn "ext_fb")
-                        (set! dst-reg (cast ins.dst : i64)))
-                      (when
-                        (string.eq sn "ext_fa")
-                        (set! src-reg (cast ins.dst : i64)))))))
-              (test.assert-true
-                (and (>= dst-reg 0) (>= src-reg 0) (!= dst-reg src-reg))
-                "PIC extern->extern FP Store uses disjoint GOT scratch regs")))))
+                    (test.assert-true
+                      (and
+                        (= (cast next.op : i64) mir_obj.mir-op-fp)
+                        (= (cast next.src1 : i64) (cast ins.dst : i64)))
+                      "each GOT address is used before its register is written")
+                    (+= accesses 1))))
+              (test.assert-i64-eq
+                accesses
+                2
+                "PIC extern->extern FP Store reads one cell and writes the other")))))
       (test.assert-true saw-sel? "so_fp_sel lowered via MIR")
       (test.assert-true saw-cmp? "so_fp_cmp_spill lowered via MIR")
       (test.assert-true saw-store? "so_fp_store lowered via MIR")
@@ -21783,6 +21802,110 @@ c392_exit:
 ;; vmaskmovps, a lane prefix scan) plus a kernel that calls out after its loop
 ;; lower through typed MIR on Linux and Win64 with zero fallbacks and still add
 ;; no MIR opcode; Linux runs them against their scalar loops.
+;; C449, C442: a splat of a cell that nothing writes, held by no register, reads the
+;; cell again. Source code no longer gets here: a `let` copies the value it reads, and
+;; the copy has a slot. So the loads are written in IR, more than there are registers.
+(define (cell-splat-program [cells : i64]) : ir.CompilerIrProgram
+  (let
+    [globals ""]
+    [loads ""]
+    [splats ""]
+    [sums ""]
+    [last : i64 1]
+    (for [k (iterator.range 0 cells)]
+      (let
+        [loaded : i64 (+ 2 k)]
+        [vector : i64 (+ 2 (+ cells k))]
+        [sum : i64 (+ 2 (+ (* 2 cells) k))]
+        (set!
+          globals
+          (str_cat.str-cat
+            globals
+            "global @cell_"
+            (string.int->string k)
+            " : i64 = 7\n"))
+        (set!
+          loads
+          (str_cat.str-cat
+            loads
+            "%"
+            (string.int->string loaded)
+            " = load &@cell_"
+            (string.int->string k)
+            " : i64\n"))
+        (set!
+          splats
+          (str_cat.str-cat
+            splats
+            "%"
+            (string.int->string vector)
+            " = splat %"
+            (string.int->string loaded)
+            " lanes 4 : i64\nvector_store %0, "
+            (string.int->string (* 4 k))
+            ", %"
+            (string.int->string vector)
+            " lanes 4 : i64\n"))
+        (set!
+          sums
+          (str_cat.str-cat
+            sums
+            "%"
+            (string.int->string sum)
+            " = add %"
+            (string.int->string last)
+            ", %"
+            (string.int->string loaded)
+            " : i64\n"))
+        (set! last sum)))
+    (irt.program
+      (str_cat.str-cat
+        globals
+        "function @main(out=%0:(MutPtr i64), seed=%1:i64) -> i64 vars "
+        (string.int->string (+ last 1))
+        " {\nentry:\n"
+        loads
+        splats
+        sums
+        "return %"
+        (string.int->string last)
+        "\n}"))))
+
+(test
+  mir-splat-reads-a-cell-without-a-register
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 0)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      (cell-splat-program 18)
+      (be_state.CompilerBackendTarget.Linux)
+      (be_state.CompilerBackendMode.Avx2)
+      (ir.compiler-source-spans-empty)
+      false
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u)
+        (let
+          [printed (mir_print.mir-object-unit-print-asm (& u))]
+          [reads : i64 0]
+          (for [cell (iterator.range 0 18)]
+            (when
+              (string.contains
+                (& printed)
+                (str_cat.str-cat
+                  "movq _tl_cell_"
+                  (string.int->string cell)
+                  "(%rip), %rax\n    vmovq %rax, %xmm"))
+              (+= reads 1)))
+          (test.assert-i64-eq u.fn-fallbacks.len 0 "no fallback")
+          (test.assert-true (> reads 0) printed))]
+      [(Err d) (io.panic (deref d).message)])))
+
 (define (avx2-vector-program-source) : String
   "(define (stub-exit [code : i64]) : never
   (cfg windows unit (unsafe (syscall 231 code)))

@@ -18224,8 +18224,9 @@
                         Nil
                         Nil))]))]))])))
 
-;; Once when the body moves (or ends) a capture, mutable when a capture holds
-;; a mutable reference, shared otherwise.
+;; Once when the body moves (or ends) a capture (2) or lends out what a captured
+;; `&mut` refers to (3 + that capture's name, for the diagnostic), mutable when
+;; a capture holds a mutable reference, shared otherwise.
 (define (tc-selected-lambda-capability
   [output : (& output ownership_normalize.OwnershipNormalizedBody)]
   [captures : (& captures (__tl_dyn-array typed.TypedBinderId))]
@@ -18290,7 +18291,11 @@
         (tc-type-pred-any? (& (deref (& (array-ref capture-types index)))) 3 0)
         (set! mutable? true))
       (set! index (+ index 1)))
-    (cond [once? 2] [mutable? 1] [else 0])))
+    (cond
+      [(>= output.lent-capture 0) (+ output.lent-capture 3)]
+      [once? 2]
+      [mutable? 1]
+      [else 0])))
 
 ;; `(lambda (params) body)`: legacy typing first; then the body's own MIR check
 ;; and the closure value over its capture transfers.
@@ -19221,7 +19226,7 @@
                     (& source)
                     (TcSelectedSink.Capture cap))]
                 [(or
-                    (= capability 2)
+                    (>= capability 2)
                     (and
                       (= capability 0)
                       (tc-type-copyable-ref? ctx (& closure-ty))))
@@ -76470,7 +76475,7 @@
                           (TcMaybeNameId.Some capability)
                           _
                           _)
-                        (= capability 2)]
+                        (>= capability 2)]
                       [_ false]))]
                 [(TcSelectedCaptures.Unrepresented) false])]
             [(ResultTcType.Err _) false])])]
@@ -118862,6 +118867,26 @@
       (set! cache.epoch 1))
     (+= cache.epoch 1)))
 
+;; Where the answer for body `key` is or goes: the slot that holds it, else the
+;; first one free in this epoch, among four neighbours. With one slot a body, two
+;; hot macros whose ids met there made every expansion reread both (#9571).
+(define (macro-body-epoch-cache-slot
+  [cache : (& cache MacroBodyEpochCache)]
+  [key : i64]) : i64
+  (let
+    [home : i64 (bit-xor key (shr key 11))]
+    [way : i64 0]
+    (while (< way 4)
+      (let
+        [i : i64 (shl (bit-and (+ home way) 2047) 1)]
+        (when
+          (or
+            (!= (shr (array-ref cache.slots (+ i 1)) 4) cache.epoch)
+            (= (array-ref cache.slots i) key))
+          (return i)))
+      (set! way (+ way 1)))
+    (shl (bit-and home 2047) 1)))
+
 (define (macro-body-epoch-cache-get!
   [cache : (&mut cache MacroBodyEpochCache)]
   [bases : i64]
@@ -118873,7 +118898,7 @@
   (if (= (array-length cache.slots) 0)
     -1
     (let
-      [i : i64 (shl (bit-and (bit-xor key (shr key 11)) 2047) 1)]
+      [i : i64 (macro-body-epoch-cache-slot cache key)]
       [entry : i64 (array-ref cache.slots (+ i 1))]
       (if (and (= (shr entry 4) cache.epoch) (= (array-ref cache.slots i) key))
         (bit-and entry 15)
@@ -118891,7 +118916,7 @@
         (arena.from-raw-handle owner-arena))
       (set! cache.slots (__tl_make-array i64 4096))))
   (let
-    [i : i64 (shl (bit-and (bit-xor key (shr key 11)) 2047) 1)]
+    [i : i64 (macro-body-epoch-cache-slot cache key)]
     (set! (array-ref cache.slots i) key)
     (set!
       (array-ref cache.slots (+ i 1))
@@ -157128,6 +157153,26 @@
         (set! index (+ index 1))))
     text))
 
+;; The help for a second use of a value of typed type `type`: a closure that
+;; lends a capture out says why it can be called once.
+(define (tc-selected-move-help
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [type : i64])
+  (:cold) : String
+  (match (typed.typed-type-value-at! store lease type)
+    [(typed.TypedTypeValueResult.Ok ty)
+      (let
+        [lent : i64 (- (tc-selected-closure-capability (& ty)) 3)]
+        (if (< lent 0)
+          (tc-move-help)
+          (str_cat.str-cat
+            "this closure can be called once: it lets a borrow through its captured `"
+            (tc-selected-path-text ctx lent (& (tc-selected-no-i64s)))
+            "` outlive the call, and a second call would reach the borrowed storage again; pass the reference to the closure as a parameter instead of capturing it")))]
+    [(typed.TypedTypeValueResult.Err _) (tc-move-help)]))
+
 (define (tc-selected-normalization-failure-in
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
@@ -157141,6 +157186,8 @@
         (let
           [name : String
             (tc-selected-path-text ctx diagnostic.name (& diagnostic.fields))]
+          [help : String
+            (tc-selected-move-help ctx store lease diagnostic.typed)]
           [primary : ast.AstSourceSpan
             (tc-selected-source-span (& core.source))]
           (ResultTcUnit.Err
@@ -157150,7 +157197,7 @@
                 (tc-rich-error-one-secondary
                   primary
                   (& (tc-move-loop-carried-message (& name)))
-                  (tc-move-help)
+                  help
                   (tc-selected-source-span (& diagnostic.move))
                   (str_cat.str-cat
                     "owner value `"
@@ -157159,7 +157206,7 @@
                 (tc-rich-error-one-secondary
                   primary
                   (& (tc-move-use-message (& name)))
-                  (tc-move-help)
+                  help
                   (tc-selected-source-span (& diagnostic.move))
                   (str_cat.str-cat
                     "move of `"

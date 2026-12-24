@@ -8,6 +8,7 @@
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.iterator)
 (import stdlib.io)
+(import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -1079,7 +1080,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v21-wire-tags-and-digests
+  tli-v22-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1089,7 +1090,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 21 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 22 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1102,7 +1103,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "07be919c7955c8c1a39c92c78399edc6e145eb6f60c7bf9712058425a6781628"
+            "379ccc3c76be0bc77b327d75a0dfb639459c2818f15dcfbcd5d133819ac47d3f"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1112,7 +1113,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "92c8b7fe64bd404be40f82df1a180f5953dadccf34cc973a55fbd8be486229d6"
+              "f7422c67704a383b45b131d7a5da751d27245f56bca3cd173b81055fb237321c"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1454,7 +1455,7 @@
         "_tl_const_pi"
         (tli.TliType.F64)
         tli.tli-compact-global-never-written
-        (tli.TliCompactValue.F64Bits 4614256656552045848)))
+        (Const (F64Bits 4614256656552045848))))
     (set!
       (array-ref bodies 0)
       (tli.TliCompactBodyEntry
@@ -1678,6 +1679,46 @@
         (tli.TliType.U32)))
     (codec.tli-encode-bundle (& bundle))))
 
+;; The last byte at which two encodings of one length differ: the tag that is all
+;; the difference between the bundles.
+(define (tli-test-tag-at
+  [bytes : (& bytes (__tl_dyn-array u8))]
+  [other : (& other (__tl_dyn-array u8))]) : i64
+  (let
+    [at (- (array-length bytes) 1)]
+    (test.assert-i64-eq (array-length bytes) (array-length other) "one length")
+    (while (= (array-ref bytes at) (array-ref other at))
+      (-= at 1))
+    at))
+
+;; The first body of the bundle has a tag no reader knows. With the digest of the
+;; changed bytes, only the tag is wrong.
+(define (tli-test-body-tag-refused!
+  [bytes : (& bytes (__tl_dyn-array u8))]
+  [start : i64]
+  [length : i64]) : unit
+  (match (codec.tli-decode-directory-for
+    bytes
+    "test-build"
+    "linux-x86_64"
+    codec.TliTrust.Lazy)
+    [(codec.TliDirectoryResult.Err error)
+      (test.assert-true false error.message)]
+    [(codec.TliDirectoryResult.Ok directory)
+      (match (codec.tli-decode-compact-body-at
+        (& directory)
+        start
+        length
+        (&
+          (codec.tli-module-digest
+            bytes
+            (+ (le.read-u64 bytes 56) start)
+            length)))
+        [(codec.TliCompactBodyResult.Err error)
+          (tli-test-error! (& error) (tli.TliDecodeError.UnknownTag))]
+        [(codec.TliCompactBodyResult.Ok _)
+          (test.assert-true false "a tag past the last is read")])]))
+
 ;; Rotr has the last operator tag, and one past it is refused. A gap in the tags
 ;; would read as Add.
 (test
@@ -1685,38 +1726,127 @@
   (let
     [add (tli-test-binop-bundle-bytes (tli.TliCompactBinOp.Add))]
     [bytes (tli-test-binop-bundle-bytes (tli.TliCompactBinOp.Rotr))]
-    [at (- (array-length bytes) 1)]
-    [section : i64 (le.read-u64 (& bytes) 56)]
+    [at (tli-test-tag-at (& bytes) (& add))]
     [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
     [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
-    [start : i64 summary.inline-ir-offset]
-    [length : i64 summary.inline-ir-len]
-    (while (= (array-ref bytes at) (array-ref add at))
-      (-= at 1))
     (test.assert-i64-eq (cast (array-ref bytes at) : i64) 20 "the last tag")
     (set! (array-ref bytes at) (cast 21 : u8))
-    (match (codec.tli-decode-directory-for
+    (tli-test-body-tag-refused!
       (& bytes)
-      "test-build"
-      "linux-x86_64"
-      codec.TliTrust.Lazy)
-      [(codec.TliDirectoryResult.Err error)
-        (test.assert-true false error.message)]
-      [(codec.TliDirectoryResult.Ok directory)
-        ;; With the digest of the changed bytes, only the tag is wrong.
-        (match (codec.tli-decode-compact-body-at
-          (& directory)
-          start
-          length
-          (& (codec.tli-module-digest (& bytes) (+ section start) length)))
-          [(codec.TliCompactBodyResult.Err error)
-            (test.assert-true
-              (match error.kind
-                [(tli.TliDecodeError.UnknownTag) true]
-                [_ false])
-              error.message)]
-          [(codec.TliCompactBodyResult.Ok _)
-            (test.assert-true false "a tag past the last is read")])])))
+      summary.inline-ir-offset
+      summary.inline-ir-len)))
+
+;; A bundle whose first instruction is `%2 = mov VALUE`.
+(define (tli-test-mov-bundle-bytes [value : tli.TliCompactValue]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 0).body.ir-body.blocks 0).instrs
+        0)
+      (tli.TliCompactInstr.Mov 2 value (tli.TliType.U64)))
+    (codec.tli-encode-bundle (& bundle))))
+
+;; 10 is the last operand tag. 11 is a global's static data, which no instruction
+;; names.
+(test
+  tli-compact-ir-operand-tag-past-the-last
+  (let
+    [other (tli-test-mov-bundle-bytes (Function "_tl_const_pi"))]
+    [bytes (tli-test-mov-bundle-bytes (GlobalAddr "_tl_const_pi"))]
+    [at (tli-test-tag-at (& bytes) (& other))]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq
+      (cast (array-ref bytes at) : i64)
+      1
+      "a global's address")
+    (test.assert-i64-eq (cast (array-ref other at) : i64) 2 "a function")
+    (for [tag : i64 (array (ann 11 : i64) 12 255)]
+      (set! (array-ref bytes at) (cast tag : u8))
+      (tli-test-body-tag-refused!
+        (& bytes)
+        summary.inline-ir-offset
+        summary.inline-ir-len))))
+
+(define (tli-test-init-bundle-bytes [init : tli.TliCompactGlobalInit]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set! (array-ref bundle.compact-globals 0).init init)
+    (codec.tli-encode-bundle (& bundle))))
+
+;; 11 is the last initializer tag.
+(test
+  tli-compact-global-init-tag-past-the-last
+  (let
+    [other (tli-test-init-bundle-bytes (Const (I64 0)))]
+    [bytes (tli-test-init-bundle-bytes (Const (F64Bits 0)))]
+    [at (tli-test-tag-at (& bytes) (& other))]
+    [decoded : tli.TliBundle
+      (tli-test-round-trip
+        (&
+          (tli-test-init-bundle-bytes
+            (StaticArray (__tl_make-array (cast 7 : u8) (cast 9 : u8))))))]
+    (match (& (array-ref decoded.compact-globals 0).init)
+      [(StaticArray raw)
+        (test.assert-i64-eq (array-length raw) 2 "the static data's length")
+        (test.assert-i64-eq (cast (array-ref raw 1) : i64) 9 "the static data")]
+      [_ (test.assert-true false "static data is read as a constant")])
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 4 "a float's bits")
+    (for [tag : i64 (array (ann 12 : i64) 255)]
+      (set! (array-ref bytes at) (cast tag : u8))
+      (tli-test-refresh-content! (&mut bytes))
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag)))))
+
+(define (tli-test-operand [kind : i64]) : tli.TliCompactValue
+  (match kind
+    [0 (Var 1)]
+    [1 (GlobalAddr "_tl_const_pi")]
+    [2 (Function "_tl_ext_pow")]
+    [3 (I64 -7)]
+    [4 (F64Bits 4614256656552045848)]
+    [5 (Bool true)]
+    [6 (Char 955)]
+    [7 (String "owned")]
+    [8 (StrDesc "borrowed")]
+    [9 (Bytes (__tl_make-array (cast 1 : u8) (cast 254 : u8)))]
+    [_ (Unit)]))
+
+(define (tli-test-operand-is? [value : (& tli.TliCompactValue)] [kind : i64]) : bool
+  (match value
+    [(Var id) (and (= kind 0) (= id 1))]
+    [(GlobalAddr name) (and (= kind 1) (string.eq name "_tl_const_pi"))]
+    [(Function name) (and (= kind 2) (string.eq name "_tl_ext_pow"))]
+    [(I64 n) (and (= kind 3) (= n -7))]
+    [(F64Bits bits) (and (= kind 4) (= bits 4614256656552045848))]
+    [(Bool flag) (and (= kind 5) flag)]
+    [(Char code) (and (= kind 6) (= code 955))]
+    [(String text) (and (= kind 7) (string.eq text "owned"))]
+    [(StrDesc text) (and (= kind 8) (string.eq text "borrowed"))]
+    [(Bytes raw) (and (= kind 9) (= (array-length raw) 2))]
+    [(Unit) (= kind 10)]))
+
+;; Every value an instruction can name survives the trip. A borrowed string's tag
+;; was past the reader's limit, so no package could be read that had one.
+(test
+  tli-compact-ir-operand-round-trip
+  (for [kind (iterator.range 0 11)]
+    (let
+      [bytes : (__tl_dyn-array u8)
+        (tli-test-mov-bundle-bytes (tli-test-operand kind))]
+      [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+      (test.assert-true
+        (match (&
+          (array-ref
+            (array-ref
+              (array-ref decoded.compact-bodies 0).body.ir-body.blocks
+              0).instrs
+            0))
+          [(Mov _ value _) (tli-test-operand-is? value kind)]
+          [_ false])
+        (str_cat.str-cat "operand kind " (string.int->string kind))))))
 
 ;; The compact IR section is decoded fail-closed: a body slice may not reach back
 ;; into the globals and body count, the body count and the body slices must
@@ -1789,9 +1919,7 @@
   (let
     [surrogate : tli.TliBundle (tli-test-compact-bundle)]
     [too-big : tli.TliBundle (tli-test-compact-bundle)]
-    (set!
-      (array-ref surrogate.compact-globals 0).init
-      (tli.TliCompactValue.Char 55296))
+    (set! (array-ref surrogate.compact-globals 0).init (Const (Char 55296)))
     (set!
       (array-ref too-big.compact-bodies 2).body.spmd-expr
       (tli.TliSpmdExpr.Literal (tli.TliSpmdLiteral.Char 1114112)))

@@ -1,0 +1,26 @@
+# Safety corpus cases: a closure that lends out what a captured `&mut` refers to is called once (#12952).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+closure_lend_reborrow_stored_reject|check-fail|tests/safety/closure_lend_reborrow_stored_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_replace_tuple_reject|check-fail|tests/safety/closure_lend_replace_tuple_reject.tl|-|it lets a borrow through its captured `t` outlive the call
+closure_lend_handle_call_reject|check-fail|tests/safety/closure_lend_handle_call_reject.tl|-|error[E0211]
+closure_lend_handle_box_reject|check-fail|tests/safety/closure_lend_handle_box_reject.tl|-|error[E0211]
+closure_lend_handle_write_reject|check-fail|tests/safety/closure_lend_handle_write_reject.tl|-|error[E0207]
+closure_lend_returned_reject|check-fail|tests/safety/closure_lend_returned_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_shared_reject|check-fail|tests/safety/closure_lend_shared_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_result_struct_reject|check-fail|tests/safety/closure_lend_result_struct_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_helper_reject|check-fail|tests/safety/closure_lend_helper_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_helper_capture_reject|check-fail|tests/safety/closure_lend_helper_capture_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_whole_store_reject|check-fail|tests/safety/closure_lend_whole_store_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_local_reject|check-fail|tests/safety/closure_lend_local_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_loop_reject|check-fail|tests/safety/closure_lend_loop_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_branch_reject|check-fail|tests/safety/closure_lend_branch_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_parameter_reject|check-fail|tests/safety/closure_lend_parameter_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_struct_field_reject|check-fail|tests/safety/closure_lend_struct_field_reject.tl|-|it lets a borrow through its captured `t` outlive the call
+closure_lend_element_reject|check-fail|tests/safety/closure_lend_element_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_nested_reject|check-fail|tests/safety/closure_lend_nested_reject.tl|-|it lets a borrow through its captured
+closure_lend_macro_reject|check-fail|tests/safety/closure_lend_macro_reject.tl|-|it lets a borrow through its captured `h` outlive the call
+closure_lend_passed_reject|check-fail|tests/safety/closure_lend_passed_reject.tl|-|reference-capturing closure value would escape lexical scope
+closure_lend_stored_reject|check-fail|tests/safety/closure_lend_stored_reject.tl|-|reference-capturing closure value would escape lexical scope
+closure_lend_owner_write_reject|check-fail|tests/safety/closure_lend_owner_write_reject.tl|-|cannot assign to borrowed place `c`
+closure_lend_ok|run-exit|tests/safety/closure_lend_ok.tl|42|-

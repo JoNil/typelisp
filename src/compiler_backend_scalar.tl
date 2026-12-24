@@ -4632,10 +4632,6 @@
             assignments
             (Var id)
             backend-state)])]
-    [(Global name)
-      (str_cat.str-cat
-        (be_operand.compiler-backend-state-global-symbol-id backend-state name)
-        "(%rip)")]
     [(F64 bits)
       (str_cat.str-cat
         (be_operand.compiler-backend-float-label ty bits)
@@ -6060,7 +6056,7 @@
             [_ -1])]
         [symbol : String
           (match dst
-            [(Global name)
+            [(GlobalAddr name)
               (be_operand.compiler-backend-global-symbol-index
                 program-index
                 name)]
@@ -6601,27 +6597,12 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if float?
-    (match value
-      [(Global name)
-        (Ok
-          (str_cat.str-cat
-            (str_cat.str-cat
-              "    "
-              (be_operand.compiler-backend-float-move ty)
-              " "
-              (be_operand.compiler-backend-global-symbol-index
-                program-index
-                name)
-              "(%rip), ")
-            reg
-            "\n"))]
-      [_
-        (be_operand.compiler-backend-emit-load-float-value
-          assignments
-          value
-          ty
-          reg
-          backend-state)])
+    (be_operand.compiler-backend-emit-load-float-value
+      assignments
+      value
+      ty
+      reg
+      backend-state)
     (match value
       [(Var id)
         (Ok
@@ -6632,41 +6613,6 @@
             ty
             reg
             backend-state))]
-      [(Global name)
-        (let
-          [inline?
-            (be_state.compiler-backend-inline-aggregate-global?
-              backend-state
-              name)]
-          [symbol
-            (be_operand.compiler-backend-global-symbol-index program-index name)]
-          (cond
-            [(not
-                (be_operand.compiler-backend-remat-load-foldable?
-                  backend-state
-                  name))
-              ;; Reuse the destination for the GOT pointer. Only a scalar
-              ;; needs a second load, with its own width and extension.
-              (let
-                [address (be_operand.compiler-backend-got-address symbol reg)]
-                (Ok
-                  (if inline?
-                    address
-                    (str_cat.str-cat
-                      address
-                      (compiler-backend-emit-load-memory-to-reg
-                        type-segment-bases
-                        (compiler-backend-base-deref reg)
-                        ty
-                        reg)))))]
-            [inline? (Ok (asm2-rip "    leaq " symbol reg))]
-            [else
-              (Ok
-                (compiler-backend-emit-load-memory-to-reg
-                  type-segment-bases
-                  (str_cat.str-cat symbol "(%rip)")
-                  ty
-                  reg))]))]
       [(GlobalAddr name)
         (let
           [symbol
@@ -6738,7 +6684,6 @@
 
 (define (compiler-backend-binop-operand-ty
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [op : (& compiler_ir_types.CompilerIrBinOp)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
@@ -6752,16 +6697,10 @@
       (if (match result-ty-ref
         [(Bool) true]
         [_ false])
-        (match (compiler_regalloc.compiler-reg-value-type
-          types
-          representations
-          lhs)
+        (match (compiler_regalloc.compiler-reg-value-type types lhs)
           [(Some ty) ty]
           [(No)
-            (match (compiler_regalloc.compiler-reg-value-type
-              types
-              representations
-              rhs)
+            (match (compiler_regalloc.compiler-reg-value-type types rhs)
               [(Some ty) ty]
               [(No) (compiler-backend-missing-compare-operand-ty result-ty)])])
         result-ty)
@@ -6772,19 +6711,15 @@
         ;; shift into a signed/arithmetic operation after propagation.
         (if (compiler_ir_types.compiler-ir-binop-shift? op)
           result-ty
-          (match (compiler_regalloc.compiler-reg-value-type
-            types
-            representations
-            lhs)
+          (match (compiler_regalloc.compiler-reg-value-type types lhs)
             [(Some ty) ty]
             [(No) result-ty]))
         result-ty))))
 
 (define (compiler-backend-value-float?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [value : (& compiler_ir_types.CompilerIrValue)]) : bool
-  (match (compiler_regalloc.compiler-reg-value-type types representations value)
+  (match (compiler_regalloc.compiler-reg-value-type types value)
     [(Some ty) (be_operand.compiler-backend-float-type? ty)]
     [(No) false]))
 
@@ -6794,15 +6729,14 @@
 ;; via compiler-backend-binop-operand-ty.
 (define (compiler-backend-binop-f64?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]) : bool
   (if (be_operand.compiler-backend-float-type? ty)
     true
-    (if (compiler-backend-value-float? types representations lhs)
+    (if (compiler-backend-value-float? types lhs)
       true
-      (compiler-backend-value-float? types representations rhs))))
+      (compiler-backend-value-float? types rhs))))
 
 ;; A small nonnegative mask makes both the full result and the flags agree
 ;; at the narrower width. Keep TEST below bit 7 when using its byte form.
@@ -9099,12 +9033,7 @@
         assignments
         rhs)]
     [rhs-address : String
-      (compiler-backend-compare-memory-operand
-        type-segment-bases
-        assignments
-        rhs
-        ty
-        backend-state)]
+      (compiler-backend-compare-memory-operand assignments rhs backend-state)]
     [lhs-reg : String
       (be_operand.compiler-backend-value-scalar-register
         backend-state
@@ -9666,7 +9595,7 @@
 (define (compiler-backend-float-select-operand?
   [value : (& value compiler_ir_types.CompilerIrValue)]) : bool
   (match value
-    [(or (Var _) (Global _) (F64 _)) true]
+    [(or (Var _) (F64 _)) true]
     [_ false]))
 
 ;; True when select arm `arm` is compare operand `operand`: the same var, or
@@ -10734,58 +10663,11 @@
         assignments
         value
         backend-state)]
-    [(Global name)
-      (be_operand.compiler-backend-remat-global-cell-operand
-        backend-state
-        (Global name))]
     [_ ""]))
-
-;; M6-I: the rip-relative memory operand of a scalar GLOBAL read.
-;;
-;; A global read is `movq g(%rip), %r` on both targets, and x86 lets a compare
-;; read that cell through its own memory operand instead -- `cmpq g(%rip), %r`
-;; is the whole of `movq g(%rip), %r8 ; cmpq %r8, %r`. The cell is read at the
-;; same point in the program either way, because the materialising `movq` the
-;; fold removes was emitted immediately in front of the compare it fed and
-;; nothing between them writes memory.
-;;
-;; "" declines. Only a full-word integer global takes the operand: a narrow
-;; global read carries the load's own extension into the register (the M6-C
-;; width table's business, and not proved here), and a float compare moves
-;; through the SSE path, which spells its operands differently.
-(define (compiler-backend-global-memory-operand
-  [backend-state : be_state.CompilerBackendState]
-  [type-segment-bases : i64]
-  [value : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]) : String
-  (match value
-    [(Global name)
-      (if (or
-        (be_operand.compiler-backend-float-type? ty)
-        (not
-          (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)))
-        ""
-        (be_operand.compiler-backend-remat-global-cell-operand
-          backend-state
-          (Global name)))]
-    [_ ""]))
-
-(define (compiler-backend-value-global-memory-operand
-  [backend-state : be_state.CompilerBackendState]
-  [type-segment-bases : i64]
-  [value : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]) : String
-  (compiler-backend-global-memory-operand
-    backend-state
-    type-segment-bases
-    value
-    ty))
 
 (define (compiler-backend-compare-memory-operand
-  [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
@@ -10793,12 +10675,6 @@
         assignments
         value
         backend-state)]
-    [(Global name)
-      (compiler-backend-global-memory-operand
-        backend-state
-        type-segment-bases
-        (& (Global name))
-        ty)]
     [_ ""]))
 
 (define (compiler-backend-immediate-displacement [imm : (& imm str)]) : String
@@ -11496,12 +11372,7 @@
       (compiler-backend-register-part
         rhs-reg
         (be_operand.compiler-backend-type-size type-segment-bases ty))
-      (compiler-backend-compare-memory-operand
-        type-segment-bases
-        assignments
-        rhs
-        ty
-        backend-state))))
+      (compiler-backend-compare-memory-operand assignments rhs backend-state))))
 
 (define (compiler-backend-emit-binop-spill-direct-source
   [type-segment-bases : i64]
@@ -11960,7 +11831,6 @@
 (define (compiler-backend-emit-binop
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -11969,10 +11839,9 @@
   [ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [float? : bool
-      (compiler-backend-binop-f64? types representations lhs rhs ty)]
+    [float? : bool (compiler-backend-binop-f64? types lhs rhs ty)]
     [operand-ty : compiler_ast_types.AstType
-      (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
+      (compiler-backend-binop-operand-ty types op lhs rhs ty)]
     [result-ty : compiler_ast_types.AstType
       (compiler_ir_types.compiler-ir-binop-result-type (& op) ty)]
     [dst-home : String
@@ -12495,10 +12364,8 @@
                           ;; as M6-I lets a compare read one.
                           [rhs-address : String
                             (compiler-backend-compare-memory-operand
-                              type-segment-bases
                               assignments
                               rhs
-                              operand-ty
                               backend-state)]
                           (if (not (string.eq rhs-address ""))
                             (match (compiler-backend-binop-source-asm
@@ -12648,7 +12515,6 @@
 
 (define (compiler-backend-rax-forwardable-binop?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
@@ -12657,7 +12523,7 @@
   (and
     (compiler_regalloc.compiler-reg-assignment-table-empty? assignments)
     (not (be_facts.compiler-backend-compare-op? op))
-    (not (compiler-backend-binop-f64? types representations lhs rhs ty))))
+    (not (compiler-backend-binop-f64? types lhs rhs ty))))
 
 (define (compiler-backend-binop-result-store
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -12843,7 +12709,6 @@
 (define (compiler-backend-emit-binop-to-rax
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -12852,17 +12717,10 @@
   [ty : compiler_ast_types.AstType]
   [store-result : bool]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-rax-forwardable-binop?
-    types
-    representations
-    assignments
-    op
-    lhs
-    rhs
-    ty)
+  (if (compiler-backend-rax-forwardable-binop? types assignments op lhs rhs ty)
     (let
       [operand-ty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
       [lhs-asm
         (try
           (be_operand.compiler-backend-emit-load-value
@@ -12886,7 +12744,6 @@
     (compiler-backend-emit-binop
       type-segment-bases
       types
-      representations
       assignments
       dst
       op
@@ -12898,7 +12755,6 @@
 (define (compiler-backend-emit-binop-with-rax-value
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [dst : i64]
@@ -12908,17 +12764,10 @@
   [ty : compiler_ast_types.AstType]
   [store-result : bool]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-rax-forwardable-binop?
-    types
-    representations
-    assignments
-    op
-    lhs
-    rhs
-    ty)
+  (if (compiler-backend-rax-forwardable-binop? types assignments op lhs rhs ty)
     (let
       [operand-ty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
       (if (be_operand.compiler-backend-branch-uses-var? lhs rax-var)
         (compiler-backend-emit-binop-rax-rhs
           type-segment-bases
@@ -12946,7 +12795,6 @@
           (compiler-backend-emit-binop
             type-segment-bases
             types
-            representations
             assignments
             dst
             op
@@ -12957,7 +12805,6 @@
     (compiler-backend-emit-binop
       type-segment-bases
       types
-      representations
       assignments
       dst
       op
@@ -13294,16 +13141,15 @@
   [type-segment-bases : i64]
   [backend-state : be_state.CompilerBackendState]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [op : compiler_ir_types.CompilerIrBinOp]
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
   [ty : compiler_ast_types.AstType]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-binop-f64? types representations lhs rhs ty)
+  (if (compiler-backend-binop-f64? types lhs rhs ty)
     (let
       [fty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
       (if (compiler-backend-float-arith-op? op)
         (compiler-backend-emit-float-arith-return
           assignments
@@ -13321,7 +13167,7 @@
           backend-state)))
     (let
       [operand-ty : compiler_ast_types.AstType
-        (compiler-backend-binop-operand-ty types representations op lhs rhs ty)]
+        (compiler-backend-binop-operand-ty types op lhs rhs ty)]
       (if (compiler-backend-signed-literal-divisor?
         type-segment-bases
         op
@@ -13508,7 +13354,6 @@
   [source-function : i64]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -13524,7 +13369,6 @@
           type-segment-bases
           backend-state
           types
-          representations
           assignments
           op
           lhs
@@ -13999,10 +13843,8 @@
             ;; exactly one memory operand.
             [rhs-address : String
               (compiler-backend-compare-memory-operand
-                type-segment-bases
                 assignments
                 rhs
-                ty
                 backend-state)]
             (if (and
               lhs-register?
@@ -14339,14 +14181,11 @@
                 assignments
                 lhs
                 backend-state)]
-            (if (string.eq stack "")
-              (if rhs-needs-no-stage?
-                (compiler-backend-global-memory-operand
-                  backend-state
-                  type-segment-bases
-                  lhs
-                  ty)
-                "")
+            (if (and (string.eq stack "") rhs-needs-no-stage?)
+              (compiler-backend-compare-memory-operand
+                assignments
+                lhs
+                backend-state)
               stack))]
         [lhs-immediate? : bool
           (match (be_operand.compiler-backend-immediate-operand
@@ -16131,7 +15970,7 @@
   [elem-ty : (& compiler_ast_types.AstType)]
   [gep-disp : i64]) : String
   (match base
-    [(Global name)
+    [(GlobalAddr name)
       (let
         [size : i64
           (be_state.compiler-backend-inline-aggregate-global-size

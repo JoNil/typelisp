@@ -3237,11 +3237,6 @@
       (be_state.compiler-backend-program-collections-add-function!
         collections
         name)]
-    [(Global name)
-      (be_state.compiler-backend-program-collections-add-reference!
-        collections
-        name
-        be_state.compiler-backend-reference-data)]
     [(GlobalAddr name)
       (compiler-backend-collect-global-addr-collections!
         collections
@@ -3266,18 +3261,9 @@
     [(Bytes text)
       (let
         [text : String (compiler_ir_types.compiler-ir-payload-text text)]
-        (be_state.compiler-backend-program-collections-add-bytes!
+        (be_state.compiler-backend-program-collections-add-bytes-desc!
           collections
           (string.copy (& text))))]
-    [(StaticArray payload)
-      (let
-        [payload : String (compiler_ir_types.compiler-ir-payload-text payload)]
-        [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
-          (compiler_ir_types.compiler-ir-static-data-relocs (& payload))]
-        (for [reloc (& relocs)]
-          (be_state.compiler-backend-program-collections-add-string!
-            collections
-            (string.copy (& reloc.text)))))]
     [_ unit]))
 
 (define (compiler-backend-collect-2-values!

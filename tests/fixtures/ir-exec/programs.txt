@@ -7,6 +7,8 @@
 # nonneg_global_load.tl raised a false alarm: a pass used a fact it had not reported.
 # The 12901 programs write a global through a raw pointer that a function takes: licm
 # kept the old value.
+# The c442-aggregate programs read an array global through a raw pointer around a store:
+# gvn took the first word for a constant.
 # Each was clean in nine orders of this list: the inputs depend on what the process
 # compiled before. Most programs left out repeat stdlib code already covered.
 tests/fixtures/ir-exec/issue_11745.tl
@@ -31,6 +33,9 @@ tests/addr-taken-matrix/12901-array-mutptr.tl
 tests/addr-taken-matrix/12901-chain-returned-09.tl
 tests/addr-taken-matrix/12901-inner-mutptr.tl
 tests/addr-taken-matrix/12901-word-second.tl
+tests/addr-taken-matrix/c442-aggregate-bytes.tl
+tests/addr-taken-matrix/c442-aggregate-first-word.tl
+tests/addr-taken-matrix/c442-aggregate-strings.tl
 tests/integration/alu_mem_operand_tie.tl
 tests/integration/arena_early_exits.tl
 tests/integration/arg_global_len_eq_pair.tl

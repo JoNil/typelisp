@@ -1497,15 +1497,17 @@ intern session; dotted projections must not consult another installed pool.
 Unrelated globals remain pruned. The global-field inline fixture and harness
 retention test guard this boundary.
 
-A global's IR initializer takes one of three forms:
-- **A constant value**, emitted as static data.
-- **`RuntimeGlobal`**, naming the hidden `__global_init_*` function that the
+An instruction's operand (`CompilerIrValue`) never reads memory. It names a
+global only as `GlobalAddr`, the link-time address of its cell, and a `Load` of
+that address is the only way to the value.
+
+A global's IR initializer (`CompilerIrGlobalInit`) takes one of three forms:
+- **`Const`**, a constant operand, emitted as static data.
+- **`Runtime`**, naming the hidden `__global_init_*` function that the
   entry code calls before `main`.
 - **`StaticArray`**, the exact little-endian element bytes of a fixed array of
   constant scalars (#8369).
-  - It appears only as a global initializer. The optimizer copies only `I64`
-    initializers into instructions, and the backend's operand load rejects a
-    `StaticArray`.
+  - It is no operand, so no instruction can hold one.
   - The backend emits one writable copy per global behind the cell and never
     deduplicates them, so the cell keeps the pointer representation of every
     `(Array T N)` value.
@@ -1784,9 +1786,11 @@ environment smoke covers growth, wide entries, forks, zeroed storage, clears,
 source invalidation and retained snapshots.
 
 Program-wide global facts record direct stores and address-taking independently.
-The constant-substitution disqualification walk records every `GlobalAddr`
+The constant-substitution disqualification walk visits every `GlobalAddr`
 operand through the shared IR operand visitor, including call arguments and
-aggregate words. A direct store can also disqualify a constant, but cannot
+aggregate words. It records a word cell whose address does anything but serve a
+`Load`, and a cell another object can name. An aggregate in memory is its own
+address; who may write one is the storage table's question. A direct store can also disqualify a constant, but cannot
 remove an address fact. Both global-cell summaries and aggregate live-in
 analysis consume this same address set. Any address-taken global prevents the
 per-global no-write table from being built: a pointer-writing call may reach
@@ -1800,9 +1804,9 @@ explicit writable destination. Without a row, that argument keeps the ordinary
 root filter, including its conservative unknown-root invalidation.
 
 GEP use splitting may re-evaluate only stable literals, addresses and
-single-definition variables. `Global` and `RuntimeGlobal` are implicit mutable
-reads, so a GEP containing either operand retains its original capture point
-across intervening writes and calls.
+single-definition variables. No operand reads memory: a global's value is a
+`Load` of its address, a variable like any other, so a GEP over it keeps the
+value captured by the load across intervening writes and calls.
 
 LICM also proves that loop writes cannot change the loaded word. Same-root
 stores can be separated by non-overlapping constant byte ranges, using the
@@ -2142,13 +2146,13 @@ the verifier's canonical instruction classifier.
 
 The SSA verifier traces marked sret operands to inline aggregate `Alloc`
 storage, or to a global's address, through address-preserving aliases. An
-`Inline size align` global must be a `RuntimeGlobal` whose initializer declares
+`Inline size align` global must have a `Runtime` initializer that declares
 exactly that return storage (`opt-verify-inline-global-storage`); only startup
 code and module init wrappers pass a global's cell as an sret operand. The
 optimizer looks up the physical parameter at the function’s declared
 `ReturnStorage.index` before recognizing its caller-owned `$__sret` slot.
 Ordinary parameters can carry the same display text. A global initializer’s
-declared slot carries `$__sret_cell` because `Global g` also reaches the cell. Every phi/select input must prove
+declared slot carries `$__sret_cell` because `&@g` also reaches the cell. Every phi/select input must prove
 storage, and an address-taken pointer variable cannot supply that proof. The
 definition index reads the current body even when a pass reuses CFG topology.
 Memoized provenance stays in the verification call's scratch lifetime. This

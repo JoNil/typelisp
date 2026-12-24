@@ -88,7 +88,7 @@
 
 ;; A record of flat code is [op, next pc, dst, type, n, n operands, extras]; an
 ;; operand is [kind, payload]. Extras are named at the decoder.
-(numbered false k-var k-const k-cell k-text)
+(numbered false k-var k-const k-text)
 
 (numbered
   false
@@ -1216,12 +1216,6 @@
 (define (operand! [x : (&mut Exec)] [value : (& ir.CompilerIrValue)]) : unit
   (match value
     [(Var id) (pair! x k-var id)]
-    [(Global name)
-      (let
-        [slot (global! x name)]
-        (if (has? (array-ref x.obj-type slot) t-inline-cell)
-          (pair! x k-const (slot-address slot))
-          (pair! x k-cell (slot-address slot))))]
     [(GlobalAddr name) (pair! x k-const (slot-address (global! x name)))]
     [(Function name) (pair! x k-const (slot-address (function! x name)))]
     [(I64 v)
@@ -1238,7 +1232,7 @@
         [slot (text! x payload)]
         (pair! x k-text slot))]
     [(StrDesc payload) (pair! x k-const (slot-address (descriptor! x payload)))]
-    [(or (Unit) (RuntimeGlobal _) (StaticArray _)) (pair! x k-const 0)]))
+    [(Unit) (pair! x k-const 0)]))
 
 (define (unsupported! [x : (&mut Exec)] [dst : i64] [reason : String]) : unit
   (record! x op-unsupported dst 0 0)
@@ -1781,7 +1775,6 @@
     [kind (array-ref f.code at)]
     (cond
       [(= kind k-var) (array-ref places v)]
-      [(= kind k-cell) (through! x v)]
       [(and
           (= kind k-const)
           (live-slot? x (address-slot v))
@@ -2023,10 +2016,6 @@
       (if (> n 0)
         (operand-place! x f places o)
         0)]
-    (for [i (iterator.range 0 n)]
-      (when
-        (= (array-ref f.code (+ o (* 2 i))) k-cell)
-        (add-effect! own 0 (array-ref f.code (+ (+ o (* 2 i)) 1)) -1)))
     (cond
       [(= op op-load) (add-read! x f own places block pc o w)]
       [(= op op-store)
@@ -2269,7 +2258,6 @@
     (set! x.rmask 255)
     (cond
       [(= kind k-const) v]
-      [(= kind k-cell) (load! x v 255 (array-ref x.obj-type (address-slot v)))]
       [(= kind k-text)
         (set! x.rhi (array-ref x.obj-size v))
         (set! x.rmask 65535)
@@ -3761,7 +3749,7 @@
   [name : i64]
   [ty : (& ast.AstType)]
   [storage : (& ir.CompilerIrGlobalStorage)]
-  [value : (& ir.CompilerIrValue)]) : unit
+  [init : (& ir.CompilerIrGlobalInit)]) : unit
   (let
     [slot (global! x name)]
     [at (slot-address slot)]
@@ -3775,8 +3763,8 @@
       [(Inline size _)
         (set! (array-ref x.obj-type slot) (+ t-inline-cell code))
         (set! (array-ref x.obj-size slot) size)])
-    (match value
-      [(RuntimeGlobal _) (set! (array-ref x.obj-kind slot) obj-input)]
+    (match init
+      [(Runtime _) (set! (array-ref x.obj-kind slot) obj-input)]
       [(StaticArray payload)
         (let
           [text (ir.compiler-ir-payload-text payload)]
@@ -3785,9 +3773,9 @@
           (set!
             (array-ref x.obj-text slot)
             (add-text! x (string.substring (& text) 0 size))))]
-      [_
+      [(Const value)
         (set! x.len 0)
-        (operand! x value)
+        (operand! x (& value))
         (let
           [v (array-ref x.buf 1)]
           [kind (array-ref x.buf 0)]
@@ -3843,8 +3831,8 @@
   (set! x.callees (__tl_make-array ExecCallee (+ functions.len externs.len)))
   (for [i (iterator.range 0 globals.len)]
     (match (& (array-ref globals.slots i))
-      [(Global name ty value storage)
-        (add-global! x name (& ty) (& storage) (& value))]))
+      [(Global name ty init storage)
+        (add-global! x name (& ty) (& storage) (& init))]))
   (for [i (iterator.range 0 functions.len)]
     (match (& (array-ref functions.slots i))
       [(Function name params ret _ _ abi _)
@@ -3880,7 +3868,7 @@
                   [(Some storage) (note-output! x (&mut callee) storage)]
                   [(None) unit])
                 (add-callee! x callee)))]
-          [_ (add-global! x name (& ty) (& storage) (& (RuntimeGlobal 0)))])]))
+          [_ (add-global! x name (& ty) (& storage) (& (Runtime 0)))])]))
   (for [i (iterator.range 0 functions.len)]
     (let
       [func (& (array-ref functions.slots i))]
@@ -3898,8 +3886,7 @@
       (measure! x index)))
   (for [i (iterator.range 0 globals.len)]
     (match (& (array-ref globals.slots i))
-      [(Global name _ (RuntimeGlobal initializer) _)
-        (settle! x name initializer)]
+      [(Global name _ (Runtime initializer) _) (settle! x name initializer)]
       [(Global name _ _ _) (note-length! x (global! x name) name)]))
   (note-lengths! x)
   (set! x.measuring? false))
