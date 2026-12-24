@@ -126,36 +126,77 @@
   [destination : (& str)]) : String
   (simd-asm (insn opcode first second destination)))
 
-(define (compiler-backend-dispatch-avx2-prefix) : String
-  "__tl_dispatch_variant_avx2_")
+;; The SIMD mode of a vector helper of `backend`, or `mode` for a scalar one.
+(define (compiler-backend-spmd-mode
+  [backend : (& compiler_ir_types.CompilerIrSpmdBackend)]
+  [mode : be_state.CompilerBackendMode])
+  (:cold) : be_state.CompilerBackendMode
+  (match backend
+    [(Scalar) mode]
+    [(Sse2) (Sse2)]
+    [(Avx2) (Avx2)]
+    [(Avx512) (Avx512)]))
 
-(define (compiler-backend-dispatch-avx512-prefix) : String
-  "__tl_dispatch_variant_avx512_")
+(define (compiler-backend-mode-holds-lanes?
+  [mode : (& be_state.CompilerBackendMode)]
+  [lanes : i64])
+  (:cold) : bool
+  (match mode
+    [(Scalar) false]
+    [(Sse2) (<= lanes 16)]
+    [(Avx2) (and (>= lanes 4) (<= lanes 32))]
+    [(Avx512) (>= lanes 8)]))
 
-(define (compiler-backend-effective-mode-for-function-name
+;; The SIMD mode of the function with `abi` and `blocks` in a build for `mode`.
+;; Lowering gives a `defdispatch` variant, the helpers it calls and the closures
+;; in it the variant's mode, which need not be the build's. An SPMD helper and
+;; its callers pass vectors, so they go by the helper's ABI. Lowering fills whole
+;; registers, so lanes with a size tell the mode as well. Masks and `bool` lanes
+;; fit several modes; as they cross no call, any that holds them is right: the
+;; build's, or else the narrowest, which every CPU that runs the code has. A
+;; function without vectors follows the build.
+(define (compiler-backend-function-mode
   [mode : be_state.CompilerBackendMode]
-  [name : String]) : be_state.CompilerBackendMode
-  (if (be_operand.compiler-backend-string-prefix-at?
-    name
-    (compiler-backend-dispatch-avx512-prefix)
-    0)
-    (Avx512)
-    (if (be_operand.compiler-backend-string-prefix-at?
-      name
-      (compiler-backend-dispatch-avx2-prefix)
-      0)
-      (Avx2)
-      mode)))
-
-(define (compiler-backend-effective-function-mode
-  [mode : be_state.CompilerBackendMode]
-  [backend-state : be_state.CompilerBackendState]
-  [func : (& compiler_ir_types.CompilerIrFunction)]) : be_state.CompilerBackendMode
-  (match func
-    [(Function name _ _ _ _ _ _)
-      (compiler-backend-effective-mode-for-function-name
-        mode
-        (be_state.compiler-backend-symbol-text-state backend-state name))]))
+  [abi : (& compiler_ir_types.CompilerIrFunctionAbi)]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)])
+  (:cold) : be_state.CompilerBackendMode
+  (match abi
+    [(SpmdPrivate p)
+      (match (deref p).backend
+        [(Scalar) unit]
+        [_ (return (compiler-backend-spmd-mode (& (deref p).backend) mode))])]
+    [_ unit])
+  (match blocks
+    [(Array block-seq)
+      (let
+        [mask-lanes : i64 0]
+        (for [bi (iterator.range 0 block-seq.len)]
+          (match (& (array-ref block-seq.slots bi))
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (let
+                  [instr (& (array-ref instrs.slots ii))]
+                  [gang (compiler_ir_types.compiler-ir-instr-gang instr)]
+                  (match instr
+                    [(SpmdCall p)
+                      (match p.backend
+                        [(Scalar) unit]
+                        [_
+                          (return
+                            (compiler-backend-spmd-mode (& p.backend) mode))])]
+                    [_ unit])
+                  (match (* gang.lanes gang.bytes)
+                    [16 (return (Sse2))]
+                    [32 (return (Avx2))]
+                    [64 (return (Avx512))]
+                    [_ unit])
+                  (when (> gang.lanes mask-lanes) (set! mask-lanes gang.lanes))))]))
+        (cond
+          [(= mask-lanes 0) mode]
+          [(compiler-backend-mode-holds-lanes? (& mode) mask-lanes) mode]
+          [(<= mask-lanes 16) (Sse2)]
+          [(= mask-lanes 32) (Avx2)]
+          [else (Avx512)]))]))
 
 (define (compiler-backend-vector-temp-candidates) : (__tl_dyn-array i64)
   (__tl_make-array

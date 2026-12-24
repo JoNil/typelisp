@@ -1,0 +1,1330 @@
+# A bound of a rank-1 `foreach` that is only the name of a global (#12817). The
+# one-lane loop of scalar mode, and of a SIMD mode without a gang plan, took it
+# for 0. It also read a local end again on every iteration, and any start after
+# the end expression had run. The corpus manifests compare with scalar mode,
+# which was the wrong one, so these programs check their own results: the exit
+# code is the number of the first wrong loop.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file bounds_values.tl
+(module bounds_values)
+(define imported-start : i64 2)
+(define imported-end : i64 13)
+end-file
+
+# Element `i` of `[2, 13)` has to become `3 * i + 1`, every other one stays 0.
+file bounds.tl
+(import stdlib.atomic)
+(import stdlib.iterator)
+(import bounds_values)
+(define const-start : i64 2)
+(define const-end : i64 13)
+(define (computed [n : i64]) (:cold) : i64 (let [z : i64 0] (for [k (iterator.range 0 n)] (+= z 1)) z))
+(define computed-start : i64 (computed 2))
+(define computed-end : i64 (computed 13))
+;; Written in `main` before any loop runs.
+(define set-start : i64 5)
+(define set-end : i64 6)
+;; `x + 1`, too large to inline.
+(define (next [x : i64] [one : i64]) : i64
+  (- (+ (- (+ (- (+ (- (+ x one) one) one) one) one) one) one) (- one one)))
+(define (map-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (start-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start 13]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (end-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 2 const-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (index-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (set! (array-ref o i) (+ (* i 3) 1))))
+(define (mask-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (when (> (array-ref a i) 0) (set! (array-ref o i) (+ (array-ref a i) 1)))))
+(define (while-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (begin (set! (array-ref o i) (array-ref a i)) (while (< (array-ref o i) (array-ref b i)) (set! (array-ref o i) (+ (array-ref o i) 1))))))
+(define (gather-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (set! (array-ref o i) (+ (array-ref a (array-ref ix i)) 1))))
+(define (shuffle-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (set! (array-ref o i) (+ (spmd-shuffle (array-ref a i) (program-index)) 1))))
+(define (call-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (set! (array-ref o i) (next (array-ref a i) 1))))
+(define (active-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (let [x : i64 (array-ref b i)] (foreach-active [lane : i64] (set! (array-ref o (lane-value i)) (lane-value x))))))
+(define (atomic-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 const-start const-end]) (atomic.atomic-i64-add! (& buf) (array-ref ix i) (+ (* i 3) 1)))
+    (for [j (iterator.range 0 40)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (map-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (start-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start 13]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (end-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 2 computed-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (index-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (set! (array-ref o i) (+ (* i 3) 1))))
+(define (mask-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (when (> (array-ref a i) 0) (set! (array-ref o i) (+ (array-ref a i) 1)))))
+(define (while-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (begin (set! (array-ref o i) (array-ref a i)) (while (< (array-ref o i) (array-ref b i)) (set! (array-ref o i) (+ (array-ref o i) 1))))))
+(define (gather-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (set! (array-ref o i) (+ (array-ref a (array-ref ix i)) 1))))
+(define (shuffle-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (set! (array-ref o i) (+ (spmd-shuffle (array-ref a i) (program-index)) 1))))
+(define (call-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (set! (array-ref o i) (next (array-ref a i) 1))))
+(define (active-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (let [x : i64 (array-ref b i)] (foreach-active [lane : i64] (set! (array-ref o (lane-value i)) (lane-value x))))))
+(define (atomic-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 computed-start computed-end]) (atomic.atomic-i64-add! (& buf) (array-ref ix i) (+ (* i 3) 1)))
+    (for [j (iterator.range 0 40)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (map-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (start-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start 13]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (end-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 2 set-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (index-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (set! (array-ref o i) (+ (* i 3) 1))))
+(define (mask-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (when (> (array-ref a i) 0) (set! (array-ref o i) (+ (array-ref a i) 1)))))
+(define (while-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (begin (set! (array-ref o i) (array-ref a i)) (while (< (array-ref o i) (array-ref b i)) (set! (array-ref o i) (+ (array-ref o i) 1))))))
+(define (gather-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (set! (array-ref o i) (+ (array-ref a (array-ref ix i)) 1))))
+(define (shuffle-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (set! (array-ref o i) (+ (spmd-shuffle (array-ref a i) (program-index)) 1))))
+(define (call-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (set! (array-ref o i) (next (array-ref a i) 1))))
+(define (active-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (let [x : i64 (array-ref b i)] (foreach-active [lane : i64] (set! (array-ref o (lane-value i)) (lane-value x))))))
+(define (atomic-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 set-start set-end]) (atomic.atomic-i64-add! (& buf) (array-ref ix i) (+ (* i 3) 1)))
+    (for [j (iterator.range 0 40)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (map-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (start-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start 13]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (end-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 2 bounds_values.imported-end]) (set! (array-ref o i) (+ (array-ref a i) 1))))
+(define (index-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (set! (array-ref o i) (+ (* i 3) 1))))
+(define (mask-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (when (> (array-ref a i) 0) (set! (array-ref o i) (+ (array-ref a i) 1)))))
+(define (while-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (begin (set! (array-ref o i) (array-ref a i)) (while (< (array-ref o i) (array-ref b i)) (set! (array-ref o i) (+ (array-ref o i) 1))))))
+(define (gather-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (set! (array-ref o i) (+ (array-ref a (array-ref ix i)) 1))))
+(define (shuffle-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (set! (array-ref o i) (+ (spmd-shuffle (array-ref a i) (program-index)) 1))))
+(define (call-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (set! (array-ref o i) (next (array-ref a i) 1))))
+(define (active-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (let [x : i64 (array-ref b i)] (foreach-active [lane : i64] (set! (array-ref o (lane-value i)) (lane-value x))))))
+(define (atomic-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (atomic.atomic-i64-add! (& buf) (array-ref ix i) (+ (* i 3) 1)))
+    (for [j (iterator.range 0 40)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (wrong? [o : (& (Slice i64))]) (:cold) : bool
+  (let [bad : bool false]
+    (for [j (iterator.range 0 40)]
+      (unless (= (array-ref o j) (if (and (>= j 2) (< j 13)) (+ (* j 3) 1) 0)) (set! bad true)))
+    bad))
+(define (main) : i64
+  (let [a (make-array i64 40)] [b (make-array i64 40)] [ix (make-array i64 40)] [first : i64 0]
+    (set! set-start 2)
+    (set! set-end 13)
+    (for [j (iterator.range 0 40)]
+      (set! (array-ref a j) (* j 3)) (set! (array-ref b j) (+ (* j 3) 1)) (set! (array-ref ix j) j))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (map-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 1)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (start-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 2)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (end-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 3)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (index-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 4)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (mask-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 5)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (while-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 6)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (gather-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 7)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (shuffle-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 8)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (call-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 9)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (active-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 10)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (atomic-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 11)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (map-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 12)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (start-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 13)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (end-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 14)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (index-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 15)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (mask-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 16)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (while-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 17)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (gather-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 18)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (shuffle-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 19)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (call-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 20)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (active-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 21)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (atomic-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 22)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (map-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 23)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (start-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 24)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (end-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 25)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (index-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 26)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (mask-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 27)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (while-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 28)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (gather-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 29)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (shuffle-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 30)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (call-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 31)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (active-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 32)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (atomic-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 33)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (map-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 34)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (start-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 35)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (end-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 36)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (index-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 37)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (mask-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 38)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (while-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 39)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (gather-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 40)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (shuffle-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 41)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (call-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 42)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (active-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 43)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (atomic-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 44)))
+    first))
+end-file
+
+# Bodies without a gang plan, which AVX2 and AVX-512 reject.
+file bounds_one_lane.tl
+(import stdlib.atomic)
+(import stdlib.iterator)
+(import bounds_values)
+(define const-start : i64 2)
+(define const-end : i64 13)
+(define (computed [n : i64]) (:cold) : i64 (let [z : i64 0] (for [k (iterator.range 0 n)] (+= z 1)) z))
+(define computed-start : i64 (computed 2))
+(define computed-end : i64 (computed 13))
+;; Written in `main` before any loop runs.
+(define set-start : i64 5)
+(define set-end : i64 6)
+;; `x + 1`, too large to inline.
+(define (next [x : i64] [one : i64]) : i64
+  (- (+ (- (+ (- (+ (- (+ x one) one) one) one) one) one) one) (- one one)))
+(define (neg-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (set! (array-ref o i) (- 1 (neg (array-ref a i))))))
+(define (two-const [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 const-start const-end]) (begin (set! (array-ref o i) (array-ref b i)) (set! (array-ref p i) (array-ref b i)))))
+(define (neg-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (set! (array-ref o i) (- 1 (neg (array-ref a i))))))
+(define (two-computed [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 computed-start computed-end]) (begin (set! (array-ref o i) (array-ref b i)) (set! (array-ref p i) (array-ref b i)))))
+(define (neg-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (set! (array-ref o i) (- 1 (neg (array-ref a i))))))
+(define (two-set [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 set-start set-end]) (begin (set! (array-ref o i) (array-ref b i)) (set! (array-ref p i) (array-ref b i)))))
+(define (neg-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (set! (array-ref o i) (- 1 (neg (array-ref a i))))))
+(define (two-imported [o : (&mut (Slice i64))] [p : (&mut (Slice i64))] [a : (& (Slice i64))] [b : (& (Slice i64))] [ix : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 bounds_values.imported-start bounds_values.imported-end]) (begin (set! (array-ref o i) (array-ref b i)) (set! (array-ref p i) (array-ref b i)))))
+(define (wrong? [o : (& (Slice i64))]) (:cold) : bool
+  (let [bad : bool false]
+    (for [j (iterator.range 0 40)]
+      (unless (= (array-ref o j) (if (and (>= j 2) (< j 13)) (+ (* j 3) 1) 0)) (set! bad true)))
+    bad))
+(define (main) : i64
+  (let [a (make-array i64 40)] [b (make-array i64 40)] [ix (make-array i64 40)] [first : i64 0]
+    (set! set-start 2)
+    (set! set-end 13)
+    (for [j (iterator.range 0 40)]
+      (set! (array-ref a j) (* j 3)) (set! (array-ref b j) (+ (* j 3) 1)) (set! (array-ref ix j) j))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (neg-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 1)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (two-const (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 2)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (neg-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 3)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (two-computed (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 4)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (neg-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 5)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (two-set (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 6)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (neg-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 7)))
+    (let [o (make-array i64 40)] [p (make-array i64 40)]
+      (two-imported (&mut o) (&mut p) (& a) (& b) (& ix))
+      (when (and (= first 0) (wrong? (& o))) (set! first 8)))
+    first))
+end-file
+
+# The bounds are evaluated once, in order, before the loop: a body or an end
+# expression that changes the variable a bound was read from changes no bound.
+# Each loop has to write the number of elements it is checked for.
+file once.tl
+(import stdlib.iterator)
+(define limit : i64 0)
+(define from : i64 0)
+(define (shrink [x : i64]) (:cold) : i64 (begin (set! limit 4) (set! from 5) x))
+(define (shrink!) (:cold) : unit (begin (set! limit 4) (set! from 5)))
+(define (global-end [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 0 limit]) (foreach-active [lane : i64] (set! limit 4) (set! (array-ref o (lane-value i)) 1))))
+(define (global-end-by-call [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 0 limit]) (foreach-active [lane : i64] (shrink!) (set! (array-ref o (lane-value i)) 1))))
+(define (local-end-shrinks [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [n : i64 limit]
+    (foreach ([i : i64 0 n]) (foreach-active [lane : i64] (set! n 4) (set! (array-ref o (lane-value i)) 1)))))
+(define (local-end-grows [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [n : i64 limit]
+    (foreach ([i : i64 0 n]) (foreach-active [lane : i64] (set! n 30) (set! (array-ref o (lane-value i)) 1)))))
+(define (local-start [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [f : i64 0]
+    (foreach ([i : i64 f limit]) (foreach-active [lane : i64] (set! f 7) (set! (array-ref o (lane-value i)) 1)))))
+(define (end-sets-global-start [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from (begin (set! from 5) 21)]) (set! (array-ref o i) 1)))
+(define (end-calls-setter [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from (shrink 21)]) (set! (array-ref o i) 1)))
+(define (end-sets-local-start [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [f : i64 0] (foreach ([i : i64 f (begin (set! f 5) 21)]) (set! (array-ref o i) 1))))
+(define (grid-end [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([y : i64 0 1] [x : i64 0 limit])
+    (foreach-active [lane : i64] (set! limit 4) (set! (array-ref o (lane-value x)) 1))))
+(define (main) : i64
+  (let [first : i64 0]
+    (for [k (iterator.range 1 10)]
+      (let [o (make-array i64 40)] [count : i64 0]
+        (set! limit 21)
+        (set! from 0)
+        (cond [(= k 1) (global-end (&mut o))] [(= k 2) (global-end-by-call (&mut o))]
+          [(= k 3) (local-end-shrinks (&mut o))] [(= k 4) (local-end-grows (&mut o))]
+          [(= k 5) (local-start (&mut o))] [(= k 6) (end-sets-global-start (&mut o))]
+          [(= k 7) (end-calls-setter (&mut o))] [(= k 8) (end-sets-local-start (&mut o))]
+          [else (grid-end (&mut o))])
+        (for [j (iterator.range 0 40)] (+= count (array-ref o j)))
+        (when (and (= first 0) (!= count 21)) (set! first k))))
+    first))
+end-file
+
+# A global's name in every other place: the ranges of rank-2 `foreach`,
+# reductions, scans and `spmd-compact`, seeds, operands, conditions, array
+# indexes, cross-lane operands and helper arguments and results. Each loop is
+# compared with the same loop over locals. AVX2 and AVX-512 reject the second
+# group (E0711), and every SIMD mode the third.
+file places.tl
+(import stdlib.atomic)
+(import stdlib.iterator)
+(define gb : bool false)
+(define gd : f64 0.0)
+(define ge : i64 0)
+(define gk : i64 0)
+(define gs : i64 0)
+(define gt : i64 0)
+(define gu : i64 0)
+(define gv : i32 0)
+(define gw : i64 0)
+(define (big [x : i64] [y : i64]) : i64 (+ (* (+ (+ (* x y) y) x) y) (- (+ x x) (* y (+ x (+ y x))))))
+(define (bigb [x : i64] [y : bool]) : i64
+  (if y (+ (* (+ (+ (* x 5) 7) x) 7) (- (+ x x) (* 7 (+ x (+ 7 x))))) (- (* x 3) (+ x (+ x 9)))))
+(define (put [o : (&mut (Slice i64))] [i : i64] [y : i64] [x : i64]) : unit (set! (array-ref o i) (+ (* (+ (+ (* x y) y) x) y) (- (+ x x) (* y (+ x (+ y x)))))))
+(define (ret-global [x : i64]) : i64 (if (> (* (+ x 1) (* (+ x 3) (+ x 4))) (+ x (+ x 9))) gu gt))
+(define (ret-local [x : i64]) : i64 (if (> (* (+ x 1) (* (+ x 3) (+ x 4))) (+ x (+ x 9))) 77 3))
+(define (r2-ystart-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 gk 4] [x : i64 2 9]) (set! (array-ref o (+ (* (- y 1) (- 9 2)) (- x 2))) (+ (* 100 y) x))))
+(define (r2-ystart-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lk : i64]) (:cold) : unit
+  (foreach ([y : i64 lk 4] [x : i64 2 9]) (set! (array-ref o (+ (* (- y 1) (- 9 2)) (- x 2))) (+ (* 100 y) x))))
+(define (r2-yend-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 1 gt] [x : i64 2 9]) (set! (array-ref o (+ (* (- y 1) (- 9 2)) (- x 2))) (array-ref a (+ (* (- y 1) (- 9 2)) (- x 2))))))
+(define (r2-yend-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([y : i64 1 lt] [x : i64 2 9]) (set! (array-ref o (+ (* (- y 1) (- 9 2)) (- x 2))) (array-ref a (+ (* (- y 1) (- 9 2)) (- x 2))))))
+(define (r2-xstart-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 1 4] [x : i64 gs 9]) (set! (array-ref o (+ (* (- y 1) (- 9 gs)) (- x gs))) (array-ref a (+ (* (- y 1) (- 9 gs)) (- x gs))))))
+(define (r2-xstart-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [ls : i64]) (:cold) : unit
+  (foreach ([y : i64 1 4] [x : i64 ls 9]) (set! (array-ref o (+ (* (- y 1) (- 9 ls)) (- x ls))) (array-ref a (+ (* (- y 1) (- 9 ls)) (- x ls))))))
+(define (r2-xend-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 1 3] [x : i64 2 ge]) (set! (array-ref o (+ (* (- y 1) (- ge 2)) (- x 2))) (array-ref a (+ (* (- y 1) (- ge 2)) (- x 2))))))
+(define (r2-xend-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64]) (:cold) : unit
+  (foreach ([y : i64 1 3] [x : i64 2 le]) (set! (array-ref o (+ (* (- y 1) (- le 2)) (- x 2))) (array-ref a (+ (* (- y 1) (- le 2)) (- x 2))))))
+(define (r2-width-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 0 gt] [x : i64 0 ge]) (set! (array-ref o (+ (* y ge) x)) (array-ref a (+ (* y ge) x)))))
+(define (r2-width-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [lt : i64]) (:cold) : unit
+  (foreach ([y : i64 0 lt] [x : i64 0 le]) (set! (array-ref o (+ (* y le) x)) (array-ref a (+ (* y le) x)))))
+(define (r2-stride-read-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 0 3] [x : i64 0 5]) (set! (array-ref o (+ (* y 5) x)) (array-ref a (+ (* y gw) x)))))
+(define (r2-stride-read-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lw : i64]) (:cold) : unit
+  (foreach ([y : i64 0 3] [x : i64 0 5]) (set! (array-ref o (+ (* y 5) x)) (array-ref a (+ (* y lw) x)))))
+(define (r2-base-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([y : i64 0 3] [x : i64 0 5]) (set! (array-ref o (+ gt (+ (* y 5) x))) (array-ref a (+ (* y 5) x)))))
+(define (r2-base-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([y : i64 0 3] [x : i64 0 5]) (set! (array-ref o (+ lt (+ (* y 5) x))) (array-ref a (+ (* y 5) x)))))
+(define (op-i64-store-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) gu)))
+(define (op-i64-store-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) lu)))
+(define (op-f64-store-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref od i) gd)))
+(define (op-f64-store-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [ld : f64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref od i) ld)))
+(define (op-cast-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (cast gv : i64))))
+(define (op-cast-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lv : i32]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (cast lv : i64))))
+(define (op-neg-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (neg gu))))
+(define (op-neg-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (neg lu))))
+(define (scatter-atomic-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 0 13]) (atomic.atomic-i64-add! (& buf) (+ (% (array-ref ix i) 7) gt) 1)) (for [j (iterator.range 0 14)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (scatter-atomic-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 0 13]) (atomic.atomic-i64-add! (& buf) (+ (% (array-ref ix i) 7) lt) 1)) (for [j (iterator.range 0 14)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (scatter-atomic-uniform-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 0 13]) (atomic.atomic-i64-add! (& buf) gt gu)) (for [j (iterator.range 0 14)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (scatter-atomic-uniform-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lu : i64]) (:cold) : unit
+  (let [buf (atomic.i64-buffer 40)] (foreach ([i : i64 0 13]) (atomic.atomic-i64-add! (& buf) lt lu)) (for [j (iterator.range 0 14)] (set! (array-ref o j) (atomic.atomic-i64-load (& buf) j)))))
+(define (broadcast-value-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (spmd-broadcast gu 0))))
+(define (broadcast-value-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (spmd-broadcast lu 0))))
+(define (reduce-sum-bounds-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 gs ge]) 30 (array-ref a i))))
+(define (reduce-sum-bounds-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 ls le]) 30 (array-ref a i))))
+(define (reduce-sum-init-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) gu (array-ref a i))))
+(define (reduce-sum-init-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) lu (array-ref a i))))
+(define (reduce-min-bounds-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce min ([i : i64 gs ge]) 30 (array-ref a i))))
+(define (reduce-min-bounds-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce min ([i : i64 ls le]) 30 (array-ref a i))))
+(define (reduce-min-init-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce min ([i : i64 0 13]) gu (array-ref a i))))
+(define (reduce-min-init-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce min ([i : i64 0 13]) lu (array-ref a i))))
+(define (reduce-max-bounds-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce max ([i : i64 gs ge]) 30 (array-ref a i))))
+(define (reduce-max-bounds-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce max ([i : i64 ls le]) 30 (array-ref a i))))
+(define (reduce-max-init-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce max ([i : i64 0 13]) gu (array-ref a i))))
+(define (reduce-max-init-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce max ([i : i64 0 13]) lu (array-ref a i))))
+(define (reduce-f64-all-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref od 0) (spmd-reduce sum ([i : i64 gs ge]) gd (array-ref ad i))))
+(define (reduce-f64-all-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [ld : f64] [le : i64] [ls : i64]) (:cold) : unit
+  (set! (array-ref od 0) (spmd-reduce sum ([i : i64 ls le]) ld (array-ref ad i))))
+(define (reduce-bool-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref ob 0) (spmd-reduce all ([i : i64 gs ge]) gb (> (array-ref a i) -1))))
+(define (reduce-bool-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lb : bool] [le : i64] [ls : i64]) (:cold) : unit
+  (set! (array-ref ob 0) (spmd-reduce all ([i : i64 ls le]) lb (> (array-ref a i) -1))))
+(define (reduce-value-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) 0 gu)))
+(define (reduce-value-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) 0 lu)))
+(define (reduce-value-op-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) 0 (* gu (array-ref a i)))))
+(define (reduce-value-op-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) 0 (* lu (array-ref a i)))))
+(define (reduce-gather-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 gs ge]) gu (array-ref a (array-ref ix i)))))
+(define (reduce-gather-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 ls le]) lu (array-ref a (array-ref ix i)))))
+(define (reduce-offset-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) 0 (array-ref a (+ i gt)))))
+(define (reduce-offset-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 0 13]) 0 (array-ref a (+ i lt)))))
+(define (reduce-lane-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 gs ge]) gu (program-index))))
+(define (reduce-lane-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 ls le]) lu (program-index))))
+(define (scan-bounds-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 gs ge] [p : i64 1]) (array-ref a i) (set! (array-ref o i) p)))
+(define (scan-bounds-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64]) (:cold) : unit
+  (spmd-scan sum ([i : i64 ls le] [p : i64 1]) (array-ref a i) (set! (array-ref o i) p)))
+(define (scan-init-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 gu]) (array-ref a i) (set! (array-ref o i) p)))
+(define (scan-init-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 lu]) (array-ref a i) (set! (array-ref o i) p)))
+(define (scan-max-all-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (spmd-scan max ([i : i64 gs ge] [p : i64 gt]) (array-ref a i) (set! (array-ref o i) p)))
+(define (scan-max-all-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64] [lt : i64]) (:cold) : unit
+  (spmd-scan max ([i : i64 ls le] [p : i64 lt]) (array-ref a i) (set! (array-ref o i) p)))
+(define (scan-value-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 0]) gu (set! (array-ref o i) p)))
+(define (scan-value-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 0]) lu (set! (array-ref o i) p)))
+(define (scan-offset-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 0]) (array-ref a i) (set! (array-ref o (+ i gt)) p)))
+(define (scan-offset-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 0]) (array-ref a i) (set! (array-ref o (+ i lt)) p)))
+(define (scan-uniform-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 0]) (array-ref a i) (set! (array-ref o gt) p)))
+(define (scan-uniform-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (spmd-scan sum ([i : i64 0 13] [p : i64 0]) (array-ref a i) (set! (array-ref o lt) p)))
+(define (compact-bounds-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 gs ge] [q : i64 0]) (> (array-ref a i) 20) (set! (array-ref o q) (array-ref a i)))))
+(define (compact-bounds-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 ls le] [q : i64 0]) (> (array-ref a i) 20) (set! (array-ref o q) (array-ref a i)))))
+(define (compact-init-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 0 13] [q : i64 gt]) (> (array-ref a i) 20) (set! (array-ref o q) (array-ref a i)))))
+(define (compact-init-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 0 13] [q : i64 lt]) (> (array-ref a i) 20) (set! (array-ref o q) (array-ref a i)))))
+(define (compact-keep-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 0 13] [q : i64 0]) gb (set! (array-ref o q) (array-ref a i)))))
+(define (compact-keep-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lb : bool]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 0 13] [q : i64 0]) lb (set! (array-ref o q) (array-ref a i)))))
+(define (compact-keep-cmp-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 0 13] [q : i64 0]) (< (array-ref a i) gu) (set! (array-ref o (+ q gt)) gu))))
+(define (compact-keep-cmp-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 39) (spmd-compact ([i : i64 0 13] [q : i64 0]) (< (array-ref a i) lu) (set! (array-ref o (+ q lt)) lu))))
+(define (active-operand-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (let [z : i64 0] (foreach ([i : i64 0 13]) (foreach-active [lane : i64] (set! z (+ z gu)))) (set! (array-ref o 0) z)))
+(define (active-operand-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (let [z : i64 0] (foreach ([i : i64 0 13]) (foreach-active [lane : i64] (set! z (+ z lu)))) (set! (array-ref o 0) z)))
+(define (active-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (foreach-active [lane : i64] (set! (array-ref o gt) (+ (array-ref o gt) (lane-value i))))))
+(define (active-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (foreach-active [lane : i64] (set! (array-ref o lt) (+ (array-ref o lt) (lane-value i))))))
+(define (active-offset-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (foreach-active [lane : i64] (set! (array-ref o (+ (lane-value i) gt)) gu))))
+(define (active-offset-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (foreach-active [lane : i64] (set! (array-ref o (+ (lane-value i) lt)) lu))))
+(define (active-mask-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (> (array-ref a i) gt) (foreach-active [lane : i64] (set! (array-ref o (lane-value i)) gu)))))
+(define (active-mask-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (> (array-ref a i) lt) (foreach-active [lane : i64] (set! (array-ref o (lane-value i)) lu)))))
+(define (help-big-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (big (array-ref a i) gu))))
+(define (help-big-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (big (array-ref a i) lu))))
+(define (help-big-uniform-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (big gt gu))))
+(define (help-big-uniform-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (big lt lu))))
+(define (help-big-mask-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (> (array-ref a i) 20) (set! (array-ref o i) (big (array-ref a i) gu)))))
+(define (help-big-mask-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (> (array-ref a i) 20) (set! (array-ref o i) (big (array-ref a i) lu)))))
+(define (help-big-bool-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (bigb (array-ref a i) gb))))
+(define (help-big-bool-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lb : bool]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (bigb (array-ref a i) lb))))
+(define (help-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (begin (put o i gt (array-ref a i)))))
+(define (help-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (begin (put o i lt (array-ref a i)))))
+(define (help-returns-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (+ (array-ref a i) (ret-global gk)))))
+(define (help-returns-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lk : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (+ (array-ref a i) (ret-local lk)))))
+(define (hash [o : (& (Slice i64))] [od : (& (Slice f64))] [ob : (& (Slice bool))]) (:cold) : i64
+  (let [h : i64 0]
+    (for [j (iterator.range 0 48)]
+      (set! h (+ (* h 31) (+ (array-ref o j) (+ (* 3 (cast (* (array-ref od j) 4.0) : i64)) (if (array-ref ob j) 5 0))))))
+    h))
+(define (main) : i64
+  (let [a (make-array i64 48)] [ix (make-array i64 48)] [ad (make-array f64 48)] [first : i64 0]
+    (for [j (iterator.range 0 48)]
+      (set! (array-ref a j) (+ (% (* j 31) 47) 1)) (set! (array-ref ix j) (% (* j 5) 13)) (set! (array-ref ad j) (cast (% j 11) : f64)))
+    (set! gb true)
+    (set! gd -1.5)
+    (set! ge 13)
+    (set! gk 1)
+    (set! gs 2)
+    (set! gt 3)
+    (set! gu 77)
+    (set! gv 9)
+    (set! gw 4)
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-ystart-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-ystart-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 1)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 1))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-yend-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-yend-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 2))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-xstart-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-xstart-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 3))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-xend-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-xend-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 4))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-width-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-width-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 5))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-stride-read-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-stride-read-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 4)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 6))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (r2-base-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (r2-base-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 7))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-i64-store-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-i64-store-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 8))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-f64-store-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-f64-store-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) -1.5)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 9))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-cast-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-cast-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 9)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 10))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-neg-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-neg-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 11))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scatter-atomic-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scatter-atomic-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 12))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scatter-atomic-uniform-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scatter-atomic-uniform-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 13))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (broadcast-value-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (broadcast-value-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 14))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-sum-bounds-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-sum-bounds-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 15))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-sum-init-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-sum-init-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 16))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-min-bounds-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-min-bounds-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 17))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-min-init-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-min-init-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 18))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-max-bounds-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-max-bounds-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 19))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-max-init-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-max-init-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 20))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-f64-all-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-f64-all-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) -1.5 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 21))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-bool-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-bool-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) true 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 22))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-value-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-value-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 23))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-value-op-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-value-op-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 24))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-gather-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-gather-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 25))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-offset-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-offset-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 26))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-lane-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-lane-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 27))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scan-bounds-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scan-bounds-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 28))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scan-init-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scan-init-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 29))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scan-max-all-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scan-max-all-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 30))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scan-value-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scan-value-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 31))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scan-offset-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scan-offset-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 32))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (scan-uniform-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (scan-uniform-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 33))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (compact-bounds-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (compact-bounds-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 34))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (compact-init-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (compact-init-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 35))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (compact-keep-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (compact-keep-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) true)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 36))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (compact-keep-cmp-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (compact-keep-cmp-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 37))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (active-operand-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (active-operand-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 38))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (active-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (active-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 39))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (active-offset-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (active-offset-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 40))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (active-mask-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (active-mask-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 41))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-big-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-big-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 42))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-big-uniform-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-big-uniform-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 43))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-big-mask-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-big-mask-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 44))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-big-bool-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-big-bool-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) true)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 45))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 46))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-returns-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-returns-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 1)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 47))))
+    first))
+end-file
+
+file places_sse2.tl
+(import stdlib.atomic)
+(import stdlib.iterator)
+(define gb : bool false)
+(define gd : f64 0.0)
+(define ge : i64 0)
+(define gs : i64 0)
+(define gt : i64 0)
+(define gu : i64 0)
+(define gw : i64 0)
+(define gz : i64 0)
+(define (small [x : i64] [y : i64]) : i64 (+ x y))
+(define (off-read-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (+ i gt)))))
+(define (off-read-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (+ i lt)))))
+(define (off-write-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o (+ i gt)) (array-ref a i))))
+(define (off-write-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o (+ i lt)) (array-ref a i))))
+(define (off-write-left-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o (+ gt i)) (array-ref a i))))
+(define (off-write-left-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o (+ lt i)) (array-ref a i))))
+(define (off-minus-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 3 13]) (set! (array-ref o (- i gt)) (array-ref a i))))
+(define (off-minus-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 3 13]) (set! (array-ref o (- i lt)) (array-ref a i))))
+(define (stride-read-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 7]) (set! (array-ref o i) (array-ref a (* i gt)))))
+(define (stride-read-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 7]) (set! (array-ref o i) (array-ref a (* i lt)))))
+(define (uniform-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a gt))))
+(define (uniform-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a lt))))
+(define (op-i64-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (+ (array-ref a i) gu))))
+(define (op-i64-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (+ (array-ref a i) lu))))
+(define (op-i64-left-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (- gu (array-ref a i)))))
+(define (op-i64-left-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (- lu (array-ref a i)))))
+(define (op-i64-let-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (let [x : i64 gu] (set! (array-ref o i) (+ x (array-ref a i))))))
+(define (op-i64-let-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (let [x : i64 lu] (set! (array-ref o i) (+ x (array-ref a i))))))
+(define (op-f64-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref od i) (+ (array-ref ad i) gd))))
+(define (op-f64-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [ld : f64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref od i) (+ (array-ref ad i) ld))))
+(define (op-shift-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (shl (array-ref a i) gt))))
+(define (op-shift-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (shl (array-ref a i) lt))))
+(define (cond-bool-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when gb (set! (array-ref o i) (array-ref a i)))))
+(define (cond-bool-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lb : bool]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when lb (set! (array-ref o i) (array-ref a i)))))
+(define (cond-match-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (match gt [3 (array-ref a i)] [_ 0]))))
+(define (cond-match-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (match lt [3 (array-ref a i)] [_ 0]))))
+(define (gather-offset-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (+ (array-ref ix i) gt)))))
+(define (gather-offset-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (+ (array-ref ix i) lt)))))
+(define (gather-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (array-ref ix gt)))))
+(define (gather-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (array-ref ix lt)))))
+(define (gather-lane-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (+ (+ i gt) (array-ref ix (program-index)))))))
+(define (gather-lane-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (array-ref a (+ (+ i lt) (array-ref ix (program-index)))))))
+(define (shuffle-lane-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (spmd-shuffle (array-ref a i) gz))))
+(define (shuffle-lane-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lz : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (spmd-shuffle (array-ref a i) lz))))
+(define (shuffle-value-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (spmd-shuffle gu 0))))
+(define (shuffle-value-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (spmd-shuffle lu 0))))
+(define (help-small-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (small (array-ref a i) gu))))
+(define (help-small-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (small (array-ref a i) lu))))
+(define (reduce-fallback-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 gs ge]) gu (+ (% i 3) (program-index)))))
+(define (reduce-fallback-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64] [lu : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 ls le]) lu (+ (% i 3) (program-index)))))
+(define (hash [o : (& (Slice i64))] [od : (& (Slice f64))] [ob : (& (Slice bool))]) (:cold) : i64
+  (let [h : i64 0]
+    (for [j (iterator.range 0 48)]
+      (set! h (+ (* h 31) (+ (array-ref o j) (+ (* 3 (cast (* (array-ref od j) 4.0) : i64)) (if (array-ref ob j) 5 0))))))
+    h))
+(define (main) : i64
+  (let [a (make-array i64 48)] [ix (make-array i64 48)] [ad (make-array f64 48)] [first : i64 0]
+    (for [j (iterator.range 0 48)]
+      (set! (array-ref a j) (+ (% (* j 31) 47) 1)) (set! (array-ref ix j) (% (* j 5) 13)) (set! (array-ref ad j) (cast (% j 11) : f64)))
+    (set! gb true)
+    (set! gd -1.5)
+    (set! ge 13)
+    (set! gs 2)
+    (set! gt 3)
+    (set! gu 77)
+    (set! gw 4)
+    (set! gz 0)
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (off-read-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (off-read-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 1))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (off-write-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (off-write-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 2))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (off-write-left-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (off-write-left-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 3))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (off-minus-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (off-minus-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 4))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (stride-read-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (stride-read-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 5))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (uniform-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (uniform-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 6))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-i64-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-i64-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 7))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-i64-left-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-i64-left-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 8))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-i64-let-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-i64-let-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 9))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-f64-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-f64-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) -1.5)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 10))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (op-shift-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (op-shift-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 11))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-bool-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-bool-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) true)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 12))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-match-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-match-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 13))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (gather-offset-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (gather-offset-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 14))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (gather-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (gather-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 15))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (gather-lane-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (gather-lane-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 16))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (shuffle-lane-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (shuffle-lane-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 0)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 17))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (shuffle-value-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (shuffle-value-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 18))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-small-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-small-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 19))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-fallback-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-fallback-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 20))))
+    first))
+end-file
+
+file places_scalar.tl
+(import stdlib.atomic)
+(import stdlib.iterator)
+(define gb : bool false)
+(define ge : i64 0)
+(define gs : i64 0)
+(define gt : i64 0)
+(define gu : i64 0)
+(define gw : i64 0)
+(define gz : i64 0)
+(define (retv-global [x : i64]) : i64 (if (> x 20) gu x))
+(define (rd-global [x : i64]) : i64 (+ (* (+ (+ (* x gt) 3) x) gw) (- (+ x x) (* 3 (+ x (+ gt x))))))
+(define (retv-local [x : i64]) : i64 (if (> x 20) 77 x))
+(define (rd-local [x : i64]) : i64 (+ (* (+ (+ (* x 3) 3) x) 4) (- (+ x x) (* 3 (+ x (+ 3 x))))))
+(define (cond-mask-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (< (array-ref a i) gu) (set! (array-ref o i) (array-ref a i)))))
+(define (cond-mask-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (< (array-ref a i) lu) (set! (array-ref o i) (array-ref a i)))))
+(define (cond-and-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (and gb (> (array-ref a i) 20)) (set! (array-ref o i) (array-ref a i)))))
+(define (cond-and-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lb : bool]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (and lb (> (array-ref a i) 20)) (set! (array-ref o i) (array-ref a i)))))
+(define (cond-select-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (if (> (array-ref a i) 20) gu (array-ref a i)))))
+(define (cond-select-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (if (> (array-ref a i) 20) lu (array-ref a i)))))
+(define (cond-select-else-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (if (> (array-ref a i) 20) (array-ref a i) gu))))
+(define (cond-select-else-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (if (> (array-ref a i) 20) (array-ref a i) lu))))
+(define (cond-masked-store-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (> (array-ref a i) 20) (set! (array-ref o i) gu))))
+(define (cond-masked-store-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (> (array-ref a i) 20) (set! (array-ref o i) lu))))
+(define (cond-index-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (< i gw) (set! (array-ref o i) (array-ref a i)))))
+(define (cond-index-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lw : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (when (< i lw) (set! (array-ref o i) (array-ref a i)))))
+(define (cond-while-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (begin (set! (array-ref o i) (array-ref a i)) (while (> (array-ref o i) gw) (set! (array-ref o i) (- (array-ref o i) gt))))))
+(define (cond-while-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lw : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (begin (set! (array-ref o i) (array-ref a i)) (while (> (array-ref o i) lw) (set! (array-ref o i) (- (array-ref o i) lt))))))
+(define (cond-match-arm-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (match (array-ref a i) [0 gu] [31 gt] [_ 1]))))
+(define (cond-match-arm-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lt : i64] [lu : i64]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (match (array-ref a i) [0 lu] [31 lt] [_ 1]))))
+(define (broadcast-lane-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 12]) (set! (array-ref o i) (spmd-broadcast (array-ref a i) gz))))
+(define (broadcast-lane-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [lz : i64]) (:cold) : unit
+  (foreach ([i : i64 0 12]) (set! (array-ref o i) (spmd-broadcast (array-ref a i) lz))))
+(define (reduce-broadcast-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 gs ge]) gu (spmd-broadcast (array-ref a i) gz))))
+(define (reduce-broadcast-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))] [le : i64] [ls : i64] [lu : i64] [lz : i64]) (:cold) : unit
+  (set! (array-ref o 0) (spmd-reduce sum ([i : i64 ls le]) lu (spmd-broadcast (array-ref a i) lz))))
+(define (help-returns-varying-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (retv-global (array-ref a i)))))
+(define (help-returns-varying-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (retv-local (array-ref a i)))))
+(define (help-reads-global [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (rd-global (array-ref a i)))))
+(define (help-reads-local [o : (&mut (Slice i64))] [a : (& (Slice i64))] [ix : (& (Slice i64))] [od : (&mut (Slice f64))] [ad : (& (Slice f64))] [ob : (&mut (Slice bool))]) (:cold) : unit
+  (foreach ([i : i64 0 13]) (set! (array-ref o i) (rd-local (array-ref a i)))))
+(define (hash [o : (& (Slice i64))] [od : (& (Slice f64))] [ob : (& (Slice bool))]) (:cold) : i64
+  (let [h : i64 0]
+    (for [j (iterator.range 0 48)]
+      (set! h (+ (* h 31) (+ (array-ref o j) (+ (* 3 (cast (* (array-ref od j) 4.0) : i64)) (if (array-ref ob j) 5 0))))))
+    h))
+(define (main) : i64
+  (let [a (make-array i64 48)] [ix (make-array i64 48)] [ad (make-array f64 48)] [first : i64 0]
+    (for [j (iterator.range 0 48)]
+      (set! (array-ref a j) (+ (% (* j 31) 47) 1)) (set! (array-ref ix j) (% (* j 5) 13)) (set! (array-ref ad j) (cast (% j 11) : f64)))
+    (set! gb true)
+    (set! ge 13)
+    (set! gs 2)
+    (set! gt 3)
+    (set! gu 77)
+    (set! gw 4)
+    (set! gz 0)
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-mask-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-mask-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 1))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-and-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-and-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) true)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 2))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-select-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-select-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 3))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-select-else-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-select-else-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 4))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-masked-store-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-masked-store-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 5))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-index-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-index-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 4)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 6))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-while-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-while-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 4)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 7))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (cond-match-arm-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (cond-match-arm-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 3 77)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 8))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (broadcast-lane-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (broadcast-lane-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 0)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 9))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (reduce-broadcast-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (reduce-broadcast-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb) 13 2 77 0)
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 10))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-returns-varying-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-returns-varying-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb))
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 11))))
+    (let [p (make-array i64 48)] [pd (make-array f64 48)] [pb (make-array bool 48)]
+      [q (make-array i64 48)] [qd (make-array f64 48)] [qb (make-array bool 48)]
+      (help-reads-global (&mut p) (& a) (& ix) (&mut pd) (& ad) (&mut pb))
+      (help-reads-local (&mut q) (& a) (& ix) (&mut qd) (& ad) (&mut qb))
+      (let [got : i64 (hash (& p) (& pd) (& pb))]
+        (when (and (= first 0) (or (= got 0) (!= got (hash (& q) (& qd) (& qb))))) (set! first 12))))
+    first))
+end-file
+
+case c449-foreach-global-bounds
+source {{work}}/bounds.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-foreach-global-bounds-one-lane
+source {{work}}/bounds_one_lane.tl
+mode scalar sse2
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-foreach-global-bounds-once
+source {{work}}/once.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-foreach-global-places
+source {{work}}/places.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-foreach-global-places-sse2
+source {{work}}/places_sse2.tl
+mode scalar sse2
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-foreach-global-places-scalar
+source {{work}}/places_scalar.tl
+mode scalar
+do link-run
+exit 0
+in stderr
+empty

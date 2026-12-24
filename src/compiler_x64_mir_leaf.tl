@@ -2047,20 +2047,24 @@
       (mask-ty lanes z?)]
     [_ 0]))
 
-;; The vector register bytes of the function named `name` in a mode of `vw`: a
-;; dispatch variant has its own mode's.
+;; The vector register bytes of a function with vectors in a build of `vw`: those
+;; of the SIMD mode the text backend would compile it in.
 (define (fn-vec-width
-  [pi : bs.CompilerBackendProgramIndex]
-  [name : i64]
+  [fabi : (& ir.CompilerIrFunctionAbi)]
+  [blocks : (& ir.CompilerIrBlockList)]
   [vw : i64]) : i64
-  (let
-    [text : String (bs.compiler-backend-symbol-text-index pi name)]
-    (match (be_simd.compiler-backend-effective-mode-for-function-name
-      (Scalar)
-      text)
-      [(Avx512) 64]
-      [(Avx2) 32]
-      [_ vw])))
+  (match (be_simd.compiler-backend-function-mode
+    (match vw
+      [16 (bs.CompilerBackendMode.Sse2)]
+      [32 (bs.CompilerBackendMode.Avx2)]
+      [64 (bs.CompilerBackendMode.Avx512)]
+      [_ (bs.CompilerBackendMode.Scalar)])
+    fabi
+    blocks)
+    [(Scalar) 0]
+    [(Sse2) 16]
+    [(Avx2) 32]
+    [(Avx512) 64]))
 
 (define (vec-instr? [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
@@ -2495,7 +2499,9 @@
                               (begin
                                 (when
                                   (< width 0)
-                                  (set! width (fn-vec-width pi name vw))
+                                  (set!
+                                    width
+                                    (fn-vec-width fn-abi raw-blocks vw))
                                   (set! (deref vec-fn) true))
                                 (and
                                   (> width 0)
