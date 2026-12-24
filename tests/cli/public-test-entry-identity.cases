@@ -1,15 +1,16 @@
-# An entry under a stdlib root names one module whatever its path spelling, so
-# its qualified self-macro calls resolve from every cwd and root form (#9233).
+# An entry that a stdlib root supplies for a bundled module names that module
+# whatever its path spelling, so its qualified self-macro calls resolve from
+# every cwd and root form (#9233).
 do none
 opt -
 target -
 case entry-spelling-names-one-module
 hosts all
-file lib/stdlib/qmac.tl
+file lib/stdlib/base64.tl
 (defmacro (qmac-word [value : Expr]) : Expr value)
 
 (defmacro (qmac-pair [a : Expr] [b : Expr]) : Expr
-  `(+ (stdlib.qmac.qmac-word ,a) (stdlib.qmac.qmac-word ,b)))
+  `(+ (stdlib.base64.qmac-word ,a) (stdlib.base64.qmac-word ,b)))
 
 (define (qmac-sum) : i64 (qmac-pair 1 2))
 
@@ -53,17 +54,28 @@ embedded() {
 for cmd in check "test --check" test; do
     # shellcheck disable=SC2086
     set -- $cmd
-    ok "$dir" "$@" lib/stdlib/qmac.tl --stdlib-root lib/stdlib
-    ok "$dir" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root lib/stdlib
-    ok "$dir" "$@" lib/stdlib/qmac.tl --stdlib-root "$dir/lib/stdlib"
-    ok "$dir" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root "$dir/lib/stdlib"
-    ok "$dir/other" "$@" ../lib/stdlib/qmac.tl --stdlib-root ../lib/stdlib
-    ok "$dir/other" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root ../lib/stdlib
-    ok "$dir/lib/stdlib" "$@" qmac.tl --stdlib-root .
-    embedded "$dir/lib/stdlib" "$@" qmac.tl --stdlib-root .
-    embedded "$dir/lib/stdlib" "$@" "$dir/lib/stdlib/qmac.tl" --stdlib-root .
-    ok "$dir" "$@" link/stdlib/qmac.tl --stdlib-root link/stdlib
-    ok "$dir/other" "$@" "$dir/link/stdlib/qmac.tl" --stdlib-root "$dir/link/stdlib"
+    ok "$dir" "$@" lib/stdlib/base64.tl --stdlib-root lib/stdlib
+    ok "$dir" "$@" "$dir/lib/stdlib/base64.tl" --stdlib-root lib/stdlib
+    ok "$dir" "$@" lib/stdlib/base64.tl --stdlib-root "$dir/lib/stdlib"
+    ok "$dir" "$@" "$dir/lib/stdlib/base64.tl" --stdlib-root "$dir/lib/stdlib"
+    ok "$dir/other" "$@" ../lib/stdlib/base64.tl --stdlib-root ../lib/stdlib
+    ok "$dir/other" "$@" "$dir/lib/stdlib/base64.tl" --stdlib-root ../lib/stdlib
+    ok "$dir/lib/stdlib" "$@" base64.tl --stdlib-root .
+    embedded "$dir/lib/stdlib" "$@" base64.tl --stdlib-root .
+    embedded "$dir/lib/stdlib" "$@" "$dir/lib/stdlib/base64.tl" --stdlib-root .
+    ok "$dir" "$@" link/stdlib/base64.tl --stdlib-root link/stdlib
+    ok "$dir/other" "$@" "$dir/link/stdlib/base64.tl" --stdlib-root "$dir/link/stdlib"
+done
+# A root that holds the prelude is a whole stdlib: every module in it is one,
+# also one the compiler does not bundle, whatever the root is called.
+mkdir -p "$dir/whole"
+cp "$std"/*.tl "$dir/whole/"
+sed 's/base64/qmac/g' "$dir/lib/stdlib/base64.tl" > "$dir/whole/qmac.tl"
+for cmd in check "test --check" test; do
+    # shellcheck disable=SC2086
+    set -- $cmd
+    ok "$dir" "$@" "$dir/whole/qmac.tl" --stdlib-root whole
+    ok "$dir/whole" "$@" qmac.tl --stdlib-root .
 done
 for opt in 0 1 2; do
     ok "$root" test --opt-level "$opt" stdlib/math.tl

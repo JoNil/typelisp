@@ -985,8 +985,9 @@ type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
 the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
-a `stdlib/` directory that is only found beside the program, unless the file is
-the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
+a `stdlib/` directory that nothing names. A named root doesn't include a
+directory below it that has its own `typelisp.pkg`. Else the provider is the
+package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -1442,8 +1443,10 @@ categories:
   generated module flat under the importer, making its top-level items
   visible unqualified. In this section a *flat* generated import means only
   this bare form, not `.*`. The importer's own module-scope declarations
-  (types and values) shadow same-named items of a flat generated import
-  instead of colliding with them. `as` binds a qualified module alias;
+  (types and values), written in its source, shadow same-named items of a flat
+  generated import instead of colliding with them. A name that a declaration
+  macro's output adds to the importer collides (section 4.4).
+  `as` binds a qualified module alias;
   `.*` imports every item unqualified; `.item` imports exactly one item
   unqualified and may combine with `as` to rename that item. `.*` cannot
   combine with `as`. The `.*`, `.item` and `.item as alias` tails on a macro
@@ -1502,7 +1505,7 @@ outside `import`, a macro with `: Decls` used in expression position or
 import syntax, and an expression macro used at module scope are diagnostics.
 
 Two flat generated module imports that bring in the same name are not an
-error at the imports. A value use of that name is ambiguous and rejected;
+error at the imports, also when a macro's output adds one of them. A value use of that name is ambiguous and rejected;
 the diagnostic names both generated module identities and suggests an
 explicit alias or qualified access. A name the importer declares itself is
 not ambiguous, because the importer's declaration shadows both imports. A
@@ -4268,6 +4271,17 @@ brings in, whatever the declaration order. Shadowing is per namespace, so a
 local `defenum Vec` hides the generated type `Vec` while the generated
 constructor `Vec` stays callable.
 
+Only declarations written in the source shadow. A macro that runs before
+another macro's output has been added would still see the shadowed name's old
+meaning, so a declaration, or an import with `.*` or `.item`, that a declaration
+macro's output (section 3.7) adds to a module may not bind a name that a flat
+generated import binds there, in the same namespace. This is E0305, whatever the
+order, whether or not the name is used, and also when a macro's output added the
+flat import. The diagnostic labels the flat import and the macro call. Import the
+generated module with `as`, or use another name. The output of a declaration
+macro may not replace a prelude macro either, by a `defmacro` or by any
+unqualified import. The body of a generated module is that module's source.
+
 Multi-item selected imports are deferred in v1. Spellings such as
 `(import stdlib.io :only (read write))` are reserved and rejected until a
 follow-up specifies their shadowing and re-export rules.
@@ -4300,10 +4314,13 @@ Identity resolution maps a dotted identity to a source file:
   Explicit `--stdlib-root <dir>` entries are searched first, then in a package
   build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
-  A module reachable from the importing module's own source tree takes
-  precedence over configured stdlib roots and embedded modules. Stdlib roots
-  serve only normal relative suffixes under the root; suffixes containing
-  components such as `..` are not resolved through stdlib fallback.
+  A `stdlib/` directory that none of these names, in the working directory or
+  in the program's own source tree, supplies no module. A root that is not a
+  readable directory is an error (E0301). Stdlib roots serve only normal
+  relative suffixes under the root; suffixes containing components such as `..`
+  are not resolved through stdlib fallback. The stdlib modules in a root are its
+  copies of modules the embedded stdlib has or, when the root holds
+  `core_macros.tl`, all its modules.
 - During a package build, an import whose leading segment is a dependency alias
   declared in the current `typelisp.pkg` resolves from that dependency's
   package root, and the resolved module must stay below that root. The
@@ -4315,12 +4332,8 @@ Identity resolution maps a dotted identity to a source file:
   file's directory.
 
 The compiler-injected `stdlib.runtime` and `stdlib.core_macros` preludes are
-resolved independently of an entry module's source tree. Explicit
-`--stdlib-root` entries take precedence, followed by `TYPELISP_STDLIB_ROOT` and
-the embedded stdlib payload. The fixed `stdlib/<name>.tl` disk spelling is only
-a compatibility fallback when the embedded payload does not contain that
-prelude. Regardless of the physical source selected, these preludes retain
-their canonical `stdlib.*` module and path identities.
+resolved in the same order. Regardless of the physical source selected, these
+preludes retain their canonical `stdlib.*` module and path identities.
 
 Every other `stdlib.*` module resolved through a stdlib root gets the same
 treatment. Its module identity, its symbol names and its emitted source
@@ -4559,9 +4572,9 @@ stages only ever see a normal global.
   Valid contents, including NUL, combining marks and supplementary scalars,
   are embedded without normalization or any other byte change.
 - `path` is a string file path: relative paths resolve from the including
-  file's directory, and `stdlib/...` paths use the stdlib-root and
-  embedded-stdlib precedence of §4.4.1, including the rejection of
-  parent-escape (`..`) suffixes through stdlib fallback. The included file is
+  file's directory. A `stdlib/...` path that names no file there uses the
+  stdlib-root and embedded-stdlib precedence of §4.4.1, including the rejection
+  of parent-escape (`..`) suffixes through stdlib fallback. The included file is
   read as raw text — it is not parsed as a module, runs no imports or tests,
   and does not participate in import deduplication.
 - An include failure reports both the including file and the requested path.
@@ -6324,8 +6337,9 @@ struct, variant with a payload, or binding or item import of a function value
 with that name is an error, also when a macro generated it or nothing uses it. A
 value that is not callable, a field, a variant without a payload or a module
 alias may use the name, and a `defmacro` or an imported macro may replace a
-prelude macro. A flat generated import is not checked: the module's own
-declarations shadow the macros it brings in (section 4.4).
+prelude macro unless a declaration macro's output adds it. A flat generated
+import is not checked here: declarations in the module's source shadow the
+macros it brings in, and a macro's output may not bind their names (section 4.4).
 
 ### 5.4 Arithmetic and logical operators
 

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-generated-name-collision.cases	stage2-public-tool-cli-transcripts-2	@corpus	Macro output against flat generated imports and prelude macros.

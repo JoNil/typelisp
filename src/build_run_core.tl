@@ -3858,6 +3858,17 @@
     (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag))
     (io.print-error (load.compiler-load-render-package-diagnostic diag))))
 
+;; For a command that does not fail with its sources' load errors.
+(define (source-tool-validate-stdlib-roots [roots : (& cli_svec.Vec)]) : bool
+  (match (load.compiler-load-session-state-admit-stdlib-roots!
+    (& load.compiler-load-active-session-state)
+    roots)
+    [(Ok) true]
+    [(Err diag)
+      (compiler_driver_core.compiler-driver-report-source-diagnostic
+        (deref diag))
+      false]))
+
 (define (source-tool-validate-package-target-cfg
   [path : (& str)]
   [values : (& load.ResolvedCompilerValues)]) : bool

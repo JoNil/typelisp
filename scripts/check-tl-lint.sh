@@ -593,9 +593,11 @@ bounded_pool_run_job() {
     if [ "$_src_rules" -eq 1 ]; then
         set -- --deprecated-string-concat --redundant-begin --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" "$@"
     elif [ -f "$_lint_chunk.compiler" ]; then
-        set -- --stdlib-root "$ROOT/src" "$@"
+        set -- --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" "$@"
     elif [ -f "$_lint_chunk.stdlib" ]; then
         set -- --deprecated-string-concat --stdlib-root "$ROOT/stdlib" "$@"
+    else
+        set -- --stdlib-root "$ROOT/stdlib" "$@"
     fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then
         set -- --name-case "$@"

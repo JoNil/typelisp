@@ -248,7 +248,8 @@
               (extract.tli-extract-add-generated-sources
                 ctx
                 (& checked-paths)
-                (& sources))]
+                (& sources)
+                true)]
             [all-records : (__tl_dyn-array extract.TliExtractModule)
               (extract.tli-extract-extend-records records (& all-sources))]
             [bundle : tli.TliBundle
