@@ -66942,12 +66942,20 @@
 (define lower-spmd-array-view-bound : i64
   8)
 
+;; The bits from this one up count the names the scan met before this name.
+(define lower-spmd-array-view-order : i64
+  16)
+
 (define (lower-spmd-array-view-note!
   [flags : (&mut flags lower_i64_i64_map.Map)]
   [name : i64]
   [flag : i64]) : unit
   (let
-    [prior : i64 (lower_i64_i64_map.get-value-or flags name 0)]
+    [prior : i64
+      (lower_i64_i64_map.get-value-or
+        flags
+        name
+        (* (lower_i64_i64_map.len flags) lower-spmd-array-view-order))]
     (lower_i64_i64_map.insert-ref! flags name (bit-or prior flag))))
 
 (define (lower-spmd-array-view-base-name
@@ -67213,43 +67221,45 @@
                                     "lower: internal SPMD fixed-array view pack failed"))])])])]))]
             [_ (Ok (Views state env type-env))])])]))
 
+;; Bind the views in the order of first use in BODY. The slots of the map
+;; follow the names' intern ids, which depend on everything loaded before.
 (define (lower-spmd-array-views
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [body : ast.AstExpr]) : ResultLowerSpmdArrayViews
-  (if (lower-mode-simd? (lower-state-mode state))
-    (let
-      [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
-      [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
-      [capacity : i64 (lower_i64_i64_map.iter-end (& flags))]
-      [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
-      [views : LowerSpmdArrayViews (Views state env type-env)]
-      [failed : ResultLowerSpmdArrayViews (Ok (Views state env type-env))]
-      [ok : bool true]
-      (while (and ok (< slot capacity))
-        (match (lower_i64_i64_map.entry-at (& flags) slot)
-          [(EntrySome name bits)
-            (if (and
+  (let
+    [views : LowerSpmdArrayViews (Views state env type-env)]
+    (when
+      (lower-mode-simd? (lower-state-mode state))
+      (let
+        [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+        [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
+        [count : i64 (lower_i64_i64_map.len (& flags))]
+        [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
+        (while (< slot (lower_i64_i64_map.iter-end (& flags)))
+          (match (lower_i64_i64_map.entry-at (& flags) slot)
+            [(EntrySome name bits)
+              (set! (array-ref names (/ bits lower-spmd-array-view-order)) name)]
+            [(EntryNone) unit])
+          (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
+        (for [at (iterator.range 0 count)]
+          (let
+            [name : i64 (array-ref names at)]
+            [bits : i64 (lower_i64_i64_map.get-value-or (& flags) name 0)]
+            (when
               (= (bit-and bits lower-spmd-array-view-other) 0)
-              (> bits 0))
-              (match (lower-spmd-array-view-bind
-                ctx
+              (set!
                 views
-                name
-                (> (bit-and bits lower-spmd-array-view-write) 0))
-                [(Ok next) (set! views next)]
-                [(Err diag)
-                  (set! failed (Err diag))
-                  (set! ok false)])
-              unit)]
-          [(EntryNone) unit])
-        (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
-      (if ok
-        (Ok views)
-        failed))
-    (Ok (Views state env type-env))))
+                (try
+                  (lower-spmd-array-view-bind
+                    ctx
+                    views
+                    name
+                    (> (bit-and bits lower-spmd-array-view-write) 0)))))))))
+    (Ok views)))
 
 ;; --- Row-origin array views (#7191) ---
 ;; A rank-2 row reads and writes its arrays at row-major indexes such as
