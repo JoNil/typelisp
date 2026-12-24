@@ -2,7 +2,7 @@
 ;; lane. `step` has one, and is three helpers away from the loop, or one with `direct`. In 16
 ;; iterations there are 16, which `count` reads. One cfg names the effect.
 (import stdlib.atomic)
-(import stdlib.iterator)
+(cfg loop-elements (import stdlib.iterator))
 
 (defstruct State
   (atoms atomic.AtomicI64Buffer)

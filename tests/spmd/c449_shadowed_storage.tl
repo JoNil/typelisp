@@ -2,8 +2,6 @@
 ;; reference has the name of a local or a parameter that is the helper's own storage.
 ;; Each iteration calls `bump` once, so `count` ends at 16. One cfg tells how `bump`
 ;; gets at the reference; with `own` it only writes storage of its own.
-(import stdlib.iterator)
-
 (defenum Hold
   (:lifetimes r)
   (H (&mut r i64)))
