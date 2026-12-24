@@ -556,10 +556,13 @@ step source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run main.tl --stdlib-root root --no-prebuilt-stdlib
 exit 65
 
+# In the cases with a spelling per variant, `each` holds names: the runner calls
+# the variant's directory after them.
+#
 # An include spelled `stdlib/...` names the file of the named root, however that
 # root is spelled: `stdlib` itself spells the file as the include does (#12744).
 case c415-stdlib-root-include-spelling
-each stdlib ./stdlib ../p/stdlib
+each plain dot parent
 file p/stdlib/data/note.txt
 twelve chars
 end-file
@@ -572,15 +575,16 @@ file p/src/main.tl
 (include-str note "stdlib/data/note.txt")
 (define (main) : i64 (+ (string.string-length note) (h.two)))
 end-file
+sh case "{{each}}" in plain) CCV_spelled=stdlib ;; dot) CCV_spelled=./stdlib ;; parent) CCV_spelled=../p/stdlib ;; esac
 cwd {{dir}}/p
 step prebuilt
-exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{each}}"
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{spelled}}"
 exit 15
 step source
-exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{each}}" --no-prebuilt-stdlib
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{spelled}}" --no-prebuilt-stdlib
 exit 15
 step environment
-exec env TYPELISP_STDLIB_ROOT="{{each}}" "{{compiler}}" run src/main.tl
+exec env TYPELISP_STDLIB_ROOT="{{spelled}}" "{{compiler}}" run src/main.tl
 exit 15
 step absolute
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{dir}}/p/stdlib"
@@ -589,7 +593,7 @@ exit 15
 # A root that holds a directory called `stdlib`: `stdlib/base64.tl` below it is
 # `stdlib.stdlib.base64`, never `stdlib.base64` (#12744).
 case c415-stdlib-root-holds-stdlib-directory
-each . ./ stdlib/.. ../p
+each here here-slash up parent
 file p/helper.tl
 (import stdlib.stdlib.base64 as c) (define (v) : i64 (c.s))
 end-file
@@ -605,18 +609,19 @@ end-file
 file p/src/helper-first.tl
 (import stdlib.helper as h) (import stdlib.base64 as b) (define (main) : i64 (+ (h.v) (b.s)))
 end-file
+sh case "{{each}}" in here) CCV_spelled=. ;; here-slash) CCV_spelled=./ ;; up) CCV_spelled=stdlib/.. ;; parent) CCV_spelled=../p ;; esac
 cwd {{dir}}/p
 step helper-last
-exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-last.tl --stdlib-root "{{each}}" --stdlib-root alt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-last.tl --stdlib-root "{{spelled}}" --stdlib-root alt
 exit 82
 step helper-first
-exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-first.tl --stdlib-root "{{each}}" --stdlib-root alt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-first.tl --stdlib-root "{{spelled}}" --stdlib-root alt
 exit 82
 
 # An entry in the working directory's `stdlib/` and a root that names the same
 # directory are one file each, however the root is spelled (#12744).
 case c415-stdlib-root-entry-sibling
-each stdlib ./stdlib ../p/stdlib
+each plain dot parent
 file p/stdlib/helper.tl
 (define (two) : i64 2)
 end-file
@@ -626,12 +631,13 @@ end-file
 file p/stdlib/entry.tl
 (import helper as h) (import stdlib.mine as m) (define (main) : i64 (+ (h.two) (m.v)))
 end-file
+sh case "{{each}}" in plain) CCV_spelled=stdlib ;; dot) CCV_spelled=./stdlib ;; parent) CCV_spelled=../p/stdlib ;; esac
 cwd {{dir}}/p
 step option
-exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{each}}"
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{spelled}}"
 exit 4
 step environment
-exec env TYPELISP_STDLIB_ROOT="{{each}}" "{{compiler}}" run stdlib/entry.tl
+exec env TYPELISP_STDLIB_ROOT="{{spelled}}" "{{compiler}}" run stdlib/entry.tl
 exit 4
 step absolute
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{dir}}/p/stdlib"
@@ -639,19 +645,20 @@ exit 4
 
 # The compiled program names the root's file alike for every spelling (#12744).
 case c415-stdlib-root-spelling-output
-each ./stdlib stdlib/ ../p/stdlib
+each dot slash parent
 file p/stdlib/boom.tl
 (import stdlib.io) (define (boom) : i64 (begin (io.panic "boom") 1))
 end-file
 file p/main.tl
 (import stdlib.boom) (define (main) : i64 (boom.boom))
 end-file
+sh case "{{each}}" in dot) CCV_spelled=./stdlib ;; slash) CCV_spelled=stdlib/ ;; parent) CCV_spelled=../p/stdlib ;; esac
 cwd {{dir}}/p
 step plain
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o plain.s --stdlib-root stdlib
 exit 0
 step spelled
-exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o spelled.s --stdlib-root "{{each}}"
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o spelled.s --stdlib-root "{{spelled}}"
 exit 0
 sh cmp "{{dir}}/p/plain.s" "{{dir}}/p/spelled.s"
 

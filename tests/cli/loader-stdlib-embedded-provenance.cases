@@ -263,7 +263,8 @@ stdout contains Type checking passed!
 stderr empty
 
 # Windows spellings: backslash entries, drive-letter absolute roots, and
-# relative roots, from a cwd holding a decoy stdlib/.
+# relative roots, from a cwd holding a decoy stdlib/. A `stdlib/` that is not
+# named supplies nothing here either (#12744).
 case windows-cwd-decoy-backslash-and-drive-letter
 hosts windows
 file entry/main.tl
@@ -279,7 +280,7 @@ file alt/string.tl
 end-file
 file proj/main.tl
 (import stdlib.string)
-(define (main) : i64 (string.local-sentinel))
+(define (main) : i64 (string.root-sentinel))
 end-file
 file proj/stdlib/string.tl
 (define (local-sentinel) : i64 13)
@@ -320,11 +321,22 @@ TYPELISP_STDLIB_ROOT="$alt" "$compiler" check '..\rooted\main.tl' \
 "$compiler" check '..\proj\main.tl' --stdlib-root "$alt" --no-prebuilt-stdlib
 "$compiler" check "$(win "$dir/proj")\\main.tl" --stdlib-root '..\alt' \
     --no-prebuilt-stdlib
-"$compiler" check '..\w\stdlib\pkg\user.tl' --no-prebuilt-stdlib
-"$compiler" check "$(win "$dir/w")\\stdlib\\pkg\\user.tl" --stdlib-root "$alt" \
+"$compiler" check '..\w\stdlib\pkg\user.tl' --stdlib-root '..\w\stdlib' \
     --no-prebuilt-stdlib
+"$compiler" check "$(win "$dir/w")\\stdlib\\pkg\\user.tl" --stdlib-root "$alt" \
+    --stdlib-root "$(win "$dir/w/stdlib")" --no-prebuilt-stdlib
 cd "$dir/w"
-"$compiler" check 'stdlib\pkg\user.tl' --no-prebuilt-stdlib
+for root in stdlib '.\stdlib' 'stdlib\' '..\w\stdlib' "$(win "$dir/w/stdlib")"; do
+    "$compiler" check 'stdlib\pkg\user.tl' --stdlib-root "$root" \
+        --no-prebuilt-stdlib
+    TYPELISP_STDLIB_ROOT="$root" "$compiler" check 'stdlib\pkg\user.tl' \
+        --no-prebuilt-stdlib
+done
+if "$compiler" check 'stdlib\pkg\user.tl' --no-prebuilt-stdlib > "$dir/out" 2>&1; then
+    echo "an unnamed stdlib/ was read" >&2
+    exit 1
+fi
+grep -q 'cannot read import stdlib/probe_mod.tl; .*--stdlib-root' "$dir/out"
 end-file
 exec sh "{{dir}}/verify-windows.sh" "{{compiler}}" "{{dir}}"
 exit 0

@@ -10885,90 +10885,70 @@
             local-index))
         (Ok)])))
 
-(define (compiler-load-unqualified-import-note-variants
-  [state : (&mut state CompilerLoadUnqualifiedImportState)]
-  [importer-module : i64]
-  [source-module : i64]
-  [variants : (& variants ast.AstVariantDefList)]
-  [local-index : i64]) : CompilerLoadUnqualifiedImportStep
-  (for [index (iterator.range 0 (ast.ast-variant-def-list-len variants))]
-    (match (ast.ast-variant-def-list-get
-      variants
-      index
-      (ast.ast-variant-def-fallback))
-      [(Def name _ _)
-        (match (compiler-load-unqualified-import-note
-          state
-          importer-module
-          name
-          source-module
-          name
-          local-index)
-          [(Ok) unit]
-          [(Collision collision) (return (Collision collision))])]))
-  (Ok))
+;; A name that a row binds, and its namespaces: 1 types, 2 values and 4 macros,
+;; which are values too.
+(defstruct CompilerLoadBoundName
+  (name i64)
+  (spaces i64))
 
-(define (compiler-load-unqualified-import-note-decl
-  [state : (&mut state CompilerLoadUnqualifiedImportState)]
-  [importer-module : i64]
-  [source-module : i64]
-  [decl : (& ast.AstDecl)]
-  [local-index : i64]) : CompilerLoadUnqualifiedImportStep
+(import (vector.vector CompilerLoadBoundName core) as load_names)
+
+(define (compiler-load-push-declared-names!
+  [names : (&mut load_names.Vec)]
+  [decl : (& ast.AstDecl)]) : unit
   (match (ast.ast-decl-unwrapped-ref decl)
-    [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefMacro _ name _ _ _)
-         (DefDispatch _ name _) (Extern _ name _ _ _) (DefStruct _ name _ _ _)
-         (DefStructLifetimes _ name _ _ _ _))
-      (compiler-load-unqualified-import-note
-        state
-        importer-module
-        name
-        source-module
-        name
-        local-index)]
+    [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefDispatch _ name _)
+         (Extern _ name _ _ _))
+      (load_names.push-ref! names (CompilerLoadBoundName name 2))]
+    [(DefMacro _ name _ _ _)
+      (load_names.push-ref! names (CompilerLoadBoundName name 6))]
+    [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
+      (load_names.push-ref! names (CompilerLoadBoundName name 3))]
     [(or (DefEnum _ name _ variants) (DefEnumLifetimes _ name _ _ variants))
-      (match (compiler-load-unqualified-import-note
-        state
-        importer-module
-        name
-        source-module
-        name
-        local-index)
-        [(Ok)
-          (compiler-load-unqualified-import-note-variants
-            state
-            importer-module
-            source-module
-            variants
-            local-index)]
-        [(Collision collision) (Collision collision)])]
-    [_ (Ok)]))
+      (load_names.push-ref! names (CompilerLoadBoundName name 1))
+      (for [index (iterator.range 0 (ast.ast-variant-def-list-len variants))]
+        (match (ast.ast-variant-def-list-get
+          variants
+          index
+          (ast.ast-variant-def-fallback))
+          [(Def variant _ _)
+            (load_names.push-ref! names (CompilerLoadBoundName variant 2))]))]
+    [_ unit]))
 
-(define (compiler-load-unqualified-import-note-wildcard
-  [state : (&mut state CompilerLoadUnqualifiedImportState)]
+(define (compiler-load-module-names
   [decls : (& decls ast.AstDeclList)]
-  [importer-module : i64]
-  [source-module : i64]) : CompilerLoadUnqualifiedImportStep
+  [source : i64]) : load_names.Vec
   (let
-    [cur-module : i64 cbi.compiler-builtin-id-fix-empty]
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 count)]
+    [names : load_names.Vec (load_names.new)]
+    [module : i64 cbi.compiler-builtin-id-fix-empty]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
-        [decl : (& decls ast.AstDecl)
-          (& (array-ref decls.slots (+ decls.offset index)))]
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         (match decl
-          [(Module next-module) (set! cur-module next-module)]
+          [(Module next) (set! module next)]
           [_
             (when
-              (= cur-module source-module)
-              (match (compiler-load-unqualified-import-note-decl
-                state
-                importer-module
-                source-module
-                decl
-                -1)
-                [(Ok) unit]
-                [(Collision collision) (return (Collision collision))]))])))
-    (Ok)))
+              (= module source)
+              (compiler-load-push-declared-names! (&mut names) decl))])))
+    names))
+
+(define (compiler-load-unqualified-import-note-names
+  [state : (&mut state CompilerLoadUnqualifiedImportState)]
+  [importer-module : i64]
+  [source-module : i64]
+  [names : (& load_names.Vec)]
+  [local-index : i64]) : CompilerLoadUnqualifiedImportStep
+  (for [bound names]
+    (match (compiler-load-unqualified-import-note
+      state
+      importer-module
+      bound.name
+      source-module
+      bound.name
+      local-index)
+      [(Ok) unit]
+      [(Collision collision) (return (Collision collision))]))
+  (Ok))
 
 ;; Note the declarations of every module that imports unqualified names, so an
 ;; import that binds one of the module's own names is a collision whichever
@@ -11013,13 +10993,18 @@
           [_
             (when
               in-importer
-              (match (compiler-load-unqualified-import-note-decl
-                state
-                cur-module
-                cur-module
-                (ast.ast-decl-list-ref-borrowed decls index)
-                index)
-                [(or (Ok) (Collision _)) unit]))])))))
+              (let
+                [names : load_names.Vec (load_names.new)]
+                (compiler-load-push-declared-names!
+                  (&mut names)
+                  (ast.ast-decl-list-ref-borrowed decls index))
+                (match (compiler-load-unqualified-import-note-names
+                  state
+                  cur-module
+                  cur-module
+                  (& names)
+                  index)
+                  [(or (Ok) (Collision _)) unit])))])))))
 
 (define (compiler-load-unqualified-import-collision-message
   [collision : (& CompilerLoadUnqualifiedImportCollision)])
@@ -11040,25 +11025,22 @@
 
 ;; Declarations before the first module marker belong to an entry file
 ;; without a `module` form, whose identity is empty.
+(define (compiler-load-module-place [module : (& str)]) : String
+  (if (= (string.string-length module) 0)
+    "the entry module"
+    (str_cat.str-cat "module '" module "'")))
+
 (define (compiler-load-unqualified-import-local-collision-message
   [collision : (& CompilerLoadUnqualifiedImportCollision)]) : String
   (str_cat.str-cat
     "compiler-load: unqualified import '"
-    (str_cat.str-cat
-      (string.copy (& collision.name))
-      (str_cat.str-cat
-        "' from module '"
-        (str_cat.str-cat
-          collision.second-module
-          (str_cat.str-cat
-            "' collides with the declaration of '"
-            (str_cat.str-cat
-              collision.name
-              (if (= (string.string-length collision.first-module) 0)
-                "' in the entry module"
-                (str_cat.str-cat
-                  "' in module '"
-                  (str_cat.str-cat collision.first-module "'"))))))))))
+    (& collision.name)
+    "' from module '"
+    (& collision.second-module)
+    "' collides with the declaration of '"
+    (& collision.name)
+    "' in "
+    (compiler-load-module-place (& collision.first-module))))
 
 ;; The import is the primary span. An import that collides with the importing
 ;; module's own declaration also labels that declaration when the parser
@@ -11079,38 +11061,59 @@
           (cdiag.compiler-diagnostic-load
             AmbiguousImport
             (cdiag.compiler-diagnostic-from-ast-span path import-span message)))))
-    (let
-      [diag : cdiag.CompilerDiagnostic
-        (cdiag.compiler-diagnostic-with-help
-          (&
-            (cdiag.compiler-diagnostic-load
-              AmbiguousImport
-              (cdiag.compiler-diagnostic-from-ast-span
-                (string.copy (& path))
-                import-span
-                (compiler-load-unqualified-import-local-collision-message
-                  (& collision)))))
-          "alias the import with `as`, rename the declaration, or import the module and use qualified access")]
-      (Err
-        (box
-          (match (parser.compiler-parse-decl-span
-            pool
-            decls
-            collision.local-index)
-            [(Some span)
-              (cdiag.compiler-diagnostic-with-secondary
-                (& diag)
-                (cdiag.CompilerDiagnosticSpan
-                  (ast.ast-decl-path-list-get paths collision.local-index path)
-                  (ast.ast-source-span-start-line span)
-                  (ast.ast-source-span-start-col span)
-                  (ast.ast-source-span-end-line span)
-                  (ast.ast-source-span-end-col span))
-                (CompilerDiagnosticSomeString
-                  (str_cat.str-cat
-                    "'"
-                    (str_cat.str-cat collision.name "' is declared here"))))]
-            [(None) diag]))))))
+    (compiler-load-labelled-collision
+      pool
+      decls
+      paths
+      path
+      import-span
+      (compiler-load-unqualified-import-local-collision-message (& collision))
+      "alias the import with `as`, rename the declaration, or import the module and use qualified access"
+      collision.local-index
+      (str_cat.str-cat "'" collision.name "' is declared here"))))
+
+;; An import collision at SPAN of PATH that also labels declaration OTHER,
+;; unless that is the same place or the parser did not record it.
+(define (compiler-load-labelled-collision
+  [pool : (& pool ast.AstExprNodePoolState)]
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [path : String]
+  [span : ast.AstSourceSpan]
+  [message : String]
+  [help : String]
+  [other : i64]
+  [label : String]) : ResultCompilerLoadAliasCheck
+  (let
+    [other-path : String
+      (ast.ast-decl-path-list-get paths other (string.copy (& path)))]
+    [diag : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-help
+        (&
+          (cdiag.compiler-diagnostic-load
+            AmbiguousImport
+            (cdiag.compiler-diagnostic-from-ast-span
+              (string.copy (& path))
+              span
+              message)))
+        help)]
+    (match (parser.compiler-parse-decl-span pool decls other)
+      [(Some found)
+        (unless
+          (and (string.eq path other-path) (ast.ast-source-span-eq? span found))
+          (set!
+            diag
+            (cdiag.compiler-diagnostic-with-secondary
+              (& diag)
+              (cdiag.CompilerDiagnosticSpan
+                other-path
+                (ast.ast-source-span-start-line found)
+                (ast.ast-source-span-start-col found)
+                (ast.ast-source-span-end-line found)
+                (ast.ast-source-span-end-col found))
+              (CompilerDiagnosticSomeString label))))]
+      [(None) unit])
+    (Err (box diag))))
 
 (defenum CompilerLoadSelectedImportPolicy
   (ImportCollisionsOnly)
@@ -11150,11 +11153,12 @@
         (match decl
           [(Module next-module) (set! cur-module next-module)]
           [(Import _ (Spec (ModuleAll) _ (Some source-module) _ span))
-            (match (compiler-load-unqualified-import-note-wildcard
+            (match (compiler-load-unqualified-import-note-names
               (&mut state)
-              decls
               cur-module
-              source-module)
+              source-module
+              (& (compiler-load-module-names decls source-module))
+              -1)
               [(Ok) unit]
               [(Collision collision)
                 (return
@@ -11232,15 +11236,188 @@
     paths
     ImportCollisionsOnly))
 
+;; Marks an import that a declaration macro's output added: the row that
+;; replaces a generated import has no generated metadata.
+(define compiler-load-output-import-marker : i64
+  1)
+
+;; Whether a declaration macro's output added DECL to its module. The body a
+;; module macro generates has another key: it is that module's own source.
+(define (compiler-load-output-decl? [decl : (& ast.AstDecl)]) : bool
+  (match (ast.ast-decl-generated-meta-ref decl)
+    [(Some _ _ _ key) (string.is-string-prefix-at key "decls:" 0)]
+    [(No)
+      (and
+        (ast.ast-decl-unwrapped-import? decl)
+        (= (ast.ast-decl-markers decl) compiler-load-output-import-marker))]))
+
+;; The module that DECL imports flat, as `(import (macro args))` does, or -1.
+(define (compiler-load-flat-import-target [decl : (& ast.AstDecl)]) : i64
+  (match decl
+    [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
+      (if (= alias cbi.compiler-builtin-id-fix-empty)
+        target
+        -1)]
+    [_ -1]))
+
+;; The names that DECL, a row of macro output, binds in its module.
+(define (compiler-load-output-names
+  [decls : (& decls ast.AstDeclList)]
+  [decl : (& ast.AstDecl)]) : load_names.Vec
+  (let
+    [names : load_names.Vec (load_names.new)]
+    [flat : i64 (compiler-load-flat-import-target decl)]
+    (match (ast.ast-decl-unwrapped-ref decl)
+      [(Import _ (Spec (ModuleItem item) _ (Some source) (Some alias) _))
+        (let
+          [items : load_names.Vec (compiler-load-module-names decls source)]
+          (for [bound (& items)]
+            (when
+              (= bound.name item)
+              (load_names.push-ref!
+                (&mut names)
+                (CompilerLoadBoundName alias bound.spaces)))))]
+      [(Import _ (Spec (ModuleAll) _ (Some source) _ _))
+        (set! names (compiler-load-module-names decls source))]
+      [(Import _ _)
+        (when (>= flat 0) (set! names (compiler-load-module-names decls flat)))]
+      [_ (compiler-load-push-declared-names! (&mut names) decl)])
+    names))
+
+;; Check macro output against row FLAT, a flat import in MODULE, or against the
+;; prelude's macros when FLAT is -1. Flat imports may overlap (SPEC 3.7).
+(define (compiler-load-check-output-against
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [module : i64]
+  [flat : i64]) : ResultCompilerLoadAliasCheck
+  (let
+    [prelude? : bool (< flat 0)]
+    [source : i64
+      (if prelude?
+        cbi.compiler-builtin-id-core-macros-module
+        (compiler-load-flat-import-target
+          (ast.ast-decl-list-ref-borrowed decls flat)))]
+    [spaces : i64
+      (if prelude?
+        4
+        3)]
+    [taken : load_names.Vec (compiler-load-module-names decls source)]
+    [owner : i64 cbi.compiler-builtin-id-fix-empty]
+    (for [row (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls row)]
+        (match decl
+          [(Module next) (set! owner next)]
+          [_ unit])
+        (when
+          (and
+            (compiler-load-output-decl? decl)
+            (or
+              prelude?
+              (and
+                (= owner module)
+                (< (compiler-load-flat-import-target decl) 0))))
+          (let
+            [names : load_names.Vec (compiler-load-output-names decls decl)]
+            (for [bound (& names)]
+              (for [other (& taken)]
+                (when
+                  (and
+                    (= bound.name other.name)
+                    (!= (bit-and spaces (bit-and bound.spaces other.spaces)) 0))
+                  (return
+                    (compiler-load-output-collision
+                      decls
+                      paths
+                      (ci.intern-str bound.name)
+                      (compiler-load-module-place (& (ci.intern-str owner)))
+                      (ci.intern-str source)
+                      flat
+                      row)))))))))
+    (Ok)))
+
+(define (compiler-load-output-collision
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [name : String]
+  [place : String]
+  [source : String]
+  [flat : i64]
+  [row : i64]) : ResultCompilerLoadAliasCheck
+  (let
+    [pool : ast.AstExprNodePoolState (ast.ast-node-pool-state-capture)]
+    [prelude? : bool (< flat 0)]
+    [primary : i64
+      (if prelude?
+        row
+        flat)]
+    (compiler-load-labelled-collision
+      (& pool)
+      decls
+      paths
+      (ast.ast-decl-path-list-get paths primary "")
+      (match (parser.compiler-parse-decl-span (& pool) decls primary)
+        [(Some span) span]
+        [(None) (ast.ast-source-span 1 1 1 1)])
+      (str_cat.str-cat
+        "compiler-load: a macro's output binds '"
+        (& name)
+        "' in "
+        place
+        ", where "
+        (if prelude?
+          "it is a prelude macro"
+          (str_cat.str-cat
+            "the unqualified import of '"
+            source
+            "' already binds it")))
+      (if prelude?
+        "use another name; only the source itself may replace a prelude macro"
+        "use another name, or import the generated module as `(import (macro args) as alias)`")
+      row
+      (str_cat.str-cat "a macro's output binds '" name "' here"))))
+
+;; A name means what its module binds when a macro reads it, so a macro's
+;; output may not rebind one that already has a meaning there: a name a flat
+;; generated import `(import (macro args))` binds, or a prelude macro (#12652).
+;; Declarations in the source are known from the start and shadow both.
+(define (compiler-load-check-output-bindings
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]) : ResultCompilerLoadAliasCheck
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [module : i64 cbi.compiler-builtin-id-fix-empty]
+    [first : i64 0]
+    (while (and
+      (< first count)
+      (not
+        (compiler-load-output-decl?
+          (ast.ast-decl-list-ref-borrowed decls first))))
+      (+= first 1))
+    (when (= first count) (return (Ok)))
+    (try (compiler-load-check-output-against decls paths module -1))
+    (for [row (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls row)
+        [(Module next) (set! module next)]
+        [(Import _ (Spec (Module) _ (Some _) (Some alias) _))
+          (when
+            (= alias cbi.compiler-builtin-id-fix-empty)
+            (try (compiler-load-check-output-against decls paths module row)))]
+        [_ unit]))
+    (Ok)))
+
 (define (compiler-load-check-expanded-unqualified-imports
   [fallback-path : String]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]) : ResultCompilerLoadAliasCheck
-  (compiler-load-check-unqualified-imports
-    fallback-path
-    decls
-    paths
-    CompleteSelectedImports))
+  (try
+    (compiler-load-check-unqualified-imports
+      fallback-path
+      decls
+      paths
+      CompleteSelectedImports))
+  (compiler-load-check-output-bindings decls paths))
 
 (define (compiler-load-session-state-surface-summary-owner-arena
   [state : (& state CompilerLoadSessionState)]) : i64
@@ -15311,7 +15488,11 @@
     [(Some _)
       (compiler-load-decl-list-prepend-from-source
         (Import
-          (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+          (ast.AstDeclMeta.Runtime
+            (if (compiler-load-output-decl?
+              (ast.ast-decl-list-ref-borrowed source source-index))
+              compiler-load-output-import-marker
+              0))
           (Spec kind import-path expected-module alias (box span)))
         source
         source-index

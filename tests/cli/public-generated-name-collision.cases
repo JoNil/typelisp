@@ -1,0 +1,220 @@
+# A macro's output may not bind a name that a flat generated import binds in the
+# same module, or replace a prelude macro (SPEC 3.7, 4.4, 5.3, #12652). Before,
+# a query between the two saw the imported meaning.
+do none
+target -
+opt -
+
+case generated-name-collision
+file gen.tl
+(import stdlib.comptime)
+(defmacro (sa) : Module
+  `(begin
+    (module gen.sa)
+    (defstruct T (a i64) (b i64))
+    (defenum E (X) (Y i64))
+    (define (f) : i64 7)
+    (define g : i64 9)
+    (defmacro (m! [x : i64]) : i64 (comptime.expr-int 50))))
+(defmacro (sb) : Module
+  `(begin
+    (module gen.sb)
+    (defstruct T (z i64))))
+(defmacro (wm) : Module
+  `(begin
+    (module gen.wm)
+    (defmacro (when [a : i64]) : i64 a)))
+(defmacro (struct) : Decls `(defstruct T (z i64)))
+(defmacro (enum) : Decls `(defenum E (Q)))
+(defmacro (variant) : Decls `(defenum K (Y i32) (P)))
+(defmacro (ctor) : Decls `(defenum K (T i64)))
+(defmacro (function) : Decls `(define (f) : i32 7))
+(defmacro (global) : Decls `(define g : i32 9))
+(defmacro (value) : Decls `(define T : i64 3))
+(defmacro (macro) : Decls `(defmacro (m! [x : i64]) : i64 (comptime.expr-int 100)))
+(defmacro (several) : Decls `(begin (define one : i64 1) (define (f) : i64 1)))
+(defmacro (nested) : Decls `(struct))
+(defmacro (star) : Decls `(import tee.*))
+(defmacro (item) : Decls `(import tee.T))
+(defmacro (item-as) : Decls `(import tee.U as T))
+(defmacro (flat) : Decls `(import (gen.sa)))
+(defmacro (flat-b) : Decls `(import (gen.sb)))
+(defmacro (both) : Decls `(begin (import (gen.sa)) (defstruct T (z i64))))
+(defmacro (enum-f) : Decls `(defenum f (Other i64)))
+(defmacro (variant-e) : Decls `(defenum K (E i64)))
+(defmacro (unrelated) : Decls `(define (other) : i64 5))
+(defmacro (item-other) : Decls `(import tee.U))
+(defmacro (item-other-as) : Decls `(import tee.T as V))
+(defmacro (qualified) : Decls `(import tee))
+(defmacro (own) : Module
+  `(begin
+    (module gen.own)
+    (import reflect)
+    (import (gen.sa))
+    (define mid : i64 (reflect.nfields T))
+    (defstruct T (z i64))))
+(defmacro (and-macro) : Decls `(defmacro (and [a : bool] [b : bool]) : bool `false))
+(defmacro (and-item) : Decls `(import tand.and))
+(defmacro (and-star) : Decls `(import tand.*))
+(defmacro (when-flat) : Decls `(import (gen.wm)))
+end-file
+file tee.tl
+(defstruct T (z i64))
+(defstruct U (z i64))
+end-file
+file tand.tl
+(defmacro (and [a : bool] [b : bool]) : bool `false)
+end-file
+file reflect.tl
+(import stdlib.comptime)
+(defmacro (nfields [t : type]) : i64 (comptime.expr-int (struct-field-count t)))
+end-file
+file producer.tl
+(import gen)
+(import reflect)
+(define (main) : i64 0)
+end-file
+file issue.tl
+(import gen)
+(import reflect)
+(import (gen.sa))
+(define mid : i64 (reflect.nfields T))
+(gen.struct)
+(define (main) : i64 mid)
+end-file
+file issue.expected
+error[E0305]: compiler-load: a macro's output binds 'T' in the entry module, where the unqualified import of 'gen.sa' already binds it
+  --> issue.tl:3:1
+   |
+ 3 | (import (gen.sa))
+   | ^^^^^^^^^^^^^^^^
+  --> issue.tl:5:1
+   |
+ 5 | (gen.struct)
+   | ^^^^^^^^^^^ a macro's output binds 'T' here
+   = help: use another name, or import the generated module as `(import (macro args) as alias)`
+end-file
+file prelude.tl
+(import gen)
+(gen.and-macro)
+(define (main) : i64 0)
+end-file
+file prelude.expected
+error[E0305]: compiler-load: a macro's output binds 'and' in the entry module, where it is a prelude macro
+  --> prelude.tl:2:1
+   |
+ 2 | (gen.and-macro)
+   | ^^^^^^^^^^^^^^
+   = help: use another name; only the source itself may replace a prelude macro
+end-file
+file rejects
+# name|rows from line 3 on|more rows|the lines the error labels
+T|(import (gen.sa))|(gen.struct)|3 4
+T|(gen.struct)|(import (gen.sa))|4 3
+E|(import (gen.sa))|(gen.enum)|3 4
+Y|(import (gen.sa))|(gen.variant)|3 4
+T|(import (gen.sa))|(gen.ctor)|3 4
+f|(import (gen.sa))|(gen.function)|3 4
+g|(import (gen.sa))|(gen.global)|3 4
+T|(import (gen.sa))|(gen.value)|3 4
+m!|(import (gen.sa))|(gen.macro)|3 4
+f|(import (gen.sa))|(gen.several)|3 4
+T|(import (gen.sa))|(gen.nested)|3 4
+T|(import (gen.sa))|(gen.star)|3 4
+T|(import (gen.sa))|(gen.item)|3 4
+T|(gen.item)|(import (gen.sa))|4 3
+T|(import (gen.sa))|(gen.item-as)|3 4
+T|(gen.flat)|(gen.struct)|3 4
+T|(gen.struct)|(gen.flat)|4 3
+T|(gen.both)||3
+and|(gen.and-macro)||3
+and|(gen.and-item)||3
+and|(gen.and-star)||3
+when|(gen.when-flat)||3
+T|(gen.struct)|(import (gen.sa))\n(import (gen.sa) as s)|4 3
+T|(import (gen.sa))\n(gen.struct)|(import (gen.sa) as s)|3 4
+T|(import (gen.sa))\n(import (gen.sa) as s)|(gen.struct)|3 5
+T|(gen.struct)|(import (gen.sa) as s)\n(import (gen.sa))|5 3
+T|(import (gen.sa) as s)\n(gen.struct)|(import (gen.sa))|5 4
+T|(import (gen.sa) as s)\n(import (gen.sa))|(gen.struct)|4 5
+T|(import (gen.sa) as s)\n(gen.flat)|(gen.struct)|4 5
+when|(import (gen.wm) as w)|(gen.when-flat)|4
+end-file
+file accepts
+# exit status|rows from line 3 on|more rows|result
+1|(import (gen.sa)) (define mid : i64 (reflect.nfields T))|(defstruct T (z i64))|mid
+1|(import (gen.sa) as s)|(gen.struct)|(reflect.nfields T)
+1|(import (gen.sa) as s)|(gen.item)|(reflect.nfields T)
+2|(import (gen.sa))|(gen.unrelated)|(reflect.nfields T)
+2|(import (gen.sa))|(gen.item-other)|(reflect.nfields T)
+2|(import (gen.sa))|(gen.item-other-as)|(reflect.nfields T)
+2|(import (gen.sa))|(gen.qualified)|(reflect.nfields T)
+7|(import (gen.sa))|(gen.enum-f)|(f)
+9|(import (gen.sa))|(gen.variant-e)|g
+2|(import (gen.sa))|(import (gen.sb))|(reflect.nfields T)
+2|(import (gen.sa))|(gen.flat-b)|(reflect.nfields T)
+2|(import (gen.sa))\n(import (gen.sa) as s)|(gen.unrelated)|(reflect.nfields T)
+1|(import (gen.sa) as s)\n(import (gen.sa) as r)|(gen.struct)|(reflect.nfields T)
+1|(import (gen.own) as own)||own.mid
+2|(import tand.and)||(if (and true true) 1 2)
+2|(defmacro (and [a : bool] [b : bool]) : bool `false)||(if (and true true) 1 2)
+end-file
+file rows
+# rows COMMAND FLAGS...: every program through COMMAND, check, build or run, in
+# the entry module and inside a generated module, whose rows are all labelled at
+# its import. Only a build of an accepted program shows its result.
+failed=0
+command=$1
+shift
+places() { sed -n 's/^ *--> main\.tl:\([0-9]*\):.*/\1/p' out.txt | tr '\n' ' ' | sed 's/ $//'; }
+fail() { echo "$command: $1" >&2; cat main.tl out.txt >&2; failed=1; }
+compile() {
+    case $command in
+        build) "$TYPELISP_UNDER_TEST" build main.tl "$@" -o main.out > out.txt 2>&1 ;;
+        *) "$TYPELISP_UNDER_TEST" "$command" main.tl "$@" < /dev/null > out.txt 2>&1 ;;
+    esac
+}
+while IFS='|' read -r name first second lines; do
+    case $name in '#'*) continue ;; esac
+    message="error[E0305]: compiler-load: a macro's output binds '$name' in"
+    printf '(import gen)\n(import reflect)\n%b\n%b\n(define (main) : i64 0)\n' "$first" "$second" > main.tl
+    compile "$@" && fail "accepted"
+    grep -F "$message the entry module" out.txt > found.txt || fail "no error for $name"
+    [ "$(places)" = "$lines" ] || fail "labels $(places), expected $lines"
+    printf '(import stdlib.comptime)\n(defmacro (host) : Module `(begin (module gen.host) (import gen) (import reflect)\n%b\n%b))\n(import (host) as h)\n(define (main) : i64 0)\n' "$first" "$second" > main.tl
+    compile "$@" && fail "accepted in a module"
+    grep -F "$message module 'gen.host'" out.txt > found.txt || fail "no error for $name in a module"
+done < rejects
+[ "$command" = build ] && command=run
+while IFS='|' read -r expected first second value; do
+    case $expected in '#'*) continue ;; esac
+    [ "$command" = check ] && expected=0
+    printf '(import gen)\n(import reflect)\n%b\n%b\n(define (main) : i64 %s)\n' "$first" "$second" "$value" > main.tl
+    status=0
+    compile "$@" || status=$?
+    [ "$status" = "$expected" ] || fail "exit $status, expected $expected"
+done < accepts
+exit $failed
+end-file
+file issue-builds
+failed=0
+for level in 0 1 2; do
+    "$TYPELISP_UNDER_TEST" build issue.tl --opt-level "$level" -o issue.out > out.txt 2>&1 && failed=1
+    tr -d '\r' < out.txt | diff issue.expected - >&2 || failed=1
+done
+exit $failed
+end-file
+step issue
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh issue-builds
+step prelude
+sh cd "{{dir}}" && "{{compiler}}" check prelude.tl 2>&1 | tr -d '\r' | diff prelude.expected - >&2
+step check
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rows check
+step build
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rows build
+step check-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rows check --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step build-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rows build --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+step interface
+sh cd "{{dir}}" && "{{compiler}}" compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o producer.tli >&2 && TYPELISP_UNDER_TEST="{{compiler}}" sh rows run --stdlib-root "{{root}}/stdlib" --extra-tli producer.tli

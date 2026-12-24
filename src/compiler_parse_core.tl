@@ -1565,6 +1565,7 @@
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body))
       (compiler-parse-expr-maybe-span pool body)]
     [(Test _ _ _ span) (Some span)]
+    [(Import _ (Spec _ _ _ _ span)) (Some (deref span))]
     [(Unsafe inner-box)
       (compiler-parse-decl-body-span-in-pool pool (& (deref inner-box)))]
     [_ None]))
