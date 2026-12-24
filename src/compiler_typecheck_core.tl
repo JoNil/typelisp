@@ -147729,6 +147729,7 @@
               (if (>= leading 0)
                 leading
                 source)]
+            [flat : i64 -1]
             ;; The canonical path of the scope's own module names it.
             (when
               (and
@@ -147747,7 +147748,7 @@
                   [(and
                       (>= leading 0)
                       (or
-                        (and (= kind 0) (= bound leading))
+                        (= bound leading)
                         (tc-module-identity-id-eq?
                           session
                           target
@@ -147761,10 +147762,15 @@
                           target
                           name)
                         0)
-                      (return
-                        (macro-hygiene-global-id session target source false)))]
+                      (let
+                        [named : i64
+                          (macro-hygiene-global-id session target source false)]
+                        (when (< leading 0) (return named))
+                        ;; An alias or a module path of any import comes first.
+                        (when (< flat 0) (set! flat named))))]
                   [(and (= kind 2) (= bound source)) (return source)]
                   [else unit])))
+            (when (>= flat 0) (return flat))
             (let
               [index : i64
                 (macro-hygiene-module-declaration-index symbols module-id name)]

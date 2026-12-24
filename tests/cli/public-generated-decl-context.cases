@@ -414,3 +414,69 @@ step run-source-stdlib-o2
 run run main.tl --no-prebuilt-stdlib --opt-level 2
 exit 66
 stderr empty
+
+# In a macro's output an alias or a selected import decides a dotted name, also
+# when a flat import before it has a declaration called like the alias (#12867).
+case generated-output-dotted-alias
+file dep.tl
+(define (helper) : i64 7)
+(defenum K (Z i64) (W))
+(define (mkk) : K (K.Z 7))
+end-file
+file gm.tl
+(defmacro (enum) : Module
+  `(begin (module gen.a) (defenum d (helper i64) (K) (mkk)) (define (x) : i64 1)))
+(defmacro (function) : Module
+  `(begin (module gen.b) (define (d) : i64 3)))
+end-file
+file um.tl
+(import gm)
+(import dep)
+(defmacro (flat-first) : Decls
+  `(begin
+    (import (gm.enum))
+    (import dep as d)
+    (define (go) : i64
+      (+ (d.helper) (match (d.mkk) [(d.K.Z n) n] [d.K.W 0])))))
+(defmacro (flat-last) : Decls
+  `(begin
+    (import dep as d)
+    (import (gm.enum))
+    (define (go) : i64
+      (+ (d.helper) (match (d.mkk) [(d.K.Z n) n] [d.K.W 0])))))
+(defmacro (selected) : Decls
+  `(begin
+    (import (gm.function))
+    (import dep.K as d)
+    (import dep as e)
+    (define (go) : i64 (match (e.mkk) [(d.Z n) (* 2 n)] [_ 0]))))
+end-file
+file a.tl
+(module app.a)
+(import um)
+(um.flat-first)
+end-file
+file b.tl
+(module app.b)
+(import um)
+(um.flat-last)
+end-file
+file c.tl
+(module app.c)
+(import um)
+(um.selected)
+end-file
+file main.tl
+(import a)
+(import b)
+(import c)
+(define (main) : i64 (+ (a.go) (+ (b.go) (c.go))))
+end-file
+cwd {{dir}}
+step check
+run check main.tl
+stderr empty
+step run
+run run main.tl
+exit 42
+stderr empty
