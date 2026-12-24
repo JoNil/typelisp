@@ -8234,12 +8234,11 @@ other function value, and, for a call that passes on the calling function's own
 function parameter, its result, that function's locals, and, inside an arena
 scope, all it may store. A bare handle that is neither a tracked owner nor
 branded has no region; the paragraph on bare handles below says when an
-`in-arena` over one keeps its allocations out of this count.
-A call through a function value,
-including a local binding that shadows a function of the same name, may reach
-any function or lambda of the same parameter types whose value is taken, and
-the function value itself counts as an argument, so a closure capturing a
-mutable reference is checked like one. A local bound to a lambda, directly or
+`in-arena` over one keeps its allocations out of this count. A call
+through a function value, including a local binding that shadows a function of
+the same name, may reach any function or lambda of the same parameter types
+whose value is taken, and the function value itself counts as an argument, so a
+closure capturing a mutable reference is checked like one. A local bound to a lambda, directly or
 through other such locals, and never assigned or mutably borrowed reaches that
 lambda alone, and its call counts it as an argument only when it captures more
 than scalars and strings; a use that macro expansion copies into scopes where
