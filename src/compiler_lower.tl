@@ -793,7 +793,7 @@
   [zero-fill? : bool false]
   [active-symbols-ctx
     : tc_core.TcContext
-    (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0 false)]
+    (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)]
   [active-symbols-ready : bool false]
   [active-module-name-caches
     : LowerModuleNameCacheStore
@@ -1511,8 +1511,7 @@
     ctx.type-module-id
     ctx.module-data
     ctx.module-len
-    ctx.program-decls
-    ctx.template-scope))
+    ctx.program-decls))
 
 (define (lower-clone-state [state : (& LowerState)]) : LowerState
   (LowerState state.address))
@@ -9328,7 +9327,7 @@
     (lower_i64_i64_map.with-capacity 8))
   (compiler-lower-state-set-active-symbols-ctx!
     lower-state
-    (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0 false))
+    (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0))
   (compiler-lower-state-set-active-symbols-ready! lower-state false)
   (lower-alias-overlay-reset! lower-state)
   (lower-alias-symbol-memo-release! lower-state)

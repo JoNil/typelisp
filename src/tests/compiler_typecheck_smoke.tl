@@ -4869,7 +4869,7 @@
     ;; Local ids never read the expanding context's symbols, so these hygiene
     ;; contexts carry no shared block.
     [unused-context : tc_core.TcContext
-      (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0 false)]
+      (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)]
     [hygiene : tc_core.MacroHygieneContext
       (tc_core.MacroHygieneContext
         source-id

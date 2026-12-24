@@ -828,6 +828,17 @@
     [(Some record) record.source-name-id]
     [(No) fallback]))
 
+;; The name of a template's `[comptime NAME : type]` parameter (#12853): the
+;; fresh local with the last portable ordinal, so nothing else can have it.
+(define (intern-structural-session-type-param-id
+  [handle : InternStructuralSessionHandle]
+  [source-name-id : i64]) : i64
+  (intern-fresh-local-identity-raw
+    (intern-structural-session-fresh-local-identity
+      handle
+      8796093022207
+      source-name-id)))
+
 (define (intern-structural-session-macro-definition-identity
   [handle : InternStructuralSessionHandle]
   [definition-module-id : i64]

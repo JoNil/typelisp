@@ -358,8 +358,7 @@
     state.ctx.type-module-id
     state.ctx.module-data
     state.ctx.module-len
-    state.ctx.program-decls
-    state.ctx.template-scope))
+    state.ctx.program-decls))
 
 (define (walk-env [state : (& CompilerSemanticWalkState)])
   (:cold) : tc.TcTypeEnv
