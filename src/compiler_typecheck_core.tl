@@ -103106,7 +103106,8 @@
             [(TcMaybeString.Some foreign) (TcSelectedResult.Err foreign sink)]
             [(TcMaybeString.No) (TcSelectedResult.Err message sink)]))]
       [(ResultTcBinding.Ok var-ty _ origin)
-        ;; Unsafe extern data is written, as it is read, only in `unsafe`.
+        ;; Unsafe extern data is written, as it is read, only in `unsafe`,
+        ;; and only by its owner: that rule is reported first.
         (when
           (match (& origin)
             [(TcBindingOrigin.Unrepresented)
@@ -103117,7 +103118,19 @@
             [_ false])
           (match (tc-var-binding-lookup-mode ctx env name true)
             [(ResultTcBinding.Err message)
-              (return (TcSelectedResult.Err message sink))]
+              (let
+                [handle : i64 (tc-selected-value-symbol-handle ctx name)]
+                (return
+                  (TcSelectedResult.Err
+                    (if (tc-module-ids-same?
+                      (tc-move-global-owner-module-id ctx handle)
+                      (tc-context-module-id ctx))
+                      message
+                      (str_cat.str-cat
+                        (tc-move-foreign-global-write-head)
+                        "assign to"
+                        (tc-move-foreign-global-write-tail ctx name handle)))
+                    sink)))]
             [_ unit]))
         (if (and
           (match (& var-ty)
