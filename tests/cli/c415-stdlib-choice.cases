@@ -208,6 +208,16 @@ exit 1
 stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
 stderr contains alt/base64.tl
 stderr contains name the file by its full path
+step run-dot
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run ./stdlib/base64.tl --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+step run-parent
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/../stdlib/base64.tl --stdlib-root alt --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
 step env
 exec env TYPELISP_STDLIB_ROOT=alt "{{compiler}}" run stdlib/base64.tl
 exit 1

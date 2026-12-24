@@ -16222,7 +16222,10 @@
       (when
         (= entry-depth 0)
         (try
-          (compiler-load-check-entry-stdlib-source load-state path stdlib-roots)))]
+          (compiler-load-check-entry-stdlib-source
+            load-state
+            (& (compiler-load-normalize-path path))
+            stdlib-roots)))]
     [_ : unit
       (compiler-load-session-state-surface-summary-load-enter! load-state)]
     [source-path-id : i64 parse-identity.source-path-id]
