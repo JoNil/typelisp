@@ -546,6 +546,45 @@ step source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run main.tl --stdlib-root root --no-prebuilt-stdlib
 exit 65
 
+# An import that a macro makes resolves through the named root in every phase of
+# a package build, also a module that nothing else imports (#12744).
+case c415-stdlib-root-generated-import
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file named/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (stdlib-root "stdlib"))
+end-file
+file app/src/main.tl
+(import stdlib.hashmap) (import (hashmap.hashmap i64 i64) as _map)
+(import stdlib.gen as gen) (import (gen.gen i64) as g)
+(define (main) : i64 (g.same 3))
+end-file
+file app/stdlib/gen.tl
+(defmacro (gen [T : type]) : Module `(begin (module stdlib.gen.made) (import stdlib.helper as h) (import stdlib.base64 as b) (define (same [x : ,T]) : i64 (+ (h.seven) (b.nine)))))
+end-file
+file app/stdlib/helper.tl
+(define (seven) : i64 7)
+end-file
+file app/stdlib/base64.tl
+(define (nine) : i64 9)
+end-file
+sh cp stdlib/hashmap.tl stdlib/hash.tl "{{dir}}/app/stdlib/" && cp -R "{{dir}}/app/src" "{{dir}}/app/stdlib" "{{dir}}/named/"
+cwd {{dir}}/app
+step relative
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root stdlib
+exit 16
+step absolute
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root "{{dir}}/app/stdlib"
+exit 16
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run --stdlib-root stdlib --no-prebuilt-stdlib
+exit 16
+cwd {{dir}}/named
+step manifest
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run
+exit 16
+
 # A root that is no readable directory is an error, whoever names it, not the
 # next stdlib in the order (#12417).
 case c415-stdlib-root-unreadable

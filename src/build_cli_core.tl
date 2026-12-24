@@ -8320,6 +8320,7 @@
             mode
             decls
             owned-paths
+            (cli_svec.clone-vec stdlib-roots)
             ;; The check's parse state follows its macro origins; digests
             ;; above and below see the plain cfgs.
             (compiler_check_core.compiler-check-observer-cfgs
