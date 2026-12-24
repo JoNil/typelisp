@@ -48267,7 +48267,7 @@
 ;; Whether the value of `expr-id`, of type `ty`, is a view: the storage it was
 ;; read from (SPEC 3.9), which a binding must share, since a copy would lose
 ;; its writes and give its owned parts a second owner. The checker's answer for
-;; the expression (`tc-selected-row-view`) is the only one: no type or form
+;; the expression (`typed-row-view`) is the only one: no type or form
 ;; tells an arena's value from a view of arena storage. Any other move-only
 ;; value is its taker's own. That holds for a join because typechecking rejects
 ;; one of a view and a value (E0208, tests/safety/view_value_join_*_reject.tl);
