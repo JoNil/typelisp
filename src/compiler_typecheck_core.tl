@@ -13947,6 +13947,7 @@
               (& seen)
               (+ depth 1))]
           [(or (ast.AstType.Struct name) (ast.AstType.StructArgs name _))
+            (set! ctx.template-scope false)
             (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
               false
               (let
@@ -13970,6 +13971,7 @@
                       false)]
                   [(ResultTcStructDecl.Err _) false])))]
           [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _))
+            (set! ctx.template-scope false)
             (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
               false
               (let
@@ -97156,6 +97158,7 @@
 (define (tc-context-with-nominal-owner-module-id
   [ctx : TcContext]
   [nominal-id : i64]) : TcContext
+  (set! ctx.template-scope false)
   (let
     [handle : i64
       (if (>= nominal-id 0)
@@ -150618,6 +150621,7 @@
   [owner-name : i64]
   [hook : ci.InternSyntaxId]
   [ty : ast.AstType]) : bool
+  (set! ctx.template-scope false)
   (let
     [module : i64 (tc-forwarding-type-module ctx owner-name)]
     [handle : i64
@@ -151835,7 +151839,8 @@
 ;; constructor it checks. Each answer is kept in a direct-mapped table in the
 ;; job's resolution cache. An entry is keyed by the declaration's name, kind
 ;; and `mut?`, and by every word of the resolving context that is not the job
-;; itself (shared state, module, type module and program). The table belongs
+;; itself (shared state, module, type module and program); the walk clears the
+;; last word, `template-scope`, where it enters a declaration. The table belongs
 ;; to one stamp of everything resolution and declaration lookup read: the
 ;; type-name resolution generation (declarations, import aliases, module rows
 ;; and lazy import stubs; `tc-top-env-resolution-inputs-changed!`), the
@@ -152114,6 +152119,7 @@
   [walk : (&mut walk TcSelectedHoldsWalk)]
   [name : i64]
   [enum? : bool]) : bool
+  (set! ctx.template-scope false)
   (let
     [depth : i64 walk.depth]
     [position : i64 0]
