@@ -2415,7 +2415,8 @@
   ;; or -1; set only while `lower-bind-match-variant-payloads` runs.
   (deferred-arm-body i64)
   ;; Whose patterns are being bound (`lower-view-expr?`): 0 a value's, 1 a
-  ;; view's. Cleared in each arm's body.
+  ;; view's, or 2 and up a viewed word's (`lower-view-word-type?`) whose address
+  ;; is in the variable 2 lower. Cleared in each arm's body.
   (view-match i64)
   ;; Storage ownership evidence for this function (see "Storage ownership
   ;; evidence" below): dense var-indexed tables; `storage-roots` and
@@ -16231,6 +16232,10 @@
     [d (lower-state-box state)]
     (deref d).view-match))
 
+;; Whether the patterns being bound are a view's (`view-match`).
+(define (lower-state-view-match? [state : LowerState]) : bool
+  (!= (lower-state-view-match state) 0))
+
 (define (lower-state-set-view-match! [state : LowerState] [view : i64]) : unit
   (let
     [d (lower-state-box state)]
@@ -22169,9 +22174,10 @@
   (match bind-mode
     [(LowerBindMode.Owned)
       (when
-        (lower-register-view-binder? ctx state resolved)
+        (lower-view-part-place? ctx state resolved)
         (return
-          (ResultLowerExpr.Ok (lower-gep-byte-typed state base offset resolved))))
+          (ResultLowerExpr.Ok
+            (lower-view-part-place state base offset resolved))))
       (match (lower-bind-payload-value
         ctx
         state
@@ -22914,7 +22920,7 @@
                                   (and
                                     (or
                                       (not owned?)
-                                      (= (lower-state-view-match state) 1))
+                                      (lower-state-view-match? state))
                                     (= field-words 2))]
                                 [field-base : ir.CompilerIrValue (deref base)]
                                 (match (if field-in-place?
@@ -31726,7 +31732,9 @@
     (if (csym.compiler-symbols-handle-found? local-id)
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok place-ty)
-          (if (lower-borrow-place-value-reference? scope.ctx (& place-ty))
+          (if (or
+            (lower-state-view-place? state local-id)
+            (lower-borrow-place-value-reference? scope.ctx (& place-ty)))
             (Ok
               (Expr
                 state
@@ -33551,7 +33559,27 @@
         (lower-expr-with-type-id scope state inner origin expr-ty))
       (lower-expr-with-type-unwrapped scope state expr origin expr-ty))))
 
+;; Under `--verify-ir`, a viewed word's address (`lower-view-word-type?`) is not
+;; taken for the word.
 (define (lower-expr-with-type-unwrapped
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [expr : ast.AstExpr]
+  [origin : i64]
+  [expr-ty : ast.AstType]) : ResultLowerExpr
+  (if (tc_core.tc-job-state-verify-ir? (tc_core.tc-context-job-state scope.ctx))
+    (match (try (lower-expr-with-type-inner scope state expr origin expr-ty))
+      [(Expr lowered value ty)
+        (if (lower-view-word-address? scope.ctx lowered (& value) (& ty))
+          (Err
+            (lower-err-at-id
+              scope.ctx
+              origin
+              "lower: the address of a view is used as its value"))
+          (Ok (Expr lowered value ty)))])
+    (lower-expr-with-type-inner scope state expr origin expr-ty)))
+
+(define (lower-expr-with-type-inner
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : ast.AstExpr]
@@ -43895,7 +43923,7 @@
         [resolved : ast.AstType
           (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))]
         (match resolved
-          [(MutRef _ referent-ty)
+          [(or (Ref _ referent-ty) (MutRef _ referent-ty))
             (match (try (lower-var-id state scope.env name place-ty))
               [(Expr ref-state ref-value _)
                 (Ok
@@ -43903,12 +43931,6 @@
                     ref-state
                     ref-value
                     (tc_core.tc-context-type-get scope.ctx referent-ty)))])]
-          [(Ref _ _)
-            (Err
-              (lower-err-at-id
-                scope.ctx
-                origin
-                "lower: set! struct field requires mutable struct access"))]
           [_
             (if (lower-borrow-place-value-reference? scope.ctx (& place-ty))
               (lower-var-id state scope.env name place-ty)
@@ -44498,7 +44520,7 @@
           name
           (& (tc_core.tc-nominal-name-id-display name))
           field))]
-    [(ast.AstType.MutRef _ inner)
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
       (match (lower-store-place-deref-mut-ref ctx state place inner origin)
         [(ResultLowerStorePlace.Ok captured referent)
           (lower-store-place-field ctx captured referent field origin)]
@@ -44529,7 +44551,7 @@
           (tc_core.tc-context-type-list ctx types)
           index
           0))]
-    [(ast.AstType.MutRef _ inner)
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner))
       (match (lower-store-place-deref-mut-ref ctx state place inner origin)
         [(ResultLowerStorePlace.Ok captured referent)
           (lower-store-place-tuple ctx captured referent index origin)]
@@ -45253,11 +45275,12 @@
                   (tc_core.tc-context-type-get scope.ctx inner))]
               [_ (lower-store-place-fixed evaluated value ty)])]
           [(match (& resolved)
-              [(ast.AstType.Ref _ _) true]
-              [(ast.AstType.MutRef _ _) true]
+              [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)
+                   (ast.AstType.Box _) (ast.AstType.String))
+                true]
               [_ false])
-            ;; A reference result is a pointer value, while a captured place of
-            ;; reference type denotes its slot. Preserve that distinction before
+            ;; A reference, Box or String result is a word, while a captured
+            ;; place of that type denotes its slot. Preserve that distinction before
             ;; the common projection helper loads the selected referent.
             (match (lower-state-alloc-var evaluated)
               [(LowerAlloc.Alloc allocated local)
@@ -47592,6 +47615,79 @@
               [_ -1])))))
     0))
 
+;; Whether `value`, of type `ty`, is the address of a viewed word and not the word.
+;; The reference `(& v)` to one is the same address, but a value of its own.
+(define (lower-view-word-address?
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [value : (& value ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]) : bool
+  (match value
+    [(ir.CompilerIrValue.Var id)
+      (and (lower-state-view-place? state id) (lower-view-word-type? ctx ty))]
+    [_ false]))
+
+;; Whether a view of type `ty` is named by a word, a `Box` or `String`, that its
+;; storage holds. A name of such a view holds the address of that storage, as
+;; any other view's does (`lower-state-view-place?`), and loads the word at each
+;; read: `replace!` or `&mut` of the name, or of another name of the same view,
+;; changes the word there.
+(define (lower-view-word-type?
+  [ctx : tc_core.TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (match (lower-resolve-strip-region-borrowed ctx ty)
+    [(or (Box _) (String)) true]
+    [_ false]))
+
+;; Whether a name of `expr-id`, of type `ty`, holds a viewed word's address. A
+;; view that comes in a register, a call's result or a parameter, has none. The
+;; checker rejects a write of its name, but not yet a `&mut` of a call's view
+;; itself, `(f (&mut (g h)))`, which writes a copy (#12730).
+(define (lower-view-word-place?
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [expr-id : i64]
+  [ty : (& ty ast.AstType)]) : ResultLowerBool
+  (if (or
+    (not (lower-view-word-type? scope.ctx ty))
+    (match (lower-context-expr-get
+      scope.ctx
+      (lower-context-semantic-id (& scope.ctx) expr-id))
+      [(Call _ _) true]
+      [(Var name)
+        (let
+          [local : i64 (sym_i64_env.sym-i64-lookup-id-or scope.env name -1)]
+          (and (>= local 0) (not (lower-state-view-place? state local))))]
+      [_ false]))
+    (Ok false)
+    (lower-view-expr? scope.ctx expr-id)))
+
+;; The address of the storage the view `expr-id` stands for, in a variable
+;; marked as one that holds it.
+(define (lower-view-word-place
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [expr-id : i64]
+  [ty : (& ty ast.AstType)]) : ResultLowerExpr
+  (match (lower-capture-store-place scope state expr-id expr-id)
+    [(ResultLowerStorePlace.Err error) (Err error)]
+    [(ResultLowerStorePlace.Ok captured place)
+      (match (lower-store-place-address scope.ctx captured place expr-id)
+        [(LowerExpr.Expr addressed address _)
+          (match (lower-state-alloc-var addressed)
+            [(LowerAlloc.Alloc allocated var-id)
+              (Ok
+                (Expr
+                  (lower-state-pattern-place-mark
+                    (lower-state-emit
+                      allocated
+                      (ir.CompilerIrInstr.Mov var-id address (ast.AstType.U64)))
+                    var-id
+                    2)
+                  (ir.CompilerIrValue.Var var-id)
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-resolve-type scope.ctx (deref ty)))))])])]))
+
 (define (lower-let-init
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -47621,6 +47717,13 @@
         [(Var source) source]
         [_ -1])]
     [expr-scope : LowerExprScope (LowerExprScope ctx env type-env)]
+    [_view-place : unit
+      (match source
+        [(Ok ty)
+          (when
+            (try (lower-view-word-place? expr-scope state init-id ty))
+            (return (lower-view-word-place expr-scope state init-id ty)))]
+        [(Err _) unit])]
     [lowered
       (try
         (if (tc_core.tc-ref-capturing-lambda-init?
@@ -47994,8 +48097,18 @@
                       (return
                         (ResultLowerEnv.Err
                           (lower-err-at-id scope.ctx init-box message)))])]
+                ;; The initializer is a view the name holds the address of
+                ;; (`lower-view-word-place`).
+                [view-place? : bool
+                  (lower-view-word-address?
+                    scope.ctx
+                    init-state
+                    (& init-value)
+                    (& binding-ty))]
                 [binding-ir-ty : ast.AstType
-                  (lower-one-word-register-storage-type scope.ctx binding-ty)]
+                  (if view-place?
+                    (ast.AstType.U64)
+                    (lower-one-word-register-storage-type scope.ctx binding-ty))]
                 [memory-class? : bool
                   (lower-inline-aggregate-abi-copy-needed? scope.ctx binding-ty)]
                 (match (lower-state-alloc-var init-state)
@@ -48059,17 +48172,22 @@
                       (let
                         [argument-state : LowerState
                           (lower-state-emit
-                            (lower-mark-loop-borrowed-home!
-                              scope.ctx
-                              (lower-exposure-seed
+                            (if view-place?
+                              (lower-state-pattern-place-mark
                                 allocated
-                                (+ index 1)
-                                body-id
+                                var-id
+                                2)
+                              (lower-mark-loop-borrowed-home!
+                                scope.ctx
+                                (lower-exposure-seed
+                                  allocated
+                                  (+ index 1)
+                                  body-id
+                                  name-id
+                                  var-id)
                                 name-id
-                                var-id)
-                              name-id
-                              var-id
-                              (& binding-ty))
+                                var-id
+                                (& binding-ty)))
                             (ir.CompilerIrInstr.Mov
                               var-id
                               init-value
@@ -48080,7 +48198,7 @@
                             argument-state
                             name-id
                             debug-id
-                            (if memory-class?
+                            (if (or memory-class? view-place?)
                               (ir.CompilerDebugLocation.Address var-id)
                               (ir.CompilerDebugLocation.Value var-id))))
                         (lower-let-bindings-at
@@ -61886,14 +62004,7 @@
               (Unit))))])))
 
 (define (lower-ir-copy-value [value : (& value ir.CompilerIrValue)]) : ir.CompilerIrValue
-  (match value
-    [(Var id) (Var id)]
-    [(I64 n) (I64 n)]
-    [(F64 bits) (F64 bits)]
-    [(Bool b) (Bool b)]
-    [(Char c) (Char c)]
-    [(Unit) Unit]
-    [_ Unit]))
+  (deref value))
 
 (define (lower-avx512-masked-if
   [m : (& LowerMaskedEmitCtx)]
@@ -69160,6 +69271,55 @@
         body-id))
       [(Expr body-state _ _) (Ok (Expr body-state Unit (Unit)))])))
 
+;; A rank-1 bound is evaluated once, before the loop (SPEC 5.15), and the loop
+;; reads its value again on every iteration. The value of a variable's name is
+;; the variable itself, so copy a global, and a local that the later bound
+;; `later-id` (-1 for none) or the body may write.
+(define (lower-foreach-bound
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [bound-id : i64]
+  [ty : (& ast.AstType)]
+  [later-id : i64]
+  [body-id : i64]) : ResultLowerExpr
+  (let
+    [first-var : i64 (lower-state-next-var state)]
+    (match (try (lower-expr-expected-id scope state bound-id ty bound-id))
+      [(Expr s value value-ty)
+        (if (match (& value)
+          [(I64 _) true]
+          [(Var var)
+            (or
+              (>= var first-var)
+              (match (lower-context-expr-get
+                scope.ctx
+                (lower-context-semantic-id (& scope.ctx) bound-id))
+                [(Var name)
+                  (let
+                    [budget : i64 lower-snapshot-scan-budget]
+                    (not
+                      (or
+                        (lower-snapshot-writes-root?
+                          scope.ctx
+                          scope.type-env
+                          later-id
+                          name
+                          (&mut budget)
+                          false)
+                        (lower-snapshot-writes-root?
+                          scope.ctx
+                          scope.type-env
+                          body-id
+                          name
+                          (&mut budget)
+                          false))))]
+                [_ false]))]
+          [_ false])
+          (Ok (Expr s value value-ty))
+          (let
+            [held : i64 (lower-spmd-hold-value s value ty)]
+            (Ok (Expr s (Var held) (deref ty)))))])))
+
 (define (lower-foreach
   [scope : LowerExprScope]
   [state : LowerState]
@@ -69170,10 +69330,10 @@
   [end-id : i64]
   [body-id : i64]) : ResultLowerExpr
   (match (try
-    (lower-expr-expected-id scope state start-id (& index-ty) start-id))
+    (lower-foreach-bound scope state start-id (& index-ty) end-id body-id))
     [(Expr start-state start-value _)
       (match (try
-        (lower-expr-expected-id scope start-state end-id (& index-ty) end-id))
+        (lower-foreach-bound scope start-state end-id (& index-ty) -1 body-id))
         [(Expr end-state end-value _)
           (lower-foreach-lowered
             (LowerSpmdForeachBinding
@@ -69198,6 +69358,9 @@
     (= view 1)
     (match (lower-expr-result-type-or-check-id scope state scrutinee-id)
       [(Ok ty)
+        (when
+          (try (lower-view-word-place? scope state scrutinee-id (& ty)))
+          (return (lower-view-word-place scope state scrutinee-id (& ty))))
         (when
           (and
             (lower-type-inline-storage? scope.ctx ty)
@@ -69236,10 +69399,12 @@
         ;; tail path: a copying Mov into a fresh home makes a 2-word enum pay
         ;; a Pack round-trip per copy.
         (match (lower-tail-match-scrutinee-home
+          scope.ctx
           scrut-state
           scrut-value
-          (& scrut-ty))
-          [(LowerScrutineeHome.Home home-state scrut-var)
+          (& scrut-ty)
+          view)
+          [(LowerScrutineeHome.Home home-state scrut-var arm-view)
             (match (lower-state-fresh-label home-state "match_merge")
               [(LowerLabel.Label merge-state merge-label)
                 (lower-match-dispatch
@@ -69249,7 +69414,7 @@
                   (& scrut-ty)
                   arms
                   (lower-match-cont-new scope.ctx merge-label expr-ty mode)
-                  view)])])])))
+                  arm-view)])])])))
 
 ;; How a match on a borrowed enum place continues: as a value of the given type
 ;; (its merge label is allocated after the scrutinee), or in tail position with
@@ -69479,7 +69644,7 @@
   [state : LowerState]
   [ty : (& ty ast.AstType)]) : bool
   (and
-    (= (lower-state-view-match state) 1)
+    (lower-state-view-match? state)
     (lower-type-inline-storage? ctx ty)
     (lower-type-register-resident? ctx ty)))
 
@@ -69490,6 +69655,37 @@
   (and
     (lower-register-view-pattern? ctx state ty)
     (not (tc_core.tc-type-copyable? ctx (deref ty)))))
+
+;; Whether a name for a part of type `ty` of a matched view holds the part's
+;; address (`lower-view-part-place`).
+(define (lower-view-part-place?
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [ty : (& ty ast.AstType)]) : bool
+  (or
+    (lower-register-view-binder? ctx state ty)
+    (and (lower-state-view-match? state) (lower-view-word-type? ctx ty))))
+
+;; The address of the part at `offset`, for a name to hold.
+(define (lower-view-part-place
+  [state : LowerState]
+  [base : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [ty : ast.AstType]) : LowerExpr
+  (match (lower-gep-byte-typed state base offset ty)
+    [(LowerExpr.Expr addressed address part-ty)
+      (LowerExpr.Expr
+        (match (& address)
+          [(ir.CompilerIrValue.Var id)
+            (lower-state-pattern-place-mark addressed id 2)]
+          [_ addressed])
+        address
+        part-ty)]))
+
+(define (lower-name-pattern? [pattern : (& ast.AstPattern)]) : bool
+  (match pattern
+    [(or (ast.AstPattern.Binding _) (ast.AstPattern.Var _ _)) true]
+    [_ false]))
 
 ;; Whether a new binding `name` of a value held in `var-id` itself (a scalar, a
 ;; reference or a register-resident aggregate) needs a var of its own: a binding
@@ -69524,14 +69720,24 @@
   [var-id : i64]
   [ty : ast.AstType]) : ResultLowerEnv
   (when
-    (lower-register-view-binder? scope.ctx state (& ty))
+    (or
+      ;; What a var that holds a view's address stands for, but for a reference:
+      ;; `(& v)` is that address, and its name gets a var of its own below.
+      (and
+        (lower-state-view-place? state var-id)
+        (match (lower-resolve-strip-region-borrowed scope.ctx (& ty))
+          [(or (Ref _ _) (MutRef _ _)) false]
+          [_ true]))
+      (lower-register-view-binder? scope.ctx state (& ty)))
     (return
       (Ok
         (lower-state-pattern-place-mark state var-id 2)
         (sym_i64_env.sym-i64-bind-id scope.env name var-id)
         (tc_core.tc-bind-id scope.type-env name ty))))
   (if (not (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
-    (match (if (lower-binding-needs-own-var? state (& scope.env) name var-id)
+    (match (if (or
+      (lower-state-view-place? state var-id)
+      (lower-binding-needs-own-var? state (& scope.env) name var-id))
       (lower-snapshot-one-word scope.ctx state (& (Var var-id)) (& ty))
       (Expr state (Var var-id) ty))
       [(Expr bound-state (Var bound-var) _)
@@ -69552,7 +69758,7 @@
       ;; A view's move-only binding is a view too, the viewed storage; a
       ;; copyable one is a copy (SPEC 3.9, `lower-view?`).
       (and
-        (= (lower-state-view-match state) 1)
+        (lower-state-view-match? state)
         (not (lower-type-copyable-borrowed? scope.ctx (& ty))))
       (lower-binding-shares-storage! scope.ctx state name var-id (& ty)))
       (ResultLowerEnv.Ok
@@ -69601,17 +69807,22 @@
   [field-ty : ast.AstType]) : ResultLowerEnv
   (when
     (and
-      (= (lower-state-view-match state) 1)
+      (lower-state-view-match? state)
       (or
         (tc_core.tc-name-register-resident-id? scope.ctx struct-id)
-        (lower-register-view-pattern? scope.ctx state (& field-ty)))
+        (lower-register-view-pattern? scope.ctx state (& field-ty))
+        (and
+          (lower-name-pattern? (& pattern))
+          (lower-view-word-type? scope.ctx (& field-ty))))
       (match (& pattern)
         [(Wildcard) false]
         [_ true]))
     (match (try
       (lower-struct-field-info scope.ctx struct-id struct-name field-name))
       [(Info offset _)
-        (match (if (lower-register-view-pattern? scope.ctx state (& field-ty))
+        (match (if (or
+          (lower-register-view-pattern? scope.ctx state (& field-ty))
+          (lower-view-word-type? scope.ctx (& field-ty)))
           (lower-bind-element-access
             scope.ctx
             state
@@ -70018,19 +70229,18 @@
     (return (ResultLowerExpr.Ok (Expr state Unit elem-ty))))
   (match bind-mode
     [(LowerBindMode.Owned)
-      (if (and
-        (lower-register-view-pattern? ctx state (& elem-ty))
-        (match pattern
-          [(or (ast.AstPattern.Binding _) (ast.AstPattern.Var _ _))
-            (not (tc_core.tc-type-copyable? ctx (deref (& elem-ty))))]
-          [_ true]))
-        (ResultLowerExpr.Ok (lower-gep-byte-typed state base offset elem-ty))
-        (ResultLowerExpr.Ok
-          (lower-load-inline-value-at-offset ctx state base offset elem-ty)))]
+      (ResultLowerExpr.Ok
+        (cond
+          [(lower-name-pattern? pattern)
+            (if (lower-view-part-place? ctx state (& elem-ty))
+              (lower-view-part-place state base offset elem-ty)
+              (lower-load-inline-value-at-offset ctx state base offset elem-ty))]
+          [(lower-register-view-pattern? ctx state (& elem-ty))
+            (lower-gep-byte-typed state base offset elem-ty)]
+          [else
+            (lower-load-inline-value-at-offset ctx state base offset elem-ty)]))]
     [(LowerBindMode.Borrowed _)
-      (if (match pattern
-        [(or (ast.AstPattern.Binding _) (ast.AstPattern.Var _ _)) true]
-        [_ false])
+      (if (lower-name-pattern? pattern)
         (lower-borrowed-binding-expr
           ctx
           state
@@ -70317,7 +70527,14 @@
   (match pattern
     ;; A typed binding; the typechecker already matched its annotation (#8581).
     [(or (ast.AstPattern.Binding name) (Var name _))
-      (lower-bind-owned-pattern-name scope state name scrut-var scrut-ty)]
+      (lower-bind-owned-pattern-name
+        scope
+        state
+        name
+        (if (>= (lower-state-view-match state) 2)
+          (- (lower-state-view-match state) 2)
+          scrut-var)
+        scrut-ty)]
     [(Tuple patterns-box)
       (match (tc_core.tc-type-strip-region
         (tc_core.tc-resolve-type scope.ctx (deref (& scrut-ty))))
@@ -70979,7 +71196,7 @@
         arms
         cont
         (No)
-        (= (lower-state-view-match state) 1))]
+        (lower-state-view-match? state))]
     [(Ref borrow-lifetime referent-box)
       (let
         [referent-ty : ast.AstType
@@ -74808,16 +75025,34 @@
 ;; Where the scrutinee of a match should live: when it is already a var (the
 ;; common case -- a local, an array-ref result, a call result) use that var
 ;; directly instead of allocating a fresh one and emitting a group-copying
-;; Mov into it (a 2-word enum pays a Pack round-trip per copy).
+;; Mov into it (a 2-word enum pays a Pack round-trip per copy). A viewed word
+;; comes as its address (`lower-view-word-place`): it is loaded, and the view of
+;; the arms' patterns (`view-match`) names the address.
 (defenum LowerScrutineeHome
-  (Home LowerState i64))
+  (Home LowerState i64 i64))
 
 (define (lower-tail-match-scrutinee-home
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [scrut-value : ir.CompilerIrValue]
-  [scrut-ty : (& ast.AstType)]) : LowerScrutineeHome
+  [scrut-ty : (& ast.AstType)]
+  [view : i64]) : LowerScrutineeHome
   (match (& scrut-value)
-    [(Var scrutinee-var) (Home state scrutinee-var)]
+    [(Var scrutinee-var)
+      (if (lower-view-word-address? ctx state (& scrut-value) scrut-ty)
+        (match (lower-pattern-place-read
+          ctx
+          state
+          scrutinee-var
+          (deref scrut-ty))
+          [(Expr loaded value ty)
+            (lower-tail-match-scrutinee-home
+              ctx
+              loaded
+              value
+              (& ty)
+              (+ scrutinee-var 2))])
+        (Home state scrutinee-var view))]
     [_
       (match (lower-state-alloc-var state)
         [(Alloc scrut-alloc scrut-var)
@@ -74825,7 +75060,8 @@
             (lower-state-emit
               scrut-alloc
               (Mov scrut-var scrut-value (deref scrut-ty)))
-            scrut-var)])]))
+            scrut-var
+            view)])]))
 
 (define (lower-tail-match
   [scope : LowerExprScope]
@@ -74856,10 +75092,12 @@
       (match (try (lower-match-scrutinee scope state scrutinee-id view))
         [(Expr scrut-state scrut-value scrut-ty)
           (match (lower-tail-match-scrutinee-home
+            scope.ctx
             scrut-state
             scrut-value
-            (& scrut-ty))
-            [(Home match-state scrut-var)
+            (& scrut-ty)
+            view)
+            [(Home match-state scrut-var arm-view)
               (lower-match-tail-result
                 (lower-match-dispatch
                   scope
@@ -74868,7 +75106,7 @@
                   (& scrut-ty)
                   arms
                   (Tail ret-ty sret-var)
-                  view))])])]))
+                  arm-view))])])]))
 
 (define (lower-tail-expr
   [scope : LowerExprScope]
@@ -82288,6 +82526,14 @@
         prev-module-id)
       result)))
 
+;; What a caller does with the program between macro expansion and
+;; specialization: a test harness prunes it to what its tests reach (#11196), a
+;; build reads its `extern` link rows. `Inspect` passes its first field on.
+(defenum LowerPostExpand
+  (Keep)
+  (Rewrite (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand))
+  (Inspect i64 (-> i64 (& ast.AstDeclList) (& ast.AstDeclPathList) unit)))
+
 ;; Staged driver pipeline: generate -> macro-expand -> detach -> specialize ->
 ;; prune -> typecheck -> lower.
 (define (lower-driver-run-program
@@ -82300,7 +82546,7 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
-  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
+  [post-expand : LowerPostExpand]) : ResultCompilerLower
   (compiler-lower-state-use-intern-state-and-source-names!
     driver.lower-state
     intern-state
@@ -82382,7 +82628,15 @@
                   cfgs
                   (&mut (__tl-box-place intern-box)))]
               [macro-result : tc_core.ResultMacroExpand
-                (post-expand expanded-result)]
+                (match post-expand
+                  [(Keep) expanded-result]
+                  [(Rewrite rewrite) (rewrite expanded-result)]
+                  [(Inspect context inspect)
+                    (match (& expanded-result)
+                      [(Ok (Program decls) expanded-paths)
+                        (inspect context (& (deref decls)) expanded-paths)]
+                      [(Err _) unit])
+                    expanded-result])]
               (ci.intern-compat-state-capture-from-globals!
                 (&mut (__tl-box-place intern-box)))
               (let
@@ -82602,7 +82856,7 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
-  [post-expand : (-> tc_core.ResultMacroExpand tc_core.ResultMacroExpand)]) : ResultCompilerLower
+  [post-expand : LowerPostExpand]) : ResultCompilerLower
   (let
     [serial-load-state : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
@@ -82647,7 +82901,7 @@
         stdlib-roots
         cfgs
         cache-scope
-        tc_api.typecheck-post-expand-keep))))
+        LowerPostExpand.Keep))))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
   [lower-state : CompilerLowerState]
@@ -82665,7 +82919,8 @@
   [pools : ast.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]
   [intern-state-input : ci.InternCompatState]
-  [builtin-state : cbi.CompilerBuiltinIdsState]) : ResultCompilerLower
+  [builtin-state : cbi.CompilerBuiltinIdsState]
+  [post-expand : LowerPostExpand]) : ResultCompilerLower
   (lower-driver-run-program
     (LowerDriverContext
       lower-state
@@ -82684,7 +82939,7 @@
     stdlib-roots
     cfgs
     cache-scope
-    tc_api.typecheck-post-expand-keep))
+    post-expand))
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-pools
   [entry-path : String]
@@ -82718,7 +82973,7 @@
         stdlib-roots
         cfgs
         cache-scope
-        tc_api.typecheck-post-expand-keep))))
+        LowerPostExpand.Keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
   (lower-compiler-source-with-path-mode "<source>" src (Scalar)))
@@ -82949,7 +83204,7 @@
               (svec.clone-vec (& context.stdlib-roots))
               (lower-clone-sym-i64-env (& context.cfgs))
               (string.copy (& context.cache-scope))
-              tc_api.typecheck-post-expand-keep)]
+              LowerPostExpand.Keep)]
           [(Err diagnostic) (Err diagnostic)])]
       ;; No checked context escapes this boundary: successful IR and spans own
       ;; their escaped data, and failures already live in the caller's arena.

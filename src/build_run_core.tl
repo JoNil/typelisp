@@ -338,6 +338,20 @@
     (cast span.end-line : u64)
     (cast span.end-col : u64)))
 
+;; The file that holds declaration `index`. A package lowers its declarations
+;; under the names its symbols use; their provenance keeps the file.
+(define (source-tool-decl-file [paths : (& ast.AstDeclPathList)] [index : i64])
+  (:cold) : String
+  (let
+    [id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
+    [file : String
+      (if (ci.intern-renderable-id? id)
+        (string.copy (& (ci.intern-str id)))
+        "")]
+    (if (load.compiler-load-synthetic-provenance-path? (& file))
+      (ast.ast-decl-path-list-get paths index "")
+      file)))
+
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)])
@@ -355,7 +369,7 @@
               (for [item-index (iterator.range 0 items.len)]
                 (let
                   [item (& (array-ref items.slots item-index))]
-                  [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [path : String (source-tool-decl-file paths index)]
                   (set!
                     out
                     (source-tool-link-inputs-add
@@ -630,26 +644,28 @@
     (events.report-error (& rendered))))
 
 (defstruct SourceToolObservedLinks
-  (has-decls bool)
+  ;; Lowering may retire the arena it expands the program in.
+  (home arena.Arena)
   (inputs SourceToolNativeLink))
 
-(define (source-tool-observe-loaded-links
+(define (source-tool-observe-links
   [context : i64]
-  [decls : (& decls ast.AstDeclList)]
-  [paths : (& paths ast.AstDeclPathList)])
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
   (:cold) : unit
   (let
     [slot : (MutPtr SourceToolObservedLinks)
       (unsafe
         (int->ptr (cast context : u64) : (MutPtr SourceToolObservedLinks)))]
     (unsafe
-      (set! (deref slot).has-decls true)
-      (set!
-        (deref slot).inputs
-        (source-tool-link-inputs-from-decls decls paths)))))
+      (in-arena
+        (deref slot).home
+        (set!
+          (deref slot).inputs
+          (source-tool-link-inputs-from-decls decls paths))))))
 
-;; Derive the native inputs before lowering can retire the declarations.
-;; Keep the inputs in the caller's scope for CRT selection and the linker.
+;; Lower `source` and add the link rows of its expanded program, which holds
+;; the externs its macros made, to `link-inputs`.
 (define (source-tool-lower-source
   [state : (&mut compiler_driver_core.CompilerDriverState)]
   [source : (& str)]
@@ -671,7 +687,9 @@
           user-cfgs))]
     [observed : (__tl_dyn-array SourceToolObservedLinks)
       (__tl_make-array
-        (SourceToolObservedLinks false (source-tool-link-inputs-empty)))]
+        (SourceToolObservedLinks
+          (arena.current)
+          (source-tool-link-inputs-empty)))]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -682,23 +700,20 @@
         cfgs
         (>= opt-level 1)
         opt-level
-        (compiler_driver_core.CompilerDriverAfterLoadObserver.Inspect
+        (compiler_lower.LowerPostExpand.Inspect
           (unsafe
             (cast (ptr->int (__tl_array-data observed)) : i64))
-          source-tool-observe-loaded-links))]
-    (when
-      (array-ref observed 0).has-decls
-      (let
-        ;; A source compile links equal raw arguments once, wherever they were
-        ;; declared.
-        [inputs : SourceToolNativeLink
-          (source-tool-link-inputs-scoped
-            (&
-              (source-tool-link-inputs-merge-with
-                (& (array-ref observed 0).inputs)
-                link-inputs))
-            "")]
-        (set! (deref link-inputs) inputs)))
+          source-tool-observe-links))]
+    ;; A source compile links equal raw arguments once, wherever they were
+    ;; declared.
+    [inputs : SourceToolNativeLink
+      (source-tool-link-inputs-scoped
+        (&
+          (source-tool-link-inputs-merge-with
+            (& (array-ref observed 0).inputs)
+            link-inputs))
+        "")]
+    (set! (deref link-inputs) inputs)
     lowered))
 
 (define (source-tool-path-separator? [c : char])
@@ -3842,6 +3857,17 @@
   (if (events.machine?)
     (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag))
     (io.print-error (load.compiler-load-render-package-diagnostic diag))))
+
+;; For a command that does not fail with its sources' load errors.
+(define (source-tool-validate-stdlib-roots [roots : (& cli_svec.Vec)]) : bool
+  (match (load.compiler-load-session-state-admit-stdlib-roots!
+    (& load.compiler-load-active-session-state)
+    roots)
+    [(Ok) true]
+    [(Err diag)
+      (compiler_driver_core.compiler-driver-report-source-diagnostic
+        (deref diag))
+      false]))
 
 (define (source-tool-validate-package-target-cfg
   [path : (& str)]

@@ -3143,6 +3143,7 @@ contains main:
 case check-type-errors-memory
 hosts linux
 sh mkdir -p "{{dir}}/tree" && cp -R src "{{dir}}/tree/src"
+sh ln -s "{{root}}/stdlib" "{{dir}}/tree/stdlib"
 sh sed -E 's/^  \(& \(array-ref params\.slots index\)\)\)$/  (let [param : CompilerIrParam (array-ref params.slots index)] (\& (array-ref params.slots index))))/' src/compiler_ir_types.tl > "{{dir}}/tree/src/compiler_ir_types.tl"
 sh grep -q '^  (let \[param : CompilerIrParam ' "{{dir}}/tree/src/compiler_ir_types.tl"
 cwd {{dir}}/tree

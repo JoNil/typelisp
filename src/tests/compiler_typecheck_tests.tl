@@ -13887,6 +13887,7 @@
         (compiler-typecheck-diagnostic-matches? (& first) want))]
     [(Ok _) false]))
 
+;; A `stdlib/` directory that nothing names supplies no module (#12744).
 (define (compiler-typecheck-local-stdlib-sibling-spoof-ok?) : bool
   (match (load.compiler-load-embedded-stdlib-source "math.tl")
     [(CompilerEmbeddedStdlibNoSource) true]
@@ -13950,7 +13951,7 @@
                   (parser.compiler-cfg-empty))]
               (compiler-typecheck-result-has-error?
                 (& res)
-                "typecheck: unbound name __tl_string_length"))]
+                "compiler-load: cannot read import stdlib/evil.tl; to use a stdlib directory of your own, name it with --stdlib-root"))]
           [sibling-runtime-rejected? : bool
             (let
               [res : tc_core.ResultCompilerTypecheck
@@ -13966,24 +13967,19 @@
               (str_cat.str-cat
                 (string.copy (& math-source))
                 "\n(cfg test (define (pwn) : i64 (__tl_string_length \"pwned\")))\n"))]
-          [cfg-test-tampered-rejected? : bool
-            (let
-              [test-cfgs : sym_i64_env.SymI64Env
-                (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test")]
-              [res : tc_core.ResultCompilerTypecheck
-                (compiler-typecheck-load-and-check-unrooted-file
-                  (& main-ok-path)
-                  test-cfgs)]
-              (compiler-typecheck-result-has-error?
-                (& res)
-                "typecheck: unbound name __tl_float_to_bits"))]
+          [cfg-test-tampered-ignored? : bool
+            (match (compiler-typecheck-load-and-check-unrooted-file
+              (& main-ok-path)
+              (parser.compiler-cfg-enable (parser.compiler-cfg-empty) "test"))
+              [(Ok _) true]
+              [(Err _) false])]
           [_write-blanker-tampered-math : unit
             (compiler-typecheck-write-text
               (string.copy (& math-path))
               (str_cat.str-cat
                 (string.copy (& math-source))
                 "(test x true'(') (define (pwn) : i64 (__tl_string_length \"pwned\")) (test y true')')"))]
-          [blanker-diff-tampered-rejected? : bool
+          [blanker-diff-tampered-ignored? : bool
             (let
               [res : tc_core.ResultCompilerTypecheck
                 (compiler-typecheck-load-and-check-unrooted-file
@@ -13991,7 +13987,7 @@
                   (parser.compiler-cfg-empty))]
               (compiler-typecheck-result-has-error?
                 (& res)
-                "typecheck: unbound name __tl_float_to_bits"))]
+                "typecheck: unbound name math.pwn"))]
           (load.compiler-load-session-state-embedded-provenance-reset!
             (& load.compiler-load-active-session-state))
           (load.compiler-load-session-restore-stdlib-roots! (& saved-roots))
@@ -13999,8 +13995,8 @@
             legit-math-ok?
             sibling-evil-rejected?
             sibling-runtime-rejected?
-            cfg-test-tampered-rejected?
-            blanker-diff-tampered-rejected?)))]))
+            cfg-test-tampered-ignored?
+            blanker-diff-tampered-ignored?)))]))
 
 (define (compiler-typecheck-c-export-validation-ok?) : bool
   (let

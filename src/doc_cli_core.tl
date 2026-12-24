@@ -833,9 +833,12 @@
         (__tl_make-array doc_html.DocDepSite 0)
         (__tl_make-array DocSiteFiles 0))]
     (unless
-      (build_run_core.source-tool-validate-package-target-cfg
-        (& source-set.manifest-path)
-        (& config.values))
+      (and
+        (build_run_core.source-tool-validate-package-target-cfg
+          (& source-set.manifest-path)
+          (& config.values))
+        (build_run_core.source-tool-validate-stdlib-roots
+          (& config.stdlib-bindings)))
       (return (Err 1)))
     (when
       no-deps?
@@ -1638,6 +1641,9 @@
   [output-path : DocMaybeString]
   [stdlib-roots : doc_svec.Vec])
   (:cold) : i64
+  (unless
+    (build_run_core.source-tool-validate-stdlib-roots (& stdlib-roots))
+    (return 1))
   (match output-path
     [(Some out)
       (if (doc_svec.is-empty? (& input-paths))
@@ -1771,7 +1777,10 @@
             (compiler_load.compiler-resolve-source-config (& options))]
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& options.paths))
-            (doc-generate-loaded-file input output resolved.stdlib-bindings)))))))
+            (if (build_run_core.source-tool-validate-stdlib-roots
+              (& resolved.stdlib-bindings))
+              (doc-generate-loaded-file input output resolved.stdlib-bindings)
+              1)))))))
 
 (define (doc-main-default [base : i64] [count : i64])
   (:cold) : i64

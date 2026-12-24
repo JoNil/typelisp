@@ -583,6 +583,18 @@
           (set! steps 16))))
     cur))
 
+;; Whether the program proved global `sym` non-negative at every point.
+(define (opt-range-nonneg-global? [ng : (OptRangeNonneg g)] [sym : i64]) : bool
+  (or
+    (if (< (cast sym : u64) (cast (array-length ng.iv) : u64))
+      (!= (array-ref ng.iv sym) 0)
+      (let
+        [rel : i64 (- sym (ir.compiler-ir-symbol-base))]
+        (and
+          (< (cast rel : u64) (cast (array-length ng.rv) : u64))
+          (!= (array-ref ng.rv rel) 0))))
+    (and (> ng.fb.len 0) (opt_i64_i64_map.contains? ng.fb sym))))
+
 (define (opt-range-value-get
   [st : (& OptRangeState)]
   [ng : (OptRangeNonneg g)]
@@ -605,15 +617,7 @@
             [r2 : OptRangeVal (opt-range-var-get st root)]
             (opt-range-meet (& r1) (& r2)))))]
     [(Global sym)
-      (if (or
-        (if (< (cast sym : u64) (cast (array-length ng.iv) : u64))
-          (!= (array-ref ng.iv sym) 0)
-          (let
-            [rel : i64 (- sym (ir.compiler-ir-symbol-base))]
-            (and
-              (< (cast rel : u64) (cast (array-length ng.rv) : u64))
-              (!= (array-ref ng.rv rel) 0))))
-        (and (> ng.fb.len 0) (opt_i64_i64_map.contains? ng.fb sym)))
+      (if (opt-range-nonneg-global? ng sym)
         (opt-range-interval 0 opt-range-i64-max)
         (opt-range-top))]
     [_ (opt-range-top)]))
@@ -1447,6 +1451,7 @@
         (opt-range-type-is-i64? (& ty))
         (match (& ptr)
           [(Var pv) (opt-range-flag? st (opt-range-resolve-copy st pv) 2)]
+          [(GlobalAddr sym) (opt-range-nonneg-global? cfg.nonneg-globals sym)]
           [_ false]))
         (opt-range-interval 0 opt-range-i64-max)
         (opt-range-range-for-type (& ty)))]
