@@ -21,31 +21,31 @@ debug-bindings v1 locations=lowered
   scope 0 function parent=-1 function=@main.tl::inspect source=path:2:3-8:30 at=entry:0
   binding 1 scope=0 name=pair type=t0((Tuple i64 i64)) param=0 source=path:2:3-8:30
   location 1 at=entry:0 value %0
-  location 1 at=entry:9 address %4
+  location 1 at=entry:8 address %4
   binding 4 scope=0 name=seed type=t1(i64) param=1 source=path:2:3-8:30
-  location 4 at=entry:9 value %1
-  scope 6 let parent=0 function=@main.tl::inspect source=path:2:15-2:38 at=entry:9
+  location 4 at=entry:8 value %1
+  scope 6 let parent=0 function=@main.tl::inspect source=path:2:15-2:38 at=entry:8
   binding 7 scope=6 name=owner type=t2((Box i64)) param=-1 source=path:2:15-2:38
-  location 7 at=entry:15 value %13
-  location 7 at=entry:15 moved
+  location 7 at=entry:14 value %13
+  location 7 at=entry:14 moved
   binding 10 scope=6 name=receiver type=t2((Box i64)) param=-1 source=path:3:15-3:15
-  location 10 at=entry:16 value %14
+  location 10 at=entry:15 value %14
   binding 12 scope=6 name=n type=t1(i64) param=-1 source=path:4:8-4:8
-  location 12 at=entry:17 value %15
-  scope 14 let parent=6 function=@main.tl::inspect source=path:6:7-7:55 at=entry:17
+  location 12 at=entry:16 value %15
+  scope 14 let parent=6 function=@main.tl::inspect source=path:6:7-7:55 at=entry:16
   binding 15 scope=14 name=n type=t1(i64) param=-1 source=path:6:15-6:21
-  location 15 at=entry:20 value %18
-  scope 17 match-arm parent=14 function=@main.tl::inspect source=path:7:19-7:19 at=entry:20
+  location 15 at=entry:19 value %18
+  scope 17 match-arm parent=14 function=@main.tl::inspect source=path:7:19-7:19 at=entry:19
   binding 18 scope=17 name=alias type=t1(i64) param=-1 source=path:7:19-7:19
-  location 18 at=entry:20 value %18
-  end 17 at=entry:24
+  location 18 at=entry:19 value %18
+  end 17 at=entry:23
   end 14 at=match_merge.0:1
   binding 22 scope=6 name=seen type=t1(i64) param=-1 source=path:6:7-7:55
   location 22 at=match_merge.0:2 value %23
   end 6 at=match_merge.0:6
   end 0 at=match_merge.0:6
   scope 26 function parent=-1 function=@main source=path:11:3-11:25 at=entry:0
-  end 26 at=entry:17
+  end 26 at=entry:16
 end-file
 cwd .
 step lower

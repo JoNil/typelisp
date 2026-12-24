@@ -3313,7 +3313,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 2)
+        (>= (lower-test-count functions "main" (ObjectWords)) 2)
         (>= (lower-test-count functions "main" (AddrOf)) 2)
         (>= (lower-test-count functions "main" (Load)) 2))]
     [_ false]))
@@ -4698,7 +4698,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 3)
+        (>= (lower-test-count functions "main" (ObjectWords)) 3)
         ;; The binding adopts the constructor's storage as its only home.
         (= (lower-test-count functions "main" (AddrOf)) 1)
         (= (lower-test-count functions "main" (LowerTestInstr.CopyBytes)) 0)
@@ -4712,7 +4712,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 3)
+        (>= (lower-test-count functions "main" (ObjectWords)) 3)
         ;; The binding adopts the constructor's storage as its only home.
         (= (lower-test-count functions "main" (AddrOf)) 1)
         (= (lower-test-count functions "main" (LowerTestInstr.CopyBytes)) 0)
@@ -4727,7 +4727,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 2)
-        (>= (lower-test-count functions "main" (Alloc)) 6)
+        (>= (lower-test-count functions "main" (ObjectWords)) 6)
         (>= (lower-test-count functions "main" (AddrOf)) 2)
         (>= (lower-test-count functions "main" (StorePtr)) 4))]
     [_ false]))
@@ -6030,6 +6030,8 @@
 ;; own lower-test-instr-K-count predicate.
 (defenum LowerTestInstr
   (AddrOf)
+  ;; The words of the frame objects, not the instructions.
+  (ObjectWords)
   (Alloc)
   (Binop)
   (Bitcast)
@@ -6071,6 +6073,10 @@
   [kind : LowerTestInstr]) : i64
   (match kind
     [(AddrOf) (lower-test-instr-addr-of-count instr)]
+    [(ObjectWords)
+      (match instr
+        [(AddrOf _ _ words) words]
+        [_ 0])]
     [(Alloc) (lower-test-instr-alloc-count instr)]
     [(Binop) (lower-test-instr-binop-count instr)]
     [(Bitcast) (lower-test-instr-bitcast-count instr)]
@@ -7783,7 +7789,7 @@
         ;; spilled into a frame temporary (two 8-byte slots and their
         ;; address), not an arena buffer, so nothing calls tl_alloc (#7885).
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 2)
+        (>= (lower-test-count functions "main" (ObjectWords)) 2)
         (>= (lower-test-count functions "main" (AddrOf)) 1))]
     [_ false]))
 
@@ -7868,7 +7874,7 @@
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
         (= (lower-test-function-call-count functions "main" "triple-make") 1)
         (= (lower-test-count functions "main" (IndirectCCall)) 1)
-        (>= (lower-test-count functions "main" (Alloc)) 9)
+        (>= (lower-test-count functions "main" (ObjectWords)) 9)
         (>= (lower-test-count functions "main" (AddrOf)) 4))]
     [_ false]))
 
@@ -9055,7 +9061,7 @@
     [(Some functions)
       (and
         (= (lower-test-function-call-count functions "main" "tl_alloc") 0)
-        (>= (lower-test-count functions "main" (Alloc)) 3)
+        (>= (lower-test-count functions "main" (ObjectWords)) 3)
         ;; The literal's inline frame storage becomes the binding's home: no
         ;; second slot and no copy.
         (= (lower-test-count functions "main" (AddrOf)) 1)
