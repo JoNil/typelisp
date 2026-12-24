@@ -1732,7 +1732,8 @@
               u64
               cases
               u32
-              u64))]
+              u64)
+            (r 27 "Lend" tli.TliCompactInstr.Lend u32 val ty))]
         [is-spmd?
           `(rows
             (r 0 "Literal" tli.TliSpmdExpr.Literal lit)
@@ -1778,6 +1779,9 @@
             (r 20 "Rotr" tli.TliCompactBinOp.Rotr))])
         [(comptime.Expr.Call _ items) items]
         [_ (comptime.comptime-error "tli-define-compact-codec-pair: bad rows")])]
+    ;; Tags count up from 0 without a gap.
+    [last-tag : comptime.Expr
+      (comptime.expr-int (- (comptime.expr-list-length rows) 1))]
     [w-arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
     [r-arms : comptime.ExprList
       (comptime.expr-list-cons
@@ -2000,7 +2004,7 @@
               [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
               [pool : (& pool TliPool)]) : tli.TliCompactInstr
               (let
-                [tag : i64 (tli-read-tag! rd 26)]
+                [tag : i64 (tli-read-tag! rd ,last-tag)]
                 ,r-match)))]
         [is-spmd?
           `(begin
@@ -2020,7 +2024,7 @@
                     "TLI SPMD expression nesting limit exceeded")
                   (tli.tli-spmd-expr-empty))
                 (let
-                  [tag : i64 (tli-read-tag! rd 17)]
+                  [tag : i64 (tli-read-tag! rd ,last-tag)]
                   [next : i64 (+ depth 1)]
                   (if (if (>= tag 2)
                     (not
@@ -2040,7 +2044,7 @@
               [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
               [pool : (& pool TliPool)]) : tli.TliCompactBinOp
               (let
-                [tag : i64 (tli-read-tag! rd 20)]
+                [tag : i64 (tli-read-tag! rd ,last-tag)]
                 ,r-match)))]))))
 
 (tli-define-compact-codec-pair binop)

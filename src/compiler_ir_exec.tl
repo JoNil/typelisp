@@ -97,6 +97,7 @@
   op-cast
   op-alloc
   op-addr
+  op-lend
   op-gep
   op-load
   op-store
@@ -353,6 +354,8 @@
   (hi (__tl_dyn-array i64))
   (mask (__tl_dyn-array i64))
   (home (__tl_dyn-array i64))
+  ;; whether a `lend` of the var has filled its storage in this run
+  (lent (__tl_dyn-array i64))
   (tmp (__tl_dyn-array i64))
   (args (__tl_dyn-array i64))
   (arg-hi (__tl_dyn-array i64))
@@ -677,6 +680,22 @@
     (set! (array-ref x.obj-type slot) frame-home)
     (slot-address slot)))
 
+;; The read-only storage a `lend` of `var` gives out. Each run of the instruction
+;; fills it anew. The address stands for the var: all lends of one agree on it, and
+;; those of two vars differ, whatever their values. So the slot follows from the
+;; var, counted down from the heap.
+(define (lent! [x : (&mut Exec)] [var : i64] [size : i64]) : i64
+  (let
+    [slot (- (- heap-base var) 1)]
+    (when
+      (< slot (+ local-base x.vars))
+      (fail! x end-unknown (reason! x "too many vars"))
+      (return 0))
+    (local-at! x slot size)
+    (set! (array-ref x.obj-type slot) frame-home)
+    (set! (array-ref x.lent var) 1)
+    (slot-address slot)))
+
 (define (local-at! [x : (&mut Exec)] [slot : i64] [size : i64]) : i64
   (set! (array-ref x.obj-kind slot) obj-local)
   (set! (array-ref x.obj-size slot) size)
@@ -692,8 +711,13 @@
     [(< slot local-base) (< slot x.obj-count)]
     [(< slot heap-base)
       (and
-        (< (- slot local-base) x.vars)
-        (!= (array-ref x.home (- slot local-base)) 0))]
+        (or
+          (and
+            (< (- slot local-base) x.vars)
+            (!= (array-ref x.home (- slot local-base)) 0))
+          (and
+            (<= (- heap-base slot) x.vars)
+            (!= (array-ref x.lent (- (- heap-base slot) 1)) 0))))]
     [else (< slot (+ heap-base x.local-count))]))
 
 (define (local? [x : (& Exec)] [v : i64]) : bool
@@ -1410,6 +1434,10 @@
     [(AddrOf dst src _)
       (record! x op-addr dst (+ 8 t-ptr) 0)
       (put! x src)]
+    [(Lend dst value ty)
+      (match (& value)
+        [(Var _) (one! x op-lend dst (type-code x (& ty)) (& value))]
+        [_ (unsupported! x dst "lend of a constant")])]
     ;; extra: the element size
     [(Gep dst base offset ty)
       (two! x op-gep dst (+ 8 t-ptr) (& base) (& offset))
@@ -1648,9 +1676,7 @@
                     [(AddrOf _ src storage)
                       (set!
                         (array-ref x.homes src)
-                        (larger
-                          (array-ref x.homes src)
-                          (* 8 (larger storage 1))))]
+                        (larger (array-ref x.homes src) (* 8 storage)))]
                     [_ unit])
                   (instruction! x instr vars)))]))
         (when (>= x.open 0) (set! (array-ref x.buf (+ x.open 1)) x.len))
@@ -1928,7 +1954,7 @@
             (!= first 0)
             (truth? x f places o))
           (set! place first))]
-      [(or (= op op-addr) (= op op-heap)) (set! place 1)]
+      [(or (= op op-addr) (= op op-lend) (= op op-heap)) (set! place 1)]
       [(= op op-gep)
         (set!
           place
@@ -3124,11 +3150,13 @@
     (set! x.lo (words (* 2 f.vars)))
     (set! x.hi (words (* 2 f.vars)))
     (set! x.mask (words (* 2 f.vars)))
-    (set! x.home (words (* 2 f.vars))))
+    (set! x.home (words (* 2 f.vars)))
+    (set! x.lent (words (* 2 f.vars))))
   (set! x.vars f.vars)
   (for [var (iterator.range 0 f.vars)]
     (set! (array-ref x.mask var) 0)
     (set! (array-ref x.home var) 0)
+    (set! (array-ref x.lent var) 0)
     (when
       (> (array-ref f.homes var) 0)
       (let
@@ -3346,6 +3374,18 @@
           (forget! x (address-slot (array-ref x.home dst))))]
       [(= op op-addr)
         (define-word! x dst ty (array-ref x.home (array-ref f.code e)) 255)]
+      [(= op op-lend)
+        (let
+          [v (raw-value! x f o)]
+          [hi x.rhi]
+          [mask x.rmask]
+          [size (larger 8 (bit-and (width ty) 16))]
+          [address (lent! x (array-ref f.code (+ o 1)) size)]
+          (when (= address 0) (return unit))
+          (set! x.rhi hi)
+          (set! x.rmask mask)
+          (store! x address 255 size v)
+          (define-word! x dst (+ 8 t-ptr) address 255))]
       [(= op op-trap) (fail! x end-trap (array-ref f.code e))]
       [(= op op-unsupported) (fail! x end-unknown (array-ref f.code e))]
       [(= op op-input)

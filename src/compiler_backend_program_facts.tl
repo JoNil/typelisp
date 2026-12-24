@@ -3577,7 +3577,8 @@
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)
          (Load _ index _) (Bitcast _ index _ _) (Splat _ index _ _)
          (VectorReduce _ _ index _ _) (MaskNot _ index _)
-         (MaskReduce _ _ index _) (Xgetbv _ index) (Word _ index _ _))
+         (MaskReduce _ _ index _) (Xgetbv _ index) (Word _ index _ _)
+         (Lend _ index _))
       (compiler-backend-collect-value-collections! collections index)]))
 
 ;; By-value adapter for unit tests that inspect one instruction's facts.

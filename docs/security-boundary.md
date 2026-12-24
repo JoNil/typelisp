@@ -4810,7 +4810,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
 ```lisp
 (define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
   (match instr
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
          (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
@@ -4855,7 +4855,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
          (TailCall _ _ _) (TailCallIndirect _ _ _))
       Call]
     ;; Safe code reaches a memory access only through its explicit checks.
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
          (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
@@ -4888,7 +4888,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
 
 ### Address-taken locals
 
-A stage can use the installed set, use its loop-taint closure, invalidate the set, or justify why the set is unobservable. The test build checks stage declarations against the transformed IR. See [`opt-addr-taken-check-stage!`](../src/compiler_optimize.tl) and [`opt-addr-taken-check-stage-catches-contract-breaks`](../src/compiler_optimize_tests.tl).
+A stage can use the installed set, invalidate the set, or justify why the set is unobservable. The test build checks stage declarations against the transformed IR. See [`opt-addr-taken-check-stage!`](../src/compiler_optimize.tl) and [`opt-addr-taken-check-stage-catches-contract-breaks`](../src/compiler_optimize_tests.tl).
 
 [`opt-addr-taken-contract`](../src/compiler_optimize.tl)
 
@@ -4908,7 +4908,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
       [(string.eq pass "bounds_bypass") (Shared)]
-      [(string.eq pass "rotation") (Taint)]
+      [(string.eq pass "rotation") (Shared)]
       [(string.eq pass "group_split")
         (NotObservable
           "splits group defs; an addr_of source is not a group def")]
@@ -4917,12 +4917,12 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "global_entry_loads") (Shared)]
       [(string.eq pass "gvn") (Shared)]
       [(string.eq pass "bounds_dom") (Shared)]
-      [(string.eq pass "bounds_narrow") (Taint)]
+      [(string.eq pass "bounds_narrow") (Shared)]
       [(string.eq pass "cvp_range") (Shared)]
       [(string.eq pass "sccp") (NotObservable "folds constants and phis")]
       [(string.eq pass "bool_branch")
         (NotObservable "rewrites branch conditions")]
-      [(string.eq pass "thread_branch") (Taint)]
+      [(string.eq pass "thread_branch") (Shared)]
       [(string.eq pass "cfg") (Effect)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
@@ -4931,21 +4931,21 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
         (NotObservable "splits edges, moves instructions")]
       [(string.eq pass "rotate_ssa") (Shared)]
       [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
-      [(string.eq pass "induction") (Taint)]
-      [(string.eq pass "counted_version") (Taint)]
-      [(string.eq pass "flag_exit") (Taint)]
-      [(string.eq pass "fill_call") (Taint)]
-      [(string.eq pass "copy_call") (Taint)]
-      [(string.eq pass "unroll") (Taint)]
+      [(string.eq pass "induction") (Shared)]
+      [(string.eq pass "counted_version") (Shared)]
+      [(string.eq pass "flag_exit") (Shared)]
+      [(string.eq pass "fill_call") (Shared)]
+      [(string.eq pass "copy_call") (Shared)]
+      [(string.eq pass "unroll") (Shared)]
       [(string.eq pass "load_combine") (Shared)]
-      [(string.eq pass "lftr") (Taint)]
+      [(string.eq pass "lftr") (Shared)]
       [(string.eq pass "post_lftr_licm") (Shared)]
       [(string.eq pass "licm_unswitch") (Effect)]
       [(string.eq pass "licm") (Shared)]
       [(string.eq pass "pre_induction_sink") (Shared)]
       [(string.eq pass "bounds_dom_le") (Shared)]
-      [(string.eq pass "mul_shift") (Taint)]
-      [(string.eq pass "gep_offset") (Taint)]
+      [(string.eq pass "mul_shift") (Shared)]
+      [(string.eq pass "gep_offset") (Shared)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]
       [(string.eq pass "bit_length")

@@ -141,6 +141,14 @@
 
 (test
   counted-version-takes
+  (takes
+    (entry-loop "%20 = mov %0 : i64
+       %21 = lend %20 : i64" "0" "%1" "%20")
+    "a lent limit")
+  (takes
+    (entry-loop "%20 = mov %1 : i64
+       %21 = lend %20 : i64" "0" "%20" "%0")
+    "a lent length")
   (takes (index-loop "" "%6") "the counter")
   (takes (index-loop "%20 = add %6, 5 : i64" "%20") "counter plus a literal")
   (takes (index-loop "%20 = sub %6, 5 : i64" "%20") "counter minus a literal")
@@ -254,15 +262,7 @@
   (refuses
     (entry-loop "%20 = mov %0 : i64
        %20 = mov %4 : i64" "0" "%1" "%20")
-    "a limit with two definitions")
-  (refuses
-    (entry-loop "%20 = mov %0 : i64
-       %21 = addr_of %20" "0" "%1" "%20")
-    "an address-taken limit")
-  (refuses
-    (entry-loop "%20 = mov %1 : i64
-       %21 = addr_of %20" "0" "%20" "%0")
-    "an address-taken length"))
+    "a limit with two definitions"))
 
 (define (cursor [update : String]) : i64
   (cursor-from "0" "%2" update))

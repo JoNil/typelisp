@@ -3293,7 +3293,7 @@
       [else 0])))
 
 (define compiler-ir-smoke-operand-sample-count : i64
-  56)
+  57)
 
 ;; 0, or 100 * the sample index plus the failed check.
 (define (compiler-ir-smoke-operand-api-failure) : i64
@@ -3315,7 +3315,8 @@
   (cond
     [(= index 1) (Mov 1 (operand-var 10) (I64))]
     [(= index 2) (Alloc 1 (I64))]
-    [(= index 3) (AddrOf 1 50 0)]
+    [(= index 3) (AddrOf 1 50 1)]
+    [(= index 57) (Lend 1 (operand-var 10) (I64))]
     [(= index 4)
       (compiler_ir_types.ir-gep 1 (operand-var 10) (operand-var 11) (I64))]
     [(= index 5) (Load 1 (operand-var 10) (I64))]
@@ -3614,6 +3615,7 @@
     [(= index 54) " D10 | dst -1 | succ 72 73 70 71"]
     [(= index 55) " V10 M11 | dst 1 | succ"]
     [(= index 56) " S10 S11 S12 | dst 1 | succ | typed"]
+    [(= index 57) " S10 | dst 1 | succ"]
     [else ""]))
 
 ;; Exhaustive variant-to-sample table: a new `CompilerIrInstr` case does not
@@ -3676,7 +3678,8 @@
     [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) 29]
     [(compiler_ir_types.CompilerIrInstr.CallIndirect _) 38]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) 39]
-    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]))
+    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) 42]
+    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) 57]))
 
 ;; Hand-written complex-variant list: these are exactly the variants whose
 ;; short decoder reports the -3 "not short" marker.
@@ -3686,6 +3689,7 @@
     [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Alloc _ _) false]
     [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _) false]
+    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Load _ _ _) false]
     [(compiler_ir_types.CompilerIrInstr.Cast _ _ _ _) false]
@@ -4529,7 +4533,8 @@
 (define (compiler-ir-instruction-effects-ok?) : bool
   (and
     (compiler-ir-effect-is? (Mov 0 (I64 1) (I64)) Pure)
-    (compiler-ir-effect-is? (AddrOf 1 0 0) Pure)
+    (compiler-ir-effect-is? (AddrOf 1 0 1) Pure)
+    (compiler-ir-effect-is? (Lend 1 (Var 0) (I64)) Pure)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-gep 2 (Var 1) (I64 0) (I64))
       Pure)
@@ -4732,7 +4737,7 @@
   (and
     (string.eq
       (compiler-ir-smoke-instr-fault-rows)
-      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNN")
+      "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNNN")
     (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOOOONNNNNNNNNNNNNOO")
     ;; A vector operator carries the scalar operator's row.
     (string.eq
@@ -5934,12 +5939,12 @@
     [instrs : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
       (__tl_make-array
         (compiler_ir_types.CompilerIrInstr.Alloc 1 (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 0)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1)
         (compiler_ir_types.CompilerIrInstr.Mov
           3
           (compiler_ir_types.CompilerIrValue.Var 2)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 0)
+        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 1)
         (compiler_ir_types.CompilerIrInstr.Load
           5
           (compiler_ir_types.CompilerIrValue.Var 4)
@@ -6032,7 +6037,7 @@
           1
           (compiler_ir_types.CompilerIrValue.Var 0)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 0))]
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 1))]
     [allocation : compiler_ir_types.CompilerIrInstrSeq
       (compiler_ir_types.compiler-ir-instr-seq1
         (compiler_ir_types.CompilerIrInstr.Alloc 0 (ast.AstType.I64)))]
@@ -6536,9 +6541,9 @@
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]
   [none : i64]) : i64
   (match instr
-    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Gep dst _ _ _)
-         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
-         (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
+    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Lend dst _ _)
+         (Gep dst _ _ _) (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _)
+         (BinOp dst _ _ _ _) (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
          (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _) (MaskNot dst _ _)
          (MaskReduce dst _ _ _) (VectorLoad dst _ _ _ _) (TailMask dst _ _ _)
          (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _)
@@ -6616,6 +6621,10 @@
         101)
       (compiler-ir-smoke-dst-or-check
         (compiler_ir_types.CompilerIrInstr.AddrOf 102 0 1)
+        102
+        102)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Lend 102 v0 t0)
         102
         102)
       (compiler-ir-smoke-dst-or-check

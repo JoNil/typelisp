@@ -1568,15 +1568,19 @@
 ;; non-defining, boxed dst-defining, and conditional-dst `SpmdCall`), with
 ;; oversized rare variants boxed and 8 wide variants carrying 8-byte
 ;; `CompilerIrType` to keep `CompilerIrInstr` at 64 bytes (one cache line):
-;;   0..26 : inline dst-defining variants (`dst : i64` at field 0)
-;;   27..43: non-defining variants
-;;   44..54: boxed dst-defining variants (`dst : i64` at field 0 of payload)
-;;   55    : `SpmdCall` (conditional dst)
+;;   0..27 : inline dst-defining variants (`dst : i64` at field 0)
+;;   28..44: non-defining variants
+;;   45..55: boxed dst-defining variants (`dst : i64` at field 0 of payload)
+;;   56    : `SpmdCall` (conditional dst)
 (defenum CompilerIrInstr
-  ;; --- 0..26: inline dst-defining (`dst : i64` at field 0) ---
+  ;; --- 0..27: inline dst-defining (`dst : i64` at field 0) ---
   (Mov i64 CompilerIrValue ast.AstType)
   (Alloc i64 ast.AstType)
+  ;; The address of frame storage: the object of an `Alloc`, and its words.
   (AddrOf i64 i64 i64)
+  ;; The address of read-only storage that holds the operand's value for as long
+  ;; as a pointer derived from the address lives. Nothing may write through it.
+  (Lend i64 CompilerIrValue ast.AstType)
   (Gep i64 CompilerIrValue CompilerIrValue CompilerIrType)
   (Load i64 CompilerIrValue ast.AstType)
   (Cast i64 CompilerIrValue CompilerIrType CompilerIrType)
@@ -1611,7 +1615,7 @@
   ;; and the backend lowers the operations as register/slot word moves.
   (Pack i64 CompilerIrValueSeq ast.AstType)
   (Word i64 CompilerIrValue i64 ast.AstType)
-  ;; --- 27..43: non-defining ---
+  ;; --- 28..44: non-defining ---
   ;; Checked non-Copy move into an owned aggregate field/path. This is the
   ;; actual typed store, not a second proof-only record; raw/unsafe writes use
   ;; StorePtr and cannot establish an ownership edge.
@@ -1650,7 +1654,7 @@
   ;; The index is always a 64-bit tag, so it carries no type (and has no room
   ;; for one within the 64 bytes).
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
-  ;; --- 44..54: boxed dst-defining (`dst : i64` at field 0 of payload) ---
+  ;; --- 45..55: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
   ;; Lane-wise unary op. Only float `Sqrt` is produced today.
   (VectorUnOp (Box CompilerIrInstrVectorUnOpPayload))
@@ -1668,7 +1672,7 @@
   (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
   (CallIndirect (Box CompilerIrInstrCallIndirectPayload))
   (CallIndirectC (Box CompilerIrInstrCallIndirectCPayload))
-  ;; --- 55: conditional dst ---
+  ;; --- 56: conditional dst ---
   (SpmdCall (Box CompilerIrInstrSpmdCallPayload)))
 
 (defmacro (ir-gep [dst : Expr] [base : Expr] [off : Expr] [ty : Expr]) : Expr
@@ -2218,14 +2222,14 @@
   [instr : (& instr CompilerIrInstr)]
   [none : i64]) : i64
   (match instr
-    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Gep dst _ _ _)
-         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
-         (UnOp dst _ _ _) (Pack dst _ _) (Word dst _ _ _) (Call dst _ _ _)
-         (Syscall dst _) (Phi dst _ _) (EntryArgc dst) (EntryArgv dst)
-         (EntryEnvp dst) (CpuId dst _ _ _) (Xgetbv dst _) (Splat dst _ _ _)
-         (VectorLoad dst _ _ _ _) (VectorReduce dst _ _ _ _) (LaneId dst _ _)
-         (TailMask dst _ _ _) (MaskNot dst _ _) (MaskBinOp dst _ _ _ _)
-         (MaskReduce dst _ _ _))
+    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Lend dst _ _)
+         (Gep dst _ _ _) (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _)
+         (BinOp dst _ _ _ _) (UnOp dst _ _ _) (Pack dst _ _) (Word dst _ _ _)
+         (Call dst _ _ _) (Syscall dst _) (Phi dst _ _) (EntryArgc dst)
+         (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _) (Xgetbv dst _)
+         (Splat dst _ _ _) (VectorLoad dst _ _ _ _) (VectorReduce dst _ _ _ _)
+         (LaneId dst _ _) (TailMask dst _ _ _) (MaskNot dst _ _)
+         (MaskBinOp dst _ _ _ _) (MaskReduce dst _ _ _))
       dst]
     [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
          (BoundsCheck _ _ _) (VectorStore _) (PredicatedStore _)
@@ -2257,7 +2261,7 @@
 ;: The value type the instruction states for its destination: the type field
 ;: of a scalar result (a Cast's target, a comparison's `bool`, an SPMD call's
 ;: result type, a lanes-0 Select's type). `No` for instructions without a
-;: destination and for destinations that are addresses (Alloc, AddrOf, Gep),
+;: destination and for destinations that are addresses (Alloc, AddrOf, Lend, Gep),
 ;: lane vectors or masks, or untyped machine results (Entry*, CpuId, Xgetbv,
 ;: Syscall).
 (define (compiler-ir-instr-dst-type-borrowed [instr : (& CompilerIrInstr)]) : ast.AstMaybeType
@@ -2282,17 +2286,18 @@
       (match (& payload.result)
         [(Unit) (No)]
         [(Value _ _ ty) (Some ty)])]
-    [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (StoreOwned _ _ _)
-         (StorePtr _ _ _) (CopyBytes _ _ _) (BoundsCheck _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
-         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
-         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
-         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
-         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
-         (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
-         (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
-         (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+    [(or (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _)
+         (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
+         (BoundsCheck _ _ _) (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _)
+         (VectorUnOp _) (VectorPrefix _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
+         (MaskNot _ _ _) (VectorLoad _ _ _ _ _) (VectorStore _)
+         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
+         (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
+         (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (CallCAbiStoreResult _)
+         (CallIndirectCAbiStoreResult _) (TailCall _ _ _) (Store _ _ _) (Jump _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
+         (TailCallIndirect _ _ _) (Switch _ _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
@@ -2661,6 +2666,11 @@
           (compiler-ir-map-field dst ,@def-tail)
           src
           _storage-words)]
+      [(compiler_ir_types.CompilerIrInstr.Lend dst src ty)
+        (compiler_ir_types.CompilerIrInstr.Lend
+          (compiler-ir-map-field dst ,@def-tail)
+          (compiler-ir-map-use value ,scalar src ,@use-tail)
+          (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.Gep dst base offset ty)
         (compiler_ir_types.CompilerIrInstr.Gep
           (compiler-ir-map-field dst ,@def-tail)
@@ -3258,7 +3268,7 @@
         [(No) unit])
       (,visit ,@contexts (Scalar) (& payload.active-lanes))]
     [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
+         (EntryArgv _) (EntryEnvp _) (Lend _ _ _) (Gep _ _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
          (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
          (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
@@ -3411,7 +3421,8 @@
         ,vars?
         ,out)]
     [(or (Mov _ src _) (Cast _ src _ _) (UnOp _ _ src _) (Word _ src _ _)
-         (Store _ src _) (Bitcast _ src _ _) (Splat _ src _ _) (Xgetbv _ src))
+         (Store _ src _) (Bitcast _ src _ _) (Splat _ src _ _) (Xgetbv _ src)
+         (Lend _ src _))
       (compiler-ir-short-use-pair
         ,mode
         (compiler-ir-role-scalar)
@@ -3792,6 +3803,7 @@
     [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Alloc _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _storage-words) unit]
+    [(compiler_ir_types.CompilerIrInstr.Lend _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Load _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.StoreOwned _ _ _) unit]
@@ -6611,21 +6623,25 @@
   [fifth : CompilerIrInstr]) : CompilerIrInstrSeq
   (CompilerIrInstrSeq (__tl_make-array first second third fourth fifth) 5))
 
+;: The var whose frame home `instr` hands out the address of: the storage of an
+;: `addr_of` or the value of a `lend`. -1 for every other instruction, and for a
+;: `lend` of a constant, which has no var.
+(define (compiler-ir-instr-home-var [instr : (& instr CompilerIrInstr)]) : i64
+  (match instr
+    [(or (AddrOf _ var _) (Lend _ (Var var) _)) var]
+    [_ -1]))
+
 ;: The extent in 8-byte words of the frame object whose address `instrs[at]`
 ;: forms, or 0 when it forms none. An object of n words is one `alloc v` with its
 ;: `addr_of p, v storage n` right behind it. Its words are the vars v - n + 1 to
 ;: v, v at the lowest address. Only v is defined; no instruction names the rest,
 ;: so a pass must not expect a definition of them. The extent is `addr_of`'s: the
-;: type says what the object holds, not how large it is. An `addr_of` that states
-;: no extent (0) of an `alloc` covers that one word.
+;: type says what the object holds, not how large it is.
 (define (compiler-ir-object-words [instrs : (& CompilerIrInstrSeq)] [at : i64]) : i64
   (match (& (array-ref instrs.slots at))
     [(AddrOf _ base extent)
       (let
-        [words : i64
-          (if (= extent 0)
-            1
-            extent)]
+        [words : i64 extent]
         (if (and
           (> at 0)
           (> words 0)
@@ -6706,6 +6722,7 @@
   (match instr
     [(CompilerIrInstr.Alloc _ _) true]
     [(CompilerIrInstr.AddrOf _ _ _storage-words) true]
+    [(CompilerIrInstr.Lend _ _ _) true]
     [(CompilerIrInstr.Mov _ _ _) false]
     [(CompilerIrInstr.Gep _ _ _ _) false]
     [(CompilerIrInstr.Load _ _ _) false]
@@ -6934,12 +6951,7 @@
               [dst : i64 (compiler-ir-frame-propagating-dst instr)]
               (match instr
                 [(CompilerIrInstr.AddrOf d src words)
-                  (for [k
-                    (iterator.range
-                      0
-                      (if (> words 1)
-                        words
-                        1))]
+                  (for [k (iterator.range 0 words)]
                     (compiler-ir-frame-derived-add! (&mut taken) (- src k)))
                   (when
                     (compiler-ir-frame-derived? derived d)
@@ -7001,7 +7013,8 @@
           (for [i (iterator.range 0 instrs.len)]
             (match (& (array-ref instrs.slots i))
               [(or (CompilerIrInstr.Alloc dst _)
-                   (CompilerIrInstr.AddrOf dst _ _))
+                   (CompilerIrInstr.AddrOf dst _ _)
+                   (CompilerIrInstr.Lend dst _ _))
                 (compiler-ir-frame-derived-add! derived dst)
                 (set! produced? true)]
               [_ unit]))]))
@@ -8035,6 +8048,7 @@
     [(Mov dst value ty) (Mov dst value (compiler-ir-clone-type pools ty))]
     [(Alloc dst ty) (Alloc dst (compiler-ir-clone-type pools ty))]
     [(AddrOf dst src words) (AddrOf dst src words)]
+    [(Lend dst src ty) (Lend dst src (compiler-ir-clone-type pools ty))]
     [(Gep dst base offset ty)
       (Gep dst base offset (compiler-ir-clone-packed-type pools ty))]
     [(Load dst src ty) (Load dst src (compiler-ir-clone-type pools ty))]
@@ -8636,6 +8650,7 @@
     [(Mov dst value ty) (Mov dst value ty)]
     [(Alloc dst ty) (Alloc dst ty)]
     [(AddrOf dst src words) (AddrOf dst src words)]
+    [(Lend dst src ty) (Lend dst src ty)]
     [(Gep dst base offset ty) (Gep dst base offset (clone-compiler-ir-type ty))]
     [(Load dst src ty) (Load dst src ty)]
     [(StoreOwned dst value ty) (StoreOwned dst value ty)]
@@ -9780,9 +9795,17 @@
         (compiler-ir-dst-render dst)
         "addr_of %"
         (string.int->string src)
-        (if (= _storage-words 0)
-          ""
-          (str_cat.str-cat " storage " (string.int->string _storage-words))))]
+        " storage "
+        (string.int->string _storage-words))]
+    [(Lend dst value ty)
+      (str_cat.str-cat
+        (compiler-ir-dst-render dst)
+        "lend "
+        (compiler-ir-typed-value-render
+          structural-session
+          type-segment-bases
+          (& value)
+          (& ty)))]
     [(Gep dst base offset ty)
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
@@ -10760,7 +10783,7 @@
 
 (define (compiler-ir-instr-effect [instr : (& CompilerIrInstr)]) : CompilerIrEffect
   (match instr
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
          (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
          (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
@@ -10872,7 +10895,7 @@
          (TailCall _ _ _) (TailCallIndirect _ _ _))
       Call]
     ;; Safe code reaches a memory access only through its explicit checks.
-    [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
+    [(or (Mov _ _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
          (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
@@ -13175,7 +13198,8 @@
   (match instr
     [(or (Mov _ _ ty) (Alloc _ ty) (Load _ _ ty) (StoreOwned _ _ ty)
          (StorePtr _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty) (TailCall _ _ ty)
-         (Store _ _ ty) (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
+         (Store _ _ ty) (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty)
+         (Lend _ _ ty))
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
         false

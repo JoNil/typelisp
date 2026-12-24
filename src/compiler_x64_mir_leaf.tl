@@ -1419,9 +1419,9 @@
           [_ false]))]
     [(Alloc d _) (var-ok? d vars)]
     [(AddrOf d src sw)
-      (let
-        [w : i64 (pick (> sw 0) sw 1)]
-        (and (var-ok? d vars) (var-ok? src vars) (>= (+ (- src w) 1) 0)))]
+      (and (var-ok? d vars) (var-ok? src vars) (> sw 0) (>= (+ (- src sw) 1) 0))]
+    [(Lend d (Var src) _) (and (var-ok? d vars) (var-ok? src vars))]
+    [(Lend _ _ _) false]
     [(Phi d inputs ty)
       (when
         (or (not (var-ok? d vars)) (= (ty-of bases pi ty true) 0))
@@ -1896,10 +1896,12 @@
                 [(Mov md (I64 n) _)
                   (when (var-ok? md vars) (set! (array-ref lit md) n))]
                 [(AddrOf _ src sw)
-                  (for [k (it.range 0 (pick (> sw 0) sw 1))]
+                  (for [k (it.range 0 sw)]
                     (when
                       (var-ok? (- src k) vars)
                       (set! (array-ref defs (- src k)) 2)))]
+                [(Lend _ (Var src) _)
+                  (when (var-ok? src vars) (set! (array-ref defs src) 2))]
                 [_ unit])))]))
     (for [v (it.range 0 vars)]
       (when (!= (array-ref defs v) 1) (set! (array-ref lit v) -1)))
@@ -2051,7 +2053,7 @@
           [(Avx512) false]
           [_ true]))]
     [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
-         (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
+         (Lend _ _ _) (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
          (BoundsCheck _ _ _) (CopyBytes _ _ _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (Syscall _ _) (EntryArgc _)
@@ -3302,7 +3304,7 @@
           (for [ii (it.range 0 instrs.len)]
             (match (& (array-ref instrs.slots ii))
               [(Alloc _ _) (set! has-alloc true)]
-              [(AddrOf _ _ _)
+              [(or (AddrOf _ _ _) (Lend _ _ _))
                 (set! has-alloc true)
                 (set! has-addrof true)]
               [(or (TailCall _ _ _) (TailCallIndirect _ _ _))
@@ -3343,9 +3345,8 @@
                 [(Alloc d _)
                   (set! (array-ref fstack d) true)
                   (set! (array-ref written d) true)]
-                [(AddrOf d src sw)
+                [(AddrOf d src w)
                   (let
-                    [w : i64 (pick (> sw 0) sw 1)]
                     [lo : i64 (+ (- src w) 1)]
                     (if (< lo 0)
                       (set! ok false)
@@ -3360,6 +3361,16 @@
                     (unless
                       (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
                       (set! ok false)))]
+                [(Lend d (Var src) _)
+                  (when
+                    (< (array-ref awords src) 1)
+                    (set! (array-ref awords src) 1))
+                  (set! (array-ref fstack src) true)
+                  (set! (array-ref written src) true)
+                  (set! (array-ref refs src) true)
+                  (unless
+                    (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
+                    (set! ok false))]
                 [(Call d name args ty)
                   (set! has-calls true)
                   (let
@@ -4176,14 +4187,17 @@
                   [d : i64 (ir.compiler-ir-instr-dst in)]
                   (when (var-ok? d vars) (+= (array-ref defs d) 1))
                   (match in
-                    [(AddrOf _ src sw)
+                    [(AddrOf _ src w)
                       (let
-                        [w : i64 (pick (> sw 0) sw 1)]
                         [lo : i64
                           (pick (< (+ (- src w) 1) 0) 0 (+ (- src w) 1))]
                         [hi : i64 (pick (< (+ src 1) vars) (+ src 1) vars)]
                         (for [k (it.range lo hi)]
                           (set! (array-ref addr-taken k) true)))]
+                    [(Lend _ (Var src) _)
+                      (when
+                        (var-ok? src vars)
+                        (set! (array-ref addr-taken src) true))]
                     [_ unit])
                   (set! ids.len 0)
                   (ir.compiler-ir-instr-use-var-ids-into! in (&mut ids))
@@ -4369,7 +4383,7 @@
           [(Var id) (when (= id d) (+= is-d 1))]
           [_ unit])]
       [(or (Mov g _ _) (Cast g _ _ _) (Bitcast g _ _ _) (UnOp g _ _ _)
-           (AddrOf g _ _))
+           (AddrOf g _ _) (Lend g _ _))
         (set! dst g)]
       [(BinOp g op _ r2 _)
         (when
@@ -15820,7 +15834,7 @@
          (MaskNot _ _ _) (TailMask _ _ _ _) (PredicatedLoad _)
          (PredicatedStore _) (VectorPrefix _))
       (ok-next (lower-vec! b ctx pi instrs ii) ii)]
-    [(AddrOf dst src _)
+    [(or (AddrOf dst src _) (Lend dst (Var src) _))
       (let
         [soff : i64 (array-ref ctx.slots src)]
         [fused : i64
@@ -17967,7 +17981,7 @@
                       (or (= (array-ref twin d) -1) (= (array-ref twin d) src))
                       (set! (array-ref twin d) src)
                       (-= (array-ref defs d) 1))]
-                  [(AddrOf _ src _)
+                  [(or (AddrOf _ src _) (Lend _ (Var src) _))
                     (set! (array-ref dblk d) bi)
                     (set! (array-ref da d) (MirAddr true false no-reg src 0 0))]
                   [(Gep _ (Var base) (I64 k) ety)
@@ -20817,7 +20831,7 @@
          (CallIndirectC _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (SpmdCall _) (Syscall _ _)
          (CpuId _ _ _ _) (Xgetbv _ _) (CopyBytes _ _ _) (Alloc _ _)
-         (AddrOf _ _ _) (BoundsCheck _ _ _))
+         (AddrOf _ _ _) (Lend _ _ _) (BoundsCheck _ _ _))
       true]
     [(TailCall name args _)
       (let
@@ -21197,8 +21211,8 @@
 
 (define (emerg-ins-ok? [ctx : (& LeafCtx)] [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
-    [(or (AddrOf _ _ _) (Store _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Select _) (Load _ _ _)
+    [(or (AddrOf _ _ _) (Lend _ _ _) (Store _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Select _) (Load _ _ _)
          (StorePtr _ _ _) (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (CopyBytes _ _ _) (BoundsCheck _ _ _) (VectorLoad _ _ _ _ _)
          (VectorStore _) (Splat _ _ _ _) (TailMask _ _ _ _))
@@ -21239,7 +21253,7 @@
   (and
     (< (+ ii 1) ins.len)
     (match (& (array-ref ins.slots ii))
-      [(or (AddrOf d _ _) (Gep d _ _ _))
+      [(or (AddrOf d _ _) (Lend d _ _) (Gep d _ _ _))
         (and
           (= (array-ref ctx.uses d) 1)
           (match (& (array-ref ins.slots (+ ii 1)))
@@ -21645,7 +21659,7 @@
                            (CallIndirectCAbiStoreResult _) (SpmdCall _)
                            (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _)
                            (BoundsCheck _ _ _) (CopyBytes _ _ _) (Alloc _ _)
-                           (AddrOf _ _ _))
+                           (AddrOf _ _ _) (Lend _ _ _))
                         true]
                       [_ false])
                     (set! ok? false)
