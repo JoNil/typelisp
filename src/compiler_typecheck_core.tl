@@ -128795,7 +128795,6 @@
 (define (macro-hygiene-qualified-projection-id
   [session : cis.InternStructuralSessionHandle]
   [hygiene : MacroHygieneContext]
-  [lookup-module-id : i64]
   [source-name-id : i64]
   [declared? : bool]) : i64
   (let
@@ -129147,7 +129146,6 @@
                         (macro-hygiene-qualified-projection-id
                           session
                           hygiene
-                          lookup-module-id
                           source-name-id
                           (>= full-owner-id -1))))]))]))))))
 
