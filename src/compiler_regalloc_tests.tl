@@ -15018,11 +15018,9 @@
   (irt.func
     "function @storage_ranges() -> unit vars 6 {
      entry:
-       %0 = alloc BigStorage
        %1 = alloc BigStorage
        %2 = addr_of %1 storage 2
        store_ptr %2, 11 : i64
-       %3 = alloc BigStorage
        %4 = alloc BigStorage
        %5 = addr_of %4 storage 2
        store_ptr %5, 22 : i64
@@ -15040,14 +15038,12 @@
      entry:
        branch %0, left, right
      left:
-       %1 = alloc StackOnlyStorage
        %2 = alloc StackOnlyStorage
        %3 = addr_of %2 storage 2
        %4 = add 10, 1 : i64
        store_ptr %3, %4 : i64
        jump join
      right:
-       %5 = alloc StackOnlyStorage
        %6 = alloc StackOnlyStorage
        %7 = addr_of %6 storage 2
        %8 = add 20, 2 : i64
@@ -15064,11 +15060,9 @@
   (irt.func
     "function @stack_only_storage_escape() -> unit vars 7 {
      entry:
-       %0 = alloc StackOnlyEscape
        %1 = alloc StackOnlyEscape
        %2 = addr_of %1 storage 2
        store_ptr %2, 11 : i64
-       %3 = alloc StackOnlyEscape
        %4 = alloc StackOnlyEscape
        %5 = addr_of %4 storage 2
        store_ptr %5, 22 : i64
@@ -16063,7 +16057,6 @@
         (str_cat.str-cat
           "function @packed_storage() -> u64 vars 10 {
            entry:
-             %0 = alloc PackedStorage
              %1 = alloc PackedStorage
              %2 = addr_of %1 storage 2
              %3 = gep %2, 0 : u8
@@ -16071,7 +16064,6 @@
              %5 = pack "
           words
           " : Pair
-             %6 = alloc PackedStorage
              %7 = alloc PackedStorage
              %8 = addr_of %7 storage 2
              store_ptr %8, 99 : i64
@@ -16173,9 +16165,6 @@
       (ir.compiler-ir-instr-builder-with-capacity 12)]
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Alloc 0 (deref (& big))))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
       (ir.CompilerIrInstr.Alloc 1 (deref (& big))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
@@ -16223,9 +16212,6 @@
           (&mut builder)
           (irt.instr "%11 = call escaping_pointer(%10) : u64")))
       unit)
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.CompilerIrInstr.Alloc 5 (deref (& big))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Alloc 6 big))
@@ -16428,14 +16414,14 @@
           "entry:\n"
           (if group?
             "%1 = pack [1, 24] : (Tuple i64 i64)\n"
-            "%0 = alloc Pair\n%1 = alloc Pair\n")
+            "%1 = alloc Pair\n")
           "%2 = addr_of %1 storage 2\n%9 = gep %2, 8 : u8\n"
           (if overlap?
             ""
             "%8 = load %9 : i64\n")
           (if group?
             "%5 = pack [1, 1] : (Tuple i64 i64)\n"
-            "%4 = alloc Pair\n%5 = alloc Pair\n")
+            "%5 = alloc Pair\n")
           "%6 = addr_of %5 storage 2\n%7 = load %6 : i64\n"
           (if overlap?
             "%8 = load %9 : i64\n"
@@ -17008,8 +16994,10 @@
           [(Remap remap slots _ _ _)
             (and
               (= assignment-count 0)
-              (= ineligible-count 4)
-              (= interval-count vars)
+              ;; Each arm's object has a base and a reserved word, which no
+              ;; instruction defines.
+              (= ineligible-count 2)
+              (= interval-count (- vars 2))
               (< slots vars)
               (= (array-ref remap 0) 0)
               (= (array-ref remap 1) (array-ref remap 5))
@@ -17134,7 +17122,7 @@
           [(Remap remap _ _ _ _)
             (and
               (= assignment-count 0)
-              (= interval-count vars)
+              (= interval-count (- vars 2))
               (not (= (array-ref remap 0) (array-ref remap 3)))
               (not (= (array-ref remap 1) (array-ref remap 4))))]
           [(None) false])])))
@@ -21706,14 +21694,12 @@
                entry:
                  branch %0, left, right
                left:
-                 %1 = alloc BigBuf
                  %2 = alloc BigBuf
                  %3 = addr_of %2 storage 2
                  %4 = call tl_mem_fill8(%3, 2, 0) : unit
                  %5 = call nc_fwd(%3, %3) : i64
                  jump join
                right:
-                 %6 = alloc BigBuf
                  %7 = alloc BigBuf
                  %8 = addr_of %7 storage 2
                  %9 = call tl_array_zero(%8, 16) : unit
@@ -21729,13 +21715,11 @@
                entry:
                  branch %0, left, right
                left:
-                 %1 = alloc BigBuf
                  %2 = alloc BigBuf
                  %3 = addr_of %2 storage 2
                  %4 = call nc_trans(%3) : i64
                  jump join
                right:
-                 %5 = alloc BigBuf
                  %6 = alloc BigBuf
                  %7 = addr_of %6 storage 2
                  %8 = call nc_fwd(%7, %7) : i64
@@ -21750,14 +21734,12 @@
                entry:
                  branch %0, left, right
                left:
-                 %2 = alloc BigBuf
                  %3 = alloc BigBuf
                  %4 = addr_of %3 storage 2
                  %5 = cast %4 : (Array i64 2) to u64
                  %6 = call tl_mem_fill8(%1, 2, %5) : unit
                  jump join
                right:
-                 %7 = alloc BigBuf
                  %8 = alloc BigBuf
                  %9 = addr_of %8 storage 2
                  %10 = call tl_array_zero(%9, 16) : unit
@@ -21854,13 +21836,11 @@
       (irt.func
         "function @multi_addr_disjoint() -> i64 vars 12 {
          entry:
-           %0 = alloc MultiBuf
            %1 = alloc MultiBuf
            %2 = addr_of %1 storage 2
            store_ptr %2, 11 : i64
            %3 = addr_of %1
            %4 = load %3 : i64
-           %5 = alloc MultiBuf
            %6 = alloc MultiBuf
            %7 = addr_of %6 storage 2
            store_ptr %7, 22 : i64
@@ -21873,11 +21853,9 @@
       (irt.func
         "function @multi_addr_overlap() -> i64 vars 12 {
          entry:
-           %0 = alloc MultiBuf
            %1 = alloc MultiBuf
            %2 = addr_of %1 storage 2
            store_ptr %2, 11 : i64
-           %5 = alloc MultiBuf
            %6 = alloc MultiBuf
            %7 = addr_of %6 storage 2
            store_ptr %7, 22 : i64
@@ -21891,7 +21869,6 @@
       (irt.func
         "function @multi_addr_loop(n=%0:i64) -> i64 vars 14 {
          entry:
-           %1 = alloc MultiBuf
            %2 = alloc MultiBuf
            %3 = addr_of %2 storage 2
            store_ptr %3, 7 : i64
@@ -21901,7 +21878,6 @@
            %5 = addr_of %2
            %6 = load %5 : i64
            store_ptr %5, %6 : i64
-           %7 = alloc MultiBuf
            %8 = alloc MultiBuf
            %9 = addr_of %8 storage 2
            store_ptr %9, 99 : i64
@@ -21992,7 +21968,6 @@
       (irt.func
         "function @multi_addr_hdr_zero(n=%0:i64) -> i64 vars 12 {
          b0:
-           %1 = alloc MultiBuf
            %2 = alloc MultiBuf
            %3 = addr_of %2 storage 2
            store_ptr %3, 7 : i64
@@ -22001,7 +21976,6 @@
            %6 = lt %5, %0 : i64
            branch %6, b1, b2
          b1:
-           %7 = alloc MultiBuf
            %8 = alloc MultiBuf
            %9 = addr_of %8 storage 2
            store_ptr %9, 99 : i64
@@ -22013,7 +21987,6 @@
       (irt.func
         "function @multi_addr_backward_hdr(n=%0:i64) -> i64 vars 14 {
          b0:
-           %1 = alloc MultiBuf
            %2 = alloc MultiBuf
            %3 = addr_of %2 storage 2
            store_ptr %3, 11 : i64
@@ -22021,7 +21994,6 @@
            %5 = lt %4, %0 : i64
            branch %5, b1, b2
          b1:
-           %6 = alloc MultiBuf
            %7 = alloc MultiBuf
            %8 = addr_of %7 storage 2
            store_ptr %8, 22 : i64

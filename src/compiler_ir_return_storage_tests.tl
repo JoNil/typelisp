@@ -142,9 +142,7 @@
         cold?)]))
 
 (define (private-body [tail : String]) : String
-  (str_cat.str-cat
-    "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n"
-    tail))
+  (str_cat.str-cat "%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n" tail))
 
 ;; declaration: 0=unavailable, 1=internal, 2=C, 3=known ordinary function.
 (define (catalog [declaration : i64]) : ir.CompilerIrReturnStorageIndex
@@ -586,7 +584,7 @@
         (case?
           1
           ""
-          "%0 = alloc WrongValue\n%1 = alloc WrongValue\n%2 = alloc WrongValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
+          "%2 = alloc WrongValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
           -1))
       7]
     [(not

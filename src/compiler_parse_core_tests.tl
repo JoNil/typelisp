@@ -2502,12 +2502,16 @@
 (define (compiler-parse-unsafe-decl-ok?) : bool
   (match (parser.parse-ast-source
     "(unsafe (define (danger [x : i64]) : i64 x))
-(unsafe (extern (raw-call [arg0 : i64]) : i64))")
+(unsafe (extern (raw-call [arg0 : i64]) : i64))
+(unsafe (extern (safe-call [arg0 : i64]) : i64 (:safe)))")
     [(Ok (Program decls-box))
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (and
-          (= (ast.ast-decl-list-len (& decls)) 2)
+          (= (ast.ast-decl-list-len (& decls)) 3)
+          (match (ast.ast-decl-list-ref-borrowed (& decls) 2)
+            [(Extern _ _ (Function) _ _) true]
+            [_ false])
           (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
             [(Unsafe first-inner-box)
               (match first-inner-box
@@ -3335,7 +3339,14 @@
       (parser.parse-ast-extern-c-varargs-legacy-message))
     (compiler-parse-error-ok?
       "(extern (f) : i64 (:link \"x\"))"
-      "parse: unknown extern metadata :link")))
+      "parse: unknown extern metadata :link")
+    (compiler-parse-ok? "(unsafe (extern (f) : i64 (:safe)))")
+    (compiler-parse-error-ok?
+      "(extern (f) : i64 (:safe))"
+      "parse: (:safe) is only for an extern function without varargs inside `(unsafe ...)`")
+    (compiler-parse-error-ok?
+      "(unsafe (extern (f) : i64 (:safe) (:safe)))"
+      "parse: extern (:safe) takes no arguments and appears once")))
 
 (define (compiler-parse-reference-error-tests-ok?) : bool
   (and

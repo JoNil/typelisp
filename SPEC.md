@@ -550,8 +550,10 @@ there is no public unsized `Array` alias.
 
 A function or extern declared with `(unsafe declaration)` has a checker-only
 unsafe-call effect even though its ABI remains the ordinary `(-> ...)` shape.
-It may be named only as the syntactically immediate target of a call inside an
-explicit `(unsafe ...)` expression. It cannot be materialized as a plain
+It may be named only inside an explicit `(unsafe ...)` expression. There an
+extern may also be used as a function value; its later calls are ordinary, so
+the `unsafe` block vouches for them. An unsafe `define` may be named only as the
+syntactically immediate target of a call. It cannot be materialized as a plain
 function value -- including through locals or globals, annotations, branches,
 arguments, returns, assignment, aggregates, boxes, arrays, or closure capture
 -- because the ordinary function type has no place to retain that effect. This
@@ -985,8 +987,9 @@ type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
 the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
-a `stdlib/` directory that is only found beside the program, unless the file is
-the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
+a `stdlib/` directory that nothing names. A named root doesn't include a
+directory below it that has its own `typelisp.pkg`. Else the provider is the
+package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -1126,7 +1129,7 @@ produces one concrete instance, and every call with the same arguments uses
 that instance. A template belongs to its module. Same-named templates of two
 modules are different templates; a bare call resolves the name in the calling
 module; and an instance is declared in its template's module in the template's
-place, so its body sees that module's private declarations, whichever module
+place, so its body sees that module's own declarations, whichever module
 asked for the instance. An imported template can be called through the default
 or explicit module alias, including from a package dependency. Inside the
 template, a `[comptime T : type]` parameter shadows every type of that name.
@@ -3887,7 +3890,8 @@ other by-value use, so only Copy globals qualify (see Global places in §4.7.2).
 The value is read by a runtime initializer. A copy therefore does not observe
 later mutation of the original, and never holds the original's address. A
 function name used as a function value is the exception: it initializes the
-global statically with that function's closure descriptor.
+global statically with that function's closure descriptor. An `(unsafe ...)`
+around one static initializer keeps it static.
 
 Global initializers are typechecked like ordinary expressions but must be
 closed over top-level declarations that are safe to evaluate during global
@@ -3949,7 +3953,8 @@ field, or through an enum payload. Pointers, references, boxes and dynamic
 arrays carry the value indirectly and are not inspected; a `CFunc` field is
 valid.
 
-External data is a writable storage place: `(set! name value)` stores a value
+External data is a writable storage place. If its declaration is unsafe
+(§4.3.1), each use below also needs `unsafe`: `(set! name value)` stores a value
 of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
 to its storage for declared type `T`. Reads, writes and addresses all refer to
 the same external linker symbol, including any `:symbol` override. The native
@@ -4005,6 +4010,8 @@ Metadata appears outside the function head after the return type:
   directory follows the rule for its manifest's `search-paths` (§4.6).
 - `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`. It is
   passed as written, also when it is a path.
+- `(:safe)` lets safe code call an extern function declared inside
+  `(unsafe ...)` (§4.3.1).
 
 For bare-name external data declarations, metadata appears before the `:`:
 
@@ -4174,11 +4181,33 @@ An unsafe declaration is written by wrapping exactly one function `define` or
 The wrapper is declaration metadata, not a runtime expression. It is preserved
 through module loading, package transformation, imports, aliases, macro
 expansion, TLCI-backed generated declarations, and lowering. The declared name
-may be used only as the immediate call target inside an explicit `(unsafe ...)`
-expression. A safe direct call is rejected and names the callee. Any
-first-class reference is also rejected, even inside `unsafe`, because assigning
-the ordinary `(-> ...)` value would erase the checker-only unsafe-call effect.
-This fail-closed rule covers inferred and annotated locals and globals,
+may be used only inside an explicit `(unsafe ...)` expression. A safe direct
+call is rejected (E0209) and names the callee.
+
+An unsafe extern declares foreign code or storage that the compiler cannot
+check. Inside `unsafe` an extern function may also be used as a function value,
+and extern data may be read, assigned with `set!` and passed to `ptr-addr-of`.
+Outside `unsafe` each of these is rejected (E0209).
+
+`(:safe)` on an extern function inside the wrapper states that its contract
+holds for every argument. Safe code may then call it and use it as a function
+value, exactly as if it were declared without the wrapper. The marker takes no
+arguments and appears at most once. It is rejected on an extern outside
+`(unsafe ...)`, on extern data, and on a varargs function:
+
+```lisp test=ignore name=unsafe-extern-safe-marker reason="requires native symbols"
+(unsafe (extern (abs [x : i32]) : i32 (:safe)))
+(unsafe (extern (strlen [s : (Ptr u8)]) : u64))
+
+(define (magnitude [x : i32]) : i32 (abs x))
+(define (text-length [s : (Ptr u8)]) : u64 (unsafe (strlen s)))
+(define measure : (-> (Ptr u8) u64) (unsafe strlen))
+```
+
+An unsafe `define` may be named only as the immediate call target. Any
+first-class reference is rejected (E0219), even inside `unsafe`, because
+assigning the ordinary `(-> ...)` value would erase the checker-only unsafe-call
+effect. This fail-closed rule covers inferred and annotated locals and globals,
 branches, arguments and returns, assignment, aggregates, and captures. A
 field or payload `(:cleanup ...)` hook, which the compiler calls implicitly,
 cannot name an unsafe declaration either. Nor can a `defdispatch` variant
@@ -4316,10 +4345,13 @@ Identity resolution maps a dotted identity to a source file:
   Explicit `--stdlib-root <dir>` entries are searched first, then in a package
   build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
-  A module reachable from the importing module's own source tree takes
-  precedence over configured stdlib roots and embedded modules. Stdlib roots
-  serve only normal relative suffixes under the root; suffixes containing
-  components such as `..` are not resolved through stdlib fallback.
+  A `stdlib/` directory that none of these names, in the working directory or
+  in the program's own source tree, supplies no module. A root that is not a
+  readable directory is an error (E0301). Stdlib roots serve only normal
+  relative suffixes under the root; suffixes containing components such as `..`
+  are not resolved through stdlib fallback. The stdlib modules in a root are its
+  copies of modules the embedded stdlib has or, when the root holds
+  `core_macros.tl`, all its modules.
 - During a package build, an import whose leading segment is a dependency alias
   declared in the current `typelisp.pkg` resolves from that dependency's
   package root, and the resolved module must stay below that root. The
@@ -4331,12 +4363,8 @@ Identity resolution maps a dotted identity to a source file:
   file's directory.
 
 The compiler-injected `stdlib.runtime` and `stdlib.core_macros` preludes are
-resolved independently of an entry module's source tree. Explicit
-`--stdlib-root` entries take precedence, followed by `TYPELISP_STDLIB_ROOT` and
-the embedded stdlib payload. The fixed `stdlib/<name>.tl` disk spelling is only
-a compatibility fallback when the embedded payload does not contain that
-prelude. Regardless of the physical source selected, these preludes retain
-their canonical `stdlib.*` module and path identities.
+resolved in the same order. Regardless of the physical source selected, these
+preludes retain their canonical `stdlib.*` module and path identities.
 
 Every other `stdlib.*` module resolved through a stdlib root gets the same
 treatment. Its module identity, its symbol names and its emitted source
@@ -4575,9 +4603,9 @@ stages only ever see a normal global.
   Valid contents, including NUL, combining marks and supplementary scalars,
   are embedded without normalization or any other byte change.
 - `path` is a string file path: relative paths resolve from the including
-  file's directory, and `stdlib/...` paths use the stdlib-root and
-  embedded-stdlib precedence of §4.4.1, including the rejection of
-  parent-escape (`..`) suffixes through stdlib fallback. The included file is
+  file's directory. A `stdlib/...` path that names no file there uses the
+  stdlib-root and embedded-stdlib precedence of §4.4.1, including the rejection
+  of parent-escape (`..`) suffixes through stdlib fallback. The included file is
   read as raw text — it is not parsed as a module, runs no imports or tests,
   and does not participate in import deduplication.
 - An include failure reports both the including file and the requested path.
@@ -6989,7 +7017,8 @@ Semantics:
 
 - `(foreach ([i : i64 start end]) body)` executes one logical program instance
   for each integer `i` in the half-open range `[start, end)`. `start` and
-  `end` are uniform `i64` expressions evaluated once before the loop; if
+  `end` are uniform `i64` expressions, each evaluated once, in that order,
+  before the loop; if
   `end <= start`, the loop has zero logical iterations.
 - In rank-1 `foreach`, `spmd-reduce`, and `spmd-scan`, the index and both
   bounds have type `i64`; a body that needs another type casts the index.
@@ -7551,9 +7580,9 @@ Syntax:
 
 Evaluation and empty ranges:
 
-- `start`, `end`, and `init` are uniform expressions evaluated once before
-  any logical iteration. `init` is the accumulator seed and the empty-range
-  result.
+- `start`, `end`, and `init` are uniform expressions, each evaluated exactly
+  once, in that source order, before any logical iteration. `init` is the
+  accumulator seed and the empty-range result.
 - `value` is evaluated once for each logical `i` in increasing index order in
   the scalar semantics. If `end <= start`, `value` is not evaluated.
 - For `spmd-reduce`, the semantic result is the same as a scalar left fold:
@@ -7572,8 +7601,7 @@ Evaluation and empty ranges:
   store remains. A varying destination index still needs the canonical
   destination index, and a `foreach` inside such a helper is a parallel body
   again.
-- For `spmd-compact`, `start`, `end`, and `init` are evaluated exactly once in
-  that source order. Logical inputs are visited with `i` increasing from
+- For `spmd-compact`, logical inputs are visited with `i` increasing from
   `start` to `end - 1`. `keep?` is evaluated exactly once per logical input.
   A false predicate skips `body` and leaves the cursor unchanged. A true
   predicate binds `slot` to `init + selected-before`, evaluates `body` once,
@@ -9354,7 +9382,7 @@ described in section 4.3.1; there is no module-wide unsafe mode.
 
 Entering an unsafe expression authorizes the unsafe operations evaluated in
 that expression; it is not a coercion that removes checker-only effects. In
-particular, an unsafe declaration can be called directly there but cannot be
+particular, an unsafe `define` can be called directly there but cannot be
 returned, stored, captured, or otherwise converted to a plain function value.
 Deferred lambda bodies begin in a safe context and must contain their own
 explicit unsafe expression when they perform an unsafe call. Similarly, an
@@ -12595,7 +12623,7 @@ include-str-lzss-decl ::= "(" "include-str-lzss" ident string ")"
 include-bin-decl ::= "(" "include-bin" ident string ")"
 define-func   ::= "(" "define" "(" ident param* ")" [":" type] expr+ ")"
 unsafe-decl   ::= "(" "unsafe" unsafe-decl-payload ")"
-unsafe-decl-payload ::= define-func | extern-decl
+unsafe-decl-payload ::= define-func | extern-decl  ; (:safe) only here
 dispatch-decl ::= "(" "defdispatch" ident dispatch-variant+ ")"
 dispatch-variant ::= "(" dispatch-isa ident ")"
 dispatch-isa  ::= "scalar" | "avx2" | "avx512"
@@ -12625,6 +12653,7 @@ extern-meta   ::= "(" ":abi" "c" ")"
                 | "(" ":link-lib" string ")"
                 | "(" ":link-search" string ")"
                 | "(" ":link-arg" string ")"
+                | "(" ":safe" ")"                   ; function in unsafe-decl, not varargs
 module-decl   ::= "(" "module" module-ident ")"
 import-decl   ::= "(" "import" module-ident [item-suffix] [import-alias] ")"
                 | "(" "import" macro-call [item-suffix] [import-alias] ")"

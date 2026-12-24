@@ -1263,9 +1263,10 @@ exit 1
 stderr contains --> bad.tl:1:
 stderr contains | (define (main) : i64 (+ 1 true))
 
-# An entry or import can parse a working-directory file at a prelude's display
-# path before deduplication, so that file's load failure quotes that file.
-case prelude-import-shadow-load-failure-source
+# An import of a prelude module reads the named root, never a broken
+# working-directory file at the same display path (#12744). An entry given by
+# that path is that file, so its load failure quotes it.
+case prelude-import-reads-the-root
 file imp.tl
 (import stdlib.core_macros)
 (define (main) : i64 0)
@@ -1289,30 +1290,20 @@ sh printf '\n;; ROOT-TEXT-AT-ERROR-LINE\n;; ROOT-PADDING\n' >> "{{dir}}/xroot/st
 sh printf '\n;; ROOT-TEXT-AT-ERROR-LINE\n;; ROOT-PADDING\n' >> "{{dir}}/xroot/stdlib/runtime.tl"
 step import-check
 run check imp.tl --target {{host-target}} --stdlib-root xroot/stdlib
-exit 1
-stderr contains error[E0101]
-stderr contains --> stdlib/core_macros.tl:
-stderr contains | (define (cwd-unterminated) ;; CWD-READER-TEXT
-stderr not-contains ROOT-TEXT-AT-ERROR-LINE
+exit 0
+stderr empty
 step import-compile
 run compile imp.tl -o "{{dir}}/imp.s" --target {{host-target}} --stdlib-root xroot/stdlib
-exit 1
-stderr contains error[E0101]
-stderr contains | (define (cwd-unterminated) ;; CWD-READER-TEXT
-stderr not-contains ROOT-TEXT-AT-ERROR-LINE
+exit 0
+stderr empty
 step import-test-check
 run test --check imp.tl --target {{host-target}} --stdlib-root xroot/stdlib
-exit 1
-stderr contains error[E0101]
-stderr contains | (define (cwd-unterminated) ;; CWD-READER-TEXT
-stderr not-contains ROOT-TEXT-AT-ERROR-LINE
+exit 0
+stderr empty
 step runtime-import-compile
 run compile imprt.tl -o "{{dir}}/imprt.s" --target {{host-target}} --stdlib-root xroot/stdlib
-exit 1
-stderr contains error[E0101]
-stderr contains --> stdlib/runtime.tl:
-stderr contains | (define (cwd-rt-unterminated) ;; CWD-READER-TEXT
-stderr not-contains ROOT-TEXT-AT-ERROR-LINE
+exit 0
+stderr empty
 step entry-at-display-path
 run check stdlib/core_macros.tl --target {{host-target}} --stdlib-root xroot/stdlib
 exit 1
@@ -1334,9 +1325,9 @@ stderr contains --> stdlib/core_macros.tl:
 stderr contains | (define (cwd-unterminated) ;; CWD-READER-TEXT
 stderr not-contains ROOT-TEXT-AT-ERROR-LINE
 
-# One prelude importing the other reaches a working-directory file at the
-# second's display path, and that failure is not the second prelude's own.
-case prelude-transitive-shadow-load-failure-source
+# One prelude importing the other reads it from the named root as well, not
+# from a working-directory file at its display path.
+case prelude-transitive-import-reads-the-root
 file single.tl
 (define (main) : i64 0)
 end-file
@@ -1349,17 +1340,12 @@ sh printf '\n(define (cwd-rt-unterminated) ;; CWD-READER-TEXT\n' >> "{{dir}}/std
 sh printf '\n;; ROOT-TEXT-AT-ERROR-LINE\n;; ROOT-PADDING\n' >> "{{dir}}/xroot/stdlib/runtime.tl"
 step compile
 run compile single.tl -o "{{dir}}/single.s" --target {{host-target}} --stdlib-root xroot/stdlib
-exit 1
-stderr contains error[E0101]
-stderr contains --> stdlib/runtime.tl:
-stderr contains | (define (cwd-rt-unterminated) ;; CWD-READER-TEXT
-stderr not-contains ROOT-TEXT-AT-ERROR-LINE
+exit 0
+stderr empty
 step test-check
 run test --check single.tl --target {{host-target}} --stdlib-root xroot/stdlib
-exit 1
-stderr contains error[E0101]
-stderr contains | (define (cwd-rt-unterminated) ;; CWD-READER-TEXT
-stderr not-contains ROOT-TEXT-AT-ERROR-LINE
+exit 0
+stderr empty
 
 # A configured prelude's own load failure quotes the configured file.
 case prelude-root-load-failure-source

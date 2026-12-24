@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-stdlib-choice.cases	stage2-c415-stdlib-choice	@corpus	Which stdlib a build uses cases.

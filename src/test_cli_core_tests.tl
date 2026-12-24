@@ -1523,47 +1523,71 @@
   (let
     [roots : cli_svec.Vec (cli_svec.new)]
     (cli_svec.push-ref! (&mut roots) root)
-    (compiler_load.compiler-load-stdlib-owned-path-at cwd path (& roots))))
+    (compiler_load.compiler-load-stdlib-owned-path-at
+      (& compiler_load.compiler-load-active-session-state)
+      cwd
+      path
+      (& roots))))
 
-;: Every spelling of one entry under one root names the same module (#9233).
+;: Every spelling of one entry under one root names the same file below it
+;: (#9233), whatever the root's directory is called (#12559). Which of those files
+;: are stdlib modules is up to the embedded stdlib, which this build lacks.
 (define (tltest-entry-identity-self-test?) : bool
   (and
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w"
         "/w/lib/stdlib/qmac.tl"
         "lib/stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w"
         "lib/./stdlib/qmac.tl"
         "/w/lib/stdlib/")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w/lib/stdlib"
         "qmac.tl"
         "/w/lib/stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "/w/other"
         "../lib/stdlib/nested/qmac.tl"
         "../lib/stdlib")
-      "stdlib/nested/qmac.tl")
+      "nested/qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "C:\\w"
         "C:\\w\\lib\\stdlib\\qmac.tl"
         "lib\\stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
+      (compiler_load.compiler-load-path-below-root-at
         "C:/w"
         "lib\\stdlib\\qmac.tl"
         "C:\\w\\lib\\stdlib")
-      "stdlib/qmac.tl")
+      "qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-path-below-root-at
+        "C:/w"
+        "lib/stdlib/qmac.tl"
+        "C:\\w\\lib\\stdlib\\")
+      "qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-path-below-root-at
+        "/w"
+        "/w/lib/mystd/qmac.tl"
+        "lib/mystd")
+      "qmac.tl")
+    (string.eq
+      (compiler_load.compiler-load-path-below-root-at
+        "/w"
+        "/w/lib/stdlibx/qmac.tl"
+        "/w/lib/stdlib")
+      "")
     (string.eq
       (tltest-entry-identity-owned-path "" "stdlib/math.tl" "stdlib")
       "stdlib/math.tl")
@@ -1571,21 +1595,8 @@
       (tltest-entry-identity-owned-path "/w/stdlib" "stdlib/x.tl" ".")
       "stdlib/x.tl")
     (string.eq
-      (tltest-entry-identity-owned-path
-        "/w"
-        "/w/lib/stdlibx/qmac.tl"
-        "/w/lib/stdlib")
-      "/w/lib/stdlibx/qmac.tl")
-    (string.eq
-      (tltest-entry-identity-owned-path "/w" "/w/lib/mystd/qmac.tl" "lib/mystd")
-      "/w/lib/mystd/qmac.tl")
-    (string.eq
       (compiler_load.compiler-load-canonical-module-id-from-path
-        (&
-          (tltest-entry-identity-owned-path
-            "/w/other"
-            "/w/lib/stdlib/qmac.tl"
-            "../lib/stdlib")))
+        "stdlib/qmac.tl")
       "stdlib.qmac")))
 
 (test
@@ -1741,6 +1752,12 @@
 (test
   test-cli-prelude-source-roots-name-the-source-root
   (let
+    ;; No TYPELISP_STDLIB_ROOT: the unit gate's would resolve the module (#12744).
+    [paths (compiler_load.compiler-load-active-invocation-paths)]
+    [saved : compiler_load.CompilerCommandSession
+      (begin
+        (set! paths.stdlib-fallback "")
+        (compiler_load.compiler-command-session-enter (& paths)))]
     [configured-in : cli_svec.Vec (cli_svec.new)]
     [_ : unit (cli_svec.push-ref! (&mut configured-in) "stdlib")]
     [own : cli_svec.Vec
@@ -1751,6 +1768,7 @@
       (tltest.tltest-source-roots "stdlib/core_macros.tl" configured-in)]
     [ordinary : cli_svec.Vec
       (tltest.tltest-source-roots "stdlib/math.tl" (cli_svec.new))]
+    (compiler_load.compiler-command-session-finish saved 0)
     (unless
       (and
         (= (cli_svec.len (& own)) 1)

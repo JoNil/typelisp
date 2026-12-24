@@ -62,6 +62,7 @@
                             (Scalar)
                             (deref decls-box)
                             (ast.ast-decl-path-list-new)
+                            (roots_vec.new)
                             (cfg_core.compiler-cfg-empty)
                             level
                             ""
