@@ -1,1 +1,1 @@
-self_compile/compile_cli_opt1	-21291.645	A frame object is one alloc instead of one per 8-byte word, so every pass handles fewer instructions. No work skipped. Local measurement at opt1 on ed318f456c: 110,860,766,290 vs 113,272,524,691 instructions on the same source
+self_compile/compile_cli_opt1	-23748.026	A frame object is one alloc instead of one per 8-byte word, so every pass handles fewer instructions. No work skipped. Local measurement with the gate's command, each bootstrapped compiler on its own source: 101,826,439,629 vs 104,303,440,430 instructions on 12c734a051
