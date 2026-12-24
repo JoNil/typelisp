@@ -1,0 +1,202 @@
+# A call's effect is seen at every depth, and through every name (#12903).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+# Through a raw pointer, also from a local name.
+file pointer.tl
+(defstruct Cell (n i64))
+(define (poke [p : (MutPtr Cell)] [k : i64]) (:cold) : unit
+  (begin (while (< k 0) unit)
+    (unsafe (cfg field (set! (deref p).n (+ (deref p).n 1)) (cfg local (let [q p] (set! (deref q).n (+ (deref q).n 1))) (ptr-write! p (Cell (+ (deref p).n 1))))))))
+(define (poke-two [p : (MutPtr Cell)] [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (poke p k)))
+(define (run [o : (&mut (__tl_dyn-array i64))] [p : (MutPtr Cell)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (poke-two p 1) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] [c : Cell (Cell 0)] [p : (MutPtr Cell) (unsafe (ptr-addr-of c))]
+    (run (&mut o) p 16) (unsafe (deref p).n)))
+end-file
+
+# To a channel: the sum of what 16 iterations sent.
+file channel.tl
+(import stdlib.sync)
+(import (sync.channel i64) as numbers)
+(define (put [link : (& numbers.Channel)] [k : i64]) (:cold) : unit
+  (begin (while (< k 0) unit) (match (numbers.send link k) [(numbers.SendOk) unit] [(numbers.SendErr _ _) unit] [(numbers.SendCommittedPoisoned) unit])))
+(define (put-two [link : (& numbers.Channel)] [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (put link k)))
+(define (run [o : (&mut (__tl_dyn-array i64))] [link : (& numbers.Channel)] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (put-two link 1) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (count [link : (& numbers.Channel)] [n : i64]) (:cold) : i64
+  (match (numbers.recv link) [(numbers.RecvOk v) (if (= v 0) n (count link (+ n v)))] [_ 98]))
+(define (main) : i64
+  (match (numbers.create 64)
+    [(numbers.CreateOk link)
+      (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+        (run (&mut o) (& link) 16) (put (& link) 0) (let [n (count (& link) 0)] (numbers.release link) n))]
+    [(numbers.CreateErr _) 99]))
+end-file
+
+case c449-shadowed-{{each}}
+each pattern from-pattern from-shadowing-pattern from-pattern-call later-binding outer-let typed-let untyped-let in-struct in-tuple struct-pattern if-value loop-name closure own
+source tests/spmd/c449_shadowed_storage.tl
+do link-run
+args --cfg {{each}}
+exit 16
+
+case c449-shadowed-deep-{{each}}
+each from-pattern outer-let
+source tests/spmd/c449_shadowed_storage.tl
+do link-run
+args --cfg deep --cfg {{each}}
+exit 16
+
+# Writes to storage of its own keep the loop's gangs.
+case c449-shadowed-own-gangs
+source tests/spmd/c449_shadowed_storage.tl
+mode sse2 avx2 avx512
+do compile
+args --cfg own
+in fn _tl_c449_shadowed_storage_run
+contains foreach_avx512_mask_body
+
+case c449-kind-{{each}}
+each atomic push element loop-elements loop-references fixed slice global-element replace
+source tests/spmd/c449_effect_kinds.tl
+do link-run
+args --cfg {{each}}
+exit 16
+
+case c449-kind-direct-{{each}}
+each atomic loop-elements slice
+source tests/spmd/c449_effect_kinds.tl
+do link-run
+args --cfg direct --cfg {{each}}
+exit 16
+
+case c449-kind-rows-{{each}}
+each atomic element slice global-element
+source tests/spmd/c449_effect_kinds.tl
+do link-run
+args --cfg rows --cfg {{each}}
+exit 16
+
+case c449-kind-pointer-{{each}}
+each field local write
+source {{work}}/pointer.tl
+do link-run
+args --cfg {{each}}
+exit 16
+
+case c449-kind-channel
+source {{work}}/channel.tl
+do link-run
+exit 16
+
+# A helper of this package calls one of another package, whose body the compiler does not
+# have. `half` only computes, which the package's metadata says, so `run-pure` keeps its
+# gangs. Exits 42, or with the number of the first wrong loop.
+case c449-package
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define total : i64 0)
+(define (get) (:cold) : i64 total)
+(define (bump) (:cold) : unit (set! total (+ total 1)))
+(define (note [k : i64]) (:export-symbol "c449_note") : unit (set! total (+ total k)))
+(define (half [k : i64]) (:cold) : i64 (/ k 2))
+(define (grow [a : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (when (< (array-length (deref a)) 64) (set! (deref a) (__tl_make-array i64 64))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(unsafe (extern (note [k : i64]) : unit (:symbol "c449_note")))
+(define (wrap-extern [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (unsafe (note k))))
+(defmacro (store [o : Expr] [i : Expr]) : Expr
+  `(if (> ,i 0) (set! (array-ref ,o ,i) 7) (set! (array-ref ,o ,i) 1)))
+(define (wrap [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (provider.bump)))
+(define (wrap-twice [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (wrap k)))
+(define (wrap-grow [a : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (begin (while (< (array-length (deref a)) 0) unit) (provider.grow a)))
+(define (wrap-half [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (provider.half k)))
+(define (run-direct [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : i64
+  (let [before (provider.get)] (foreach ([i : i64 0 n]) (begin (provider.bump) (store o i))) (- (provider.get) before)))
+(define (run-wrap [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : i64
+  (let [before (provider.get)] (foreach ([i : i64 0 n]) (begin (wrap 1) (store o i))) (- (provider.get) before)))
+(define (run-twice [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : i64
+  (let [before (provider.get)] (foreach ([i : i64 0 n]) (begin (wrap-twice 1) (store o i))) (- (provider.get) before)))
+(define (run-extern [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : i64
+  (let [before (provider.get)] (foreach ([i : i64 0 n]) (begin (wrap-extern 1) (store o i))) (- (provider.get) before)))
+(define (run-grow [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (wrap-grow a) (store a i))))
+(define (run-pure [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : i64
+  (begin (foreach ([i : i64 0 n]) (if (> i (wrap-half 8)) (set! (array-ref o i) 3) (set! (array-ref o i) 1))) (+ (array-ref o 4) (array-ref o 5))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] [a : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [b : (__tl_dyn-array i64) (__tl_make-array i64 64)] [bad : i64 0] [k : i64 0]
+    (when (!= (run-direct (&mut o) 16) 16) (return 1))
+    (when (!= (run-wrap (&mut o) 16) 16) (return 2))
+    (when (!= (run-twice (&mut o) 16) 16) (return 3))
+    (when (!= (run-pure (&mut o) 16) 4) (return 4))
+    (when (!= (run-extern (&mut o) 16) 16) (return 6))
+    (run-grow (&mut a) 16)
+    (while (< k 64) (when (!= (array-ref b k) 0) (set! bad (+ bad 1))) (set! k (+ k 1)))
+    (if (= bad 0) 42 5)))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
+sh test {{mode}} = scalar || awk '/^[^.].*run-pure.*:|^[^.].*run_pure.*:/{p=1;next} /^_tl/{p=0} p&&/foreach_avx512_mask_body/{f=1} END{exit !f}' "{{dir}}"/app/target/dev/app.s
+
+# A `:spmd-callable` helper of another package that a helper of this package calls, with
+# the same argument in every lane and with the index. Nothing the caller has proves that
+# `tick` has no effect, so these loops run in scalar order.
+case c449-package-callable
+mode scalar sse2 avx512
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define total : i64 0)
+(define (get) (:cold) : i64 total)
+(define (bump) (:cold) : unit (set! total (+ total 1)))
+(define (tick [x : i64])
+  (:spmd-callable (specialization (lanes 8) (args varying) (result varying) (index-param none)))
+  : i64
+  (+ x 1))
+(define (loud [x : i64]) (:cold) : i64 (begin (bump) (+ x 1)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (wrap-tick [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (provider.tick k)))
+(define (wrap-loud [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (provider.loud k)))
+(define (run [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (if (> i (wrap-tick 3)) (set! (array-ref o i) 7) (set! (array-ref o i) 1))))
+(define (run-loud [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (if (> i (wrap-loud 3)) (set! (array-ref o i) 7) (set! (array-ref o i) 1))))
+(define (run-index [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (if (> i 3) (set! (array-ref o i) (wrap-tick i)) (set! (array-ref o i) 1))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    (run-index (&mut o) 16)
+    (when (!= (+ (array-ref o 3) (array-ref o 15)) 17) (return 2))
+    (run (&mut o) 16)
+    (when (!= (+ (array-ref o 4) (array-ref o 5)) 8) (return 1))
+    (run-loud (&mut o) 16)
+    (+ (provider.get) (+ (array-ref o 4) (array-ref o 5)))))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 24
