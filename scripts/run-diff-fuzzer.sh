@@ -22,7 +22,8 @@ usage: scripts/run-diff-fuzzer.sh [options]
 Options:
   --seeds N           Number of seeds to run (default: 500)
   --seed-start N      Starting seed integer (default: 1)
-  --compiler PATH     Path to typelisp compiler (default: target/stage0/typelisp)
+  --compiler PATH     Path to typelisp compiler (default: TYPELISP_BIN, else
+                      target/stage0/typelisp, for vector target/bootstrap-fixpoint/stage3)
   --jobs N            Parallel worker count (default: auto)
   --verify-ir         Enable --verify-ir checks (default)
   --no-verify-ir      Disable --verify-ir checks
@@ -259,6 +260,7 @@ VECTOR_CELL_AWK='
     }'
 
 vector_worker() {
+    _vw_start=$(date +%s)
     PROGRAM=${SEED%%.*}
     MODE=$CODES
     VECTOR_TARGET=$EXPECT
@@ -266,12 +268,15 @@ vector_worker() {
     VECTOR_GEN=$SRC
     VECTOR_REPORT=
     VECTOR_RUN=1
-    # The emulator is slower than any native run.
+    # SDE is slower than any native run.
     RUN_SECONDS=60
     _vw_exe=
     case $_vw_target in windows) _vw_exe=.exe ;; esac
-    if [ "$VECTOR_TARGET" != "$VECTOR_HOST" ] && [ -z "$VECTOR_RUNNER" ]; then VECTOR_RUN=0; fi
     simd_execution_mode "$MODE" || VECTOR_RUN=0
+    # SDE runs only this host's programs.
+    if [ "$VECTOR_TARGET" != "$VECTOR_HOST" ] && { [ -z "$VECTOR_RUNNER" ] || [ "$SIMDEX_MODE" = sde ]; }; then
+        VECTOR_RUN=0
+    fi
     CELLS="$OUT_DIR/cells/$SEED"
     UNFLAGGED_REPRO=
     mkdir -p "$WORK/all" "$WORK/one" "$WORK/tmp" "$OUT_DIR/cells"
@@ -338,7 +343,7 @@ vector_worker() {
         if [ "$VECTOR_RUN" -eq 1 ]; then
             _vw_rc=0
             if [ "$VECTOR_TARGET" = "$VECTOR_HOST" ]; then
-                run_with_timeout_simd "$MODE" "$_vw_at$_vw_exe" > "$_vw_at.raw" 2> "$_vw_at.err" || _vw_rc=$?
+                run_with_timeout_simd "$_vw_at$_vw_exe" > "$_vw_at.raw" 2> "$_vw_at.err" || _vw_rc=$?
             else
                 run_with_timeout "$VECTOR_RUNNER" "$_vw_at$_vw_exe" > "$_vw_at.raw" 2> "$_vw_at.err" || _vw_rc=$?
             fi
@@ -349,18 +354,19 @@ vector_worker() {
         fi
     done
     _vw_ran=compiled
-    [ "$VECTOR_RUN" -eq 0 ] || _vw_ran=ran
-    printf '%s\t%s\t%s\t%s\tpass\t%s\titems=%s\n' "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$_vw_ran" \
-        "$(wc -l < "$WORK/items" | tr -d ' ')" > "$RES"
+    [ "$VECTOR_RUN" -eq 0 ] || _vw_ran=$SIMDEX_MODE
+    printf '%s\t%s\t%s\t%s\tpass\t%s\titems=%s\t%s\n' "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$_vw_ran" \
+        "$(wc -l < "$WORK/items" | tr -d ' ')" "$(($(date +%s) - _vw_start))" > "$RES"
     rm -rf "$WORK"
     exit 0
 }
 
+# Runs PROGRAM as the last simd_execution_mode decided.
 run_with_timeout_simd() {
-    if [ "$1" = avx512 ] && ! printf '%s\n' "$SIMDEX_NATIVE_ISAS" | grep -Fxq avx512; then
-        run_with_timeout "$SIMDEX_SDE_BIN" -spr -- "$2"
+    if [ "$SIMDEX_MODE" = sde ]; then
+        run_with_timeout "$SIMDEX_SDE_BIN" -spr -- "$1"
     else
-        run_with_timeout "$2"
+        run_with_timeout "$1"
     fi
 }
 
@@ -637,11 +643,12 @@ fi
 
 SEEDS=
 SEED_START=
+VECTOR_HOST=
 VECTOR_TARGET=
 VECTOR_RUNNER=
 VECTOR_LEVELS="0 1 2 s"
 VECTOR_WRITE=0
-COMPILER=${TYPELISP_BIN:-"$ROOT/target/stage0/typelisp"}
+COMPILER=${TYPELISP_BIN:-}
 JOBS=
 VERIFY_IR=1
 OUT_DIR="$ROOT/target/exp/diff-fuzzer"
@@ -709,10 +716,13 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-# The vector campaign's seeds start with one program per form family.
+# The vector campaign's seeds start with one program per form family. Its lists
+# describe this checkout's compiler, not the published stage0.
 if [ "$CAMPAIGN" = vector ]; then
+    : "${COMPILER:=$ROOT/target/bootstrap-fixpoint/stage3}"
     : "${SEEDS:=$VECTOR_FAMILIES}" "${SEED_START:=0}"
 else
+    : "${COMPILER:=$ROOT/target/stage0/typelisp}"
     : "${SEEDS:=500}" "${SEED_START:=1}"
 fi
 
@@ -790,17 +800,22 @@ vector_finish() {
         return 1
     fi
     if [ "$VECTOR_WRITE" -eq 1 ]; then
+        # shellcheck disable=SC2086
+        vector_cells $_vf_families > "$OUT_DIR/previous.cells" 2>/dev/null ||
+            echo "diff-fuzzer: the previous lists do not parse, so changed rows are not complete"
+        vector_same_list "$OUT_DIR/actual.cells" "$OUT_DIR/previous.cells" > "$OUT_DIR/changed-rows" || :
         mkdir -p "$VECTOR_LIST"
         for _vf_family in $_vf_families; do
             {
                 echo "# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with"
-                echo "# scripts/run-diff-fuzzer.sh --campaign vector --write-expected --compiler STAGE3"
+                echo "# scripts/run-diff-fuzzer.sh --campaign vector --write-expected"
                 awk -F '\t' -v family="$_vf_family" 'FILENAME == ARGV[1] { if ($2 == "vector." family) units[$1] = 1; next }
                     { unit = FILENAME; sub(/.*\//, "", unit); if (unit in units) print }' \
                     "$OUT_DIR/cases/manifest.tsv" "$OUT_DIR"/cells/* | vector_compact
             } > "$VECTOR_LIST/$_vf_family.tsv"
         done
-        echo "diff-fuzzer: wrote $VECTOR_LIST"
+        echo "diff-fuzzer: wrote $VECTOR_LIST: $(grep -c '^listed' "$OUT_DIR/changed-rows") cells gone," \
+            "$(grep -c '^not listed' "$OUT_DIR/changed-rows") new, check each in $OUT_DIR/changed-rows"
     fi
     # shellcheck disable=SC2086
     vector_cells $_vf_families > "$OUT_DIR/listed.cells" || return 1
@@ -810,6 +825,8 @@ vector_finish() {
         head -n 40 "$OUT_DIR/list-difference"
         echo "diff-fuzzer: FAIL $(wc -l < "$OUT_DIR/list-difference" | tr -d ' ') rows differ from $VECTOR_LIST" \
             "(item, mode, target, level, reason), all in $OUT_DIR/list-difference"
+        echo "diff-fuzzer: if your change explains every row, rewrite the lists in the same pull request:"
+        echo "  scripts/run-diff-fuzzer.sh --campaign vector --write-expected"
         return 1
     }
     echo "diff-fuzzer: vector cells off typed MIR vector code, all listed=$(wc -l < "$OUT_DIR/actual.cells" | tr -d ' ')"
@@ -873,6 +890,8 @@ else
 fi
 run_workers "$OUT_DIR"
 VECTOR_FAILED=0
+IN_CI=0
+case "${CI:-}" in 1 | true) IN_CI=1 ;; esac
 [ "$CAMPAIGN" != vector ] || vector_finish || VECTOR_FAILED=1
 
 END_TS=$(date +%s)
@@ -883,7 +902,8 @@ find "$OUT_DIR/results" -type f -name 'seed_*.tsv' | LC_ALL=C sort | xargs cat >
 
 awk -F '\t' -v elapsed="$ELAPSED" -v verify_ir="$VERIFY_IR" -v has_avx2="$HAS_AVX2" \
     -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" -v share="$UNFLAGGED_SHARE" \
-    -v vector_failed="$VECTOR_FAILED" '
+    -v vector_failed="$VECTOR_FAILED" -v host="${VECTOR_HOST%%-*}" \
+    -v ci="$IN_CI" '
 BEGIN {
     total = 0; pass = 0; invalid = 0; fail = 0;
     mutants = 0; rejected = 0; accepted = 0; mutant_fail = 0;
@@ -899,7 +919,16 @@ BEGIN {
     if ($4 == "1") spmd_total++
     if ($2 == "fill.miss") fill_misses++
     if ($2 == "fill.hit" && status == "pass" && verify_ir) fill_hits++
-    if ($2 ~ /^vector/) vector[$6]++
+    if ($2 ~ /^vector/) {
+        if ($6 == "compiled") {
+            split($1, unit, ".")
+            if (!((unit[2], unit[3]) in unrun)) unrun_kinds[++unrun_count] = unit[2] SUBSEP unit[3]
+            unrun[unit[2], unit[3]]++
+        }
+        vector[$6]++
+        if (!($2 in spent)) families[++family_count] = $2
+        spent[$2] += $8
+    }
     else if (verify_ir && $1 % share == 0 && (status == "pass" || status == "rejected")) compared++
     if (status == "pass") pass++
     else if (status == "invalid") invalid++
@@ -927,8 +956,12 @@ END {
     printf "diff-fuzzer: arena-seeds=%d spmd-seeds=%d\n", arena_total, spmd_total
     printf "diff-fuzzer: zero-fills rewritten=%d near-misses=%d\n", fill_hits, fill_misses
     printf "diff-fuzzer: seeds with equal output with and without --verify-ir=%d\n", compared
-    if (campaign == "vector")
-        printf "diff-fuzzer: vector units ran=%d compiled-only=%d\n", vector["ran"], vector["compiled"]
+    if (campaign == "vector") {
+        printf "diff-fuzzer: vector units native=%d sde=%d compiled-only=%d\n", vector["native"], vector["sde"], vector["compiled"]
+        printf "diff-fuzzer: worker seconds"
+        for (i = 1; i <= family_count; i++) printf " %s=%d", substr(families[i], 8), spent[families[i]]
+        printf "\n"
+    }
     if (fail > 0) {
         printf "diff-fuzzer: failure-breakdown:\n"
         for (r in reasons) {
@@ -942,6 +975,16 @@ END {
     }
     if (invalid_pct >= 5.0) {
         printf "diff-fuzzer: FAIL invalid-seed rate %.2f%% >= 5.00%%\n", invalid_pct
+        exit 1
+    }
+    for (i = 1; i <= unrun_count; i++) {
+        split(unrun_kinds[i], kind, SUBSEP)
+        printf "diff-fuzzer: WARNING: %s %s RESULTS NOT CHECKED: %d programs were compiled, NONE RAN (%s)\n",
+            kind[2], kind[1], unrun[unrun_kinds[i]], kind[2] == host ? \
+            "no native " kind[1] (kind[1] == "avx512" ? " and no TYPELISP_SDE_BIN, see scripts/fetch-sde.sh" : "") : "see --runner"
+    }
+    if (unrun_count && ci) {
+        printf "diff-fuzzer: FAIL CI has to run every program\n"
         exit 1
     }
     if (fail > 0 || vector_failed) {

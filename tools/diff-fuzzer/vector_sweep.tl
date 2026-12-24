@@ -544,7 +544,7 @@
       (and (>= op op-compare) (< op (+ op-compare 6)) (!= t type-bool))]
     [(= family 4)
       (and (>= op op-select) (< op (+ op-select 6)) (!= t type-bool))]
-    [else (>= op op-store-if)]))
+    [else (and (>= op op-store-if) (<= op op-if-offset))]))
 
 ;; ---- model ------------------------------------------------------------------
 (define fill-byte : i64

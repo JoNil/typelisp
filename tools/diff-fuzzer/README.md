@@ -120,8 +120,10 @@ Each program is built in every backend mode at every level. For each item:
 2. The `--dump-ir --verify-ir` output of the kernel must hold the item's vector
    operations with the right lane type and the full lane count (SIMD modes, at
    -O0 and -O2: lowering decides the form, before any optimization).
-3. The program must print the model's results. A mode the host cannot execute is
-   only compiled.
+3. The program must print the model's results. Without AVX-512, set
+   `TYPELISP_SDE_BIN` (`scripts/fetch-sde.sh`) to run the avx512 programs under
+   Intel SDE. A mode the host cannot execute is only compiled; the run then ends
+   with a warning that its results are not checked, and fails in CI.
 
 What does not reach typed MIR as vector code is listed in
 `vector.d/<family>.tsv`, one row `item modes targets levels reason`. The
@@ -129,14 +131,25 @@ reason is the one of the route report, `no-vector-ir` for a kernel without the
 vector operations, or the error code (`backend` without one) if the mode
 rejects the item; then the levels are `-`. The list is exact in both
 directions: a new row, a stale row and a changed reason all fail. A wrong
-result is never listed. After a change to the backend, regenerate the lists for
-both targets with
+result is never listed.
+
+**Who regenerates the lists, and when:** the author of a compiler change that adds,
+removes or renames a row, in the same pull request. If two such changes are open
+at once, whoever lands second rebases on `main`, takes either side of a conflict
+in `vector.d` and regenerates. Build this checkout's compiler with
+`scripts/ci-verify.sh --gates bootstrap-fixpoint`, then run
 
 ```sh
-scripts/run-diff-fuzzer.sh --campaign vector --write-expected --compiler target/bootstrap-fixpoint/stage3
+scripts/run-diff-fuzzer.sh --campaign vector --write-expected
 ```
 
-and check every changed row. A normal run never writes them. It ends with four
+It writes the lists of both targets with `target/bootstrap-fixpoint/stage3` and
+lists each cell that is gone or new in `target/exp/diff-fuzzer/changed-rows`. The
+change has to explain every one of them. The gate's own failure is not a reason
+to regenerate: a new fallback nobody can explain is a regression, and with a
+wrong result nothing is written.
+
+A normal run never writes the lists. It ends with four
 negative controls: a wrong expected value, a removed kernel, a missing route
 report and a forced fallback each have to fail.
 
