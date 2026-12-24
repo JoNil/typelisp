@@ -7014,7 +7014,8 @@ Semantics:
 
 - `(foreach ([i : i64 start end]) body)` executes one logical program instance
   for each integer `i` in the half-open range `[start, end)`. `start` and
-  `end` are uniform `i64` expressions evaluated once before the loop; if
+  `end` are uniform `i64` expressions, each evaluated once, in that order,
+  before the loop; if
   `end <= start`, the loop has zero logical iterations.
 - In rank-1 `foreach`, `spmd-reduce`, and `spmd-scan`, the index and both
   bounds have type `i64`; a body that needs another type casts the index.
@@ -7576,9 +7577,9 @@ Syntax:
 
 Evaluation and empty ranges:
 
-- `start`, `end`, and `init` are uniform expressions evaluated once before
-  any logical iteration. `init` is the accumulator seed and the empty-range
-  result.
+- `start`, `end`, and `init` are uniform expressions, each evaluated exactly
+  once, in that source order, before any logical iteration. `init` is the
+  accumulator seed and the empty-range result.
 - `value` is evaluated once for each logical `i` in increasing index order in
   the scalar semantics. If `end <= start`, `value` is not evaluated.
 - For `spmd-reduce`, the semantic result is the same as a scalar left fold:
@@ -7597,8 +7598,7 @@ Evaluation and empty ranges:
   store remains. A varying destination index still needs the canonical
   destination index, and a `foreach` inside such a helper is a parallel body
   again.
-- For `spmd-compact`, `start`, `end`, and `init` are evaluated exactly once in
-  that source order. Logical inputs are visited with `i` increasing from
+- For `spmd-compact`, logical inputs are visited with `i` increasing from
   `start` to `end - 1`. `keep?` is evaluated exactly once per logical input.
   A false predicate skips `body` and leaves the cursor unchanged. A true
   predicate binds `slot` to `init + selected-before`, evaluates `body` once,

@@ -1,0 +1,129 @@
+# `start`, `end` and `init` of `spmd-reduce`, `spmd-scan` and `spmd-compact` are
+# each evaluated once, in source order, in every mode (#12831, SPEC 5.15). The
+# scalar loop read `init` first, the SIMD plans last, and both read `start`
+# after `end`. The program checks its own results: the exit code is ten times
+# the number of the first wrong form plus the number of the wrong order.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file fold_order.tl
+(import stdlib.atomic)
+;; Every form gets the range `[2, 9)` and the seed 0 when `start`, `end` and
+;; `init` are read in that order: one of them writes what another one reads.
+(defmacro (orders [form : Expr] [want : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(cond
+     [(!= (let [h : i64 2] (,form h (begin (set! h 5) 9) 0 ,xs ,out ,k)) ,want) 1]
+     [(!= (let [h : i64 2] (,form h 9 (begin (set! h 5) 0) ,xs ,out ,k)) ,want) 2]
+     [(!= (let [h : i64 5] (,form (begin (set! h 9) 2) h 0 ,xs ,out ,k)) ,want) 3]
+     [(!= (let [h : i64 9] (,form 2 h (begin (set! h 5) 0) ,xs ,out ,k)) ,want) 4]
+     [(!= (let [h : i64 7] (,form (begin (set! h 0) 2) 9 h ,xs ,out ,k)) ,want) 5]
+     [(!= (let [h : i64 7] (,form 2 (begin (set! h 0) 9) h ,xs ,out ,k)) ,want) 6]
+     [(!= (begin (set! seen 0) (,form (note 1 2) (note 2 9) (note 3 0) ,xs ,out ,k)) ,want) 7]
+     [(!= seen 123) 8]
+     [else 0]))
+(define seen : i64 0)
+(define (note [digit : i64] [value : i64]) (:cold) : i64
+  (begin (set! seen (+ (* seen 10) digit)) value))
+(defmacro (form-contiguous [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(spmd-reduce sum ([i : i64 ,s ,e]) ,z (array-ref ,xs i)))
+(define (contiguous [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-contiguous 7 xs out k))
+(defmacro (form-fused [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(spmd-reduce sum ([i : i64 ,s ,e]) ,z (* (array-ref ,xs i) (array-ref ,xs i))))
+(define (fused [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-fused 7 xs out k))
+(defmacro (form-split [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(spmd-reduce sum ([i : i64 ,s ,e]) ,z (+ (array-ref ,xs i) ,k)))
+(define (split [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-split 28 xs out k))
+(defmacro (form-indexed [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(spmd-reduce sum ([i : i64 ,s ,e]) ,z i))
+(define (indexed [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-indexed 35 xs out k))
+(defmacro (form-narrow [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(cast (spmd-reduce sum ([i : i64 ,s ,e]) (cast ,z : i32) (cast (array-ref ,xs i) : i32)) : i64))
+(define (narrow [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-narrow 7 xs out k))
+(defmacro (form-float [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(cast (spmd-reduce sum ([i : i64 ,s ,e]) (cast ,z : f64) 1.0) : i64))
+(define (float [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-float 7 xs out k))
+(defmacro (form-truth [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(if (spmd-reduce all ([i : i64 ,s ,e]) (= ,z 0) (< i 9)) 1 0))
+(define (truth [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-truth 1 xs out k))
+(defmacro (form-compact [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(spmd-compact ([i : i64 ,s ,e] [slot : i64 ,z]) true (set! (array-ref ,out slot) i)))
+(define (compact [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-compact 7 xs out k))
+(defmacro (form-scan-direct [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(begin (spmd-scan sum ([i : i64 ,s ,e] [prefix : i64 ,z]) (array-ref ,xs i) (set! (array-ref ,out i) prefix))
+     (+ (* 100 (array-ref ,out 2)) (array-ref ,out 8))))
+(define (scan-direct [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-scan-direct 107 xs out k))
+(defmacro (form-scan-loop [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(begin (spmd-scan max ([i : i64 ,s ,e] [prefix : i64 ,z]) (+ i (array-ref ,xs i)) (set! (array-ref ,out i) (+ prefix 1)))
+     (+ (* 100 (array-ref ,out 2)) (array-ref ,out 8))))
+(define (scan-loop [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-scan-loop 410 xs out k))
+(defmacro (form-nested [s : Expr] [e : Expr] [z : Expr] [xs : Expr] [out : Expr] [k : Expr]) : Expr
+  `(spmd-reduce sum
+     ([i : i64 (spmd-reduce sum ([j : i64 0 1]) ,s (- (array-ref ,xs j) 1))
+        (spmd-reduce sum ([j : i64 0 1]) ,e (- (array-ref ,xs j) 1))])
+     (spmd-reduce sum ([j : i64 0 1]) ,z (- (array-ref ,xs j) 1))
+     (array-ref ,xs i)))
+(define (nested [xs : (& (Slice i64))] [out : (&mut (Slice i64))] [k : i64]) (:cold) : i64
+  (orders form-nested 7 xs out k))
+(define (main) : i64
+  (let [xs (make-array i64 40)] [out (make-array i64 40)] [n : i64 0] [bad : i64 0]
+    (while (< n 40) (begin (set! (array-ref xs n) 1) (set! n (+ n 1))))
+    (set! bad (contiguous (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 10 bad)))
+    (set! bad (fused (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 20 bad)))
+    (set! bad (split (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 30 bad)))
+    (set! bad (indexed (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 40 bad)))
+    (set! bad (narrow (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 50 bad)))
+    (set! bad (float (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 60 bad)))
+    (set! bad (truth (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 70 bad)))
+    (set! bad (compact (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 80 bad)))
+    (set! bad (scan-direct (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 90 bad)))
+    (set! bad (scan-loop (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 100 bad)))
+    (set! bad (nested (& xs) (&mut out) 3))
+    (when (!= bad 0) (return (+ 110 bad)))
+    (set! seen 0)
+    ;; The four bounds of a rank-2 domain: `[1, 3)` and `[2, 7)`.
+    (let [hits (atomic.i64-buffer 40)]
+      (foreach ([y : i64 (note 1 1) (note 2 3)] [x : i64 (note 3 (- seen 10)) (note 4 (- (/ seen 10) 5))])
+        (atomic.atomic-i64-add! (& hits) (+ (* y 10) x) 1))
+      (when (!= seen 1234) (return 121))
+      (set! n 0)
+      (while (< n 40)
+        (begin
+          (when (!= (atomic.atomic-i64-load (& hits) n)
+                    (if (and (> n 11) (< n 27) (> (% n 10) 1) (< (% n 10) 7)) 1 0))
+            (return 122))
+          (set! n (+ n 1)))))
+    0))
+end-file
+
+case c449-fold-bound-order
+source {{work}}/fold_order.tl
+do link-run
+exit 0
+in stderr
+empty
+
+case c449-fold-bound-order-ir
+source {{work}}/fold_order.tl
+args --verify-ir
+do compile
