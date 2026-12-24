@@ -1,0 +1,5 @@
+benchmark/typelisp/peephole_lines	+560000	pl-parse-line holds the length global in a register instead of reading the cell in each of 36 compares; that register costs three more spills and four more reloads (+909270), other functions fall; measured +548038 (+0.119%), rounded up
+benchmark/typelisp/json_parse	+125000	jp-sum-tree reads the hash prime once into a register instead of as the memory operand of three multiplies, one instruction more per node, while jp-parse-string-hash falls by 657305; measured +120960 (+0.045%), rounded up
+benchmark/typelisp/large_multimod_ir	+41000	ir-verify-and-checksum! keeps two more values in frame slots across its calls; measured +39366 (+0.013%), rounded up
+benchmark/typelisp/sim_des_events	+13000	des-handle-packet-arrive selects the acknowledge code without a branch now that it reads a constant; measured +12278 (+0.004%), rounded up
+benchmark/typelisp/proto_wire_codec	+400	other register choices around the hash prime in pw-bench; measured +179 (+0.0001%), rounded up
