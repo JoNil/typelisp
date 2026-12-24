@@ -943,3 +943,560 @@ sh cp "{{dir}}/bad/src/swapped.tl" "{{dir}}/bad/src/main.tl"
 run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains is not declared by module `names.src.relay`, which only imports it; import module `names.src.dep` instead
+
+# One name can be a value, a type and a macro of different modules: a
+# selected import and a flat generated import may each bring one. Each use looks
+# the name up as what it means, so a flat item of that kind is the importer's own,
+# and an imported one is out of reach, whatever else has the name. The relays'
+# names say what the flat import brings, then what the selected import brings.
+# The `swapped` relays have the selected import last.
+case import-only-uses
+file lib/values.tl
+(define Kind : i64
+  3)
+end-file
+file lib/enums.tl
+(defenum Kind
+  (A i64)
+  (B))
+end-file
+file lib/macros.tl
+(defmacro (Kind) : Expr
+  `3)
+end-file
+file lib/both.tl
+(define Kind : i64
+  3)
+
+(defmacro (Kind) : Expr
+  `3)
+end-file
+file lib/family.tl
+(defmacro (enum [T : type]) : Module
+  `(begin
+    (module enum)
+    (defenum Kind (A ,T) (B))))
+
+(defmacro (value [T : type]) : Module
+  `(begin
+    (module value)
+    (define Kind : ,T 4)))
+
+(defmacro (function [T : type]) : Module
+  `(begin
+    (module function)
+    (define (Kind) : ,T 4)))
+
+(defmacro (macro [T : type]) : Module
+  `(begin
+    (module macro)
+    (define (used) : ,T 0)
+    (defmacro (Kind) : Expr `8)))
+end-file
+file lib/enum_value.tl
+(import values.Kind)
+(import family)
+(import (family.enum i64))
+
+(define (own) : i64
+  (match (enum_value.Kind.A 2)
+    [(enum_value.Kind.A n) n]
+    [_ Kind]))
+end-file
+file lib/enum_macro.tl
+(import macros.Kind)
+(import family)
+(import (family.enum i64))
+end-file
+file lib/value_enum.tl
+(import enums.Kind)
+(import family)
+(import (family.value i64))
+
+(define (own) : i64
+  value_enum.Kind)
+end-file
+file lib/function_macro.tl
+(import macros.Kind)
+(import family)
+(import (family.function i64))
+
+(define (own) : i64
+  (function_macro.Kind))
+end-file
+file lib/macro_value.tl
+(import values.Kind)
+(import family)
+(import (family.macro i64))
+end-file
+file lib/macro_enum.tl
+(import enums.Kind)
+(import family)
+(import (family.macro i64))
+end-file
+file lib/enum_both.tl
+(import both.Kind)
+(import family)
+(import (family.enum i64))
+end-file
+file swapped/enum_value.tl
+(import family)
+(import (family.enum i64))
+(import values.Kind)
+
+(define (own) : i64
+  (match (enum_value.Kind.A 2)
+    [(enum_value.Kind.A n) n]
+    [_ Kind]))
+end-file
+file swapped/enum_macro.tl
+(import family)
+(import (family.enum i64))
+(import macros.Kind)
+end-file
+file swapped/value_enum.tl
+(import family)
+(import (family.value i64))
+(import enums.Kind)
+
+(define (own) : i64
+  value_enum.Kind)
+end-file
+file swapped/function_macro.tl
+(import family)
+(import (family.function i64))
+(import macros.Kind)
+
+(define (own) : i64
+  (function_macro.Kind))
+end-file
+file swapped/macro_value.tl
+(import family)
+(import (family.macro i64))
+(import values.Kind)
+end-file
+file swapped/macro_enum.tl
+(import family)
+(import (family.macro i64))
+(import enums.Kind)
+end-file
+file swapped/enum_both.tl
+(import family)
+(import (family.enum i64))
+(import both.Kind)
+end-file
+file lib/tpl.tl
+(import enum_value)
+(import value_enum)
+(import macro_value)
+
+(defmacro (uses) : Expr
+  `(+
+    (match (enum_value.Kind.A 1)
+      [(enum_value.Kind.A n) n]
+      [_ 0])
+    (+ value_enum.Kind (macro_value.Kind))))
+end-file
+file lib/all.tl
+(import values)
+(import enums)
+(import macros)
+(import both)
+(import tpl)
+(import enum_value)
+(import enum_macro)
+(import value_enum)
+(import function_macro)
+(import macro_value)
+(import macro_enum)
+(import enum_both)
+
+(define (main) : i64
+  0)
+end-file
+file use/good.tl
+(import enum_value)
+(import enum_macro)
+(import value_enum)
+(import function_macro)
+(import macro_value)
+(import macro_enum)
+(import enum_both)
+(import tpl)
+
+(define (enum) : i64
+  (match (enum_value.Kind.A 1)
+    [(enum_value.Kind.A n) n]
+    [_ 0]))
+
+(define (typed [k : enum_macro.Kind]) : i64
+  2)
+
+(define (main) : i64
+  (+
+    (+ (enum) (+ (typed (enum_macro.Kind.B)) (enum_value.own)))
+    (+
+      (+ value_enum.Kind (+ (function_macro.Kind) (tpl.uses)))
+      (+ (macro_value.Kind) (macro_enum.Kind)))))
+end-file
+file use/three.tl
+(import enum_both)
+
+(define (enum) : i64
+  (match (enum_both.Kind.A 21)
+    [(enum_both.Kind.A n) n]
+    [_ 0]))
+
+(define (typed [k : enum_both.Kind]) : enum_both.Kind
+  k)
+
+(define (main) : i64
+  (match (typed (enum_both.Kind.A (+ (enum) 1)))
+    [(enum_both.Kind.A n) n]
+    [_ 0]))
+end-file
+file use/bad.tl
+(import enum_value)
+(import enum_macro)
+(import value_enum)
+(import function_macro)
+(import macro_value)
+(import macro_enum)
+(import enum_both)
+
+(define (value) : i64
+  (+ enum_value.Kind value_enum.Kind))
+
+(define (value-beside-macro) : i64
+  (+ macro_value.Kind (macro_value.Kind)))
+
+(define (macro) : i64
+  (enum_macro.Kind))
+
+(define (enum) : i64
+  (match (value_enum.Kind.A value_enum.Kind)
+    [_ 0]))
+
+(define (enum-beside-macro) : i64
+  (match (macro_enum.Kind.A 1)
+    [_ 0]))
+
+(define (value-of-three) : i64
+  enum_both.Kind)
+
+(define (macro-of-three) : i64
+  (enum_both.Kind))
+
+(define (main) : i64
+  0)
+end-file
+file use/bad_pattern.tl
+(import enums)
+(import value_enum)
+
+(define (f [k : enums.Kind]) : i64
+  (match k
+    [(value_enum.Kind.A n) n]
+    [_ 0]))
+
+(define (main) : i64
+  value_enum.Kind)
+end-file
+file use/bad_type.tl
+(import value_enum)
+
+(define (f [k : value_enum.Kind]) : i64
+  value_enum.Kind)
+
+(define (main) : i64
+  value_enum.Kind)
+end-file
+step emit
+run compile "{{dir}}/lib/all.tl" --emit-tli --target {{host-target}} -o "{{dir}}/all.tli"
+exit 0
+stderr empty
+step good-interface
+run compile "{{dir}}/use/good.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 0
+stderr empty
+step three-interface
+run compile "{{dir}}/use/three.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 0
+stderr empty
+step bad-interface
+run compile "{{dir}}/use/bad.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 1
+stderr contains qualified name enum_value.Kind is not declared by module `enum_value`, which only imports it; import module `values` instead
+step bad-pattern-interface
+run compile "{{dir}}/use/bad_pattern.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step bad-type-interface
+run compile "{{dir}}/use/bad_type.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 1
+stderr contains qualified name value_enum.Kind is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step sources
+sh cp "{{dir}}/use/good.tl" "{{dir}}/use/three.tl" "{{dir}}/use/bad.tl" "{{dir}}/use/bad_pattern.tl" "{{dir}}/use/bad_type.tl" "{{dir}}/lib/"
+run run "{{dir}}/lib/good.tl"
+exit 42
+step three
+run run "{{dir}}/lib/three.tl"
+exit 22
+step bad
+run check "{{dir}}/lib/bad.tl"
+exit 1
+stderr contains qualified name enum_value.Kind is not declared by module `enum_value`, which only imports it; import module `values` instead
+stderr contains qualified name macro_value.Kind is not declared by module `macro_value`, which only imports it; import module `values` instead
+stderr contains qualified name enum_macro.Kind is not declared by module `enum_macro`, which only imports it; import module `macros` instead
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name macro_enum.Kind.A is not declared by module `macro_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name enum_both.Kind is not declared by module `enum_both`, which only imports it; import module `both` instead
+step bad-pattern
+run check "{{dir}}/lib/bad_pattern.tl"
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step bad-type
+run check "{{dir}}/lib/bad_type.tl"
+exit 1
+stderr contains qualified name value_enum.Kind is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step good-source-stdlib
+run run "{{dir}}/lib/good.tl" --no-prebuilt-stdlib
+exit 42
+step three-source-stdlib
+run run "{{dir}}/lib/three.tl" --no-prebuilt-stdlib
+exit 22
+step bad-source-stdlib
+run check "{{dir}}/lib/bad.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name enum_value.Kind is not declared by module `enum_value`, which only imports it; import module `values` instead
+stderr contains qualified name macro_value.Kind is not declared by module `macro_value`, which only imports it; import module `values` instead
+stderr contains qualified name enum_macro.Kind is not declared by module `enum_macro`, which only imports it; import module `macros` instead
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name macro_enum.Kind.A is not declared by module `macro_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name enum_both.Kind is not declared by module `enum_both`, which only imports it; import module `both` instead
+step bad-pattern-source-stdlib
+run check "{{dir}}/lib/bad_pattern.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step bad-type-source-stdlib
+run check "{{dir}}/lib/bad_type.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name value_enum.Kind is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step emit-swapped
+sh cp "{{dir}}/swapped/enum_value.tl" "{{dir}}/swapped/enum_macro.tl" "{{dir}}/swapped/value_enum.tl" "{{dir}}/swapped/function_macro.tl" "{{dir}}/swapped/macro_value.tl" "{{dir}}/swapped/macro_enum.tl" "{{dir}}/swapped/enum_both.tl" "{{dir}}/lib/"
+run compile "{{dir}}/lib/all.tl" --emit-tli --target {{host-target}} -o "{{dir}}/all.tli"
+exit 0
+stderr empty
+step good-interface-swapped
+run compile "{{dir}}/use/good.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 0
+stderr empty
+step three-interface-swapped
+run compile "{{dir}}/use/three.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 0
+stderr empty
+step bad-interface-swapped
+run compile "{{dir}}/use/bad.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 1
+stderr contains qualified name enum_value.Kind is not declared by module `enum_value`, which only imports it; import module `values` instead
+step bad-pattern-interface-swapped
+run compile "{{dir}}/use/bad_pattern.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step bad-type-interface-swapped
+run compile "{{dir}}/use/bad_type.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/use/out.s"
+exit 1
+stderr contains qualified name value_enum.Kind is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step sources-swapped
+sh cp "{{dir}}/use/good.tl" "{{dir}}/use/three.tl" "{{dir}}/use/bad.tl" "{{dir}}/use/bad_pattern.tl" "{{dir}}/use/bad_type.tl" "{{dir}}/lib/"
+run run "{{dir}}/lib/good.tl"
+exit 42
+step three-swapped
+run run "{{dir}}/lib/three.tl"
+exit 22
+step bad-swapped
+run check "{{dir}}/lib/bad.tl"
+exit 1
+stderr contains qualified name enum_value.Kind is not declared by module `enum_value`, which only imports it; import module `values` instead
+stderr contains qualified name macro_value.Kind is not declared by module `macro_value`, which only imports it; import module `values` instead
+stderr contains qualified name enum_macro.Kind is not declared by module `enum_macro`, which only imports it; import module `macros` instead
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name macro_enum.Kind.A is not declared by module `macro_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name enum_both.Kind is not declared by module `enum_both`, which only imports it; import module `both` instead
+step bad-pattern-swapped
+run check "{{dir}}/lib/bad_pattern.tl"
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step bad-type-swapped
+run check "{{dir}}/lib/bad_type.tl"
+exit 1
+stderr contains qualified name value_enum.Kind is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step good-source-stdlib-swapped
+run run "{{dir}}/lib/good.tl" --no-prebuilt-stdlib
+exit 42
+step three-source-stdlib-swapped
+run run "{{dir}}/lib/three.tl" --no-prebuilt-stdlib
+exit 22
+step bad-source-stdlib-swapped
+run check "{{dir}}/lib/bad.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name enum_value.Kind is not declared by module `enum_value`, which only imports it; import module `values` instead
+stderr contains qualified name macro_value.Kind is not declared by module `macro_value`, which only imports it; import module `values` instead
+stderr contains qualified name enum_macro.Kind is not declared by module `enum_macro`, which only imports it; import module `macros` instead
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name macro_enum.Kind.A is not declared by module `macro_enum`, which only imports it; import module `enums` instead
+stderr contains qualified name enum_both.Kind is not declared by module `enum_both`, which only imports it; import module `both` instead
+step bad-pattern-source-stdlib-swapped
+run check "{{dir}}/lib/bad_pattern.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `value_enum`, which only imports it; import module `enums` instead
+step bad-type-source-stdlib-swapped
+run check "{{dir}}/lib/bad_type.tl" --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name value_enum.Kind is not declared by module `value_enum`, which only imports it; import module `enums` instead
+
+# The same through a library dependency's interface.
+case import-only-uses-package
+file lib/typelisp.pkg
+(package (name "names") (version "0.1.0") (kind "lib") (entry "src/relay.tl"))
+end-file
+file lib/src/values.tl
+(module names.src.values)
+
+(define Kind : i64
+  3)
+end-file
+file lib/src/enums.tl
+(module names.src.enums)
+
+(defenum Kind
+  (A i64)
+  (B))
+end-file
+file lib/src/family.tl
+(module names.src.family)
+
+(defmacro (enum [T : type]) : Module
+  `(begin
+    (module enum)
+    (defenum Kind (A ,T) (B))))
+
+(defmacro (value [T : type]) : Module
+  `(begin
+    (module value)
+    (define Kind : ,T 4)))
+
+(defmacro (function [T : type]) : Module
+  `(begin
+    (module function)
+    (define (Kind) : ,T 4)))
+
+(defmacro (macro [T : type]) : Module
+  `(begin
+    (module macro)
+    (define (used) : ,T 0)
+    (defmacro (Kind) : Expr `8)))
+end-file
+file lib/src/macro_value.tl
+(module names.src.macro_value)
+(import values.Kind)
+(import family)
+(import (family.macro i64))
+
+(define (own) : i64
+  (names.src.macro_value.Kind))
+end-file
+file lib/src/value_enum.tl
+(module names.src.value_enum)
+(import family)
+(import (family.value i64))
+(import enums.Kind)
+
+(define (own) : i64
+  names.src.value_enum.Kind)
+end-file
+file lib/src/relay.tl
+(module names.src.relay)
+(import values.Kind)
+(import family)
+(import (family.enum i64))
+(import macro_value)
+(import value_enum)
+
+(define (own) : i64
+  (+ (macro_value.own) (value_enum.own)))
+end-file
+file good/typelisp.pkg
+(package (name "good") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (names "../lib")))
+end-file
+file good/src/main.tl
+(import names.src.relay)
+(import names.src.macro_value)
+(import names.src.value_enum)
+
+(define (enum) : i64
+  (match (relay.Kind.A 18)
+    [(relay.Kind.A n) n]
+    [_ 0]))
+
+(define (main) : i64
+  (+ (+ (enum) (relay.own)) (+ (macro_value.Kind) value_enum.Kind)))
+end-file
+file bad/typelisp.pkg
+(package (name "bad") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (names "../lib")))
+end-file
+file bad/src/main.tl
+(import names.src.relay)
+
+(define (main) : i64
+  relay.Kind)
+end-file
+file bad/src/enum.tl
+(import names.src.value_enum)
+
+(define (main) : i64
+  (match (value_enum.Kind.A 1)
+    [_ 0]))
+end-file
+file bad/src/macro_value.tl
+(import names.src.macro_value)
+
+(define (main) : i64
+  macro_value.Kind)
+end-file
+step good
+run build --manifest-path "{{dir}}/good/typelisp.pkg" --target {{host-target}}
+exec "{{dir}}/good/target/dev/good{{exe}}"
+exit 42
+step good-source-stdlib
+run build --manifest-path "{{dir}}/good/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exec "{{dir}}/good/target/dev/good{{exe}}"
+exit 42
+step bad-value
+run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains qualified name relay.Kind is not declared by module `names.src.relay`, which only imports it; import module `names.src.values` instead
+step bad-value-source-stdlib
+run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name relay.Kind is not declared by module `names.src.relay`, which only imports it; import module `names.src.values` instead
+step bad-enum
+sh cp "{{dir}}/bad/src/enum.tl" "{{dir}}/bad/src/main.tl"
+run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `names.src.value_enum`, which only imports it; import module `names.src.enums` instead
+step bad-enum-source-stdlib
+run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name value_enum.Kind.A is not declared by module `names.src.value_enum`, which only imports it; import module `names.src.enums` instead
+step bad-macro-value
+sh cp "{{dir}}/bad/src/macro_value.tl" "{{dir}}/bad/src/main.tl"
+run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains qualified name macro_value.Kind is not declared by module `names.src.macro_value`, which only imports it; import module `names.src.values` instead
+step bad-macro-value-source-stdlib
+run build --manifest-path "{{dir}}/bad/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 1
+stderr contains qualified name macro_value.Kind is not declared by module `names.src.macro_value`, which only imports it; import module `names.src.values` instead

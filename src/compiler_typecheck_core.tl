@@ -49667,7 +49667,8 @@
           first-dot)))))
 
 ;; Follow the same name and constructor lookup as a Var, stopping before
-;; access checks, type construction, or semantic reference observation.
+;; access checks, type construction, or semantic reference observation. So it
+;; counts an item that is only imported.
 (define (tc-source-value-declared?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -49690,12 +49691,14 @@
               (match (tc-variant-handle-for-lookup-id ctx lookup-id)
                 [(Some _) true]
                 [(None) false]))]))]
-    [(TcNameLookup.Err _)
-      (and
-        (not definition-site?)
-        (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
-          [(Some _) true]
-          [(None) false]))]))
+    [(TcNameLookup.Err message)
+      (or
+        (tc-message-text-prefix? (& message) (tc-import-only-name-prefix))
+        (and
+          (not definition-site?)
+          (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
+            [(Some _) true]
+            [(None) false])))]))
 
 (define (tc-dotted-value-declared?
   [ctx : TcContext]
@@ -52418,21 +52421,30 @@
         (No)
         (Some (tc-nominal-name-id-display (tc-unmarked-item-key-id cached)))))))
 
-;; The dotted-key caches mark a key until `tc-dotted-name-lookup` finds that its
-;; module declares the item. Symbols can still be added after that, but a declared
-;; item stays declared.
+;; The dotted-key caches mark a key for each use until `tc-dotted-name-lookup`
+;; finds that its module declares the item which that use means. Symbols can still
+;; be added after that, but a declared item stays declared.
 (define tc-item-key-mark : i64
-  2305843009213693952)
+  4035225266123964416)
+
+(define (tc-item-use-mark [use : csym.CompilerSymbolUse]) : i64
+  (match use
+    [(Value) 2305843009213693952]
+    [(Type) 1152921504606846976]
+    [(Macro) 576460752303423488]))
 
 (define (tc-unmarked-item-key-id [cached : i64]) : i64
   (if (< cached 0)
     cached
     (bit-and cached (bit-not tc-item-key-mark))))
 
-;; Whether the module that `key-id` names is not known to only import the item.
-(define (tc-item-key-in-reach? [ctx : TcContext] [key-id : i64]) : bool
+;; Whether the module of `key-id` is not known to only import what `use` means.
+(define (tc-item-key-in-reach?
+  [ctx : TcContext]
+  [key-id : i64]
+  [use : csym.CompilerSymbolUse]) : bool
   (let
-    [owner-id : i64 (tc-item-key-owner ctx key-id)]
+    [owner-id : i64 (tc-item-key-owner ctx key-id use)]
     (or (= owner-id -2) (= owner-id (tc-item-key-module-id key-id)))))
 
 ;; An item of the entry module has a bare key.
@@ -52442,7 +52454,10 @@
     (csym.compiler-symbol-root-module-id)))
 
 ;; `compiler-symbols-path-owner` of what the key `key-id` leads to.
-(define (tc-item-key-owner [ctx : TcContext] [key-id : i64]) : i64
+(define (tc-item-key-owner
+  [ctx : TcContext]
+  [key-id : i64]
+  [use : csym.CompilerSymbolUse]) : i64
   (let
     [module-id : i64 (tc-item-key-module-id key-id)]
     (csym.compiler-symbols-path-owner
@@ -52450,7 +52465,8 @@
       module-id
       (if (csym.compiler-symbol-root-module-id? module-id)
         key-id
-        (csym.compiler-composite-pair-right-id key-id)))))
+        (csym.compiler-composite-pair-right-id key-id))
+      use)))
 
 (define (tc-import-only-name-prefix) : String
   "typecheck: qualified name ")
@@ -52460,8 +52476,9 @@
 (define (tc-import-only-key-message
   [ctx : TcContext]
   [name-id : i64]
-  [key-id : i64]) : TcMaybeString
-  (if (or (< key-id 0) (tc-item-key-in-reach? ctx key-id))
+  [key-id : i64]
+  [use : csym.CompilerSymbolUse]) : TcMaybeString
+  (if (or (< key-id 0) (tc-item-key-in-reach? ctx key-id use))
     (No)
     (Some
       (str_cat.str-cat
@@ -52477,11 +52494,14 @@
           "use the imported name without the module path"
           (str_cat.str-cat
             "import module `"
-            (tc-module-display (tc-item-key-owner ctx key-id))
+            (tc-module-display (tc-item-key-owner ctx key-id use))
             "` instead"))))))
 
 ;; That error for a name which may come from a macro template.
-(define (tc-import-only-name-message [ctx : TcContext] [name-id : i64])
+(define (tc-import-only-name-message
+  [ctx : TcContext]
+  [name-id : i64]
+  [use : csym.CompilerSymbolUse])
   (:cold) : TcMaybeString
   (match (tc-dotted-lookup-source ctx name-id)
     [(TcDottedLookupSource.Source source module)
@@ -52492,7 +52512,8 @@
           (tc-import-only-key-message
             owner
             source
-            (tc-dotted-module-item-key-id owner source))))]
+            (tc-dotted-module-item-key-id owner source)
+            use)))]
     [_ (No)]))
 
 (define (tc-unresolved-dotted-name-prefix) : String
@@ -52512,12 +52533,13 @@
 
 ;; The item that the dotted source name `name-id` spells in the current module: its
 ;; key and the key's display. With `check?`, an error when the module that the
-;; name goes through only imports the item.
+;; name goes through only imports the item that `use` means.
 (define (tc-dotted-name-lookup
   [ctx : TcContext]
   [name : (& str)]
   [name-id : i64]
   [first-dot : i64]
+  [use : csym.CompilerSymbolUse]
   [check? : bool]) : TcNameLookup
   (let
     [module-id : i64 (tc-context-module-id ctx)]
@@ -52541,59 +52563,35 @@
         (tc-context-source-dotted-alias-key-cache-get ctx module-id name-id)
         (tc-context-source-dotted-full-path-key-cache-get ctx module-id name-id))]
     [key-id : i64 (tc-unmarked-item-key-id cached)]
+    [mark : i64 (tc-item-use-mark use)]
     (when
-      (and check? (!= cached key-id))
-      (match (tc-import-only-key-message ctx name-id key-id)
-        [(Some message) (return (Err message))]
-        [(No) unit])
-      (when
-        (= (tc-item-key-owner ctx key-id) (tc-item-key-module-id key-id))
-        (if alias?
-          (tc-context-source-dotted-alias-key-cache-put!
-            ctx
-            module-id
-            name-id
-            key-id)
-          (tc-context-source-dotted-full-path-key-cache-put!
-            ctx
-            module-id
-            name-id
-            key-id))))
+      (and check? (!= (bit-and cached mark) 0))
+      (if (= (tc-item-key-owner ctx key-id use) (tc-item-key-module-id key-id))
+        ((if alias?
+            tc-context-source-dotted-alias-key-cache-put!
+            tc-context-source-dotted-full-path-key-cache-put!)
+          ctx
+          module-id
+          name-id
+          (- cached mark))
+        (match (tc-import-only-key-message ctx name-id key-id use)
+          [(Some message) (return (Err message))]
+          [(No) unit])))
     (Ok key key-id)))
-
-(define (tc-dotted-type-name-lookup-from-id
-  [ctx : TcContext]
-  [name : String]
-  [name-id : i64]) : TcNameLookup
-  (let
-    [first-dot : i64
-      (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
-    (if (< first-dot 0)
-      (Ok name name-id)
-      (tc-dotted-name-lookup ctx (& name) name-id first-dot true))))
-
-(define (tc-source-type-name-lookup-key
-  [ctx : TcContext]
-  [name : String]
-  [name-id : i64]) : ResultTcString
-  (let
-    [session (tc-context-structural-session ctx)]
-    (if (tc-source-slash-qualified-id? session name name-id)
-      (Err (tc-source-slash-qualified-message name))
-      (match (tc-dotted-type-name-lookup-from-id ctx name name-id)
-        [(Ok key _) (Ok key)]
-        [(Err message) (Err message)]))))
 
 (define (tc-source-type-name-lookup-from-id
   [ctx : TcContext]
   [name : String]
-  [name-id : i64]) : TcNameLookup
-  (if (tc-source-slash-qualified-id?
-    (tc-context-structural-session ctx)
-    name
-    name-id)
-    (Err (tc-source-slash-qualified-message name))
-    (tc-dotted-type-name-lookup-from-id ctx name name-id)))
+  [name-id : i64]
+  [use : csym.CompilerSymbolUse]) : TcNameLookup
+  (let
+    [session (tc-context-structural-session ctx)]
+    [first-dot : i64 (tc-name-first-dot-id session name-id)]
+    (cond
+      [(tc-source-slash-qualified-id? session name name-id)
+        (Err (tc-source-slash-qualified-message name))]
+      [(< first-dot 0) (Ok name name-id)]
+      [else (tc-dotted-name-lookup ctx (& name) name-id first-dot use true)])))
 
 (define (tc-enum-qualified-variant-lookup-name-id?
   [session : cis.InternStructuralSessionHandle]
@@ -52708,7 +52706,7 @@
       [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
       ;; The symbol table, unlike the registry, keeps the root module's own
       ;; variant under a bare name that another module declares too.
-      [item-key-id : i64 (tc-source-dotted-item-key-id ctx name-id)]
+      [item-key-id : i64 (tc-source-dotted-item-key-id ctx name-id (Value))]
       [item-handle : i64
         (csym.compiler-symbols-lookup-value-id-or symbols item-key-id -1)]
       (when
@@ -52735,7 +52733,7 @@
               [(Var _) -1]
               [_ (return -1)])
             (let
-              [key-id : i64 (tc-source-dotted-item-key-id ctx enum-id)]
+              [key-id : i64 (tc-source-dotted-item-key-id ctx enum-id (Type))]
               ;; The named module can import the enum rather than declare it.
               (if (< key-id 0)
                 -1
@@ -52812,7 +52810,10 @@
 
 ;; The key an item name `m.x` spells: the module that `m` names, and `x`. An
 ;; import alias comes first, then the root file's own path.
-(define (tc-source-dotted-item-key-id [ctx : TcContext] [name-id : i64]) : i64
+(define (tc-source-dotted-item-key-id
+  [ctx : TcContext]
+  [name-id : i64]
+  [use : csym.CompilerSymbolUse]) : i64
   (let
     [root-item-id : i64
       (if (<
@@ -52827,7 +52828,7 @@
     (if (or
       (< key-id 0)
       (= key-id root-item-id)
-      (tc-item-key-in-reach? ctx key-id))
+      (tc-item-key-in-reach? ctx key-id use))
       key-id
       -1)))
 
@@ -52913,7 +52914,7 @@
   (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
     [(Some _) (return (Ok name name-id))]
     [(None) unit])
-  (match (tc-dotted-name-lookup ctx (& name) name-id first-dot true)
+  (match (tc-dotted-name-lookup ctx (& name) name-id first-dot (Value) true)
     [(Ok key key-id) (return (Ok key key-id))]
     [(Err message)
       ;; An imported module is meant, though it only imports the item.
@@ -53832,6 +53833,7 @@
                 (tc-name-first-dot-id
                   (tc-context-structural-session ctx)
                   name-id)
+                (Type)
                 false)
                 [(Ok _ key-id) key-id]
                 [(Err _)
@@ -53965,7 +53967,7 @@
                     (tc-context-structural-session ctx)
                     name-id)
                   0)
-                (match (tc-import-only-name-message ctx name-id)
+                (match (tc-import-only-name-message ctx name-id (Type))
                   [(Some _) true]
                   [(No) false]))
               (return
@@ -54701,7 +54703,7 @@
 
 (define (tc-source-type-name-policy-message [ctx : TcContext] [name-id : i64])
   (:cold) : String
-  (match (tc-import-only-name-message ctx name-id)
+  (match (tc-import-only-name-message ctx name-id (Type))
     [(Some message) message]
     [(No)
       (tc-source-type-policy-message
@@ -55129,11 +55131,12 @@
       [syntax-ok : ResultTcUnit
         (match ty
           [(or (Var name) (VarArgs name _))
-            (match (tc-source-type-name-lookup-key
+            (match (tc-source-type-name-lookup-from-id
               ctx
               (tc-env-key-name-text name)
-              name)
-              [(Ok _) Ok]
+              name
+              (Type))
+              [(Ok _ _) Ok]
               [(Err message) (Err message)])]
           [_ Ok])]
       [_ (try syntax-ok)]
@@ -92560,7 +92563,7 @@
               ", not "
               (tc-nominal-name-id-display enum-name-id)))))
       (Err
-        (match (tc-import-only-name-message ctx variant-name-id)
+        (match (tc-import-only-name-message ctx variant-name-id (Value))
           [(Some message) message]
           [(No)
             (str_cat.str-cat
@@ -92740,7 +92743,8 @@
               (match (tc-source-type-name-lookup-from-id
                 ctx
                 (tc-env-key-name-text-for-session session pattern-name-id)
-                pattern-name-id)
+                pattern-name-id
+                (Type))
                 [(Ok lookup-name lookup-id)
                   (Ok
                     (let
@@ -128871,6 +128875,10 @@
     (while (>= module-id 0)
       (let
         [value-id : i64 (ci.intern-dotted-final-id prefix)]
+        [item-id : i64
+          (tc-dotted-tail-after
+            source-name-id
+            (+ (tc-dotted-prefix-depth module-id) 1))]
         [handle : i64
           (csym.compiler-symbols-lookup-value-in-module-id-or
             (macro-hygiene-symbols hygiene)
@@ -128879,7 +128887,7 @@
             (csym.compiler-symbols-missing-handle))]
         (when
           (and
-            (macro-hygiene-import-only-item? hygiene module-id value-id)
+            (macro-hygiene-import-only-item? hygiene module-id item-id)
             (macro-hygiene-path-module? hygiene module-id))
           (return
             (macro-hygiene-global-id
@@ -128899,9 +128907,7 @@
                   (macro-hygiene-symbols hygiene)
                   (csym.compiler-symbol-handle-index handle)
                   module-id)
-                (tc-dotted-tail-after
-                  source-name-id
-                  (+ (tc-dotted-prefix-depth module-id) 1))
+                item-id
                 false)))))
       (set! prefix module-id)
       (set! module-id (ci.intern-dotted-prefix-id prefix)))
@@ -129028,20 +129034,22 @@
         hygiene.definition-module-id)
       module-id)))
 
-;; Whether `module-id` only imports the item that the path `item-id` starts with.
-;; A template's name for it stays as written, for the definition module's own
-;; lookup to report.
+;; Whether `module-id` only imports what the path `item-id` starts with, as a value,
+;; a macro or a type. A template does not tell which one its name means, so the name
+;; stays as written, for the definition module's own lookup to resolve or report.
 (define (macro-hygiene-import-only-item?
   [hygiene : MacroHygieneContext]
   [module-id : i64]
   [item-id : i64]) : bool
   (let
-    [owner-id : i64
-      (csym.compiler-symbols-path-owner
-        (macro-hygiene-symbols hygiene)
-        module-id
-        item-id)]
-    (and (!= owner-id -2) (!= owner-id module-id))))
+    [symbols (macro-hygiene-symbols hygiene)]
+    [value-id : i64
+      (csym.compiler-symbols-path-owner symbols module-id item-id (Value))]
+    [type-id : i64
+      (csym.compiler-symbols-path-owner symbols module-id item-id (Type))]
+    (or
+      (and (!= value-id -2) (!= value-id module-id))
+      (and (!= type-id -2) (!= type-id module-id)))))
 
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
@@ -133398,7 +133406,8 @@
       (match (tc-source-type-name-lookup-from-id
         source-ctx
         lookup-name
-        lookup-name-id)
+        lookup-name-id
+        (Macro))
         [(Ok resolved-name resolved-id)
           (macro-call-decl-from-name
             ctx
@@ -144106,15 +144115,16 @@
                         "`"))]
                   ;; A qualifier the module does not import reports the unknown name.
                   [(No)
-                    (match (tc-source-type-name-lookup-key
+                    (match (tc-source-type-name-lookup-from-id
                       ctx
                       (string.copy (& name))
-                      name-id)
+                      name-id
+                      (Macro))
                       [(Err message)
                         (if (tc-unresolved-dotted-name-message? (& message))
                           message
                           default-message)]
-                      [(Ok _) default-message])]))]
+                      [(Ok _ _) default-message])]))]
             [_ "typecheck: module-scope macro call has a non-symbol head"])]
         [_ "typecheck: module-scope macro placeholder is not a call"]))))
 

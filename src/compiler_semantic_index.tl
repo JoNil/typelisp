@@ -2791,12 +2791,13 @@
       [(csym.compiler-symbols-handle-found? in-module) in-module]
       [(csym.compiler-symbols-handle-found? plain) plain]
       [else
-        (match (tc.tc-dotted-type-name-lookup-from-id
+        (match (tc.tc-source-type-name-lookup-from-id
           ctx
           (tc.tc-env-key-name-text-for-session
             (tc.tc-context-structural-session ctx)
             name-id)
-          name-id)
+          name-id
+          (Type))
           [(Ok _ key-id)
             (csym.compiler-symbols-lookup-type-id-or
               symbols

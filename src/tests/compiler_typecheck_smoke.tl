@@ -4406,14 +4406,15 @@
                       "helper.Choice.Full"))
                     [(Ok _) true]
                     [(Err _) false])
-                  (match (tc_core.tc-source-type-name-lookup-key
+                  (match (tc_core.tc-source-type-name-lookup-from-id
                     entry-ctx
                     "helper.Item"
                     (compiler-typecheck-smoke-required-parsed-id
                       entry-ctx
                       "typecheck smoke: missing helper.Item id: "
-                      "helper.Item"))
-                    [(Ok key) (string.eq key "helper.module/Item")]
+                      "helper.Item")
+                    (Type))
+                    [(Ok key _) (string.eq key "helper.module/Item")]
                     [(Err _) false])
                   (match (tc_core.tc-module-local-env-id
                     entry-ctx

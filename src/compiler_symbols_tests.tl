@@ -2735,13 +2735,11 @@
                 (lambda ([table : (& csym.CompilerSymbols)] [importer : String]) : i64
                   (let
                     [id : i64 (ci.intern importer)]
-                    (csym.compiler-symbols-item-owner
+                    (csym.compiler-symbols-path-owner
                       table
-                      (csym.compiler-symbols-item-handle
-                        table
-                        id
-                        (ci.intern "made"))
-                      id)))]
+                      id
+                      (ci.intern "made")
+                      (Value))))]
               (unless
                 (and
                   (flat? (& symbols) "flat")

@@ -1338,6 +1338,7 @@
         (compiler-symbols-handle-decl-index handle)
         (compiler-symbol-root-module-id))]
     (if (or
+      (= owner-id module-id)
       (compiler-symbols-handle-declared-in? symbols handle module-id)
       (compiler-symbols-flat-import? symbols module-id owner-id))
       module-id
@@ -1376,42 +1377,68 @@
           macros
           (compiler-symbols-flat-import-key-id importer-id target-id))])))
 
-;; The value, type or macro that `module-id` binds to `name-id`, or -1. A module
-;; cannot declare a name that it also imports (SPEC 4.4), so one of them tells
-;; whether the module declares the name.
-(define (compiler-symbols-item-handle
-  [symbols : (& symbols CompilerSymbols)]
-  [module-id : i64]
-  [name-id : i64]) : i64
-  (let
-    [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
-    [value : i64 (compiler-symbols-lookup-value-id-or symbols key-id -1)]
-    [item : i64
-      (if (>= value 0)
-        value
-        (compiler-symbols-lookup-type-id-or symbols key-id -1))]
-    (if (>= item 0)
-      item
-      (compiler-symbols-lookup-macro-in-module-id-or
-        symbols
-        module-id
-        name-id
-        -1))))
+;; What a use of a name means: a value, a type or, at the head of a call, a macro.
+(defenum CompilerSymbolUse
+  (Value)
+  (Type)
+  (Macro))
 
 ;; `compiler-symbols-item-owner` of the item that the path `path-id`, a name or a
 ;; dotted projection of one, starts with in `module-id`; -2 when there is none.
+;; Different modules can bring a value, a type and a macro of one name, so `use`
+;; tells which is meant. `E.V` means the enum `E` if that has a variant `V`, else a
+;; field; a call's head means the macro that `module-id` offers, else a value.
 (define (compiler-symbols-path-owner
   [symbols : (& symbols CompilerSymbols)]
   [module-id : i64]
-  [path-id : i64]) : i64
+  [path-id : i64]
+  [use : CompilerSymbolUse]) : i64
   (let
-    [handle : i64
-      (compiler-symbols-item-handle
-        symbols
+    [dotted? : bool (>= (ci.intern-first-dot path-id) 0)]
+    [key-id : i64
+      (compiler-symbol-module-key-id-by-id
         module-id
-        (if (< (ci.intern-first-dot path-id) 0)
-          path-id
-          (ci.intern-leading-dot-id path-id)))]
+        (if dotted?
+          (ci.intern-leading-dot-id path-id)
+          path-id))]
+    [meant : i64
+      (match use
+        [(Type) (compiler-symbols-lookup-type-id-or symbols key-id -2)]
+        [(Macro)
+          (compiler-symbols-module-own-macro-handle symbols module-id path-id)]
+        [(Value) -1])]
+    [item : i64
+      (if (= meant -1)
+        (compiler-symbols-lookup-value-id-or symbols key-id -1)
+        meant)]
+    [type : i64
+      (if dotted?
+        (compiler-symbols-lookup-type-id-or symbols key-id -1)
+        -1)]
+    [decl : i64 (compiler-symbols-handle-decl-index type)]
+    [handle : i64
+      (cond
+        [(and
+            (>= type 0)
+            (or
+              (< item 0)
+              (>=
+                (compiler-symbols-lookup-value-in-module-id-or
+                  symbols
+                  (compiler-symbols-owner-module-id-at-index-or symbols decl -1)
+                  (compiler-enum-qualified-variant-name-id
+                    (compiler-symbols-decl-name-id-at-index symbols decl)
+                    (ci.intern-dotted-tail-id path-id))
+                  -1)
+                0)))
+          type]
+        [(!= item -1) item]
+        [else
+          (compiler-symbols-lookup-macro-in-module-id-or
+            symbols
+            module-id
+            path-id
+            -1)])]
     (if (< handle 0)
       -2
       (compiler-symbols-item-owner symbols handle module-id))))
