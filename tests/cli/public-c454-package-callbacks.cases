@@ -1,0 +1,730 @@
+# Callbacks that a package dependency calls inside an arena, or hands on to a
+# function that does (#12789), and threads that a dependency spawns. The program
+# itself gives the callback, a lambda of its own inside a stdlib function, or one
+# in a dependency. Unsafe programs would read an overwritten string (exit 7).
+# Steps with -src build the stdlib from source. Programs that spawn beside a
+# dependency with a scoped (-> i64 i64) hook have none: those are refused from
+# source, though safe (#12883). Programs that import http_redirect_chain have only
+# those: a scoped call of its callback type is refused with the prebuilt stdlib.
+do none
+target -
+opt -
+
+case package-callbacks
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define (same [n : i64]) : i64 n)
+(define hook : (-> i64 i64) same)
+(define (set-hook! [f : (-> i64 i64)]) : unit (set! hook f))
+(define (fire) : i64 (with-arena z (hook 1)))
+end-file
+file ctl/typelisp.pkg
+(package (name "ctl") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file ctl/src/lib.tl
+(module ctl.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+
+(define (go-on [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+(define control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl) go-on)
+(define (set-control! [f : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : unit
+  (set! control f))
+(define (poll) : i64
+  (with-arena z
+    (match (control (exchange.HttpExchangeAdvance))
+      [(exchange.HttpExchangeContinue) 1]
+      [_ 0])))
+
+(define (count [c : exchange.HttpExchangeControl]) : i64
+  (match c [(exchange.HttpExchangeContinue) 1] [_ 0]))
+(define (run-scoped [now : (-> i64)]) : i64
+  (let [c (chain.deadline-control 1000 now go-on)]
+    (with-arena z (count (c (exchange.HttpExchangeAdvance))))))
+end-file
+file tasks/typelisp.pkg
+(package (name "tasks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file tasks/src/lib.tl
+(module tasks.src.lib)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+
+(define (join [r : t.SpawnResult]) : i64
+  (match r [(t.I64SpawnOk h) (t.join-value-or (t.join h) 0)] [(t.I64SpawnErr _) 0]))
+(define (spawn-five) : i64 (join (t.spawn (lambda () : i64 5))))
+end-file
+file hook-function-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep") (tasks "../tasks")))
+end-file
+file hook-function-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(import dep.src.lib as dep)
+(define saved : String "")
+(define (spawns) : i64 (tasks.join (t.spawn (lambda () : i64 1))))
+(define (save [n : i64]) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) n)
+
+(define (main) : i64
+  (let [n : i64 (begin (dep.set-hook! save) (* (spawns) (dep.fire)))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file hook-function-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep") (tasks "../tasks")))
+end-file
+file hook-function-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(import dep.src.lib as dep)
+(define saved : String "")
+(define (spawns) : i64 (tasks.join (t.spawn (lambda () : i64 1))))
+(define (save [n : i64]) : i64 (set! saved "aaaaaaaabbbbbbbb") n)
+
+(define (main) : i64
+  (let [n : i64 (begin (dep.set-hook! save) (* (spawns) (dep.fire)))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file hook-lambda-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep") (tasks "../tasks")))
+end-file
+file hook-lambda-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(import dep.src.lib as dep)
+(define saved : String "")
+(define (spawns) : i64 (tasks.join (t.spawn (lambda () : i64 1))))
+(define (set-it) : unit (dep.set-hook! (lambda ([n : i64]) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) n)))
+
+(define (main) : i64
+  (let [n : i64 (begin (set-it) (* (spawns) (dep.fire)))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file hook-lambda-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep") (tasks "../tasks")))
+end-file
+file hook-lambda-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(import dep.src.lib as dep)
+(define saved : String "")
+(define (spawns) : i64 (tasks.join (t.spawn (lambda () : i64 1))))
+(define (set-it) : unit (dep.set-hook! (lambda ([n : i64]) : i64 (set! saved "aaaaaaaabbbbbbbb") n)))
+
+(define (main) : i64
+  (let [n : i64 (begin (set-it) (* (spawns) (dep.fire)))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file stdlib-wrapper-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file stdlib-wrapper-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)
+(define (poll [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl (exchange.HttpExchangeContinue))
+
+(define (main) : i64
+  (let [n : i64 (begin (ctl.set-control! (chain.deadline-control 1000 clock poll)) (ctl.poll))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file stdlib-wrapper-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file stdlib-wrapper-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved "aaaaaaaabbbbbbbb") 1)
+(define (poll [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl (exchange.HttpExchangeContinue))
+
+(define (main) : i64
+  (let [n : i64 (begin (ctl.set-control! (chain.deadline-control 1000 clock poll)) (ctl.poll))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file stdlib-wrapper-lambda-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file stdlib-wrapper-lambda-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (poll [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl (exchange.HttpExchangeContinue))
+(define (set-it) : unit (ctl.set-control! (chain.deadline-control 1000 (lambda () : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1) poll)))
+
+(define (main) : i64
+  (let [n : i64 (begin (set-it) (ctl.poll))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file stdlib-wrapper-lambda-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file stdlib-wrapper-lambda-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (poll [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl (exchange.HttpExchangeContinue))
+(define (set-it) : unit (ctl.set-control! (chain.deadline-control 1000 (lambda () : i64 (set! saved "aaaaaaaabbbbbbbb") 1) poll)))
+
+(define (main) : i64
+  (let [n : i64 (begin (set-it) (ctl.poll))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file direct-function-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file direct-function-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)
+(define (go) : i64 (let [c (chain.deadline-control 1000 clock ctl.go-on)] (with-arena z (ctl.count (c (exchange.HttpExchangeAdvance))))))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file direct-function-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file direct-function-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved "aaaaaaaabbbbbbbb") 1)
+(define (go) : i64 (let [c (chain.deadline-control 1000 clock ctl.go-on)] (with-arena z (ctl.count (c (exchange.HttpExchangeAdvance))))))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file direct-lambda-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file direct-lambda-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (go) : i64 (let [c (chain.deadline-control 1000 (lambda () : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1) ctl.go-on)] (with-arena z (ctl.count (c (exchange.HttpExchangeAdvance))))))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file direct-lambda-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file direct-lambda-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (go) : i64 (let [c (chain.deadline-control 1000 (lambda () : i64 (set! saved "aaaaaaaabbbbbbbb") 1) ctl.go-on)] (with-arena z (ctl.count (c (exchange.HttpExchangeAdvance))))))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file in-lambda-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file in-lambda-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)
+(define (go) : i64 (let [run (lambda () : i64 (let [c (chain.deadline-control 1000 clock ctl.go-on)] (with-arena z (ctl.count (c (exchange.HttpExchangeAdvance))))))] (run)))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file in-lambda-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file in-lambda-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved "aaaaaaaabbbbbbbb") 1)
+(define (go) : i64 (let [run (lambda () : i64 (let [c (chain.deadline-control 1000 clock ctl.go-on)] (with-arena z (ctl.count (c (exchange.HttpExchangeAdvance))))))] (run)))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file in-dependency-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file in-dependency-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)
+
+(define (main) : i64
+  (let [n : i64 (ctl.run-scoped clock)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file in-dependency-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ctl "../ctl")))
+end-file
+file in-dependency-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+(import ctl.src.lib as ctl)
+(define saved : String "")
+(define (clock) : i64 (set! saved "aaaaaaaabbbbbbbb") 1)
+
+(define (main) : i64
+  (let [n : i64 (ctl.run-scoped clock)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file spawn-function-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (tasks "../tasks")))
+end-file
+file spawn-function-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(define saved : String "")
+(define (save) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)
+
+(define (main) : i64
+  (let [n : i64 (tasks.join (t.spawn save))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file spawn-lambda-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (tasks "../tasks")))
+end-file
+file spawn-lambda-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(define saved : String "")
+
+(define (main) : i64
+  (let [n : i64 (tasks.join (t.spawn (lambda () : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file spawn-in-lambda-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (tasks "../tasks")))
+end-file
+file spawn-in-lambda-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(define saved : String "")
+(define (save) : i64 (set! saved (string.append "aaaaaaaa" "bbbbbbbb")) 1)
+(define (go) : i64 (let [run (lambda () : i64 (tasks.join (t.spawn save)))] (run)))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file spawn-function-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (tasks "../tasks")))
+end-file
+file spawn-function-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(define saved : String "")
+(define (text) : unit (set! saved "aaaaaaaabbbbbbbb"))
+(define (one) : i64 1)
+
+(define (main) : i64
+  (let [n : i64 (begin (text) (tasks.join (t.spawn (lambda () : i64 (one)))))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file spawn-in-lambda-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (tasks "../tasks")))
+end-file
+file spawn-in-lambda-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(define saved : String "")
+(define (text) : unit (set! saved "aaaaaaaabbbbbbbb"))
+(define (one) : i64 1)
+(define (go) : i64 (let [run (lambda ([_a : i64] [_b : i64]) : i64 (tasks.join (t.spawn (lambda () : i64 (one)))))] (run 1 2)))
+
+(define (main) : i64
+  (let [n : i64 (begin (text) (go))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file spawn-in-dependency-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (tasks "../tasks")))
+end-file
+file spawn-in-dependency-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as t)
+(import tasks.src.lib as tasks)
+(define saved : String "")
+(define (text) : unit (set! saved "aaaaaaaabbbbbbbb"))
+
+(define (main) : i64
+  (let [n : i64 (begin (text) (/ (tasks.spawn-five) 5))]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file lines/typelisp.pkg
+(package (name "lines") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file lines/src/lib.tl
+(module lines.src.lib)
+(define (run [f : (-> unit)]) : unit (f))
+(defstruct Line (on-line (-> unit)) (n i64))
+(define (step [h : (& Line)]) : unit (run h.on-line))
+(define (step2 [h : (& Line)]) : unit (step h))
+end-file
+file between-step-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lines "../lines")))
+end-file
+file between-step-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import lines.src.lib as lines)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step h)))
+(define (go) : i64
+  (let [a (arena.make)] [h (lines.Line keep 1)]
+    (feed (& a) (& h))
+    (arena.destroy-safe! a)
+    1))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file between-step-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lines "../lines")))
+end-file
+file between-step-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import lines.src.lib as lines)
+(define saved : String "")
+(define (keep) : unit (set! saved "aaaaaaaabbbbbbbb"))
+(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step h)))
+(define (go) : i64
+  (let [a (arena.make)] [h (lines.Line keep 1)]
+    (feed (& a) (& h))
+    (arena.destroy-safe! a)
+    1))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file between-step2-unsafe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lines "../lines")))
+end-file
+file between-step2-unsafe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import lines.src.lib as lines)
+(define saved : String "")
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step2 h)))
+(define (go) : i64
+  (let [a (arena.make)] [h (lines.Line keep 1)]
+    (feed (& a) (& h))
+    (arena.destroy-safe! a)
+    1))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+file between-step2-safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lines "../lines")))
+end-file
+file between-step2-safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import lines.src.lib as lines)
+(define saved : String "")
+(define (keep) : unit (set! saved "aaaaaaaabbbbbbbb"))
+(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step2 h)))
+(define (go) : i64
+  (let [a (arena.make)] [h (lines.Line keep 1)]
+    (feed (& a) (& h))
+    (arena.destroy-safe! a)
+    1))
+
+(define (main) : i64
+  (let [n : i64 (go)]
+    (with-arena y
+      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
+end-file
+step hook-function-unsafe
+run build --manifest-path "{{dir}}/hook-function-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains may store an allocation
+step hook-function-safe
+run run --manifest-path "{{dir}}/hook-function-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step hook-lambda-unsafe
+run build --manifest-path "{{dir}}/hook-lambda-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains may store an allocation
+step hook-lambda-safe
+run run --manifest-path "{{dir}}/hook-lambda-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step stdlib-wrapper-unsafe-src
+run build --manifest-path "{{dir}}/stdlib-wrapper-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation
+step stdlib-wrapper-safe-src
+run check --manifest-path "{{dir}}/stdlib-wrapper-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step stdlib-wrapper-lambda-unsafe-src
+run build --manifest-path "{{dir}}/stdlib-wrapper-lambda-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation
+step stdlib-wrapper-lambda-safe-src
+run check --manifest-path "{{dir}}/stdlib-wrapper-lambda-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step direct-function-unsafe-src
+run build --manifest-path "{{dir}}/direct-function-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation
+step direct-function-safe-src
+run check --manifest-path "{{dir}}/direct-function-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step direct-lambda-unsafe-src
+run build --manifest-path "{{dir}}/direct-lambda-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation
+step direct-lambda-safe-src
+run check --manifest-path "{{dir}}/direct-lambda-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step in-lambda-unsafe-src
+run build --manifest-path "{{dir}}/in-lambda-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation
+step in-lambda-safe-src
+run check --manifest-path "{{dir}}/in-lambda-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step in-dependency-unsafe-src
+run build --manifest-path "{{dir}}/in-dependency-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation
+step in-dependency-safe-src
+run check --manifest-path "{{dir}}/in-dependency-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 0
+step spawn-function-unsafe
+run build --manifest-path "{{dir}}/spawn-function-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains E0217
+step spawn-function-unsafe-src
+run build --manifest-path "{{dir}}/spawn-function-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains E0217
+step spawn-lambda-unsafe
+run build --manifest-path "{{dir}}/spawn-lambda-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains E0217
+step spawn-lambda-unsafe-src
+run build --manifest-path "{{dir}}/spawn-lambda-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains E0217
+step spawn-in-lambda-unsafe
+run build --manifest-path "{{dir}}/spawn-in-lambda-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains E0217
+step spawn-in-lambda-unsafe-src
+run build --manifest-path "{{dir}}/spawn-in-lambda-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains E0217
+step spawn-function-safe
+run run --manifest-path "{{dir}}/spawn-function-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step spawn-function-safe-src
+run run --manifest-path "{{dir}}/spawn-function-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step spawn-in-lambda-safe
+run run --manifest-path "{{dir}}/spawn-in-lambda-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step spawn-in-lambda-safe-src
+run run --manifest-path "{{dir}}/spawn-in-lambda-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step spawn-in-dependency-safe
+run run --manifest-path "{{dir}}/spawn-in-dependency-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step spawn-in-dependency-safe-src
+run run --manifest-path "{{dir}}/spawn-in-dependency-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step between-step-unsafe
+run build --manifest-path "{{dir}}/between-step-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step between-step-unsafe-src
+run build --manifest-path "{{dir}}/between-step-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step between-step-safe
+run run --manifest-path "{{dir}}/between-step-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step between-step-safe-src
+run run --manifest-path "{{dir}}/between-step-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step between-step2-unsafe
+run build --manifest-path "{{dir}}/between-step2-unsafe/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step between-step2-unsafe-src
+run build --manifest-path "{{dir}}/between-step2-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
+step between-step2-safe
+run run --manifest-path "{{dir}}/between-step2-safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step between-step2-safe-src
+run run --manifest-path "{{dir}}/between-step2-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
