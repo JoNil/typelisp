@@ -40719,17 +40719,9 @@
     [_ false]))
 
 (define (compiler-reg-early-scratch-slot-count [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(BinOp _ op _ rhs ty)
-      (if (and
-        (not (or (= ty.bits 17) (= ty.bits 19)))
-        (match op
-          [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
-          [_ false])
-        (ir.compiler-ir-literal-divisor-safe? (& rhs) ty))
-        5
-        0)]
-    [_ 0]))
+  (if (compiler-reg-early-scratch-target? instr)
+    5
+    0))
 
 (define (compiler-reg-early-scratch-csr-mask
   [target-abi : cabi.CompilerRegTargetAbi]

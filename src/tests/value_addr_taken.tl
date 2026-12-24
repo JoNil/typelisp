@@ -473,7 +473,9 @@
           (if (= kind 1)
             (opt.opt-const-global-mul-shift-final (& (constants)) func)
             (div-run func))]
-        (finished! (& out))
+        (if (= kind 1)
+          (valid! (& out))
+          (finished! (& out)))
         (test.assert-i64-eq
           (count
             (& out)
