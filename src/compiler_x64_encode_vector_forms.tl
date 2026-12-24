@@ -2510,8 +2510,12 @@
 ;; table moves the ones after it; `x64-mir-vector-row-numbers` pins each number
 ;; to its mnemonic and signatures. `-z` is the 512-bit EVEX form, `-i` a shift
 ;; or permutation by an immediate, `-gk` and `-g` a GP source.
+(define addpd : i64
+  0)
 (define addps : i64
   1)
+(define divpd : i64
+  29)
 (define divps : i64
   30)
 (define kandw : i64
@@ -2526,6 +2530,8 @@
   57)
 (define knotw : i64
   60)
+(define mulpd : i64
+  121)
 (define mulps : i64
   122)
 (define paddq : i64
@@ -2560,10 +2566,18 @@
   184)
 (define shufps : i64
   185)
+(define sqrtpd : i64
+  186)
 (define sqrtps : i64
   187)
+(define subpd : i64
+  190)
 (define subps : i64
   191)
+(define vaddpd : i64
+  200)
+(define vaddpd-z : i64
+  201)
 (define vaddps : i64
   202)
 (define vaddps-z : i64
@@ -2572,6 +2586,10 @@
   209)
 (define vblendvpd : i64
   210)
+(define vbroadcastsd : i64
+  213)
+(define vbroadcastsd-z : i64
+  214)
 (define vbroadcastss : i64
   215)
 (define vbroadcastss-z : i64
@@ -2600,6 +2618,10 @@
   286)
 (define vmovups-z-store : i64
   287)
+(define vmulpd : i64
+  288)
+(define vmulpd-z : i64
+  289)
 (define vmulps : i64
   290)
 (define vmulps-z : i64
@@ -2612,6 +2634,8 @@
   306)
 (define vpandq-z : i64
   311)
+(define vpblendvb : i64
+  313)
 (define vpbroadcastq : i64
   320)
 (define vpbroadcastq-z : i64
@@ -2656,10 +2680,18 @@
   472)
 (define vpxord-z : i64
   473)
+(define vsqrtpd : i64
+  477)
+(define vsqrtpd-z : i64
+  478)
 (define vsqrtps : i64
   479)
 (define vsqrtps-z : i64
   480)
+(define vsubpd : i64
+  481)
+(define vsubpd-z : i64
+  482)
 (define vsubps : i64
   483)
 (define vsubps-z : i64

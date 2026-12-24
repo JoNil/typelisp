@@ -709,11 +709,21 @@
   ;; the text, not our encoder's.
   (for [named
     (array
+      (NamedRow forms.addpd 16 "addpd %xmm10, %xmm9" "66450f58ca")
       (NamedRow forms.addps 16 "addps %xmm10, %xmm9" "450f58ca")
+      (NamedRow forms.divpd 16 "divpd %xmm10, %xmm9" "66450f5eca")
       (NamedRow forms.divps 16 "divps %xmm10, %xmm9" "450f5eca")
       (NamedRow forms.kandw 64 "kandw %k3, %k2, %k1" "c5ec41cb")
       (NamedRow forms.kmovw-kk 64 "kmovw %k2, %k1" "c5f890ca")
+      (NamedRow
+        forms.kmovw-store
+        64
+        "kmovw %k1, 448(%r13,%r14,8)"
+        "c48178918cf5c0010000")
       (NamedRow forms.kmovw-gk 64 "kmovw %r10d, %k1" "c4c17892ca")
+      (NamedRow forms.knotb 64 "knotb %k2, %k1" "c5f944ca")
+      (NamedRow forms.knotw 64 "knotw %k2, %k1" "c5f844ca")
+      (NamedRow forms.mulpd 16 "mulpd %xmm10, %xmm9" "66450f59ca")
       (NamedRow forms.mulps 16 "mulps %xmm10, %xmm9" "450f59ca")
       (NamedRow forms.paddq 16 "paddq %xmm10, %xmm9" "66450fd4ca")
       (NamedRow forms.pand 16 "pand %xmm10, %xmm9" "66450fdbca")
@@ -731,8 +741,12 @@
       (NamedRow forms.punpcklqdq 16 "punpcklqdq %xmm10, %xmm9" "66450f6cca")
       (NamedRow forms.pxor 16 "pxor %xmm10, %xmm9" "66450fefca")
       (NamedRow forms.shufps 16 "shufps $156, %xmm10, %xmm9" "450fc6ca9c")
+      (NamedRow forms.sqrtpd 16 "sqrtpd %xmm10, %xmm9" "66450f51ca")
       (NamedRow forms.sqrtps 16 "sqrtps %xmm10, %xmm9" "450f51ca")
+      (NamedRow forms.subpd 16 "subpd %xmm10, %xmm9" "66450f5cca")
       (NamedRow forms.subps 16 "subps %xmm10, %xmm9" "450f5cca")
+      (NamedRow forms.vaddpd 32 "vaddpd %ymm3, %ymm10, %ymm9" "c52d58cb")
+      (NamedRow forms.vaddpd-z 64 "vaddpd %zmm3, %zmm10, %zmm9" "6271ad4858cb")
       (NamedRow forms.vaddps 32 "vaddps %ymm3, %ymm10, %ymm9" "c52c58cb")
       (NamedRow forms.vaddps-z 64 "vaddps %zmm3, %zmm10, %zmm9" "62712c4858cb")
       (NamedRow
@@ -745,6 +759,12 @@
         32
         "vblendvpd %ymm11, %ymm3, %ymm10, %ymm9"
         "c4632d4bcbb0")
+      (NamedRow forms.vbroadcastsd 32 "vbroadcastsd %xmm10, %ymm9" "c4427d19ca")
+      (NamedRow
+        forms.vbroadcastsd-z
+        64
+        "vbroadcastsd %xmm10, %zmm9"
+        "6252fd4819ca")
       (NamedRow forms.vbroadcastss 32 "vbroadcastss %xmm10, %ymm9" "c4427d18ca")
       (NamedRow
         forms.vbroadcastss-z
@@ -811,12 +831,19 @@
         64
         "vmovups %zmm9, 448(%r13,%r14,8)"
         "62117c48114cf507")
+      (NamedRow forms.vmulpd 32 "vmulpd %ymm3, %ymm10, %ymm9" "c52d59cb")
+      (NamedRow forms.vmulpd-z 64 "vmulpd %zmm3, %zmm10, %zmm9" "6271ad4859cb")
       (NamedRow forms.vmulps 32 "vmulps %ymm3, %ymm10, %ymm9" "c52c59cb")
       (NamedRow forms.vmulps-z 64 "vmulps %zmm3, %zmm10, %zmm9" "62712c4859cb")
       (NamedRow forms.vpaddq 32 "vpaddq %ymm3, %ymm10, %ymm9" "c52dd4cb")
       (NamedRow forms.vpaddq-z 64 "vpaddq %zmm3, %zmm10, %zmm9" "6271ad48d4cb")
       (NamedRow forms.vpand 32 "vpand %ymm3, %ymm10, %ymm9" "c52ddbcb")
       (NamedRow forms.vpandq-z 64 "vpandq %zmm3, %zmm10, %zmm9" "6271ad48dbcb")
+      (NamedRow
+        forms.vpblendvb
+        32
+        "vpblendvb %ymm11, %ymm3, %ymm10, %ymm9"
+        "c4632d4ccbb0")
       (NamedRow forms.vpbroadcastq 32 "vpbroadcastq %xmm10, %ymm9" "c4427d59ca")
       (NamedRow
         forms.vpbroadcastq-z
@@ -871,8 +898,12 @@
         "c52d6dcb")
       (NamedRow forms.vpxor 32 "vpxor %ymm3, %ymm10, %ymm9" "c52defcb")
       (NamedRow forms.vpxord-z 64 "vpxord %zmm3, %zmm10, %zmm9" "62712d48efcb")
+      (NamedRow forms.vsqrtpd 32 "vsqrtpd %ymm10, %ymm9" "c4417d51ca")
+      (NamedRow forms.vsqrtpd-z 64 "vsqrtpd %zmm10, %zmm9" "6251fd4851ca")
       (NamedRow forms.vsqrtps 32 "vsqrtps %ymm10, %ymm9" "c4417c51ca")
       (NamedRow forms.vsqrtps-z 64 "vsqrtps %zmm10, %zmm9" "62517c4851ca")
+      (NamedRow forms.vsubpd 32 "vsubpd %ymm3, %ymm10, %ymm9" "c52d5ccb")
+      (NamedRow forms.vsubpd-z 64 "vsubpd %zmm3, %zmm10, %zmm9" "6271ad485ccb")
       (NamedRow forms.vsubps 32 "vsubps %ymm3, %ymm10, %ymm9" "c52c5ccb")
       (NamedRow forms.vsubps-z 64 "vsubps %zmm3, %zmm10, %zmm9" "62712c485ccb"))]
     (let
@@ -900,7 +931,11 @@
           (if mem?
             (+ 3 (* 8 10))
             0)
-          (cond [mem? 448] [(= named.row forms.vblendvpd) 11] [else 156]))]
+          (cond
+            [mem? 448]
+            [(or (= named.row forms.vblendvpd) (= named.row forms.vpblendvb))
+              11]
+            [else 156]))]
       (test.assert-true (< named.row 512) "a row number fits 9 bits")
       (test.assert-string-eq
         (mir_print.mir-instr-format-placeholder (& ins))
