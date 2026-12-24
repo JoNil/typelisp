@@ -12,6 +12,11 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_buf_core))
 
+;; Only the writer reads the bytes of a payload.
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_binary_data as binary_data))
+
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-optional-name!
@@ -682,7 +687,7 @@
         (codec.surface-ast-write-i64! out 69)
         (codec.surface-ast-write-string!
           out
-          (& (ast.ast-binary-data-bytes (& (deref data)))))]
+          (& (binary_data.binary-data-bytes (& (deref data)))))]
       [(ProgramArgc) (codec.surface-ast-write-i64! out 70)]
       [(ProgramArgv) (codec.surface-ast-write-i64! out 71)]
       [(ProgramEnvp) (codec.surface-ast-write-i64! out 72)]

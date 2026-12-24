@@ -8,7 +8,6 @@
 (import compiler_builtin_ids as cbi)
 (import stdlib.dense_list)
 (import compiler_owned_view as owned_view)
-(import compiler_lzss as lzss)
 
 ;; Arena access for the node-pool grow paths -- a regrown pool array must
 ;; be allocated in the persistent program arena, never a transient scratch arena
@@ -990,7 +989,7 @@
 
 ;; The bytes of a loader-generated payload. An `include-str-lzss` payload stays
 ;; its source text and preset window until something emits it, so a program that
-;; is only checked compresses nothing. `ast-binary-data-bytes` reads either.
+;; is only checked compresses nothing. `compiler_binary_data` reads either.
 (defenum AstBinaryData
   (Stored String)
   (LzssSource String String))
@@ -9204,10 +9203,17 @@
 (define (ast-expr-stored-bytes [bytes : String]) : AstExpr
   (AstExpr.BinaryData (box (AstBinaryData.Stored bytes))))
 
-(define (ast-binary-data-bytes [data : (& data AstBinaryData)]) : String
-  (match data
-    [(Stored bytes) (string.copy bytes)]
-    [(LzssSource text window) (lzss.compiler-lzss-encode window text)]))
+(define (ast-binary-data-eq? [a : (& AstBinaryData)] [b : (& AstBinaryData)]) : bool
+  (match a
+    [(Stored left)
+      (match b
+        [(Stored right) (string.eq left right)]
+        [_ false])]
+    [(LzssSource left left-window)
+      (match b
+        [(LzssSource right right-window)
+          (and (string.eq left right) (string.eq left-window right-window))]
+        [_ false])]))
 
 (define (ast-binary-data-copy [data : (& data AstBinaryData)]) : (Box
     AstBinaryData)
@@ -9882,9 +9888,7 @@
       [(AstExpr.BinaryData a0)
         (match ,r
           [(AstExpr.BinaryData b0)
-            (string.eq
-              (ast-binary-data-bytes (& (deref a0)))
-              (ast-binary-data-bytes (& (deref b0))))]
+            (ast-binary-data-eq? (& (deref a0)) (& (deref b0)))]
           [_ false])]
       [(AstExpr.ProgramArgc)
         (match ,r

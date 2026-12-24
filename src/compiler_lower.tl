@@ -27,6 +27,7 @@
 (import compiler_pointer_proof_input as pointer_proof)
 (import (vector.vector pointer_proof.PointerProofRef core) as proof_refs)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_ctfe as ctfe)
 (import compiler_float as cfloat)
 (import compiler_intern as ci)
@@ -33599,7 +33600,7 @@
         state
         (Bytes
           (ir.compiler-ir-payload
-            (& (ast.ast-binary-data-bytes (& (deref bytes))))))
+            (& (binary_data.binary-data-bytes (& (deref bytes))))))
         expr-ty
         origin)]
     [(SpmdProgramIndex)
@@ -76373,7 +76374,7 @@
         (Ok
           (Bytes
             (ir.compiler-ir-payload
-              (& (ast.ast-binary-data-bytes (& (deref bytes)))))))]
+              (& (binary_data.binary-data-bytes (& (deref bytes)))))))]
       [(SpmdProgramIndex) (Ok (I64 0))]
       [(SpmdProgramCount) (Ok (I64 1))]
       [(Var name)

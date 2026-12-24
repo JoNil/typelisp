@@ -7,6 +7,7 @@
 (import stdlib.io)
 (import compiler_parse_core as parser)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_ast_types_tests as ast_tests)
 (import compiler_builtin_ids as cbi)
 (import compiler_diagnostic as cdiag)
@@ -525,7 +526,7 @@
       [(LzssSource _ _) true]
       [(Stored _) false])
     (string.eq
-      (ast.ast-binary-data-bytes data)
+      (binary_data.binary-data-bytes data)
       (lzss.compiler-lzss-encode window source))))
 
 (define (compiler-load-first-lzss-def?
@@ -576,7 +577,7 @@
                   [(U8) true]
                   [_ false])
                 (compiler-load-binary-payload-ok?
-                  (ast.ast-binary-data-bytes (& (deref text)))))]
+                  (binary_data.binary-data-bytes (& (deref text)))))]
             [_ false]))]
       [_ false])))
 
@@ -7971,7 +7972,7 @@
                             bin-body)
                             [(BinaryData data)
                               (string.eq
-                                (ast.ast-binary-data-bytes (& (deref data)))
+                                (binary_data.binary-data-bytes (& (deref data)))
                                 bin-text)]
                             [_ false])
                           (match (ast.ast-decl-list-ref-borrowed (& decls) 4)

@@ -16,6 +16,7 @@
 (import compiler_symbols as csym)
 (import compiler_load as cload)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -119527,12 +119528,12 @@
 ;; soundness argument rather than a tuning knob.
 ;;
 ;; Every splice arm resets the whole per-splice cache family before it hands the
-;; walk on -- `macro-alias-derived-cache-reset!` (module/enum index, alias,
-;; unqualified-import, flat-import targets, surface call-decl, the three source
-;; key caches, imported-module identity), plus the job-owned nominal/type-name
-;; cache reset and `tc-job-state-reset-derived-caches!`. So anything splice
-;; N's expansion left in one of those caches is unreachable
-;; from splice N+1 onwards BY CONSTRUCTION. Retiring one splice behind puts the
+;; walk on -- `macro-alias-derived-cache-reset-for-state!` or one of its parts
+;; (module/enum index, alias, unqualified-import, flat-import targets, surface
+;; call-decl, imported-module identity), plus the job-owned nominal/type-name
+;; cache reset and `tc-job-state-reset-derived-caches!` (the three source key
+;; caches among them). So anything splice N's expansion left in one of those
+;; caches is unreachable from splice N+1 onwards BY CONSTRUCTION. Retiring one splice behind puts the
 ;; destroy at splice N+2 -- a full reset past the last instant any of it can be
 ;; read.
 ;;
@@ -126008,7 +126009,7 @@
           (Str
             (ci.intern-id-from-renderable
               (ci.intern-generated-canonical-name
-                (ast.ast-binary-data-bytes (& (deref bytes)))))
+                (binary_data.binary-data-bytes (& (deref bytes)))))
             span)
           span))]
     [(WithRegion region body)

@@ -2,6 +2,7 @@
 (import compiler_load as load)
 (import compiler_load_tests as load_tests)
 (import compiler_ast_types as ast)
+(import compiler_binary_data as binary_data)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_lzss as lzss)
@@ -59,7 +60,7 @@
                   (match (ast.ast-node-pool-context-expr-get pools body)
                     [(BinaryData bytes)
                       (string.eq
-                        (ast.ast-binary-data-bytes (& (deref bytes)))
+                        (binary_data.binary-data-bytes (& (deref bytes)))
                         (match kind
                           [(LzssString)
                             (lzss.compiler-lzss-encode "" (& contents))]
