@@ -1231,8 +1231,7 @@ run check stdlib/core_macros.tl --target {{host-target}} --stdlib-root xroot/std
 exit 1
 stderr contains error[E0103]
 stderr contains | DISPLAY-PATH-DECOY
-stderr contains error[E0206]
-stderr contains | (define (snapshot-prelude-bad) : i64 (+ 1 true))
+stderr contains error[E0305]: compiler-load: import gives module 'stdlib.core_macros' two sources, xroot/stdlib/core_macros.tl and stdlib/core_macros.tl
 step runtime-prelude
 run compile single.tl -o "{{dir}}/runtime.s" --target {{host-target}} --stdlib-root xrt/stdlib
 exit 1

@@ -299,6 +299,24 @@ file same/gen.tl
     [gen.E.B 2]))
 end-file
 file same/lib/same.tl
+(module same)
+(defenum E
+  (A u8)
+  (C))
+end-file
+file clash/gen.tl
+(import lib.same)
+
+(defenum E
+  (A i64)
+  (B))
+
+(define (main) : i64
+  (match (gen.E.A 300)
+    [(gen.E.A _) 42]
+    [gen.E.B 2]))
+end-file
+file clash/lib/same.tl
 (module gen)
 (defenum E
   (A u8)
@@ -328,9 +346,16 @@ stderr contains ok own-path
 step run
 run run "{{dir}}/nested/gen.tl"
 exit 42
-step same-name-import
+step same-enum-import
 run run "{{dir}}/same/gen.tl"
 exit 42
+# The import may not take the root file's own name (#12838).
+step same-name-import
+run run "{{dir}}/clash/gen.tl"
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'gen' two sources
+stderr match clash[/\\]gen[.]tl
+stderr match lib[/\\]same[.]tl
 step missing
 run check "{{dir}}/nested/missing.tl"
 exit 1

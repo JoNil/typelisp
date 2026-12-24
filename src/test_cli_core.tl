@@ -7841,11 +7841,7 @@
               [root-module? : bool
                 (and
                   (= file-index 0)
-                  (not
-                    (compiler_load.compiler-load-seen-module-contains?
-                      seen
-                      (& mod-name)
-                      mod-id))
+                  (not (sym_i64_env.sym-i64-contains-id seen mod-id))
                   (not
                     (compiler_load.compiler-load-stdlib-import?
                       (compiler_load.compiler-load-normalize-path (& source)))))]

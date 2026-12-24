@@ -238,7 +238,14 @@ exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --stdlib-root
 exit 77
 step no-root
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl
-exit 77
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'stdlib.base64' two sources
+stderr contains --stdlib-root
+step no-root-source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/base64.tl --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0305]: compiler-load: import gives module 'stdlib.base64' two sources
+stderr contains --stdlib-root
 
 # Beside a full `stdlib/` of its own, an ordinary program and a package use the
 # named root: the loads the compiler starts itself are no entries (#12744).

@@ -1,0 +1,495 @@
+# One module identity, one file: an import that brings a second file for a
+# module another file holds is E0305 in both import orders, names both files and
+# says to rename one module (#12838). An edited stdlib file checked by its name
+# is E0305 that says to name its root (#12859). An import under an alias that is
+# never used brings no file.
+do none
+target -
+opt -
+
+file program.sh
+# program.sh FORM DIR [PREFIX]: writes the program FORM to DIR as ab.tl and, with
+# its two imports swapped, ba.tl. PREFIX goes before every imported path, except
+# in a macro's output, where an import starts at the macro's file.
+set -eu
+form=$1 d=$2 p=${3-}
+mkdir -p "$d"
+put() { printf '%b' "$2" > "$d/$1.tl"; }
+head= own=
+put a '(module util)\n(define (two) : i64 3)\n'
+put b '(module util)\n(define (two) : i64 2)\n'
+put util '(define (two) : i64 2)\n'
+put named "(module ${p}util)\n(define (two) : i64 3)\n"
+put three '(module util)\n(define (three) : i64 3)\n'
+put c "(module c)\n(import ${p}a as mine)\n(define (get) : i64 (mine.two))\n"
+put e "(module e)\n(import ${p}b as mine)\n(define (get) : i64 (mine.two))\n"
+put idle "(module idle)\n(import ${p}a as _mine)\n(define (get) : i64 3)\n"
+put mb "(defmacro (mk [T : type]) : Module\n  \`(begin (module madeb) (import b as d) (define (get) : i64 (d.two))))\n"
+one="(import ${p}b as d)" two="(import ${p}a as mine)" body='(+ (* 10 (d.two)) (mine.two))'
+generated() { echo "(import ${p}$1) (import ($1.mk i64) as g)"; }
+case $form in
+  alias) ;;
+  selected) two="(import ${p}a.two)" body='(+ (* 10 (d.two)) (two))' ;;
+  renamed) two="(import ${p}a.two as other)" body='(+ (* 10 (d.two)) (other))' ;;
+  wildcard) two="(import ${p}a.*)" body='(+ (* 10 (d.two)) (two))' ;;
+  own-name) body='(+ (* 10 (d.two)) (util.two))' ;;
+  other-names) two="(import ${p}three as mine)" body='(+ (* 10 (d.two)) (mine.three))' ;;
+  no-line) one="(import ${p}util as d)" two="(import ${p}named as mine)" ;;
+  indirect) two="(import ${p}c as cc)" body='(+ (* 10 (d.two)) (cc.get))' ;;
+  both-indirect) one="(import ${p}e as ee)" two="(import ${p}c as cc)" body='(+ (* 10 (ee.get)) (cc.get))' ;;
+  idle-selected) two="(import ${p}a.two)" body='(d.two)' ;;
+  idle-wildcard) two="(import ${p}a.*)" body='(d.two)' ;;
+  entry) head='(module util)' two= own='(define (two) : i64 9)' body='(d.two)' ;;
+  entry-indirect) head='(module util)' one="(import ${p}e as ee)" two= own='(define (two) : i64 9)' body='(ee.get)' ;;
+  ok-idle-alias) two="(import ${p}a as _mine)" body='(+ 21 (d.two))' ;;
+  ok-idle-both) one="(import ${p}b as _d)" two="(import ${p}a as _mine)" body=23 ;;
+  ok-idle-inside) two="(import ${p}idle as idle)" body='(+ (* 10 (d.two)) (idle.get))' ;;
+  ok-idle-entry) head='(module util)' one="(import ${p}b as _d)" two= own='(define (own) : i64 23)' body='(own)' ;;
+  ok-twice) one="(import ${p}a as d)" two="(import ${p}c as cc)" body='(- (+ (* 10 (d.two)) (cc.get)) 10)' ;;
+  ok-generated) two=$(generated mb) body='(+ 1 (* 10 (d.two)) (g.get))' ;;
+  *) echo "unknown form $form" >&2; exit 2 ;;
+esac
+write() {
+  printf '%s\n' "$head" "$2" "$3" '(cfg test (import stdlib.test))' "$own" "(define (main) : i64 $body)" \
+    '(test value (test.assert-i64-eq (main) 23 "value"))' > "$d/$1.tl"
+}
+write ab "$one" "$two"
+write ba "$two" "$one"
+end-file
+
+file want.sh
+# want.sh WANT COMMAND...: WANT is an exit status, or MODULE:TEXT:TEXT for the
+# E0305 that names MODULE and both TEXTs, or root:MODULE for the one that asks
+# for the file's stdlib root. Runs prebuilt and from source.
+set -eu
+want=$1; shift
+for route in "" --no-prebuilt-stdlib; do
+  status=0
+  out=$("$@" $route 2>&1 < /dev/null) || status=$?
+  case $want in
+    *:*)
+      module=${want%%:*} files=${want#*:} advice='rename one module'
+      [ "$module" != root ] || { module=$files; files=.tl:stdlib; advice='--stdlib-root'; }
+      [ "$status" -ne 0 ] || { echo "exit $status, want E0305: $* $route" >&2; echo "$out" >&2; exit 1; }
+      for text in 'error[E0305]: compiler-load: ' "module '$module' two sources" "${files%%:*}" "${files#*:}" "$advice"; do
+        case $out in *"$text"*) ;; *) echo "no \`$text\`: $* $route" >&2; echo "$out" >&2; exit 1 ;; esac
+      done ;;
+    *) [ "$status" -eq "$want" ] || { echo "exit $status, want $want: $* $route" >&2; echo "$out" >&2; exit 1; } ;;
+  esac
+done
+end-file
+
+file lsp.sh
+# lsp.sh COMPILER ROOT URI NAME: the diagnostics of ROOT/NAME.
+set -eu
+text=$(sed 's/"/\\"/g' "$2/$4" | tr '\n' ' ')
+frame() { printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"; }
+{
+  frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$3\"}}"
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$3/$4\",\"version\":1,\"text\":\"$text\"}}}"
+  frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+} | "$1" lsp
+end-file
+
+case c447-one-identity-files
+each alias selected renamed wildcard own-name other-names no-line indirect both-indirect idle-selected idle-wildcard entry entry-indirect
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/file"
+file ab.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ab.tl"))
+end-file
+file ba.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ba.tl"))
+end-file
+# The holder of the entry forms is the entry file itself.
+sh case "{{each}}" in *no-line) CCV_w=util.tl:named.tl ;; other-names) CCV_w=b.tl:three.tl ;; entry*) CCV_w=ab.tl:b.tl ;; *) CCV_w=a.tl:b.tl ;; esac
+sh case "{{each}}" in no-line) CCV_m=src.util ;; *) CCV_m=util ;; esac
+sh case "{{each}}" in entry*) CCV_v=$(echo "{{w}}" | sed s/ab/ba/) ;; *) CCV_v="{{w}}" ;; esac
+cwd plain
+step plain-check
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" check ab.tl
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" check ba.tl
+step plain-run
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" run ab.tl
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" run ba.tl
+step plain-build
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" build ab.tl -o "{{native-dir}}/ab{{exe}}"
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" compile ba.tl --no-entry -o "{{native-dir}}/ba.s"
+step plain-test
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" test ab.tl
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" test ba.tl
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step plain-lsp-ab
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}/plain" "{{root-uri}}/plain" ab.tl
+stdout contains "code":"E0305"
+step plain-lsp-ba
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}/plain" "{{root-uri}}/plain" ba.tl
+stdout contains "code":"E0305"
+cwd {{dir}}/pkg
+sh cp "{{dir}}/ab.pkg" "{{dir}}/pkg/typelisp.pkg"
+step package-ab
+exec sh "{{work}}/want.sh" "{{m}}:{{w}}" "{{compiler}}" check
+exec sh "{{work}}/want.sh" "{{m}}:{{w}}" "{{compiler}}" build
+exec sh "{{work}}/want.sh" "{{m}}:{{w}}" "{{compiler}}" run
+exec sh "{{work}}/want.sh" "{{m}}:{{w}}" "{{compiler}}" test
+step package-lsp
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}/pkg" "{{root-uri}}/pkg" src/ab.tl
+stdout contains "code":"E0305"
+# A file of a package, run by its path.
+step package-file-ab
+exec sh "{{work}}/want.sh" "util:{{w}}" "{{compiler}}" run file/ab.tl
+sh cp "{{dir}}/ba.pkg" "{{dir}}/pkg/typelisp.pkg"
+step package-ba
+exec sh "{{work}}/want.sh" "{{m}}:{{v}}" "{{compiler}}" check
+exec sh "{{work}}/want.sh" "{{m}}:{{v}}" "{{compiler}}" run
+step package-file-ba
+exec sh "{{work}}/want.sh" "util:{{v}}" "{{compiler}}" run file/ba.tl
+
+# An idle alias brings no file, and one file reached twice is one source.
+case c447-one-identity-accepted
+each ok-idle-alias ok-idle-both ok-idle-inside ok-idle-entry ok-twice ok-generated
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/plain"
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/src" src.
+sh sh "{{work}}/program.sh" "{{each}}" "{{dir}}/pkg/file"
+cwd plain
+step plain
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ab.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ba.tl
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ab.tl
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run ba.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test ab.tl
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step plain-lsp
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}/plain" "{{root-uri}}/plain" ba.tl
+stdout contains "method":"textDocument/publishDiagnostics"
+stdout not-contains "code":"E
+cwd {{dir}}/pkg
+file pkg/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/ba.tl"))
+end-file
+step package
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run file/ab.tl
+
+# A `(module ...)` body belongs to no file: it joins the module of a file with
+# its name, and a name that both declare is an error.
+case c447-one-identity-bodies
+each file-first body-first
+file b.tl
+(module util)
+(define (two) : i64 2)
+end-file
+file joined.tl
+(module other)
+(define (three) : i64 3)
+(module util (define (inner) : i64 4))
+end-file
+file twice.tl
+(module other)
+(define (three) : i64 3)
+(module util (define (two) : i64 4))
+end-file
+file file-first/joined_main.tl
+(import b) (import joined)
+(define (main) : i64 (+ (* 10 (b.two)) (joined.three)))
+end-file
+file body-first/joined_main.tl
+(import joined) (import b)
+(define (main) : i64 (+ (* 10 (b.two)) (joined.three)))
+end-file
+file file-first/twice_main.tl
+(import b) (import twice)
+(define (main) : i64 (+ (* 10 (b.two)) (twice.three)))
+end-file
+file body-first/twice_main.tl
+(import twice) (import b)
+(define (main) : i64 (+ (* 10 (b.two)) (twice.three)))
+end-file
+sh cp "{{dir}}/b.tl" "{{dir}}/joined.tl" "{{dir}}/twice.tl" "{{dir}}/{{each}}/"
+cwd {{dir}}/{{each}}
+step joined
+exec sh "{{work}}/want.sh" 23 "{{compiler}}" run joined_main.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check joined_main.tl
+step twice
+run check twice_main.tl
+exit 1
+stderr contains duplicate value declaration util/two
+
+# A file outside the stdlib cannot take the name of a stdlib module that the
+# program loads, wherever it is loaded: beside it, below another stdlib module
+# or as part of the prelude.
+case c447-one-identity-stdlib
+each named own-first wildcard hidden hidden-first prelude prelude-comptime entry
+file base64.tl
+(module stdlib.base64)
+(define (base64-value [_byte : u8]) : i64 3)
+end-file
+file own.tl
+(module stdlib.string)
+(define (string-length [_s : (& str)]) : i64 77)
+(define (hey) : i64 5)
+end-file
+file clone.tl
+(module stdlib.clone)
+(define (hey) : i64 5)
+end-file
+file reflect.tl
+(module stdlib.comptime)
+(define (hey) : i64 5)
+end-file
+file named.tl
+(import stdlib.base64 as s) (import base64 as mine)
+(define (main) : i64 (+ (* 10 (mine.base64-value 67)) (s.base64-value 67)))
+end-file
+file own-first.tl
+(import base64 as mine) (import stdlib.base64 as s)
+(define (main) : i64 (+ (* 10 (mine.base64-value 67)) (s.base64-value 67)))
+end-file
+file wildcard.tl
+(import stdlib.base64 as s) (import base64.*)
+(define (main) : i64 (+ (* 10 (base64-value 67)) (s.base64-value 67)))
+end-file
+file hidden.tl
+(import stdlib.io) (import own as mine)
+(define (main) : i64 (io.println "x") (mine.hey))
+end-file
+file hidden-first.tl
+(import own as mine) (import stdlib.io)
+(define (main) : i64 (io.println "x") (mine.hey))
+end-file
+file prelude.tl
+(import clone as mine)
+(define (main) : i64 (mine.hey))
+end-file
+file prelude-comptime.tl
+(import reflect as mine)
+(define (main) : i64 (mine.hey))
+end-file
+file entry.tl
+(module stdlib.string)
+(import stdlib.io)
+(define (main) : i64 (io.println "x") 7)
+end-file
+sh case "{{each}}" in named | own-first | wildcard) CCV_w=stdlib.base64:base64.tl:stdlib ;; prelude) CCV_w=stdlib.clone:clone.tl:stdlib ;; prelude-comptime) CCV_w=stdlib.comptime:reflect.tl:stdlib ;; entry) CCV_w=stdlib.string:entry.tl:stdlib ;; *) CCV_w=stdlib.string:own.tl:stdlib ;; esac
+cwd {{dir}}
+step check
+exec sh "{{work}}/want.sh" "{{w}}" "{{compiler}}" check {{each}}.tl
+step build
+exec sh "{{work}}/want.sh" "{{w}}" "{{compiler}}" build {{each}}.tl -o "{{native-dir}}/out{{exe}}"
+step no-entry
+exec sh "{{work}}/want.sh" "{{w}}" "{{compiler}}" compile {{each}}.tl --no-entry -o "{{native-dir}}/out.s"
+step test
+exec sh "{{work}}/want.sh" "{{w}}" "{{compiler}}" test {{each}}.tl
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step lsp
+exec sh "{{work}}/lsp.sh" "{{compiler}}" "{{dir}}" "{{root-uri}}" {{each}}.tl
+stdout contains "code":"E0305"
+
+# Every command loads the runtime, also one that emits no entry point.
+case c447-one-identity-runtime
+each macro foreach comptime
+sh CCV_name=c254_private_intrinsic_forged_runtime_{{each}}_reject
+sh cp "{{root}}/tests/safety/{{name}}.tl" "{{dir}}/forged.tl"
+cwd {{dir}}
+step forged
+exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" check forged.tl
+exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" build forged.tl -o "{{native-dir}}/out{{exe}}"
+exec sh "{{work}}/want.sh" stdlib.runtime:forged.tl:stdlib "{{compiler}}" compile forged.tl --no-entry -o "{{native-dir}}/out.s"
+
+# A stdlib name that no loaded module has is the program's own.
+case c447-one-identity-stdlib-free
+file own.tl
+(module stdlib.base64)
+(define (base64-value [_byte : u8]) : i64 3)
+end-file
+file fresh.tl
+(module stdlib.mything)
+(define (three) : i64 3)
+end-file
+file only.tl
+(import own as mine) (import fresh)
+(define (main) : i64 (+ (* 10 (mine.base64-value 67)) (fresh.three)))
+end-file
+cwd {{dir}}
+exec sh "{{work}}/want.sh" 33 "{{compiler}}" run only.tl
+
+# An edited file of the prelude checked by its name, without its root, is a
+# second file for a module that the compiler already loaded (#12859). `test`
+# loads the named file as the prelude instead, and runs its tests (#8813).
+case c447-one-identity-stdlib-file
+each clone core_macros comptime runtime
+sh mkdir -p "{{dir}}/stdlib" "{{dir}}/tested/stdlib"
+sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
+sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(test edited-oops (panic "edited test runs"))\n'; } > "{{dir}}/tested/stdlib/{{each}}.tl"
+cwd {{dir}}
+step edited
+exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" check stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" check ./stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" root:stdlib.{{each}} "{{compiler}}" compile stdlib/{{each}}.tl --no-entry -o "{{native-dir}}/out.s"
+# By its full path it is an ordinary file, which the compiler checks.
+exec sh "{{work}}/want.sh" 1 "{{compiler}}" check "{{native-dir}}/stdlib/{{each}}.tl"
+step named
+run check stdlib/{{each}}.tl --stdlib-root stdlib
+exit 1
+stderr contains edited-oops
+stderr not-contains E0305
+cwd {{dir}}/tested
+step test
+run test stdlib/{{each}}.tl
+exit nonzero
+stderr contains edited-oops
+
+# Nothing loads these again (see c415-stdlib-entry-conflict for a file that its
+# imports do), so the edited file is the only one and the compiler checks it.
+case c447-one-identity-stdlib-entry
+each string eq sync thread
+sh mkdir -p "{{dir}}/stdlib"
+sh { cat "{{root}}/stdlib/{{each}}.tl"; printf '\n(define (edited-oops) : i64 "text")\n'; } > "{{dir}}/stdlib/{{each}}.tl"
+cwd {{dir}}
+step check
+run check stdlib/{{each}}.tl
+exit 1
+stderr not-contains E0305
+step check-dot-source
+run check ./stdlib/{{each}}.tl --no-prebuilt-stdlib
+exit 1
+stderr not-contains E0305
+
+# An unchanged copy is the stdlib.
+case c447-one-identity-stdlib-copy
+each clone core_macros comptime eq sync thread
+sh mkdir -p "{{dir}}/stdlib"
+sh cp "{{root}}/stdlib/{{each}}.tl" "{{dir}}/stdlib/{{each}}.tl"
+cwd {{dir}}
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check ./stdlib/{{each}}.tl
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" test --check stdlib/{{each}}.tl
+
+# One file is one source however its path is spelled.
+case c447-one-identity-spellings
+hosts linux
+file p/main.tl
+(module app)
+(import c)
+(define (two) : i64 4)
+(define (main) : i64 (+ (* 10 (c.three)) (two)))
+end-file
+file p/c.tl
+(module c)
+(import main as m)
+(define (three) : i64 (m.two))
+end-file
+file p/real.tl
+(module util)
+(define (two) : i64 4)
+end-file
+file p/links.tl
+(import real as r) (import other as o)
+(define (main) : i64 (+ (* 10 (r.two)) (o.two)))
+end-file
+file p/mk.tl
+(defmacro (mk [T : type]) : Module
+  `(begin (module made) (import other as d) (define (get) : i64 (d.two))))
+end-file
+file p/generated.tl
+(import real as r) (import mk) (import (mk.mk i64) as g)
+(define (main) : i64 (+ (* 10 (r.two)) (g.get)))
+end-file
+file q/typelisp.pkg
+(package (name "q") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file q/src/main.tl
+(module app)
+(import src.c as cc) (import src.util as u)
+(define (main) : i64 (+ (* 10 (cc.get)) (u.two)))
+end-file
+file q/src/c.tl
+(module c)
+(import src.util as u)
+(define (get) : i64 (u.two))
+end-file
+file q/src/util.tl
+(module util)
+(define (two) : i64 4)
+end-file
+sh ln -s real.tl "{{dir}}/p/other.tl" && ln -s p "{{dir}}/plink" && ln -s q "{{dir}}/qlink"
+cwd {{dir}}/p
+step entry
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run main.tl
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run ./main.tl
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run ../p/main.tl
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run "{{dir}}/p/main.tl"
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run "{{dir}}/plink/main.tl"
+step linked-file
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run links.tl
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run "{{dir}}/plink/links.tl"
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run generated.tl
+cwd {{dir}}/q
+step package
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path ./typelisp.pkg
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path ../q/typelisp.pkg
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path "{{dir}}/q/typelisp.pkg"
+exec sh "{{work}}/want.sh" 44 "{{compiler}}" run --manifest-path "{{dir}}/qlink/typelisp.pkg"
+
+# An entry file without a (module ...) line holds its file name, however its path
+# is spelled.
+case c447-one-identity-entry-name
+file p/gen.tl
+(import lib.same as s)
+(define (two) : i64 9)
+(define (main) : i64 (s.two))
+end-file
+file p/lib/same.tl
+(module gen)
+(define (two) : i64 2)
+end-file
+cwd {{dir}}/p
+step spelled
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" check gen.tl
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run gen.tl
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run ./gen.tl
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run ../p/gen.tl
+exec sh "{{work}}/want.sh" gen:gen.tl:lib "{{compiler}}" run "{{native-dir}}/p/gen.tl"
+
+# Files without a (module ...) line that share a name in different folders of a
+# package, and one file reached under two spellings, stay apart and together.
+case c447-one-identity-folders
+file src/x/util.tl
+(define (two) : i64 3)
+end-file
+file src/x/mx.tl
+(import util as u)
+(define (get) : i64 (u.two))
+end-file
+file src/x/ty.tl
+(defstruct P (v i64))
+(define (make) : P (P 5))
+(define (read [p : P]) : i64 p.v)
+end-file
+file src/x/user.tl
+(import ty as t)
+(define (made) : t.P (t.make))
+end-file
+file src/y/util.tl
+(define (two) : i64 2)
+end-file
+file src/y/my.tl
+(import util as u)
+(define (get) : i64 (u.two))
+end-file
+file src/main.tl
+(import x.mx as a) (import y.my as b) (import x.user as us) (import x.ty as t)
+(define (main) : i64 (+ (* 10 (b.get)) (a.get) (t.read (us.made))))
+end-file
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+cwd {{dir}}
+step run
+exec sh "{{work}}/want.sh" 28 "{{compiler}}" run
+step check
+exec sh "{{work}}/want.sh" 0 "{{compiler}}" check

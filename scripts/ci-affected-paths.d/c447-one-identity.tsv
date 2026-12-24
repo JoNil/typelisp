@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c447-one-identity.cases	stage2-c447-one-identity	@corpus	Module name of two files cases.

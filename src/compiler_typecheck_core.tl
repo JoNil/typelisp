@@ -149803,7 +149803,7 @@
   (match expected
     [(Some module-id)
       (and
-        (cload.compiler-load-seen-module-contains? seen "" module-id)
+        (sym_i64_env.sym-i64-contains-id seen module-id)
         (match (cload.compiler-load-session-state-surface-summary-find-module
           load-state
           module-id)

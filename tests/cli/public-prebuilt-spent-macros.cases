@@ -115,9 +115,7 @@ run compile "{{dir}}/misuse.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-preb
 exit 1
 same "{{dir}}/prebuilt.txt" "{{stderr}}"
 
-# A hydrated module's own names were checked when its interface was written. A
-# file that joins the module can add a macro that hides one of them. The source
-# stdlib rejects the same files, some at a call the macro breaks first.
+# A file cannot join a stdlib module that the program loads (#12838).
 case prebuilt-joined-module-root
 opt 0 1
 file main.tl
@@ -133,10 +131,15 @@ end-file
 step prebuilt
 run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
 exit 1
-stderr contains `eq` is a macro here and cannot be declared as a function
+stderr contains error[E0305]: compiler-load: 
+stderr contains module 'stdlib.string' two sources
+stderr contains main.tl
 step source
 run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
 exit 1
+stderr contains error[E0305]: compiler-load: 
+stderr contains module 'stdlib.string' two sources
+stderr contains main.tl
 
 case prebuilt-joined-module-import
 opt 0 1
@@ -156,10 +159,15 @@ end-file
 step prebuilt
 run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s"
 exit 1
-stderr contains `concat` is a macro here and cannot be declared as a function
+stderr contains error[E0305]: compiler-load: 
+stderr contains module 'stdlib.string' two sources
+stderr contains dep.tl
 step source
 run compile "{{dir}}/main.tl" --opt-level {{opt}} -o "{{dir}}/out.s" --no-prebuilt-stdlib
 exit 1
+stderr contains error[E0305]: compiler-load: 
+stderr contains module 'stdlib.string' two sources
+stderr contains dep.tl
 
 # Every module sees the prelude's macros, so joining the prelude can hide a
 # name in a module the file never mentions.
