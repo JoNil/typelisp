@@ -1406,8 +1406,10 @@ borrows, as rustc's borrow checker does, whatever the names.
   retired: a borrow of a view is a reborrow of its referent with the
   reference's lifetime, and lowering keeps the view in the referent's storage
   (the checker's answer for the initializer or scrutinee, `lower-view-fact`,
-  whatever its form), never in a frame copy. A copyable region-tagged binder is a copy in
-  its own storage (`tc-selected-canonical-type` drops the tag) and is
+  whatever its form), never in a frame copy. The name of a viewed `Box` or
+  `String`, which is one word, holds the address of that word
+  (`lower-view-word-place`). A copyable region-tagged binder is a copy in its
+  own storage (`tc-selected-canonical-type` drops the tag) and is
   retired like any binder, so a borrow of it cannot be returned. The graph
   tells the two apart by the binder's class (`normalize-view-class?`): a
   view's class reads its move-only target through a loan; a copy's class is
