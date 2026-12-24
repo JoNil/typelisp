@@ -2050,7 +2050,8 @@ reserved ids that nothing defines or reads, and the verifier refuses any other
 shape. `compiler-ir-object-words` is the only reading of an extent: a pass that
 removes or moves an object asks it at the instruction it is about to take
 (`opt-object-start`) instead of trusting a count from an earlier proof. The
-inliner still prices an object by its words (`opt-inline-seq-size`).
+inliner and the limits on the bodies a `.tli` or an archive member may copy
+still price an object by its words (`opt-inline-seq-size`).
 
 Stack coloring keeps physical frame slots separate from the final logical
 variable extent. Wide homes can move IDs above the original plan count, while
