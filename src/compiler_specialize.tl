@@ -1810,6 +1810,7 @@
         (spec_ci.intern-compat-state-str (spec-owner-intern-state owner) region)
         "_"
         (spec-type-key-with-owner owner (& (spec-owner-type-get owner inner))))]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
@@ -2224,6 +2225,7 @@
                 (spec-owner-intern-state owner)
                 region)))
           (spec-structural-key-raw inner-key)))]
+    [(ElemPtr size) (spec-structural-node-with-owner owner -140 size 0)]
     [(Invalidate lifetime inner)
       (let
         [inner-key : SpecStructuralKey

@@ -3664,12 +3664,14 @@
 ;; The single pre-emission whole-program IR sweep over `functions -> blocks ->
 ;; instrs`. Populates `collections`, `runtime-index.defines`/`calls`,
 ;; `copy-counts` (for functions containing a returning call), SPMD presence
-;; flags, and `collections.switch-functions` in one pass.
+;; flags, `collections.switch-functions`, and the function, block and index of
+;; every instruction that names an `ElemPtr` in one pass.
 (define (compiler-backend-preemit-scan-functions!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [runtime-index : (&mut be_state.CompilerBackendRuntimeIndex)]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [copy-counts : (&mut (__tl_dyn-array i64))]) : unit
+  [copy-counts : (&mut (__tl_dyn-array i64))]
+  [elem-ptrs : (&mut compiler_ir_types.CompilerIrIdList)]) : unit
   (let
     [collect-copy-counts? : bool (> (array-length copy-counts) 0)]
     [pending-copy-buckets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -3697,18 +3699,37 @@
                   (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
                     [(Block _ instrs)
                       (for [i (iterator.range 0 instrs.len)]
-                        (compiler-backend-preemit-scan-instr!
-                          collections
-                          (&mut runtime-index.calls)
-                          (compiler_ir_types.compiler-ir-instr-seq-borrow
-                            instrs
-                            i)
-                          (&mut has-returning-call)
-                          (&mut has-switch)
-                          collect-copy-counts?
-                          copy-counts
-                          (&mut pending-copy-buckets)
-                          (&mut pending-copy-len)))]))])
+                        (let
+                          [instr
+                            (compiler_ir_types.compiler-ir-instr-seq-borrow
+                              instrs
+                              i)]
+                          (when
+                            (match instr
+                              [(or (Load _ _ (ElemPtr _))
+                                   (Word _ _ _ (ElemPtr _))
+                                   (StorePtr _ _ (ElemPtr _)))
+                                true]
+                              [_ false])
+                            (compiler_ir_types.compiler-ir-id-list-push
+                              elem-ptrs
+                              f)
+                            (compiler_ir_types.compiler-ir-id-list-push
+                              elem-ptrs
+                              b)
+                            (compiler_ir_types.compiler-ir-id-list-push
+                              elem-ptrs
+                              i))
+                          (compiler-backend-preemit-scan-instr!
+                            collections
+                            (&mut runtime-index.calls)
+                            instr
+                            (&mut has-returning-call)
+                            (&mut has-switch)
+                            collect-copy-counts?
+                            copy-counts
+                            (&mut pending-copy-buckets)
+                            (&mut pending-copy-len))))]))])
             (when
               (and has-returning-call (> pending-copy-len 0))
               (for [k (iterator.range 0 pending-copy-len)]

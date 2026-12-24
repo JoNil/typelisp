@@ -89,7 +89,8 @@
   (MutPtr (Box TliType))
   (Slice (Box TliType))
   (CFunc (Box TliType) i64)
-  (Invalidate String (Box TliType)))
+  (Invalidate String (Box TliType))
+  (ElemPtr i64))
 
 (defenum TliCleanup
   (No)
@@ -191,6 +192,7 @@
       (TliType.Ref (string.copy l) (box (tli-clone-type (& (deref inner)))))]
     [(TliType.MutRef l inner)
       (TliType.MutRef (string.copy l) (box (tli-clone-type (& (deref inner)))))]
+    [(TliType.ElemPtr size) (TliType.ElemPtr size)]
     [(TliType.Invalidate l inner)
       (TliType.Invalidate
         (string.copy l)

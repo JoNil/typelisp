@@ -1674,7 +1674,8 @@
             (r 34 "MutPtr" tli.TliType.MutPtr box)
             (r 35 "Slice" tli.TliType.Slice box)
             (r 36 "CFunc" tli.TliType.CFunc box tag3)
-            (r 37 "Invalidate" tli.TliType.Invalidate name box))]
+            (r 37 "Invalidate" tli.TliType.Invalidate name box)
+            (r 38 "ElemPtr" tli.TliType.ElemPtr u64))]
         [is-instr?
           `(rows
             (r 0 "Mov" tli.TliCompactInstr.Mov u32 val ty)
@@ -1955,6 +1956,8 @@
       (cond
         [is-type?
           `(begin
+            (define tli-last-type-tag : i64
+              ,last-tag)
             (define (tli-write-type!
               [ctx : (&mut ctx TliWriteContext)]
               [ty : (& ty tli.TliType)]) : unit
@@ -1975,7 +1978,10 @@
                     "TLI expression type requires a comptime declaration"))
                 (when
                   (and
-                    (or (= tag 19) (and (>= tag 21) (<= tag 26)) (>= tag 33))
+                    (or
+                      (= tag 19)
+                      (and (>= tag 21) (<= tag 26))
+                      (and (>= tag 33) (<= tag 37)))
                     (not
                       (tli-reserve!
                         rd
@@ -2061,7 +2067,7 @@
     (begin
       (tli-fail! rd tli-error-limit "TLI type nesting limit exceeded")
       15)
-    (tli-read-tag! rd 37)))
+    (tli-read-tag! rd tli-last-type-tag)))
 
 (define (tli-pool-offset-at [pool : (& pool TliPool)] [id : i64]) : i64
   (let

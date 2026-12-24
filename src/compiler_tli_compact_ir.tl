@@ -147,6 +147,7 @@
         (tli.TliType.MutRef
           (string.copy (ast.ast-nominal-name-id-display life))
           (box (tli-compact-type-from-ast pools interns (& it)))))]
+    [(ast.AstType.ElemPtr size) (tli.TliType.ElemPtr size)]
     [(ast.AstType.Invalidate life inner-id)
       (let
         [it : ast.AstType (ast.ast-node-pool-context-type-get pools inner-id)]
@@ -305,6 +306,7 @@
       (ast.AstType.MutRef
         (intern.intern (string.copy life))
         (tli-compact-type-id-to-ast pools (& (deref inner))))]
+    [(tli.TliType.ElemPtr size) (ast.AstType.ElemPtr size)]
     [(tli.TliType.Invalidate life inner)
       (ast.ast-ty-invalidate-id
         (intern.intern (string.copy life))

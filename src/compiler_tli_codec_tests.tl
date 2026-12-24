@@ -66,7 +66,8 @@
           (__tl_make-array tli.TliType 0)
           (box (tli.TliType.Unit))))
       3)
-    (tli.TliType.Invalidate "s" (box (tli.TliType.U8)))))
+    (tli.TliType.Invalidate "s" (box (tli.TliType.U8)))
+    (tli.TliType.ElemPtr 24)))
 
 (define (tli-test-slot [reversed? : bool] [count : i64] [index : i64]) : i64
   (if reversed?
@@ -997,7 +998,7 @@
   (let
     [bytes : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [start : i64 (tli-test-record (& bytes))]
-    (set! (array-ref bytes (+ start 108)) (cast 38 : u8))
+    (set! (array-ref bytes (+ start 108)) (cast 39 : u8))
     (tli-test-refresh-content! (&mut bytes))
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.DigestMismatch))
     (tli-test-refresh-module! (&mut bytes) 0)
@@ -1786,6 +1787,33 @@
       (tli.TliCompactInstr.Mov 2 value (tli.TliType.U64)))
     (codec.tli-encode-bundle (& bundle))))
 
+;; ElemPtr has the last type tag, and one past it is refused. Hydration drops a body
+;; that does not decode, so a last tag the reader refuses costs every inline of a
+;; body that reads a safe array, and nothing else shows it.
+(test
+  tli-compact-ir-type-tag-past-the-last
+  (let
+    [other (tli-test-instr-bundle-bytes (Load 2 (Var 0) (ElemPtr 8)))]
+    [bytes (tli-test-instr-bundle-bytes (Load 2 (Var 0) (ElemPtr 24)))]
+    ;; The size's low byte follows the tag.
+    [at (- (tli-test-tag-at (& bytes) (& other)) 1)]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 38 "the last tag")
+    (test.assert-true
+      (match (&
+        (array-ref
+          (array-ref (array-ref decoded.compact-bodies 0).body.ir-body.blocks 0).instrs
+          0))
+        [(tli.TliCompactInstr.Load 2 (Var 0) (ElemPtr 24)) true]
+        [_ false])
+      "a load of an array's data pointer reads back")
+    (set! (array-ref bytes at) (cast 39 : u8))
+    (tli-test-body-tag-refused!
+      (& bytes)
+      summary.inline-ir-offset
+      summary.inline-ir-len)))
+
 ;; 10 is the last operand tag. 11 is a global's static data, which no instruction
 ;; names.
 (test
@@ -2211,7 +2239,7 @@
     (tli-test-skim-rejects!
       (& bytes)
       (+ params 4 4)
-      38
+      39
       (tli.TliDecodeError.UnknownTag))
     (tli-test-skim-rejects!
       (& bytes)

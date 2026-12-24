@@ -2288,9 +2288,10 @@
             inner)]
         (compiler-backend-type-size type-segment-bases (& inner-ty)))]
     [(String) 16]
-    [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Tuple _) (Array _ _)
-         (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _) (EnumArgs _ _)
-         (Struct _) (StructArgs _ _) (Str) (Bytes) (Var _) (VarArgs _ _))
+    [(or (ElemPtr _) (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Tuple _)
+         (Array _ _) (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _)
+         (EnumArgs _ _) (Struct _) (StructArgs _ _) (Str) (Bytes) (Var _)
+         (VarArgs _ _))
       8]))
 
 (define (compiler-backend-intlike-scalar-type?

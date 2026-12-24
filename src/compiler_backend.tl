@@ -26346,7 +26346,7 @@ tl_shared_object_init:
                 (be_data.compiler-backend-preemit-plan-and-collections
                   backend-state
                   (& globals)
-                  (& functions)
+                  (&mut functions)
                   (& externs))]
               [plan : be_state.CompilerBackendRuntimePlan preemit.plan]
               [runtime-index : be_state.CompilerBackendRuntimeIndex

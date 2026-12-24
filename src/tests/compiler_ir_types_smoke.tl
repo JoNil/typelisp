@@ -6424,6 +6424,10 @@
     [(ast.AstType.Invalidate a1 b1)
       (match b
         [(ast.AstType.Invalidate a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.ElemPtr x)
+      (match b
+        [(ast.AstType.ElemPtr y) (= x y)]
         [_ false])]))
 
 (define (compiler-ir-smoke-ir-type-check
@@ -6526,6 +6530,7 @@
         (ast.AstType.CFunc 18 (ast.AstCFunctionMode.NonNull))
         false)
       (compiler-ir-smoke-ir-type-check (ast.AstType.Invalidate 19 20) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.ElemPtr 24) false)
       (match (& cloned-func)
         [(Cast 7 _ from-ty to-ty)
           (and

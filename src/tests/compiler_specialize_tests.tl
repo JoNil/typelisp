@@ -241,7 +241,8 @@
         "varargs_"
         (spec_ci.intern-str name)
         "_"
-        (spec-lifetime-list-key (& (ast.ty-node-lifetimes lifetimes))))]))
+        (spec-lifetime-list-key (& (ast.ty-node-lifetimes lifetimes))))]
+    [(ElemPtr size) (str_cat.str-cat "elemptr_" (spec.spec-int-key size))]))
 
 (define (spec-value-key [value : (& ctfe.CompilerCtfeValue)]) : String
   (match value

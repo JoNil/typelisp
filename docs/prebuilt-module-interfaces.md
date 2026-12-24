@@ -435,8 +435,9 @@ the same meanings: a child `AstType` id becomes a nested `TliType`, a
 | 35 | `Slice` | `t elem` |
 | 36 | `CFunc` | `t signature, u8 mode` (0 `Nullable`, 1 `NonNull`, 2 `UnsafeNullable`, 3 `UnsafeNonNull`) |
 | 37 | `Invalidate` | `s:lifetime, t inner` |
+| 38 | `ElemPtr` | `u64 size`: the element's bytes. Only in a compact body's `Load`, `Word` or `StorePtr` |
 
-Tag values are frozen: a new `AstType` variant appends tag 38 and bumps
+Tag values are frozen: a new `AstType` variant appends tag 39 and bumps
 `schema_version`. `Expr` and `ExprList` appear only under a `COMPTIME_ONLY`
 declaration or macro parameter type; nesting depth is the checked recursion
 bound (`<= 64`), so no hostile file can exhaust the stack.

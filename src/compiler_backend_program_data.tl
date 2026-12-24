@@ -94,7 +94,8 @@
       (&mut collections)
       (&mut runtime-index)
       functions
-      (&mut empty-copy-counts))
+      (&mut empty-copy-counts)
+      (&mut (compiler_ir_types.compiler-ir-id-list-new)))
     collections))
 
 ;; Reverse-byte descending order places every terminated suffix after an
@@ -2523,15 +2524,58 @@
         needs-arena-debug
         needs-startup-profile))))
 
+;; Spell the `ElemPtr` of every instruction in `sites` `U64`. `sites` holds
+;; function, block and instruction index of each, in program order.
+(define (compiler-backend-erase-elem-ptrs!
+  [functions : (&mut compiler_ir_types.CompilerIrFunctionSeq)]
+  [sites : (& compiler_ir_types.CompilerIrIdList)]) : unit
+  (let
+    [at : i64 0]
+    (while (< at sites.len)
+      (let
+        [f : i64 (array-ref sites.slots at)]
+        (match (compiler_ir_types.compiler-ir-function-seq-take! functions f)
+          [(Function name params ret vars blocks function-abi cold?)
+            (let
+              [seq (compiler_ir_types.compiler-ir-block-list-seq blocks)]
+              (while (and (< at sites.len) (= (array-ref sites.slots at) f))
+                (let
+                  [b : i64 (array-ref sites.slots (+ at 1))]
+                  (match (compiler_ir_types.compiler-ir-block-seq-take!
+                    (&mut seq)
+                    b)
+                    [(Block label instrs)
+                      (while (and
+                        (< at sites.len)
+                        (= (array-ref sites.slots at) f)
+                        (= (array-ref sites.slots (+ at 1)) b))
+                        (let
+                          [i : i64 (array-ref sites.slots (+ at 2))]
+                          [named : compiler_ir_types.CompilerIrInstr
+                            (compiler_ir_types.compiler-ir-instr-seq-take!
+                              (&mut instrs)
+                              i)]
+                          (compiler_ir_types.compiler-ir-instr-seq-set!
+                            (&mut instrs)
+                            i
+                            (compiler_ir_types.compiler-ir-instr-erase-elem-ptr
+                              named)))
+                        (+= at 3))
+                      (set! (array-ref seq.slots b) (Block label instrs))])))
+              (set!
+                (array-ref functions.slots f)
+                (Function name params ret vars (Array seq) function-abi cold?)))])))))
+
 ;; Single fused pre-emission whole-program IR sweep. Collects runtime-index
 ;; (defines + calls), program collections (literals, symbol refs, SIMD/float
 ;; flags, non-frozen globals, SPMD presence, switch-bearing functions), and
 ;; `copy-thunk-size-counts` in one pass over `functions -> blocks -> instrs`,
-;; then publishes frozen globals and derives the runtime plan.
+;; then publishes frozen globals and derives the runtime plan. The sweep also
+;; finds every `ElemPtr`, which becomes `U64` here: no later reader sees one.
 (define (compiler-backend-preemit-plan-and-collections
   [backend-state : be_state.CompilerBackendState]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [functions : (&mut compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : CompilerBackendPreemitPlan
   (let
     [collections : be_state.CompilerBackendProgramCollections
@@ -2546,12 +2590,16 @@
     [copy-counts : (__tl_dyn-array i64)
       (unsafe
         (deref data).copy-thunk-size-counts)]
+    [elem-ptrs : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
     (compiler-backend-collect-global-collections! (&mut collections) globals)
     (be_facts.compiler-backend-preemit-scan-functions!
       (&mut collections)
       (&mut runtime-index)
       functions
-      (&mut copy-counts))
+      (&mut copy-counts)
+      (&mut elem-ptrs))
+    (compiler-backend-erase-elem-ptrs! functions (& elem-ptrs))
     ;; W3(c): the fused sweep above is the whole-program cell-writer scan.
     ;; Publishing here -- before any function is planned -- is what makes a
     ;; frozen global's read rematerialisable in the allocator.
@@ -2588,7 +2636,8 @@
       (&mut collections)
       (&mut runtime-index)
       (& functions)
-      (&mut empty-copy-counts))
+      (&mut empty-copy-counts)
+      (&mut (compiler_ir_types.compiler-ir-id-list-new)))
     (let
       [final-index : be_state.CompilerBackendRuntimeIndex
         (compiler-backend-runtime-index-arena-debug-call-links

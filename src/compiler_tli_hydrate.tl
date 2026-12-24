@@ -401,6 +401,7 @@
       (ast.AstType.MutRef
         (tli-hydrate-name life)
         (tli-hydrate-type-id (& (deref inner))))]
+    [(ElemPtr size) (ast.AstType.ElemPtr size)]
     [(Invalidate life inner)
       (ast.ast-ty-invalidate-id
         (tli-hydrate-name life)

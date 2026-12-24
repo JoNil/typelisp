@@ -43045,6 +43045,7 @@
         " "
         (tc-type-render (ast.ty-node-get inner))
         ")")]
+    [(ElemPtr size) (str_cat.str-cat "(ElemPtr " (string.int->string size) ")")]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "(:invalidate "
@@ -59423,9 +59424,9 @@
   (let
     [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
     (match (& resolved)
-      [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)
-           (Char) (Unit) (Never) (Func _ _) (CFunc _ _) (Ptr _) (MutPtr _)
-           (Ref _ _))
+      [(or (ElemPtr _) (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32)
+           (Bool) (Char) (Unit) (Never) (Func _ _) (CFunc _ _) (Ptr _)
+           (MutPtr _) (Ref _ _))
         (Copyable)]
       ;; Ordinary declarations (SPEC 3.7.1.2), move-only like the other syntax
       ;; types: an `Expr` holds strings and boxed nodes.
@@ -87449,7 +87450,8 @@
   [ty : (& ty ast.AstType)]
   [stack : (& stack TcStringList)]) : ResultTcLayoutInfo
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
-    [(or (I64) (U64) (F64)) (Ok (tc-inline-aggregate-layout-info 8 8))]
+    [(or (ElemPtr _) (I64) (U64) (F64))
+      (Ok (tc-inline-aggregate-layout-info 8 8))]
     [(or (I32) (U32) (F32)) (Ok (tc-inline-aggregate-layout-info 4 4))]
     [(or (I16) (U16)) (Ok (tc-inline-aggregate-layout-info 2 2))]
     [(or (I8) (U8) (Bool) (Char)) (Ok (tc-inline-aggregate-layout-info 1 1))]
@@ -98094,9 +98096,9 @@
             name
             (& (ast.ty-node-lifetimes lifetimes))
             stack))]
-      [(or (Func _ _) (CFunc _ _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)
-           (Invalidate _ _) (Expr) (ExprList) (String) (Str) (Bytes)
-           (DynArray _) (Slice _) (Box _) (Var _) (VarArgs _ _))
+      [(or (ElemPtr _) (Func _ _) (CFunc _ _) (Ptr _) (MutPtr _) (Ref _ _)
+           (MutRef _ _) (Invalidate _ _) (Expr) (ExprList) (String) (Str)
+           (Bytes) (DynArray _) (Slice _) (Box _) (Var _) (VarArgs _ _))
         false])))
 
 ;; Pure scalar/aggregate data containing no functions, pointers, references,
@@ -125772,6 +125774,8 @@
       (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "unit") span))]
     [(Never)
       (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "never") span))]
+    [(ElemPtr _)
+      (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "u64") span))]
     [(Expr)
       (Ok (macro-spanned-symbol-id cbi.compiler-builtin-id-fix-Expr span))]
     [(ExprList)

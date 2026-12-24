@@ -311,6 +311,7 @@
         " "
         (doc-ast-type-id-source ctx elem)
         ")")]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime elem)
       (str_cat.str-cat
         "(:invalidate "

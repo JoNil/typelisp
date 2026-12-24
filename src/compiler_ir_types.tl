@@ -1423,7 +1423,11 @@
 (define (ir-type-pack [ty : ast.AstType]) : CompilerIrType
   (ir-type-pack-ref (& ty)))
 
-(define (ir-type-pack-primitive-ref [ty : (& ast.AstType)]) : CompilerIrType
+;; The `AstType` tag of `ty`, U64's for an `ElemPtr`, which means the same: the
+;; primitives are 0 to 18, the eight integers first. A pass that asks for `U64` on
+;; a load, word or store asks here or in a predicate below: a match that lists
+;; `U64` alone silently stops seeing array data pointers.
+(define (ir-type-ref-tag [ty : (& ast.AstType)]) : u64
   (let
     [tag : u64
       (unsafe
@@ -1431,10 +1435,47 @@
           (int->ptr
             (ptr-read (ptr-cast (ptr-addr-of ty) : (Ptr u64)))
             : (Ptr u64))))]
+    (if (= tag 38)
+      4
+      tag)))
+
+(define (ir-type-ref-integer? [ty : (& ast.AstType)]) : bool
+  (<= (ir-type-ref-tag ty) 7))
+
+(define (ir-type-ref-int64? [ty : (& ast.AstType)]) : bool
+  (= (bit-and (ir-type-ref-tag ty) (bit-not (cast 4 : u64))) 0))
+
+(define (ir-type-ref-u64? [ty : (& ast.AstType)]) : bool
+  (= (ir-type-ref-tag ty) 4))
+
+;; U64 to U8 are 4 to 7.
+(define (ir-type-ref-unsigned? [ty : (& ast.AstType)]) : bool
+  (= (shr (ir-type-ref-tag ty) 2) 1))
+
+;; The bits of an integer or a `Char`, else 0. I64 to I8 are 0 to 3, `Char` is 11.
+(define (ir-type-ref-int-width [ty : (& ast.AstType)]) : i64
+  (let
+    [tag : u64 (ir-type-ref-tag ty)]
+    (cond
+      [(<= tag 7) (cast (shr (cast 64 : u64) (bit-and tag 3)) : i64)]
+      [(= tag 11) 8]
+      [else 0])))
+
+(define (ir-type-pack-primitive-ref [ty : (& ast.AstType)]) : CompilerIrType
+  (let
+    [tag : u64 (ir-type-ref-tag ty)]
     (CompilerIrType
       (if (<= tag 18)
         (bit-or 1 (shl tag 1))
         39))))
+
+;; `ty` with an `ElemPtr` spelled `U64`: the type of a `mov` or `phi` that takes the
+;; place of a load or word. Copy propagation still leads a use to the read that
+;; carries the `ElemPtr`.
+(define (ir-type-erase-elem-ptr [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(ElemPtr _) (U64)]
+    [_ ty]))
 
 (define (ir-type-unpack [ty : CompilerIrType]) : ast.AstType
   (let
@@ -7191,6 +7232,24 @@
   [instr : CompilerIrInstr]) : unit
   (set! (array-ref instrs.slots index) instr))
 
+;; Does `instr` name the type of a safe array's data pointer? These three are the
+;; only instructions that may (`opt-verify-elem-ptrs`).
+(define (compiler-ir-instr-elem-ptr? [instr : (& CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Load _ _ ty) (Word _ _ _ ty) (StorePtr _ _ ty))
+      (match ty
+        [(ElemPtr _) true]
+        [_ false])]
+    [_ false]))
+
+;; `instr` with that type spelled `U64`, for the backend.
+(define (compiler-ir-instr-erase-elem-ptr [instr : CompilerIrInstr]) : CompilerIrInstr
+  (match instr
+    [(Load dst src _) (Load dst src (U64))]
+    [(StorePtr ptr value _) (StorePtr ptr value (U64))]
+    [(Word dst group index _) (Word dst group index (U64))]
+    [_ instr]))
+
 (define (compiler-ir-block [label : i64] [instrs : CompilerIrInstrSeq]) : CompilerIrBlock
   (Block label instrs))
 
@@ -9262,6 +9321,7 @@
           type-segment-bases
           (& (ast.ast-type-segment-bases-get type-segment-bases inner)))
         ")")]
+    [(ElemPtr size) (str_cat.str-cat "(ElemPtr " (string.int->string size) ")")]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "(Invalidate "
@@ -12632,6 +12692,7 @@
           type-segment-bases
           (& (ast.ast-type-segment-bases-get type-segment-bases inner)))
         ")")]
+    [(ElemPtr size) (str_cat.str-cat "(ElemPtr " (string.int->string size) ")")]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "(:invalidate "

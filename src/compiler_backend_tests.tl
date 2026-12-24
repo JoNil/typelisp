@@ -51393,15 +51393,15 @@ entry:
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     (backend.compiler-backend-copy-thunks-reset! state)
-    (match (& program)
+    (match program
       [(Program globals functions externs _)
         (let
           [preemit : be_data.CompilerBackendPreemitPlan
             (be_data.compiler-backend-preemit-plan-and-collections
               state
-              globals
-              functions
-              externs)]
+              (& globals)
+              (&mut functions)
+              (& externs))]
           (test.assert-i64-eq
             (be_scalar.compiler-backend-copy-thunk-size-count state 64)
             1
@@ -51484,6 +51484,67 @@ entry:
               "no same-program private helper has that name")]
           [(Ok _) false])
         "fused pre-emission scan still diagnoses malformed SpmdCall when there are 0 SpmdPrivate functions"))))
+
+;; The optimizer's `ElemPtr` ends where the backend begins, whatever level ran.
+(test
+  backend-erases-elem-ptrs
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "function @plain() -> i64 vars 1 {
+entry:
+  %0 = mov 7 : i64
+  return %0
+}
+function @named(a=%0:(& a (__tl_dyn-array i64)), s=%1:(& a (Slice i64)), c=%2:bool) -> i64 vars 9 {
+entry:
+  %3 = load %0 : (ElemPtr 8)
+  branch %2, left, right
+left:
+  %4 = word %1, 0 : (ElemPtr 8)
+  jump join
+right:
+  store_ptr %0, %3 : (ElemPtr 8)
+  jump join
+join:
+  %6 = phi [%4, left], [%3, right] : u64
+  %7 = gep %6, 1 : i64
+  %8 = load %7 : i64
+  return %8
+}")]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (backend.compiler-backend-copy-thunks-reset! state)
+    (match program
+      [(Program globals functions externs _)
+        (be_data.compiler-backend-preemit-plan-and-collections
+          state
+          (& globals)
+          (&mut functions)
+          (& externs))
+        (let
+          [left : i64 0]
+          [words : i64 0]
+          (for [f (iterator.range 0 functions.len)]
+            (match (ir.compiler-ir-function-seq-borrow (& functions) f)
+              [(Function _ _ _ _ (Array seq) _ _)
+                (for [b (iterator.range 0 seq.len)]
+                  (match (ir.compiler-ir-block-seq-borrow seq b)
+                    [(Block _ instrs)
+                      (for [i (iterator.range 0 instrs.len)]
+                        (let
+                          [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                          (when
+                            (ir.compiler-ir-instr-elem-ptr? instr)
+                            (+= left 1))
+                          (match instr
+                            [(or (Load _ _ (U64)) (Word _ _ 0 (U64))
+                                 (StorePtr _ _ (U64)))
+                              (+= words 1)]
+                            [_ unit])))]))]))
+          (test.assert-i64-eq left 0 "no instruction names an ElemPtr")
+          (test.assert-i64-eq words 3 "each of the three is a u64 word now"))])))
 
 (test
   backend-normalized-narrow-ext-elision
