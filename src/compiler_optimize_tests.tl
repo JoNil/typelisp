@@ -114598,3 +114598,76 @@ entry:
         (& report)
         "lowering delivered function `narrow` invalid: block entry instruction 0: optimizer verify: operand %1 is defined as 1 x i8 but read as 1 x i64")
       report)))
+
+;; Loads LICM leaves in a loop that reads the length of the array `%1` and stores
+;; an i64 through `%9`, which `buffer` defines from arrays of two element types.
+(define (opt-licm-element-loop-loads [buffer : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @licm_elem(q=%0:(&mut q (__tl_dyn-array (__tl_dyn-array i64))), a=%1:(&mut a (__tl_dyn-array i64)), n=%2:i64, p=%3:(&mut p (__tl_dyn-array (MutPtr i64))), c=%4:bool) -> i64 vars 24 {
+             entry:
+               %5 = mov 0 : i64
+               %6 = load %0 : (MutPtr i64)
+               %7 = load %3 : (MutPtr i64)
+               branch %4, left, right
+             left:
+               jump pre
+             right:
+               jump pre
+             pre:
+               "
+          buffer
+          "
+               %12 = gep %1, 8 : u8
+               jump loop
+             loop:
+               %10 = phi [%5, pre], [%15, loop] : i64
+               %11 = phi [%5, pre], [%14, loop] : i64
+               %13 = load %12 : i64
+               %14 = add %11, %13 : i64
+               store_ptr %9, %10 : i64
+               %15 = add %10, 1 : i64
+               %16 = lt %15, %2 : i64
+               branch %16, loop, exit
+             exit:
+               return %14
+           }"))]
+    [next
+      (opt-licm-function (ast.ast-node-pool-reader-type-segment-bases) (& func))]
+    [blocks (opt.opt-function-blocks next)]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view blocks)
+      (ir.compiler-ir-label "loop"))))
+
+;; #12914: a store in a buffer whose elements hold arrays can change a length.
+(test
+  opt-licm-element-store-may-write-an-array-header
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads "%9 = gep %6, 1 : i64")
+    1
+    "the elements are arrays, so the length is read on every trip")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "%17 = mov %6 : (MutPtr u8)
+       %9 = gep %17, 8 : u8")
+    1
+    "a cast of the pointer does not change what the buffer holds")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "%17 = phi [%6, left], [%7, right] : (MutPtr i64)
+       %9 = gep %17, 1 : i64")
+    1
+    "a pointer into one of two buffers may lead to either")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads "%9 = gep %7, 1 : i64")
+    0
+    "elements without arrays let the length load leave the loop")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "%17 = gep %3, 0 : u8
+       %18 = load %17 : (MutPtr i64)
+       %9 = gep %18, 1 : i64")
+    0
+    "also when the pointer is read through the address of its word"))
