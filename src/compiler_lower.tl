@@ -7700,6 +7700,46 @@
   [entry-path : (& str)]
   [names : LowerNameEnv]
   [path-aware : bool]) : LowerNameEnv
+  (lower-name-env-from-import-aliases
+    lower-state
+    decls
+    paths
+    decls
+    entry-path
+    (lower-name-env-add-decls
+      lower-state
+      decls
+      paths
+      entry-path
+      names
+      path-aware
+      false)
+    cbi.compiler-builtin-id-fix-empty
+    path-aware))
+
+;; Is DECL a template instance that a path owns because its source file, a
+;; package's entry, has no module line? The call spells its bare name, so only
+;; a binding leads to its symbol. A named module's instance needs none.
+(define (lower-decl-path-owned-instance?
+  [decl : (& ast.AstDecl)]
+  [module-id : i64]
+  [owner-id : i64]) : bool
+  (and
+    (csym.compiler-symbol-root-module-id? module-id)
+    (not (csym.compiler-symbol-root-module-id? owner-id))
+    (match decl
+      [(DefFn _ name _ _ _ _) (spec.spec-specialization-instance-id? name)]
+      [_ false])))
+
+;; With INSTANCES?, only the path-owned instances that specialization added.
+(define (lower-name-env-add-decls
+  [lower-state : CompilerLowerState]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [entry-path : (& str)]
+  [names : LowerNameEnv]
+  [path-aware : bool]
+  [instances? : bool]) : LowerNameEnv
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
     [cur-names : LowerNameEnv names]
@@ -7707,11 +7747,11 @@
     (for [index (iterator.range 0 count)]
       (let
         [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        [decl-path : String (lower-decl-path-at (& paths) index entry-path)]
+        [decl-path : String (lower-decl-path-at paths index entry-path)]
         [logical-module-id : i64
           (lower-decl-owner-module-id
             lower-state
-            (& paths)
+            paths
             index
             entry-path
             (& decl-path)
@@ -7722,11 +7762,16 @@
             ;; Standalone sources keep unprefixed function names, but their
             ;; root externs need the same bindings before imports are added.
             (unless
-              (or
-                path-aware
-                (and
-                  (csym.compiler-symbol-root-module-id? logical-module-id)
-                  (lower-decl-extern-only? decl)))
+              (if instances?
+                (lower-decl-path-owned-instance?
+                  decl
+                  cur-module-id
+                  logical-module-id)
+                (or
+                  path-aware
+                  (and
+                    (csym.compiler-symbol-root-module-id? logical-module-id)
+                    (lower-decl-extern-only? decl))))
               (continue))
             (let
               [owner-names : LowerNameEnv
@@ -7735,7 +7780,7 @@
                   cur-names
                   entry-path
                   decl-path
-                  (ast.ast-decl-path-list-provenance-id (& paths) index -1)
+                  (ast.ast-decl-path-list-provenance-id paths index -1)
                   (lower-decl-owner-module-name
                     lower-state
                     cur-module-id
@@ -7752,15 +7797,7 @@
                     owner-names
                     decl)
                   owner-names)))])))
-    (lower-name-env-from-import-aliases
-      lower-state
-      decls
-      paths
-      decls
-      entry-path
-      cur-names
-      cbi.compiler-builtin-id-fix-empty
-      path-aware)))
+    cur-names))
 
 (define (lower-alias-logical-name-id
   [lower-state : CompilerLowerState]
@@ -18269,18 +18306,16 @@
     [(<= size 8) 1]
     [else (/ (+ size 7) 8)]))
 
+;; One var per word and one `Alloc`, of the last: `compiler-ir-object-words`.
 (define (lower-reserve-inline-slot-vars
   [state : LowerState]
   [slots : i64]
   [ty : (& ast.AstType)]) : LowerInlineStorage
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
-      (let
-        [next-state : LowerState
-          (lower-state-emit allocated (Alloc var-id (deref ty)))]
-        (if (<= slots 1)
-          (Storage next-state var-id)
-          (lower-reserve-inline-slot-vars next-state (- slots 1) ty)))]))
+      (if (<= slots 1)
+        (Storage (lower-state-emit allocated (Alloc var-id (deref ty))) var-id)
+        (lower-reserve-inline-slot-vars allocated (- slots 1) ty))]))
 
 (define (lower-reserve-inline-words
   [state : LowerState]
@@ -18299,7 +18334,7 @@
             (deref ty))])]))
 
 ;; The native frame rounds up to 16 bytes in signed i64 arithmetic. Check
-;; the object's necessary minimum before emitting an Alloc for each word.
+;; the object's necessary minimum before reserving a var for each word.
 (define (lower-reserve-inline-storage
   [state : LowerState]
   [size : i64]
@@ -50353,6 +50388,33 @@
         (lower-spmd-block pools (& (array loop-id))))]
     (ast.ast-expr-let-with-pools pools bindings body-id)))
 
+;; Bindings of a counted fold: `start`, `end` and `init`, each evaluated once in
+;; source order (SPEC 5.15) in the enclosing scope. The index comes last, so one
+;; spelled like an outer local cannot capture them.
+(define (lower-spmd-fold-bindings
+  [state : LowerState]
+  [pools : ast.AstNodePoolContext]
+  [index-id : i64]
+  [start-id : i64]
+  [end-name-id : i64]
+  [end-id : i64]
+  [acc-name-id : i64]
+  [acc-ty : ast.AstType]
+  [init-id : i64]) : ast.AstLetBindingList
+  (let
+    [start-name-id : i64
+      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-start-id state))]
+    (lower-spmd-bindings
+      (&
+        (array
+          (ast.ast-let-binding-id start-name-id (Some (I64)) start-id)
+          (ast.ast-let-binding-id end-name-id (Some (I64)) end-id)
+          (ast.ast-let-binding-id acc-name-id (Some acc-ty) init-id)
+          (ast.ast-let-binding-id
+            index-id
+            (Some (I64))
+            (lower-spmd-var-expr pools start-name-id)))))))
+
 ;; Scalar `spmd-reduce` loop scaffold: desugar to an accumulator loop and
 ;; reuse the let/while/set lowering. With `LowerMaybeReduceSplit.Split`, hoist
 ;; the uniform addend `U` and add `(* (- i start') u')` once after the loop.
@@ -50362,7 +50424,6 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [index-id : i64]
-  [index-ty : ast.AstType]
   [start-id : i64]
   [end-id : i64]
   [init-id : i64]
@@ -50385,63 +50446,48 @@
       (lower-spmd-block
         pools
         (& (array acc-update (lower-spmd-inc-index-expr pools index-id))))]
-    [root-id : i64
+    [bindings : ast.AstLetBindingList
+      (lower-spmd-fold-bindings
+        state
+        pools
+        index-id
+        start-id
+        end-name-id
+        end-id
+        acc-name-id
+        acc-ty
+        init-id)]
+    [result-id : i64
       (match split
         [(Split _ u-id)
-          (lower-spmd-counted-loop-ast
+          (ast.ast-let-binding-list-push
+            (&mut bindings)
+            (ast.ast-let-binding-id
+              uniform-name-id
+              (No)
+              (lower-spmd-var-expr pools u-id)))
+          (ast.ast-expr-binary-with-pools
             pools
-            index-id
-            end-name-id
-            loop-body-id
-            (lower-spmd-bindings
-              (&
-                (array
-                  (ast.ast-let-binding-id acc-name-id (Some acc-ty) init-id)
-                  (ast.ast-let-binding-id
-                    end-name-id
-                    (Some (deref (& index-ty)))
-                    end-id)
-                  (ast.ast-let-binding-id
-                    start-name-id
-                    (Some (deref (& index-ty)))
-                    start-id)
-                  (ast.ast-let-binding-id
-                    index-id
-                    (Some index-ty)
-                    (lower-spmd-var-expr pools start-name-id))
-                  (ast.ast-let-binding-id
-                    uniform-name-id
-                    (No)
-                    (lower-spmd-var-expr pools u-id)))))
+            (Add)
+            (lower-spmd-var-expr pools acc-name-id)
             (ast.ast-expr-binary-with-pools
               pools
-              (Add)
-              (lower-spmd-var-expr pools acc-name-id)
+              (Mul)
               (ast.ast-expr-binary-with-pools
                 pools
-                (Mul)
-                (ast.ast-expr-binary-with-pools
-                  pools
-                  (Sub)
-                  (lower-spmd-var-expr pools index-id)
-                  (lower-spmd-var-expr pools start-name-id))
-                (lower-spmd-var-expr pools uniform-name-id))))]
-        [_
-          (lower-spmd-counted-loop-ast
-            pools
-            index-id
-            end-name-id
-            loop-body-id
-            (lower-spmd-bindings
-              (&
-                (array
-                  (ast.ast-let-binding-id acc-name-id (Some acc-ty) init-id)
-                  (ast.ast-let-binding-id
-                    end-name-id
-                    (Some (deref (& index-ty)))
-                    end-id)
-                  (ast.ast-let-binding-id index-id (Some index-ty) start-id))))
-            (lower-spmd-var-expr pools acc-name-id))])]
+                (Sub)
+                (lower-spmd-var-expr pools index-id)
+                (lower-spmd-var-expr pools start-name-id))
+              (lower-spmd-var-expr pools uniform-name-id)))]
+        [_ (lower-spmd-var-expr pools acc-name-id)])]
+    [root-id : i64
+      (lower-spmd-counted-loop-ast
+        pools
+        index-id
+        end-name-id
+        loop-body-id
+        bindings
+        result-id)]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
 ;; Scalar lowering for all reduction ops: `sum` (wrapping `+`, also f64
@@ -50609,9 +50655,9 @@
                       (LowerSpmdScope ctx env type-env)
                       state
                       (& acc-ty)
-                      init-id
+                      start-id
                       end-id
-                      start-id))]
+                      init-id))]
                 [acc (lower-spmd-hold-value range.state range.init (& acc-ty))]
                 [acc-id
                   (cis.intern-lower-private-identity-raw
@@ -50648,7 +50694,6 @@
             env
             type-env
             index-id
-            index-ty
             start-id
             end-id
             init-id
@@ -50663,7 +50708,6 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [index-id : i64]
-  [index-ty : ast.AstType]
   [start-id : i64]
   [end-id : i64]
   [prefix-id : i64]
@@ -50704,15 +50748,16 @@
         index-id
         end-name-id
         loop-body-id
-        (lower-spmd-bindings
-          (&
-            (array
-              (ast.ast-let-binding-id acc-name-id (Some prefix-ty) init-id)
-              (ast.ast-let-binding-id
-                end-name-id
-                (Some (deref (& index-ty)))
-                end-id)
-              (ast.ast-let-binding-id index-id (Some index-ty) start-id))))
+        (lower-spmd-fold-bindings
+          state
+          pools
+          index-id
+          start-id
+          end-name-id
+          end-id
+          acc-name-id
+          prefix-ty
+          init-id)
         -1)]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
@@ -50767,9 +50812,9 @@
                   scope
                   state
                   (& prefix-ty)
-                  init-id
+                  start-id
                   end-id
-                  start-id))]
+                  init-id))]
             (return
               (lower-simd-spmd-scan-build
                 scope
@@ -50792,7 +50837,6 @@
       env
       type-env
       index-id
-      index-ty
       start-id
       end-id
       prefix-id
@@ -50824,8 +50868,6 @@
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
     [end-name-id : i64
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-end-id state))]
-    [start-name-id : i64
-      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-start-id state))]
     [zero-id : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     [one-id : i64
@@ -50888,19 +50930,16 @@
             (array
               (ast.ast-expr-if-with-pools pools keep-id selected-id unit-id)
               (lower-spmd-inc-index-expr pools index-id))))
-        ;; Start, end and seed are evaluated in source order in the enclosing
-        ;; scope, as for `spmd-reduce` and `spmd-scan`; the index is bound
-        ;; last so an index spelled like an outer local cannot capture them.
-        (lower-spmd-bindings
-          (&
-            (array
-              (ast.ast-let-binding-id start-name-id (Some (I64)) start-id)
-              (ast.ast-let-binding-id end-name-id (Some (I64)) end-id)
-              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id)
-              (ast.ast-let-binding-id
-                index-id
-                (Some (I64))
-                (lower-spmd-var-expr pools start-name-id)))))
+        (lower-spmd-fold-bindings
+          state
+          pools
+          index-id
+          start-id
+          end-name-id
+          end-id
+          cursor-id
+          (I64)
+          init-id)
         (lower-spmd-var-expr pools cursor-id))]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
@@ -58212,40 +58251,35 @@
   (Ok LowerSpmdRange)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-;; Both bounds are `i64` (SPEC 5.15), and so is a bound of literals alone, which
-;; without an expected type would lower as `i32`.
+;; `start`, `end` and `init`, each evaluated once in source order (SPEC 5.15).
+;; Both bounds are `i64`, and so is a bound of literals alone, which without an
+;; expected type would lower as `i32`.
 (define (lower-spmd-range
   [scope : LowerSpmdScope]
   [state : LowerState]
   [ty : (& ast.AstType)]
-  [init-id : i64]
+  [start-id : i64]
   [end-id : i64]
-  [start-id : i64]) : ResultLowerSpmdRange
-  (match (try
-    (lower-expr-expected-id
-      (LowerExprScope scope.ctx scope.env scope.type-env)
-      state
-      init-id
-      ty
-      init-id))
-    [(Expr init-state init-value _)
-      (match (try
-        (lower-expr-expected-id
-          (LowerExprScope scope.ctx scope.env scope.type-env)
-          init-state
-          end-id
-          (& (I64))
-          end-id))
-        [(Expr end-state end-value _)
-          (match (try
-            (lower-expr-expected-id
-              (LowerExprScope scope.ctx scope.env scope.type-env)
-              end-state
-              start-id
-              (& (I64))
-              start-id))
-            [(Expr start-state start-value _)
-              (Ok (LowerSpmdRange start-state init-value end-value start-value))])])]))
+  [init-id : i64]) : ResultLowerSpmdRange
+  (let
+    [expr-scope (LowerExprScope scope.ctx scope.env scope.type-env)]
+    (match (try
+      (lower-foreach-bound expr-scope state start-id (& (I64)) end-id init-id))
+      [(Expr start-state start-value _)
+        (match (try
+          (lower-foreach-bound
+            expr-scope
+            start-state
+            end-id
+            (& (I64))
+            init-id
+            -1))
+          [(Expr end-state end-value _)
+            (match (try
+              (lower-expr-expected-id expr-scope end-state init-id ty init-id))
+              [(Expr init-state init-value _)
+                (Ok
+                  (LowerSpmdRange init-state init-value end-value start-value))])])])))
 
 ;; Plans of this shape use the gang index only for contiguous array loads of
 ;; the reduction's own element width. Point those loads at the first element of
@@ -58884,7 +58918,7 @@
           ty]
         [(No _) (return (Err (lower-err "lower: missing vector reduce plan")))])]
     [range
-      (try (lower-spmd-range scope state (& elem-ty) init-id end-id start-id))]
+      (try (lower-spmd-range scope state (& elem-ty) start-id end-id init-id))]
     (match (try
       (lower-spmd-reduce-bind-split-u
         ctx
@@ -66908,12 +66942,20 @@
 (define lower-spmd-array-view-bound : i64
   8)
 
+;; The bits from this one up count the names the scan met before this name.
+(define lower-spmd-array-view-order : i64
+  16)
+
 (define (lower-spmd-array-view-note!
   [flags : (&mut flags lower_i64_i64_map.Map)]
   [name : i64]
   [flag : i64]) : unit
   (let
-    [prior : i64 (lower_i64_i64_map.get-value-or flags name 0)]
+    [prior : i64
+      (lower_i64_i64_map.get-value-or
+        flags
+        name
+        (* (lower_i64_i64_map.len flags) lower-spmd-array-view-order))]
     (lower_i64_i64_map.insert-ref! flags name (bit-or prior flag))))
 
 (define (lower-spmd-array-view-base-name
@@ -67179,43 +67221,45 @@
                                     "lower: internal SPMD fixed-array view pack failed"))])])])]))]
             [_ (Ok (Views state env type-env))])])]))
 
+;; Bind the views in the order of first use in BODY. The slots of the map
+;; follow the names' intern ids, which depend on everything loaded before.
 (define (lower-spmd-array-views
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [body : ast.AstExpr]) : ResultLowerSpmdArrayViews
-  (if (lower-mode-simd? (lower-state-mode state))
-    (let
-      [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
-      [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
-      [capacity : i64 (lower_i64_i64_map.iter-end (& flags))]
-      [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
-      [views : LowerSpmdArrayViews (Views state env type-env)]
-      [failed : ResultLowerSpmdArrayViews (Ok (Views state env type-env))]
-      [ok : bool true]
-      (while (and ok (< slot capacity))
-        (match (lower_i64_i64_map.entry-at (& flags) slot)
-          [(EntrySome name bits)
-            (if (and
+  (let
+    [views : LowerSpmdArrayViews (Views state env type-env)]
+    (when
+      (lower-mode-simd? (lower-state-mode state))
+      (let
+        [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+        [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
+        [count : i64 (lower_i64_i64_map.len (& flags))]
+        [names : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
+        (while (< slot (lower_i64_i64_map.iter-end (& flags)))
+          (match (lower_i64_i64_map.entry-at (& flags) slot)
+            [(EntrySome name bits)
+              (set! (array-ref names (/ bits lower-spmd-array-view-order)) name)]
+            [(EntryNone) unit])
+          (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
+        (for [at (iterator.range 0 count)]
+          (let
+            [name : i64 (array-ref names at)]
+            [bits : i64 (lower_i64_i64_map.get-value-or (& flags) name 0)]
+            (when
               (= (bit-and bits lower-spmd-array-view-other) 0)
-              (> bits 0))
-              (match (lower-spmd-array-view-bind
-                ctx
+              (set!
                 views
-                name
-                (> (bit-and bits lower-spmd-array-view-write) 0))
-                [(Ok next) (set! views next)]
-                [(Err diag)
-                  (set! failed (Err diag))
-                  (set! ok false)])
-              unit)]
-          [(EntryNone) unit])
-        (set! slot (lower_i64_i64_map.next-occupied (& flags) (+ slot 1))))
-      (if ok
-        (Ok views)
-        failed))
-    (Ok (Views state env type-env))))
+                (try
+                  (lower-spmd-array-view-bind
+                    ctx
+                    views
+                    name
+                    (> (bit-and bits lower-spmd-array-view-write) 0)))))))))
+    (Ok views)))
 
 ;; --- Row-origin array views (#7191) ---
 ;; A rank-2 row reads and writes its arrays at row-major indexes such as
@@ -76361,6 +76405,14 @@
             [(Ok value)
               (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
             [(Err message) (Err message)]))]
+      ;; `tc-global-initializer-static?` accepts the same one-form `unsafe`.
+      [(Unsafe items)
+        (if (= items.len 1)
+          (let
+            [inner : ast.AstExpr
+              (lower-context-expr-get ctx (ast.ast-expr-list-get items 0 0))]
+            (lower-global-value-ref ctx mode names (& inner) ty))
+          (Err (lower-err "lower: global initializer reads a value at startup")))]
       [(Literal lit)
         (Ok
           (lower-literal-value-with-type
@@ -82484,6 +82536,20 @@
                   (compiler-lower-profile-start driver.lower-state)))
               (ci.intern-compat-state-capture-from-globals!
                 (&mut (__tl-box-place intern-box)))
+              (when
+                needs-specialization
+                (match (& specialized)
+                  [(Program decls)
+                    (set!
+                      names
+                      (lower-name-env-add-decls
+                        driver.lower-state
+                        decls
+                        (& specialized-paths)
+                        entry-path
+                        names
+                        true
+                        true))]))
               (lower-driver-typecheck-and-lower
                 (LowerDriverContext
                   driver.lower-state

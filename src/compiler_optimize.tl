@@ -4502,28 +4502,6 @@
       (not (opt-dce-shift-count-valid? rhs (& count-ty) ty)))
     (ir.compiler-ir-binop-may-fault? op)))
 
-(define (opt-instr-alloc-dst? [instr : (& ir.CompilerIrInstr)] [dst : i64]) : bool
-  (match instr
-    [(Alloc other _) (= other dst)]
-    [_ false]))
-
-(define (opt-array-prev-adjacent-alloc?
-  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
-  [index : i64]
-  [dst : i64]) : bool
-  (if (<= index 0)
-    false
-    (opt-instr-alloc-dst? (& (array-ref slots (- index 1))) (- dst 1))))
-
-(define (opt-array-next-adjacent-alloc?
-  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
-  [count : i64]
-  [index : i64]
-  [dst : i64]) : bool
-  (if (>= (+ index 1) count)
-    false
-    (opt-instr-alloc-dst? (& (array-ref slots (+ index 1))) (+ dst 1))))
-
 ;; `make-array` already returns zeroed memory, so a fresh use-count array needs
 ;; no initialising pass. 32-bit counts halve L1d/zeroing footprint (4 B/var).
 (define (opt-used-array-new [count : i64]) : (__tl_dyn-array i32)
@@ -5374,7 +5352,7 @@
 ;;
 ;; An operator that can trap stays, whatever reads it. This is the only statement
 ;; of the rule: a pass that treats a reader as dead before DCE has run must ask
-;; here (#12622). `Alloc` has an extra condition and is decided in the sweep.
+;; here (#12622). `Alloc` is decided in the sweep.
 (define (opt-dce-retires-unused? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Load _ _ _)
@@ -5390,7 +5368,6 @@
 (define (opt-dce-step!
   [items : (&mut (__tl_dyn-array i32))]
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
-  [count : i64]
   [index : i64]
   [probe? : bool]) : OptDceStep
   (let
@@ -5398,13 +5375,7 @@
     [instr (& (array-ref slots index))]
     [dead? : bool
       (match instr
-        [(Alloc dst _)
-          (and
-            (not (opt-used-array-contains items dst))
-            (not
-              (or
-                (opt-array-prev-adjacent-alloc? slots index dst)
-                (opt-array-next-adjacent-alloc? slots count index dst))))]
+        [(Alloc dst _) (not (opt-used-array-contains items dst))]
         [(BinOp dst op lhs rhs _)
           (if (not (opt-used-array-contains items dst))
             (opt-dce-retires-unused? instr)
@@ -5586,12 +5557,7 @@
               (let
                 [at : i64 (- instrs.len 1)]
                 (while (>= at 0)
-                  (match (opt-dce-step!
-                    mirror
-                    (& instrs.slots)
-                    instrs.len
-                    at
-                    true)
+                  (match (opt-dce-step! mirror (& instrs.slots) at true)
                     [(Keep) unit]
                     [_ (return true)])
                   (-= at 1)))])
@@ -5608,7 +5574,7 @@
   (match (opt-dce-cached-sweep frame blocks fuel (&mut (opt-use-cache-new)))
     [(Result swept _) swept]))
 
-;; The sweep reads a slot's neighbours (adjacent allocs), so no survivor moves yet:
+;; The sweep reads the instruction before each slot, so no survivor moves yet:
 ;; a dead one becomes a label-less jump. Returns the first dead index or the length.
 (define (opt-dce-mark-instr-seq!
   [items : (&mut (__tl_dyn-array i32))]
@@ -5617,7 +5583,7 @@
     [index : i64 (- instrs.len 1)]
     [first : i64 instrs.len]
     (while (>= index 0)
-      (match (opt-dce-step! items (& instrs.slots) instrs.len index false)
+      (match (opt-dce-step! items (& instrs.slots) index false)
         [(Dead)
           (set!
             (array-ref instrs.slots index)
@@ -6309,11 +6275,6 @@
                 (+= pos n))]))
         (OptSplitFlat seq locs total))]))
 
-(define (opt-split-flat-start
-  [flat : (& flat (OptSplitFlat blocks))]
-  [index : i64]) : i64
-  (bit-and (array-ref flat.locs index) 4294967295))
-
 (define (opt-aggregate-split-at
   [flat : (& flat (OptSplitFlat blocks))]
   [index : i64]) : (& blocks ir.CompilerIrInstr)
@@ -6325,42 +6286,15 @@
           ins
           (- index (bit-and packed 4294967295)))])))
 
-(define (opt-aggregate-split-run-count
-  [tsb : i64]
+;; The extent in words of the frame object whose address `index` forms, or 0.
+(define (opt-split-object-words
   [flat : (& flat (OptSplitFlat blocks))]
-  [index : i64]
-  [limit : i64]
-  [storage : i64]
-  [ty : (& ast.AstType)]
-  [count : i64]) : i64
+  [index : i64]) : i64
   (let
-    [i : i64 index]
-    [c : i64 count]
-    [go : bool true]
-    (while (and go (>= i limit))
-      (match (opt-aggregate-split-at flat i)
-        [(Alloc dst aty)
-          (if (and (= dst (- storage c)) (opt-type-eq tsb aty ty))
-            (begin
-              (-= i 1)
-              (+= c 1))
-            (set! go false))]
-        [_ (set! go false)]))
-    c))
-
-(define (opt-aggregate-split-run-type
-  [flat : (& flat (OptSplitFlat blocks))]
-  [index : i64]
-  [limit : i64]
-  [storage : i64]) : ast.AstType
-  (if (< index limit)
-    (Unit)
-    (match (opt-aggregate-split-at flat index)
-      [(Alloc dst ty)
-        (if (= dst storage)
-          ty
-          (Unit))]
-      [_ (Unit)])))
+    [packed : i64 (array-ref flat.locs index)]
+    (match (ir.compiler-ir-block-seq-borrow flat.blocks (shr packed 32))
+      [(Block _ ins)
+        (ir.compiler-ir-object-words ins (- index (bit-and packed 4294967295)))])))
 
 (define (opt-aggregate-split-direct-alloc [instr : (& ir.CompilerIrInstr)]) : OptMaybeAggregateAlloc
   (match (opt-aggregate-direct-alloc instr)
@@ -6382,22 +6316,9 @@
             (No))]
         [_ (No)])]))
 
-(define (opt-split-root-words
-  [tsb : i64]
-  [flat : (& flat (OptSplitFlat blocks))]
-  [i : i64]) : i64
+(define (opt-split-root-words [flat : (& flat (OptSplitFlat blocks))] [i : i64]) : i64
   (match (opt-aggregate-split-at flat i)
-    [(AddrOf _ storage _)
-      (let
-        [lo : i64 (opt-split-flat-start flat i)]
-        (opt-aggregate-split-run-count
-          tsb
-          flat
-          (- i 1)
-          lo
-          storage
-          (& (opt-aggregate-split-run-type flat (- i 1) lo storage))
-          0))]
+    [(AddrOf _ _ _) (opt-split-object-words flat i)]
     [_
       (match (opt-aggregate-split-direct-alloc (opt-aggregate-split-at flat i))
         [(Some _ _ sz)
@@ -6408,12 +6329,12 @@
 
 (define (opt-split-root-type [flat : (& flat (OptSplitFlat blocks))] [i : i64]) : ast.AstType
   (match (opt-aggregate-split-at flat i)
-    [(AddrOf _ storage _)
-      (opt-aggregate-split-run-type
-        flat
-        (- i 1)
-        (opt-split-flat-start flat i)
-        storage)]
+    [(AddrOf _ _ _)
+      (if (= (opt-split-object-words flat i) 0)
+        (Unit)
+        (match (opt-aggregate-split-at flat (- i 1))
+          [(Alloc _ ty) ty]
+          [_ (Unit)]))]
     [_
       (match (opt-aggregate-split-direct-alloc (opt-aggregate-split-at flat i))
         [(Some _ ty _) ty]
@@ -7089,7 +7010,7 @@
         [flat (opt-aggregate-split-flatten (& blocks))]
         [roots : i64 0]
         (for [i (iterator.range 0 flat.count)]
-          (when (!= (opt-split-root-words tsb flat i) 0) (+= roots 1)))
+          (when (!= (opt-split-root-words flat i) 0) (+= roots 1)))
         (when
           (< roots 1)
           (return (Function name params ret-ty frame blocks function-abi cold?)))
@@ -7098,7 +7019,7 @@
           [next : i64 0]
           (for [i (iterator.range 0 flat.count)]
             (let
-              [w : i64 (opt-split-root-words tsb flat i)]
+              [w : i64 (opt-split-root-words flat i)]
               (when
                 (!= w 0)
                 (match (opt-aggregate-split-at flat i)
@@ -7186,8 +7107,11 @@
                     (- (array-ref plan.slot-owner v) 1))]
                 (unless
                   (< c 0)
+                  ;; One definition, or none for an object's reserved word.
                   (when
-                    (!= (array-ref plan.def-count v) 1)
+                    (if (>= pc 0)
+                      (!= (array-ref plan.def-count v) 1)
+                      (> (array-ref plan.def-count v) 1))
                     (opt-split-refuse! (&mut plan.cand) c 23))
                   (when
                     (!=
@@ -21726,7 +21650,7 @@
 ;; lanes the exit blocks wrote back.
 ;;
 ;; ADMISSION. The array is an inline-storage `addr_of` in the entry block over
-;; the `Alloc` run that reserves it, every slot of which is otherwise unused.
+;; the `Alloc` that reserves it, which is otherwise unused.
 ;; Its pointer closure under `gep` and `mov` is single-def, and every use of
 ;; every member is a gep base, a load or store ADDRESS, a `copy_bytes` operand
 ;; or a `mov` source -- counted against the function-wide use count, so any
@@ -21822,7 +21746,7 @@
     [_ -1]))
 
 ;; Roots: an inline-storage `addr_of` in the entry block whose reserving
-;; `Alloc` run sits right above it and is otherwise unused.
+;; `Alloc` sits right above it and is otherwise unused.
 (define (opt-loop-promote-find-roots!
   [scan : (&mut scan OptLoopPromoteScan)]
   [uses : (& uses (__tl_dyn-array i32))]
@@ -21833,32 +21757,14 @@
         (when
           (and
             (> words 0)
-            (>= at words)
+            (= (ir.compiler-ir-object-words entry at) words)
+            (or (>= src (array-length uses)) (= (array-ref uses src) 1))
             (< scan.count (opt-loop-promote-candidate-limit)))
-          (let
-            [ok : bool true]
-            (for [back (iterator.range 1 (+ words 1))]
-              (match (& (array-ref entry.slots (- at back)))
-                [(Alloc slot _)
-                  (when
-                    (or
-                      (not (= slot (- src (- back 1))))
-                      (and
-                        (< slot (array-length uses))
-                        (!=
-                          (array-ref uses slot)
-                          (if (= back 1)
-                            1
-                            0))))
-                    (set! ok false))]
-                [_ (set! ok false)]))
-            (when
-              ok
-              (set! (array-ref scan.roots scan.count) dst)
-              (set! (array-ref scan.bytes scan.count) (* words 8))
-              (set! (array-ref scan.root dst) scan.count)
-              (set! (array-ref scan.offset dst) 0)
-              (+= scan.count 1))))]
+          (set! (array-ref scan.roots scan.count) dst)
+          (set! (array-ref scan.bytes scan.count) (* words 8))
+          (set! (array-ref scan.root dst) scan.count)
+          (set! (array-ref scan.offset dst) 0)
+          (+= scan.count 1))]
       [_ unit])))
 
 ;; A var reached from two different arrays refuses both.
@@ -29656,8 +29562,6 @@
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [run-last : i64 (- 0 1)]
-    [run-count : i64 0]
     [block? : bool (and (>= block 0) (< block (array-length scan.first-exits)))]
     [_block : unit
       (when
@@ -29675,19 +29579,13 @@
               dst]
             [_ (- 0 1)])]
         (match instr
-          [(Alloc var _)
-            (if (and (> run-count 0) (= var (+ run-last 1)))
-              (begin
-                (set! run-last var)
-                (+= run-count 1))
-              (begin
-                (set! run-last var)
-                (set! run-count 1)))]
           [(AddrOf var src _)
             (when
               (and (>= var 0) (< var (array-length scan.roots)))
-              (if (and (> run-count 0) (= src run-last))
-                (set! (array-ref scan.roots var) (* run-count 8))
+              (if (> (ir.compiler-ir-object-words instrs index) 0)
+                (set!
+                  (array-ref scan.roots var)
+                  (* (ir.compiler-ir-object-words instrs index) 8))
                 (match (opt-ssa-var-types-lookup types src)
                   [(Some ty)
                     (set!
@@ -29702,24 +29600,21 @@
                         type-segment-bases
                         (& ty)
                         representations))]
-                  [(No) (set! (array-ref scan.roots var) 0)])))
-            (set! run-count 0)]
+                  [(No) (set! (array-ref scan.roots var) 0)])))]
           [(Jump target)
             (if block?
               (match (opt-cfg-index-id cfg-index target)
                 [(Some id) (set! (array-ref scan.jumps block) id)]
                 [(None) unit])
-              unit)
-            (set! run-count 0)]
+              unit)]
           [(BoundsCheck (I64 checked) (I64 length) _)
             (if (and
               (not (and (>= checked 0) (< checked length)))
               (>= block 0)
               (< block (array-length scan.doomed)))
               (set! (array-ref scan.doomed block) 1)
-              unit)
-            (set! run-count 0)]
-          [_ (set! run-count 0)])
+              unit)]
+          [_ unit])
         (if (and
           block?
           (= (array-ref scan.first-exits block) (opt-licm-deref-no-exit))
@@ -53397,6 +53292,21 @@
     (set! (array-ref occupied index) 1)
     (opt-late-total-switch-mark-params! occupied (+ index 1) count)))
 
+;; The words of a frame object are taken, though nothing defines or reads them.
+(define (opt-late-total-switch-mark-objects!
+  [occupied : (&mut occupied (__tl_dyn-array i64))]
+  [blocks : (& (Slice ir.CompilerIrBlock))]) : unit
+  (for [block blocks]
+    (match block
+      [(Block _ instrs)
+        (for [at (iterator.range 0 instrs.len)]
+          (match (ir.compiler-ir-instr-seq-borrow instrs at)
+            [(AddrOf _ base _)
+              (for [word
+                (iterator.range 0 (ir.compiler-ir-object-words instrs at))]
+                (set! (array-ref occupied (- base word)) 1))]
+            [_ unit]))])))
+
 (define (opt-late-total-switch-reserve-var!
   [occupied : (&mut occupied (__tl_dyn-array i64))]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]) : i64
@@ -53516,6 +53426,10 @@
               (cast (array-ref used-counts vi) : i64)))]
         [_defs : unit
           (opt-successor-sink-fill-all-defs! frame blocks (&mut occupied))]
+        [_objects : unit
+          (opt-late-total-switch-mark-objects!
+            (&mut occupied)
+            (ir.compiler-ir-block-list-view blocks))]
         [_params : unit
           (opt-late-total-switch-mark-params!
             (&mut occupied)
@@ -66041,35 +65955,25 @@
 ;; No memory operation moves across observable post-call work. The temporary
 ;; address and its cast have no other observers. Frame capture is checked on
 ;; the proposed tail transfer below, before any rewrite is committed.
+;;
+;; Whether the `addr_of` at `at` forms the address of a private object of
+;; `words` words and type `output`.
 (define (opt-tailrec-private-result-slots?
   [type-segment-bases : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [uses : (& (__tl_dyn-array i32))]
-  [last : i64]
-  [temp : i64]
+  [at : i64]
   [words : i64]
   [output : (& ast.AstType)]) : bool
-  (when
-    (or (<= words 0) (< last (- words 1)) (< temp (- words 1)))
-    (return false))
-  (for [offset (iterator.range 0 words)]
-    (match (ir.compiler-ir-instr-seq-borrow instrs (- last offset))
+  (and
+    (> words 0)
+    (= (ir.compiler-ir-object-words instrs at) words)
+    (match (ir.compiler-ir-instr-seq-borrow instrs (- at 1))
       [(Alloc var ty)
-        (unless
-          (and
-            (= var (- temp offset))
-            (=
-              (opt-ctor-fwd-use-count uses var)
-              (if (= offset 0)
-                1
-                0))
-            (ast.ast-type-eq-with-seg-bases?
-              type-segment-bases
-              ty
-              (deref output)))
-          (return false))]
-      [_ (return false)]))
-  true)
+        (and
+          (= (opt-ctor-fwd-use-count uses var) 1)
+          (ast.ast-type-eq-with-seg-bases? type-segment-bases ty (deref output)))]
+      [_ false])))
 
 (define (opt-tailrec-result-block
   [type-segment-bases : i64]
@@ -66089,128 +65993,121 @@
         (when (< count 5) (return (No)))
         (match (ir.compiler-ir-instr-seq-borrow instrs (- count 5))
           [(AddrOf address temp words)
-            (let
-              [definition : i64
-                (opt-ctor-fwd-find-def (& instrs) (- count 6) temp)]
-              (unless
-                (opt-tailrec-private-result-slots?
-                  type-segment-bases
-                  (& instrs)
-                  uses
-                  definition
-                  temp
-                  words
-                  (& storage.output))
-                (return (No)))
-              (match (ir.compiler-ir-instr-seq-borrow instrs (- count 4))
-                [(Cast pointer (Var source) from _irty0)
-                  (unless (= _irty0.bits 9) (return (No)))
-                  (unless
-                    (and
-                      (= source address)
-                      (=
-                        words
-                        (+
-                          (/ storage.bytes 8)
-                          (if (= (% storage.bytes 8) 0)
-                            0
-                            1)))
-                      (ast.ast-type-eq-with-seg-bases?
-                        type-segment-bases
-                        (ir-ty from)
-                        (deref (& storage.output)))
-                      (= (opt-ctor-fwd-use-count (& uses) temp) 1)
-                      (= (opt-ctor-fwd-use-count (& uses) address) 2)
-                      (= (opt-ctor-fwd-use-count (& uses) pointer) 1))
-                    (return (No)))
-                  (match (ir.compiler-ir-instr-seq-borrow instrs (- count 3))
-                    [(Call result callee call-args _irty0)
-                      (unless (= _irty0.bits 9) (return (No)))
-                      (match (& call-args)
-                        [(ir.CompilerIrCallArgs.Sret sret-args)
-                          (unless
-                            (and
-                              (= sret-args.index 0)
-                              (ir.compiler-ir-symbol-eq? callee name)
-                              (= (array-length sret-args.values) params.len)
-                              (=
-                                (match (& (array-ref sret-args.values 0))
-                                  [(Var var) var]
-                                  [_ -1])
-                                pointer)
-                              (= (opt-ctor-fwd-use-count (& uses) result) 0)
-                              (opt-slot-fwd-call-args-underived?
-                                (& derived)
-                                call-args
-                                0))
-                            (return (No)))
-                          (match (ir.compiler-ir-instr-seq-borrow
-                            instrs
-                            (- count 2))
-                            [(CopyBytes (Var destination) (Var copied) bytes)
-                              (unless
-                                (and
-                                  (= destination sret)
-                                  (= copied address)
-                                  (= bytes storage.bytes))
-                                (return (No)))
-                              (unless
-                                (opt-slot-fwd-returns-forwarded?
-                                  (ir.compiler-ir-instr-seq-borrow
-                                    instrs
-                                    (- count 1))
-                                  sret
-                                  sret)
-                                (return (No)))
-                              (let
-                                [out : ir.CompilerIrInstrBuilder
-                                  (ir.compiler-ir-instr-builder-with-capacity
-                                    count)]
-                                [args : ir.CompilerIrValueSeq
-                                  (ir.CompilerIrValueSeq
-                                    (__tl_make-array
-                                      ir.CompilerIrValue
-                                      params.len)
-                                    params.len)]
-                                ;; Drop the private AddrOf/Cast as well as the copy.
-                                ;; The hidden result argument retains its explicit role.
-                                (for [i (iterator.range 0 params.len)]
-                                  (set!
-                                    (array-ref args.slots i)
-                                    (if (= i 0)
-                                      (Var sret)
-                                      (array-ref sret-args.values i))))
-                                (for [i (iterator.range 0 (- count 5))]
-                                  ;; Retire the complete unused frame reservation
-                                  ;; before scratch-loop analysis can mistake it for
-                                  ;; per-iteration arena allocation.
-                                  (unless
-                                    (and
-                                      (> i (- definition words))
-                                      (<= i definition))
-                                    (ir.compiler-ir-instr-builder-push!
-                                      (&mut out)
-                                      (ir.clone-compiler-ir-instr
-                                        (ir.compiler-ir-instr-seq-borrow
-                                          instrs
-                                          i)))))
+            (unless
+              (opt-tailrec-private-result-slots?
+                type-segment-bases
+                instrs
+                uses
+                (- count 5)
+                words
+                (& storage.output))
+              (return (No)))
+            (match (ir.compiler-ir-instr-seq-borrow instrs (- count 4))
+              [(Cast pointer (Var source) from _irty0)
+                (unless (= _irty0.bits 9) (return (No)))
+                (unless
+                  (and
+                    (= source address)
+                    (=
+                      words
+                      (+
+                        (/ storage.bytes 8)
+                        (if (= (% storage.bytes 8) 0)
+                          0
+                          1)))
+                    (ast.ast-type-eq-with-seg-bases?
+                      type-segment-bases
+                      (ir-ty from)
+                      (deref (& storage.output)))
+                    (= (opt-ctor-fwd-use-count uses temp) 1)
+                    (= (opt-ctor-fwd-use-count uses address) 2)
+                    (= (opt-ctor-fwd-use-count uses pointer) 1))
+                  (return (No)))
+                (match (ir.compiler-ir-instr-seq-borrow instrs (- count 3))
+                  [(Call result callee call-args _irty0)
+                    (unless (= _irty0.bits 9) (return (No)))
+                    (match (& call-args)
+                      [(ir.CompilerIrCallArgs.Sret sret-args)
+                        (unless
+                          (and
+                            (= sret-args.index 0)
+                            (ir.compiler-ir-symbol-eq? callee name)
+                            (= (array-length sret-args.values) params.len)
+                            (=
+                              (match (& (array-ref sret-args.values 0))
+                                [(Var var) var]
+                                [_ -1])
+                              pointer)
+                            (= (opt-ctor-fwd-use-count uses result) 0)
+                            (opt-slot-fwd-call-args-underived?
+                              derived
+                              call-args
+                              0))
+                          (return (No)))
+                        (match (ir.compiler-ir-instr-seq-borrow
+                          instrs
+                          (- count 2))
+                          [(CopyBytes (Var destination) (Var copied) bytes)
+                            (unless
+                              (and
+                                (= destination sret)
+                                (= copied address)
+                                (= bytes storage.bytes))
+                              (return (No)))
+                            (unless
+                              (opt-slot-fwd-returns-forwarded?
+                                (ir.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  (- count 1))
+                                sret
+                                sret)
+                              (return (No)))
+                            (let
+                              [out : ir.CompilerIrInstrBuilder
+                                (ir.compiler-ir-instr-builder-with-capacity
+                                  count)]
+                              [args : ir.CompilerIrValueSeq
+                                (ir.CompilerIrValueSeq
+                                  (__tl_make-array
+                                    ir.CompilerIrValue
+                                    params.len)
+                                  params.len)]
+                              ;; Drop the private AddrOf/Cast as well as the copy.
+                              ;; The hidden result argument retains its explicit role.
+                              (for [i (iterator.range 0 params.len)]
+                                (set!
+                                  (array-ref args.slots i)
+                                  (if (= i 0)
+                                    (Var sret)
+                                    (array-ref sret-args.values i))))
+                              (for [i
+                                (iterator.range
+                                  0
+                                  (opt-object-start instrs (- count 5)))]
+                                ;; Retire the complete unused frame reservation
+                                ;; before scratch-loop analysis can mistake it for
+                                ;; per-iteration arena allocation.
                                 (ir.compiler-ir-instr-builder-push!
                                   (&mut out)
-                                  (TailCall
-                                    callee
-                                    (ir.compiler-ir-call-args-sret-from-seq
-                                      (& args)
-                                      0)
-                                    (U64)))
-                                (return
-                                  (Some
-                                    (Block
-                                      label
-                                      (ir.compiler-ir-instr-builder-to-seq out)))))]
-                            [_ unit])]
-                        [_ unit])]
-                    [_ unit])]
-                [_ unit]))]
+                                  (ir.clone-compiler-ir-instr
+                                    (ir.compiler-ir-instr-seq-borrow instrs i))))
+                              (ir.compiler-ir-instr-builder-push!
+                                (&mut out)
+                                (TailCall
+                                  callee
+                                  (ir.compiler-ir-call-args-sret-from-seq
+                                    (& args)
+                                    0)
+                                  (U64)))
+                              (return
+                                (Some
+                                  (Block
+                                    label
+                                    (ir.compiler-ir-instr-builder-to-seq out)))))]
+                          [_ unit])]
+                      [_ unit])]
+                  [_ unit])]
+              [_ unit])]
           [_ unit])
         (No))]))
 
@@ -90845,12 +90742,11 @@
 ;; definition counts prove that neither allocation has another address and that
 ;; the source and its projections are used only to initialize it and hand it off.
 ;; The destination AddrOf immediately precedes the copy, so it has no earlier
-;; observable use. The identical reserved-slot runs and complete word coverage
+;; observable use. The identical objects and complete word coverage
 ;; prove equal extents and initialized bytes; padding, partial copies, unknown
 ;; aliases, multi-def values and larger proof windows simply keep the copy.
 ;; This is an IR storage-consumption proof, independent of source constructors.
 (define (opt-ctor-adopt-root?
-  [tsb : i64]
   [ins : (& ins ir.CompilerIrInstrSeq)]
   [uses : (& uses (__tl_dyn-array i32))]
   [defs : (& defs (__tl_dyn-array i32))]
@@ -90867,40 +90763,11 @@
           (or
             (and (!= ext 0) (!= ext w))
             (!= (opt-ctor-fwd-use-count defs ptr) 1)
-            (< idx w))
+            (!= (ir.compiler-ir-object-words ins idx) w))
           (return false))
-        (match (ir.compiler-ir-instr-seq-borrow ins (- idx 1))
-          [(ir.CompilerIrInstr.Alloc s0 ty0)
-            (when (!= s0 storage) (return false))
-            (for [at (iterator.range 0 w)]
-              (let
-                [s : i64 (- storage at)]
-                (unless
-                  (and
-                    (= (opt-ctor-fwd-use-count defs s) 1)
-                    (=
-                      (opt-ctor-fwd-use-count uses s)
-                      (if (= at 0)
-                        1
-                        0))
-                    (match (ir.compiler-ir-instr-seq-borrow
-                      ins
-                      (- (- idx 1) at))
-                      [(ir.CompilerIrInstr.Alloc d ty)
-                        (and (= d s) (opt-type-eq tsb ty ty0))]
-                      [_ false]))
-                  (return false))))
-            (when
-              (and
-                (= ext 0)
-                (> idx w)
-                (match (ir.compiler-ir-instr-seq-borrow ins (- (- idx 1) w))
-                  [(ir.CompilerIrInstr.Alloc d ty)
-                    (and (= d (- storage w)) (opt-type-eq tsb ty ty0))]
-                  [_ false]))
-              (return false))
-            true]
-          [_ false]))]
+        (and
+          (= (opt-ctor-fwd-use-count defs storage) 1)
+          (= (opt-ctor-fwd-use-count uses storage) 1)))]
     [_ false]))
 
 (define (opt-ctor-adopt-write-size
@@ -91011,17 +90878,16 @@
   [rv : i64]) : bool
   (let
     [ai : i64 (opt-ctor-fwd-find-addr-of ins (- ci 1) src)]
-    [w : i64 (/ sz 8)]
     (unless
       (and
         (>= ai 0)
         (> sz 0)
         (<= sz 256)
         (<= (- ci ai) 256)
-        (> ci (+ ai w 1))
+        (> ci (+ ai 2))
         (or (< rv 0) (= (opt-ctor-fwd-use-count uses rv) 0))
-        (opt-ctor-adopt-root? tsb ins uses defs ai sz)
-        (opt-ctor-adopt-root? tsb ins uses defs (- ci 1) sz)
+        (opt-ctor-adopt-root? ins uses defs ai sz)
+        (opt-ctor-adopt-root? ins uses defs (- ci 1) sz)
         (match (ir.compiler-ir-instr-seq-borrow ins (- ci 1))
           [(ir.CompilerIrInstr.AddrOf p _ _) (= p dst)]
           [_ false]))
@@ -91039,7 +90905,7 @@
               (return false))]
           [_ (return false)])]
       [_ (return false)])
-    (for [k (iterator.range (- ai w) (+ ci 1))]
+    (for [k (iterator.range (- ai 1) (+ ci 1))]
       (when (array-ref occ k) (return false)))
     (opt-ctor-adopt-initialized? ins uses defs ai ci src sz)))
 
@@ -91108,11 +90974,10 @@
                   (opt-ctor-adopt-site? tsb ins uses defs occ i dst src sz rv))
                 (let
                   [at : i64 (opt-ctor-fwd-find-addr-of ins (- i 1) src)]
-                  [w : i64 (/ sz 8)]
-                  [lo : i64 (- at w)]
+                  [lo : i64 (opt-object-start ins at)]
                   (for [k (iterator.range lo (+ at 1))]
                     (set! (array-ref acts k) (- 0 i)))
-                  (for [k (iterator.range (- (- i 1) w) i)]
+                  (for [k (iterator.range (opt-object-start ins (- i 1)) i)]
                     (set! (array-ref acts k) -1))
                   (set! (array-ref acts i) (+ src 1))
                   (for [k (iterator.range lo (+ i 1))]
@@ -92315,6 +92180,25 @@
         [_ -1])]
     [_ -1]))
 
+;; Where the object whose address `ins[at]` forms begins: its `Alloc`. A pass
+;; about to remove or move the object asks here for what it takes, whatever it
+;; proved before.
+(define (opt-object-start [ins : (& ir.CompilerIrInstrSeq)] [at : i64]) : i64
+  (when
+    (= (ir.compiler-ir-object-words ins at) 0)
+    (opt-rewrite-ice!
+      "optimizer: internal error: a frame object's addr_of lost its alloc"))
+  (- at 1))
+
+(define (opt-fwd-object-start
+  [blocks : (& ir.CompilerIrBlockList)]
+  [block : i64]
+  [at : i64]) : i64
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    (match (& (array-ref view block))
+      [(Block _ ins) (opt-object-start ins at)])))
+
 (define (opt-fwd-local-root-words
   [ctx : (OptFwdCtx blocks uses clean mem)]
   [sc : (& OptFwdScratch)]
@@ -92335,22 +92219,13 @@
       [(Block _ ins)
         (match (ir.compiler-ir-instr-seq-borrow ins dp)
           [(AddrOf _ slot w)
-            (when (or (<= w 0) (< dp w) (< slot (- w 1))) (return -1))
-            (for [k (iterator.range 0 w)]
-              (let
-                [s : i64 (- slot k)]
-                (match (ir.compiler-ir-instr-seq-borrow ins (- (- dp 1) k))
-                  [(Alloc av _)
-                    (unless
-                      (and
-                        (= av s)
-                        (= (opt-ctor-fwd-use-count (& sc.defs) s) 1)
-                        (=
-                          (opt-ctor-fwd-use-count ctx.uses s)
-                          (opt-fwd-b2i (= k 0))))
-                      (return -1))]
-                  [_ (return -1)])))
-            w]
+            (if (and
+              (> w 0)
+              (= (ir.compiler-ir-object-words ins dp) w)
+              (= (opt-ctor-fwd-use-count (& sc.defs) slot) 1)
+              (= (opt-ctor-fwd-use-count ctx.uses slot) 1))
+              w
+              -1)]
           [_ -1])])))
 
 (define (opt-fwd-resolve-dest
@@ -92628,12 +92503,12 @@
             (or (>= dp cp.ci) (and (>= rd.def-idx 0) (>= dp rd.def-idx))))
           (return -2)]
         [(and (= db bid) (>= call-i 0) (> dp call-i))
-          (when (<= (- dp dw) call-i) (return -2))
-          (set! rlo (- dp dw))
+          (set! rlo (opt-object-start instrs dp))
+          (when (<= rlo call-i) (return -2))
           (set! win? (array-ref sc.once bid))]
         [(and (= db bid) (< call-i 0))
           (when (= call-i -2) (return -2))
-          (set! rlo (- dp dw))]
+          (set! rlo (opt-object-start instrs dp))]
         [(and (!= db bid) (>= call-i 0))
           (unless (opt-fwd-dom-id? (& sc) db bid) (return -2))]
         [(!= db bid)
@@ -93467,7 +93342,7 @@
 ;;
 ;; Forward fresh local `Alloc` `dst` initialized solely by `CopyBytes` or
 ;; `tl_memcpy(dst, src, size)` directly to `src` (`dst = mov src : u64`,
-;; retiring `dst`'s `Alloc` run + `AddrOf`) when `dst` is strictly read-only
+;; retiring `dst`'s `Alloc` + `AddrOf`) when `dst` is strictly read-only
 ;; across all dominated uses and `src` is proven unmodified along every path
 ;; from copy to use (intra-block AND cross-block).
 ;; Provenance tiers: 0 = general (fail-closed), 1 = param/load/global-rooted, 2 = confined local Alloc(s).
@@ -94302,7 +94177,14 @@
             (set! (array-ref sc.locked-src (array-ref sc.src-roots r)) true)))
         (set!
           (deref edit)
-          (OptCopyEdit b cp.ci cp.dst cp.src db (- dp words) dp))
+          (OptCopyEdit
+            b
+            cp.ci
+            cp.dst
+            cp.src
+            db
+            (opt-fwd-object-start ctx.blocks db dp)
+            dp))
         true))))
 
 ;; Conditional read-before-mutation copy sinking into single dominated block `sink-b`.
@@ -94729,13 +94611,14 @@
   [sc : (& OptFwdScratch)]
   [cb : i64]
   [cp : OptFwdCopy]
-  [words : i64]
   [sink-b : i64]) : unit
   (let
     [db : i64 (opt-i32-at (& sc.def-b) cp.dst)]
     [dp : i64 (opt-i32-at (& sc.def-p) cp.dst)]
-    [lo : i64 (- dp words)]
     [dblk (ir.compiler-ir-block-seq-borrow seq db)]
+    [lo : i64
+      (match (& dblk)
+        [(Block _ dins) (opt-object-start dins dp)])]
     [cblk (ir.compiler-ir-block-seq-borrow seq cb)]
     [sblk (ir.compiler-ir-block-seq-borrow seq sink-b)]
     [rw (ir.compiler-ir-instr-rewrite-new)]
@@ -94743,8 +94626,7 @@
     (match (& sblk)
       [(Block lbl ins)
         (let
-          [bldr
-            (ir.compiler-ir-instr-builder-with-capacity (+ ins.len words 3))]
+          [bldr (ir.compiler-ir-instr-builder-with-capacity (+ ins.len 3))]
           [pe : i64 0]
           (while (and
             (< pe ins.len)
@@ -95119,7 +95001,6 @@
               [hit-kind : i64 0]
               [hit-cb : i64 -1]
               [hit-cp : OptFwdCopy (OptFwdCopy 0 0 0 0 -1)]
-              [hit-w : i64 0]
               [hit-mid : i64 -1]
               [hit-t : i64 -1]
               [was-dirty? : bool dirty?]
@@ -95163,8 +95044,7 @@
                                       (begin
                                         (set! hit-kind 3)
                                         (set! hit-cb b)
-                                        (set! hit-cp cp)
-                                        (set! hit-w w))
+                                        (set! hit-cp cp))
                                       (when
                                         (>= bc 2)
                                         (let
@@ -95195,7 +95075,6 @@
                                                 2))
                                             (set! hit-cb b)
                                             (set! hit-cp cp)
-                                            (set! hit-w w)
                                             (set! hit-mid mid-b)
                                             (set!
                                               hit-t
@@ -95227,7 +95106,8 @@
                                 hit-cp.dst
                                 hit-cp.src
                                 db
-                                (- dp hit-w)
+                                (match (ir.compiler-ir-block-seq-borrow next db)
+                                  [(Block _ dins) (opt-object-start dins dp)])
                                 dp))
                             (opt-copy-fwd-commit-edits! (&mut next) (& one) 1))]
                         [(= hit-kind 1)
@@ -95236,7 +95116,6 @@
                             sc
                             hit-cb
                             hit-cp
-                            hit-w
                             hit-t)]
                         [else
                           (opt-copy-fwd-commit-phi-arm!
@@ -95676,7 +95555,6 @@
     (let
       [cur : ir.CompilerIrBlockList blocks]
       [bf (__tl_make-array i64 bc)]
-      [words : i64 (/ sret-bytes 8)]
       [dirty? : bool true]
       [cloned? : bool false]
       (for [round (iterator.range 0 cands.len)]
@@ -95705,6 +95583,7 @@
               (let
                 [db : i64 (opt-i32-at (& sc.def-b) cand)]
                 [dp : i64 (opt-i32-at (& sc.def-p) cand)]
+                [lo : i64 (opt-fwd-object-start (& cur) db dp)]
                 (match (replace! cur (ir.compiler-ir-block-list-empty))
                   [(ir.CompilerIrBlockList.Array seq)
                     (let
@@ -95733,11 +95612,7 @@
                                       [csv : i64
                                         (opt-nrvo-copy-src uses sp ins-p)]
                                       (cond
-                                        [(and
-                                            (= b db)
-                                            (>= p (- dp words))
-                                            (< p dp))
-                                          unit]
+                                        [(and (= b db) (>= p lo) (< p dp)) unit]
                                         [(and (= b db) (= p dp))
                                           (ir.compiler-ir-instr-builder-push!
                                             (&mut bldr)
@@ -104681,7 +104556,8 @@
                           ;; Same cost as opt-inline-multiblock-cost-instrs.
                           (match instr
                             [(Return _) unit]
-                            [_ (+= total 1)])
+                            [_
+                              (+= total (+ 1 (opt-inline-reserved-words instr)))])
                           (opt-inline-census-note-instr!
                             index
                             blocks
@@ -105880,7 +105756,7 @@
     [(Array seq)
       (if (= (ir.compiler-ir-block-seq-count seq) 1)
         (match (ir.compiler-ir-block-seq-borrow seq 0)
-          [(Block _ instrs) (- (ir.compiler-ir-instr-seq-count instrs) 1)])
+          [(Block _ instrs) (- (opt-inline-seq-size instrs) 1)])
         0)]))
 
 (define (opt-inline-bounds-leaf-instr-ok?
@@ -105994,7 +105870,7 @@
   (let
     [n : i64 (ir.compiler-ir-instr-seq-count seq)]
     [last : i64 (- n 1)]
-    (if (or (< n 1) (> last 28))
+    (if (or (< n 1) (> (- (opt-inline-seq-size seq) 1) 28))
       false
       (begin
         (for [index (iterator.range 0 last)]
@@ -106406,7 +106282,7 @@
                             (let
                               [icount : i64
                                 (ir.compiler-ir-instr-seq-count iseq)]
-                              (set! total-instrs (+ total-instrs icount))
+                              (+= total-instrs (opt-inline-seq-size iseq))
                               (when
                                 (>
                                   total-instrs
@@ -106569,10 +106445,39 @@
                   [_ unit]))]))])
     count))
 
+;; The words of a frame object that its one `alloc` doesn't count.
+(define (opt-inline-reserved-words [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(AddrOf _ _ words)
+      (if (> words 1)
+        (- words 1)
+        0)]
+    [_ 0]))
+
+;; The size the inliner's limits are set in: a frame object counts once per word.
+(define (opt-inline-seq-size [instrs : (& ir.CompilerIrInstrSeq)]) : i64
+  (let
+    [size : i64 instrs.len]
+    (for [index (iterator.range 0 instrs.len)]
+      (+=
+        size
+        (opt-inline-reserved-words
+          (ir.compiler-ir-instr-seq-borrow instrs index))))
+    size))
+
+;; The size of a whole body, returns included.
+(define (opt-inline-blocks-size [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [size : i64 0]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs) (+= size (opt-inline-seq-size instrs))]))
+    size))
+
 ;; Every instruction but the returns.
 (define (opt-inline-cost-instrs [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (let
-    [cost : i64 instrs.len]
+    [cost : i64 (opt-inline-seq-size instrs)]
     (for [index (iterator.range 0 instrs.len)]
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Return _) (-= cost 1)]
@@ -106731,7 +106636,7 @@
       [(and
           (<= (ir.compiler-ir-block-list-count cblocks) 1)
           (<=
-            (- (ir.compiler-ir-block-list-instruction-count cblocks) 1)
+            (opt-inline-single-block-cost-instrs cblocks)
             (opt-inline-max-body)))
         (opt-inline-shape-structure)]
       [(and
@@ -111307,8 +111212,8 @@
   (match instr
     [(Return _) (+= acc.return-count 1)]
     [_
-      (+= acc.instr-count 1)
-      (+= acc.block-cost 1)])
+      (+= acc.instr-count (+ 1 (opt-inline-reserved-words instr)))
+      (+= acc.block-cost (+ 1 (opt-inline-reserved-words instr)))])
   (match instr
     [(TailCall cname args _)
       (+= acc.call-count 1)
@@ -116309,7 +116214,7 @@
                     [n
                       (+
                         (opt-function-frame (& next))
-                        (opt-blocks-instr-count (opt-function-blocks (& next))))]
+                        (opt-inline-blocks-size (opt-function-blocks (& next))))]
                     [original
                       (opt-optimizer-input-place
                         pools
@@ -116406,7 +116311,7 @@
           (and (>= slot 0) (< slot (array-length scan.called)))
           (set! (array-ref scan.called slot) true)))]
     [_ unit])
-  (+= scan.total-instrs 1))
+  (+= scan.total-instrs (+ 1 (opt-inline-reserved-words instr))))
 
 (define (opt-inline-pre-cleanup-scan!
   [functions : (&mut ir.CompilerIrFunctionSeq)]
@@ -116592,6 +116497,9 @@
   (match ins
     [(Return _) (return unit)]
     [(Alloc _ _) (+= c.alloc 1)]
+    [(AddrOf _ _ _)
+      (+= c.alloc (opt-inline-reserved-words ins))
+      (+= c.cost (opt-inline-reserved-words ins))]
     [(CopyBytes _ _ n) (+= c.bytes n)]
     [_ (when (opt-cfg-foldable-branch-instr? ins) (set! c.foldable? true))])
   (+= c.cost 1))
@@ -116741,7 +116649,7 @@
         (and
           (<= (opt-function-frame func) 3072)
           (<= (ir.compiler-ir-block-list-count b) 512)
-          (<= (opt-blocks-instr-count b) 2560)
+          (<= (opt-inline-blocks-size b) 2560)
           ;; Vector stores may have deferred SSA construction.
           (not
             (opt-unroll-simd-blocks-have-store?
@@ -119757,7 +119665,7 @@
               (for [block (iterator.range 0 seq.len)]
                 (match (ir.compiler-ir-block-seq-borrow seq block)
                   [(Block _ instrs)
-                    (+= scan.total-instrs instrs.len)
+                    (+= scan.total-instrs (opt-inline-seq-size instrs))
                     (for [at (iterator.range 0 instrs.len)]
                       (let
                         [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
@@ -121392,7 +121300,6 @@
   (let
     [vp : ir.CompilerIrValue (Var dst)]
     [v : i64 (+ (deref nf) 2)]
-    (opt-sv-p! eb (Alloc (- v 2) (String)))
     (opt-sv-p! eb (Alloc (- v 1) (String)))
     (opt-sv-p! eb (AddrOf dst (- v 1) 2))
     (opt-sv-p! b (Load v (array-ref vs 0) (U64)))
@@ -132692,39 +132599,22 @@
 
 ;; Load-GVN treats alias roots as pointer VALUE provenance, not as cached
 ;; memory contents. Calls/stores still clear the load table, but they do not
-;; make an unchanged checked-reference parameter stop being exclusive. A load
-;; from byte offset 0 of a recognized descriptor header is the descriptor's
-;; data pointer and inherits the descriptor's canonical checked/allocation
-;; root; ordinary loads and untracked copies stay absent (equivalent to
-;; MayAlias for every reader) so moved dominator-chain states do not grow
-;; linearly with scalar copies.
+;; make an unchanged checked-reference parameter stop being exclusive. A loaded
+;; pointer has no root, whatever it is loaded from: opt-licm-root-disjoint-store?
+;; needs that, because a header can hold a pointer to any allocation (#12887).
+;; Untracked vars stay absent (equivalent to MayAlias for every reader) so moved
+;; dominator-chain states do not grow linearly with scalar copies.
 ;; `epoch` is the state's allocation counter AFTER `opt-load-cse-epoch-step`,
 ;; i.e. the epoch a fresh allocation in `instr` must be tagged with.
 (define (opt-load-alias-update-facts!
-  [type-segment-bases : i64]
   [hs : (& hs OptLoadHeaderSet)]
   [facts : (&mut OptAliasFacts)]
-  [work : (& OptLoadKindsDenseWork)]
-  [kinds : (& kinds OptLoadPtrKinds)]
   [instr : (& instr ir.CompilerIrInstr)]
   [epoch : i64]) : unit
   (match (opt-instr-def-var instr)
     [(Some dst) (opt-alias-remove-var! facts dst)]
     [(None) unit])
   (match instr
-    [(Load dst src ty)
-      (match src
-        [(Var ptr)
-          (match (opt-load-kinds-lookup work kinds ptr)
-            [(OptLoadLocField _ off _ header?)
-              (when
-                (and
-                  header?
-                  (= off 0)
-                  (= (opt-load-loc-type-size type-segment-bases ty) 8))
-                (opt-alias-derive-root! facts dst ptr))]
-            [_ unit])]
-        [_ unit])]
     ;; Word zero of a native Slice parameter is its data pointer. The header
     ;; set distinguishes that by-value register group from general aggregate
     ;; Word operations, whose backing may be mutable.
@@ -134508,11 +134398,8 @@
     [next-epoch : i64 (opt-load-cse-epoch-step state.epoch instr)]
     (set! state.epoch next-epoch)
     (opt-load-alias-update-facts!
-      load.type-segment-bases
       load.headers
       (&mut state.facts)
-      (& run.work)
-      (& state.kinds)
       instr
       next-epoch)
     (match step
@@ -135963,7 +135850,7 @@
     [(None) false]
     [(Some slot)
       (>=
-        (ir.compiler-ir-block-list-instruction-count
+        (opt-inline-blocks-size
           (let
             [func (opt-function-index-at-slot functions slot)]
             (opt-function-blocks func)))
