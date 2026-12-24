@@ -8004,7 +8004,8 @@ active arena of a `with-arena` or `with-scratch` scope and passes to such a
 function: unsafe code must not let it leave. The handle `arena.current` gives inside `with-scratch` or `with-arena`
 ends with that scope in the same way: a callee that stores it counts as storing
 an allocation of the arena active at its call (#11921). Inside an `in-arena`
-over an arena made in the function, it is that arena's handle. A handle `arena.make`
+over an arena made in the function, or over a copy of its handle, it is that
+arena's handle. A handle `arena.make`
 or `arena.make-atomic` gives is no allocation of any arena.
 
 The rule over-approximates: it follows places, not the order of writes or the
@@ -8231,10 +8232,9 @@ calling function was itself handed, a global's content, a capture, a binding of
 a pattern or a loop, whatever comes from a dependency, foreign code or any
 other function value, and, for a call that passes on the calling function's own
 function parameter, its result, that function's locals, and, inside an arena
-scope, all it may store. Inside an `in-arena` whose
-arena has no region (a bare handle that is neither a tracked owner nor
-branded), a fresh allocation lands in that arena, not the caller's; a value
-brought in from outside it still counts. A call through a function value,
+scope, all it may store. A bare handle that is neither a tracked owner nor
+branded has no region; the paragraph on bare handles below says when an
+`in-arena` over one keeps its allocations out of this count. A call through a function value,
 including a local binding that shadows a function of the same name, may reach
 any function or lambda of the same parameter types whose value is taken, and
 the function value itself counts as an argument, so a closure capturing a
@@ -8275,6 +8275,105 @@ only. A function parameter passed in `(unsafe (scoped g))` is still followed,
 as in `(unsafe (with-arena z (g)))`.
 Calls outside every scoped arena are unaffected, so a helper that grows a
 caller's vector stays valid there.
+
+**Bare handles under a scoped arena (#12612, #12852):** a bare handle may be of
+any arena, also of the one active at the call. What the body of an `in-arena`
+over it allocates is no allocation of the caller's arena only if the handle is
+known to be another's. That is so if
+
+- a global holds it, itself or in a field or element: no scope's handle can be
+  stored there;
+- it is written `(arena.from-raw-handle n)`: unsafe code answers for `n`;
+- it is a local bound to such a handle that the function never assigns or
+  mutably borrows.
+
+Any other handle may be the caller's, such as one in a parameter, in a field of
+a local, in a capture, from a call or from an `if`. What the body allocates then
+counts as the caller's.
+
+Under a known handle, a stored value counts too unless it is known to be new in
+the form. New are:
+
+- a literal, and a value whose type rules out an allocation, a handle and a
+  function value;
+- what a constructor, a builtin or a declared function gives, if it is passed
+  only new values, shared borrows of values that can hold no handle or function
+  value, and borrows of globals;
+- a local that the form binds to a new value, if the function never borrows it
+  mutably and stores only new values in it, its fields and its elements.
+
+Anything else may come from outside: a local from around the form, the result of
+a function value, which may return what it captured, and what an `if`, a `match`
+or a loop picks. A call given something that is not new, and a call through a
+function value, count like the store of such a value. A lambda allocates in the
+arena active where it is called, so an `in-arena` around the lambda says nothing
+about its body (#12796).
+
+So a function that stores what it allocates through a handle in a parameter or
+an unbranded field cannot be called inside an arena scope:
+
+```lisp test=ignore name=arena-pool-bare-handle-rejected reason="rejected with E0205; pinned by the safety corpus"
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct Pool
+  (home arena.Arena)
+  (last String))
+
+(define (store! [pool : (&mut Pool)] [n : i64]) : unit
+  (in-arena pool.home (set! pool.last (string.int->string n))))
+
+(define (main) : i64
+  (let
+    [pool (Pool (arena.current) "")]
+    (with-arena scope (store! (&mut pool) 42)) ; E0205: `home` may be `scope`
+    (string.string-length pool.last)))
+```
+
+Keep the handle in a global, and in a global too any container that the
+function grows:
+
+```lisp test=run name=arena-pool-global-handle exit=2 stdout=""
+(import stdlib.arena)
+(import stdlib.string)
+
+(define home : arena.Arena
+  (arena.make))
+
+(defstruct Pool
+  (last String))
+
+(define (store! [pool : (&mut Pool)] [n : i64]) : unit
+  (in-arena home (set! pool.last (string.int->string n))))
+
+(define (main) : i64
+  (let
+    [pool (Pool "")]
+    (with-arena scope (store! (&mut pool) 42))
+    (string.string-length pool.last)))
+```
+
+A function that only replaces fields may instead brand the type with its arena:
+
+```lisp test=run name=arena-pool-branded exit=2 stdout=""
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct Pool
+  (:lifetimes r)
+  (home (arena.Arena r))
+  (last (in r String)))
+
+(define (store! [pool : (&mut (Pool r))] [n : i64]) : unit
+  (in-arena pool.home (set! pool.last (string.int->string n))))
+
+(define (main) : i64
+  (let
+    [home (arena.make)]
+    [pool (Pool home "")]
+    (with-arena scope (store! (&mut pool) 42))
+    (string.string-length pool.last)))
+```
 
 **Bare arena parameters (#8173):** inside a function, a bare `arena.Arena`
 parameter is an arena with an elided brand of its own: allocating through it

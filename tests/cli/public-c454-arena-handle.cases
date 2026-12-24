@@ -1,0 +1,917 @@
+# An `in-arena` over a dependency's handle, seen through its interface (.tli).
+# The pools of tests/safety/c454_arena_pool_*.tl live in packages, the two nested
+# scopes in the program. The interface does not say that only a handle is in
+# doubt, so its refusals name no rewrite. form7 is #12852, 7: the dependency
+# stores a lambda that returns the active arena's handle through `&mut`; form9 and
+# form10 are its 9 and 10.
+# vector-branded: #12869, refused in the dependency itself.
+do none
+target -
+opt -
+
+case arena-handle-tli
+file dep_string_branded/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_string_branded/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defstruct Pool
+  (:lifetimes r)
+  (home (arena.Arena r))
+  (names (in r String))
+  (count i64))
+
+(define (store! [pool : (&mut (Pool r))] [n : i64]) : unit
+  (in-arena pool.home (set! pool.names (string.append "name-" (string.int->string n))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-names [pool : (& (Pool r))]) : i64
+  (if (string.string=? pool.names "name-99") pool.count 0))
+end-file
+file string_branded/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_string_branded")))
+end-file
+file string_branded/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut (D.Pool r))] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [a (arena.make)]
+    [pool (D.Pool a "" 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
+end-file
+file dep_string_global_handle/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_string_global_handle/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(define home : arena.Arena
+  (arena.make))
+
+(defstruct Pool
+  (names String)
+  (count i64))
+
+(define (store! [pool : (&mut Pool)] [n : i64]) : unit
+  (in-arena home (set! pool.names (string.append "name-" (string.int->string n))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-names [pool : (& Pool)]) : i64
+  (if (string.string=? pool.names "name-99") pool.count 0))
+end-file
+file string_global_handle/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_string_global_handle")))
+end-file
+file string_global_handle/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [pool (D.Pool "" 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
+end-file
+file dep_string_unbranded/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_string_unbranded/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defstruct Pool
+  (home arena.Arena)
+  (names String)
+  (count i64))
+
+(define (store! [pool : (&mut Pool)] [n : i64]) : unit
+  (in-arena pool.home (set! pool.names (string.append "name-" (string.int->string n))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-names [pool : (& Pool)]) : i64
+  (if (string.string=? pool.names "name-99") pool.count 0))
+end-file
+file string_unbranded/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_string_unbranded")))
+end-file
+file string_unbranded/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [a (arena.make)]
+    [pool (D.Pool a "" 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
+end-file
+file dep_list_branded/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_list_branded/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defenum Names
+  (:lifetimes r)
+  (End)
+  (Name (in r String) (in r (Box (Names r)))))
+
+(defstruct Pool
+  (:lifetimes r)
+  (home (arena.Arena r))
+  (names (Names r))
+  (count i64))
+
+(define (store! [pool : (&mut (Pool r))] [n : i64]) : unit
+  (in-arena pool.home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-from [names : (& (Names r))] [index : i64]) : i64
+  (match names
+    [(End) 0]
+    [(Name name rest)
+      (+
+        (with-scratch
+          (if (string.string=? name (string.append "name-" (string.int->string index)))
+            1
+            0))
+        (check-from rest (- index 1)))]))
+
+(define (check-names [pool : (& (Pool r))]) : i64
+  (check-from (& pool.names) (- pool.count 1)))
+end-file
+file list_branded/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_list_branded")))
+end-file
+file list_branded/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut (D.Pool r))] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [a (arena.make)]
+    [pool (D.Pool a (D.Names.End) 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
+end-file
+file dep_list_global_handle/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_list_global_handle/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defenum Names
+  (End)
+  (Name String (Box Names)))
+
+(define home : arena.Arena
+  (arena.make))
+
+(defstruct Pool
+  (names Names)
+  (count i64))
+
+(define (store! [pool : (&mut Pool)] [n : i64]) : unit
+  (in-arena home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-from [names : (& Names)] [index : i64]) : i64
+  (match names
+    [(End) 0]
+    [(Name name rest)
+      (+
+        (with-scratch
+          (if (string.string=? name (string.append "name-" (string.int->string index)))
+            1
+            0))
+        (check-from rest (- index 1)))]))
+
+(define (check-names [pool : (& Pool)]) : i64
+  (check-from (& pool.names) (- pool.count 1)))
+end-file
+file list_global_handle/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_list_global_handle")))
+end-file
+file list_global_handle/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [pool (D.Pool (D.Names.End) 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
+end-file
+file dep_list_globals/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_list_globals/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defenum Names
+  (End)
+  (Name String (Box Names)))
+
+(define home : arena.Arena
+  (arena.make))
+
+(defstruct Pool
+  (names Names)
+  (count i64))
+
+(define pool : Pool
+  (Pool (Names.End) 0))
+
+;; Allocates where its caller does.
+(define (push-name! [to : (&mut Pool)] [n : i64]) : unit
+  (set! to.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! to.names (Names.End))))))
+
+(define (store! [n : i64]) : unit
+  (in-arena home (push-name! (&mut pool) n))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-from [names : (& Names)] [index : i64]) : i64
+  (match names
+    [(End) 0]
+    [(Name name rest)
+      (+
+        (with-scratch
+          (if (string.string=? name (string.append "name-" (string.int->string index)))
+            1
+            0))
+        (check-from rest (- index 1)))]))
+
+(define (check-names) : i64
+  (check-from (& pool.names) (- pool.count 1)))
+end-file
+file list_globals/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_list_globals")))
+end-file
+file list_globals/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (begin
+    (fill! 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names) 100))
+          42
+          7)))))
+end-file
+file dep_list_unbranded/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_list_unbranded/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(defenum Names
+  (End)
+  (Name String (Box Names)))
+
+(defstruct Pool
+  (home arena.Arena)
+  (names Names)
+  (count i64))
+
+(define (store! [pool : (&mut Pool)] [n : i64]) : unit
+  (in-arena pool.home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-from [names : (& Names)] [index : i64]) : i64
+  (match names
+    [(End) 0]
+    [(Name name rest)
+      (+
+        (with-scratch
+          (if (string.string=? name (string.append "name-" (string.int->string index)))
+            1
+            0))
+        (check-from rest (- index 1)))]))
+
+(define (check-names [pool : (& Pool)]) : i64
+  (check-from (& pool.names) (- pool.count 1)))
+end-file
+file list_unbranded/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_list_unbranded")))
+end-file
+file list_unbranded/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [pool : (&mut D.Pool)] [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! pool n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (let
+    [a (arena.make)]
+    [pool (D.Pool a (D.Names.End) 0)]
+    (fill! (&mut pool) 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names (& pool)) 100))
+          42
+          7)))))
+end-file
+file dep_vector_globals/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_vector_globals/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
+
+(define home : arena.Arena
+  (arena.make))
+
+(defstruct Pool
+  (names strings.Vec)
+  (count i64))
+
+(define pool : Pool
+  (Pool (strings.new) 0))
+
+(define (store! [n : i64]) : unit
+  (in-arena home (strings.push-ref! (&mut pool.names) (string.append "name-" (string.int->string n))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-names) : i64
+  (let
+    [good : i64 0]
+    [index : i64 0]
+    (for [name (strings.view (& pool.names))]
+      (with-scratch
+        (when
+          (string.string=? name (string.append "name-" (string.int->string index)))
+          (+= good 1)))
+      (+= index 1))
+    good))
+end-file
+file vector_globals/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_vector_globals")))
+end-file
+file vector_globals/src/main.tl
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import dep.src.lib as D)
+
+(extern (tl_arena_poison_enable) : unit)
+
+;; Stores `count` names under two nested scopes that allocate too.
+(define (fill! [count : i64]) : unit
+  (with-arena
+    outer
+    (let
+      [noise (string.append "outer" "-noise")]
+      (for [n (iterator.range 0 count)]
+        (with-arena
+          inner
+          (when
+            (= (string.string-length (string.append noise "-inner")) 17)
+            (D.store! n)))))))
+
+(define (main) : i64
+  (unsafe
+    (tl_arena_poison_enable))
+  (begin
+    (fill! 100)
+    (with-arena
+      again
+      (let
+        [t (string.append "XXXXXXXX" "YYYYYYYY")]
+        (if (and (= (string.string-length t) 16) (= (D.check-names) 100))
+          42
+          7)))))
+end-file
+file dep_form7/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_form7/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String "")
+(define home : arena.Arena (arena.current))
+(define (program-arena) : arena.Arena home)
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(defstruct Source (arena-of (-> arena.Arena)) (n i64))
+(define (use-current! [s : (&mut Source)]) : unit
+  (let [c (arena.current)] (set! s.arena-of (lambda () : arena.Arena c))))
+end-file
+file form7/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_form7")))
+end-file
+file form7/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (let [s (lib.Source lib.program-arena 1)]
+    (lib.use-current! (&mut s))
+    (in-arena lib.home (in-arena (s.arena-of) (lib.keep)))))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file form7_safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_form7")))
+end-file
+file form7_safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (in-arena lib.home (lib.keep)))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file dep_stores/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_stores/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(define saved : String "")
+(define home : arena.Arena (arena.make))
+(define g : arena.Arena (arena.make))
+(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
+(define (set-handle [c : arena.Arena]) : unit (in-arena home (set! g c)))
+(define (reset-handle) : unit (in-arena home (set! g (arena.make))))
+(define (set-changed) : unit
+  (let [o (string.append "aaaaaaaa" "bbbbbbbb")]
+    (in-arena home (let [s (string.append "q" "q")] (set! s o) (set! saved s)))))
+(define (set-result [c : String]) : unit
+  (let [f (lambda () : String c)] (in-arena home (set! saved (f)))))
+(define (set-new) : unit
+  (in-arena home (let [s (string.append "aaaaaaaa" "bbbbbbbb")] (set! saved s))))
+end-file
+file form9/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_stores")))
+end-file
+file form9/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (lib.set-handle (arena.current)) (in-arena lib.g (lib.keep)))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file form9_safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_stores")))
+end-file
+file form9_safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (lib.reset-handle) (in-arena lib.g (lib.keep)))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file form10/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_stores")))
+end-file
+file form10/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (lib.set-changed))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file form10_lambda/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_stores")))
+end-file
+file form10_lambda/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (lib.set-result (string.append "aaaaaaaa" "bbbbbbbb")))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file form10_safe/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_stores")))
+end-file
+file form10_safe/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as lib)
+
+(define (job) : unit
+  (lib.set-new))
+
+(define (main) : i64
+  (with-arena z (job))
+  (with-arena y
+    (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
+      (if (string.string=? lib.saved "aaaaaaaabbbbbbbb") 42 7))))
+end-file
+file dep_vector_branded/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep_vector_branded/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
+
+(defstruct Pool
+  (:lifetimes r)
+  (home (arena.Arena r))
+  (names (in r strings.Vec))
+  (count i64))
+
+(define (store! [pool : (&mut (Pool r))] [n : i64]) : unit
+  (in-arena pool.home (strings.push-ref! (&mut pool.names) (string.append "name-" (string.int->string n))))
+  (+= pool.count 1))
+
+;; How many of the names stored read back as they were.
+(define (check-names [pool : (& (Pool r))]) : i64
+  (let
+    [good : i64 0]
+    [index : i64 0]
+    (for [name (strings.view (& pool.names))]
+      (with-scratch
+        (when
+          (string.string=? name (string.append "name-" (string.int->string index)))
+          (+= good 1)))
+      (+= index 1))
+    good))
+end-file
+file vector_branded/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep_vector_branded")))
+end-file
+file vector_branded/src/main.tl
+(import dep.src.lib as D)
+
+(define (main) : i64
+  0)
+end-file
+step string-branded
+run run --manifest-path "{{dir}}/string_branded/typelisp.pkg" --target {{host-target}}
+exit 42
+step string-branded-src
+run run --manifest-path "{{dir}}/string_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step string-global-handle
+run run --manifest-path "{{dir}}/string_global_handle/typelisp.pkg" --target {{host-target}}
+exit 42
+step string-global-handle-src
+run run --manifest-path "{{dir}}/string_global_handle/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step string-unbranded
+run build --manifest-path "{{dir}}/string_unbranded/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
+step string-unbranded-src
+run build --manifest-path "{{dir}}/string_unbranded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
+step list-branded
+run run --manifest-path "{{dir}}/list_branded/typelisp.pkg" --target {{host-target}}
+exit 42
+step list-branded-src
+run run --manifest-path "{{dir}}/list_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step list-global-handle
+run build --manifest-path "{{dir}}/list_global_handle/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
+step list-global-handle-src
+run build --manifest-path "{{dir}}/list_global_handle/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
+step list-globals
+run run --manifest-path "{{dir}}/list_globals/typelisp.pkg" --target {{host-target}}
+exit 42
+step list-globals-src
+run run --manifest-path "{{dir}}/list_globals/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step list-unbranded
+run build --manifest-path "{{dir}}/list_unbranded/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
+step list-unbranded-src
+run build --manifest-path "{{dir}}/list_unbranded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
+step vector-globals
+run run --manifest-path "{{dir}}/vector_globals/typelisp.pkg" --target {{host-target}}
+exit 42
+step vector-globals-src
+run run --manifest-path "{{dir}}/vector_globals/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step form7
+run build --manifest-path "{{dir}}/form7/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form7-src
+run build --manifest-path "{{dir}}/form7/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form7-safe
+run run --manifest-path "{{dir}}/form7_safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step form7-safe-src
+run run --manifest-path "{{dir}}/form7_safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step form9
+run build --manifest-path "{{dir}}/form9/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form9-src
+run build --manifest-path "{{dir}}/form9/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form9-safe
+run run --manifest-path "{{dir}}/form9_safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step form9-safe-src
+run run --manifest-path "{{dir}}/form9_safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step form10
+run build --manifest-path "{{dir}}/form10/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form10-src
+run build --manifest-path "{{dir}}/form10/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form10-lambda
+run build --manifest-path "{{dir}}/form10_lambda/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form10-lambda-src
+run build --manifest-path "{{dir}}/form10_lambda/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `job` here: it allocates in the active arena
+step form10-safe
+run run --manifest-path "{{dir}}/form10_safe/typelisp.pkg" --target {{host-target}}
+exit 42
+step form10-safe-src
+run run --manifest-path "{{dir}}/form10_safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 42
+step vector-branded
+run build --manifest-path "{{dir}}/vector_branded/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
+step vector-branded-src
+run build --manifest-path "{{dir}}/vector_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains typecheck: cannot call `push-ref!` here: it allocates in the active arena and may store an allocation through this argument
