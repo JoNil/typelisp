@@ -21802,6 +21802,110 @@ c392_exit:
 ;; vmaskmovps, a lane prefix scan) plus a kernel that calls out after its loop
 ;; lower through typed MIR on Linux and Win64 with zero fallbacks and still add
 ;; no MIR opcode; Linux runs them against their scalar loops.
+;; C449, C442: a splat of a cell that nothing writes, held by no register, reads the
+;; cell again. Source code no longer gets here: a `let` copies the value it reads, and
+;; the copy has a slot. So the loads are written in IR, more than there are registers.
+(define (cell-splat-program [cells : i64]) : ir.CompilerIrProgram
+  (let
+    [globals ""]
+    [loads ""]
+    [splats ""]
+    [sums ""]
+    [last : i64 1]
+    (for [k (iterator.range 0 cells)]
+      (let
+        [loaded : i64 (+ 2 k)]
+        [vector : i64 (+ 2 (+ cells k))]
+        [sum : i64 (+ 2 (+ (* 2 cells) k))]
+        (set!
+          globals
+          (str_cat.str-cat
+            globals
+            "global @cell_"
+            (string.int->string k)
+            " : i64 = 7\n"))
+        (set!
+          loads
+          (str_cat.str-cat
+            loads
+            "%"
+            (string.int->string loaded)
+            " = load &@cell_"
+            (string.int->string k)
+            " : i64\n"))
+        (set!
+          splats
+          (str_cat.str-cat
+            splats
+            "%"
+            (string.int->string vector)
+            " = splat %"
+            (string.int->string loaded)
+            " lanes 4 : i64\nvector_store %0, "
+            (string.int->string (* 4 k))
+            ", %"
+            (string.int->string vector)
+            " lanes 4 : i64\n"))
+        (set!
+          sums
+          (str_cat.str-cat
+            sums
+            "%"
+            (string.int->string sum)
+            " = add %"
+            (string.int->string last)
+            ", %"
+            (string.int->string loaded)
+            " : i64\n"))
+        (set! last sum)))
+    (irt.program
+      (str_cat.str-cat
+        globals
+        "function @main(out=%0:(MutPtr i64), seed=%1:i64) -> i64 vars "
+        (string.int->string (+ last 1))
+        " {\nentry:\n"
+        loads
+        splats
+        sums
+        "return %"
+        (string.int->string last)
+        "\n}"))))
+
+(test
+  mir-splat-reads-a-cell-without-a-register
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 0)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      (cell-splat-program 18)
+      (be_state.CompilerBackendTarget.Linux)
+      (be_state.CompilerBackendMode.Avx2)
+      (ir.compiler-source-spans-empty)
+      false
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u)
+        (let
+          [printed (mir_print.mir-object-unit-print-asm (& u))]
+          [reads : i64 0]
+          (for [cell (iterator.range 0 18)]
+            (when
+              (string.contains
+                (& printed)
+                (str_cat.str-cat
+                  "movq _tl_cell_"
+                  (string.int->string cell)
+                  "(%rip), %rax\n    vmovq %rax, %xmm"))
+              (+= reads 1)))
+          (test.assert-i64-eq u.fn-fallbacks.len 0 "no fallback")
+          (test.assert-true (> reads 0) printed))]
+      [(Err d) (io.panic (deref d).message)])))
+
 (define (avx2-vector-program-source) : String
   "(define (stub-exit [code : i64]) : never
   (cfg windows unit (unsafe (syscall 231 code)))

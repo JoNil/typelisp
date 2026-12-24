@@ -17503,45 +17503,6 @@
     (lower-materialize state value ty)
     (Ok (Expr state value ty))))
 
-;; Define local `var-id`, just allocated, as `value`. When `value` is the global
-;; load emitted right before, nothing else names its var, so the load defines the
-;; local itself and no copy is needed.
-(define (lower-emit-local-value
-  [state : LowerState]
-  [var-id : i64]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : LowerState
-  (let
-    [data (lower-state-box state)]
-    [last : i64 (- (deref data).current-instrs.len 1)]
-    [global : i64
-      (if (< last 0)
-        -1
-        (match (& (array-ref (deref data).current-instrs.slots last))
-          [(ir.CompilerIrInstr.Load
-              dst
-              (ir.CompilerIrValue.GlobalAddr name)
-              load-ty)
-            (if (and
-              (= (+ dst 1) var-id)
-              (match (& value)
-                [(Var loaded) (= loaded dst)]
-                [_ false])
-              (lower-type-eq-borrowed load-ty (& ty)))
-              name
-              -1)]
-          [_ -1]))]
-    (if (< global 0)
-      (lower-state-emit state (Mov var-id value ty))
-      (begin
-        (set!
-          (array-ref (deref data).current-instrs.slots last)
-          (ir.CompilerIrInstr.Load
-            var-id
-            (ir.CompilerIrValue.GlobalAddr global)
-            ty))
-        state))))
-
 (define (lower-materialize-at-id
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
@@ -48387,7 +48348,7 @@
                         unit)
                       (let
                         [argument-state : LowerState
-                          (lower-emit-local-value
+                          (lower-state-emit
                             (if view-place?
                               (lower-state-pattern-place-mark
                                 allocated
@@ -48404,9 +48365,10 @@
                                 name-id
                                 var-id
                                 (& binding-ty)))
-                            var-id
-                            init-value
-                            binding-ir-ty)]
+                            (ir.CompilerIrInstr.Mov
+                              var-id
+                              init-value
+                              binding-ir-ty))]
                         (when
                           (>= debug-id 0)
                           (lower-debug-location!

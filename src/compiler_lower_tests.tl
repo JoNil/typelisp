@@ -2682,6 +2682,43 @@
     (compiler-lower-operand-snapshot-shape-ok?)
     "snapshot only storage that later evaluation can write"))
 
+;; A local that starts as a global, and one that starts as that local, each has its own
+;; var with a definition of its own: the second takes nothing from the first.
+(define (lower-test-renamed-global-source) : String
+  "(define g : i64 5)
+(define (renamed [n : i64]) : i64 (let [x g] [y x] (+ (* x n) y)))
+(define (looped [n : i64]) : i64
+  (let [i g] [s i] [k : i64 0] (while (< i n) (set! i (+ i 1)) (set! k (+ k 1))) (+ s k)))
+(define (main) : i64 (+ (renamed 9) (looped 9)))")
+
+(test
+  compiler-lower-local-of-a-renamed-global-is-defined
+  (match (lower-test-functions
+    (lower.lower-compiler-source (lower-test-renamed-global-source)))
+    [(No) (test.assert-true false "the source lowers")]
+    [(Some functions)
+      (match (lower-test-function-seq-find (& functions) "renamed")
+        [(Some (Function _ _ _ _ blocks _ _))
+          (test.assert-string-eq
+            (irt.blocks-text (ir.clone-compiler-ir-block-list blocks))
+            "entry:
+  %1 = load &@g : i64
+  %2 = mov %1 : i64
+  %3 = mov %2 : i64
+  %4 = mul %2, %0 : i64
+  %5 = add %4, %3 : i64
+  return %5
+"
+            "both locals")]
+        [_ (test.assert-true false "the function is there")])
+      (for [name (array "renamed" "looped")]
+        (match (lower-test-function-seq-find (& functions) (string.copy name))
+          [(Some func)
+            (match (optimize.opt-verify-final-function func)
+              [(Ok) unit]
+              [(Err reason) (test.assert-true false reason)])]
+          [(No) (test.assert-true false "the function is there")]))]))
+
 ;; Each loop puts its binding before the loop and its effect/consumer in one
 ;; separate arm. The consumed var must be captured in that arm before the
 ;; effect, rather than merely being copied somewhere in the function.
