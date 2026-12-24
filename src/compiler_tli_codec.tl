@@ -1756,24 +1756,22 @@
             (r 2 "Mul" tli.TliCompactBinOp.Mul)
             (r 3 "Div" tli.TliCompactBinOp.Div)
             (r 4 "Mod" tli.TliCompactBinOp.Mod)
-            (r 5 "SafeDiv" tli.TliCompactBinOp.SafeDiv)
-            (r 6 "SafeMod" tli.TliCompactBinOp.SafeMod)
-            (r 7 "Eq" tli.TliCompactBinOp.Eq)
-            (r 8 "Ne" tli.TliCompactBinOp.Ne)
-            (r 9 "Lt" tli.TliCompactBinOp.Lt)
-            (r 10 "Le" tli.TliCompactBinOp.Le)
-            (r 11 "Gt" tli.TliCompactBinOp.Gt)
-            (r 12 "Ge" tli.TliCompactBinOp.Ge)
-            (r 13 "BitTestEq" tli.TliCompactBinOp.BitTestEq)
-            (r 14 "BitTestNe" tli.TliCompactBinOp.BitTestNe)
-            (r 15 "And" tli.TliCompactBinOp.And)
-            (r 16 "Or" tli.TliCompactBinOp.Or)
-            (r 17 "BitAnd" tli.TliCompactBinOp.BitAnd)
-            (r 18 "BitOr" tli.TliCompactBinOp.BitOr)
-            (r 19 "BitXor" tli.TliCompactBinOp.BitXor)
-            (r 20 "Shl" tli.TliCompactBinOp.Shl ty)
-            (r 21 "Shr" tli.TliCompactBinOp.Shr ty)
-            (r 22 "Rotr" tli.TliCompactBinOp.Rotr))])
+            (r 5 "Eq" tli.TliCompactBinOp.Eq)
+            (r 6 "Ne" tli.TliCompactBinOp.Ne)
+            (r 7 "Lt" tli.TliCompactBinOp.Lt)
+            (r 8 "Le" tli.TliCompactBinOp.Le)
+            (r 9 "Gt" tli.TliCompactBinOp.Gt)
+            (r 10 "Ge" tli.TliCompactBinOp.Ge)
+            (r 11 "BitTestEq" tli.TliCompactBinOp.BitTestEq)
+            (r 12 "BitTestNe" tli.TliCompactBinOp.BitTestNe)
+            (r 13 "And" tli.TliCompactBinOp.And)
+            (r 14 "Or" tli.TliCompactBinOp.Or)
+            (r 15 "BitAnd" tli.TliCompactBinOp.BitAnd)
+            (r 16 "BitOr" tli.TliCompactBinOp.BitOr)
+            (r 17 "BitXor" tli.TliCompactBinOp.BitXor)
+            (r 18 "Shl" tli.TliCompactBinOp.Shl ty)
+            (r 19 "Shr" tli.TliCompactBinOp.Shr ty)
+            (r 20 "Rotr" tli.TliCompactBinOp.Rotr))])
         [(comptime.Expr.Call _ items) items]
         [_ (comptime.comptime-error "tli-define-compact-codec-pair: bad rows")])]
     [w-arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
@@ -2039,7 +2037,7 @@
               [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
               [pool : (& pool TliPool)]) : tli.TliCompactBinOp
               (let
-                [tag : i64 (tli-read-tag! rd 22)]
+                [tag : i64 (tli-read-tag! rd 20)]
                 ,r-match)))]))))
 
 (tli-define-compact-codec-pair binop)

@@ -10833,14 +10833,14 @@
 
 (define (compiler-ir-binop-fault [op : (& CompilerIrBinOp)]) : CompilerIrFault
   (match op
-    ;; SafeDiv and SafeMod are emitted only once the divisor is proven neither
-    ;; zero nor MIN / -1.
-    [(or (Add) (Sub) (Mul) (SafeDiv) (SafeMod) (Eq) (Ne) (Lt) (Le) (Gt) (Ge)
-         (BitTestEq) (BitTestNe) (And) (Or) (BitAnd) (BitOr) (BitXor) (Rotr))
+    [(or (Add) (Sub) (Mul) (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (BitTestEq) (BitTestNe)
+         (And) (Or) (BitAnd) (BitOr) (BitXor) (Rotr))
       None]
-    [(or (Div) (Mod) (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16)
-         (ShlU32) (ShlU64) (ShlOther) (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8)
-         (ShrU16) (ShrU32) (ShrU64) (ShrOther))
+    ;; SafeDiv and SafeMod tell the backend that the check is redundant where
+    ;; the instruction stands. To every pass they are divisions that can fault.
+    [(or (Div) (Mod) (SafeDiv) (SafeMod) (ShlI8) (ShlI16) (ShlI32) (ShlI64)
+         (ShlU8) (ShlU16) (ShlU32) (ShlU64) (ShlOther) (ShrI8) (ShrI16) (ShrI32)
+         (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64) (ShrOther))
       Operands]))
 
 ;; Whether some operands make OP fault. This is the operator-level answer every
@@ -10850,33 +10850,47 @@
     [(None) false]
     [_ true]))
 
-;; `SafeDiv` and `SafeMod` cannot fault only because a guard proved the divisor
-;; safe on the paths into their block. The proof does not travel with them,
-;; unless the divisor is a literal other than 0 and -1, which needs no guard.
-(define (compiler-ir-binop-guard-proven?
-  [op : (& CompilerIrBinOp)]
-  [rhs : (& CompilerIrValue)]) : bool
-  (match op
-    [(or (SafeDiv) (SafeMod))
-      (match rhs
-        [(I64 divisor) (or (= divisor 0) (= divisor -1))]
-        [_ true])]
+;; A literal divisor whose low bits, at the width of TY, are neither 0 nor -1:
+;; no dividend makes the division fault. The width matters, `x / 256 : u8`
+;; divides by zero.
+(define (compiler-ir-literal-divisor-safe?
+  [rhs : (& CompilerIrValue)]
+  [ty : CompilerIrType]) : bool
+  (match rhs
+    [(I64 divisor)
+      (let
+        [width : i64 (ir-type-int-width ty)]
+        (and
+          (> width 0)
+          (let
+            [low : u64 (shl (cast divisor : u64) (- 64 width))]
+            (and
+              (!= low (cast 0 : u64))
+              (!= low (shl (cast (- 0 1) : u64) (- 64 width)))))))]
     [_ false]))
 
-;; Whether OP may run where the original program did not run it: hoisted out
-;; of a loop, sunk into a successor, or speculated above a guard. Every pass
-;; that moves an operator out of its block asks this one question.
-(define (compiler-ir-binop-speculatable?
+;; Whether `x OP rhs : ty` can fault for some x. Only the instruction itself
+;; answers, so the answer holds wherever the instruction stands: every pass that
+;; moves, drops or repeats an operator asks this one question. A guard or a
+;; value range that makes a division safe is not visible here on purpose.
+(define (compiler-ir-binop-operands-may-fault?
   [op : (& CompilerIrBinOp)]
-  [rhs : (& CompilerIrValue)]) : bool
-  (not
-    (or
-      (compiler-ir-binop-guard-proven? op rhs)
-      (compiler-ir-binop-may-fault? op))))
+  [rhs : (& CompilerIrValue)]
+  [ty : CompilerIrType]) : bool
+  (and
+    (compiler-ir-binop-may-fault? op)
+    (not
+      (match op
+        [(or (Div) (Mod) (SafeDiv) (SafeMod))
+          (compiler-ir-literal-divisor-safe? rhs ty)]
+        [_ false]))))
 
 (define (compiler-ir-instr-fault [instr : (& CompilerIrInstr)]) : CompilerIrFault
   (match instr
-    [(BinOp _ op _ _ _) (compiler-ir-binop-fault (& op))]
+    [(BinOp _ op _ rhs ty)
+      (if (compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty)
+        Operands
+        None)]
     [(VectorBinOp payload-box)
       (compiler-ir-binop-fault (& (deref payload-box).op))]
     ;; Selector validation takes the out-of-bounds abort path.

@@ -11504,12 +11504,12 @@
      other:
        return 0"))
 
-;; SafeDiv still has language-level abort semantics and must not be scheduled
+;; A divide still has language-level abort semantics and must not be scheduled
 ;; conditionally, despite otherwise looking like a pure binary definition.
 (define (opt-successor-sink-trapping-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %2 = safe_div %1, 2 : i64
+       %2 = div %1, 2 : i64
        branch %0, use, other
      use:
        return %2
@@ -78127,6 +78127,322 @@ return 0" true)
     42
     "a write through a mutable reference parameter every direct call site hands the same global is attributed to that global and to no other, the same write through a shared reference parameter is attributed to nothing, a parameter two sites disagree about and an indirect call are attributed to every global, a caller picks its callee's row up through the call graph, and a cell address put into memory escapes into every row while a GlobalAddr anywhere withdraws the table"))
 
+;; Whether the address of `oe_a`, passed to a parameter of type `ty`, escapes: a
+;; function that writes nothing then may write it too, as far as the table says. The
+;; other global never does.
+(define (opt-og-address-escapes? [ty : String] [run : String]) : bool
+  (match (irt.program
+    (str_cat.str-cat
+      "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_n : i64 = 7
+       global @oe_m : i64 = 8
+       function @oe_put(p=%0:"
+      ty
+      ") -> unit vars 1 {
+       entry:
+         store_ptr %0, 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_run() -> unit vars 4 {
+       entry:
+         "
+      run
+      "
+         return
+       }"))
+    [(Program globals functions _ _)
+      (let
+        [obj : opt.OptGlobalModRef
+          (opt-test-global-obj-build globals functions false 64)]
+        [quiet (irt.ir-text-symbol "oe_quiet")]
+        (test.assert-true obj.built? "the table is there")
+        (test.assert-true
+          (not (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_b")))
+          "nothing writes the other global")
+        (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_a")))]))
+
+(test
+  global-obj-address-escapes-by-default
+  (for [ty
+    (array "(MutPtr i64)" "(Ptr i64)" "u64" "i64" "OeHold" "(Box i64)" "f64")]
+    (for [address
+      (array
+        "%1 = mov @oe_a : u64"
+        "%1 = gep @oe_a, 8 : u8"
+        "%1 = mov &@oe_a : u64")]
+      (test.assert-true
+        (opt-og-address-escapes?
+          (string.copy ty)
+          (str_cat.str-cat
+            (string.copy address)
+            "\n%0 = call oe_put(%1) : unit"))
+        (string.copy ty))))
+  (for [ty
+    (array
+      "(&mut a (__tl_dyn-array i64))"
+      "(& a (__tl_dyn-array i64))"
+      "(Region a (&mut a (__tl_dyn-array i64)))")]
+    (test.assert-true
+      (not
+        (opt-og-address-escapes?
+          (string.copy ty)
+          "%1 = mov @oe_a : u64\n%0 = call oe_put(%1) : unit"))
+      "a borrow has an owner, or writes nothing"))
+  (for [run
+    (array
+      "%1 = mov @oe_a : u64\n%2 = addr_of %1\n%3 = load %2 : u64"
+      "%1 = mov @oe_a : u64\nstore_ptr %1, %1 : u64"
+      "%1 = mov @oe_a : u64\n%2 = add %1, 8 : u64"
+      "%1 = mov @oe_a : u64\n%2 = call* fn@oe_put(%1) : unit"
+      "%1 = mov @oe_a : u64\n%2 = pack [%1, 1] : (Tuple u64 i64)")]
+    (test.assert-true
+      (opt-og-address-escapes?
+        "(&mut a (__tl_dyn-array i64))"
+        (string.copy run))
+      (string.copy run)))
+  (test.assert-true
+    (not
+      (opt-og-address-escapes?
+        "(&mut a (__tl_dyn-array i64))"
+        "%1 = gep @oe_a, 8 : u8\nstore_ptr %1, 7 : i64\n%2 = load %1 : i64"))
+    "a store through the address and a load are no escape")
+  (for [run
+    (array
+      "%0 = call oe_put(@oe_n) : unit\n%1 = call oe_put(@oe_m) : unit"
+      "%1 = mov @oe_n : i64\n%1 = mov @oe_m : i64\n%0 = call oe_put(%1) : unit"
+      "jump next\nnext:\n%1 = phi [@oe_n, entry], [@oe_m, entry] : i64\n%0 = call oe_put(%1) : unit")]
+    (test.assert-true
+      (not (opt-og-address-escapes? "i64" (string.copy run)))
+      "the values of two scalar globals are no addresses")))
+
+;; A chain of `length` phis in a loop: each turn hands the address of `oe_a` one var on,
+;; and the last var goes to `use`. The phis stand in the order of the chain or against it.
+(define (opt-og-chain-escapes? [length : i64] [against? : bool] [use : String]) : bool
+  (let
+    [phis : String ""]
+    (for [step (iterator.range 0 length)]
+      (let
+        [at : i64
+          (if against?
+            (- length (+ step 1))
+            step)]
+        (set!
+          phis
+          (str_cat.str-cat
+            phis
+            "%"
+            (string.int->string (+ at 1))
+            " = phi [@oe_b, entry], ["
+            (if (= at 0)
+              "@oe_a"
+              (str_cat.str-cat "%" (string.int->string at)))
+            ", loop] : u64\n"))))
+    (match (irt.program
+      (str_cat.str-cat
+        "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       function @oe_put(p=%0:(MutPtr i64)) -> unit vars 1 {
+       entry:
+         store_ptr %0, 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_shift() -> u64 vars 80 {
+       entry:
+         jump loop
+       loop:
+         "
+        phis
+        "branch %70, loop, done
+       done:
+         "
+        (string.copy (& use))
+        " %"
+        (string.int->string length)
+        (if (string.eq (string.copy (& use)) "return")
+          ""
+          ") : unit\n return 0")
+        "
+       }"))
+      [(Program globals functions _ _)
+        (let
+          [obj : opt.OptGlobalModRef
+            (opt-test-global-obj-build globals functions false 64)]
+          [quiet (irt.ir-text-symbol "oe_quiet")]
+          (and
+            (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_a"))
+            (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_b"))))])))
+
+(test
+  global-obj-chain-of-any-length-escapes
+  (for [length : i64 (array (ann 1 : i64) 2 7 8 9 10 11 20 60)]
+    (for [against? (array false true)]
+      (for [use (array "return" "%75 = call oe_put(")]
+        (test.assert-true
+          (opt-og-chain-escapes? length against? (string.copy use))
+          (str_cat.str-cat (string.int->string length) " vars"))))))
+
+;; The address at parameter `position` of a function with one parameter more. Up to the
+;; limit the function's `&mut` parameter says who writes; past it the address escapes.
+(define (opt-og-late-parameter-escapes? [position : i64]) : bool
+  (let
+    [params : String ""]
+    [args : String ""]
+    (for [at (iterator.range 0 position)]
+      (set!
+        params
+        (str_cat.str-cat
+          params
+          "z"
+          (string.int->string at)
+          "=%"
+          (string.int->string at)
+          ":i64, "))
+      (set! args (str_cat.str-cat args "1, ")))
+    (match (irt.program
+      (str_cat.str-cat
+        "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       function @oe_put("
+        params
+        "p=%"
+        (string.int->string position)
+        ":(&mut a (__tl_dyn-array i64))) -> unit vars 90 {
+       entry:
+         store_ptr %"
+        (string.int->string position)
+        ", 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_run() -> unit vars 4 {
+       entry:
+         %0 = call oe_put("
+        args
+        "@oe_a) : unit
+         return
+       }"))
+      [(Program globals functions _ _)
+        (let
+          [obj : opt.OptGlobalModRef
+            (opt-test-global-obj-build globals functions false 64)]
+          (test.assert-true
+            (opt-og-writes?
+              obj
+              (irt.ir-text-symbol "oe_run")
+              (irt.ir-text-symbol "oe_a"))
+            "the caller writes the global on either side of the limit")
+          (opt-og-writes?
+            obj
+            (irt.ir-text-symbol "oe_quiet")
+            (irt.ir-text-symbol "oe_a")))])))
+
+(test
+  global-obj-parameter-past-the-limit-escapes
+  (let
+    [limit : i64 (opt.opt-call-memory-param-limit)]
+    (test.assert-true
+      (not (opt-og-late-parameter-escapes? (- limit 1)))
+      "the last position with an owner")
+    (test.assert-true
+      (opt-og-late-parameter-escapes? limit)
+      "the first one without")))
+
+;; Globals past the mask share a bit: a write of one is a write of all of these, and of
+;; none in front of them.
+(test
+  global-obj-globals-past-the-mask-share-a-bit
+  (let
+    [limit : i64 (opt.opt-global-mod-ref-limit)]
+    (for [count (array limit (+ limit 1) (+ limit 9))]
+      (let
+        [globals-text : String ""]
+        (for [at (iterator.range 0 count)]
+          (set!
+            globals-text
+            (str_cat.str-cat
+              globals-text
+              "global @om_"
+              (string.int->string at)
+              " : (__tl_dyn-array i64) = unit inline 16 8\n")))
+        (match (irt.program
+          (str_cat.str-cat
+            globals-text
+            "function @om_run() -> unit vars 2 {
+             entry:
+               %0 = gep @om_"
+            (string.int->string (- count 1))
+            ", 0 : u8
+               store_ptr %0, 0 : u64
+               return
+             }"))
+          [(Program globals functions _ _)
+            (let
+              [obj : opt.OptGlobalModRef
+                (opt-test-global-obj-build globals functions false 128)]
+              [run (irt.ir-text-symbol "om_run")]
+              (test.assert-true obj.built? "there is a table for any number")
+              (for [at (iterator.range 0 count)]
+                (test.assert-true
+                  (=
+                    (opt-og-writes?
+                      obj
+                      run
+                      (irt.ir-text-symbol
+                        (str_cat.str-cat "om_" (string.int->string at))))
+                    (if (= count limit)
+                      (= at (- count 1))
+                      (>= at (- limit 1))))
+                  (str_cat.str-cat
+                    "global "
+                    (string.int->string at)
+                    " of "
+                    (string.int->string count)))))])))))
+
+;; A program with more functions than the limit has no table: every call may write.
+(test
+  global-obj-too-many-functions-write-anything
+  (let
+    [limit : i64 (opt.opt-summary-function-limit)]
+    (for [count (array limit (+ limit 1))]
+      (let
+        [text : String "global @ol_a : (__tl_dyn-array i64) = unit inline 16 8"]
+        (for [at (iterator.range 0 count)]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "\nfunction @ol_"
+              (string.int->string at)
+              "() -> unit vars 0 {\nentry:\nreturn\n}")))
+        (match (irt.program text)
+          [(Program globals functions _ _)
+            (let
+              [obj : opt.OptGlobalModRef
+                (opt-test-global-obj-build globals functions false 64)]
+              (test.assert-true
+                (= obj.built? (= count limit))
+                "the table exists up to the limit")
+              (test.assert-true
+                (=
+                  (opt-og-writes?
+                    obj
+                    (irt.ir-text-symbol "ol_0")
+                    (irt.ir-text-symbol "ol_a"))
+                  (!= count limit))
+                "without it a function that writes nothing may write"))])))))
+
 (test
   licm-global-header-hoist-chain-split
   (test.assert-i64-eq
@@ -82028,7 +82344,7 @@ return 0" true)
         "entry:
              %2 = sub %0, 1 : i64
              bounds_check %2, 2 message \"bg_div_a\"
-             %4 = safe_mod %1, %0 : i64
+             %4 = mod %1, %0 : i64
              %3 = sub %0, 2 : i64
              bounds_check %3, 2 message \"bg_div_b\"
              %6 = gep %1, %3 : i64
@@ -89946,7 +90262,7 @@ exit:
 ;; flag_exit's skipped path and fill_call/copy_call's run-once body classify a
 ;; BinOp through the shared DCE fault rule (#8451): a literal in-range shift is
 ;; admissible there, while a dynamic or out-of-range count and a division can
-;; fault. The run-once body also refuses the proven SafeDiv/SafeMod forms.
+;; fault.
 (define (opt-fault-rule-case?
   [op : ir.CompilerIrBinOp]
   [rhs : (& ir.CompilerIrValue)]
@@ -89985,8 +90301,11 @@ exit:
       (opt-fault-rule-case? (Div) (& dynamic) false false)
       "a division can fault")
     (test.assert-true
-      (opt-fault-rule-case? (SafeDiv) (& dynamic) true false)
-      "a proven division is skippable but not run once")
+      (opt-fault-rule-case? (SafeDiv) (& dynamic) false false)
+      "a division whose check the backend drops still can fault")
+    (test.assert-true
+      (opt-fault-rule-case? (Div) (& (I64 10)) true true)
+      "a division by a safe literal cannot fault")
     (test.assert-true
       (opt-fault-rule-case? (Add) (& dynamic) true true)
       "an addition cannot fault")))
@@ -94723,13 +95042,13 @@ i0.cont:
            branch %1, pos, done
          pos:
            %2 = add %0, 1 : i64
-           %3 = safe_mod %2, 1000000007 : i64
+           %3 = mod %2, 1000000007 : i64
            return %3
          done:
            return 0
          }")]
     (test.assert-true
-      (string.contains (& wrap-ir) "safe_mod ")
+      (string.contains (& wrap-ir) " = mod ")
       "wrapping add keeps mod")
     (test.assert-true
       (not (string.contains (& wrap-ir) "1000000007 : u64"))
@@ -94774,9 +95093,9 @@ i0.cont:
         "function @div_retype(x=%0:i64) -> i64 vars 7 {
          entry:
            %1 = bit_and %0, 65535 : i64
-           %2 = safe_mod %1, 1000000007 : i64
-           %3 = safe_div %1, 3 : i64
-           %4 = safe_div %1, 7 : i64
+           %2 = mod %1, 1000000007 : i64
+           %3 = div %1, 3 : i64
+           %4 = div %1, 7 : i64
            %5 = add %2, %3 : i64
            %6 = add %5, %4 : i64
            return %6
@@ -102498,7 +102817,7 @@ i0.cont:
            %3 = gt %1, 0 : i64
            branch %3, ok, done
          ok:
-           %4 = safe_mod %0, %1 : i64
+           %4 = mod %0, %1 : i64
            bounds_check %4, %1 message \"mod_ok\"
            return %4
          done:
@@ -102511,7 +102830,7 @@ i0.cont:
            %2 = gt %1, 0 : i64
            branch %2, ok, done
          ok:
-           %3 = safe_mod %0, %1 : i64
+           %3 = mod %0, %1 : i64
            bounds_check %3, %1 message \"mod_neg\"
            return %3
          done:
@@ -102548,10 +102867,10 @@ i0.cont:
             "extent-declaring AddrOf (words > 0) must not hoist"))])
     (test.assert-true
       (not (string.contains (& mod-pos-ir) "bounds_check"))
-      "cvp_range discharges safe_mod a, len when a >= 0 and len >= 1")
+      "cvp_range discharges mod a, len when a >= 0 and len >= 1")
     (test.assert-true
       (string.contains (& mod-neg-ir) "bounds_check")
-      "cvp_range keeps safe_mod bounds_check when signed dividend a may be negative")))
+      "cvp_range keeps mod bounds_check when signed dividend a may be negative")))
 
 (test
   c290-bounds-narrow-step1-direct-drop
@@ -114598,3 +114917,177 @@ entry:
         (& report)
         "lowering delivered function `narrow` invalid: block entry instruction 0: optimizer verify: operand %1 is defined as 1 x i8 but read as 1 x i64")
       report)))
+
+;; What the element tests know of three structs. `ElemSeq` starts with an array of
+;; i64, `ElemRow` with an array of arrays, and `ElemPlain` holds no array.
+(define (opt-licm-element-representations) : ir.CompilerIrRepresentationIndex
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [index (ir.compiler-ir-representation-index-empty)]
+    (opt-licm-element-struct! bases (&mut index) "ElemSeq" 1 1)
+    (opt-licm-element-struct! bases (&mut index) "ElemRow" 1 0)
+    (opt-licm-element-struct! bases (&mut index) "ElemPlain" 0 -1)
+    index))
+
+(define (opt-licm-element-struct!
+  [bases : i64]
+  [index : (&mut ir.CompilerIrRepresentationIndex)]
+  [name : String]
+  [headers : i64]
+  [free : i64]) : unit
+  (match (ast.ast-aggregate-type-key bases (& (Struct (ci.intern name))))
+    [(Some key)
+      (ir.compiler-ir-representation-index-set-header-mask! index key headers)
+      (ir.compiler-ir-representation-index-set-header-free-mask! index key free)]
+    [(None) (test.assert-true false "a struct has a key")]))
+
+;; Loads LICM leaves in a loop that reads the length of the array `%1` and stores
+;; an i64 through `%9`. `buffer` defines `%9` from `%0`, of type `q`, or from
+;; `%3`, an array of raw pointers.
+(define (opt-licm-element-loop-loads [q : String] [buffer : String]) : i64
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @licm_elem(q=%0:"
+          q
+          ", a=%1:(&mut a (__tl_dyn-array i64)), n=%2:i64, p=%3:(&mut p (__tl_dyn-array (MutPtr i64))), c=%4:bool) -> i64 vars 24 {
+             entry:
+               %5 = mov 0 : i64
+               %6 = load %0 : (MutPtr i64)
+               %7 = load %3 : (MutPtr i64)
+               branch %4, left, right
+             left:
+               jump pre
+             right:
+               jump pre
+             pre:
+               "
+          buffer
+          "
+               %12 = gep %1, 8 : u8
+               jump loop
+             loop:
+               %10 = phi [%5, pre], [%15, loop] : i64
+               %11 = phi [%5, pre], [%14, loop] : i64
+               %13 = load %12 : i64
+               %14 = add %11, %13 : i64
+               store_ptr %9, %10 : i64
+               %15 = add %10, 1 : i64
+               %16 = lt %15, %2 : i64
+               branch %16, loop, exit
+             exit:
+               return %14
+           }"))]
+    [blocks (opt.opt-function-blocks func)]
+    [_taken : unit (opt-licm-test-install-taken! blocks)]
+    [next
+      (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt.opt-cfg-context-build-borrowed blocks))
+        false
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-sym-map-empty))
+        (& (opt.opt-global-cell-summary-empty))
+        false
+        (&mut (opt.opt-use-cache-new))
+        (& func)
+        (& (opt-licm-element-representations)))
+        [(Result next _) next])]
+    [after (opt.opt-function-blocks next)]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view after)
+      (ir.compiler-ir-label "loop"))))
+
+;; #12914: a store in a buffer whose elements hold arrays can change a length.
+(test
+  opt-licm-element-store-may-write-an-array-header
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array (__tl_dyn-array i64)))"
+      "%9 = gep %6, 1 : i64")
+    1
+    "the elements are arrays, so the length is read on every trip")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array (__tl_dyn-array i64)))"
+      "%17 = mov %6 : (MutPtr u8)
+       %9 = gep %17, 8 : u8")
+    1
+    "a cast of the pointer does not change what the buffer holds")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array (__tl_dyn-array i64)))"
+      "%17 = phi [%6, left], [%7, right] : (MutPtr i64)
+       %9 = gep %17, 1 : i64")
+    1
+    "a pointer into one of two buffers may lead to either")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array i64))"
+      "%9 = gep %7, 1 : i64")
+    0
+    "elements without arrays let the length load leave the loop")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array i64))"
+      "%17 = gep %3, 0 : u8
+       %18 = load %17 : (MutPtr i64)
+       %9 = gep %18, 1 : i64")
+    0
+    "also when the pointer is read through the address of its word"))
+
+;; The same for elements that are structs, and for an array first in a struct.
+(test
+  opt-licm-struct-element-store-may-write-an-array-header
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array ElemSeq))"
+      "%9 = gep %6, 1 : i64")
+    1
+    "a struct element that holds an array")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array ElemPlain))"
+      "%9 = gep %6, 1 : i64")
+    0
+    "a struct element without one lets the length load leave the loop")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads "(&mut q ElemRow)" "%9 = gep %6, 1 : i64")
+    1
+    "a struct's own array, with arrays for elements")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads "(&mut q ElemSeq)" "%9 = gep %6, 1 : i64")
+    0
+    "a struct's own array of i64")
+  ;; `%17` points at the struct, so word 1 is the length of its array.
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (&mut s ElemSeq))"
+      "%17 = load %0 : (&mut s ElemSeq)
+       %9 = gep %17, 1 : i64")
+    1
+    "a reference read through a reference is no data pointer"))
+
+;; And through a global that holds the array, or whose first field it is.
+(test
+  opt-licm-global-element-store-may-write-an-array-header
+  (for [form (iterator.range 0 2)]
+    (let
+      [store : String
+        (if (= form 0)
+          "%17 = load &@elem_global : (MutPtr i64)\n%9 = gep %17, 1 : i64"
+          "%17 = load @elem_global : (MutPtr i64)\n%9 = gep %17, 1 : i64")]
+      [plain : ast.AstType (ast.ast-ty-dyn-array (& (I64)))]
+      [nested : ast.AstType (ast.ast-ty-dyn-array (& plain))]
+      (opt-test-declare-global! (opt-test-symbol "elem_global") nested false)
+      (test.assert-i64-eq
+        (opt-licm-element-loop-loads "i64" (string.copy (& store)))
+        1
+        "a global array of arrays")
+      (opt-test-declare-global! (opt-test-symbol "elem_global") plain false)
+      (test.assert-i64-eq
+        (opt-licm-element-loop-loads "i64" (string.copy (& store)))
+        0
+        "a global array of i64 lets the length load leave the loop")))
+  (opt.opt-licm-global-headers-reset!))

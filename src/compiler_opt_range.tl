@@ -66,6 +66,8 @@
 ;; `kind = 0`: `lhs < rhs` (signed, with `lhs >= 0` tracked separately or checked)
 ;; `kind = 1`: `lhs <= rhs` (signed)
 ;; `kind = 2`: passed `bounds_check (lhs + offset), rhs` (offset >= 0)
+;; `kind = 3`: `lhs != offset`
+;; `kind = 64 + w`: the low `w` bits of `lhs` are not those of `offset`
 (defstruct OptRangeRelFact
   (kind i64)
   (lhs i64)
@@ -139,7 +141,9 @@
   (tout (& c (__tl_dyn-array i32)))
   (pred-off (& c (__tl_dyn-array i32)))
   (pred-edges (& c (__tl_dyn-array i32)))
-  (nonneg-globals (OptRangeNonneg g)))
+  (nonneg-globals (OptRangeNonneg g))
+  ;; Only mark proven divides (`opt-divide-proofs-final`), rewrite nothing else.
+  (divides-only? bool))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
@@ -1065,20 +1069,28 @@
 
 ;; A `x != K` a dominating edge established (relational kind 3, recorded on
 ;; x itself): an interval cannot hold a hole, and a u64's interval is the whole
-;; line, so a divisor tested against zero needs the fact spelled out.
+;; line, so a divisor tested against zero needs the fact spelled out. A fact about
+;; the low bits only (`opt-range-note-low-bits-ne!`) answers for a `ty` of
+;; exactly that width.
 (define (opt-range-ne-literal-holds?
   [st : (& st OptRangeState)]
   [val : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
   [k : i64]) : bool
   (match val
     [(Var v)
       (let
         [root : i64 (opt-range-resolve-copy st v)]
+        [low-kind : i64 (+ 64 (opt-range-type-int-width ty))]
+        [whole? : bool (opt-range-var-matches-type? st v ty)]
         (for [i (iterator.range 0 st.rel-len)]
           (let
             [rf : (& st OptRangeRelFact) (& (array-ref st.rels i))]
             (when
-              (and (= rf.kind 3) (= rf.lhs root) (= rf.offset k))
+              (and
+                (or (= rf.kind low-kind) (and whole? (= rf.kind 3)))
+                (= rf.lhs root)
+                (= rf.offset k))
               (return true))))
         false)]
     [_ false]))
@@ -1098,8 +1110,10 @@
 
 ;; An integer Div/Mod whose divisor excludes 0 cannot fault on a zero divisor.
 ;; A signed one also needs the divisor to exclude -1, unless (64-bit) the
-;; dividend's range excludes MIN: only `MIN / -1` overflows. Either way the backend may then drop
-;; its trap guard (`SafeDiv`/`SafeMod`).
+;; dividend's range excludes MIN: only `MIN / -1` overflows. Either way the
+;; backend may then drop its trap guard (`SafeDiv`/`SafeMod`). The proof holds
+;; only where the divide stands, so the marks are made after the last pass that
+;; can move it.
 (define (opt-range-divmod-safe?
   [st : (& st OptRangeState)]
   [a-in : (& OptRangeVal)]
@@ -1109,41 +1123,34 @@
   (let
     [a : OptRangeVal (opt-range-clamp-to-type a-in ty)]
     [b : OptRangeVal (opt-range-clamp-to-type b-in ty)]
-    [rhs-ok? : bool (opt-range-val-matches-type? st rhs ty)]
     (cond
       [(or (= a.kind opt-range-kind-bottom) (= b.kind opt-range-kind-bottom))
         false]
       [(opt-range-type-is-i64? ty)
         (and
-          (or
-            (> b.lo 0)
-            (< b.hi 0)
-            (and rhs-ok? (opt-range-ne-literal-holds? st rhs 0)))
+          (or (> b.lo 0) (< b.hi 0) (opt-range-ne-literal-holds? st rhs ty 0))
           (or
             (> b.lo (- 0 1))
             (< b.hi (- 0 1))
-            (and rhs-ok? (opt-range-ne-literal-holds? st rhs (- 0 1)))
+            (opt-range-ne-literal-holds? st rhs ty (- 0 1))
             (> a.lo opt-range-i64-min)))]
       [(opt-range-type-is-u64? ty)
         (let
           [ub : OptRangeVal (opt-range-u64-bounds (& b))]
           (or
             (>= ub.kz (cast 1 : u64))
-            (and rhs-ok? (opt-range-ne-literal-holds? st rhs 0))))]
+            (opt-range-ne-literal-holds? st rhs ty 0)))]
       ;; Narrower integers: no MIN exception, and an unsigned value's interval
       ;; is its own non-negative range.
       [(opt-range-type-signed? ty)
         (and
-          (or
-            (> b.lo 0)
-            (< b.hi 0)
-            (and rhs-ok? (opt-range-ne-literal-holds? st rhs 0)))
+          (or (> b.lo 0) (< b.hi 0) (opt-range-ne-literal-holds? st rhs ty 0))
           (or
             (> b.lo (- 0 1))
             (< b.hi (- 0 1))
-            (and rhs-ok? (opt-range-ne-literal-holds? st rhs (- 0 1)))))]
+            (opt-range-ne-literal-holds? st rhs ty (- 0 1))))]
       [(> (opt-range-type-int-width ty) 1)
-        (or (> b.lo 0) (and rhs-ok? (opt-range-ne-literal-holds? st rhs 0)))]
+        (or (> b.lo 0) (opt-range-ne-literal-holds? st rhs ty 0))]
       [else false])))
 
 (define (opt-range-eval-compare
@@ -1255,6 +1262,46 @@
           [(Gt) (opt-range-eval-compare st nonneg-globals (& (Lt)) rhs lhs ty)]
           [(Ge) (opt-range-eval-compare st nonneg-globals (& (Le)) rhs lhs ty)]
           [_ -1])])))
+
+;; `lhs op rhs` holds at the narrow type `ty`: note on each side whether its low
+;; bits can still be 0 or all ones there. `fold` drops a narrowing cast, so a
+;; guard and the divide below it may both read a wider value at `ty`, whose
+;; interval says nothing about its low bits. Only the divide marks ask.
+(define (opt-range-note-low-bits-ne!
+  [st : (&mut OptRangeState)]
+  [nonneg-globals : (OptRangeNonneg g)]
+  [op : (& ir.CompilerIrBinOp)]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [w : i64 (opt-range-type-int-width ty)]
+    (when
+      (and (> w 1) (< w 64))
+      (for [k (iterator.range -1 1)]
+        (let
+          [lit : ir.CompilerIrValue (I64 k)]
+          (when
+            (= (opt-range-eval-compare st nonneg-globals op (& lit) rhs ty) 0)
+            (opt-range-push-low-bits-ne! st lhs w k))
+          (when
+            (= (opt-range-eval-compare st nonneg-globals op lhs (& lit) ty) 0)
+            (opt-range-push-low-bits-ne! st rhs w k)))))))
+
+(define (opt-range-push-low-bits-ne!
+  [st : (&mut OptRangeState)]
+  [val : (& ir.CompilerIrValue)]
+  [w : i64]
+  [k : i64]) : unit
+  (match val
+    [(Var v)
+      (let
+        [root : i64 (opt-range-resolve-copy st v)]
+        ;; A copy keeps only the bits of its own type.
+        (when
+          (>= (opt-range-val-width st (& (Var root))) w)
+          (opt-range-rel-push! st (+ 64 w) root root k)))]
+    [_ unit]))
 
 ;; --- Mask simplification queries ---------------------------------------------
 ;; Returns 0 = no fold, 1 = fold to lhs, 2 = fold to rhs, 3 = fold to 0.
@@ -1516,12 +1563,12 @@
                 [tr : OptRangeVal (opt-range-range-for-type (& ty))]
                 (match (& op)
                   [(or (Add) (Sub) (Mul)) tr]
-                  [(or (Div) (SafeDiv))
+                  [(Div)
                     (let
                       [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
                       [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
                       (opt-range-eval-div (& ca) (& cb) (& ty)))]
-                  [(or (Mod) (SafeMod))
+                  [(Mod)
                     (let
                       [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
                       [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
@@ -1646,7 +1693,7 @@
                     (when
                       (ir.ir-type-i64? ty)
                       (match (& op)
-                        [(or (Div) (SafeDiv))
+                        [(Div)
                           (when
                             (>= rv.lo 1)
                             (match (& lhs)
@@ -1968,6 +2015,15 @@
                                     (opt-range-flip-cmp (& fop))
                                     fop)]
                                 [ty-ast : ast.AstType (ir-ty ty)]
+                                (when
+                                  cfg.divides-only?
+                                  (opt-range-note-low-bits-ne!
+                                    st
+                                    cfg.nonneg-globals
+                                    (& eff)
+                                    (& lhs)
+                                    (& rhs)
+                                    (& ty-ast)))
                                 (cond
                                   [(opt-range-type-signed? (& ty-ast))
                                     (opt-range-refine-cmp-signed!
@@ -2251,7 +2307,7 @@
                       (or
                         (opt-range-is-len-minus-one? st block-dense (& lhs) len)
                         (opt-range-is-len-minus-one? st block-dense (& rhs) len))]
-                    [(BinOp _ (or (Mod) (SafeMod)) lhs rhs ty)
+                    [(BinOp _ (Mod) lhs rhs ty)
                       (and
                         (= len-r.kind opt-range-kind-known)
                         (not (opt-range-value-addr-taken? st idx))
@@ -2400,7 +2456,7 @@
                     (if (and (>= k 1) (>= lo k))
                       rx
                       -1)]
-                  [(or (Div) (SafeDiv))
+                  [(Div)
                     (if (and (>= k 2) (or (>= phi 0) (>= lo 0)))
                       rx
                       -1)]
@@ -2596,6 +2652,15 @@
                 [raw-v : OptRangeVal
                   (opt-range-value-get st cfg.nonneg-globals (& inp.value))]
                 [v : OptRangeVal (opt-range-clamp-to-type (& raw-v) ty)]
+                ;; A guard on the low bits of a wider input trims the 0 here.
+                [v : OptRangeVal
+                  (if (and
+                    cfg.divides-only?
+                    (= v.lo 0)
+                    (opt-range-type-unsigned? ty)
+                    (opt-range-ne-literal-holds? st (& inp.value) ty 0))
+                    (opt-range-tighten 1 v.hi v.kz v.ko)
+                    v)]
                 (opt-range-trail-rollback! st tmark)
                 (set! st.rel-len rmark)
                 (set! acc (opt-range-join (& acc) (& v)))))))))
@@ -3300,7 +3365,7 @@
 ;; --- Block instruction walk & rewrites ---------------------------------------
 (define (opt-range-divmod-op? [op : (& ir.CompilerIrBinOp)]) : bool
   (match op
-    [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+    [(or (Div) (Mod)) true]
     [_ false]))
 
 ;; A branch on a compare defined above the facts the branch's own block has
@@ -3359,9 +3424,8 @@
           ;;   8 = fold mask -> Mov dst lhs
           ;;   9 = fold mask -> Mov dst rhs
           ;;  10 = fold mask -> Mov dst (I64 0)
-          ;;  11 = retype signed Div/Mod/SafeDiv/SafeMod -> U64
+          ;;  11 = retype signed Div/Mod -> U64
           ;;  12 = Div/Mod -> SafeDiv/SafeMod (opt-range-divmod-safe?)
-          ;;  13 = both 11 and 12
           ;;  14 = shift count proven in [0, width) -> mask it (see
           ;;       opt-range-shift-count-maskable?)
           [actions : (__tl_dyn-array i64) (opt-range-i64-arr n)]
@@ -3455,9 +3519,11 @@
                               [_ false]))]
                         [safe? : bool
                           (and
-                            (match (& op)
-                              [(or (Div) (Mod)) true]
-                              [_ false])
+                            cfg.divides-only?
+                            (not
+                              (ir.compiler-ir-literal-divisor-safe?
+                                (& rhs)
+                                raw-ty))
                             ;; A storage-backed operand is no value fact.
                             (not (opt-range-value-addr-taken? st (& lhs)))
                             (not (opt-range-value-addr-taken? st (& rhs)))
@@ -3475,13 +3541,9 @@
                           (or retype? safe?)
                           (set!
                             (array-ref actions pos)
-                            (+
-                              (if retype?
-                                11
-                                12)
-                              (if (and retype? safe?)
-                                2
-                                0)))
+                            (if safe?
+                              12
+                              11))
                           (set! changed? true)))]
                     [(and
                         (not (opt-range-addr-taken? st dst))
@@ -3587,6 +3649,13 @@
           ;; Record the per-instruction rewrite plan in the caller's outer
           ;; arena ONLY when changed; the final pass consumes the owned block
           ;; sequence in place rather than copying from its borrowed view.
+          (when
+            cfg.divides-only?
+            (set! changed? false)
+            (for [pos (iterator.range 0 n)]
+              (if (= (array-ref actions pos) 12)
+                (set! changed? true)
+                (set! (array-ref actions pos) 0))))
           (when
             changed?
             (in-arena
@@ -3706,7 +3775,7 @@
         [(= act 9) (ir.CompilerIrInstr.Mov dst rhs (ir-ty ty))]
         [(= act 10) (ir.CompilerIrInstr.Mov dst (I64 0) (ir-ty ty))]
         [(= act 11) (ir.ir-binop dst op lhs rhs (U64))]
-        [(or (= act 12) (= act 13))
+        [(= act 12)
           (ir.CompilerIrInstr.BinOp
             dst
             (match op
@@ -3715,9 +3784,7 @@
               [_ op])
             lhs
             rhs
-            (if (= act 13)
-              (ir.CompilerIrType 9)
-              ty))]
+            ty)]
         [else (ir.CompilerIrInstr.BinOp dst op lhs rhs ty)])]
     [(Branch c t f)
       (cond
@@ -3999,6 +4066,7 @@
   [addr-taken-marks : (& (__tl_dyn-array bool))]
   [nonneg-globals : (OptRangeNonneg g)]
   [scratch-handle : i64]
+  [divides-only? : bool]
   [blocks : ir.CompilerIrBlockList]) : OptRangeResult
   (when
     (or
@@ -4032,6 +4100,7 @@
           addr-taken-marks
           nonneg-globals
           (arena.raw-handle scratch)
+          divides-only?
           blocks)]
       (arena.destroy-safe! scratch)
       (return res)))
@@ -4047,7 +4116,8 @@
         tout
         pred-off
         pred-edges
-        nonneg-globals)]
+        nonneg-globals
+        divides-only?)]
     [cfg (& cfg-view)]
     [outer : arena.Arena
       (unsafe

@@ -1,0 +1,11 @@
+# Safety corpus cases: a `&mut` moved, lent or replaced in a loop before the text borrows through it conflicts with the borrow of the round before (#12806).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+loop_moves_borrowed_reference_ok|run-exit|tests/safety/loop_moves_borrowed_reference_ok.tl|42|-
+loop_moved_reference_let_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:37:14|error[E0207]: typecheck: cannot move borrowed place `h`
+loop_moved_reference_match_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:51:16|error[E0207]: typecheck: cannot move borrowed place `h`
+loop_moved_reference_with_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:67:19|error[E0207]: typecheck: cannot move borrowed place `h`
+loop_moved_reference_tuple_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:81:21|error[E0207]: typecheck: cannot move borrowed place `h`
+loop_moved_reference_capture_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:95:10|error[E0207]: typecheck: cannot move borrowed place `h`
+loop_moved_reference_argument_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:109:27|error[E0207]: typecheck: cannot mutably borrow borrowed place `w`
+loop_moved_reference_replace_reject|check-fail|tests/safety/loop_moves_borrowed_reference_reject.tl|tests/safety/loop_moves_borrowed_reference_reject.tl:123:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `w`

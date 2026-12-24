@@ -527,7 +527,7 @@ that reads the element first runs it then, through
 element step into an inline array (`set_intermediate_bounds_before_value_trap`)
 and a branch arm publishing its place. An element step whose receiver still
 owes a check, and a merge of such places, are internal errors rather than
-dropped checks. A dynamic place's base is the typed descriptor snapshot, and
+dropped checks. A dynamic place's base is its descriptor's address, and
 its length and buffer reads are the typed descriptor words that
 `lower-array-element-addr` uses, so the optimizer keeps distinguishing element
 stores from header loads. Dynamic and pending places evaluate the value first;
@@ -1622,14 +1622,14 @@ the local's frame address and then reloads the packed value
 (`lower-refresh-register-resident-root-after-store`). RHS field writes and
 mutable-reference calls therefore reach the same selected value, and no stale
 sibling field is restored afterward. A by-value array, struct or tuple receiver is its variable's own storage
-(SPEC 5.10). While the value of a store into a captured place is lowered, the
-receiver's root binding (`lower-store-receiver-home-var`) is pinned to that home
-(`lower-state-home-pinned?`): a whole-variable `set!` in the value copies into
-the home instead of repointing the binding at the value's fresh storage, and the
-store then lands in the variable. Field, tuple-element and array-element places
-share this path (`lower-store-expr-into-receiver-place-result`), so the rule needs
-no runtime flag or guard. `replace!`, which returns the old value, retains its
-separate place lowering.
+(SPEC 5.10). Capturing a store place in a local (`lower-capture-store-place`)
+therefore pins the local's binding to its home (`lower-state-home-pinned?`) until
+the store or borrow that began the capture ends (`lower-releasing-home-pins`).
+Meanwhile a whole-variable `set!`, in an index or in the value, copies into the
+home instead of repointing the binding at the value's fresh storage, so the store
+lands in the variable. Every place form pins where it reaches a local, also below
+an `if`, `match` or `begin` receiver, so the rule needs no runtime flag, guard or
+search for assignments.
 
 Zero-sized struct-field reads produce the canonical unit value after evaluating
 the receiver exactly once. They emit no field address, memory load or packed-word
@@ -1678,8 +1678,17 @@ dynamic-array element, as in `(set! (array-ref (array-ref a i).cells j) v)`,
 keeps `a`'s descriptor as its root: indexing `cells` checks `i` before `v`,
 and the store checks `i` against the live length again and addresses the
 buffer current after `v`, so growth of `a` in `v` does not strand the store in
-the old buffer (#9057). Borrow and `replace!` address selection continues to
-use `lower-mutable-place-address`.
+the old buffer (#9057). An array stored in a dynamic element, as in
+`(set! (array-ref (array-ref a i) j) v)`, likewise keeps that element as the
+holder of its descriptor (`LowerDescriptorHolder`), and the store finds the
+descriptor again in `a`'s current buffer. A branch arm that publishes such a
+place to its join resolves the descriptor first. A `&mut` borrow, `+=` included, or
+`replace!` of an element in an owned place (`lower-owned-place?`) captures it as a
+store does (`lower-captured-array-element-address`) and resolves its address right
+after the index. When the receiver passes through a reference, box or raw pointer,
+they read it after the index instead: the borrow checker reserves the element of
+what the receiver refers to by then, so taking the element from the reference an
+index replaced would change it under another live name.
 
 A by-value memory-class `Struct` or `Enum` parameter arrives as the address of
 the caller's storage, yet SPEC 4.7.2 makes it private callee storage (#7901).
