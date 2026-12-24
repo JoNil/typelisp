@@ -54403,7 +54403,8 @@
 ;; The rest serves a loop without a gang plan, which runs one lane at a time. LANES is
 ;; the gang width of its stores, or 1 if it does not observe the gang. ONE-GANG is a form
 ;; that needs a gang plan, or -1: E0711 unless LANES is 1. USED has the marks of what the
-;; cross-lane forms read, and CHANGES those of what the body changes.
+;; cross-lane forms read, and CHANGES those of what the body changes. EFFECT is a call
+;; that may change more than elements at the loop's index, which a gang may make once.
 (defstruct LowerSpmdAccessLog
   (fn-state CompilerLowerFunctionState)
   (items (__tl_dyn-array LowerSpmdAccess))
@@ -54419,7 +54420,8 @@
   (lanes i64)
   (one-gang i64)
   (used i64)
-  (changes i64))
+  (changes i64)
+  (effect i64))
 
 (define lower-spmd-any : i64
   9223372036854775680)
@@ -54505,6 +54507,35 @@
             [(No) lower-spmd-any]))]
       [_ lower-spmd-any])))
 
+;; Whether ID is a part of, or a write to, storage of the helper body S itself, whose
+;; locals are B: a local or a parameter that holds no reference.
+(define (lower-spmd-own-storage?
+  [s : (& LowerSpmdScope)]
+  [b : (& lower_i64_i64_map.Map)]
+  [id : i64]) : bool
+  (let
+    [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
+    [types : tc_core.TcTypeEnv (lower-spmd-scope-type-env s)]
+    (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx id))
+      [(or (StructGet place _) (TupleRef place _) (ArrayRef place _)
+           (BoxGet place) (StructSet place _ _) (ArraySet place _ _)
+           (BoxSet place _) (Replace place _) (ArrayPush place _)
+           (ArrayTake place _ _))
+        (lower-spmd-own-storage? s b place)]
+      [(Set name _)
+        (or
+          (lower_i64_i64_map.contains? b name)
+          (tc_core.tc-name-lexically-bound-id? types name))]
+      ;; Bit 1 in B marks a pattern's name. TYPES lacks it, but may have another like it.
+      [(Var name)
+        (and
+          (= (bit-and (lower_i64_i64_map.get-value-or b name 0) 1) 0)
+          (tc_core.tc-name-lexically-bound-id? types name)
+          (match (tc_core.tc-lookup-id types name)
+            [(Ok ty) (not (tc_core.tc-type-contains-reference? (& ty)))]
+            [(Err _) false]))]
+      [_ false])))
+
 ;; Log every array access of the body ID, and return the marks of what it reads. B
 ;; maps a local array to its variable and any other name the body binds to its mark.
 (define (lower-spmd-log-accesses!
@@ -54522,6 +54553,7 @@
     [loop : i64 log.loop]
     [reads : i64 0]
     [mark : i64 0]
+    [effect : i64 log.effect]
     [budget : i64 lower-snapshot-scan-budget]
     (match (& u)
       [(or (Literal _) (Var _) (Unary _ _) (Binary _ _ _) (Cast _ _) (Ann _ _)
@@ -54540,11 +54572,30 @@
         (set! reads 47)
         (set! log.changes 47)
         (set! log.one-gang id)])
+    ;; The body itself has no plan with these forms. A varying index is the loop's.
+    (when
+      (and
+        (>= log.call 0)
+        (match (& u)
+          [(ArraySet _ at _)
+            (< (lower-spmd-log-accesses! s idx b at log) lower-spmd-any)]
+          [(or (Set _ _) (StructSet _ _ _) (BoxSet _ _) (Replace _ _)
+               (ArrayPush _ _) (ArrayTake _ _ _) (PtrWrite _ _) (Syscall _)
+               (WithResource _))
+            true]
+          [_ false])
+        (not (lower-spmd-own-storage? s b id)))
+      (set! log.effect log.call))
     (match (& u)
       [(Let let-box)
         (match let-box
           [(Let bindings body-box)
             (let
+              [types
+                (lower-spmd-numeric-let-type-env
+                  ctx
+                  (lower-spmd-scope-type-env s)
+                  bindings)]
               [nb (lower_i64_i64_map.clone-map b)]
               (for [i
                 (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
@@ -54564,16 +54615,21 @@
                         name
                         (if (< array lower-spmd-uniform)
                           array
-                          (bit-or mark lower-spmd-uniform))))]))
+                          (bit-and (bit-or mark lower-spmd-uniform) -2))))]))
               (return
                 (bit-or
                   reads
-                  (lower-spmd-log-accesses! s idx (& nb) body-box log))))])]
+                  (lower-spmd-log-accesses!
+                    (& (LowerSpmdScope ctx (lower-spmd-scope-env s) types))
+                    idx
+                    (& nb)
+                    body-box
+                    log))))])]
       [(Match match-box)
         (match match-box
           [(Match scrut-box arms)
             (set! reads (lower-spmd-log-accesses! s idx b scrut-box log))
-            (set! mark (bit-or reads lower-spmd-uniform))
+            (set! mark (bit-or reads (+ lower-spmd-uniform 1)))
             (for [i (iterator.range 0 arms.len)]
               (match (ast.ast-match-arm-list-get
                 arms
@@ -54729,7 +54785,9 @@
                   (lower-snapshot-writes-root?
                     ctx
                     (lower-spmd-scope-type-env s)
-                    log.root
+                    (if (< log.call 0)
+                      log.root
+                      -1)
                     name
                     (&mut budget)
                     false))
@@ -54771,8 +54829,16 @@
       [(Call func args)
         (set!
           reads
-          (bit-or reads (lower-spmd-log-call! s idx b id func args log)))]
-      ;; Comparing arrays reads all their elements. The body's own names have no type here.
+          (bit-or reads (lower-spmd-log-call! s idx b id func args reads log)))
+        ;; No iteration repeats a call that ends the program.
+        (when
+          (!= log.effect effect)
+          (match (lower-query-with-visible-lifetimes
+            (lower-spmd-scope-type-env s)
+            (tc_core.tc-expr ctx (lower-spmd-scope-type-env s) (& u)))
+            [(Ok (Never)) (set! log.effect effect)]
+            [_ unit]))]
+      ;; Comparing arrays reads all their elements. A pattern's names have no type here.
       [(Binary (or (Eq) (Ne)) _ right)
         (when
           (match (lower-query-with-visible-lifetimes
@@ -54810,9 +54876,9 @@
       log.loop
       store)))
 
-;; Log what the helper FUNC does with its arrays. The type checker lets no index
-;; but the foreach's reach one. A callee without a body, or whose name the loop
-;; binds, may store anywhere: two stores, as one never conflicts with itself.
+;; Log what the helper FUNC does with its arrays. READS has the marks of ARGS. The type
+;; checker lets no index but the foreach's reach one. A callee without a body, or whose
+;; name the loop binds, may store anywhere: two stores, as one never conflicts with itself.
 (define (lower-spmd-log-call!
   [s : (& LowerSpmdScope)]
   [idx : (& str)]
@@ -54820,6 +54886,7 @@
   [id : i64]
   [func : i64]
   [args : (& ast.AstExprList)]
+  [reads : i64]
   [log : (&mut LowerSpmdAccessLog)]) : i64
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
@@ -54837,14 +54904,17 @@
           (& (lower-id-set-empty))
           (& (lower-context-expr-get ctx func)))
         (Err ""))]
+    [builtin : i64
+      (match (& name)
+        [(Ok text _) (ci.intern (string.copy text))]
+        [(Err _) -1])]
     [pure? : bool
       (match (& name)
-        [(Ok text symbol)
+        [(Ok _ symbol)
           (or
             (tc_core.tc-constructor-name-id? ctx symbol)
             (and
-              (cbi.compiler-builtin-lower-array-length-id?
-                (ci.intern (string.copy text)))
+              (cbi.compiler-builtin-lower-array-length-id? builtin)
               (not
                 (lower-spmd-helper-symbol-callable?
                   (tc_core.tc-callee-symbol-handle ctx symbol)))))]
@@ -54873,7 +54943,7 @@
             [_
               (lower-spmd-log-access! log id array -1 true)
               (lower-spmd-log-access! log id array -1 true)]))))
-    (match helper
+    (match (& helper)
       [(Ok (Some handle params _ _))
         (compiler-lower-function-state-inline-helper-stack-set!
           fn-state
@@ -54890,19 +54960,27 @@
                     ctx
                     (lower-spmd-scope-type-env s)
                     handle
-                    (& params)))
+                    params))
                 (&
                   (lower-spmd-index-key
-                    (lower-spmd-helper-index-param ctx idx b (& params) args)))
+                    (lower-spmd-helper-index-param ctx idx b params args)))
                 (& arrays)
                 (lower-spmd-helper-body-id ctx handle)
                 log))))
         (compiler-lower-function-state-inline-helper-stack-set! fn-state stack)]
       [(Ok (Scalar)) unit]
       [(Ok (Imported _ _ _ _ _))
-        (set! log.imported true)
+        (if (and (< call 0) (< reads lower-spmd-any))
+          (set! log.effect id)
+          (set! log.imported true))
         (set! log.changes 47)]
       [_
+        ;; The walk that a recursive call is part of sees its effects.
+        (when
+          (match (& helper)
+            [(Err _) false]
+            [_ (not (cbi.compiler-builtin-private-intrinsic-id? builtin))])
+          (set! log.effect log.call))
         (set! marks 63)
         (set! log.changes 47)
         (set! log.one-gang id)])
@@ -54931,7 +55009,8 @@
         0
         -1
         0
-        8)]
+        8
+        -1)]
     [marks : i64
       (lower-spmd-log-accesses!
         scope
@@ -54941,7 +55020,7 @@
         (&mut log))]
     ;; A cross-lane form reads what the body changes: only a gang has the right order.
     (when
-      (!= (bit-and (bit-and log.used log.changes) 47) 0)
+      (!= (bit-and (bit-and log.used log.changes) 46) 0)
       (set! marks 64)
       (set! log.one-gang expr-id))
     (when
@@ -64550,11 +64629,20 @@
               "")
             (Some (Var 0))
             helper-index-id)]
-        (match (lower-avx512-masked-expr-expected
-          (& helper-m)
-          state
-          body-id
-          (& ret-ty))
+        ;; A package's helper has no loop whose plan would see its calls' effects.
+        (match (if (>=
+          (lower-spmd-access-log
+            (& (lower-mctx-scope (& helper-m)))
+            state
+            (& helper-m.index)
+            body-id).effect
+          0)
+          (lower-avx512-masked-unsupported ctx body-id "a call with an effect")
+          (lower-avx512-masked-expr-expected
+            (& helper-m)
+            state
+            body-id
+            (& ret-ty)))
           [(Err message)
             (set! body-err message)
             (set! failed? true)]
@@ -66765,6 +66853,18 @@
         (Rejected
           (ShuffleShape)
           (box (lower-spmd-broadcast-diagnostic ctx log.computed-broadcast)))))
+    (when
+      (match (& plan)
+        [(or (NativeMap _ _ _) (NativeMasked _)) (>= log.effect 0)]
+        [_ false])
+      (return
+        (if (and (not log.imported) (or row? (= log.gang 0)))
+          (Scalar (DependentStores))
+          (lower-foreach-plan-rejected
+            ctx
+            log.effect
+            (DependentStores)
+            "lower: each iteration must repeat this call's effect, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
     (when
       (match (& plan)
         [(Rejected _ _) true]
