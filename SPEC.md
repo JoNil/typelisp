@@ -4565,9 +4565,9 @@ stages only ever see a normal global.
   Valid contents, including NUL, combining marks and supplementary scalars,
   are embedded without normalization or any other byte change.
 - `path` is a string file path: relative paths resolve from the including
-  file's directory, and `stdlib/...` paths use the stdlib-root and
-  embedded-stdlib precedence of §4.4.1, including the rejection of
-  parent-escape (`..`) suffixes through stdlib fallback. The included file is
+  file's directory. A `stdlib/...` path that names no file there uses the
+  stdlib-root and embedded-stdlib precedence of §4.4.1, including the rejection
+  of parent-escape (`..`) suffixes through stdlib fallback. The included file is
   read as raw text — it is not parsed as a module, runs no imports or tests,
   and does not participate in import deduplication.
 - An include failure reports both the including file and the requested path.

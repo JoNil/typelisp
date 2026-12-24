@@ -6178,6 +6178,8 @@
                 (& (array-ref views.tested index))
                 (& canonical))
               (and
+                ;; The first one is the package's own directory, not a root.
+                (> index 0)
                 (compiler-load-stdlib-import? (& logical))
                 (let
                   [source : String
@@ -7282,6 +7284,16 @@
   [suffix : (& str)]
   [candidate : String]
   [paths : (& cli_option.CompilerInvocationPaths)]) : String
+  ;; The cwd's `stdlib` has one spelling, the one its files have as entries.
+  (let
+    [own : String (str_cat.str-cat "stdlib/" (string.copy suffix))]
+    (when
+      (and
+        (string.eq (& paths.cwd) (fs.current-dir))
+        (string.eq
+          (compiler-load-canonical-path-at (& paths.cwd) (& candidate))
+          (compiler-load-canonical-path-at (& paths.cwd) (& own))))
+      (return own)))
   ;; Retain the first CLI spelling of the selected physical root. A relative
   ;; source path can be reopened only from the directory that bound it.
   (when
@@ -7289,16 +7301,20 @@
     (for [i (iterator.range 0 (svec.len (& paths.stdlib-root-spellings)))]
       (let
         [spelling : String (svec.get (& paths.stdlib-root-spellings) i "")]
+        [path : String
+          (compiler-load-normalize-path
+            (compiler-load-join-root-path spelling (string.copy suffix)))]
         (when
           (string.eq
             root
             (cli_option.compiler-invocation-path (& spelling) (& paths.cwd)))
           (if (or
             (fs.path-absolute? (& spelling))
-            (not (string.eq (& paths.cwd) (fs.current-dir))))
+            (not (string.eq (& paths.cwd) (fs.current-dir)))
+            ;; It would spell another module.
+            (compiler-load-stdlib-import? (& path)))
             (return candidate)
-            (return
-              (compiler-load-join-root-path spelling (string.copy suffix))))))))
+            (return path))))))
   candidate)
 
 (define (compiler-load-resolve-stdlib-root-raw-with-state
@@ -7455,7 +7471,7 @@
               ;; spelling for the read diagnostic.
               (if (and
                 (not primary-stdlib?)
-                (string.eq resolved module-path)
+                (not (compiler-load-module-source-on-disk? state (& resolved)))
                 (not
                   (compiler-load-embedded-stdlib-contains-path? (& resolved))))
                 (Ok primary)
@@ -16219,7 +16235,10 @@
       (when
         (= entry-depth 0)
         (try
-          (compiler-load-check-entry-stdlib-source load-state path stdlib-roots)))]
+          (compiler-load-check-entry-stdlib-source
+            load-state
+            (& (compiler-load-normalize-path path))
+            stdlib-roots)))]
     [_ : unit
       (compiler-load-session-state-surface-summary-load-enter! load-state)]
     [source-path-id : i64 parse-identity.source-path-id]

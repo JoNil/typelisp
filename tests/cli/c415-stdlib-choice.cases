@@ -208,6 +208,16 @@ exit 1
 stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
 stderr contains alt/base64.tl
 stderr contains name the file by its full path
+step run-dot
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run ./stdlib/base64.tl --stdlib-root alt
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
+step run-parent
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/../stdlib/base64.tl --stdlib-root alt --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0301]: compiler-load: stdlib/base64.tl names two files
+stderr contains alt/base64.tl
 step env
 exec env TYPELISP_STDLIB_ROOT=alt "{{compiler}}" run stdlib/base64.tl
 exit 1
@@ -545,6 +555,129 @@ exit 65
 step source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run main.tl --stdlib-root root --no-prebuilt-stdlib
 exit 65
+
+# An include spelled `stdlib/...` names the file of the named root, however that
+# root is spelled: `stdlib` itself spells the file as the include does (#12744).
+case c415-stdlib-root-include-spelling
+each stdlib ./stdlib ../p/stdlib
+file p/stdlib/data/note.txt
+twelve chars
+end-file
+file p/stdlib/helper.tl
+(define (two) : i64 2)
+end-file
+file p/src/main.tl
+(import stdlib.string)
+(import stdlib.helper as h)
+(include-str note "stdlib/data/note.txt")
+(define (main) : i64 (+ (string.string-length note) (h.two)))
+end-file
+cwd {{dir}}/p
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{each}}"
+exit 15
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{each}}" --no-prebuilt-stdlib
+exit 15
+step environment
+exec env TYPELISP_STDLIB_ROOT="{{each}}" "{{compiler}}" run src/main.tl
+exit 15
+step absolute
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{dir}}/p/stdlib"
+exit 15
+
+# A root that holds a directory called `stdlib`: `stdlib/base64.tl` below it is
+# `stdlib.stdlib.base64`, never `stdlib.base64` (#12744).
+case c415-stdlib-root-holds-stdlib-directory
+each . ./ stdlib/.. ../p
+file p/helper.tl
+(import stdlib.stdlib.base64 as c) (define (v) : i64 (c.s))
+end-file
+file p/stdlib/base64.tl
+(define (s) : i64 77)
+end-file
+file p/alt/base64.tl
+(define (s) : i64 5)
+end-file
+file p/src/helper-last.tl
+(import stdlib.base64 as b) (import stdlib.helper as h) (define (main) : i64 (+ (h.v) (b.s)))
+end-file
+file p/src/helper-first.tl
+(import stdlib.helper as h) (import stdlib.base64 as b) (define (main) : i64 (+ (h.v) (b.s)))
+end-file
+cwd {{dir}}/p
+step helper-last
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-last.tl --stdlib-root "{{each}}" --stdlib-root alt
+exit 82
+step helper-first
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-first.tl --stdlib-root "{{each}}" --stdlib-root alt
+exit 82
+
+# An entry in the working directory's `stdlib/` and a root that names the same
+# directory are one file each, however the root is spelled (#12744).
+case c415-stdlib-root-entry-sibling
+each stdlib ./stdlib ../p/stdlib
+file p/stdlib/helper.tl
+(define (two) : i64 2)
+end-file
+file p/stdlib/mine.tl
+(import stdlib.helper as g) (define (v) : i64 (g.two))
+end-file
+file p/stdlib/entry.tl
+(import helper as h) (import stdlib.mine as m) (define (main) : i64 (+ (h.two) (m.v)))
+end-file
+cwd {{dir}}/p
+step option
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{each}}"
+exit 4
+step environment
+exec env TYPELISP_STDLIB_ROOT="{{each}}" "{{compiler}}" run stdlib/entry.tl
+exit 4
+step absolute
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{dir}}/p/stdlib"
+exit 4
+
+# The compiled program names the root's file alike for every spelling (#12744).
+case c415-stdlib-root-spelling-output
+each ./stdlib stdlib/ ../p/stdlib
+file p/stdlib/boom.tl
+(import stdlib.io) (define (boom) : i64 (begin (io.panic "boom") 1))
+end-file
+file p/main.tl
+(import stdlib.boom) (define (main) : i64 (boom.boom))
+end-file
+cwd {{dir}}/p
+step plain
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o plain.s --stdlib-root stdlib
+exit 0
+step spelled
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o spelled.s --stdlib-root "{{each}}"
+exit 0
+sh cmp "{{dir}}/p/plain.s" "{{dir}}/p/spelled.s"
+
+# A `stdlib/` directory of the package that nothing names doesn't decide how a
+# named root's module is read either: it gets no `cfg test` from it (#12744).
+case c415-stdlib-unnamed-directory-test-cfg
+file p/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file p/src/main.tl
+(import stdlib.order) (cfg test (import stdlib.test))
+(define (main) : i64 (order.place)) (test place (test.assert-i64-eq (order.place) 2 "place"))
+end-file
+file p/stdlib/order.tl
+(define (junk) : i64 9)
+end-file
+file x/order.tl
+(cfg test (define (place) : i64 1)) (cfg (not test) (define (place) : i64 2))
+end-file
+cwd {{dir}}/p
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --stdlib-root ../x
+exit 0
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --stdlib-root ../x --no-prebuilt-stdlib
+exit 0
 
 # An import that a macro makes resolves through the named root in every phase of
 # a package build, also a module that nothing else imports (#12744).
