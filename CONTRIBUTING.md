@@ -32,7 +32,9 @@ Thanks for your interest! This is a learning project — all contributions welco
    with the gates that run it. `scripts/ci-verify.sh` checks the tools of the
    gates it will run before the first one starts, and names every missing tool
    with its install hint.
-5. Run the local preflight and affected gates described under
+5. To check or test files of the checkout by hand, first
+   [name its stdlib](docs/testing-and-bootstrap.md#tests-and-documentation).
+6. Run the local preflight and affected gates described under
    [Before Submitting](#before-submitting).
 
 TypeLisp is **fully self-hosted**: the compiler compiles itself. There is no

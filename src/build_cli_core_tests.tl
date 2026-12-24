@@ -2095,7 +2095,7 @@
       (let
         [checkout (fs.path-join (& paths.cwd) "0")]
         [other-manifest (fs.path-join (& paths.cwd) "1/typelisp.pkg")]
-        [implicit (fs.path-join (& checkout) "stdlib")]
+        [unnamed (fs.path-join (& checkout) "stdlib")]
         [local (fs.path-join (& paths.cwd) "local-stdlib")]
         [empty : cli_svec.Vec (cli_svec.new)]
         [local-roots : cli_svec.Vec (cli_svec.new)]
@@ -2103,7 +2103,7 @@
         (load.compiler-load-test-mkdir "target/exp")
         (load.compiler-load-test-mkdir (& paths.cwd))
         (load.compiler-load-test-mkdir (& checkout))
-        (load.compiler-load-test-mkdir (& implicit))
+        (load.compiler-load-test-mkdir (& unnamed))
         (load.compiler-load-test-mkdir (& local))
         (set! paths.cwd checkout)
         (let
@@ -2117,11 +2117,10 @@
               (& empty))]
           (unless
             (and
-              (= (process.args-count (& args)) 6)
-              (string.eq (process.args-ref (& args) 2) "0")
-              (string.eq (process.args-ref (& args) 5) "1"))
+              (= (process.args-count (& args)) 3)
+              (string.eq (process.args-ref (& args) 2) "1"))
             (io.panic
-              "worker did not select the implicit admitted stdlib proof")))
+              "worker carried a proof for the cwd's unnamed stdlib directory")))
         (cli_svec.push-ref! (&mut local-roots) "../local-stdlib")
         (let
           [args

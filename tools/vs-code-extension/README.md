@@ -96,7 +96,9 @@ compiler on startup and keeps it current:
 - `typelisp.stage0.releaseTag`: release tag to track (default `stage0-latest`,
   the mutable release republished on every push to `main`).
 - `typelisp.stdlibRoots`: extra roots passed to `typelisp lsp` as repeated
-  `--stdlib-root <dir>` arguments, in order.
+  `--stdlib-root <dir>` arguments, in order. In a TypeLisp checkout, set it to
+  `["stdlib"]` in the workspace settings, or the editor shows the compiler's own
+  stdlib and not your edits. A relative path starts at the first workspace folder.
 - `typelisp.enableLanguageServer`: set to `false` to keep syntax highlighting
   but skip starting the LSP client.
 

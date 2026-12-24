@@ -1385,12 +1385,12 @@
   (unsafe
     (close-expanded! (& (deref signer)))))
 
-(cfg
-  test
-  (define (signer-retired? [signer : (& Ed25519Signer)]) : bool
-    (not
-      (unsafe
-        (secret.nominal-live? (& signer.expanded.handle))))))
+;: Whether the signer's key is closed, for its owners' tests. It has to exist in
+;: the prebuilt stdlib too: `stdlib.ssh_private_key`, which isn't bundled, asks.
+(define (signer-retired? [signer : (& Ed25519Signer)]) : bool
+  (not
+    (unsafe
+      (secret.nominal-live? (& signer.expanded.handle)))))
 
 ;: Sign the exact message bytes with pure Ed25519. Deterministic; no RNG.
 ;: The completed signature is checked with `verify` against the signer's

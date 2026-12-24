@@ -985,8 +985,9 @@ type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
 the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
-a `stdlib/` directory that is only found beside the program, unless the file is
-the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
+a `stdlib/` directory that nothing names. A named root doesn't include a
+directory below it that has its own `typelisp.pkg`. Else the provider is the
+package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
 its prebuilt `.tli`); else no package, which every file outside a package
 shares. So a dependency that declares `(module db.extra)` is outside `db`'s
@@ -4313,10 +4314,13 @@ Identity resolution maps a dotted identity to a source file:
   Explicit `--stdlib-root <dir>` entries are searched first, then in a package
   build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
-  A module reachable from the importing module's own source tree takes
-  precedence over configured stdlib roots and embedded modules. Stdlib roots
-  serve only normal relative suffixes under the root; suffixes containing
-  components such as `..` are not resolved through stdlib fallback.
+  A `stdlib/` directory that none of these names, in the working directory or
+  in the program's own source tree, supplies no module. A root that is not a
+  readable directory is an error (E0301). Stdlib roots serve only normal
+  relative suffixes under the root; suffixes containing components such as `..`
+  are not resolved through stdlib fallback. The stdlib modules in a root are its
+  copies of modules the embedded stdlib has or, when the root holds
+  `core_macros.tl`, all its modules.
 - During a package build, an import whose leading segment is a dependency alias
   declared in the current `typelisp.pkg` resolves from that dependency's
   package root, and the resolved module must stay below that root. The
@@ -4328,12 +4332,8 @@ Identity resolution maps a dotted identity to a source file:
   file's directory.
 
 The compiler-injected `stdlib.runtime` and `stdlib.core_macros` preludes are
-resolved independently of an entry module's source tree. Explicit
-`--stdlib-root` entries take precedence, followed by `TYPELISP_STDLIB_ROOT` and
-the embedded stdlib payload. The fixed `stdlib/<name>.tl` disk spelling is only
-a compatibility fallback when the embedded payload does not contain that
-prelude. Regardless of the physical source selected, these preludes retain
-their canonical `stdlib.*` module and path identities.
+resolved in the same order. Regardless of the physical source selected, these
+preludes retain their canonical `stdlib.*` module and path identities.
 
 Every other `stdlib.*` module resolved through a stdlib root gets the same
 treatment. Its module identity, its symbol names and its emitted source
@@ -4572,9 +4572,9 @@ stages only ever see a normal global.
   Valid contents, including NUL, combining marks and supplementary scalars,
   are embedded without normalization or any other byte change.
 - `path` is a string file path: relative paths resolve from the including
-  file's directory, and `stdlib/...` paths use the stdlib-root and
-  embedded-stdlib precedence of §4.4.1, including the rejection of
-  parent-escape (`..`) suffixes through stdlib fallback. The included file is
+  file's directory. A `stdlib/...` path that names no file there uses the
+  stdlib-root and embedded-stdlib precedence of §4.4.1, including the rejection
+  of parent-escape (`..`) suffixes through stdlib fallback. The included file is
   read as raw text — it is not parsed as a module, runs no imports or tests,
   and does not participate in import deduplication.
 - An include failure reports both the including file and the requested path.

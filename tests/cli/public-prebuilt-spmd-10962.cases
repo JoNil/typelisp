@@ -64,10 +64,10 @@ file and_or.tl
       1)))
 end-file
 step prebuilt-run
-run run "{{dir}}/and_or.tl"
+run run "{{dir}}/and_or.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 stderr empty
 step source-check
-run check --no-prebuilt-stdlib "{{dir}}/and_or.tl"
+run check --no-prebuilt-stdlib "{{dir}}/and_or.tl" --stdlib-root "{{root}}/stdlib"
 exit 0
 stderr empty

@@ -1175,7 +1175,7 @@ file -x jobs.txt
 {{dir}}/x509_trust_windows.tl|{{dir}}/x509_trust_windows.s
 {{dir}}/x509_trust_windows_host.tl|{{dir}}/x509_trust_windows_host.s
 end-file
-run compile --batch "{{dir}}/jobs.txt" --opt-level {{opt}}
+run compile --batch "{{dir}}/jobs.txt" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 stderr empty
 stdout contains Wrote {{dir}}/x509_trust_windows_host.s
 

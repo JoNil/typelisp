@@ -149,6 +149,17 @@
     [(OkIoBool exists) (not exists)]
     [(ErrIoBool _) false]))
 
+;; The message for a PATH no source supplies. A stdlib module's spelling is also
+;; a path a `stdlib/` directory may hold, which is not searched (#12744).
+(define (compiler-load-cannot-read-message [path : (& str)])
+  (:cold) : String
+  (string.concat3-borrowed
+    "compiler-load: cannot read import "
+    path
+    (if (compiler-load-stdlib-import? path)
+      "; to use a stdlib directory of your own, name it with --stdlib-root"
+      "")))
+
 (define (compiler-load-source-read-diagnostic [path : (& path str)]) : (Box
     cdiag.CompilerDiagnostic)
   (box
@@ -156,9 +167,7 @@
       SourceRead
       (cdiag.compiler-diagnostic-at-start
         (string.copy path)
-        (str_cat.str-cat
-          "compiler-load: cannot read import "
-          (string.copy path))))))
+        (compiler-load-cannot-read-message path)))))
 
 (define (compiler-load-lex-token-buffer-arena-handle) : i64
   (lexer.spanned-token-buffer-arena-handle-value))
@@ -825,7 +834,7 @@
   (suffix-claims (__tl_dyn-array sym_i64_env.SymI64Env))
   ;; Each explicitly configured stdlib root (`--stdlib-root` /
   ;; `TYPELISP_STDLIB_ROOT`). A source anywhere under one has the stdlib
-  ;; provider (#8733, #11186). Unconfigured local `stdlib/` directories are
+  ;; provider (#8733, #11186). Unconfigured `stdlib/` directories are
   ;; never promoted here: verified embedded-equivalent disk files authenticate
   ;; only their own parsed declarations via `<embedded-stdlib>:` provenance.
   ;; Kept as text: interning a checkout path would put it into the embedded
@@ -840,10 +849,6 @@
   ;; as text like ROOTS, starting as `compiler-load-no-stdlib-roots`.
   (resolved-embedded (__tl_dyn-array (__tl_dyn-array String)))
   (resolved-disk (__tl_dyn-array (__tl_dyn-array String)))
-  ;; The local stdlib tree of the load, set by the entry that starts it: empty
-  ;; until then, else one directory ("" is the cwd). Every stdlib resolution
-  ;; of the load, ordinary, package, generated or relative, uses it.
-  (local-tree (__tl_dyn-array (__tl_dyn-array String)))
   ;; Interned `<tli-stdlib>:...` provenance IDs hydrated from a prebuilt
   ;; stdlib `.tli` in this session (#8733). Distinct from disk paths under a
   ;; cwd `stdlib/`, and reset when the TLI catalog releases or provenance resets.
@@ -1225,7 +1230,6 @@
       (__tl_make-array (__tl_dyn-array String) 0)
       (__tl_make-array (__tl_dyn-array String) 0)
       (__tl_make-array (__tl_dyn-array String) 0)
-      (__tl_make-array (__tl_dyn-array String) 0)
       (__tl_make-array sym_i64_env.SymI64Env 0)
       (__tl_make-array bool 0)
       (__tl_make-array CompilerLoadPreludeFailure 0)
@@ -1569,7 +1573,6 @@
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
-    (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (compiler-load-no-stdlib-roots))
@@ -4698,8 +4701,7 @@
     (let
       [module-fallback : CompilerLoadModuleFallback
         (compiler-load-module-fallback-from-roots-at
-          (& (compiler-load-session-invocation-paths-ref state).cwd)
-          (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback)
+          state
           (& consumer.path)
           stdlib-roots
           (string.copy (& consumer.module-fallback))
@@ -5505,8 +5507,7 @@
     0
     lzss.CompilerLzssDictCache.Empty))
 
-;; Drop the local stdlib tree, the sources settled for the current load and
-;; the programs it parsed.
+;; Drop the sources settled for the current load and the programs it parsed.
 (define (compiler-load-session-state-load-resolution-reset!
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-parsed-programs-clear! state)
@@ -5517,10 +5518,6 @@
     (compiler-load-no-stdlib-roots))
   (owned_view.compiler-owned-cell-set!
     (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
-    0
-    (compiler-load-no-stdlib-roots))
-  (owned_view.compiler-owned-cell-set!
-    (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
     0
     (compiler-load-no-stdlib-roots)))
 
@@ -5873,25 +5870,26 @@
           [else -1]))]
     [(CompilerEmbeddedStdlibNoSource) -1]))
 
-(define (compiler-load-session-state-under-stdlib-root?
+;: Whether canonical stdlib ROOT owns the file at canonical SOURCE: it owns every
+;: file below it, also when ROOT itself holds a `typelisp.pkg`. Only a manifest in
+;: a directory strictly below ROOT takes that directory's files away from it, so a
+;: dependency there never gets stdlib rights (#12744).
+(define (compiler-load-stdlib-root-owns?
   [state : (& CompilerLoadSessionState)]
+  [root : (& str)]
   [source : (& str)]) : bool
-  (let
-    [count : i64
-      (array-length
-        (&
-          (array-ref
-            (compiler-load-session-data state).embedded-stdlib-provenance.roots
-            0)))]
-    (any? [index (iterator.range 0 count)]
-      (source_overlay.compiler-source-path-under?
-        (&
-          (array-ref
-            (array-ref
-              (compiler-load-session-data state).embedded-stdlib-provenance.roots
-              0)
-            index))
-        source))))
+  (and
+    (source_overlay.compiler-source-path-under? root source)
+    (match (compiler-load-discover-manifest-up-to-with-state
+      state
+      (compiler-load-dirname source)
+      (& (string.substring source 0 (string.string-length root)))
+      (string.string-length source))
+      [(CompilerLoadSomePath manifest)
+        (source_overlay.compiler-source-path-under?
+          (& (compiler-load-normalized-dirname (& manifest)))
+          root)]
+      [(CompilerLoadNoPath) true])))
 
 ;: The path STATE first read the module `stdlib/<suffix>` from, or -1.
 (define (compiler-load-session-state-stdlib-claimant
@@ -5943,10 +5941,8 @@
         (& (compiler-load-session-invocation-paths-ref active).cwd)
         path)]
     (if (or
-      (compiler-load-session-state-under-stdlib-root? load-state (& canonical))
-      (compiler-load-session-state-under-stdlib-root?
-        (& active)
-        (& active-canonical)))
+      (compiler-load-under-stdlib-root? load-state (& canonical))
+      (compiler-load-under-stdlib-root? (& active) (& active-canonical)))
       (CompilerLoadNoPath)
       (let
         [normalized : String (compiler-load-normalize-path path)]
@@ -6181,11 +6177,20 @@
                 (& (array-ref views.tested index))
                 (& canonical))
               (and
+                ;; The first one is the package's own directory, not a root.
+                (> index 0)
                 (compiler-load-stdlib-import? (& logical))
-                (io.file-exists?
-                  (compiler-load-join-root-path
-                    (& (array-ref views.tested index))
-                    (compiler-load-stdlib-suffix (& logical)))))))
+                (let
+                  [source : String
+                    (compiler-load-join-root-path
+                      (& (array-ref views.tested index))
+                      (compiler-load-stdlib-suffix (& logical)))]
+                  (and
+                    (io.file-exists? (string.copy (& source)))
+                    (compiler-load-stdlib-root-owns?
+                      (& compiler-load-active-session-state)
+                      (& (array-ref views.tested index))
+                      (& source)))))))
           (set! out (cfg_core.compiler-cfg-enable-id out test)))))
     out))
 
@@ -7271,6 +7276,16 @@
   [suffix : (& str)]
   [candidate : String]
   [paths : (& cli_option.CompilerInvocationPaths)]) : String
+  ;; The cwd's `stdlib` has one spelling, the one its files have as entries.
+  (let
+    [own : String (str_cat.str-cat "stdlib/" (string.copy suffix))]
+    (when
+      (and
+        (string.eq (& paths.cwd) (fs.current-dir))
+        (string.eq
+          (compiler-load-canonical-path-at (& paths.cwd) (& candidate))
+          (compiler-load-canonical-path-at (& paths.cwd) (& own))))
+      (return own)))
   ;; Retain the first CLI spelling of the selected physical root. A relative
   ;; source path can be reopened only from the directory that bound it.
   (when
@@ -7278,16 +7293,20 @@
     (for [i (iterator.range 0 (svec.len (& paths.stdlib-root-spellings)))]
       (let
         [spelling : String (svec.get (& paths.stdlib-root-spellings) i "")]
+        [path : String
+          (compiler-load-normalize-path
+            (compiler-load-join-root-path spelling (string.copy suffix)))]
         (when
           (string.eq
             root
             (cli_option.compiler-invocation-path (& spelling) (& paths.cwd)))
           (if (or
             (fs.path-absolute? (& spelling))
-            (not (string.eq (& paths.cwd) (fs.current-dir))))
+            (not (string.eq (& paths.cwd) (fs.current-dir)))
+            ;; It would spell another module.
+            (compiler-load-stdlib-import? (& path)))
             (return candidate)
-            (return
-              (compiler-load-join-root-path spelling (string.copy suffix))))))))
+            (return path))))))
   candidate)
 
 (define (compiler-load-resolve-stdlib-root-raw-with-state
@@ -7298,10 +7317,20 @@
     (compiler-load-safe-relative? suffix)
     (for [i (iterator.range 0 (svec.len roots))]
       (let
+        [cwd (& (compiler-load-session-invocation-paths-ref state).cwd)]
         [root : String (svec.get roots i "")]
         [candidate : String
           (compiler-load-join-root-path (& root) (string.copy suffix))]
-        [probe : io.ResultIoBool (io.try-file-exists? (& candidate))]
+        [probe : io.ResultIoBool
+          (match (io.try-file-exists? (& candidate))
+            [(OkIoBool true)
+              (OkIoBool
+                (compiler-load-stdlib-root-owns?
+                  state
+                  (& (compiler-load-canonical-path-at cwd (& root)))
+                  (& (compiler-load-canonical-path-at cwd (& candidate)))))]
+            [(OkIoBool false) (OkIoBool false)]
+            [(ErrIoBool error) (ErrIoBool error)])]
         (match probe
           [(OkIoBool false) unit]
           [_
@@ -7360,11 +7389,6 @@
     (ces.compiler-embedded-stdlib-contains? suffix)
     false))
 
-(define (compiler-load-embedded-stdlib-path [suffix : String]) : CompilerLoadMaybePath
-  (if (compiler-load-embedded-stdlib-contains? (string.copy suffix))
-    (CompilerLoadSomePath (str_cat.str-cat "stdlib/" suffix))
-    (CompilerLoadNoPath)))
-
 (define (compiler-load-embedded-stdlib-source-for-path [path : (& str)]) : ces.CompilerEmbeddedStdlibSource
   (if (compiler-load-stdlib-import? path)
     (compiler-load-embedded-stdlib-source (compiler-load-stdlib-suffix path))
@@ -7387,10 +7411,10 @@
     [(Ok resolved) resolved]
     [_ import-path]))
 
-;; A path spelled `stdlib/...`, whether the importer's relative path names it
-;; (an embedded importer's siblings and includes) or the import names it
-;; directly, resolves through the stdlib resolver like a dotted stdlib import
-;; (#10843).
+;; A relative path names the file next to the importer. Only an embedded
+;; importer has no such file: its siblings and includes, and a path spelled
+;; `stdlib/...` that names nothing there, resolve through the stdlib resolver
+;; like a dotted stdlib import (#10843).
 (define (compiler-load-resolve-ordinary-file-path-with-state
   [state : (&mut CompilerLoadSessionState)]
   [importer-path : (& str)]
@@ -7403,15 +7427,22 @@
       (compiler-load-join-import-path
         (& (string.copy importer-path))
         (string.copy import-path))]
-    [primary : String (compiler-load-normalize-path (& joined))]
+    [embedded? : bool
+      (and
+        (compiler-load-stdlib-import? importer-path)
+        (not (compiler-load-module-source-on-disk? state importer-path)))]
+    [normalized : String (compiler-load-normalize-path (& joined))]
+    ;; `stdlib/...` alone spells the stdlib's file, `./stdlib/...` the disk's.
+    [primary : String
+      (if (and (not embedded?) (compiler-load-stdlib-import? (& normalized)))
+        (str_cat.str-cat "./" normalized)
+        normalized)]
     [import-stdlib? : bool (compiler-load-stdlib-import? (& import-path))]
-    ;; A relative path that lands on a `stdlib/...` spelling (an embedded
-    ;; importer's sibling or include) names that stdlib path.
     [primary-stdlib? : bool
       (and (not import-stdlib?) (compiler-load-stdlib-import? (& primary)))]
     [primary-exists? : bool
       (and
-        (not primary-stdlib?)
+        (not embedded?)
         (match (io.try-file-exists? (& joined))
           [(OkIoBool exists) exists]
           [(ErrIoBool _) (return (Err joined))]))]
@@ -7425,21 +7456,16 @@
               (compiler-load-normalize-path (& import-path)))]
           (match (compiler-load-resolve-stdlib-module-path-probing-with-state
             state
-            importer-path
             (string.copy module-path)
-            stdlib-roots
-            (compiler-load-local-stdlib-tree-or-cwd-with-state state))
+            stdlib-roots)
             [(Ok resolved)
               ;; Nothing supplies the module: keep the importer-relative
               ;; spelling for the read diagnostic.
               (if (and
                 (not primary-stdlib?)
-                (string.eq resolved module-path)
-                (match (compiler-load-session-state-resolved-source
-                  state
-                  (& resolved))
-                  [(ResolvedUnknown) true]
-                  [_ false]))
+                (not (compiler-load-module-source-on-disk? state (& resolved)))
+                (not
+                  (compiler-load-embedded-stdlib-contains-path? (& resolved))))
                 (Ok primary)
                 (Ok (compiler-load-normalize-path (& resolved))))]
             [(Err unreadable) (Err unreadable)]
@@ -7984,127 +8010,10 @@
       (ci.intern-str name)
       "`; import the module and use the qualified name")))
 
-;; The directory whose `stdlib/` is the local stdlib tree of a load rooted at
-;; IMPORT-ROOT (#2623): the root itself or, for a root inside a `stdlib` tree,
-;; the directory holding the innermost such tree, so an entry there reaches its
-;; siblings. "" is the cwd.
-(define (compiler-load-local-stdlib-tree [import-root : (& str)]) : String
-  (let
-    [n : i64 (string.string-length import-root)]
-    [found : i64 -1]
-    (for [i (iterator.range 0 (- n 5))]
-      (when
-        (and
-          (or
-            (= i 0)
-            (compiler-load-path-separator?
-              (string.string-ref import-root (- i 1))))
-          (compiler-load-string-prefix-at? import-root "stdlib" i)
-          (or
-            (= (+ i 6) n)
-            (compiler-load-path-separator?
-              (string.string-ref import-root (+ i 6)))))
-        (set! found i)))
-    (if (< found 0)
-      (string.copy import-root)
-      (string.substring import-root 0 found))))
-
 (define (compiler-load-cwd-directory? [dir : (& str)]) : bool
   (let
     [normalized : String (compiler-load-normalize-path dir)]
     (or (= (string.string-length (& normalized)) 0) (string.eq normalized "."))))
-
-;; Make TREE the local stdlib tree of STATE's load. Its local stdlib tree
-;; serves every stdlib resolution until the next entry on STATE; a different
-;; tree starts a new load, so the sources settled for the previous one are
-;; dropped.
-(define (compiler-load-session-state-fix-local-stdlib-tree!
-  [state : (& state CompilerLoadSessionState)]
-  [tree : String]) : unit
-  (let
-    [set? : bool
-      (=
-        (array-length
-          (&
-            (array-ref
-              (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
-              0)))
-        1)]
-    (unless
-      (and
-        set?
-        (string.eq
-          (&
-            (array-ref
-              (array-ref
-                (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
-                0)
-              0))
-          (& tree)))
-      (when
-        set?
-        (owned_view.compiler-owned-cell-set!
-          (compiler-load-session-data state).embedded-stdlib-provenance.resolved-embedded
-          0
-          (compiler-load-no-stdlib-roots))
-        (owned_view.compiler-owned-cell-set!
-          (compiler-load-session-data state).embedded-stdlib-provenance.resolved-disk
-          0
-          (compiler-load-no-stdlib-roots)))
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle
-            (compiler-load-session-state-embedded-provenance-arena state)))
-        (let
-          [cell : (__tl_dyn-array String) (__tl_make-array String 1)]
-          (set! (array-ref cell 0) (string.copy (& tree)))
-          (owned_view.compiler-owned-cell-set!
-            (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
-            0
-            cell))))))
-
-;; The load's local stdlib tree, or the cwd ("") while no entry or importer
-;; has fixed one.
-(define (compiler-load-local-stdlib-tree-or-cwd-with-state
-  [state : (& state CompilerLoadSessionState)]) : CompilerLoadMaybePath
-  (CompilerLoadSomePath
-    (if (compiler-load-local-stdlib-tree-set-with-state state)
-      (string.copy
-        (&
-          (array-ref
-            (array-ref
-              (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
-              0)
-            0)))
-      "")))
-
-(define (compiler-load-local-stdlib-tree-set-with-state
-  [state : (& state CompilerLoadSessionState)]) : bool
-  (=
-    (array-length
-      (&
-        (array-ref
-          (compiler-load-session-data state).embedded-stdlib-provenance.local-tree
-          0)))
-    1))
-
-;; The load's local stdlib tree for an importer rooted at IMPORT-ROOT. When no
-;; entry set one, the first importer outside any `stdlib` tree fixes it to its
-;; own root for the rest of the load, so every route agrees. An importer inside
-;; a `stdlib` tree (the prelude, a stdlib-root module, a doc-examples file)
-;; belongs to the tree the load chooses and never fixes it.
-(define (compiler-load-local-stdlib-tree-or-fix-with-state
-  [state : (& state CompilerLoadSessionState)]
-  [import-root : (& str)]) : CompilerLoadMaybePath
-  (let
-    [tree : String (compiler-load-local-stdlib-tree import-root)]
-    (cond
-      [(compiler-load-local-stdlib-tree-set-with-state state)
-        (compiler-load-local-stdlib-tree-or-cwd-with-state state)]
-      [(string.eq (& tree) import-root)
-        (compiler-load-session-state-fix-local-stdlib-tree! state tree)
-        (compiler-load-local-stdlib-tree-or-cwd-with-state state)]
-      [else (CompilerLoadSomePath tree)])))
 
 (define (compiler-load-path-listed?
   [paths : (& (__tl_dyn-array String))]
@@ -8136,6 +8045,7 @@
   (let
     [normalized : String (compiler-load-normalize-path path)]
     (cond
+      [(not (compiler-load-stdlib-import? path)) (ResolvedUnknown)]
       [(compiler-load-path-listed?
           (&
             (array-ref
@@ -8237,16 +8147,52 @@
       [(ResolvedUnknown) (not (compiler-load-source-absent? path))])))
 
 (define (compiler-load-resolved-source-conflict-diagnostic
-  [path : (& path str)]) : (Box cdiag.CompilerDiagnostic)
+  [path : (& path str)]
+  [other : (& str)]) : (Box cdiag.CompilerDiagnostic)
   (box
     (cdiag.compiler-diagnostic-load
       SourceRead
       (cdiag.compiler-diagnostic-at-start
         (string.copy path)
         (str_cat.str-cat
-          "compiler-load: stdlib module "
+          "compiler-load: "
           (string.copy path)
-          " resolves to both the embedded stdlib and a disk file in this load; pass --stdlib-root to choose one")))))
+          " names two files: the one of that path, and the stdlib module from "
+          (string.copy other)
+          "; name the file by its full path to use it as an ordinary program, or its directory with --stdlib-root to use it as the stdlib module")))))
+
+;; A named root must not supply another file as the stdlib module that the entry
+;; PATH, spelled `stdlib/x.tl`, is to its importers (#12744). A prelude's path is
+;; logical and names no entry. A package's sources are not checked: `test` loads
+;; each of them so, and nobody spelled those.
+(define (compiler-load-check-entry-stdlib-source
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : ResultCompilerLoadAliasCheck
+  (when
+    (and
+      (compiler-load-stdlib-import? path)
+      (not (compiler-load-implicit-prelude-module-path? path)))
+    (match (compiler-load-resolve-stdlib-root-with-state
+      state
+      (& (compiler-load-stdlib-suffix path))
+      stdlib-roots)
+      [(RootFound other)
+        (match (fs.file-identity path)
+          [(OkFsFileIdentity own)
+            (match (fs.file-identity (& other))
+              [(OkFsFileIdentity named)
+                (unless
+                  (and (= own.device named.device) (= own.file named.file))
+                  (return
+                    (Err
+                      (compiler-load-resolved-source-conflict-diagnostic
+                        path
+                        (& other)))))]
+              [_ unit])]
+          [_ unit])]
+      [_ unit]))
+  (Ok))
 
 ;; Settle the `stdlib/...` import on PATH, read from the embedded stdlib
 ;; (EMBEDDED?) or from disk.
@@ -8259,7 +8205,10 @@
     (& path)
     embedded?)
     (Ok path)
-    (ManifestError (compiler-load-resolved-source-conflict-diagnostic (& path)))))
+    (ManifestError
+      (compiler-load-resolved-source-conflict-diagnostic
+        (& path)
+        "the embedded stdlib"))))
 
 (define (compiler-load-settle-stdlib-disk-source-with-state
   [state : (&mut CompilerLoadSessionState)]
@@ -8272,25 +8221,17 @@
   (compiler-load-settle-stdlib-source-with-state state path false))
 
 ;; Resolve the stdlib module MODULE-PATH (`stdlib/<suffix>`). One order serves
-;; every importer of a load: the local tree `<LOCAL>/stdlib/` (#2623), the
-;; configured and environment roots, the embedded stdlib, and the cwd's
-;; `stdlib/` only as a last resort. An implicit prelude module no configured
-;; root supplies is the embedded prelude's own copy, so it has no local tree
-;; and no cwd fallback; nor does one reached without an importer. A prelude
-;; module a root supplies is read from disk anyway, and its importers follow
-;; the order above.
+;; every importer of a load: the configured and environment roots, then the
+;; embedded stdlib. A `stdlib/` directory of the cwd or the program is none of
+;; them (#12744).
 (define (compiler-load-resolve-stdlib-module-path-with-state
   [state : (&mut CompilerLoadSessionState)]
-  [importer-path : (& str)]
   [module-path : String]
-  [stdlib-roots : (& svec.Vec)]
-  [local : CompilerLoadMaybePath]) : ResultPkgResolve
+  [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
   (match (compiler-load-resolve-stdlib-module-path-probing-with-state
     state
-    importer-path
     module-path
-    stdlib-roots
-    local)
+    stdlib-roots)
     [(Ok resolved) (Ok resolved)]
     [(Err unreadable)
       (ManifestError (compiler-load-source-read-diagnostic (& unreadable)))]
@@ -8300,74 +8241,25 @@
 ;; path, for a caller that reports it in its own words.
 (define (compiler-load-resolve-stdlib-module-path-probing-with-state
   [state : (&mut CompilerLoadSessionState)]
-  [importer-path : (& str)]
   [module-path : String]
-  [stdlib-roots : (& svec.Vec)]
-  [local : CompilerLoadMaybePath]) : ResultPkgResolve
+  [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
   (compiler-load-session-state-note-configured-stdlib-roots! state stdlib-roots)
   (let
     [suffix : String (compiler-load-stdlib-suffix (string.copy module-path))]
-    [prelude? : bool
-      (and
-        (compiler-load-implicit-prelude-module-path? (& module-path))
-        (or
-          (= (string.string-length importer-path) 0)
-          (match (compiler-load-resolve-stdlib-root-with-state
-            state
-            (& suffix)
-            stdlib-roots)
-            [(RootAbsent) true]
-            [_ false])))]
-    [cwd-probed? : bool
-      (match (& local)
-        [(CompilerLoadSomePath dir) (compiler-load-cwd-directory? dir)]
-        [(CompilerLoadNoPath) false])]
-    [local-candidate : CompilerLoadRootPath
-      (match local
-        [(CompilerLoadSomePath dir)
-          (if prelude?
-            (RootAbsent)
-            (compiler-load-probe-candidate
-              (compiler-load-normalize-path
-                (compiler-load-join-root-path dir (string.copy module-path)))))]
-        [(CompilerLoadNoPath) (RootAbsent)])]
-    (match local-candidate
-      [(RootFound local-path)
+    (match (compiler-load-resolve-stdlib-root-with-state
+      state
+      (& (string.copy suffix))
+      stdlib-roots)
+      [(RootFound root-path)
         (compiler-load-settle-stdlib-disk-source-with-state
           state
           suffix
-          local-path)]
-      [(RootProbeFailed local-path) (Err local-path)]
+          root-path)]
+      [(RootProbeFailed root-path) (Err root-path)]
       [(RootAbsent)
-        (match (compiler-load-resolve-stdlib-root-with-state
-          state
-          (& (string.copy suffix))
-          stdlib-roots)
-          [(RootFound root-path)
-            (compiler-load-settle-stdlib-disk-source-with-state
-              state
-              suffix
-              root-path)]
-          [(RootProbeFailed root-path) (Err root-path)]
-          [(RootAbsent)
-            (match (compiler-load-embedded-stdlib-path (string.copy suffix))
-              [(CompilerLoadSomePath embedded-path)
-                (compiler-load-settle-stdlib-source-with-state
-                  state
-                  embedded-path
-                  true)]
-              [(CompilerLoadNoPath)
-                (if (or prelude? cwd-probed?)
-                  (Ok module-path)
-                  (match (compiler-load-probe-candidate
-                    (string.copy module-path))
-                    [(RootFound cwd-path)
-                      (compiler-load-settle-stdlib-disk-source-with-state
-                        state
-                        suffix
-                        cwd-path)]
-                    [(RootProbeFailed cwd-path) (Err cwd-path)]
-                    [(RootAbsent) (Ok module-path)]))])])])))
+        ;; A module the embedded stdlib lacks fails to read: the spelling is also
+        ;; a path below the cwd, which never supplies one.
+        (compiler-load-settle-stdlib-source-with-state state module-path true)])))
 
 ;; Probe a resolver candidate without aborting: a failed host probe (such as
 ;; an overlong path or a permission error) is neither a hit nor an absence.
@@ -8424,10 +8316,8 @@
   (if (compiler-load-stdlib-import? module-path)
     (compiler-load-resolve-stdlib-module-path-with-state
       state
-      importer-path
       module-path
-      stdlib-roots
-      (compiler-load-local-stdlib-tree-or-fix-with-state state import-root))
+      stdlib-roots)
     (let
       [root-primary : String
         (compiler-load-normalize-path
@@ -8598,14 +8488,10 @@
         (& (string.copy module-name))
         expected-module)]
     (if (compiler-load-stdlib-import? (string.copy module-path))
-      ;; A package load's local tree is the invocation directory, as
-      ;; `compiler-load-package-entry-with-runtime-cfg` sets it.
       (compiler-load-resolve-stdlib-module-path-with-state
         state
-        importer-path
         module-path
-        stdlib-roots
-        (compiler-load-local-stdlib-tree-or-fix-with-state state ""))
+        stdlib-roots)
       (let
         [rest : String
           (compiler-load-dotted-module-rest
@@ -10096,6 +9982,39 @@
     from-path
     to-path))
 
+;; Note the stdlib ROOTS of a load, which starts with its prelude. One that is no
+;; readable directory supplies nothing, and another stdlib would be in use
+;; unnoticed (#12417, #12744).
+(define (compiler-load-session-state-admit-stdlib-roots!
+  [state : (& CompilerLoadSessionState)]
+  [roots : (& svec.Vec)]) : ResultCompilerLoadAliasCheck
+  (compiler-load-session-state-note-configured-stdlib-roots! state roots)
+  (let
+    [paths (& (compiler-load-session-invocation-paths-ref state))]
+    [all (compiler-load-roots-with-fallback roots (& paths.stdlib-fallback))]
+    (for [index (iterator.range 0 (svec.len (& all)))]
+      (let
+        [root (svec.get (& all) index "")]
+        [kind
+          (fs.try-file-kind
+            (& (compiler-load-canonical-path-at (& paths.cwd) (& root))))]
+        (unless
+          (match kind
+            [(OkFsFileKind found) (fs.file-kind-directory? found)]
+            [(ErrFsFileKind _) false])
+          (return
+            (Err
+              (box
+                (cdiag.compiler-diagnostic-load
+                  SourceRead
+                  (cdiag.compiler-diagnostic-at-start
+                    (string.copy (& root))
+                    (string.concat3-borrowed
+                      "compiler-load: stdlib root '"
+                      (& root)
+                      "' is not a readable directory"))))))))))
+  (Ok))
+
 ;; Prelude source selection is physical, but its loader path is deliberately
 ;; canonical. That keeps module identity, import restoration, diagnostics, and
 ;; deduplication independent of the absolute/relative spelling of a stdlib root.
@@ -10104,9 +10023,10 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-note-configured-stdlib-roots!
-    (& (compiler-load-serial-test-session-state))
-    stdlib-roots)
+  (try
+    (compiler-load-session-state-admit-stdlib-roots!
+      (& (compiler-load-serial-test-session-state))
+      stdlib-roots))
   (when
     (compiler-load-tli-active?)
     (let
@@ -10164,16 +10084,7 @@
               path
               (& (compiler-load-embedded-stdlib-provenance-path path)))]
           [(CompilerEmbeddedStdlibNoSource)
-            (cfg
-              test
-              (compiler-load-session-state-note-stdlib-root!
-                (& compiler-load-active-session-state)
-                "stdlib"))
-            (compiler-load-file-with-paths-and-roots-cfg
-              path
-              seen
-              stdlib-roots
-              cfgs)])])))
+            (Err (compiler-load-source-read-diagnostic path))])])))
 
 (define (compiler-load-stdlib-prelude-source-with-roots-cfg-with-pools
   [load-state : (&mut CompilerLoadSessionState)]
@@ -10200,9 +10111,8 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-note-configured-stdlib-roots!
-    load-state
-    stdlib-roots)
+  (try
+    (compiler-load-session-state-admit-stdlib-roots! load-state stdlib-roots))
   (compiler-load-session-state-note-configured-stdlib-roots!
     (& (compiler-load-serial-test-session-state))
     stdlib-roots)
@@ -10274,18 +10184,7 @@
               path
               (& (compiler-load-embedded-stdlib-provenance-path path)))]
           [(CompilerEmbeddedStdlibNoSource)
-            (cfg
-              test
-              (compiler-load-session-state-note-stdlib-root!
-                load-state
-                "stdlib"))
-            (compiler-load-file-with-paths-and-roots-cfg-with-pools
-              load-state
-              path
-              seen
-              stdlib-roots
-              cfgs
-              pools)])])))
+            (Err (compiler-load-source-read-diagnostic path))])])))
 
 ;; `stdlib/core_macros.tl` infers as `stdlib.core_macros`. Add a root module
 ;; marker after loading it so the following entry resumes in the root module,
@@ -11879,9 +11778,7 @@
         importer-path
         span
         SourceRead
-        (str_cat.str-cat
-          "compiler-load: cannot read import "
-          (string.copy resolved)))
+        (compiler-load-cannot-read-message resolved))
       true)))
 
 ;; A file whose fast parse failed is parsed again with the recovery parser,
@@ -12343,9 +12240,7 @@
       (compiler-load-module-fallback-id-for-parse (& fallback) expected-module)]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
-        (& (compiler-load-session-invocation-paths-ref load-state).cwd)
-        (&
-          (compiler-load-session-invocation-paths-ref load-state).stdlib-fallback)
+        load-state
         path
         stdlib-roots
         fallback
@@ -16505,13 +16400,19 @@
         (compiler-load-session-data load-state).surface-summary-load-depth
         0)]
     [_ : unit
+      (when
+        (= entry-depth 0)
+        (try
+          (compiler-load-check-entry-stdlib-source
+            load-state
+            (& (compiler-load-normalize-path path))
+            stdlib-roots)))]
+    [_ : unit
       (compiler-load-session-state-surface-summary-load-enter! load-state)]
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
-        (& (compiler-load-session-invocation-paths-ref load-state).cwd)
-        (&
-          (compiler-load-session-invocation-paths-ref load-state).stdlib-fallback)
+        load-state
         path
         stdlib-roots
         module-id-fallback
@@ -18069,9 +17970,6 @@
   [cfgs : sym_i64_env.SymI64Env]
   [module-id-fallback : String]
   [source-module-fallback : (& str)]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-fix-local-stdlib-tree!
-    (& compiler-load-active-session-state)
-    (compiler-load-local-stdlib-tree (& (compiler-load-dirname path))))
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultCompilerLoadWithPaths
@@ -18136,10 +18034,8 @@
               (ci.intern (string.copy name)))))
         (match (compiler-load-resolve-stdlib-module-path-with-state
           state
-          ""
           (compiler-load-dotted-module-path-uncached module-name)
-          (& roots)
-          (compiler-load-local-stdlib-tree-or-cwd-with-state state))
+          (& roots))
           [(ManifestError diag) (return (Err diag))]
           [(Err msg)
             (return
@@ -18199,9 +18095,6 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-fix-local-stdlib-tree!
-    (& compiler-load-active-session-state)
-    (compiler-load-local-stdlib-tree (& (compiler-load-dirname path))))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current
     (string.copy path)
     seen
@@ -18218,9 +18111,6 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-fix-local-stdlib-tree!
-    load-state
-    (compiler-load-local-stdlib-tree (& (compiler-load-dirname path))))
   (compiler-load-file-with-paths-and-roots-expect-cfg-root-cache-current-with-pools
     load-state
     (& (string.copy path))
@@ -18294,91 +18184,96 @@
                   (- norm-path-len norm-prefix-len))))
             path))])))
 
-(define (compiler-load-stdlib-owner-root? [root : (& str)]) : bool
+;: What PATH spells below ROOT, or "" when it lies elsewhere. Both compare as
+;: cwd-joined normalized paths, so every spelling of one file gives the same.
+(define (compiler-load-path-below-root-at
+  [cwd : (& str)]
+  [path : (& str)]
+  [root : (& str)]) : String
   (let
-    [normalized : String (compiler-load-normalize-path root)]
-    [base : String (fs.basename (& normalized))]
-    (string.eq base "stdlib")))
+    [absolute : String (compiler-load-canonical-path-at cwd path)]
+    [prefix : String
+      (compiler-load-root-prefix (& (compiler-load-canonical-path-at cwd root)))]
+    [length : i64 (string.string-length (& prefix))]
+    (if (and
+      (> length 0)
+      (compiler-load-string-prefix-at? (& absolute) (& prefix) 0))
+      (string.substring
+        (& absolute)
+        length
+        (- (string.string-length (& absolute)) length))
+      "")))
 
-;: The `stdlib/` path of PATH when it lies under a configured root named
-;: `stdlib`, else PATH. Path and roots compare as cwd-joined normalized paths,
-;: so every spelling of one file under one root names the same module. A path
-;: already spelled `stdlib/...` is a logical stdlib path (an embedded source or
-;: a canonical stdlib spelling) and is never joined onto CWD.
+;: The `stdlib/` path of PATH when the stdlib resolver, with ROOTS, reads that
+;: module from PATH, else PATH. The root decides, whatever its directory is
+;: called (#12559): one that holds the prelude is a whole stdlib, some of whose
+;: modules are not bundled, and another supplies only the bundled modules in it,
+;: so `src` leaves its own to the package. A path already spelled `stdlib/...` is
+;: a logical stdlib path (an embedded source or a canonical stdlib spelling) and
+;: is never joined onto CWD.
 (define (compiler-load-stdlib-owned-path-at
+  [state : (& CompilerLoadSessionState)]
   [cwd : (& str)]
   [path : String]
   [roots : (& svec.Vec)]) : String
   (when
     (compiler-load-stdlib-import? (& path))
     (return (compiler-load-normalize-path (& path))))
-  (let
-    [absolute : String (compiler-load-canonical-path-at cwd (& path))]
-    [path-len : i64 (string.string-length (& absolute))]
-    [i : i64 0]
-    [n : i64 (svec.len roots)]
-    [found : bool false]
-    [out : String ""]
-    (while (and (not found) (< i n))
-      (let
-        [root : String
-          (compiler-load-canonical-path-at cwd (& (svec.get roots i "")))]
-        [prefix : String (compiler-load-root-prefix (& root))]
-        [prefix-len : i64 (string.string-length prefix)]
-        (if (and
-          (compiler-load-stdlib-owner-root? (& root))
-          (> prefix-len 0)
-          (compiler-load-string-prefix-at? (& absolute) (& prefix) 0))
-          (begin
-            (set! found true)
-            (set!
-              out
-              (str_cat.str-cat
-                "stdlib/"
-                (string.substring
-                  (& absolute)
-                  prefix-len
-                  (- path-len prefix-len)))))
-          (+= i 1))))
-    (if found
-      out
-      path)))
+  (for [index (iterator.range 0 (svec.len roots))]
+    (let
+      [root : String
+        (compiler-load-canonical-path-at cwd (& (svec.get roots index "")))]
+      [suffix : String (compiler-load-path-below-root-at cwd (& path) (& root))]
+      (when
+        (and
+          (> (string.string-length (& suffix)) 0)
+          (or
+            (compiler-load-embedded-stdlib-contains? (string.copy (& suffix)))
+            (io.file-exists?
+              (compiler-load-join-root-path (& root) "core_macros.tl")))
+          (match (compiler-load-resolve-stdlib-root-raw-with-state
+            state
+            (& suffix)
+            roots)
+            [(RootFound found)
+              (string.eq
+                (compiler-load-canonical-path-at cwd (& found))
+                (compiler-load-canonical-path-at cwd (& path)))]
+            [_ false]))
+        (return (str_cat.str-cat "stdlib/" suffix)))))
+  path)
 
 (define (compiler-load-stdlib-owned-path-from-roots-at
-  [cwd : (& str)]
-  [stdlib-fallback : (& str)]
+  [state : (& CompilerLoadSessionState)]
   [path : String]
   [stdlib-roots : (& svec.Vec)]) : String
   (compiler-load-stdlib-owned-path-at
-    cwd
+    state
+    (& (compiler-load-session-invocation-paths-ref state).cwd)
     path
-    (& (compiler-load-roots-with-fallback stdlib-roots stdlib-fallback))))
+    (&
+      (compiler-load-roots-with-fallback
+        stdlib-roots
+        (& (compiler-load-session-invocation-paths-ref state).stdlib-fallback)))))
 
 (define (compiler-load-stdlib-owned-path-from-roots
   [path : String]
   [stdlib-roots : (& svec.Vec)]) : String
   (compiler-load-stdlib-owned-path-from-roots-at
-    (&
-      (compiler-load-session-invocation-paths-ref
-        compiler-load-active-session-state).cwd)
-    (&
-      (compiler-load-session-invocation-paths-ref
-        compiler-load-active-session-state).stdlib-fallback)
+    (& compiler-load-active-session-state)
     path
     stdlib-roots))
 
 ;: The dotted module of a stdlib source PATH under a configured stdlib root,
 ;: whatever its spelling, or "" for any other path.
 (define (compiler-load-stdlib-source-module-id-from-roots-at
-  [cwd : (& str)]
-  [stdlib-fallback : (& str)]
+  [state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [stdlib-roots : (& svec.Vec)]) : String
   (let
     [owned : String
       (compiler-load-stdlib-owned-path-from-roots-at
-        cwd
-        stdlib-fallback
+        state
         (compiler-load-normalize-path path)
         stdlib-roots)]
     (if (compiler-load-stdlib-source-module-import? (& owned))
@@ -18386,8 +18281,7 @@
       "")))
 
 (define (compiler-load-module-fallback-from-roots-at
-  [cwd : (& str)]
-  [stdlib-fallback : (& str)]
+  [state : (& CompilerLoadSessionState)]
   [path : (& str)]
   [stdlib-roots : (& svec.Vec)]
   [fallback : String]
@@ -18395,8 +18289,7 @@
   (let
     [stdlib-module : String
       (compiler-load-stdlib-source-module-id-from-roots-at
-        cwd
-        stdlib-fallback
+        state
         path
         stdlib-roots)]
     (cond
@@ -19823,12 +19716,7 @@
     [source-path-id : i64 parse-identity.source-path-id]
     [module-fallback : CompilerLoadModuleFallback
       (compiler-load-module-fallback-from-roots-at
-        (&
-          (compiler-load-session-invocation-paths-ref
-            compiler-load-active-session-state).cwd)
-        (&
-          (compiler-load-session-invocation-paths-ref
-            compiler-load-active-session-state).stdlib-fallback)
+        (& compiler-load-active-session-state)
         path
         stdlib-roots
         module-id-fallback
@@ -20302,9 +20190,10 @@
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  (compiler-load-session-state-note-configured-stdlib-roots!
-    (& (compiler-load-serial-test-session-state))
-    stdlib-roots)
+  (try
+    (compiler-load-session-state-admit-stdlib-roots!
+      (& (compiler-load-serial-test-session-state))
+      stdlib-roots))
   ;; A prebuilt stdlib module hydrates the same way for packages and single
   ;; files; loading its source as well would declare it twice.
   (when
@@ -20366,18 +20255,7 @@
               path
               (& (compiler-load-embedded-stdlib-provenance-path path)))]
           [(CompilerEmbeddedStdlibNoSource)
-            (cfg
-              test
-              (compiler-load-session-state-note-stdlib-root!
-                (& compiler-load-active-session-state)
-                "stdlib"))
-            (compiler-load-package-file-with-paths-and-roots-cfg
-              path
-              seen
-              stdlib-roots
-              manifest-dir
-              deps
-              cfgs)])])))
+            (Err (compiler-load-source-read-diagnostic path))])])))
 
 (define (compiler-load-package-core-macro-prelude-with-roots-cfg
   [seen : sym_i64_env.SymI64Env]
@@ -20430,10 +20308,6 @@
   [emit-entry : bool]
   [cfgs : sym_i64_env.SymI64Env]
   [root : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
-  ;; A package load keeps the invocation directory as its local tree.
-  (compiler-load-session-state-fix-local-stdlib-tree!
-    (& compiler-load-active-session-state)
-    (compiler-load-local-stdlib-tree ""))
   ;; Its stdlib providers read the graph ROOT's cfgs (#11970).
   (compiler-load-module-views-begin! manifest-dir stdlib-roots (& root))
   (let
@@ -24385,18 +24259,29 @@
       (& compiler-load-active-session-state)
       (& (svec.get roots index "")))))
 
-;: Whether canonical SOURCE lies under an explicitly configured stdlib root of
-;: this session (`--stdlib-root` / `TYPELISP_STDLIB_ROOT`) (#8733, #11186).
-;: Unconfigured `stdlib/` directories are never promoted into `roots`, even if
-;: a single file inside them matches the embedded stdlib.
-(define (compiler-load-under-stdlib-root? [source : (& str)]) : bool
+;: Whether an explicitly configured stdlib root of STATE's session (`--stdlib-root`
+;: or `TYPELISP_STDLIB_ROOT`) owns canonical SOURCE (#8733, #11186). Unconfigured
+;: `stdlib/` directories are never promoted into `roots`, even if a single file
+;: inside them matches the embedded stdlib.
+(define (compiler-load-under-stdlib-root?
+  [state : (& CompilerLoadSessionState)]
+  [source : (& str)]) : bool
   (let
-    [cell
-      (&
-        (compiler-load-session-data compiler-load-active-session-state).embedded-stdlib-provenance.roots)]
-    (any? [index (iterator.range 0 (array-length (& (array-ref cell 0))))]
-      (source_overlay.compiler-source-path-under?
-        (& (array-ref (array-ref cell 0) index))
+    [count : i64
+      (array-length
+        (&
+          (array-ref
+            (compiler-load-session-data state).embedded-stdlib-provenance.roots
+            0)))]
+    (any? [index (iterator.range 0 count)]
+      (compiler-load-stdlib-root-owns?
+        state
+        (&
+          (array-ref
+            (array-ref
+              (compiler-load-session-data state).embedded-stdlib-provenance.roots
+              0)
+            index))
         source))))
 
 (define (compiler-load-embedded-stdlib-provenance-path [path : (& str)]) : String
@@ -24683,7 +24568,9 @@
     (compiler-load-embedded-stdlib-provenance-path? path)
     (and
       (not (compiler-load-synthetic-provenance-path? path))
-      (compiler-load-under-stdlib-root? (& (compiler-load-canonical-path path))))))
+      (compiler-load-under-stdlib-root?
+        (& compiler-load-active-session-state)
+        (& (compiler-load-canonical-path path))))))
 
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it
@@ -24706,7 +24593,9 @@
     [else
       (let
         [source : String (compiler-load-canonical-path path)]
-        (if (compiler-load-under-stdlib-root? (& source))
+        (if (compiler-load-under-stdlib-root?
+          (& compiler-load-active-session-state)
+          (& source))
           (compiler-load-provider-stdlib)
           ;; The walk ends at the cwd's manifest once it passes the filesystem
           ;; root; only a manifest above SOURCE itself names its provider.
