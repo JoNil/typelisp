@@ -105701,7 +105701,8 @@
     (& (tc-context-expr-get ctx place)))
     [(Some name)
       (tc-global-effect-write-name! (& ctx) collector node name false)
-      (tc-arena-store-name-use! (& ctx) collector name -1)]
+      (tc-arena-store-name-use! (& ctx) collector name -1)
+      (tc-arena-store-handle-change! ctx collector node name)]
     [(No) unit]))
 
 ;; A function allocates in whatever arena its caller made active (SPEC 3.9).
@@ -107299,20 +107300,59 @@
               (tc-arena-store-use-dag? (tc-global-call-effects-ensure! ctx)))]
           [(No) indirect])])))
 
-;; Whether handle `id` is known to be of an arena that no caller's scope ends:
-;; a global holds it, where no scope's handle can be stored (#11921), or unsafe
-;; code names it by its raw value.
+;; Whether handle `id`, read below binding `limit`, is known to be of an arena
+;; that no caller's scope ends: a global holds it, where no scope's handle can be
+;; stored (#11921), or unsafe code names it by its raw value. A local that is
+;; bound to one may change (`tc-arena-store-handle-change!`).
 (define (tc-arena-store-other-arena?
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
-  [id : i64]) : bool
+  [id : i64]
+  [limit : i64]) : bool
   (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
     [(Call func _)
       (tc-sync-stdlib-function?
         ctx
         (tc-flow-function ctx collector (tc-context-semantic-id ctx func))
         "stdlib.arena/from-raw-handle")]
+    [(Var name)
+      (let
+        [found : i64 (tc-global-effect-binding-index collector name limit)]
+        (if (>= found 0)
+          (match (tc-global-effect-binding collector found)
+            [(Binding _ _ init)
+              (and
+                (>= init 0)
+                (tc-arena-store-other-arena? ctx collector init found))])
+          (tc-global-effect-global-place? (& ctx) collector id true)))]
     [_ (tc-global-effect-global-place? (& ctx) collector id true)]))
+
+;; `node` may assign local `name`. If that holds another arena's handle
+;; (`tc-arena-store-other-arena?`), it may now be the caller's, and what `node`
+;; allocates through it too.
+(define (tc-arena-store-handle-change!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [node : i64]
+  [name : i64]) : unit
+  (when
+    (and collector.arena (not collector.address-only) (= collector.flowing 0))
+    (let
+      [found : i64
+        (tc-global-effect-binding-index collector name collector.bindings.len)]
+      (when
+        (>= found 0)
+        (match (tc-global-effect-binding collector found)
+          [(Binding _ _ init)
+            (when
+              (and
+                (>= init 0)
+                (tc-arena-store-other-arena? ctx collector init found))
+              (for [sink (iterator.range 0 2)]
+                (tc-global-effect-graph-add-write!
+                  (&mut collector.graph)
+                  node
+                  (+ (tc-arena-store-global-key collector.graph.indirect) sink))))])))))
 
 ;; Whether value `id`, below binding `limit`, is allocated inside the current
 ;; explicit `in-arena` (or is a literal or scalar) and holds no value from
@@ -107597,7 +107637,11 @@
       (if (and
         (> items.len 0)
         (tc-arena-store-fact? (& collector.tagged) target 6)
-        (tc-arena-store-other-arena? ctx collector target))
+        (tc-arena-store-other-arena?
+          ctx
+          collector
+          target
+          collector.bindings.len))
         (let
           [outer : i64 collector.inarena]
           (set! collector.inarena collector.bindings.len)
@@ -108804,7 +108848,11 @@
               (tc-arena-store-fact? (& collector.tagged) arena 6)
               (or
                 (> collector.flowing 0)
-                (tc-arena-store-other-arena? (deref ctx) collector arena)))
+                (tc-arena-store-other-arena?
+                  (deref ctx)
+                  collector
+                  arena
+                  collector.bindings.len)))
               collector.bindings.len
               -1))
           (+= collector.scoped 1)
@@ -109268,7 +109316,9 @@
     (& (ast.ast-expr-segment-bases-get collector.expr-bases place)))
     [(Some root)
       (if (tc-global-effect-bound-contains? collector root)
-        (tc-arena-store-name-use! ctx collector root -1)
+        (begin
+          (tc-arena-store-name-use! ctx collector root -1)
+          (tc-arena-store-handle-change! (deref ctx) collector node root))
         (set! collector.arena-pure false))
       (tc-global-effect-write-name! ctx collector node root true)]
     [(No) unit])
@@ -109457,7 +109507,9 @@
         (let
           [is-local : bool (tc-global-effect-bound-contains? collector name)]
           (if is-local
-            (tc-arena-store-name-use! ctx collector name -1)
+            (begin
+              (tc-arena-store-name-use! ctx collector name -1)
+              (tc-arena-store-handle-change! (deref ctx) collector node name))
             (set! collector.arena-pure false))
           (when
             (and
