@@ -36,6 +36,7 @@ surface::opaque	builtin/ctfe,parser/slot/compiler-parse-aggregate-marker-bit,par
 surface::owned	builtin/ctfe,parser/slot/parse-ast-field-cleanup,parser/slot/parse-ast-variant-payload-cleanup	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::packed	builtin/ctfe,parser/slot/parse-ast-defstruct-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::repr	builtin/ctfe,parser/slot/parse-ast-defstruct-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
+surface::safe	builtin/ctfe,parser/slot/parse-ast-extern-metadata	-	-	public	conditional	conditional	SPEC.md#4.3.1	E0103	undefined-behavior	The declaration contract must hold for every argument	-	tools/public-language-surface/decisions/extern-safe.tsv	metadata	declaration-context	src/compiler_parse_core.tl
 surface::should-fail	builtin/ctfe,parser/slot/parse-ast-test-metadata-forms	-	-	public	unassessed	conditional	SPEC.md#4.5	-	-	-	-	tools/public-language-surface/decisions/test-should-fail.tsv	metadata	inline-test-metadata	src/compiler_parse_core.tl
 surface::slow	builtin/ctfe,parser/slot/parse-ast-test-metadata-forms	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::spmd-callable	builtin/ctfe,parser/slot/parse-ast-define-fn-rest	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl

@@ -202,24 +202,9 @@
       (storage-facts! (&mut out) (& extents) extent-count))
     out))
 
-;; Lowering reserves every slot of one object with the same type node. Types and
-;; their lists are hash-consed, so equal ids decide this without a pool.
-(define (slot-type-same? [a : ast.AstType] [b : ast.AstType]) : bool
-  (match a
-    [(ast.AstType.Func args result)
-      (match b
-        [(ast.AstType.Func other-args other-result)
-          (and (= args other-args) (= result other-result))]
-        [_ false])]
-    [(ast.AstType.Tuple items)
-      (match b
-        [(ast.AstType.Tuple other-items) (= items other-items)]
-        [_ false])]
-    [_ (ast.ast-type-children-eq? a b false 0 ast.ast-type-id-same?)]))
-
 ;; A positive AddrOf extent declares one object over exactly these slots.
 ;; Adjacency alone never establishes ownership of an earlier independent slot.
-;; The declaration must sit immediately after its complete physical run.
+;; The declaration must sit right behind the object's `alloc`.
 ;; Returns true when at least one `storage-owner` slot was claimed.
 (define (storage-declare!
   [facts : (&mut facts (StorageFacts blocks params))]
@@ -236,8 +221,6 @@
         false
         (if (or
           (< words 0)
-          (> words position)
-          (> words (+ source 1))
           (not (single? facts source))
           (> words 1152921504606846975))
           (begin
@@ -247,27 +230,15 @@
             [instrs
               (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
                 [(ir.CompilerIrBlock.Block _ instrs) instrs])]
-            [last (ir.compiler-ir-instr-seq-borrow instrs (- position 1))]
-            [i : i64 0]
-            [valid? : bool true]
+            [i : i64 1]
+            [valid? : bool
+              (= (ir.compiler-ir-object-words instrs position) words)]
+            ;; Only the base is defined: a reserved word holds no value.
             (while (and valid? (< i words))
-              (let
-                [slot : i64 (- source i)]
-                [part
-                  (ir.compiler-ir-instr-seq-borrow instrs (- (- position 1) i))]
-                [same? : bool
-                  (match part
-                    [(ir.CompilerIrInstr.Alloc var ty)
-                      (and
-                        (= var slot)
-                        (single? facts slot)
-                        (match last
-                          [(ir.CompilerIrInstr.Alloc _ expected)
-                            (slot-type-same? ty expected)]
-                          [_ false]))]
-                    [_ false])]
-                (unless same? (set! valid? false))
-                (set! i (+ i 1))))
+              (set!
+                valid?
+                (= (array-ref facts.definition-count (- source i)) 0))
+              (set! i (+ i 1)))
             (if (not valid?)
               (begin
                 (set! (array-ref facts.storage-invalid dst) true)

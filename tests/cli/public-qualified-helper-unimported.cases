@@ -1,0 +1,48 @@
+# Without its import, `string.append` names nothing, whatever the program declares
+# as `string-append` (#12843). The error has the generic code, which the safety
+# corpus rejects. Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case unimported-helper-call
+file main.tl
+(define (string-append [_a : i64] [_b : i64]) : i64
+  5)
+
+(define (main) : i64
+  (string.append 1 2))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown qualified name string.append;
+stderr contains main.tl:5:3
+
+case unimported-helper-value
+file main.tl
+(define int->string : i64
+  5)
+
+(define (main) : i64
+  string.int->string)
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown qualified name string.int->string;
+stderr contains main.tl:5:3
+
+# `string` is not in scope under another alias of the module.
+case other-alias
+file main.tl
+(import stdlib.string as text)
+
+(define (string-append [_a : i64] [_b : i64]) : i64
+  5)
+
+(define (main) : i64
+  (string.append 1 2))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown qualified name string.append;
+stderr contains main.tl:7:3

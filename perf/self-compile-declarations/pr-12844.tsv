@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-19306.083	A frame object is one alloc instead of one per 8-byte word, so every pass handles fewer instructions. No work skipped. Measured by CI on the merge with main 82288427e1: 102,152,825,423 vs 104,163,820,776 instructions

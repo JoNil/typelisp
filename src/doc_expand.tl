@@ -952,7 +952,17 @@
               repr
               fields)
             0))]
-      [(Unsafe inner-box) (doc-ast-decl-item ctx (deref inner-box))]
+      [(Unsafe inner-box)
+        (match (doc-ast-decl-item ctx (deref inner-box))
+          [(Some (Item kind name doc-text signature line))
+            (Some
+              (Item
+                kind
+                name
+                doc-text
+                (str_cat.str-cat "(unsafe " signature ")")
+                line))]
+          [(No) (No)])]
       [_ (No)])))
 
 (define (doc-generated-flush-module!

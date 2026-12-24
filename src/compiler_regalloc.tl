@@ -13639,12 +13639,19 @@
 ;; read and written through that pointer as a whole block, so its neighbours
 ;; travel with it and the frame order must keep them together. Only this walk
 ;; sees `storage-words`, and it is a separate function so that
-;; compiler-reg-ref-walk-instr! stays small enough to inline (P28 above).
+;; compiler-reg-ref-walk-instr! stays small enough to inline (P28 above). It
+;; also marks an object's reserved words, which no instruction names, so that
+;; each gets its place in the frame.
 (define (compiler-reg-ref-walk-span!
+  [marks : (&mut marks (__tl_dyn-array bool))]
   [addressed : (&mut addressed (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match (& instr)
     [(AddrOf _ src storage-words)
+      (for [k (iterator.range 1 storage-words)]
+        (when
+          (and (>= (- src k) 0) (< (- src k) (array-length marks)))
+          (set! (array-ref marks (- src k)) true)))
       (when
         (and (>= src 0) (< src (array-length addressed)))
         (if (> storage-words (array-ref addressed src))
@@ -13661,7 +13668,7 @@
     [slots (& instrs.slots)]
     [count : i64 instrs.len]
     (for [index (iterator.range 0 count)]
-      (compiler-reg-ref-walk-span! addressed (& (array-ref slots index)))
+      (compiler-reg-ref-walk-span! marks addressed (& (array-ref slots index)))
       (compiler-reg-ref-walk-instr! marks refs (& (array-ref slots index))))))
 
 (define (compiler-reg-ref-walk-blocks!
@@ -35772,50 +35779,26 @@
   (let
     [slots (& instrs.slots)]
     [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [run-first : i64 (- 0 1)]
-    [run-last : i64 (- 0 1)]
-    [run-count : i64 0]
     [ranges : i64 range-count]
     (for [i (iterator.range 0 len)]
       (match (& (array-ref slots i))
-        [(Alloc dst _)
-          (if (or (= run-count 0) (= dst (+ run-last 1)))
-            (begin
-              (if (= run-count 0)
-                (set! run-first dst)
-                unit)
-              (set! run-last dst)
-              (+= run-count 1))
-            (begin
-              (set! run-first dst)
-              (set! run-last dst)
-              (set! run-count 1)))]
-        [(AddrOf _ src _storage-words)
-          (when
-            (and
-              (> _storage-words 0)
-              (<= _storage-words run-count)
-              (= src run-last)
-              (= run-first (+ (- src run-count) 1))
-              (< ranges (array-length range-base)))
-            (set! (array-ref range-base ranges) src)
-            (set! (array-ref range-size ranges) _storage-words)
-            (set!
-              (array-ref range-alloc-pos ranges)
-              (+ block-start-point (* 2 (- i _storage-words))))
-            (compiler-reg-color-mark-storage-vars
-              range-of-var
-              (+ (- src _storage-words) 1)
-              _storage-words
-              ranges)
-            (+= ranges 1))
-          (set! run-first (- 0 1))
-          (set! run-last (- 0 1))
-          (set! run-count 0)]
-        [_
-          (set! run-first (- 0 1))
-          (set! run-last (- 0 1))
-          (set! run-count 0)]))
+        [(AddrOf _ src _)
+          (let
+            [words : i64 (ir.compiler-ir-object-words instrs i)]
+            (when
+              (and (> words 0) (< ranges (array-length range-base)))
+              (set! (array-ref range-base ranges) src)
+              (set! (array-ref range-size ranges) words)
+              (set!
+                (array-ref range-alloc-pos ranges)
+                (+ block-start-point (* 2 (- i 1))))
+              (compiler-reg-color-mark-storage-vars
+                range-of-var
+                (+ (- src words) 1)
+                words
+                ranges)
+              (+= ranges 1)))]
+        [_ unit]))
     ranges))
 
 (define (compiler-reg-color-detect-storage-blocks
@@ -36453,13 +36436,13 @@
                 allow-sret?)])))]))
 
 ;; Validate each detected inline-storage range independently of return-storage's
-;; single-AddrOf rule so multiple AddrOfs of the same Alloc run can merge into
+;; single-AddrOf rule so multiple AddrOfs of the same object can merge into
 ;; one live interval instead of dropping reuse.
 ;; Invalidates a range when:
-;;  - any Alloc slot in the range does not have exactly one definition;
-;;  - any Alloc slot in the range is read directly as a non-AddrOf scalar value;
+;;  - its base does not have exactly one definition, or another word has any;
+;;  - any word in the range is read directly as a non-AddrOf scalar value;
 ;;  - another AddrOf declares a conflicting/out-of-range extent overlapping the
-;;    Alloc run.
+;;    object.
 (define (compiler-reg-color-validate-storage-instr!
   [instr : (& ir.CompilerIrInstr)]
   [range-of-var : (& (__tl_dyn-array i64))]
@@ -36554,7 +36537,12 @@
                 (< slot 0)
                 (>= slot vars)
                 (>= slot (array-length defs))
-                (!= (array-ref defs slot) 1))
+                ;; Only the base has a definition.
+                (!=
+                  (array-ref defs slot)
+                  (if (= slot base)
+                    1
+                    0)))
               (set! (array-ref invalid r) true))))))
     (match blocks
       [(Array seq)
@@ -39444,7 +39432,16 @@
                 (&mut ref-counts)
                 (&mut addressed)
                 blocks)
-              unit)
+              (match blocks
+                [(Array seq)
+                  (for [block (iterator.range 0 seq.len)]
+                    (match (ir.compiler-ir-block-seq-borrow seq block)
+                      [(Block _ instrs)
+                        (for [index (iterator.range 0 instrs.len)]
+                          (compiler-reg-ref-walk-span!
+                            (&mut references)
+                            (&mut addressed)
+                            (ir.compiler-ir-instr-seq-borrow instrs index)))]))]))
             (compiler-reg-spmd-wide-param-references! params (&mut references)))]
         [var-tys : (__tl_dyn-array ast.AstType)
           (__tl_make-array ast.AstType vars)]

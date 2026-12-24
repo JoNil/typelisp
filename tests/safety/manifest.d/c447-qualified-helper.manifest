@@ -1,0 +1,16 @@
+# Safety corpus cases: `string.x` and `comptime.x` mean the imported module's
+# declaration in type, ownership and code, whatever declares the helper's bare
+# spelling (#12843).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+qualified_helper_own_functions|run-exit|tests/safety/qualified_helper/own_functions.tl|42|-
+qualified_helper_own_values|run-exit|tests/safety/qualified_helper/own_values.tl|42|-
+qualified_helper_module|run-exit|tests/safety/qualified_helper/module_entry.tl|42|-
+qualified_helper_user_module|run-exit|tests/safety/qualified_helper/user_module.tl|42|-
+qualified_helper_fresh_result|run-exit|tests/safety/qualified_helper/fresh_result.tl|42|-
+qualified_helper_macro_body|run-exit|tests/safety/qualified_helper/macro_body.tl|42|-
+qualified_helper_arguments_reject|check-fail|tests/safety/qualified_helper/arguments_reject.tl|-|error[E0207]: typecheck: borrow requires a local, parameter, or aggregate place
+qualified_helper_result_reject|check-fail|tests/safety/qualified_helper/result_reject.tl|-|error[E0206]: typecheck: return type mismatch: expected i64, found String
+qualified_helper_aggregate_reject|check-fail|tests/safety/qualified_helper/aggregate_reject.tl|-|error[E0206]: typecheck: field projection .s requires struct, got String
+qualified_helper_unexported_reject|check-fail|tests/safety/qualified_helper/unexported_reject.tl|-|error[E0201]: typecheck: unbound name string.string-append
+qualified_helper_macro_name_reject|check-fail|tests/safety/qualified_helper/macro_name_reject.tl|-|error[E0201]: typecheck: unbound name string.string-append
