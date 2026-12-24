@@ -6026,38 +6026,33 @@
 (cfg
   test
   (test
-    ctfe-stdlib-string-helper-spellings
+    ctfe-source-helper-spellings
     (begin
-      (for [name
+      (for [pair
         (array
-          "string.eq"
-          "string/eq"
-          "stdlib.string.eq"
-          "stdlib.string/eq"
-          "stdlib/string.eq"
-          "stdlib/string/eq"
-          "stdlib/string.tl.eq"
-          "stdlib/string.tl/eq"
-          "/root/stdlib/string.tl.eq"
-          "/root/stdlib/string.tl/eq")]
+          (tuple "string-eq" "string-eq")
+          (tuple "string=?" "string-eq")
+          (tuple "char-at" "string-ref")
+          (tuple "string.eq" "string-eq")
+          (tuple "stdlib.string.eq" "string-eq")
+          (tuple "string.append" "string-append")
+          (tuple "string.concat" "string-concat")
+          (tuple "string.char-at" "string-ref")
+          (tuple "comptime.expr-int" "expr-int")
+          (tuple "comptime.error" "comptime-error")
+          (tuple "stdlib.comptime.error" "comptime-error")
+          (tuple "eq" "eq")
+          (tuple "append" "append")
+          (tuple "error" "error")
+          (tuple "text.append" "text.append")
+          (tuple "my.string.eq" "my.string.eq")
+          (tuple "string.eq.x" "string.eq.x"))]
         (test.assert-true
-          (ctfe.ctfe-stdlib-string-helper-name? (& name) "eq")
-          name))
-      (for [name
-        (array
-          ""
-          "eq"
-          ".eq"
-          "string-eq"
-          "string:eq"
-          "my.string.eq"
-          "string.eq.x"
-          "string.string-eq"
-          "/root/stdlib/string.eq"
-          "xstdlib/string.tl.eq")]
-        (test.assert-true
-          (not (ctfe.ctfe-stdlib-string-helper-name? (& name) "eq"))
-          name)))))
+          (string.eq
+            (ci.intern-str
+              (ctfe.ctfe-source-helper-id (ci.intern (tuple-ref pair 0))))
+            (tuple-ref pair 1))
+          (tuple-ref pair 0))))))
 
 (cfg
   test

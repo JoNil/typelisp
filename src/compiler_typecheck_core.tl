@@ -22630,8 +22630,8 @@
         (and (or (= arm 18) (= arm 19)) (tc-ctfe-query-allowed? ctx))
         (let
           [found : ast.AstMaybeType ast.AstMaybeType.No]
-          [id (ctfe_support.ctfe-comptime-helper-call-name-id builtin.name-id)]
-          (tc-macro-helper-scan (TcTypeEnv 0 -1 0) id (&mut found))
+          [id (ctfe_support.ctfe-source-helper-id builtin.name-id)]
+          (tc-macro-helper-scan ctx false (TcTypeEnv 0 -1 0) id (&mut found))
           (match found
             [(Some ty) (return (TcSelectedCallTarget.Signature ty false false))]
             [(No) unit])))
@@ -24258,19 +24258,13 @@
 ;; Whether symbol INDEX is declared by a stdlib module whose functions builtins
 ;; implement: its module's name and where it was loaded from.
 (define (tc-ctfe-helper-declaration? [ctx : TcContext] [index : i64]) : bool
-  (let
-    [module : String
-      (tc-env-key-name-text
-        (csym.compiler-symbols-owner-module-id-at-index-or
-          (tc-context-symbols ctx)
-          index
-          -1))]
-    (and
-      (or
-        (string.eq module "stdlib.string")
-        (string.eq module "stdlib.comptime")
-        (string.eq module "stdlib.runtime"))
-      (tc-stdlib-provided? ctx index))))
+  (and
+    (ctfe_support.ctfe-helper-module-id?
+      (csym.compiler-symbols-owner-module-id-at-index-or
+        (tc-context-symbols ctx)
+        index
+        -1))
+    (tc-stdlib-provided? ctx index)))
 
 ;; The value symbol KEY of stdlib module MODULE-ID, or FALLBACK if the module
 ;; has none or only has the stdlib module's name.
@@ -24335,7 +24329,12 @@
         (let
           [found : ast.AstMaybeType ast.AstMaybeType.No]
           [_scanned : TcTypeEnv
-            (tc-macro-helper-scan (TcTypeEnv 0 -1 0) name (&mut found))]
+            (tc-macro-helper-scan
+              ctx
+              false
+              (TcTypeEnv 0 -1 0)
+              name
+              (&mut found))]
           (match found
             [(Some _) true]
             [(No) false])))
@@ -24433,7 +24432,7 @@
 
 ;; Record that FUNC-ID calls RAW-NAME: a runtime local; a declaration (DECLARED,
 ;; or any call when CANONICAL is negative) unless it is a stdlib helper, which
-;; is recorded by its full qualified name; or else the builtin CANONICAL.
+;; is recorded by its one name (`ctfe-helper-id`); or else builtin CANONICAL.
 (define (tc-ctfe-callee-record!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -24481,9 +24480,10 @@
                 (if (>= declared 0)
                   (tc-tli-hydrated-decl-canonical-id ctx declared)
                   canonical)]
-              (if (ci.intern-renderable-id? id)
-                id
-                (ci.intern (tc-env-key-name-text id)))))]))))
+              (ctfe_support.ctfe-source-helper-id
+                (if (ci.intern-renderable-id? id)
+                  id
+                  (ci.intern (tc-env-key-name-text id))))))]))))
 
 ;; The length intrinsic can hand an already checked receiver to an ordinary call.
 (define (tc-call-length-fallback
@@ -44319,6 +44319,8 @@
           cbi.compiler-builtin-id-fix-TypeInfo))]))
 
 (define (tc-macro-helper-scan
+  [ctx : TcContext]
+  [own? : bool]
   [env : TcTypeEnv]
   [target : i64]
   [found : (&mut ast.AstMaybeType)]) : TcTypeEnv
@@ -44330,7 +44332,12 @@
         [id
           (cbi.compiler-builtin-ctfe-ref (array-ref tc-macro-helper-slots row))]
         [a? (= (string.string-ref tc-macro-helper-signatures pos) 'a')]
-        [skip? (and (< target 0) a? (tc-source-name-bound-exact-id? env id))]
+        [skip?
+          (and
+            (< target 0)
+            (or a? own?)
+            (tc-source-name-bound-exact-id? env id)
+            (or a? (tc-call-head-user? ctx (tc-call-head-binding ctx env id))))]
         (while (!= (string.string-ref tc-macro-helper-signatures end) '|')
           (+= end 1))
         (when
@@ -44350,10 +44357,12 @@
         (set! pos (+ end 1))))
     env))
 
-(define (tc-macro-helper-env [env : TcTypeEnv]) : TcTypeEnv
+;; ENV with every macro helper bound; one of the user's functions keeps its name
+;; if OWN?.
+(define (tc-macro-helper-env [ctx : TcContext] [own? : bool] [env : TcTypeEnv]) : TcTypeEnv
   (let
     [ign : ast.AstMaybeType ast.AstMaybeType.No]
-    (tc-macro-helper-scan env -1 (&mut ign))))
+    (tc-macro-helper-scan ctx own? env -1 (&mut ign))))
 
 (defstruct TcMacroHelperStateData
   (ready bool)
@@ -44367,14 +44376,15 @@
       (set! (deref cache).ready false)
       (set! (deref cache).value (tc-empty-env)))))
 
-(define (tc-macro-helper-env-cached [state : TcMacroState] [env : TcTypeEnv]) : TcTypeEnv
+(define (tc-macro-helper-env-cached [ctx : TcContext] [env : TcTypeEnv]) : TcTypeEnv
   (let
-    [cache : (MutPtr TcMacroHelperStateData) (tc-macro-helper-state-ptr state)]
+    [cache : (MutPtr TcMacroHelperStateData)
+      (tc-macro-helper-state-ptr (tc-context-macro-state ctx))]
     (unsafe
       (if (deref cache).ready
         (deref cache).value
         (let
-          [helper-env : TcTypeEnv (tc-macro-helper-env env)]
+          [helper-env : TcTypeEnv (tc-macro-helper-env ctx false env)]
           (set! (deref cache).value helper-env)
           (set! (deref cache).ready true)
           helper-env)))))
@@ -52747,34 +52757,13 @@
   [name : (& str)]
   [name-id : i64]
   [first-dot : i64]) : TcMaybeNameId
-  (if (if (or
-    (<= first-dot 0)
-    (not
-      (tc-macro-walk-field
-        (tc-context-macro-state ctx)
-        defmacro-transformer-active)))
-    false
-    ;; The prefixes are builtin ids, which already follow the active intern
-    ;; table; mirroring them in generation-stamped cells added only state.
+  (if (and
+    (> first-dot 0)
+    (tc-macro-walk-field
+      (tc-context-macro-state ctx)
+      defmacro-transformer-active))
     (let
-      [prefix-id : i64 (ci.intern-leading-dot-id name-id)]
-      (cond
-        [(or
-            (= prefix-id cbi.compiler-builtin-id-fix-comptime)
-            (= prefix-id cbi.compiler-builtin-id-fix-stdlib_slash_comptime)
-            (= prefix-id cbi.compiler-builtin-id-fix-string)
-            (= prefix-id cbi.compiler-builtin-id-fix-stdlib_slash_string))
-          true]
-        [(= prefix-id cbi.compiler-builtin-id-fix-stdlib)
-          (or
-            (string.is-string-prefix-at name (& "comptime.") (+ first-dot 1))
-            (string.is-string-prefix-at name (& "comptime/") (+ first-dot 1))
-            (string.is-string-prefix-at name (& "string.") (+ first-dot 1))
-            (string.is-string-prefix-at name (& "string/") (+ first-dot 1)))]
-        [else false])))
-    (let
-      [call-name-id : i64
-        (ctfe_support.ctfe-comptime-helper-call-name-id name-id)]
+      [call-name-id : i64 (ctfe_support.ctfe-source-helper-id name-id)]
       (if (and
         (>= call-name-id 0)
         (!= call-name-id name-id)
@@ -74431,7 +74420,7 @@
     [helper : i64
       (if (< name 0)
         (return (Err message))
-        (ctfe_support.ctfe-comptime-helper-call-name-id name))]
+        (ctfe_support.ctfe-source-helper-id name))]
     [found : ast.AstMaybeType ast.AstMaybeType.No]
     (when
       (and
@@ -74445,27 +74434,20 @@
       ;; Specialization reports the error before the body suggestion pass.
       (return (Err (tc-unbound-finalize-located-error message))))
     (when
-      (and
-        (not (tc-name-lexically-bound-id? env name))
-        (or
-          (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
-          (let
-            [text : String
-              (tc-hygiene-name-text-id-for-session
-                (tc-context-structural-session ctx)
-                name)]
-            (or
-              (ctfe_support.ctfe-string-prefix? (& text) "stdlib")
-              (ctfe_support.ctfe-string-prefix? (& text) "comptime.")
-              (ctfe_support.ctfe-string-prefix? (& text) "string.")))))
+      (not (tc-name-lexically-bound-id? env name))
       (let
         [_scanned : TcTypeEnv
-          (tc-macro-helper-scan (TcTypeEnv 0 -1 0) helper (&mut found))]
+          (tc-macro-helper-scan
+            ctx
+            false
+            (TcTypeEnv 0 -1 0)
+            helper
+            (&mut found))]
         unit))
     (match found
       [(Some ty)
         (tc-body-type-fact-record! (tc-context-body-state ctx) func-id ty)
-        (tc-ctfe-callee-record! ctx env func-id name -1 name)
+        (tc-ctfe-callee-record! ctx env func-id name -1 helper)
         (Ok ty)]
       [(No) (Err message)])))
 
@@ -75707,8 +75689,7 @@
                 (tc-private-intrinsic-unshadowed-id? ctx env lookup-id))
               17]
             [(let
-                [helper-id : i64
-                  (ctfe_support.ctfe-comptime-helper-call-name-id name-id)]
+                [helper-id : i64 (ctfe_support.ctfe-source-helper-id name-id)]
                 (and
                   (ctfe_support.ctfe-builtin-reflection-id? helper-id)
                   ;; Macro transformer checking installs the bare helper ID in its private
@@ -75722,16 +75703,8 @@
                     free?
                     ;; A real stdlib.comptime wrapper is a declaration, but its qualified
                     ;; spelling still denotes the compile-time primitive. Preserve local
-                    ;; bare shadowing and unrelated `other.type-expr` functions. The
-                    ;; spelling is only needed here, so it is computed here: every call
-                    ;; expression passes through this test, and the lookup copies the name.
-                    (and
-                      builtin?
-                      (not
-                        (string.eq
-                          (ctfe_support.ctfe-comptime-helper-lookup-name
-                            (string.copy (& name)))
-                          name))))))
+                    ;; bare shadowing and unrelated `other.type-expr` functions.
+                    (and builtin? (!= helper-id name-id)))))
               18]
             [(and free? (ctfe_support.ctfe-builtin-module-value-id? name-id))
               19]
@@ -75863,8 +75836,7 @@
                   " expects exactly one type argument")))))]
       [(= arm 18)
         (tc-reflection-query-runtime-call
-          (ctfe_support.ctfe-comptime-helper-lookup-name
-            (string.copy (& info.name))))]
+          (ci.intern-str (ctfe_support.ctfe-source-helper-id info.name-id)))]
       [(= arm 19)
         (tc-reflection-query-runtime-call (string.copy (& info.name)))]
       [(and (>= arm 24) (<= arm 27))
@@ -101519,10 +101491,22 @@
           (tc-string-list-copy-ref bound)
           template?
           expr
-          (ast.ast-expr-segment-bases-get p.expr-bases func)
+          func
           args))
-      (try
-        (tc-comptime-purity-node-with ctx env p bound template? func child-ids))
+      (unless
+        (tc-comptime-pure-helper-id?
+          (ctfe_support.ctfe-macro-call-helper-id
+            (tc-context-ctfe-macro-state ctx)
+            func))
+        (try
+          (tc-comptime-purity-node-with
+            ctx
+            env
+            p
+            bound
+            template?
+            func
+            child-ids)))
       (tc-comptime-purity-expr-range-with
         ctx
         env
@@ -101922,6 +101906,24 @@
           (ast.ast-expr-list-truncate! child-ids start)
           res))]))
 
+;; Whether compile-time helper ID is pure without a look at its declaration.
+(define (tc-comptime-pure-helper-id? [id : i64]) : bool
+  (or
+    (ctfe_support.ctfe-builtin-size-align-id? id)
+    (ctfe_support.ctfe-builtin-offset-of-id? id)
+    (ctfe_support.ctfe-builtin-reflection-id? id)
+    (ctfe_support.ctfe-builtin-module-value-id? id)
+    (ctfe_support.ctfe-builtin-string-eq-id? id)
+    (ctfe_support.ctfe-builtin-string-build-id? id)
+    (ctfe_support.ctfe-builtin-string-length-id? id)
+    (ctfe_support.ctfe-builtin-string-ref-id? id)
+    (ctfe_support.ctfe-builtin-string-to-int-id? id)
+    (ctfe_support.ctfe-builtin-int-to-string-id? id)
+    (ctfe_support.ctfe-builtin-inspector-id? id)
+    (ctfe_support.ctfe-builtin-expr-clause-list-inspector-id? id)
+    (ctfe_support.ctfe-builtin-expr-binding-clause-list-inspector-id? id)
+    (ctfe_support.ctfe-builtin-comptime-error-id? id)))
+
 (define (tc-comptime-purity-var
   [ctx : TcContext]
   [expr-bases : i64]
@@ -101963,45 +101965,11 @@
           (str_cat.str-cat
             "import from module "
             (tc-qualified-name-module name)))]
-      [(let
-          [session : cis.InternStructuralSessionHandle
-            (tc-context-structural-session ctx)]
-          [lookup-name : String (tc-hygiene-global-call-name-ref (& name))]
-          [lookup-id : i64
-            (macro-hygiene-global-source-name-id-or session name-id name-id)]
-          [call-id : i64
-            (ctfe_support.ctfe-comptime-helper-call-name-id lookup-id)]
-          (cond
-            [(ctfe_support.ctfe-builtin-size-align-id? lookup-id) true]
-            [(ctfe_support.ctfe-builtin-offset-of-id? lookup-id) true]
-            [(ctfe_support.ctfe-builtin-reflection-id? call-id) true]
-            [(ctfe_support.ctfe-builtin-module-value-id? call-id) true]
-            [(ctfe_support.ctfe-string-eq-helper-name-id?
-                (& lookup-name)
-                lookup-id)
-              true]
-            [(ctfe_support.ctfe-builtin-string-build-id? call-id) true]
-            [(ctfe_support.ctfe-string-length-helper-name-id?
-                (& lookup-name)
-                lookup-id)
-              true]
-            [(ctfe_support.ctfe-string-ref-helper-name-id?
-                (& lookup-name)
-                lookup-id)
-              true]
-            [(ctfe_support.ctfe-string-to-int-helper-name-id?
-                (& lookup-name)
-                lookup-id)
-              true]
-            [(ctfe_support.ctfe-builtin-int-to-string-id? call-id) true]
-            [(ctfe_support.ctfe-builtin-inspector-id? call-id) true]
-            [(ctfe_support.ctfe-builtin-expr-clause-list-inspector-id? call-id)
-              true]
-            [(ctfe_support.ctfe-builtin-expr-binding-clause-list-inspector-id?
-                call-id)
-              true]
-            [(ctfe_support.ctfe-builtin-comptime-error-id? call-id) true]
-            [else false]))
+      [(tc-comptime-pure-helper-id?
+          (macro-call-head-helper-id
+            ctx
+            (MacroHygieneContext -1 (tc-context-module-id ctx) -1 ctx)
+            name-id))
         Ok]
       [else
         (match (tc-lookup-unsafe-id env name-id)
@@ -102400,22 +102368,6 @@
             (set! (deref data).count (+ (deref data).count 1))
             id))))))
 
-(define (tc-macro-abstract-call-id
-  [expr-bases : i64]
-  [session : cis.InternStructuralSessionHandle]
-  [func : (& ast.AstExpr)]
-  [bound : (& bound TcStringList)]) : i64
-  (let
-    [raw-id : i64 (tc-expr-var-name-id expr-bases func)]
-    (if (or
-      (< raw-id 0)
-      (tc-string-list-contains
-        (tc-string-list-copy-ref bound)
-        (tc-hygiene-name-text-id-for-session session raw-id)))
-      -1
-      (ctfe_support.ctfe-comptime-helper-call-name-id
-        (macro-hygiene-global-source-name-id-or session raw-id raw-id)))))
-
 (define (tc-macro-abstract-arg
   [expr-bases : i64]
   [args : (& args ast.AstExprList)]
@@ -102527,7 +102479,7 @@
   [bound : TcStringList]
   [template? : bool]
   [expr : (& ast.AstExpr)]
-  [func : ast.AstExpr]
+  [func : i64]
   [args : (& ast.AstExprList)]) : ResultTcUnit
   (let
     [expr-bases : i64 (ast.ast-node-pool-context-expr-segment-bases pools)]
@@ -102542,11 +102494,9 @@
       Ok
       (let
         [call-id : i64
-          (tc-macro-abstract-call-id
-            expr-bases
-            (tc-macro-state-structural-session state)
-            (& func)
-            (& bound))]
+          (ctfe_support.ctfe-macro-call-helper-id
+            (tc-macro-ctfe-state state)
+            func)]
         (if (and
           (or
             (ctfe_support.ctfe-builtin-reflection-id? call-id)
@@ -102625,7 +102575,10 @@
                   0)]
               [else false])))
           (let
-            [name-id : i64 (tc-expr-var-name-id expr-bases func)]
+            [name-id : i64
+              (tc-expr-var-name-id
+                expr-bases
+                (& (ast.ast-expr-segment-bases-get expr-bases func)))]
             [call-name : String
               (if (< name-id 0)
                 "reflection operation"
@@ -102749,11 +102702,9 @@
       [(Call func args)
         (and
           (=
-            (tc-macro-abstract-call-id
-              expr-bases
-              (tc-macro-state-structural-session state)
-              (& (ast.ast-expr-segment-bases-get expr-bases func))
-              bound)
+            (ctfe_support.ctfe-macro-call-helper-id
+              (tc-macro-ctfe-state state)
+              func)
             (cbi.compiler-builtin-ctfe "type-kind"))
           (= args.len 1)
           (tc-macro-abstract-param-var?
@@ -102855,18 +102806,12 @@
               bound)]
           [(Call func args)
             (let
-              [raw-id : i64
-                (tc-expr-var-name-id
-                  expr-bases
-                  (& (ast.ast-expr-segment-bases-get expr-bases func)))]
+              [helper : i64
+                (ctfe_support.ctfe-macro-call-helper-id
+                  (tc-macro-ctfe-state state)
+                  func)]
               (if (and
-                (=
-                  (tc-macro-abstract-call-id
-                    expr-bases
-                    (tc-macro-state-structural-session state)
-                    (& (ast.ast-expr-segment-bases-get expr-bases func))
-                    bound)
-                  (cbi.compiler-builtin-ctfe "type-cleanup-owning?"))
+                (= helper (cbi.compiler-builtin-ctfe "type-cleanup-owning?"))
                 (= args.len 1)
                 (tc-macro-abstract-param-var?
                   expr-bases
@@ -102876,16 +102821,7 @@
                 CleanupOwning
                 (if (and
                   (= args.len 2)
-                  (>= raw-id 0)
-                  (ctfe_support.ctfe-string-eq-helper-name-id?
-                    (&
-                      (tc-hygiene-name-text-id-for-session
-                        (tc-macro-state-structural-session state)
-                        raw-id))
-                    (macro-hygiene-global-source-name-id-or
-                      (tc-macro-state-structural-session state)
-                      raw-id
-                      raw-id)))
+                  (ctfe_support.ctfe-builtin-string-eq-id? helper))
                   (tc-macro-abstract-kind-equality
                     state
                     expr-bases
@@ -103136,6 +103072,7 @@
 
 (define (tc-check-defmacro
   [name : i64]
+  [own? : bool]
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [params : (& ast.AstMacroParamList)]
@@ -103146,7 +103083,9 @@
     [macro-env : TcTypeEnv
       (tc-bind-macro-params-at
         ctx
-        (tc-macro-helper-env-cached (tc-context-macro-state ctx) top-env)
+        (if own?
+          (tc-macro-helper-env ctx true top-env)
+          (tc-macro-helper-env-cached ctx top-env))
         params
         0)]
     [expr-result : ResultTcType
@@ -118230,6 +118169,8 @@
   ;; literal (1) or not (0), keyed by expression pools (#9633). Reset with the
   ;; provider caches.
   (macro-type-literal-bodies MacroBodyEpochCache)
+  (macro-call-targets i64)
+  (macro-call-target-bases i64)
   ;; Transformer bodies in which no macro call can fire, each with the
   ;; `macro-inert-body-stamp` it was read under. Invalidated when the macro name
   ;; set changes, and with the provider caches.
@@ -118404,6 +118345,8 @@
     -1
     (cast 0 : u64)
     (MacroBodyEpochCache (__tl_make-array i64 0) 0 1)
+    0
+    0
     (MacroBodyEpochCache (__tl_make-array i64 0) 0 1)
     (__tl_make-array i64 13)
     false
@@ -135441,6 +135384,7 @@
     (tc-cache-map-clear! (&mut modules))
     (macro-body-epoch-cache-invalidate! (&mut bodies))
     (macro-inert-bodies-clear! state)
+    (tc-macro-walk-set! state macro-call-targets 0)
     (tc-macro-walk-set! state macro-provider-cache providers)
     (tc-macro-walk-set! state macro-type-literal-bodies bodies)
     (tc-macro-walk-set! state macro-opaque-module-providers modules)
@@ -136936,6 +136880,224 @@
         (ctfe_support.ctfe-env-with-type-literals env resolutions)))
     env))
 
+;; The compile-time helper (`ctfe-helper-id`) that implements value NAME of
+;; module MODULE-ID, -1 for another declaration (-3 - M for an ordinary function
+;; of module M), or -2 if there is none.
+(define (tc-module-value-helper-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [name : i64]) : i64
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        module-id
+        name
+        (csym.compiler-symbols-missing-handle))]
+    [found? : bool (csym.compiler-symbols-handle-found? handle)]
+    (cond
+      [(and
+          (ctfe_support.ctfe-helper-module-id? module-id)
+          (if found?
+            (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle))
+            (= (tc-stdlib-hydrated-module-state ctx module-id) 1)))
+        (ctfe_support.ctfe-helper-id module-id name)]
+      [(not found?) -2]
+      [(< (tc-declared-handle-index handle) 0) -1]
+      [else
+        (-
+          -3
+          (macro-source-module-id
+            (csym.compiler-symbols-owner-module-id-at-index-or
+              (tc-context-symbols ctx)
+              (csym.compiler-symbol-handle-index handle)
+              module-id)))])))
+
+;; The compile-time helper that NAME in a transformer body denotes at its
+;; definition site HYGIENE, as `tc-module-value-helper-id` answers.
+(define (macro-call-head-helper-id
+  [ctx : TcContext]
+  [hygiene : MacroHygieneContext]
+  [name : i64]) : i64
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [dotted? : bool (>= (tc-name-first-dot-id session name) 0)]
+    [global? : bool (macro-hygiene-global-id? session name)]
+    [_
+      : unit
+      ;; An import alias of a helper module needs no further resolution.
+      (when
+        (and dotted? (not global?))
+        (let
+          [tail : i64 (ci.intern-dotted-tail-id name)]
+          (match (tc-lazy-import-stub-target-id-for-state
+            state
+            (macro-source-module-id hygiene.definition-module-id)
+            (ci.intern-leading-dot-id name))
+            [(Some target)
+              (when
+                (and
+                  (ctfe_support.ctfe-helper-module-id? target)
+                  (< (tc-name-first-dot-id session tail) 0))
+                (return (tc-module-value-helper-id ctx target tail)))]
+            [(No) unit])))]
+    [resolved : i64
+      (if (or
+        global?
+        (not (or dotted? (macro-hygiene-definition-binds-bare? hygiene name))))
+        name
+        (macro-hygiene-global-name-id state name hygiene false true))]
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      session
+      resolved)
+      [(Some record)
+        (match record.role
+          [(RuntimePrivateIntrinsic) record.source-name-id]
+          [_
+            (tc-module-value-helper-id
+              ctx
+              record.definition-module-id
+              record.source-name-id)])]
+      [(No)
+        (let
+          [source : i64 (ctfe_support.ctfe-macro-raw-name-id session resolved)]
+          [helper : i64 (ctfe_support.ctfe-source-helper-id source)]
+          (if (and dotted? (= helper source))
+            -2
+            helper))])))
+
+;; The current pools' map of what each call head of a transformer body calls.
+(define (macro-call-targets! [ctx : TcContext]) : i64
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [bases : i64 (tc-context-expr-bases ctx)]
+    (when
+      (or
+        (= (tc-macro-walk-field state macro-call-targets) 0)
+        (!= (tc-macro-walk-field state macro-call-target-bases) bases))
+      (let
+        [targets : i64
+          (ctfe_support.ctfe-kinds-new (tc-macro-state-owner-arena state) -1)]
+        (ctfe_support.ctfe-call-targets-checked! targets)
+        (tc-macro-walk-set! state macro-call-targets targets)
+        (tc-macro-walk-set! state macro-call-target-bases bases)))
+    (tc-macro-walk-field state macro-call-targets)))
+
+;; Record in TARGETS what each call head that evaluating EXPR-ID can reach
+;; calls. Syntax quoted twice is never evaluated. Whether one is the bare name
+;; of a function that is no helper.
+(define (macro-call-targets-into!
+  [ctx : TcContext]
+  [hygiene : MacroHygieneContext]
+  [targets : i64]
+  [template? : bool]
+  [expr-id : i64]
+  [child-ids : (&mut child-ids ast.AstExprList)]) : bool
+  (let
+    [bases : i64 (tc-context-expr-segment-bases ctx)]
+    [expr-box
+      (tc-expr-row-box
+        bases
+        (ast.ast-expr-segment-bases-unwrapped-id bases expr-id))]
+    [expr (& (deref expr-box))]
+    [start : i64 child-ids.len]
+    [own? : bool false]
+    (match expr
+      [(or (Var _) (Literal _)) (return false)]
+      [(Call func _)
+        (let
+          [name : i64
+            (if template?
+              -1
+              (tc-expr-var-name-id bases (& (tc-context-expr-get ctx func))))]
+          [helper : i64
+            (if (< name 0)
+              -2
+              (macro-call-head-helper-id ctx hygiene name))]
+          (unless
+            (= helper -2)
+            (set!
+              own?
+              (and
+                (< helper 0)
+                (<
+                  (tc-name-first-dot-id
+                    (tc-context-structural-session ctx)
+                    name)
+                  0)))
+            (ctfe_support.ctfe-call-target-record!
+              targets
+              func
+              (if (< helper 0)
+                (ctfe_support.ctfe-call-target-declaration)
+                (ctfe_support.ctfe-call-target-builtin))
+              (cond
+                [(>= helper 0) helper]
+                [(= helper -1) 0]
+                [else (- -2 helper)]))))]
+      [(or (Quote _) (Quasiquote _))
+        (when template? (return false))
+        (set! template? true)]
+      [(or (Unquote _) (UnquoteSplicing _)) (set! template? false)]
+      [_ unit])
+    (ast.ast-expr-ref-child-ids-into! expr child-ids)
+    (for [index (iterator.range start child-ids.len)]
+      (when
+        (macro-call-targets-into!
+          ctx
+          hygiene
+          targets
+          template?
+          (ast.ast-expr-list-get child-ids index -1)
+          child-ids)
+        (set! own? true)))
+    (ast.ast-expr-list-truncate! child-ids start)
+    own?))
+
+;; Give the evaluator the call targets of transformer body BODY-ID, resolved
+;; once at its definition site HYGIENE: a macro expands before its body is
+;; checked, and the evaluator has no scope. Returns the targets it had.
+(define (macro-call-targets-enter!
+  [ctx : TcContext]
+  [hygiene : MacroHygieneContext]
+  [body-id : i64]) : i64
+  (let
+    [state : ctfe_support.CompilerCtfeMacroState
+      (tc-context-ctfe-macro-state ctx)]
+    [saved : i64 (ctfe_support.ctfe-macro-call-targets state)]
+    [targets : i64 (macro-call-targets! ctx)]
+    ;; The body's own slot, which no callee has, marks it done and says whether
+    ;; it calls an own function by its bare name (`macro-body-calls-own?`).
+    (when
+      (< (ctfe_support.ctfe-call-target targets body-id) 0)
+      (let
+        [child-ids : ast.AstExprList (ast.ast-expr-list-new)]
+        [own? : bool
+          (macro-call-targets-into!
+            ctx
+            hygiene
+            targets
+            false
+            body-id
+            (&mut child-ids))]
+        (ctfe_support.ctfe-call-target-record!
+          targets
+          body-id
+          (ctfe_support.ctfe-call-target-declaration)
+          (if own?
+            1
+            0))))
+    (ctfe_support.ctfe-macro-call-targets-set! state targets)
+    saved))
+
+(define (macro-body-calls-own? [ctx : TcContext] [body-id : i64]) : bool
+  (=
+    (ctfe_support.ctfe-call-target-payload
+      (ctfe_support.ctfe-call-target (macro-call-targets! ctx) body-id))
+    1))
+
 ;; Whether `expr` has a `(type T)` literal naming a nominal type (`Var` or
 ;; `VarArgs`, whether bare or through a dotted alias or module name); composite
 ;; written types count conservatively.
@@ -137575,7 +137737,11 @@
   [depth : i64]) : ResultMacroExpr
   (let
     [env : TcTypeEnv
-      (tc-bind-macro-params-at ctx (tc-macro-helper-env top-env) (& params) 0)]
+      (tc-bind-macro-params-at
+        ctx
+        (tc-macro-helper-env ctx false top-env)
+        (& params)
+        0)]
     [state : TcMacroState (tc-context-macro-state ctx)]
     [saved : TcDefmacroTransformerScope
       (tc-defmacro-transformer-enter! state params)]
@@ -137672,6 +137838,7 @@
           body-id
           (& source-body)
           env)]
+      [eval-id : i64 body-id]
       [eval-body : ast.AstExpr
         (if (or
           (< body-id 0)
@@ -137723,9 +137890,15 @@
                     (ctfe_support.ctfe-env-adopt-active-pools! (& literal-env))
                     (ctfe_support.ctfe-env-publish-owning-pools!
                       (& literal-env))
+                    (set! eval-id id)
                     (tc-context-expr-get ctx id))
                   source-body)]))
           source-body)]
+      (when
+        (< eval-id 0)
+        (set!
+          eval-id
+          (ast.ast-node-push (ast.ast-expr-clone-node (& eval-body)))))
       (ctfe_support.ctfe-begin-macro-expansion!
         (tc-context-ctfe-macro-state ctx)
         (tc-context-module-id ctx))
@@ -137736,84 +137909,101 @@
       (macro-hygiene-produced-eval-start-with-pools!
         (tc-context-macro-state ctx)
         (tc-context-pools ctx))
-      (match (ctfe_support.ctfe-eval-node
-        (& eval-body)
-        (ctfe_support.ctfe-env-with-private-intrinsic-provider
-          (ctfe_support.ctfe-env-extend-id
-            literal-env
-            (ctfe_support.ctfe-hygiene-enabled-id)
-            (& (Bool true)))
-          (macro-hygiene-definition-provider-id
+      (let
+        [saved-targets : i64
+          (macro-call-targets-enter!
             ctx
-            declaration-id
-            fallback-module-id
-            macro-name-id)
-          (and
-            (string.eq macro-name "stdlib.vector/vector")
-            (tc-stdlib-generator? ctx "stdlib.vector" "vector")))
-        (ctfe_support.ctfe-fuel-limit))
-        [(Ok value _)
-          (begin
-            (try (macro-check-made-names ctx invocation-span))
-            (macro-adopt-transformer-env-pools! ctx env)
-            (cfg
-              compile-profile
-              (compiler-tc-macro-profile-finish
-                (tc-context-macro-state ctx)
-                (ci.intern-composite-pair-id fallback-module-id macro-name-id)
-                macro-name
-                expanded-args))
-            (Ok value env))]
-        [(Err diag)
-          (begin
-            (cfg
-              compile-profile
-              (compiler-tc-macro-profile-finish
-                (tc-context-macro-state ctx)
-                (ci.intern-composite-pair-id fallback-module-id macro-name-id)
-                macro-name
-                expanded-args))
-            (let
-              [diagnostic (& (deref diag))]
-              [code : String
-                (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
-              ;; CTFE uses a pathless point at 1:1 for an unspanned failure.
-              [span-less? : bool
-                (and
-                  (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
-                  (= (cdiag.compiler-diagnostic-line diagnostic) 1)
-                  (= (cdiag.compiler-diagnostic-col diagnostic) 1)
-                  (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
-                  (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
-              (if (or span-less? (macro-stdlib-body? fallback-module-id))
-                (Err (macro-error-at-invocation ctx diag invocation-span))
-                ;; A spanned evaluation, fuel or `comptime-error` failure is
-                ;; in the macro's body.
-                ;; Without an invocation path the call-site frame is pathless
-                ;; and would take the filled path, so leave both pathless then.
-                (let
-                  [path-id : i64
-                    (if (and
-                      (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
-                      (not (string.eq (macro-invocation-path ctx) ""))
-                      (or
-                        (string.eq (& code) "E0505")
-                        (string.eq (& code) "E0506")
-                        (string.eq (& code) "E0507")))
-                      (macro-definition-path-id
-                        ctx
-                        (ci.intern
-                          (macro-decl-name-display
-                            macro-name-id
-                            fallback-module-id)))
-                      -1)]
-                  (if (< path-id 0)
-                    (Err diag)
-                    (Err
-                      (box
-                        (cdiag.compiler-diagnostic-with-path
-                          diagnostic
-                          (& (ci.intern-str path-id))))))))))]))))
+            (MacroHygieneContext
+              macro-name-id
+              fallback-module-id
+              declaration-id
+              ctx)
+            eval-id)]
+        [result : ctfe_support.ResultCtfe
+          (ctfe_support.ctfe-eval-node
+            (& eval-body)
+            (ctfe_support.ctfe-env-with-private-intrinsic-provider
+              (ctfe_support.ctfe-env-extend-id
+                literal-env
+                (ctfe_support.ctfe-hygiene-enabled-id)
+                (& (Bool true)))
+              (macro-hygiene-definition-provider-id
+                ctx
+                declaration-id
+                fallback-module-id
+                macro-name-id)
+              (and
+                (string.eq macro-name "stdlib.vector/vector")
+                (tc-stdlib-generator? ctx "stdlib.vector" "vector")))
+            (ctfe_support.ctfe-fuel-limit))]
+        (ctfe_support.ctfe-macro-call-targets-set!
+          (tc-context-ctfe-macro-state ctx)
+          saved-targets)
+        (match result
+          [(Ok value _)
+            (begin
+              (try (macro-check-made-names ctx invocation-span))
+              (macro-adopt-transformer-env-pools! ctx env)
+              (cfg
+                compile-profile
+                (compiler-tc-macro-profile-finish
+                  (tc-context-macro-state ctx)
+                  (ci.intern-composite-pair-id fallback-module-id macro-name-id)
+                  macro-name
+                  expanded-args))
+              (Ok value env))]
+          [(Err diag)
+            (begin
+              (cfg
+                compile-profile
+                (compiler-tc-macro-profile-finish
+                  (tc-context-macro-state ctx)
+                  (ci.intern-composite-pair-id fallback-module-id macro-name-id)
+                  macro-name
+                  expanded-args))
+              (let
+                [diagnostic (& (deref diag))]
+                [code : String
+                  (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
+                ;; CTFE uses a pathless point at 1:1 for an unspanned failure.
+                [span-less? : bool
+                  (and
+                    (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+                    (= (cdiag.compiler-diagnostic-line diagnostic) 1)
+                    (= (cdiag.compiler-diagnostic-col diagnostic) 1)
+                    (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
+                    (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
+                (if (or span-less? (macro-stdlib-body? fallback-module-id))
+                  (Err (macro-error-at-invocation ctx diag invocation-span))
+                  ;; A spanned evaluation, fuel or `comptime-error` failure is
+                  ;; in the macro's body.
+                  ;; Without an invocation path the call-site frame is pathless
+                  ;; and would take the filled path, so leave both pathless then.
+                  (let
+                    [path-id : i64
+                      (if (and
+                        (string.eq
+                          (cdiag.compiler-diagnostic-path diagnostic)
+                          "")
+                        (not (string.eq (macro-invocation-path ctx) ""))
+                        (or
+                          (string.eq (& code) "E0505")
+                          (string.eq (& code) "E0506")
+                          (string.eq (& code) "E0507")))
+                        (macro-definition-path-id
+                          ctx
+                          (ci.intern
+                            (macro-decl-name-display
+                              macro-name-id
+                              fallback-module-id)))
+                        -1)]
+                    (if (< path-id 0)
+                      (Err diag)
+                      (Err
+                        (box
+                          (cdiag.compiler-diagnostic-with-path
+                            diagnostic
+                            (& (ci.intern-str path-id))))))))))])))))
 
 (define (macro-bind-transformer-expanded-profiled
   [ctx : TcContext]
@@ -146273,7 +146463,7 @@
             raw-id
             raw-id)]
         (ctfe_support.ctfe-builtin-module-value-id?
-          (ctfe_support.ctfe-comptime-helper-call-name-id source-id)))]
+          (ctfe_support.ctfe-comptime-helper-leaf-id source-id)))]
     [_ false]))
 
 (define (ctfe-prescan-exprs!
@@ -157804,7 +157994,24 @@
         Ok
         (let
           [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
-          (tc-check-defmacro name ctx top-env params ret body)))]
+          [saved-targets : i64
+            (macro-call-targets-enter!
+              ctx
+              (MacroHygieneContext name (tc-context-module-id ctx) -1 ctx)
+              body-box)]
+          [result : ResultTcUnit
+            (tc-check-defmacro
+              name
+              (macro-body-calls-own? ctx body-box)
+              ctx
+              top-env
+              params
+              ret
+              body)]
+          (ctfe_support.ctfe-macro-call-targets-set!
+            (tc-context-ctfe-macro-state ctx)
+            saved-targets)
+          result))]
     [(Extern decl-meta _ kind metadata ty)
       (tc-check-extern-decl ctx kind (deref metadata) ty)]
     [(DefDispatch decl-meta name variants)

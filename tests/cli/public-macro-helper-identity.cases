@@ -1,0 +1,154 @@
+# A call in a macro body reaches a compile-time helper only if its name resolves
+# to the stdlib's declaration, in the interpreter and in a dependency's native
+# image (#12877). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+# The refusal has the generic code, which the safety corpus rejects.
+case parameter-and-local
+file parameter.tl
+(defmacro (size [string-append : Expr]) : i64
+  (expr-int (string-length (string-append "a" "b"))))
+
+(define (main) : i64
+  (size 1))
+end-file
+file local.tl
+(defmacro (size) : i64
+  (let
+    [string-append : i64 5]
+    (expr-int (string-length (string-append "a" "b")))))
+
+(define (main) : i64
+  (size))
+end-file
+run check "{{dir}}/parameter.tl"
+exit 1
+stderr contains error[E0200]: typecheck: call target is not a function
+run check "{{dir}}/local.tl"
+exit 1
+stderr contains error[E0200]: typecheck: call target is not a function
+
+case user-helper-from-package
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/user/comptime.tl
+(define (string-append [_a : String] [_b : String]) : String
+  "user")
+end-file
+file dep/src/user/string.tl
+(define (eq [_a : String] [_b : String]) : bool
+  false)
+end-file
+file dep/src/lib.tl
+(import user.comptime)
+(import user.string)
+
+(define (module-name [_a : String]) : String
+  "user")
+
+(defmacro (append) : String
+  (expr-string (comptime.string-append "a" "b")))
+
+(defmacro (equal) : i64
+  (let
+    [text : String (string-append "a" "b")]
+    (if (string.eq text "ab")
+      (expr-int 1)
+      (expr-int 2))))
+
+(defmacro (own) : String
+  (expr-string (module-name "m")))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(define (main) : i64
+  0)
+end-file
+file app/append.tl
+(import dep.src.lib as dep)
+
+(define (main) : String
+  (dep.append))
+end-file
+file app/equal.tl
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (dep.equal))
+end-file
+file app/own.tl
+(import dep.src.lib as dep)
+
+(define (main) : String
+  (dep.own))
+end-file
+cwd {{dir}}/app
+sh cp append.tl src/main.tl
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime.string-append: it calls a declaration, not a compile-time helper
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call comptime.string-append: it calls a declaration, not a compile-time helper
+sh cp equal.tl src/main.tl
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call string.eq: it calls a declaration, not a compile-time helper
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call string.eq: it calls a declaration, not a compile-time helper
+sh cp own.tl src/main.tl
+run expand --manifest-path typelisp.pkg
+exit 1
+stderr contains error[E0506]: unsupported compile-time call module-name: it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of module dep.src.lib
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+exit 1
+stderr contains error[E0506]: unsupported compile-time call module-name: it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of module dep.src.lib
+
+# The stdlib's helpers still run as native code, also under an alias.
+case real-helper-from-package
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.comptime as ct)
+(import stdlib.string as text)
+
+(defmacro (joined) : String
+  (ct.expr-string (text.append "a" (ct.string-append "b" "c"))))
+
+(defmacro (equal) : i64
+  (let
+    [name : String (text.append "a" "b")]
+    (if (text.eq name "ab")
+      (ct.expr-int 39)
+      (ct.expr-int 2))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import stdlib.string)
+
+(define (main) : i64
+  (+ (dep.equal) (string.string-length (dep.joined))))
+end-file
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 42
+run expand --manifest-path typelisp.pkg
+stderr empty
+stdout contains (native-tlci)
+stdout not-contains (source-ctfe)
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+stderr empty
+stdout contains (source-ctfe)
+stdout not-contains (native-tlci)

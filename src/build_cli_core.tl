@@ -9566,12 +9566,17 @@
               [checked-decls : ast.AstDeclList
                 (match (tc_core.tc-context-program ctx)
                   [(ast.AstProgram.Program decls-box) (deref decls-box)])]
+              [native-context : compiler_tlci_native_producer.TlciNativeSourceContext
+                (compiler_tlci_native_producer.tlci-native-source-context-new
+                  (tc_core.tc-context-pools ctx)
+                  (ci.intern-compat-state-capture-active))]
+              [_ : unit
+                (set!
+                  native-context.call-targets
+                  (tc_core.macro-call-targets! ctx))]
               [exports : ResultBuildPackageTlciExports
                 (build-package-tlci-capture-exports
-                  (&
-                    (compiler_tlci_native_producer.tlci-native-source-context-new
-                      (tc_core.tc-context-pools ctx)
-                      (ci.intern-compat-state-capture-active)))
+                  (& native-context)
                   (& request.manifest)
                   (& request.resolved.stdlib-bindings)
                   mode
