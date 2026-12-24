@@ -103247,7 +103247,11 @@ i0.cont:
           seed?
           (and
             gprom?
-            (opt.opt-licm-body-has-global-reference? blocks index body))))]))
+            (opt.opt-licm-body-has-global-reference?
+              (& opt.opt-load-cse-no-cells)
+              blocks
+              index
+              body))))]))
 
 (define (opt-licm-loops-may-change?
   [frame : i64]
@@ -103258,6 +103262,7 @@ i0.cont:
     [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
     [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
     (opt.opt-licm-precheck-loops
+      (& opt.opt-load-cse-no-cells)
       (& blocks)
       (& index)
       frame
@@ -113136,16 +113141,19 @@ return %3"]
           (opt.opt-licm-global-header? (ir.compiler-ir-symbol-id g0))
           "dense LICM header table marks DynArray global")
         (opt.opt-global-cell-scan-instr!
+          (& opt.opt-load-cse-no-cells)
           (&mut scan)
           (&mut uses)
           false
           (& read-instr))
         (opt.opt-global-cell-scan-instr!
+          (& opt.opt-load-cse-no-cells)
           (&mut scan)
           (&mut uses)
           false
           (& read-instr))
         (opt.opt-global-cell-scan-instr!
+          (& opt.opt-load-cse-no-cells)
           (&mut scan)
           (&mut uses)
           false
@@ -113540,6 +113548,526 @@ return %3"]
     (opt-inline-hot-trial-memo false -1)
     -1
     "no private verdict"))
+
+;; --- explicit loads of a global's cell ---------------------------------------
+;;
+;; `load &@g` gets what a `Global g` operand gets. `lp_g1` and `lp_g2` are i64 cells
+;; of the program (opt-lp-test-cells); a name no table holds is another object's.
+(define (opt-cell-load-params) : ir.CompilerIrParamSeq
+  (irt.params "s=%0:(&mut a (Slice i64)), i=%1:i64, c=%2:bool"))
+
+(define (opt-count-cell-loads [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [seen : i64 0]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (when
+              (opt-lp-cell-load? (ir.compiler-ir-instr-seq-borrow instrs at))
+              (+= seen 1)))]))
+    seen))
+
+;; The cell loads the dominator walk leaves of `text`, whose vars are below 16.
+(define (opt-cell-loads-left [text : String]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks text)]
+    [quiet : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    ;; `lp_quiet` writes nothing.
+    (opt_i64_i64_map.insert-ref! (&mut quiet) (opt-test-symbol "lp_quiet") 0)
+    (match (opt.opt-dom-load-cse-blocks-with-analysis
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (&mut ctx)
+      (& (opt-cell-load-params))
+      (& (opt.opt-sym-map-from-map (& quiet)))
+      (& (opt-lp-test-cells (opt-lp-test-symbols)))
+      true
+      16
+      blocks
+      (& opt-test-representations))
+      [(opt.OptDomLoadCseResult.Result out _ _ _)
+        (opt-count-cell-loads (& out))])))
+
+(test
+  opt-dom-cse-cell-loads
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %3 = load &@lp_g1 : i64
+         store @lp_g2, %1 : i64
+         %4 = load &@lp_g1 : i64
+         %5 = add %3, %4 : i64
+         return %5")
+    1
+    "a store in another cell of this program leaves the value")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         store @lp_g1, %1 : i64
+         %3 = load &@lp_g1 : i64
+         return %3")
+    0
+    "a load reads what was stored")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %3 = load &@lp_g1 : i64
+         store @lp_g1, %1 : i64
+         %4 = load &@lp_g1 : i32
+         %5 = cast %4 : i32 to i64
+         %6 = add %3, %5 : i64
+         return %6")
+    2
+    "a load at another type does not")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %3 = load &@lp_g1 : i64
+         %4 = call lp_callee() : i64
+         %5 = load &@lp_g1 : i64
+         %6 = add %3, %5 : i64
+         return %6")
+    2
+    "an unknown callee may write the cell"))
+
+;; Past a call a stored var would need a saved register, and the cell can be read
+;; again. That holds for no literal, and not for a value the function has loaded.
+(test
+  opt-dom-cse-stored-cell-across-call
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         store @lp_g1, %1 : i64
+         %3 = call lp_quiet() : i64
+         %4 = load &@lp_g1 : i64
+         return %4")
+    1
+    "a stored var is read again")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         store @lp_g1, 5 : i64
+         %3 = call lp_quiet() : i64
+         %4 = load &@lp_g1 : i64
+         return %4")
+    0
+    "a stored literal is known")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %5 = load &@lp_g1 : i64
+         %3 = call lp_quiet() : i64
+         %4 = load &@lp_g1 : i64
+         %6 = add %4, %5 : i64
+         return %6")
+    1
+    "a loaded value is reused"))
+
+;; One arm stores the cell. Where the arms join it holds either value.
+(test
+  opt-dom-cse-cell-store-join
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         store @lp_g1, %1 : i64
+         branch %2, arm, join
+       arm:
+         store @lp_g1, 9 : i64
+         jump join
+       join:
+         %3 = load &@lp_g1 : i64
+         return %3")
+    1
+    "a store on one path is not the value after the join")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         store @lp_g1, %1 : i64
+         branch %2, arm, join
+       arm:
+         store @lp_g2, 9 : i64
+         jump join
+       join:
+         %3 = load &@lp_g1 : i64
+         return %3")
+    0
+    "a store before the branch is, when no path writes the cell"))
+
+;; Two C names can stand for one variable, and a slice can view a cell whose
+;; address left the program.
+(test
+  opt-dom-cse-foreign-cell-loads
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %3 = load &@lp_foreign : i64
+         store @lp_other, %1 : i64
+         %4 = load &@lp_foreign : i64
+         %5 = add %3, %4 : i64
+         return %5")
+    2
+    "a store in one foreign cell may write another")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %3 = load &@lp_foreign : i64
+         %4 = word %0, 0 : u64
+         %5 = gep %4, %1 : i64
+         store_ptr %5, 7 : i64
+         %6 = load &@lp_foreign : i64
+         %7 = add %3, %6 : i64
+         return %7")
+    2
+    "an element store may write a foreign cell")
+  (test.assert-i64-eq
+    (opt-cell-loads-left
+      "entry:
+         %3 = load &@lp_g1 : i64
+         %4 = word %0, 0 : u64
+         %5 = gep %4, %1 : i64
+         store_ptr %5, 7 : i64
+         %6 = load &@lp_g1 : i64
+         %7 = add %3, %6 : i64
+         return %7")
+    1
+    "it writes no cell whose address no one has"))
+
+;; A var with a second definition holds a copied value only between the two.
+(define (opt-named-uses [other-def : String]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             "
+          other-def
+          "
+             %1 = mov %6 : i64
+             %3 = add %1, 1 : i64
+             return %3"))]
+    [sources : opt.OptValueSources
+      (opt.opt-bounds-dom-sources
+        6
+        (& (ir.compiler-ir-param-seq-empty))
+        (& blocks))]
+    [_taken : unit (opt.opt-function-addr-taken-install! 7 (& blocks))]
+    [seen : i64 0]
+    [out : ir.CompilerIrBlockList
+      (opt.opt-name-cell-copies (& sources) 6 6 blocks)]
+    (for [block (ir.compiler-ir-block-list-view (& out))]
+      (match block
+        [(Block _ instrs)
+          (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs at)
+              [(BinOp 3 _ (Var 6) _ _) (+= seen 1)]
+              [_ unit]))]))
+    seen))
+
+(test
+  opt-name-cell-copies-single-definition
+  (test.assert-i64-eq
+    (opt-named-uses "%2 = mov 4 : i64")
+    1
+    "a copy with one definition is named")
+  (test.assert-i64-eq
+    (opt-named-uses "%1 = mov 4 : i64")
+    0
+    "one with two definitions is not"))
+
+;; Cells of a program whose only store is `store`, in a function that may load
+;; `lp_g2` into %1 first.
+(define (opt-cell-store-cells [store : String]) : opt.OptGlobalCellSummary
+  (let
+    [writer : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @lp_writer() -> i64 vars 2 {\nentry:\n%1 = load &@lp_g2 : i64\n"
+          store
+          "\nreturn 0\n}"))]
+    (opt-global-cell-summary-build
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& (opt-lp-test-globals (opt-lp-test-symbols)))
+      (& (opt-gc-test-functions1 writer)))))
+
+(define (opt-cell-nonneg?
+  [cells : (& opt.OptGlobalCellSummary)]
+  [name : String]) : bool
+  (opt.opt-global-cell-has? cells (opt-test-symbol name) 2))
+
+(test
+  opt-nonneg-global-stored-cell-load
+  (let
+    [copied (opt-cell-store-cells "store @lp_g1, %1 : i64")]
+    [negative
+      (opt-cell-store-cells "store @lp_g1, %1 : i64\nstore @lp_g2, -5 : i64")]
+    (test.assert-true
+      (opt-cell-nonneg? (& copied) "lp_g1")
+      "a copy of a non-negative cell is non-negative")
+    (test.assert-true
+      (not (opt-cell-nonneg? (& negative) "lp_g1"))
+      "a copy of a cell that can be negative is not")))
+
+;; The entry load of a cell the function reads twice in a loop serves the loop only
+;; if no store in the function can reach those reads.
+(define (opt-cell-entry-loop-loads [before : String] [after : String]) : i64
+  (let
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [func : ir.CompilerIrFunction
+      (irt.func
+        (str_cat.str-cat
+          "function @lp_entry(n=%0:i64) -> i64 vars 8 {\nentry:\n"
+          before
+          "\njump loop\nloop:
+             %1 = phi [0, entry], [%5, loop] : i64
+             %2 = load &@lp_g1 : i64
+             %3 = load &@lp_g1 : i64
+             %4 = add %2, %3 : i64
+             %5 = add %1, %4 : i64
+             %6 = lt %5, %0 : i64
+             branch %6, loop, exit
+           exit:\n"
+          after
+          "\nreturn %5\n}"))]
+    (set! summaries.global-cell (opt-lp-test-cells (opt-lp-test-symbols)))
+    (let
+      [out (opt.opt-global-entry-loads (& summaries) false func)]
+      (opt-lp-count-cell-loads (opt.opt-function-blocks (& out)) "loop"))))
+
+(test
+  opt-global-entry-loads-observed-store
+  (test.assert-i64-eq
+    (opt-cell-entry-loop-loads "%7 = mov 1 : i64" "store @lp_g1, 5 : i64")
+    0
+    "a store after the last read leaves the entry value")
+  (test.assert-i64-eq
+    (opt-cell-entry-loop-loads "store @lp_g1, 5 : i64" "%7 = mov 1 : i64")
+    2
+    "a store before the loop does not")
+  (test.assert-i64-eq
+    (opt-cell-entry-loop-loads
+      "%7 = mov 1 : i64"
+      "store @lp_g1, 5 : i64\n%7 = load &@lp_g1 : i64")
+    2
+    "nor does one that a load in its own block follows"))
+
+;; `0 <= i and i < g`, with g loaded in the block of the second compare.
+(define (opt-range-merge-cell-blocks [high : String]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         %15 = ge %1, 0 : i64
+         branch %15, low, fail
+       low:
+         %3 = ge %0, 0 : i64
+         branch %3, high, fail
+       high:
+         "
+      high
+      "
+         branch %4, ok, fail
+       ok:
+         return %0
+       fail:
+         return -1")))
+
+(define (opt-range-merge-cell-run
+  [cells : (& opt.OptGlobalCellSummary)]
+  [high : String]) : ir.CompilerIrBlockList
+  (let
+    [blocks (opt-range-merge-cell-blocks high)]
+    (match (opt-test-bounds-dom-blocks-with-context-result
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (opt.opt-cfg-context-build-borrowed (& blocks))
+      (& (opt-range-merge-params))
+      16
+      cells
+      (& (opt.opt-len-eq-use-empty (& opt.opt-load-cse-no-cells)))
+      (& blocks))
+      [(Result result _) result])))
+
+(define (opt-range-merge-cell-merged? [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (= (opt-range-merge-count-unsigned (ir.compiler-ir-block-list-view blocks)) 1))
+
+(test
+  opt-range-merge-cell-bound
+  (let
+    [cells (opt-cell-store-cells "store @lp_g1, 3 : i64")]
+    [negative (opt-cell-store-cells "store @lp_g1, -3 : i64")]
+    [bound : String "%5 = load &@lp_g1 : i64\n%4 = lt %0, %5 : i64"]
+    [merged (opt-range-merge-cell-run (& cells) (string.copy (& bound)))]
+    [kept (opt-range-merge-cell-run (& negative) bound)]
+    [other
+      (opt-range-merge-cell-run
+        (& cells)
+        "%5 = load &@lp_g1 : i64\n%4 = lt %0, %1 : i64")]
+    [stores
+      (opt-range-merge-cell-run
+        (& cells)
+        "store @lp_g2, 1 : i64\n%4 = lt %0, %1 : i64")]
+    (test.assert-true (opt-range-merge-cell-merged? (& merged)) "it merges")
+    (test.assert-i64-eq
+      (opt-lp-count-cell-loads (& merged) "low")
+      1
+      "the load moves up with the compare")
+    (test.assert-i64-eq
+      (opt-lp-count-cell-loads (& merged) "high")
+      0
+      "and is not repeated below")
+    (test.assert-true
+      (not (opt-range-merge-cell-merged? (& kept)))
+      "a cell that can be negative is no unsigned bound")
+    (test.assert-true
+      (not (opt-range-merge-cell-merged? (& other)))
+      "a load of something else stays")
+    (test.assert-true
+      (not (opt-range-merge-cell-merged? (& stores)))
+      "a store runs only for an index the first compare lets through")))
+
+(test
+  opt-const-global-load-type
+  (let
+    [symbols (opt-lp-test-symbols)]
+    [cells (opt-lp-test-cells symbols)]
+    [literals : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
+    (opt_i64_i64_map.insert-ref! (&mut literals) symbols.g1 7)
+    (let
+      [constants (opt.opt-sym-map-from-map (& literals))]
+      (test.assert-true
+        (match (opt.opt-const-global-load
+          (& cells)
+          (& constants)
+          (& (irt.instr "%3 = load &@lp_g1 : i64")))
+          [(Some (Mov 3 (I64 7) _)) true]
+          [_ false])
+        "a load of a literal cell is the literal")
+      (test.assert-true
+        (not
+          (opt.opt-const-global-load?
+            (& cells)
+            (& constants)
+            (& (irt.instr "%3 = load &@lp_g1 : u8"))))
+        "a load at another type reads other bytes")
+      (test.assert-true
+        (not
+          (opt.opt-const-global-load?
+            (& cells)
+            (& constants)
+            (& (irt.instr "%3 = load &@lp_g2 : i64"))))
+        "a written cell is not in the table"))))
+
+;; The inner edge of this loop restarts the index at 0, and the edge from `entry`
+;; has the shape of a latch. `reset` is no preheader: a bound taken there would be
+;; taken on every trip, and not at all on the first.
+(test
+  opt-bounds-narrow-preheader-outside-loop
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @bn_reset(n=%0:i64, buf=%1:i64) -> i64 vars 13 {
+         entry:
+           %3 = gep %1, 1 : i64
+           %4 = load %3 : i64
+           %9 = add %0, 1 : i64
+           %10 = lt %9, %0 : i64
+           branch %10, head, exit
+         head:
+           %5 = phi [0, reset], [%9, entry] : i64
+           bounds_check %5, %4 message \"reset_ok\"
+           %2 = lt 0, %0 : i64
+           branch %2, reset, exit
+         reset:
+           jump head
+         exit:
+           return 0
+         }")]
+    [blocks (opt.opt-function-blocks (& func))]
+    [index (opt.opt-cfg-index-build-tail-only blocks)]
+    [cache (opt.opt-use-cache-new)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "the function is valid")
+    (opt.opt-loop-taint-install! 13 blocks)
+    (test.assert-true
+      (match (opt.opt-bounds-narrow-find-site
+        0
+        blocks
+        (& index)
+        (opt.opt-use-cache-counts (&mut cache) 13 blocks))
+        [(No) true]
+        [(Some _) false])
+      "the header dominates `reset`, so the loop has no preheader there")))
+
+;; Whether a sole-call callee moves into its caller when the two frames hold `vars`
+;; vars together and `last` is its last block. The callee has 129 blocks, so only the
+;; sole-call tier can admit it.
+(define (opt-inline-absorbs-frame? [vars : i64] [last : String]) : bool
+  (let
+    [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
+    [params : i64 (opt-inline-wide-param-count)]
+    (=
+      (opt-inline-wide-remaining-calls
+        (&
+          (opt-inline-wide-two-function-optimized
+            (opt-inline-wide-cold-caller
+              symbols.main
+              symbols.inline-switch
+              params)
+            (Function
+              symbols.inline-switch
+              (opt-inline-wide-params params)
+              (I64)
+              ;; The caller holds four vars, and the params take no new ones.
+              (+ (- vars 4) params)
+              (opt.opt-blocks-collect
+                opt-inline-chain-blocks!
+                0
+                128
+                (opt-inline-chain-exit-label)
+                (ir.compiler-ir-blocks
+                  (ir.CompilerIrBlock.Block
+                    (opt-inline-chain-exit-label)
+                    (irt.instrs last))))
+              Ordinary
+              false))))
+      0)))
+
+(test
+  opt-inline-absorb-vars-leave-out-cell-loads
+  (test.assert-true
+    (opt-inline-absorbs-frame? 1024 "return 0")
+    "a merged frame of 1024 vars is absorbed")
+  (test.assert-true
+    (not (opt-inline-absorbs-frame? 1025 "return 0"))
+    "one of 1025 is not")
+  (test.assert-true
+    (opt-inline-absorbs-frame?
+      1027
+      "%10 = load &@lp_g1 : i64
+         %11 = load &@lp_g1 : i64
+         %12 = load &@lp_g2 : i64
+         return %12")
+    "the vars of three loads of a global do not count")
+  (test.assert-true
+    (not
+      (opt-inline-absorbs-frame?
+        1028
+        "%10 = load &@lp_g1 : i64
+         %11 = load &@lp_g1 : i64
+         %12 = load &@lp_g2 : i64
+         return %12"))
+    "any var past them does")
+  (test.assert-true
+    (not
+      (opt-inline-absorbs-frame?
+        1027
+        "%10 = load %0 : i64
+         %11 = load %0 : i64
+         %12 = load %1 : i64
+         return %12"))
+    "a load through a pointer counts"))
 
 ;; The verdict of the verifier on `func` with `--verify-ir`, which alone checks
 ;; operand types.

@@ -4716,6 +4716,46 @@
   (match func
     [(Function _ _ _ _ blocks _ _) (compiler-ir-blocks-have-syscall? blocks)]))
 
+;; What a vector instruction works on: `lanes` lanes of `bytes` bytes each, 0 for
+;; a mask or `bool` lanes. Any other instruction has no lanes.
+(defstruct CompilerIrGang
+  (lanes i64)
+  (bytes i64))
+
+(define (compiler-ir-gang-of [lanes : i64] [ty : (& ast.AstType)])
+  (:cold) : CompilerIrGang
+  (CompilerIrGang
+    lanes
+    (match ty
+      [(or (I64) (U64) (F64)) 8]
+      [(or (I32) (U32) (F32)) 4]
+      [(or (I16) (U16)) 2]
+      [(or (I8) (U8)) 1]
+      [_ 0])))
+
+(define (compiler-ir-instr-gang [instr : (& CompilerIrInstr)])
+  (:cold) : CompilerIrGang
+  (match instr
+    [(or (LaneId _ lanes ty) (Splat _ _ lanes ty))
+      (compiler-ir-gang-of lanes ty)]
+    [(or (VectorReduce _ _ _ lanes ty) (VectorLoad _ _ _ lanes ty))
+      (compiler-ir-gang-of lanes (& (ir-type-unpack ty)))]
+    [(VectorStore p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(VectorBinOp p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(VectorUnOp p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(VectorPrefix p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(VectorCompare p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(VectorShuffle p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(GatherLoad p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(PredicatedLoad p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(PredicatedStore p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    ;; A scalar select has no lanes.
+    [(Select p) (compiler-ir-gang-of p.lanes (& p.ty))]
+    [(or (MaskBinOp _ _ _ _ lanes) (MaskNot _ _ lanes) (MaskReduce _ _ _ lanes)
+         (TailMask _ _ _ lanes))
+      (CompilerIrGang lanes 0)]
+    [_ (CompilerIrGang 0 0)]))
+
 ;; The global cells this unit defines, by symbol id, except those it provides to
 ;; a linked archive and the literals it copied from the stdlib's interface, whose
 ;; cell is still the stdlib's (#12608). Only `compiler-ir-own-cells` may take that

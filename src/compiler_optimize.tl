@@ -23504,11 +23504,15 @@
     (set! (array-ref slots 1) (ir.CompilerIrPhiInput v2 l2))
     (ir.compiler-ir-phi-input-seq-of slots 0 2)))
 
+;; A guard may read a global, by operand or by `load &@g`: each copy of the guard
+;; runs where the header would have, so every test still reads the cell once.
 (define (opt-loop-rotation-guard-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (if (opt-addr-taken-write? instr)
     false
     (match instr
-      [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _)) true]
+      [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _)
+           (Load _ (GlobalAddr _) _))
+        true]
       [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
       [_ false])))
 
@@ -31323,16 +31327,17 @@
       (and
         (or
           (opt-used-array-contains (& cfg.loop.hot-uses) dst)
-          ;; Constant-offset `GlobalAddr` addresses in a global-clean loop are
-          ;; the inline-global lowering of slice/string header fields (analogous
-          ;; to early-mode `Word`), even when a return-shaped side exit disables
-          ;; IAG-2 `header-hoist?`.
+          ;; The second word of a global slice or string (analogous to
+          ;; early-mode `Word`) leaves a global-clean loop even when a
+          ;; return-shaped side exit disables IAG-2 `header-hoist?`. A word of an
+          ;; aggregate in memory answers to that gate below.
           (and
             cfg.loop.globals.clean?
             (match (& base)
-              [(GlobalAddr _)
+              [(GlobalAddr name)
                 (match (& offset)
-                  [(I64 _) true]
+                  [(I64 _)
+                    (= (opt-inline-address-size cfg.loop.globals.cells name) 0)]
                   [_ false])]
               [_ false]))
           (opt-licm-header-slot-gep?
@@ -32333,71 +32338,8 @@
             [(Some ty)
               (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                (if (!= (bit-and (opt-small-sym-map-get-or slots name 0) 8) 0)
-                  (ir.CompilerIrInstr.Load fresh (GlobalAddr name) ty)
-                  (ir.CompilerIrInstr.Mov fresh (Global name) ty)))]))))
+                (opt-global-cell-read slots name fresh ty))]))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
-
-;; The global a `load &@g` of g's whole word reads, or -1. A load at another type
-;; reads other bytes than the promoted value holds.
-(define (opt-licm-cell-load-global
-  [type-segment-bases : i64]
-  [cells : (& cells OptGlobalCellSummary)]
-  [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(Load _ (GlobalAddr name) ty)
-      (match (opt-global-cell-type-lookup cells name)
-        [(Some cell-ty)
-          (if (and
-            (opt-global-obj-scalar-type? ty)
-            (opt-type-eq type-segment-bases ty (& cell-ty)))
-            (ir.compiler-ir-symbol-id name)
-            -1)]
-        [(No) -1])]
-    [_ -1]))
-
-(define (opt-licm-note-cell-load!
-  [scan : (&mut scan OptGlobalCellScan)]
-  [type-segment-bases : i64]
-  [cells : (& cells OptGlobalCellSummary)]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (let
-    [name : i64 (opt-licm-cell-load-global type-segment-bases cells instr)]
-    (when (>= name 0) (opt-global-cell-scan-load! scan name))))
-
-(defstruct OptLicmCellLoadCtx
-  (:lifetimes cells plan)
-  (type-segment-bases i64)
-  (cells (& cells OptGlobalCellSummary))
-  (plan (& plan OptSmallSymMap)))
-
-;; Turn each `load &@g` of a promoted cell into a copy of the preheader's value.
-(define (opt-licm-rewrite-cell-loads
-  [ctx : (& (OptLicmCellLoadCtx cells plan))]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (match block
-    [(Block label instrs)
-      (for [index (iterator.range 0 instrs.len)]
-        (let
-          [name : i64
-            (opt-licm-cell-load-global
-              ctx.type-segment-bases
-              ctx.cells
-              (ir.compiler-ir-instr-seq-borrow instrs index))]
-          [value : i64
-            (if (< name 0)
-              -1
-              (opt-small-sym-map-get-or ctx.plan name -1))]
-          (when
-            (>= value 0)
-            (match (ir.compiler-ir-instr-seq-take! (&mut instrs) index)
-              [(Load dst _ ty)
-                (ir.compiler-ir-instr-seq-set!
-                  (&mut instrs)
-                  index
-                  (Mov dst (Var value) ty))]
-              [_ unit]))))
-      (Block label instrs)]))
 
 ;; Promote every `Global` operand of a globals-clean loop body to a preheader
 ;; load, and every `load &@g` with it: both read g's cell, so one proof and one
@@ -32405,25 +32347,24 @@
 ;; filter has removed the instructions it moves, so a promotion never rewrites an
 ;; operand that is about to leave the loop anyway.
 (define (opt-licm-global-promote
-  [type-segment-bases : i64]
   [cells : (& cells OptGlobalCellSummary)]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
   [cell-writes : i64]
   [imm-only? : bool]
+  [sources : (& sources OptValueSources)]
+  [frame : i64]
   [blocks : ir.CompilerIrBlockList]) : OptLicmGlobalPromotion
   (if (= cells.word-cell 0)
     (OptLicmGlobalPromotion blocks (ir.compiler-ir-instr-seq-empty) false)
     (let
       [scan : OptGlobalCellScan
-        (opt-global-cell-scan-blocks (opt-global-cell-scan-new) blocks false)]
-      [_loads : unit
-        (opt-blocks-visit
+        (opt-global-cell-scan-blocks
+          cells
+          (opt-global-cell-scan-new)
           blocks
-          opt-licm-note-cell-load!
-          (&mut scan)
-          type-segment-bases
-          cells)]
+          false)]
       [refs : OptLabelSet scan.ref-list]
+      [first : i64 (array-ref frame-cell 0)]
       (match refs
         [(Nil)
           (OptLicmGlobalPromotion blocks (ir.compiler-ir-instr-seq-empty) false)]
@@ -32444,16 +32385,14 @@
                 (ir.compiler-ir-instr-seq-empty)
                 false)
               (OptLicmGlobalPromotion
-                (opt-blocks-map
+                (opt-name-cell-copies
+                  sources
+                  frame
+                  first
                   (opt-global-cell-rewrite-nonentry-blocks
+                    cells
                     (& planned.map)
-                    blocks)
-                  opt-licm-rewrite-cell-loads
-                  (&
-                    (OptLicmCellLoadCtx
-                      type-segment-bases
-                      cells
-                      (& planned.map))))
+                    blocks))
                 (opt-licm-global-promote-loads
                   (& planned.map)
                   cells
@@ -33897,13 +33836,14 @@
                     globals-promote-filtered?
                     globals-promote-imm?)
                     (opt-licm-global-promote
-                      type-segment-bases
                       global-cells
                       frame-cell
                       (if globals-promote-clean?
                         0
                         cell-writes)
                       globals-promote-imm?
+                      (& analysis.sources)
+                      facts.frame
                       filtered-body)
                     (OptLicmGlobalPromotion
                       filtered-body
@@ -34075,6 +34015,7 @@
 ;; instruction, so reuse the total IR operand scan instead of duplicating a
 ;; fragile partial match here.  This path runs only after the seed scan failed.
 (define (opt-licm-body-has-global-reference?
+  [cells : (& cells OptGlobalCellSummary)]
   [blocks : (& ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [body : (& OptLoopBody)]) : bool
@@ -34084,7 +34025,7 @@
     (for [k (iterator.range 0 (opt-loop-body-block-count body))]
       (match (opt-loop-body-block-at blocks index body k)
         [(Block _ instrs)
-          (opt-global-cell-scan-seq! (&mut scan) (&mut uses) false instrs)]))
+          (opt-global-cell-scan-seq! cells (&mut scan) (&mut uses) false instrs)]))
     (match scan.ref-list
       [(Nil) false]
       [(Dense _ _) true])))
@@ -34095,6 +34036,7 @@
   (needs-sources? bool))
 
 (define (opt-licm-precheck-loops
+  [cells : (& cells OptGlobalCellSummary)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [frame : i64]
@@ -34128,9 +34070,7 @@
                         (not may?)
                         (or
                           (opt-licm-seed-instr? late? (& ldefs) instr)
-                          (match instr
-                            [(Load _ (GlobalAddr _) _) gprom?]
-                            [_ false])))
+                          (and gprom? (>= (opt-cell-load-global cells instr) 0))))
                       (set! may? true))
                     (match instr
                       [(or (Load _ _ _) (Gep _ _ _ _) (AddrOf _ _ _))
@@ -34146,7 +34086,7 @@
           (when
             (and
               (or (and (not may?) gprom?) (and (not prov?) pop?))
-              (opt-licm-body-has-global-reference? blocks index body))
+              (opt-licm-body-has-global-reference? cells blocks index body))
             (when gprom? (set! may? true))
             (when pop? (set! prov? true))))))
     (OptLicmLoopPrecheck may? prov? src?)))
@@ -34201,6 +34141,7 @@
                 (opt-addr-taken-refresh! frame (& blocks)))]
             [precheck : OptLicmLoopPrecheck
               (opt-licm-precheck-loops
+                global-cells
                 (& blocks)
                 (& context.doms.index)
                 frame
@@ -38716,6 +38657,10 @@
     [(Mov _ src _)
       (match (& src)
         [(Global _) (Some src)]
+        [_ (No)])]
+    [(Load _ src (I64))
+      (match (& src)
+        [(GlobalAddr _) (Some src)]
         [_ (No)])]
     [_ (No)]))
 
@@ -56776,6 +56721,7 @@
                           (opt-load-cse-state-global-store!
                             load
                             canon
+                            false
                             run
                             state
                             global
@@ -62295,6 +62241,13 @@
                       (&mut var-facts)
                       dst
                       (opt-bounds-dom-var-fact-global-nonneg)))]
+                [(Load dst (GlobalAddr name) (I64))
+                  (when
+                    (and (= pass 0) (opt-nonneg-cell? nonneg name))
+                    (opt-bounds-dom-var-facts-set!
+                      (&mut var-facts)
+                      dst
+                      (opt-bounds-dom-var-fact-global-nonneg)))]
                 [_ unit]))])))
     var-facts))
 
@@ -62518,6 +62471,8 @@
   (:lifetimes uses nonneg)
   (uses (& uses (__tl_dyn-array i32)))
   (force-true (__tl_dyn-array bool))
+  ;; Per var a merge moved the cell load of: 1 + the var that now holds the value.
+  (moved (__tl_dyn-array i64))
   (nonneg (& nonneg OptGlobalCellSummary))
   (next-var i64)
   (any-changed? bool))
@@ -62553,6 +62508,17 @@
   (let
     [flags (& state.force-true)]
     (and (>= var 0) (< var (array-length flags)) (array-ref flags var))))
+
+;; The var that holds what cell load `instr` reads, once a merge moved it up.
+(define (opt-bounds-dom-range-moved
+  [state : (& state (OptRangeMergeState uses nonneg))]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Load dst (GlobalAddr _) _)
+      (if (and (>= dst 0) (< dst (array-length state.moved)))
+        (- (array-ref state.moved dst) 1)
+        -1)]
+    [_ -1]))
 
 (define (opt-bounds-dom-range-decided-dst
   [instr : (& instr ir.CompilerIrInstr)]) : i64
@@ -62609,7 +62575,14 @@
         [(Some opt-blk)
           (match opt-blk
             [(Block _ instrs)
-              (if (= (ir.compiler-ir-instr-seq-count instrs) 2)
+              ;; The block only computes the compare, or loads one cell for it.
+              (if (or
+                (= instrs.len 2)
+                (and
+                  (= instrs.len 3)
+                  (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                    [(Load _ (GlobalAddr _) _) true]
+                    [_ false])))
                 (opt-bounds-dom-tail-cmp instrs)
                 (No))])]
         [_ (No)])]))
@@ -62886,17 +62859,36 @@
                         (No)))]
                   [else (No)]))])])]))
 
+;; The cell load that starts the block the branch of `instrs` enters when true.
+(define (opt-bounds-dom-range-cell-load
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& index OptCfgIndex)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptMaybeInstr
+  (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+    [(Branch _ true-label _)
+      (match (opt-cfg-index-id index true-label)
+        [(Some id)
+          (match (opt-cfg-index-block-at blocks index id)
+            [(Block _ entered)
+              (match (ir.compiler-ir-instr-seq-borrow entered 0)
+                [(Load dst (GlobalAddr name) ty)
+                  (Some (Load dst (GlobalAddr name) ty))]
+                [_ (No)])])]
+        [(None) (No)])]
+    [_ (No)]))
+
 (define (opt-bounds-dom-range-apply
   [state : (&mut state (OptRangeMergeState uses nonneg))]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [merged-op : ir.CompilerIrBinOp]
   [low-dst : i64]
   [idx : ir.CompilerIrValue]
-  [bound : (& ir.CompilerIrValue)]) : ir.CompilerIrInstrSeq
+  [bound : (& ir.CompilerIrValue)]
+  [bound-load : OptMaybeInstr]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity (+ count 2))]
+      (ir.compiler-ir-instr-builder-with-capacity (+ count 3))]
     [idx-var : i64 (opt-bounds-dom-range-fresh-var state)]
     [bound-src : i64
       (match bound
@@ -62911,6 +62903,9 @@
       instrs
       0
       (- count 2))
+    (match bound-load
+      [(Some load) (ir.compiler-ir-instr-builder-push! (&mut builder) load)]
+      [(No) unit])
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.ir-cast idx-var idx (I64) (U64)))
@@ -62949,10 +62944,13 @@
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     (for [pos (iterator.range 0 count)]
       (when
-        (opt-bounds-dom-range-forced?
-          state
-          (opt-bounds-dom-range-decided-dst
-            (ir.compiler-ir-instr-seq-borrow instrs pos)))
+        (let
+          [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
+          (or
+            (>= (opt-bounds-dom-range-moved state instr) 0)
+            (opt-bounds-dom-range-forced?
+              state
+              (opt-bounds-dom-range-decided-dst instr))))
         (set! forced-any? true)
         (break)))
     (when
@@ -62964,6 +62962,19 @@
             [dst : i64
               (opt-bounds-dom-range-decided-dst
                 (ir.compiler-ir-instr-seq-borrow instrs pos))]
+            [held : i64
+              (opt-bounds-dom-range-moved
+                state
+                (ir.compiler-ir-instr-seq-borrow instrs pos))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+              [(Load loaded _ ty)
+                (when
+                  (>= held 0)
+                  (ir.compiler-ir-instr-seq-set!
+                    (&mut out)
+                    pos
+                    (Mov loaded (Var held) ty)))]
+              [_ unit])
             (when
               (opt-bounds-dom-range-forced? state dst)
               (ir.compiler-ir-instr-seq-set!
@@ -62989,18 +63000,43 @@
             (Mov low-dst (Bool true) (Bool)))
           (set! (deref drop-edge?) true)
           (OptMaybeInstrSeq.Some out))]
-      [(Some merged-op idx bound low-dst high-dst)
-        (when
-          (and (>= high-dst 0) (< high-dst (array-length state.force-true)))
-          (set! (array-ref state.force-true high-dst) true))
-        (OptMaybeInstrSeq.Some
-          (opt-bounds-dom-range-apply
-            state
-            instrs
-            merged-op
-            low-dst
-            idx
-            (& bound)))])))
+      [(Some merged-op idx plan-bound low-dst high-dst)
+        (let
+          [bound : ir.CompilerIrValue plan-bound]
+          [bound-load : OptMaybeInstr
+            (opt-bounds-dom-range-cell-load
+              blocks
+              env.context.doms.index
+              instrs)]
+          ;; The compare moves up a block and takes the load of its bound along.
+          ;; That moves the load, never repeats it: the block below reads the value
+          ;; loaded here, and only a compare and a branch lie between the two.
+          (match bound-load
+            [(Some (Load loaded src ty))
+              (unless
+                (and
+                  (opt-value-is-var? (& bound) loaded)
+                  (>= loaded 0)
+                  (< loaded (array-length state.moved)))
+                (return (OptMaybeInstrSeq.No)))
+              (let
+                [held : i64 (opt-bounds-dom-range-fresh-var state)]
+                (set! (array-ref state.moved loaded) (+ held 1))
+                (set! bound (Var held))
+                (set! bound-load (Some (Load held src ty))))]
+            [_ unit])
+          (when
+            (and (>= high-dst 0) (< high-dst (array-length state.force-true)))
+            (set! (array-ref state.force-true high-dst) true))
+          (OptMaybeInstrSeq.Some
+            (opt-bounds-dom-range-apply
+              state
+              instrs
+              merged-op
+              low-dst
+              idx
+              (& bound)
+              bound-load)))])))
 
 (define (opt-bounds-dom-rewrite-id-body
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -63615,7 +63651,13 @@
       (__tl_make-array OptGvnBlockResult count)]
     [uses (opt-use-cache-counts uses-cache frame (& blocks))]
     [range : (OptRangeMergeState uses-cache nonneg)
-      (OptRangeMergeState uses (__tl_make-array bool frame) nonneg frame false)]
+      (OptRangeMergeState
+        uses
+        (__tl_make-array bool frame)
+        (__tl_make-array i64 frame)
+        nonneg
+        frame
+        false)]
     [len-eq-loops : (__tl_dyn-array bool)
       (if (or (not len-eq.on?) len-eq.late?)
         (__tl_make-array bool 0)
@@ -95688,9 +95730,9 @@
 ;; check with the same operands and abort label -- provably failing, by the
 ;; equivalence. The header's check was the FIRST instruction after its phis, so
 ;; nothing observable ran between the iteration boundary and the abort; it
-;; moves from one side of the boundary to the other. The preheader is entered only where `seed <s n` holds, so the
-;; first iteration's check is unconditional there and moves into it verbatim
-;; (under a fresh abort label).
+;; moves from one side of the boundary to the other. The preheader is entered only
+;; where `seed <s n` holds, so the first iteration's check is unconditional there
+;; and moves into it verbatim (under a fresh abort label).
 ;;
 ;; The shape: a header with exactly two predecessors -- a preheader that JUMPS
 ;; to it and a latch that BRANCHES to it on the true side of `back <s n : i64`,
@@ -95702,8 +95744,10 @@
 ;; var, whose definition dominates it, but not for a global: each `@n` is a new
 ;; read, and the loop may store it (opt-loop-value-fixed?, #12618). `len` is a
 ;; container length-slot load or a nonnegative literal (opt-ubound-len-nonneg?),
-;; and the natural loop it heads reads and writes no address-taken value. One site per function
-;; per run; the rewritten header has no check, so it is never picked again.
+;; the header does not dominate the preheader, which then lies outside the loop, so
+;; `min` is taken once and not on every trip; and the natural loop the header heads
+;; reads and writes no address-taken value. One site per function per run; the
+;; rewritten header has no check, so it is never picked again.
 (defstruct OptBoundsNarrowSite
   (pre i64)
   (header i64)
@@ -95895,29 +95939,38 @@
               (No)]
             [_ (No)]))])))
 
-;; The address-taken gate: the natural loop the header heads must read and
-;; write no tainted value. A header heading no natural loop is refused.
-(define (opt-bounds-narrow-tainted?
+;; What a site needs from the CFG as a whole: `pre` lies outside the loop the
+;; header heads, and that natural loop reads and writes no tainted value (the
+;; address-taken gate). A header heading no natural loop is refused there.
+(define (opt-bounds-narrow-loop-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [header : i64]) : bool
-  (if (= (array-length opt-function-addr-taken.taint) 0)
-    false
+  [site : (& site OptBoundsNarrowSite)]) : bool
+  (let
+    [context : OptCfgContext (opt-cfg-context-build-tail-only blocks)]
+    (when
+      (match (opt-cfg-index-id context.doms.index site.pre)
+        [(Some pre)
+          (match (opt-cfg-index-id context.doms.index site.header)
+            [(Some header)
+              (opt-dom-info-dominates-id? (& context.doms) header pre)]
+            [(None) true])]
+        [(None) true])
+      (return false))
+    (when (= (array-length opt-function-addr-taken.taint) 0) (return true))
     (let
-      [loops
-        (opt-cfg-natural-loops-build
-          blocks
-          (& (opt-cfg-context-build-tail-only blocks)))]
+      [loops (opt-cfg-natural-loops-build blocks (& context))]
       [view (opt_natural_loop_vec.view loops)]
       (for [i (iterator.range 0 (array-length view))]
         (let
           [loop (& (array-ref view i))]
           (when
-            (= (opt-natural-loop-header loop) header)
+            (= (opt-natural-loop-header loop) site.header)
             (return
-              (opt-loop-tainted?
-                blocks
-                (opt-label-add (opt-natural-loop-body loop) header))))))
-      true)))
+              (not
+                (opt-loop-tainted?
+                  blocks
+                  (opt-label-add (opt-natural-loop-body loop) site.header)))))))
+      false)))
 
 (define (opt-bounds-narrow-find-site
   [type-segment-bases : i64]
@@ -95944,8 +95997,8 @@
               b
               a))
             [(Some found)
-              (unless
-                (opt-bounds-narrow-tainted? blocks found.header)
+              (when
+                (opt-bounds-narrow-loop-ok? blocks (& found))
                 (return (Some found)))]
             [(No) unit])))))
   (No))
@@ -98870,7 +98923,9 @@
             (continue))
           (match (slice-view h.slots (- h.len 5) 5)
             [(slice
-              (Mov idx (Global count) (I64))
+              (or
+                (Mov idx (Global count) (I64))
+                (Load idx (GlobalAddr count) (I64)))
               (Gep ptr (Global buf) off pty)
               (Load len (Var src) (I64))
               (BinOp cmp (Ge) (Var lhs) (Var rhs) ty)
@@ -98890,7 +98945,13 @@
                     [_ false]))
                 (continue))
               (match (slice-view j.slots 0 j.len)
-                [(slice (Phi d inputs (Unit)) (Mov dst (Global g) (I64)) & rest)
+                [(slice
+                  (Phi d inputs (Unit))
+                  (or
+                    (Mov dst (Global g) (I64))
+                    (Load dst (GlobalAddr g) (I64)))
+                  &
+                  rest)
                   (unless (= count g) (continue))
                   (let
                     [u
@@ -102376,12 +102437,15 @@
 ;; computes the exact same address as `base`. Rewriting uses of `dst` to `base`
 ;; lets `opt-dce-late-sweep` immediately retire the identity GEP without a
 ;; separate `opt-verify-function` CFG/dominator rebuild or hash-map pass.
+;; A copy of a loaded cell value is named the same way: promotion leaves one for
+;; each `load &@g` it replaces.
 (define (opt-zero-gep-candidate?
   [bases : i64]
   [cells : (& OptGlobalCellSummary)]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(Gep dst (Var base) (I64 0) _) (!= dst base)]
+    [(Load _ (GlobalAddr _) _) true]
     [(Gep _ (Global g) (I64 0) _) (>= (opt-inline-address-size cells g) 8)]
     [(Mov _ (Global g) ty)
       (and
@@ -102428,6 +102492,7 @@
       [defs : (__tl_dyn-array i32) (opt-used-array-new frame)]
       [def-block (opt-group-split-filled frame -2)]
       [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+      [cell-value : (__tl_dyn-array bool) (__tl_make-array bool frame)]
       [rename (opt-group-split-filled frame -1)]
       [all-single-def? : bool true]
       [any? : bool false]
@@ -102445,6 +102510,10 @@
                       (+= (array-ref defs dst) (cast 1 : i32))
                       (set! (array-ref def-block dst) bi))
                     (match instr
+                      [(Load _ (GlobalAddr _) _)
+                        (when
+                          (opt-lftr-frame-var? frame dst)
+                          (set! (array-ref cell-value dst) true))]
                       [(AddrOf _ src _)
                         (when
                           (opt-lftr-frame-var? frame src)
@@ -102463,12 +102532,16 @@
                   (let
                     [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
                     (match instr
-                      [(Gep dst (Var base) (I64 0) _)
+                      [(or (Gep dst (Var base) (I64 0) _)
+                           (Mov dst (Var base) _))
                         (when
                           (and
                             (!= dst base)
                             (opt-lftr-frame-var? frame dst)
                             (opt-lftr-frame-var? frame base)
+                            (match instr
+                              [(Mov _ _ _) (array-ref cell-value base)]
+                              [_ true])
                             (= (array-ref defs dst) 1)
                             (not (array-ref addr-taken dst))
                             (= (array-ref defs base) 1)
@@ -109339,6 +109412,31 @@
     (opt-inline-caller-loop-free? facts ctx.caller-body)
     (opt-inline-bounds-cascade-ok? facts ctx.caller-body ctx.has-bounds?)))
 
+;; The `load &@g` instructions in `blocks`. Each defines a var that a hidden
+;; `@g` operand would not have.
+(define (opt-inline-cell-load-count [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [seen : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [at (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq at)
+            [(Block _ instrs)
+              (for [index (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                  [(Load _ (GlobalAddr _) _) (+= seen 1)]
+                  [_ unit]))]))])
+    seen))
+
+;; The merged frame of an absorbed body stays within 1024 vars, whether the
+;; body names its globals by operand or loads them.
+(define (opt-inline-absorb-vars-ok?
+  [merged-vars : i64]
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (or
+    (<= merged-vars 1024)
+    (<= (- merged-vars (opt-inline-cell-load-count blocks)) 1024)))
+
 ;; Caller-owned result-place invariant (#7144): `sret` sole-call callees are
 ;; admitted here because `opt-inline-stage-arg?` never stages the hidden `sret`
 ;; parameter (every write remaps directly to the caller's result storage),
@@ -109368,7 +109466,7 @@
         (or
           (< staging.sret-index 0)
           (not (opt-inline-checked-fixed-work-caller? ctx.callee-name)))
-        (<= ctx.merged-vars 1024)
+        (opt-inline-absorb-vars-ok? ctx.merged-vars blocks)
         (opt-inline-sole-call-pressure-ok?
           facts
           ctx.caller-body
@@ -121899,7 +121997,8 @@
           [_ 1]))]
     [(None) unit])
   (match instr
-    [(Mov dst (Global name) _)
+    [(or (Mov dst (Global name) _)
+         (Load dst (GlobalAddr name) (or (I64) (U64))))
       (unless
         (opt-value-tainted? (& (ir.CompilerIrValue.Var dst)))
         (opt_i64_i64_map.insert-ref! copies dst (ir.compiler-ir-symbol-id name)))]
@@ -122505,6 +122604,46 @@
     blocks)
     [(Result rewritten _) rewritten]))
 
+;; Replace each `load &@g` of a never-written literal global by its literal. A wide
+;; literal stays a load, like the operand (opt-const-global-subst-eligible?).
+(define (opt-const-global-load
+  [cells : (& cells OptGlobalCellSummary)]
+  [constants : (& constants OptSymMap)]
+  [instr : (& ir.CompilerIrInstr)]) : OptMaybeInstr
+  (match instr
+    [(Load dst (GlobalAddr name) ty)
+      (if (< (opt-cell-load-global cells instr) 0)
+        (No)
+        (match (opt-sym-map-get constants (ir.compiler-ir-symbol-id name))
+          [(LookupFound n)
+            (if (opt-copy-operand-imm32-fits? n)
+              (Some (Mov dst (opt-normalize-value-for-type (I64 n) ty) ty))
+              (No))]
+          [(LookupMissing) (No)]))]
+    [_ (No)]))
+
+(define (opt-const-global-load?
+  [cells : (& cells OptGlobalCellSummary)]
+  [constants : (& constants OptSymMap)]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match (opt-const-global-load cells constants instr)
+    [(Some _) true]
+    [(No) false]))
+
+(define (opt-const-global-load-seq
+  [cells : (& cells OptGlobalCellSummary)]
+  [constants : (& constants OptSymMap)]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (for [index (iterator.range 0 instrs.len)]
+    (match (opt-const-global-load
+      cells
+      constants
+      (ir.compiler-ir-instr-seq-borrow instrs index))
+      [(Some literal)
+        (ir.compiler-ir-instr-seq-set! (&mut instrs) index literal)]
+      [(No) unit]))
+  instrs)
+
 ;; Skip the whole pass (returning the blocks untouched) when no constant-global
 ;; divisor exists -- the common case, so the level-2 fixpoint pays only a length
 ;; check per function rather than a block walk.
@@ -122515,13 +122654,24 @@
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [const-divisors (& summaries.const-divisors)]
+    [cells (& summaries.global-cell)]
     (if (= (opt-sym-map-len const-divisors) 0)
       blocks
       (match (opt-const-divisor-rewrite-blocks-maybe
         const-divisors
         size-opt?
         ret-ty
-        blocks)
+        (if (opt-blocks-any?
+          (& blocks)
+          opt-const-global-load?
+          cells
+          const-divisors)
+          (opt-blocks-map-seq
+            blocks
+            opt-const-global-load-seq
+            cells
+            const-divisors)
+          blocks))
         [(Result rewritten _) rewritten]))))
 
 ;; --- function-scope global-cell invariance (opt-global-entry-loads) ----------
@@ -122597,7 +122747,7 @@
 ;; 1/2/4/8 without type-segment recursion.
 (defstruct OptGlobalCellScan
   ;; Low bits hold the saturating read count. Bit 2 records a direct
-  ;; returning call to the same symbol, bit 3 a `load &@g` that LICM promotes.
+  ;; returning call to the same symbol, bit 3 a `load &@g` of the whole cell.
   ;; Stores also feed program mod/ref.
   (slots OptSmallSymMap)
   (ref-list OptLabelSet)
@@ -122646,8 +122796,8 @@
           scan.ref-list
           (opt-label-cons name (opt-bce-label-set-copy (& scan.ref-list))))))))
 
-;; A `load &@g` that LICM promotes with the `Global g` operands: one more
-;; reference, and a mark that the preheader read is a load too.
+;; A `load &@g` of the whole cell: one more reference, and a mark that a pass which
+;; reads the cell once for all of them reads it by a load too.
 (define (opt-global-cell-scan-load!
   [scan : (&mut OptGlobalCellScan)]
   [name : i64]) : unit
@@ -122656,6 +122806,16 @@
     (&mut scan.slots)
     name
     (bit-or (opt-small-sym-map-get-or (& scan.slots) name 0) 8)))
+
+;; `dst` = the cell of `name`, read the way the scanned code reads it.
+(define (opt-global-cell-read
+  [slots : (& slots OptSmallSymMap)]
+  [name : i64]
+  [dst : i64]
+  [ty : ast.AstType]) : ir.CompilerIrInstr
+  (if (!= (bit-and (opt-small-sym-map-get-or slots name 0) 8) 0)
+    (Load dst (GlobalAddr name) ty)
+    (Mov dst (Global name) ty)))
 
 ;; Condition (c) refuses a cell that a callee could `set!` between the entry
 ;; load and a use of `%g`. A non-returning trap helper could not: control never
@@ -122682,9 +122842,28 @@
           scan.callee-list
           (opt-label-cons id (opt-bce-label-set-copy (& scan.callee-list))))))))
 
+;; The global a `load &@g` of g's whole word reads, or -1. A load at another type
+;; reads other bytes than a copy of the cell holds.
+(define (opt-cell-load-global
+  [cells : (& cells OptGlobalCellSummary)]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Load _ (GlobalAddr name) ty)
+      (match (opt-global-cell-type-lookup cells name)
+        [(Some cell-ty)
+          (if (and
+            (opt-global-obj-scalar-type? ty)
+            (opt-type-eq 0 ty (& cell-ty)))
+            (ir.compiler-ir-symbol-id name)
+            -1)]
+        [(No) -1])]
+    [_ -1]))
+
 ;; The total target classifier accounts for all calls and direct stores.
-;; Skip entry Mov sources because they are this pass's own output shape.
+;; Skip entry Mov sources and entry loads because they are this pass's own output
+;; shape.
 (define (opt-global-cell-scan-instr!
+  [cells : (& cells OptGlobalCellSummary)]
   [scan : (&mut OptGlobalCellScan)]
   [uses : (&mut ir.CompilerIrUseList)]
   [entry? : bool]
@@ -122701,6 +122880,14 @@
         (ir.compiler-ir-symbol-id name)
         1)]
     [(Mov _ _ _) (when entry? (return unit))]
+    [(Load _ (GlobalAddr _) _)
+      (let
+        [name : i64
+          (if entry?
+            -1
+            (opt-cell-load-global cells instr))]
+        (when (>= name 0) (opt-global-cell-scan-load! scan name))
+        (return unit))]
     [_ unit])
   (set! uses.len 0)
   (ir.compiler-ir-instr-symbol-uses-into! instr uses)
@@ -122713,18 +122900,21 @@
         [_ unit]))))
 
 (define (opt-global-cell-scan-seq!
+  [cells : (& cells OptGlobalCellSummary)]
   [scan : (&mut OptGlobalCellScan)]
   [uses : (&mut ir.CompilerIrUseList)]
   [entry? : bool]
   [instrs : (& ir.CompilerIrInstrSeq)]) : unit
   (for [index (iterator.range 0 instrs.len)]
     (opt-global-cell-scan-instr!
+      cells
       scan
       uses
       entry?
       (ir.compiler-ir-instr-seq-borrow instrs index))))
 
 (define (opt-global-cell-scan-blocks!
+  [cells : (& cells OptGlobalCellSummary)]
   [scan : (&mut OptGlobalCellScan)]
   [uses : (&mut ir.CompilerIrUseList)]
   [entry? : bool]
@@ -122735,16 +122925,19 @@
         (match (ir.compiler-ir-block-seq-borrow seq index)
           [(Block _ instrs)
             (opt-global-cell-scan-seq!
+              cells
               scan
               uses
               (and entry? (= index 0))
               instrs)]))]))
 
 (define (opt-global-cell-scan-blocks
+  [cells : (& cells OptGlobalCellSummary)]
   [scan : OptGlobalCellScan]
   [blocks : (& ir.CompilerIrBlockList)]
   [entry? : bool]) : OptGlobalCellScan
   (opt-global-cell-scan-blocks!
+    cells
     (&mut scan)
     (&mut (ir.compiler-ir-use-list-new))
     entry?
@@ -122764,10 +122957,17 @@
       (opt-small-sym-map-dense (opt-sym-map-for-functions functions))))
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    ;; The cell types are not known yet: this scan is for calls and stores.
+    [no-cells : OptGlobalCellSummary (opt-global-cell-summary-empty)]
     (for [index (iterator.range 0 functions.len)]
       (match (& (array-ref functions.slots index))
         [(Function _ _ _ _ blocks _ _)
-          (opt-global-cell-scan-blocks! (&mut scan) (&mut uses) false blocks)]))
+          (opt-global-cell-scan-blocks!
+            (& no-cells)
+            (&mut scan)
+            (&mut uses)
+            false
+            blocks)]))
     scan))
 
 ;; A global's cell qualifies for entry-load hoisting only when it is exactly
@@ -127302,6 +127502,8 @@
                   (& (ir-ty to)))
                   (Ok)
                   (Bad))]
+              [(Load _ (GlobalAddr name) (I64))
+                (Dep (ir.compiler-ir-symbol-id name))]
               [(Load _ src ty)
                 (if (opt-nonneg-length-word?
                   type-segment-bases
@@ -127488,18 +127690,23 @@
         (arena.tl_arena_destroy scratch))
       out)))
 
+;; Asks for the fact and tells the IR execution check that a pass relies on it.
+(define (opt-nonneg-cell?
+  [nonneg : (& nonneg OptGlobalCellSummary)]
+  [name : i64]) : bool
+  (let
+    [nonneg? : bool
+      (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
+    (cfg
+      ir-exec
+      (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
+    nonneg?))
+
 (define (opt-nonneg-global?
   [nonneg : (& nonneg OptGlobalCellSummary)]
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
-    [(Global name)
-      (let
-        [nonneg? : bool
-          (opt-global-cell-has? nonneg (ir.compiler-ir-symbol-id name) 2)]
-        (cfg
-          ir-exec
-          (when nonneg? (ir_exec.hook-fact! name 0 ir_exec.not-negative)))
-        nonneg?)]
+    [(Global name) (opt-nonneg-cell? nonneg name)]
     [_ false]))
 
 (define (opt-global-cell-summary-build-with-call-memory
@@ -127643,6 +127850,7 @@
     [_ (opt-rewrite-instr rw (OptRewriteCtx.GlobalCell plan) instr -1)]))
 
 (define (opt-global-cell-rewrite-sym-instr
+  [cells : (& cells OptGlobalCellSummary)]
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [plan : (& OptSmallSymMap)]
   [entry? : bool]
@@ -127653,9 +127861,24 @@
         instr
         (opt-rewrite-instr rw (OptRewriteCtx.GlobalCellSym plan) instr -1))]
     [(Pack _ _ _) instr]
+    ;; A `load &@g` of a planned cell becomes a copy of its value.
+    [(Load dst (GlobalAddr _) ty)
+      (let
+        [name : i64
+          (if entry?
+            -1
+            (opt-cell-load-global cells (& instr)))]
+        [value : i64
+          (if (< name 0)
+            -1
+            (opt-small-sym-map-get-or plan name -1))]
+        (if (< value 0)
+          instr
+          (Mov dst (Var value) ty)))]
     [_ (opt-rewrite-instr rw (OptRewriteCtx.GlobalCellSym plan) instr -1)]))
 
 (define (opt-global-cell-rewrite-seq
+  [cells : (& cells OptGlobalCellSummary)]
   [plan : (& OptSmallSymMap)]
   [entry? : bool]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
@@ -127668,6 +127891,7 @@
       (set!
         (array-ref slots index)
         (opt-global-cell-rewrite-sym-instr
+          cells
           (&mut rw)
           plan
           entry?
@@ -127675,16 +127899,55 @@
     (ir.CompilerIrInstrSeq slots count)))
 
 (define (opt-global-cell-rewrite-block
+  [cells : (& cells OptGlobalCellSummary)]
   [plan : (& OptSmallSymMap)]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
     [(Block label instrs)
-      (Block label (opt-global-cell-rewrite-seq plan false instrs))]))
+      (Block label (opt-global-cell-rewrite-seq cells plan false instrs))]))
 
 (define (opt-global-cell-rewrite-nonentry-blocks
+  [cells : (& cells OptGlobalCellSummary)]
   [plan : (& OptSmallSymMap)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (opt-blocks-map blocks opt-global-cell-rewrite-block plan))
+  (opt-blocks-map blocks opt-global-cell-rewrite-block cells plan))
+
+;; Name each cell value itself. A load that became `mov %d, %v`, with `%v` one of the
+;; vars planned from `first` on, leaves %d no value of its own: where %d has one
+;; definition, `blocks` read %v instead. The copy stays for a use elsewhere. Vars
+;; from `frame` on are not in `sources`, and each has one definition.
+(define (opt-name-cell-copies
+  [sources : (& sources OptValueSources)]
+  [frame : i64]
+  [first : i64]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [rename (opt-group-split-filled first -1)]
+    [any? : bool false]
+    (match (& blocks)
+      [(Array seq)
+        (for [at (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq at)
+            [(Block _ instrs)
+              (for [index (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                  [(Mov dst (Var value) _)
+                    (when
+                      (and
+                        (>= value first)
+                        (>= dst 0)
+                        (< dst first)
+                        (or (>= dst frame) (opt-gvn-stable-var? sources dst))
+                        (not (opt-addr-taken-id? dst)))
+                      (set! (array-ref rename dst) value)
+                      (set! any? true))]
+                  [_ unit]))]))])
+    (if (not any?)
+      blocks
+      (let
+        [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+        [op : OptOperandRewrite (OptOperandRewrite.Rename rename)]
+        (opt-blocks-map-seq blocks opt-zero-gep-rewrite-seq (&mut rw) (& op))))))
 
 (defstruct OptGlobalSnapshotPolicy
   (defer? bool)
@@ -128116,6 +128379,7 @@
 ;; register, within the live-in budget), pays only inside a loop, estimated by
 ;; back edges in block order.
 (define (opt-global-loop-refs
+  [cells : (& cells OptGlobalCellSummary)]
   [blocks : (& ir.CompilerIrBlockList)]
   [tail-only? : bool]) : OptGlobalCellScan
   (let
@@ -128146,13 +128410,19 @@
         (> depth 0)
         (match (opt-cfg-index-block-at blocks index i)
           [(Block _ instrs)
-            (opt-global-cell-scan-seq! (&mut scan) (&mut uses) false instrs)])))
+            (opt-global-cell-scan-seq!
+              cells
+              (&mut scan)
+              (&mut uses)
+              false
+              instrs)])))
     scan))
 
 ;; The cells whose stores a later read can observe: a read after the store in
 ;; its block, or in any block the block reaches (a block in a cycle reaches
 ;; itself). An untrusted CFG or an exhausted walk budget marks every store.
 (define (opt-global-observed-stores
+  [cells : (& cells OptGlobalCellSummary)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [tail-only? : bool]) : OptSmallSymMap
   (let
@@ -128187,6 +128457,7 @@
                     (match (opt-cfg-index-block-at blocks index at)
                       [(Block _ reached)
                         (opt-global-cell-scan-seq!
+                          cells
                           (&mut later)
                           (&mut uses)
                           false
@@ -128223,6 +128494,7 @@
                           (opt-small-sym-map-insert! (&mut out) cell 1)))]
                     [_ unit])
                   (opt-global-cell-scan-instr!
+                    cells
                     (&mut later)
                     (&mut uses)
                     false
@@ -128248,6 +128520,7 @@
         (let
           [scan : OptGlobalCellScan
             (opt-global-cell-scan-blocks
+              cell
               (opt-global-cell-scan-new)
               (& blocks)
               true)]
@@ -128262,6 +128535,7 @@
           [loads : ir.CompilerIrInstrBuilder
             (ir.compiler-ir-instr-builder-with-capacity 4)]
           [next-frame : i64 frame]
+          [explicit? : bool false]
           (when
             (or
               (= refs 0)
@@ -128293,10 +128567,10 @@
             [observed : OptSmallSymMap
               (if (= (opt-small-sym-map-len (& scan.stores)) 0)
                 (opt-small-sym-map-new)
-                (opt-global-observed-stores (& blocks) tail-only?))]
+                (opt-global-observed-stores cell (& blocks) tail-only?))]
             [loop-scan : OptGlobalCellScan
               (if (or calls? single?)
-                (opt-global-loop-refs (& blocks) tail-only?)
+                (opt-global-loop-refs cell (& blocks) tail-only?)
                 (opt-global-cell-scan-new))]
             (for [at (iterator.range 0 refs)]
               (let
@@ -128318,7 +128592,18 @@
                         (opt-small-sym-map-insert! (&mut plan) ref next-frame)
                         (ir.compiler-ir-instr-builder-push!
                           (&mut loads)
-                          (Mov next-frame (Global ref) ty))
+                          (opt-global-cell-read
+                            (& scan.slots)
+                            ref
+                            next-frame
+                            ty))
+                        (when
+                          (!=
+                            (bit-and
+                              (opt-small-sym-map-get-or (& scan.slots) ref 0)
+                              8)
+                            0)
+                          (set! explicit? true))
                         (+= next-frame 1))]
                     [(No) unit])))))
           (when
@@ -128335,9 +128620,12 @@
                     (set! entry-label label)
                     (set!
                       entry
-                      (opt-global-cell-rewrite-seq (& plan) true instrs))])
+                      (opt-global-cell-rewrite-seq cell (& plan) true instrs))])
                 (set! blocks (ir.CompilerIrBlockList.Array input))])
-            (match (opt-global-cell-rewrite-nonentry-blocks (& plan) blocks)
+            (match (opt-global-cell-rewrite-nonentry-blocks
+              cell
+              (& plan)
+              blocks)
               [(Array seq)
                 (ir.compiler-ir-instr-builder-append-seq-range!
                   (&mut loads)
@@ -128349,14 +128637,25 @@
                   (Block
                     entry-label
                     (ir.compiler-ir-instr-builder-to-seq loads)))
-                (Function
-                  name
-                  params
-                  ret-ty
-                  next-frame
-                  (Array seq)
-                  function-abi
-                  cold?)])))])))
+                (let
+                  [out : ir.CompilerIrBlockList (Array seq)]
+                  (when
+                    explicit?
+                    (let
+                      [sources : OptValueSources
+                        (opt-bounds-dom-sources frame (& params) (& out))]
+                      (opt-addr-taken-refresh! next-frame (& out))
+                      (set!
+                        out
+                        (opt-name-cell-copies (& sources) frame frame out))))
+                  (Function
+                    name
+                    params
+                    ret-ty
+                    next-frame
+                    out
+                    function-abi
+                    cold?))])))])))
 
 ;; Rewrite the function's global captures (`opt-global-snapshot-function`)
 ;; unless the pipeline is priced or it has none.
@@ -132750,6 +133049,7 @@
       (opt-type-eq type-segment-bases ty other)]))
 
 (define (opt-load-key-for-address
+  [cells : (& cells OptGlobalCellSummary)]
   [canon : (& canon (__tl_dyn-array i64))]
   [work : (& OptLoadKindsDenseWork)]
   [kinds : (& kinds OptLoadPtrKinds)]
@@ -132791,6 +133091,15 @@
             [(Some global off value-base?)
               (GlobalField global off ty value-base?)]
             [(No) (Raw (deref addr) ty false)])])]
+    ;; A cell only this program's own stores can write has the key of a `Global`
+    ;; operand of it (opt-dom-cell-step!). Any other cell is a word behind an
+    ;; address: a store elsewhere may change it.
+    [(GlobalAddr name)
+      (let
+        [global : i64 (ir.compiler-ir-symbol-id name)]
+        (match (opt-dom-cell-type cells global)
+          [(Some _) (GlobalField global 0 ty false)]
+          [(No) (Raw (deref addr) ty false)]))]
     [_ (Raw (deref addr) ty false)]))
 
 (define (opt-load-key-type-hash [bases : i64] [key : (& OptLoadKey)]) : i64
@@ -133535,6 +133844,30 @@
           (opt-load-table-remove! table row))
         (set! row next)))))
 
+;; The epoch of an entry a store of a global made. It is older than every allocation:
+;; no store through a fresh one reaches a global's cell.
+(define opt-load-stored-epoch : i64
+  -1)
+
+;; Forget the stored cell values a call would keep in a register: the cell itself is
+;; still there to read. A literal costs nothing to keep.
+(define (opt-load-table-drop-stored-vars! [table : (&mut OptLoadTable)]) : unit
+  (let
+    [row : i64 table.oldest]
+    (while (>= row 0)
+      (let
+        [next : i64 (opt-load-table-newer (& (deref table)) row)]
+        [stored? : bool
+          (= (array-ref table.rows.slots row).epoch opt-load-stored-epoch)]
+        (when
+          (and
+            stored?
+            (match (& (array-ref table.rows.slots row).value)
+              [(Var _) true]
+              [_ false]))
+          (opt-load-table-remove! table row))
+        (set! row next)))))
+
 (define (opt-load-table-compact-cell-writes!
   [table : (&mut OptLoadTable)]
   [writes : (OptLoadCellWrites index)]) : unit
@@ -134124,23 +134457,78 @@
         (opt-copy-global-key state.bases.cell)
         (deref (& state.bases.cell-value))))))
 
+;; The value a load of `ty` reads right after `value` was stored there, if the
+;; table may hold it.
+(define (opt-load-store-forward-value
+  [load : (& (OptLoadFacts headers sources calls cells))]
+  [table : (& OptLoadTable)]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [width : i64]) : ir.CompilerIrMaybeValue
+  (cond
+    [(and load.gated? (not (opt-load-value-gvn-stable? load.sources value)))
+      (No)]
+    [(!= width 8)
+      (opt-load-subword-store-forward-value
+        load.type-segment-bases
+        table
+        value
+        ty
+        width)]
+    [(opt-copy-safe-source? value) (Some (deref value))]
+    [else (No)]))
+
+;; `store @g, v`: until something may write g or a call, a later read of its cell is v.
+;; Without `forward?` the store only drops what it overwrites: a replayed block
+;; may lie on one of several paths, so where they join g need not hold v.
 (define (opt-load-cse-state-global-store!
   [load : (& (OptLoadFacts headers sources calls cells))]
   [canon : (&mut canon (__tl_dyn-array i64))]
+  [forward? : bool]
   [run : (&mut OptLoadRunCtx)]
   [state : (&mut OptLoadCseState)]
   [global : i64]
   [instr : (& ir.CompilerIrInstr)]) : unit
-  (opt-load-cse-advance! load canon run state instr (Keep))
-  (opt-load-table-compact-cell-writes! (&mut state.table) (Single global))
-  (opt-load-global-bases-clear! (&mut state.bases))
   (match instr
-    [(Store _ value _)
-      (when
-        (match value
-          [(or (Var _) (I64 _) (Bool _) (Char _)) true]
-          [_ false])
-        (opt-load-global-bases-with-cell! (&mut state.bases) global value))]
+    [(Store name value ty)
+      (let
+        [forwarded : ir.CompilerIrMaybeValue
+          (if forward?
+            (opt-load-store-forward-value
+              load
+              (& state.table)
+              value
+              ty
+              (opt-load-loc-type-size load.type-segment-bases ty))
+            (No))]
+        (opt-load-cse-advance! load canon run state instr (Keep))
+        (opt-load-table-compact-cell-writes! (&mut state.table) (Single global))
+        (opt-load-global-bases-clear! (&mut state.bases))
+        (match forwarded
+          [(Some held)
+            (opt-load-table-bind!
+              (&mut run.profile-state)
+              load.type-segment-bases
+              (&mut state.table)
+              state.table-cap
+              (opt-load-key-for-address
+                load.cells
+                canon
+                (& run.work)
+                (& state.kinds)
+                (& state.bases)
+                (& (GlobalAddr name))
+                ty)
+              held
+              opt-load-stored-epoch)]
+          [(No) unit])
+        (when
+          (and
+            forward?
+            (match value
+              [(or (Var _) (I64 _) (Bool _) (Char _)) true]
+              [_ false]))
+          (opt-load-global-bases-with-cell! (&mut state.bases) global value)))]
     [_ unit]))
 
 (define (opt-load-call-arg-global?
@@ -134317,6 +134705,7 @@
           [_ (opt-load-table-clear! (&mut state.table))])])
     (opt-load-cse-advance! load canon run state instr (Keep))
     (opt-load-table-invalidate-var! (&mut state.table) dst)
+    (opt-load-table-drop-stored-vars! (&mut state.table))
     (if cells-known?
       (opt-load-global-bases-filter-cell-writes!
         (& mod-ref.index)
@@ -134360,32 +134749,20 @@
         (let
           [key : OptLoadKey
             (opt-load-key-for-address
+              load.cells
               canon
               (& run.work)
               (& state.kinds)
               (& state.bases)
               ptr
               (deref ty))]
-          [forwardable? : bool
-            (and
-              forward?
-              (if load.gated?
-                (and
-                  (opt-load-key-gvn-stable? load.sources (& key))
-                  (opt-load-value-gvn-stable? load.sources value))
-                true))]
           [forwarded : ir.CompilerIrMaybeValue
-            (if forwardable?
-              (if (= width 8)
-                (if (opt-copy-safe-source? value)
-                  (Some (deref value))
-                  (No))
-                (opt-load-subword-store-forward-value
-                  load.type-segment-bases
-                  (& state.table)
-                  value
-                  ty
-                  width))
+            (if (and
+              forward?
+              (or
+                (not load.gated?)
+                (opt-load-key-gvn-stable? load.sources (& key))))
+              (opt-load-store-forward-value load (& state.table) value ty width)
               (No))]
           (opt-load-table-filter-store!
             load.type-segment-bases
@@ -134510,6 +134887,7 @@
         (let
           [key : OptLoadKey
             (opt-load-key-for-address
+              load.cells
               canon
               (& run.work)
               (& state.kinds)
@@ -134610,6 +134988,7 @@
         (opt-load-cse-state-global-store!
           load
           canon
+          true
           run
           state
           (ir.compiler-ir-symbol-id name)

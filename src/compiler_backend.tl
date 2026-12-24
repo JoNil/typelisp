@@ -25150,10 +25150,12 @@
                         (compiler-backend-emit-function-escaping
                           type-segment-bases
                           target
-                          (be_simd.compiler-backend-effective-function-mode
-                            mode
-                            backend-state
-                            func)
+                          (match func
+                            [(Function _ _ _ _ _ abi _)
+                              (be_simd.compiler-backend-function-mode
+                                mode
+                                abi
+                                (& body))])
                           func
                           body
                           functions
