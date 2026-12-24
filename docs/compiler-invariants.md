@@ -2173,7 +2173,7 @@ dies; its operands therefore participate in the shared escape visitor. Without
 a complete lifetime proof for the packed result, the backing range stays private.
 Packing only values without tracked storage roots does not invalidate a range.
 
-A forwarded `AddrOf` is materialized at its use; suppressing its definition
+A forwarded `AddrOf` or `Lend` is materialized at its use; suppressing its definition
 does not initialize its nominal register or spill home. Ordinary copies,
 same-type casts and phi copies must therefore materialize it even when source
 and destination have the same allocator home. Parallel-copy scheduling treats
@@ -2192,22 +2192,13 @@ An operand never reads memory a store can change. A local whose address is
 taken therefore has one of two forms, which lowering chooses once the body is
 complete (`lower-state-store-homes`):
 - Lent. One definition (a parameter counts as one), and only shared borrows take
-  the address. `addr_of d, v` (storage 0) says that `d` is the address of
-  read-only storage holding `v`'s value; `v` itself stays an ordinary operand.
-  Writing through a pointer made from a shared reference is not allowed.
-  `lower-lent-address` is the only producer: the form is closed by default.
-  Lent storage has one address but a new value whenever `v`'s definition runs, so
-  the address is no constant of a loop that holds the definition: the definition
-  dominates every `addr_of` of `v`, and a pass that moves one treats `v` as its
-  operand (LICM: `opt-bce-mb-loop-defines?`). `tailrec` joins a lent parameter's
-  values in a header phi instead of assigning it (`opt-tailrec-join-lent`).
-  Unswitching refuses a body with an `addr_of` and a loop value that an outside
-  `addr_of` names; any other loop may read a lent value and still unswitch.
-  Rotation refuses a header phi that is lent (`opt-rotate-ssa-phi-recs`).
-  Unrolling and bounds versioning have no such rule: they are safe for
-  this form only because of the taint gate below, which clones no loop that
-  reads or writes `v`. Region cloning renames values, not `addr_of` sources, so
-  removing the gate or rotation's check needs that first.
+  the address. `d = lend v : T` says that `d` is the address of read-only
+  storage that holds `v`'s value for as long as a pointer derived from `d`
+  lives. `lower-lent-address` is the only producer: the form is closed by
+  default. `v` is an ordinary operand, so every walk of the uses sees it and
+  every renaming reaches it: a pass that copies, rotates or unswitches a loop
+  needs no rule for a lent value. `tailrec` joins a lent parameter's values in a
+  header phi instead of assigning it (`opt-tailrec-join-lent`).
 - Home. Every other one, and any whose address, or that of a field or element,
   `ptr-addr-of` gave out, also when it leaves as an integer. One `alloc` defines
   the storage and only `addr_of` names it. Reads are `load`, writes `store_ptr`.
@@ -2217,9 +2208,43 @@ complete (`lower-state-store-homes`):
 A home's address exists from the entry block on. A tail call may still reuse the
 frame until a use captures that address
 (`compiler-ir-block-seq-note-escapes!`).
-`--verify-ir` rejects any other form after lowering and after every pass
-(`opt-verify-address-taken`). The rules below predate this; hand-written IR in
-tests can still contain what they guard.
+So `addr_of` names frame storage only and always states an extent, and `lend`
+names a value. `opt-verify-address-taken` rejects any other form, and also:
+- a `lend` of a constant, or of a var that has no definition, two, or one that does
+  not dominate it;
+- a store, copy or C result through a lent address or a pointer derived from it by
+  `mov`, `gep`, a cast, a `phi` or a `select`.
+The rule is part of `opt-verify-function` and runs after every observed pass
+under `--verify-ir`. It is not part of `opt-verify-function-with-context`: that
+form also decides whether a pass runs, and the flag must not change the output.
+
+Four facts about `d = lend v` look alike and are not the same:
+- `d` stands for the var `v`, not for its value. `=` on two owners compares their
+  addresses, so two vars of one value must keep two addresses, and all lends of one
+  var agree on one. A pass may rename the operand with the other reads of `v`, but
+  not replace it by a var or a constant of equal value
+  (`opt-lend-keeps-operand?`): copy propagation, GVN, SCCP, LICM's merging of
+  duplicates and cell forwarding leave it alone. `opt-copy-rename-instr` is for the
+  renamers. A pass that drops a definition once every read is replaced has to
+  refuse a lent var (counter sinking, uniform phis), and a lent register group is not
+  split, since each `lend` would pack its words into a new home. So the operand is
+  always a var, and the verifier rejects a constant.
+- `d` is the same address on every trip of a loop. It is no constant of a loop
+  that defines `v`: the storage holds another value on each trip.
+- `v` never changes, so a `lend` may be merged with another of the same `v`,
+  moved to where `v`'s definition still dominates, repeated or dropped. LICM asks
+  whether the operand is invariant, as for any instruction.
+- Nothing writes the storage while `d` lives. But the storage is `v`'s home in the
+  frame, so a second definition of `v` would. Hence the rule of one definition.
+The root, type and provenance of `d` are not those of `v`. No analysis passes them
+on, and load facts give a `lend` no alias root of its own. Only the summary of a
+function's calls says more: `d` is in its own frame.
+
+The allocator gives `v` a home in memory and nothing copies it.
+
+The rules below predate this. They read the marks of `addr_of` sources, which now
+are storage and never an operand; hand-written IR in tests can still contain what
+they guard.
 
 A local whose address is taken (`addr_of v` anywhere in the function) is
 memory, not a value: a store or call through the exposed address redefines it
@@ -2246,32 +2271,10 @@ constant fact naming such a var, as destination or source.
   marks over the whole function before filtering candidates (#8913). Standalone
   collectors borrow instructions and keep functions without `addr_of`
   allocation-free; integrated pass walks collect the same marks in place (#9436).
-- bounds_narrow, unrolling, fill/copy-call recognition and LFTR refuse, at
-  their entry, a loop that reads or writes a TAINTED value: an address-taken local, or a
-  value whose definition reads a tainted one, transitively and through phis.
-  An `addr_of` result carries no taint, but a load through a tainted pointer
-  does. Every fact these transforms use concerns a value the loop reads or one
-  it was computed from, so with nothing tainted no fact names mutable storage,
-  whichever rule derives it. Branch facts are the one source outside the loop:
-  a rule reads a condition's definition. In a function that branches or
-  switches on a tainted value, every loop is refused, so a definition read for
-  a branch fact is the value that branch tested. Each transform installs the
-  set for its own function before its first gate (#9420).
-- Div/rem safety, global multiply-to-shift and pure-call deduplication gate
-  individual rewrites and the value facts they consume. Operands, destinations,
-  copy roots and available call results must be outside the same taint closure.
-  A pre-inline call site's arguments and result are checked again before its
-  Mov/Phi seeds availability. Direct address-taken writes invalidate the call
-  cache. The tainted-branch rule still refuses all rewrite regions of such a
-  function. Gep offset splitting and induction refuse tainted natural loops,
-  with gep preheader synthesis gated too. Gep also rejects a candidate if any
-  affected Gep base is tainted, including uses outside the loop whose bases
-  would otherwise be read early in the preheader. Each pass installs its own
-  function's set before its first fact or rewrite gate (#9420).
-- One scan builds both, and allocates nothing for a function without an
+- One scan builds the marks, and allocates nothing for a function without an
   `addr_of`. The loop call cache keeps a separate scan.
 - Stack-only and scalar register plans both use
-  `compiler-reg-ineligible-memory`: an `AddrOf` source keeps a private frame
+  `compiler-reg-ineligible-memory`: the operand of a `Lend` keeps a private frame
   slot despite its direct-use interval ending. Inline `Alloc` ranges retain
   the separate storage-lifetime proof used by inline-storage coloring.
 
