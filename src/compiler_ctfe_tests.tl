@@ -1285,18 +1285,18 @@
     [packet-ty : i64
       (ast.ast-node-push
         (TypeLiteral
-          (ast.ty-node-push (& (Var cbi.compiler-builtin-id-fix-Packet)))))]
+          (ast.ty-node-push (& (Struct cbi.compiler-builtin-id-fix-Packet)))))]
     [box-ty : i64
       (ast.ast-node-push
         (TypeLiteral
-          (ast.ty-node-push (& (Var cbi.compiler-builtin-id-fix-Box)))))]
+          (ast.ty-node-push (& (Struct cbi.compiler-builtin-id-fix-Box)))))]
     [choice-ty : i64
       (ast.ast-node-push
         (TypeLiteral
-          (ast.ty-node-push (& (Var cbi.compiler-builtin-id-fix-Choice)))))]
+          (ast.ty-node-push (& (Enum cbi.compiler-builtin-id-fix-Choice)))))]
     [qualified-status-ty : i64
       (ast.ast-node-push
-        (TypeLiteral (ast.ty-node-push (& (Var qualified-status-id)))))]
+        (TypeLiteral (ast.ty-node-push (& (Enum qualified-status-id)))))]
     [packet-fields : ctfe.CtfeLayoutFieldList
       (ctfe.ctfe-layout-field-list-push-id
         (ctfe.ctfe-layout-field-list-push-id
@@ -1554,7 +1554,7 @@
         8
         2)
       (compiler-ctfe-type-layout-is?
-        (compiler-ctfe-tuple2 (U8) (Var cbi.compiler-builtin-id-fix-Packet))
+        (compiler-ctfe-tuple2 (U8) (Struct cbi.compiler-builtin-id-fix-Packet))
         env
         24
         8)
@@ -2502,27 +2502,12 @@
         (TypeLiteral
           (ast.ty-node-push (& (Var cbi.compiler-builtin-id-fix-Status)))))]
     [infos : ctfe.CtfeReflectInfoList (ctfe.ctfe-env-reflections env)]
-    [alias-id : i64 (ctfe.ctfe-materialize-generated-name-id "RecordAlias")]
     [ok : bool true]
     (match (ctfe.ctfe-reflect-info-lookup-name-id
       infos
       cbi.compiler-builtin-id-fix-Record)
       [(Some info)
-        (unless (ctfe-reflect-info-must-use? (& info)) (set! ok false))
-        (let
-          [alias-infos : ctfe.CtfeReflectInfoList
-            (ctfe.ctfe-reflect-info-add-alias
-              (ctfe.ctfe-reflections-from-program
-                (& (compiler-ctfe-reflection-program)))
-              info
-              "RecordAlias"
-              alias-id)]
-          (match (ctfe.ctfe-reflect-info-lookup-name-id alias-infos alias-id)
-            [(Some alias-info)
-              (unless
-                (ctfe-reflect-info-must-use? (& alias-info))
-                (set! ok false))]
-            [(None) (set! ok false)]))]
+        (unless (ctfe-reflect-info-must-use? (& info)) (set! ok false))]
       [(None) (set! ok false)])
     (match (ctfe.ctfe-reflect-info-lookup-name-id
       infos
