@@ -1369,7 +1369,8 @@
   (match decl
     [(Def _ _ (No) value)
       (match (ast.ast-node-pool-context-expr-get pools value)
-        [(BinaryData text) (string.eq text "bytes")]
+        [(BinaryData data)
+          (string.eq (ast.ast-binary-data-bytes (& (deref data))) "bytes")]
         [_ false])]
     [_ false]))
 
@@ -1527,7 +1528,9 @@
         source-pools
         (Literal (ast.ast-lit-generated-string "hello")))]
     [binary-expr : i64
-      (ast.ast-node-pool-context-expr-push source-pools (BinaryData "bytes"))]
+      (ast.ast-node-pool-context-expr-push
+        source-pools
+        (ast.ast-expr-stored-bytes "bytes"))]
     [macro-func : i64
       (ast.ast-node-pool-context-expr-push
         source-pools

@@ -33632,7 +33632,9 @@
       (lower-materialize-at-id
         scope.ctx
         state
-        (Bytes (ir.compiler-ir-payload (& bytes)))
+        (Bytes
+          (ir.compiler-ir-payload
+            (& (ast.ast-binary-data-bytes (& (deref bytes))))))
         expr-ty
         origin)]
     [(SpmdProgramIndex)
@@ -76419,7 +76421,11 @@
             (tc_core.tc-context-source-names ctx)
             lit
             ty))]
-      [(BinaryData bytes) (Ok (Bytes (ir.compiler-ir-payload bytes)))]
+      [(BinaryData bytes)
+        (Ok
+          (Bytes
+            (ir.compiler-ir-payload
+              (& (ast.ast-binary-data-bytes (& (deref bytes)))))))]
       [(SpmdProgramIndex) (Ok (I64 0))]
       [(SpmdProgramCount) (Ok (I64 1))]
       [(Var name)

@@ -3421,7 +3421,8 @@
         env
         (ctfe.ctfe-builtin "expr-binary-data")
         name-lit)]
-    [expected-binary : i64 (ctfe.ctfe-ast-push env (BinaryData "Ada"))]
+    [expected-binary : i64
+      (ctfe.ctfe-ast-push env (ast.ast-expr-stored-bytes "Ada"))]
     [point-expr : i64
       (compiler-ctfe-call1-in-env
         env

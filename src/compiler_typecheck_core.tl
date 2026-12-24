@@ -3403,19 +3403,13 @@
               : (MutPtr i64))]
           (ptr-write! generation (+ (ptr-read generation) 1)))))))
 
-;; The file state an import-index change invalidates. Unused-unsafe tracking
-;; is the caller's for one whole check, so an invalidation inside that check
-;; keeps it armed.
-(define (tc-job-state-reset-derived-file-state! [state : TcJobState]) : unit
+(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
   (tc-job-state-reset-advisories! state)
   (tc-job-state-reset-derived-caches! state)
   (tc-job-state-set-opaque-program! state 0)
   (tc-module-decl-index-reset! (tc-job-state-macro-state state))
   (tc-inlay-hints-reset-for-state! (tc-job-state-inlay-hints state))
-  (tc-spmd-inline-helper-stack-reset-for-job! state))
-
-(define (tc-job-state-reset-file-state! [state : TcJobState]) : unit
-  (tc-job-state-reset-derived-file-state! state)
+  (tc-spmd-inline-helper-stack-reset-for-job! state)
   (tc-unused-unsafe-tracking-clear! (tc-job-state-unused-unsafe state)))
 
 ;; Terminal job boundary. Every checked result and macro snapshot has already
@@ -64840,7 +64834,7 @@
         (ast.AstExpr.ArraySet 0 0 0)
         (ast.AstExpr.ArrayPush 0 0)
         (ast.AstExpr.PtrWrite 0 0)
-        (ast.AstExpr.BinaryData "")
+        (ast.ast-expr-stored-bytes "")
         (ast.AstExpr.StringData 0)
         (ast.AstExpr.SpmdProgramIndex)
         (ast.AstExpr.SpmdProgramCount)
@@ -126314,7 +126308,8 @@
           (cbi.compiler-builtin-ctfe "__typelisp internal binary data")
           (Str
             (ci.intern-id-from-renderable
-              (ci.intern-generated-canonical-name bytes))
+              (ci.intern-generated-canonical-name
+                (ast.ast-binary-data-bytes (& (deref bytes)))))
             span)
           span))]
     [(WithRegion region body)
@@ -132220,14 +132215,13 @@
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
   (macro-surface-call-decl-cache-reset! state)
-  ;; Drops the serial job's source key caches with its derived file state.
-  (tc-job-state-reset-derived-file-state! (tc-serial-job-state))
   (set! tc-imported-module-identity-cache-ready false))
 
 ;; Standalone callers and focused smoke tests use the serial compatibility job.
 (define (macro-alias-derived-cache-reset!) : unit
   (macro-alias-derived-cache-reset-for-state!
-    (tc-job-state-macro-state (tc-serial-job-state))))
+    (tc-job-state-macro-state (tc-serial-job-state)))
+  (tc-job-state-reset-derived-caches! (tc-serial-job-state)))
 
 (define (macro-alias-cache-reset!) : unit
   (macro-alias-derived-cache-reset!))
@@ -160031,7 +160025,8 @@
     true))
 
 (define (compiler-typecheck-reset-file-state!) : unit
-  (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state)))
+  (compiler-typecheck-reset-file-state-for-job! (tc-serial-job-state))
+  (tc-job-state-reset-derived-caches! (tc-serial-job-state)))
 
 (define (compiler-typecheck-reset-intern-owned-state!) : unit
   (tc-source-dotted-alias-key-cache-reset!)

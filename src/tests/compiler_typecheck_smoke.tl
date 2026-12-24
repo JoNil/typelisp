@@ -4036,7 +4036,19 @@
           (core_tests.tc-source-dotted-full-path-key-cache-get
             module-id
             name-id)
-          -2)))))
+          -2)
+        ;; The reset between two programs of one session drops them too.
+        (begin
+          (core_tests.tc-source-dotted-full-path-key-cache-put!
+            module-id
+            name-id
+            lookup-id)
+          (tc_core.compiler-typecheck-reset-file-state!)
+          (=
+            (core_tests.tc-source-dotted-full-path-key-cache-get
+              module-id
+              name-id)
+            -2))))))
 
 (define (compiler-typecheck-smoke-source-name-caches-intern-reset-ok?) : bool
   (tc_core.tc-source-dotted-alias-key-cache-reset!)

@@ -7992,7 +7992,7 @@
               (Ok
                 (ctfe-syntax-expr-push
                   env
-                  (& (BinaryData bytes))
+                  (& (ast.ast-expr-stored-bytes bytes))
                   (ast.ast-ty-dyn-array-with-pools
                     (ctfe-env-pools env)
                     (& (U8))))
@@ -14785,7 +14785,12 @@
           (ctfe-quote-literal-type lit)
           fuel)]
       [(BinaryData bytes)
-        (Ok (ctfe-ast-push env (BinaryData (string.copy bytes))) (Expr) fuel)]
+        (Ok
+          (ctfe-ast-push
+            env
+            (BinaryData (ast.ast-binary-data-copy (& (deref bytes)))))
+          (Expr)
+          fuel)]
       [(If cond-box then-branch-box else-branch-box)
         (match (ctfe-quote-expr cond-box env fuel quasiquote scratch)
           [(Ok quoted-cond cond-ty cond-fuel)

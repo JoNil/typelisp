@@ -59,7 +59,7 @@
                   (match (ast.ast-node-pool-context-expr-get pools body)
                     [(BinaryData bytes)
                       (string.eq
-                        bytes
+                        (ast.ast-binary-data-bytes (& (deref bytes)))
                         (match kind
                           [(LzssString)
                             (lzss.compiler-lzss-encode "" (& contents))]
