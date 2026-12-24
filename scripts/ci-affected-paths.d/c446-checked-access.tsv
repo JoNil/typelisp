@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/compiler_checked_access.tl	stage2-selfhost-compile-manifest,stage2-spmd-simd-comparison	@compiler	Compile manifest input, and the bounds proof of every masked SPMD access.
+src/compiler_checked_access_tests.tl	stage2-inline-typelisp-tests	@compiler	Unit test for which accesses an SPMD guard covers.
+src/compile_manifest.d/c446-checked-access.manifest	stage2-selfhost-compile-manifest	-	Selfhost compile manifest entry for compiler_checked_access.

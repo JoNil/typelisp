@@ -1,0 +1,5 @@
+# Selfhost compile manifest fragment for the bounds proof of masked SPMD accesses (C446).
+# Format: case|id|source|assembly|main-policy|direct|stage ... end
+
+case|selfhost_compiler_checked_access|src/compiler_checked_access.tl|assembly|none|direct
+end

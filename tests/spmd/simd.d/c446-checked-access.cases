@@ -1,0 +1,94 @@
+# Masked accesses that no loop guard covers, or that a wrong one would (C446).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+source tests/spmd/c446_replaced_arrays.tl
+
+# `b` has N elements, and lane N - 1 reads `b[N]`.
+file offset.tl
+(define (run [a : (&mut (__tl_dyn-array i64))] [b : (& (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (if (> i 2) (set! (array-ref a i) (array-ref b (+ i 1))) (set! (array-ref a i) 1))))
+(define (main) : i64
+  (let [n : i64 (cfg tail 10 16)] [a : (__tl_dyn-array i64) (__tl_make-array i64 32)] [b : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (run (&mut a) (& b) n)
+    7))
+end-file
+
+# `drop` may replace `a`, which the loop does not access. `size` only reads `b`, and
+# `put` only stores its elements.
+file guarded.tl
+(define (drop [a : (&mut (__tl_dyn-array i64))]) : unit
+  (when (> (array-length (deref a)) 3) (set! (deref a) (__tl_make-array i64 3))))
+(define (size [b : (& (__tl_dyn-array i64))]) : i64
+  (let [t : i64 0] (while (< t (array-length (deref b))) (set! t (+ t 1))) t))
+(define (put [b : (&mut (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 3) (set! (array-ref b i) v) (set! (array-ref b i) (- 0 v))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [b : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin (drop a) (put b i (- i 5)) (if (< i (size b)) (set! (array-ref b i) 7) (set! (array-ref b i) 1)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 16)] [b : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    (run (&mut a) (&mut b) 13)
+    (+ (array-length a) (array-ref b 12))))
+end-file
+
+# --- #12855: a call in the body replaces the array ---
+
+case c446-replaced-grow-{{each}}
+each via-if via-match via-let via-while via-nested via-big via-varying
+do link-run
+args --cfg do-grow --cfg {{each}}
+exit 42
+
+case c446-replaced-place-{{each}}
+each in-global in-row
+do link-run
+args --cfg do-grow --cfg {{each}}
+exit 42
+
+case c446-replaced-grow-{{each}}-array
+each write read
+do link-run
+args --cfg do-grow --cfg {{each}}
+exit 42
+
+case c446-replaced-same-length-{{each}}
+each write read
+do link-run
+args --cfg do-same --cfg {{each}}
+exit 42
+
+case c446-replaced-shrink-{{each}}
+each write read
+do link-run
+args --cfg do-shrink --cfg {{each}}
+exit 134
+in stderr
+contains array index out of bounds: index=3 length=3
+
+# The other arrays keep their guard. A call that takes `(& b)`, or that only stores
+# elements of `b`, costs none.
+case c446-replaced-others-run
+source {{work}}/guarded.tl
+do link-run
+exit 10
+
+case c446-replaced-others-guarded
+source {{work}}/guarded.tl
+do compile
+mode sse2 avx2 avx512
+in fn _tl_guarded_run
+contains foreach_avx512_mask_body
+not-contains gang_bounds
+
+# --- a guard compares the element at the offset, not at the index ---
+
+case c446-guard-offset-{{each}}
+source {{work}}/offset.tl
+each full tail
+do link-run
+args --cfg {{each}}
+exit 134
+in stderr
+contains array index out of bounds
