@@ -27,7 +27,6 @@
 (import compiler_abi)
 (import compiler_regalloc)
 (import compiler_liveness)
-(import compiler_parallel_move as pmove)
 (import compiler_profile_state as profile_state)
 (import compiler_backend_runtime_common as runtime_common)
 (import stdlib.text_buf)
@@ -14773,437 +14772,11 @@
 (define (compiler-backend-spmd-active-mask-param? [name : (& name str)]) : bool
   (be_operand.compiler-backend-string-prefix-at? name "__tl_spmd_active_mask" 0))
 
-;; Private AVX-512 helper masks arrive together in %k1-%k6, but the allocator
-;; chooses their local homes independently of ABI order.  Keep the complete
-;; register permutation as one graph: a sequential prologue can otherwise
-;; overwrite an incoming value before its later parameter reads it.
-(defenum CompilerBackendSpmdMaskEntryMove
-  (SpmdMaskEntryMove i64 i64))
-
-(defstruct CompilerBackendSpmdMaskEntryMoveSeq
-  (slots (__tl_dyn-array CompilerBackendSpmdMaskEntryMove))
-  (len i64))
-
-(defenum CompilerBackendMaybeSpmdMaskEntryMove
-  (NoSpmdMaskEntryMove)
-  (SomeSpmdMaskEntryMove CompilerBackendSpmdMaskEntryMove))
-
-(defstruct CompilerBackendSpmdMaskEntryPlan
-  (moves CompilerBackendSpmdMaskEntryMoveSeq)
-  (destinations (__tl_dyn-array i64))
-  (destination-count i64)
-  (spill-asm String))
-
-(define (compiler-backend-spmd-mask-entry-move-seq-with-capacity
-  [capacity : i64]) : CompilerBackendSpmdMaskEntryMoveSeq
-  (CompilerBackendSpmdMaskEntryMoveSeq
-    (__tl_make-array CompilerBackendSpmdMaskEntryMove capacity)
-    0))
-
-(define (compiler-backend-spmd-mask-entry-move-seq-copy-range!
-  [dst : (&mut dst (__tl_dyn-array CompilerBackendSpmdMaskEntryMove))]
-  [src : (& src (__tl_dyn-array CompilerBackendSpmdMaskEntryMove))]
-  [count : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (set! (array-ref dst index) (array-ref src index))))
-
-(define (compiler-backend-spmd-mask-entry-move-seq-push!
-  [seq : (&mut seq CompilerBackendSpmdMaskEntryMoveSeq)]
-  [move : CompilerBackendSpmdMaskEntryMove]) : unit
-  (if (< seq.len (array-length seq.slots))
-    unit
-    (let
-      [bigger : (__tl_dyn-array CompilerBackendSpmdMaskEntryMove)
-        (__tl_make-array
-          CompilerBackendSpmdMaskEntryMove
-          (be_state.compiler-backend-seq-capacity (array-length seq.slots)))]
-      (compiler-backend-spmd-mask-entry-move-seq-copy-range!
-        (&mut bigger)
-        (& seq.slots)
-        seq.len)
-      (set! seq.slots bigger)))
-  (let
-    [index : i64 seq.len]
-    (set! (array-ref seq.slots index) move)
-    (set! seq.len (+ index 1))))
-
-(define (compiler-backend-spmd-mask-entry-error [message : String]) : be_state.ResultCompilerBackend
-  (Err
-    (box (compiler_diagnostic.compiler-diagnostic-internal-at-start message))))
-
-(define (compiler-backend-spmd-mask-entry-abi-reg? [reg : i64]) : bool
-  (and
-    (>= reg (compiler_abi.compiler-abi-mask-register-id 1))
-    (<= reg (compiler_abi.compiler-abi-mask-register-id 6))))
-
-(define (compiler-backend-spmd-mask-entry-move-duplicate-destination-before?
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]
-  [index : i64]
-  [destination : i64]) : bool
-  (for [cursor (iterator.range 0 index)]
-    (match (array-ref moves.slots cursor)
-      [(SpmdMaskEntryMove _ earlier)
-        (when (= earlier destination) (return true))]))
-  false)
-
-(define (compiler-backend-spmd-mask-entry-moves-validate-from
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : be_state.ResultCompilerBackend
-  (for [index (iterator.range 0 moves.len)]
-    (match (array-ref moves.slots index)
-      [(SpmdMaskEntryMove source destination)
-        (cond
-          [(not (compiler-backend-spmd-mask-entry-abi-reg? source))
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: private AVX-512 SPMD mask entry source is not %k1-%k6"))]
-          [(= destination (compiler_abi.compiler-abi-mask-register-id 7))
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: private AVX-512 SPMD mask allocator assigned reserved %k7 home"))]
-          [(not (compiler-backend-spmd-mask-entry-abi-reg? destination))
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: private AVX-512 SPMD mask entry destination is not %k1-%k6"))]
-          [(compiler-backend-spmd-mask-entry-move-duplicate-destination-before?
-              moves
-              index
-              destination)
-            (return
-              (compiler-backend-spmd-mask-entry-error
-                "backend: duplicate live private AVX-512 SPMD mask entry destination"))]
-          [else unit])]))
-  (Ok ""))
-
-(define (compiler-backend-spmd-mask-entry-move-parallel-edge
-  [move : CompilerBackendSpmdMaskEntryMove]) : pmove.CompilerParallelMoveEdge
-  (match move
-    [(SpmdMaskEntryMove source destination)
-      (let
-        [destination-resource : i64
-          (be_calls.compiler-backend-parallel-reg-id-resource destination)]
-        (ParallelMoveEdge
-          destination-resource
-          destination-resource
-          0
-          (be_calls.compiler-backend-parallel-reg-id-resource source)
-          0))]))
-
-(define (compiler-backend-spmd-mask-entry-move-parallel-edges
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveEdgeSeq
-  (let
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (pmove.compiler-parallel-move-edge-seq-with-capacity moves.len)]
-    (for [index (iterator.range 0 moves.len)]
-      (pmove.compiler-parallel-move-edge-push!
-        (&mut edges)
-        (compiler-backend-spmd-mask-entry-move-parallel-edge
-          (array-ref moves.slots index))))
-    edges))
-
-(define (compiler-backend-spmd-mask-entry-move-decision
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveDecision
-  (let
-    [edges : pmove.CompilerParallelMoveEdgeSeq
-      (compiler-backend-spmd-mask-entry-move-parallel-edges moves)]
-    (pmove.compiler-parallel-move-decision edges edges)))
-
-(define (compiler-backend-spmd-mask-entry-move-find
-  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]
-  [wanted : i64]) : CompilerBackendMaybeSpmdMaskEntryMove
-  (for [index (iterator.range 0 moves.len)]
-    (let
-      [move : CompilerBackendSpmdMaskEntryMove (array-ref moves.slots index)]
-      (match move
-        [(SpmdMaskEntryMove _ destination)
-          (when
-            (=
-              (be_calls.compiler-backend-parallel-reg-id-resource destination)
-              wanted)
-            (return (SomeSpmdMaskEntryMove move)))])))
-  NoSpmdMaskEntryMove)
-
-(define (compiler-backend-spmd-mask-entry-move-remove
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]
-  [destination : i64]) : CompilerBackendSpmdMaskEntryMoveSeq
-  (let
-    [out : CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-spmd-mask-entry-move-seq-with-capacity moves.len)]
-    [removed : bool false]
-    (for [index (iterator.range 0 moves.len)]
-      (let
-        [move : CompilerBackendSpmdMaskEntryMove (array-ref moves.slots index)]
-        (match move
-          [(SpmdMaskEntryMove _ next-destination)
-            (if (and (not removed) (= next-destination destination))
-              (set! removed true)
-              (compiler-backend-spmd-mask-entry-move-seq-push! (&mut out) move))])))
-    out))
-
-(define (compiler-backend-spmd-mask-entry-move-redirect
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]
-  [old-source : i64]
-  [new-source : i64]) : CompilerBackendSpmdMaskEntryMoveSeq
-  (let
-    [out : CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-spmd-mask-entry-move-seq-with-capacity moves.len)]
-    (for [index (iterator.range 0 moves.len)]
-      (match (array-ref moves.slots index)
-        [(SpmdMaskEntryMove source destination)
-          (compiler-backend-spmd-mask-entry-move-seq-push!
-            (&mut out)
-            (SpmdMaskEntryMove
-              (if (= source old-source)
-                new-source
-                source)
-              destination))]))
-    out))
-
-(define (compiler-backend-emit-spmd-mask-entry-move
-  [move : CompilerBackendSpmdMaskEntryMove]) : String
-  (match move
-    [(SpmdMaskEntryMove source destination)
-      (if (= source destination)
-        ""
-        (str_cat.str-cat
-          "    kmovq "
-          (compiler_abi.compiler-abi-register-spelling source)
-          ", "
-          (compiler_abi.compiler-abi-register-spelling destination)
-          "\n"))]))
-
-(define (compiler-backend-emit-spmd-mask-entry-moves-unchecked
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-spmd-mask-entry-move-decision moves)
-    [(CompilerParallelMoveDone) (Ok "")]
-    [(CompilerParallelMoveUnblocked move-id)
-      (match (compiler-backend-spmd-mask-entry-move-find moves move-id)
-        [(SomeSpmdMaskEntryMove move)
-          (match move
-            [(SpmdMaskEntryMove _ destination)
-              (let
-                [tail
-                  (try
-                    (compiler-backend-emit-spmd-mask-entry-moves-unchecked
-                      (compiler-backend-spmd-mask-entry-move-remove
-                        moves
-                        destination)))]
-                (Ok
-                  (str_cat.str-cat
-                    (compiler-backend-emit-spmd-mask-entry-move move)
-                    tail)))])]
-        [(NoSpmdMaskEntryMove)
-          (be_calls.compiler-backend-parallel-move-missing
-            "SPMD mask entry"
-            move-id)])]
-    [(CompilerParallelMoveCycle move-id)
-      (match (compiler-backend-spmd-mask-entry-move-find moves move-id)
-        [(SomeSpmdMaskEntryMove move)
-          (match move
-            [(SpmdMaskEntryMove source _)
-              (let
-                [tail
-                  (try
-                    (compiler-backend-emit-spmd-mask-entry-moves-unchecked
-                      (compiler-backend-spmd-mask-entry-move-redirect
-                        moves
-                        source
-                        (compiler_abi.compiler-abi-mask-register-id 7))))]
-                (Ok
-                  (str_cat.str-cat
-                    "    kmovq "
-                    (compiler_abi.compiler-abi-register-spelling source)
-                    ", %k7\n"
-                    tail)))])]
-        [(NoSpmdMaskEntryMove)
-          (be_calls.compiler-backend-parallel-move-missing
-            "SPMD mask entry"
-            move-id)])]))
-
-(define (compiler-backend-emit-spmd-mask-entry-moves
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : be_state.ResultCompilerBackend
-  (let
-    [_ (try (compiler-backend-spmd-mask-entry-moves-validate-from moves))]
-    (compiler-backend-emit-spmd-mask-entry-moves-unchecked moves)))
-
-(define (compiler-backend-spmd-mask-entry-plan-empty) : CompilerBackendSpmdMaskEntryPlan
-  (CompilerBackendSpmdMaskEntryPlan
-    (compiler-backend-spmd-mask-entry-move-seq-with-capacity 6)
-    (__tl_make-array i64 6)
-    0
-    ""))
-
-(define (compiler-backend-spmd-mask-entry-plan-has-destination?
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [destination : i64]) : bool
-  (for [index (iterator.range 0 plan.destination-count)]
-    (when (= (array-ref plan.destinations index) destination) (return true)))
-  false)
-
-(define (compiler-backend-spmd-mask-entry-plan-record-destination!
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [destination : i64]) : be_state.ResultCompilerBackend
-  (cond
-    [(compiler-backend-spmd-mask-entry-plan-has-destination? plan destination)
-      (compiler-backend-spmd-mask-entry-error
-        "backend: duplicate live private AVX-512 SPMD mask entry destination")]
-    [(>= plan.destination-count (array-length plan.destinations))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask entry plan exceeds destination capacity")]
-    [else
-      (set! (array-ref plan.destinations plan.destination-count) destination)
-      (+= plan.destination-count 1)
-      (Ok "")]))
-
-(define (compiler-backend-spmd-mask-entry-plan-add-register!
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [source : i64]
-  [destination : i64]) : be_state.ResultCompilerBackend
-  (cond
-    [(not (compiler-backend-spmd-mask-entry-abi-reg? source))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask entry source is not %k1-%k6")]
-    [(= destination (compiler_abi.compiler-abi-mask-register-id 7))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask allocator assigned reserved %k7 home")]
-    [(not (compiler-backend-spmd-mask-entry-abi-reg? destination))
-      (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD mask entry destination is not %k1-%k6")]
-    [else
-      (let
-        [_
-          (try
-            (compiler-backend-spmd-mask-entry-plan-record-destination!
-              plan
-              (be_calls.compiler-backend-parallel-reg-id-resource destination)))]
-        (compiler-backend-spmd-mask-entry-move-seq-push!
-          (&mut plan.moves)
-          (SpmdMaskEntryMove source destination))
-        (Ok ""))]))
-
-(define (compiler-backend-spmd-mask-entry-plan-add-spill!
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [source : i64]
-  [destination-resource : i64]
-  [operand : String]) : be_state.ResultCompilerBackend
-  (if (not (compiler-backend-spmd-mask-entry-abi-reg? source))
-    (compiler-backend-spmd-mask-entry-error
-      "backend: private AVX-512 SPMD mask entry source is not %k1-%k6")
-    (let
-      [_
-        (try
-          (compiler-backend-spmd-mask-entry-plan-record-destination!
-            plan
-            destination-resource))]
-      ;; KMOVQ supports a direct opmask-to-memory store, so spilling does
-      ;; not consume %k7 or mutate any still-live incoming ABI register.
-      (set!
-        plan.spill-asm
-        (str_cat.str-cat
-          (string.copy (& plan.spill-asm))
-          "    kmovq "
-          (compiler_abi.compiler-abi-register-spelling source)
-          ", "
-          operand
-          "\n"))
-      (Ok ""))))
-
-(define (compiler-backend-emit-spmd-mask-entry-plan
-  [plan : CompilerBackendSpmdMaskEntryPlan]) : be_state.ResultCompilerBackend
-  (let
-    [register-asm
-      (try (compiler-backend-emit-spmd-mask-entry-moves plan.moves))]
-    (Ok (str_cat.str-cat plan.spill-asm register-asm))))
-
-(define (compiler-backend-spmd-mask-entry-plan-collect!
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [plan : (&mut plan CompilerBackendSpmdMaskEntryPlan)]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [mask-index : i64 0]
-    (for [param-index (iterator.range 0 params.len)]
-      (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
-        [(Param name _ var-id)
-          (let
-            [active? : bool (compiler-backend-spmd-active-mask-param? name)]
-            [mask? : bool (compiler-backend-spmd-mask-param? name)]
-            (when
-              (and
-                (or active? mask?)
-                (not
-                  (be_calls.compiler-backend-var-never-used?
-                    backend-state
-                    var-id)))
-              (let
-                [source : i64
-                  (if active?
-                    (compiler_abi.compiler-abi-mask-register-id 1)
-                    (if (< mask-index 5)
-                      (compiler_abi.compiler-abi-mask-register-id
-                        (+ mask-index 2))
-                      compiler_abi.compiler-reg-id-invalid))]
-                (when
-                  (= source compiler_abi.compiler-reg-id-invalid)
-                  (return
-                    (be_state.compiler-backend-private-argument-error
-                      (&
-                        (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
-                      "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")))
-                (match (be_operand.compiler-backend-emit-assignment-lookup
-                  backend-state
-                  assignments
-                  var-id)
-                  [(Some location)
-                    (match location
-                      [(Register home)
-                        (let
-                          [_
-                            (try
-                              (compiler-backend-spmd-mask-entry-plan-add-register!
-                                plan
-                                source
-                                home))]
-                          unit)]
-                      [(Spill offset)
-                        (let
-                          [_
-                            (try
-                              (compiler-backend-spmd-mask-entry-plan-add-spill!
-                                plan
-                                source
-                                (be_calls.compiler-backend-parallel-spill-resource
-                                  offset)
-                                (be_operand.compiler-backend-frame-offset-with-backend-state
-                                  backend-state
-                                  offset)))]
-                          unit)]
-                      [_
-                        (return
-                          (compiler-backend-spmd-mask-entry-error
-                            (be_operand.compiler-backend-mask-home-unavailable
-                              "private SPMD helper mask parameter")))])]
-                  [(No)
-                    (let
-                      [_
-                        (try
-                          (compiler-backend-spmd-mask-entry-plan-add-spill!
-                            plan
-                            source
-                            (be_calls.compiler-backend-parallel-spill-resource
-                              (- 0 (* 8 (+ var-id 1))))
-                            (be_operand.compiler-backend-slot-with-backend-state
-                              backend-state
-                              var-id)))]
-                      unit)])))
-            (when mask? (+= mask-index 1)))]))
-    (Ok "")))
-
 (define (compiler-backend-emit-spmd-private-special-param
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [name : (& str)]
   [ty : (& compiler_ast_types.AstType)]
   [var-id : i64]
-  [vector-index : i64]
   [special-index : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_calls.compiler-backend-var-never-used? backend-state var-id)
@@ -15282,55 +14855,57 @@
               (box
                 (compiler_diagnostic.compiler-diagnostic-at-start "" message)))])]
       [(compiler-backend-spmd-varying-param? name)
-        (let
-          [incoming : String
-            (be_calls.compiler-backend-spmd-private-vector-arg-reg vector-index)]
-          (if (= (string.string-length incoming) 0)
+        (match (be_simd.compiler-backend-vector-dst-reg
+          assignments
+          var-id
+          "private SPMD helper parameter"
+          "zmm"
+          "%zmm14"
+          backend-state)
+          [(Ok home)
+            (Ok
+              (str_cat.str-cat
+                "    vmovdqu64 "
+                (string.int->string (* 64 special-index))
+                "(%r10), "
+                home
+                "\n"
+                (be_simd.compiler-backend-vector-store-dst
+                  assignments
+                  var-id
+                  "zmm"
+                  ty
+                  home
+                  backend-state)))]
+          [(Err message)
             (Err
               (box
-                (compiler_diagnostic.compiler-diagnostic-emission
-                  (PrivateArguments)
-                  (compiler_diagnostic.compiler-diagnostic-at-start
-                    ""
-                    "backend: private AVX-512 SPMD call supports at most 8 varying value arguments"))))
-            (match (be_simd.compiler-backend-vector-dst-reg
-              assignments
-              var-id
-              "private SPMD helper parameter"
-              "zmm"
-              (string.copy (& incoming))
-              backend-state)
-              [(Ok home)
-                (Ok
-                  (str_cat.str-cat
-                    (if (string.eq incoming home)
-                      ""
-                      (str_cat.str-cat
-                        "    "
-                        (be_operand.compiler-backend-avx512-vector-move ty)
-                        " "
-                        incoming
-                        ", "
-                        (string.copy (& home))
-                        "\n"))
-                    (be_simd.compiler-backend-vector-store-dst
-                      assignments
-                      var-id
-                      "zmm"
-                      ty
-                      home
-                      backend-state)))]
-              [(Err message)
-                (Err
-                  (box
-                    (compiler_diagnostic.compiler-diagnostic-at-start
-                      ""
-                      message)))])))]
+                (compiler_diagnostic.compiler-diagnostic-at-start "" message)))])]
       [else
-        ;; The opmask prepass owns all active/varying-bool entry moves as one
-        ;; parallel graph. Emitting one here would reintroduce source-order
-        ;; clobbers.
-        (Ok "")])))
+        (match (be_simd.compiler-backend-avx512-mask-dst-reg
+          assignments
+          var-id
+          "private SPMD helper mask parameter"
+          "%k7"
+          backend-state)
+          [(Ok home)
+            (Ok
+              (str_cat.str-cat
+                "    kmovq "
+                (string.int->string (* 64 special-index))
+                "(%r10), "
+                home
+                "\n"
+                (be_simd.compiler-backend-avx512-mask-store-dst
+                  assignments
+                  var-id
+                  64
+                  home
+                  backend-state)))]
+          [(Err message)
+            (Err
+              (box
+                (compiler_diagnostic.compiler-diagnostic-at-start "" message)))])])))
 
 ;; The active mask and the varying and mask arguments of a private SPMD helper,
 ;; which its caller passes outside the ordinary argument walk.
@@ -15347,7 +14922,6 @@
   (let
     [out : be_state.CompilerBackendAsmBuf
       (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    [vector-index : i64 0]
     [special-index : i64 0]
     (for [param-index (iterator.range 0 params.len)]
       (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
@@ -15362,13 +14936,9 @@
                     name
                     ty
                     var-id
-                    vector-index
                     special-index
                     backend-state))]
               (be_state.compiler-backend-asm-append (&mut out) asm))
-            (when
-              (compiler-backend-spmd-varying-param? name)
-              (+= vector-index 1))
             (+= special-index 1))]))
     (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
 
@@ -15405,41 +14975,16 @@
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [mask-plan : CompilerBackendSpmdMaskEntryPlan
-      (compiler-backend-spmd-mask-entry-plan-empty)]
-    [opmask? : bool
-      (not
-        (or
-          (be_state.compiler-backend-current-mode-avx2?
-            (be_state.compiler-backend-state-function-state backend-state))
-          (be_state.compiler-backend-current-mode-sse2?
-            (be_state.compiler-backend-state-function-state backend-state))))]
-    [_
-      (try
-        (if opmask?
-          (compiler-backend-spmd-mask-entry-plan-collect!
-            assignments
-            params
-            (&mut mask-plan)
-            backend-state)
-          (be_state.ResultCompilerBackend.Ok "")))]
-    [mask-asm
-      (try
-        (if opmask?
-          (compiler-backend-emit-spmd-mask-entry-plan mask-plan)
-          (be_state.ResultCompilerBackend.Ok "")))]
     [special-asm
       (try
         (compiler-backend-emit-spmd-private-special-params
           assignments
           params
           backend-state))]
-    ;; #9302: entry copies run ahead of the opmask plan and every
-    ;; special-parameter load. #9301: float uniforms are homed before a varying
-    ;; destination can overwrite an unread incoming XMM alias; their XMM0-XMM15
-    ;; bank is disjoint from incoming AVX-512 ZMM17-ZMM24. Integer uniforms are
-    ;; homed after the special loads, which read the caller's block through
-    ;; %r10.
+    ;; #9302: entry copies run ahead of every special-parameter load. #9301:
+    ;; float uniforms are homed before a varying destination can overwrite an
+    ;; unread incoming XMM alias. Integer uniforms are homed after the special
+    ;; loads, which read the caller's block through %r10.
     (compiler-backend-emit-param-spills-around
       type-segment-bases
       target
@@ -15451,7 +14996,6 @@
       0
       0
       false
-      (& mask-asm)
       (& special-asm)
       program-index
       vars
@@ -16836,7 +16380,6 @@
   [position : i64]
   [stack-idx : i64]
   [narrow-bool? : bool]
-  [before : (& str)]
   [special : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
@@ -16898,7 +16441,6 @@
     (Ok
       (str_cat.str-cat
         (be_state.compiler-backend-asm-buf-finish (& entry))
-        before
         (be_state.compiler-backend-asm-buf-finish (& phase1))
         xmm-asm
         special
@@ -16929,7 +16471,6 @@
     position
     stack-idx
     narrow-bool?
-    ""
     ""
     program-index
     vars

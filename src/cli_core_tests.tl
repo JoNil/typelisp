@@ -211,8 +211,8 @@
                     (str_cat.str-cat
                       "spmd-callables:\n"
                       "  helper: name=demo.alpha signature=(-> i64 i64)\n"
-                      "    specialization: abi=spmd-call-v1 backend=avx512 lanes=8 args=v result=v index-param=0 symbol=__tl_spmd_demo_alpha_v8\n"
-                      "    specialization: abi=spmd-call-v1 backend=scalar lanes=1 args=v result=v index-param=0 symbol=__tl_spmd_demo_alpha_scalar\n"
+                      "    specialization: abi=spmd-call-v2 backend=avx512 lanes=8 args=v result=v index-param=0 symbol=__tl_spmd_demo_alpha_v8\n"
+                      "    specialization: abi=spmd-call-v2 backend=scalar lanes=1 args=v result=v index-param=0 symbol=__tl_spmd_demo_alpha_scalar\n"
                       "  helper: name=demo.beta signature=(-> i64 i64)\n"
                       "    specialization: abi=spmd-call-future backend=future lanes=4 args=u result=u index-param=-1 symbol=__tl_spmd_demo_beta_future\n")]
                   (string.contains (& rendered) (& expected)))])])]

@@ -90,7 +90,7 @@
   (let
     [avx : tlci.TlciSpmdSpecialization
       (tlci.tlci-make-spmd-specialization
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx512"
         8
         "v"
@@ -99,7 +99,7 @@
         "__tl_spmd_demo_alpha_v8")]
     [scalar : tlci.TlciSpmdSpecialization
       (tlci.tlci-make-spmd-specialization
-        "spmd-call-v1"
+        "spmd-call-v2"
         "scalar"
         1
         "v"
@@ -597,7 +597,7 @@
       (tlci.tlci-spmd-specializations-push!
         (&mut specializations)
         (tlci.tlci-make-spmd-specialization
-          "spmd-call-v1"
+          "spmd-call-v2"
           "scalar"
           (+ index 1)
           "u"
@@ -857,7 +857,7 @@
         "(exports (value (name \"answer\") (signature \"x\"))))")
       "tlci metadata: unknown field `exports`")))
 
-;; One spmd-call-v1 specialization with a varying result.
+;; One spmd-call-v2 specialization with a varying result.
 (define (tlci-test-v1-spec
   [backend : String]
   [lanes : i64]
@@ -865,7 +865,7 @@
   [index-param : i64]
   [symbol : String]) : String
   (tlci-test-spmd-specialization-source
-    "spmd-call-v1"
+    "spmd-call-v2"
     backend
     lanes
     args
@@ -911,7 +911,7 @@
       (tlci-test-alpha-rejects?
         "(-> i64 i64)"
         (tlci-test-v1-spec "avx2" 8 "v" 0 "symbol")
-        "tlci metadata: unsupported backend `avx2` for `spmd-call-v1`")
+        "tlci metadata: unsupported backend `avx2` for `spmd-call-v2`")
       (tlci-test-alpha-rejects?
         "(-> i64 i64)"
         (tlci-test-v1-spec "avx512" 0 "v" 0 "symbol")
@@ -962,7 +962,7 @@
         "tlci metadata: helper records are not in stable order")
       (tlci-test-metadata-rejects?
         (tlci-test-v2-source
-          "(helper (name \"demo.alpha\") (signature \"(-> i64 i64)\") (specialization (abi \"spmd-call-v1\")))")
+          "(helper (name \"demo.alpha\") (signature \"(-> i64 i64)\") (specialization (abi \"spmd-call-v2\")))")
         "tlci metadata: specialization missing required field `backend`"))))
 
 (define (tlci-test-emit-rejections-ok?) : bool

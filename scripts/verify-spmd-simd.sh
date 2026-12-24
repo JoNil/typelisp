@@ -154,9 +154,6 @@ spmd_mode_expected_compile_diagnostic() {
         tests/spmd/varying_match_enum_helper_reject.tl:avx2:[012] | tests/spmd/varying_match_enum_helper_reject.tl:avx512:[012])
             expected_diag="lower: SPMD masked if does not support a SIMD varying enum match source outside a contiguous array lane"
             ;;
-        tests/spmd/private_helper_uniform_stack_f64_wide.tl:avx512:[012])
-            expected_diag="backend: private AVX-512 SPMD call supports at most 8 varying value arguments"
-            ;;
         tests/spmd/fixed_array_whole_use_keeps_array.tl:avx2:[012] | tests/spmd/fixed_array_whole_use_keeps_array.tl:avx512:[012])
             expected_diag="lower: SPMD foreach does not match a SIMD lowering pattern for this backend mode; use scalar or a contiguous map/zip body with supported array and uniform operands"
             ;;

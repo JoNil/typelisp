@@ -12746,7 +12746,7 @@
     [signature-message-fragment : String "ordinary signature mismatch"]
     [specialization-message-fragment : String "has no requested specialization"]
     [abi-message-fragment : String
-      "uses unsupported private ABI `spmd-call-v2`"]
+      "uses unsupported private ABI `spmd-call-v1`"]
     [duplicate-message-fragment : String "has duplicate TLCI specializations"]
     [avx2-message-fragment : String "is not supported in AVX2 backend mode"]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -12754,7 +12754,7 @@
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     (let
       [spec-abi : ci.InternId
-        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v1")]
+        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v2")]
       [spec-isa : ci.InternId
         (lower-test-renderable-name-id-with-state (&mut interns) "scalar")]
       [spec-arg : ci.InternId
@@ -12823,7 +12823,7 @@
     (ast.ast-imported-spmd-specialization-list-push
       (&mut unsupported-specializations)
       (ast.AstImportedSpmdSpecialization
-        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v2")
+        (lower-test-renderable-name-id-with-state (&mut interns) "spmd-call-v1")
         (lower-test-renderable-name-id-with-state (&mut interns) "scalar")
         1
         (lower-test-renderable-name-id-with-state (&mut interns) "v")

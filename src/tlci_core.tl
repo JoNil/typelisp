@@ -2105,7 +2105,7 @@
     (cond
       [(string.eq abi "") "tlci metadata: specialization ABI must not be empty"]
       [(and
-          (string.eq abi "spmd-call-v1")
+          (string.eq abi "spmd-call-v2")
           (not
             (or
               (string.eq backend "scalar")
@@ -2114,15 +2114,15 @@
         (str_cat.str-cat
           "tlci metadata: unsupported backend `"
           backend
-          "` for `spmd-call-v1`")]
+          "` for `spmd-call-v2`")]
       [(string.eq backend "")
         "tlci metadata: specialization backend must not be empty"]
       [(<= lanes 0) "tlci metadata: specialization lanes must be positive"]
       [(and
-          (string.eq abi "spmd-call-v1")
+          (string.eq abi "spmd-call-v2")
           (string.eq backend "scalar")
           (not (= lanes 1)))
-        "tlci metadata: scalar `spmd-call-v1` specialization must use one lane"]
+        "tlci metadata: scalar `spmd-call-v2` specialization must use one lane"]
       [(not (tlci-spmd-args-valid? args))
         "tlci metadata: specialization args must contain only `u` and `v`"]
       [(not (= (tlci-string-length args) param-count))

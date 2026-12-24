@@ -1,8 +1,9 @@
 # Jump forwarding keeps a jump-only block whose phi takes a forwarded local
 # address: the edge recomputes the address (#11695). Both targets have to build,
 # and the conditional jump has to land on the block that holds the `leaq`. The
-# table belongs to the text generator, so only `lend`, which stays there in
-# avx512, fails to build when it is made before address forwarding is known.
+# table belongs to the text generator, so only `lend`, whose `i32` lanes stay
+# there in avx512, fails to build when it is made before address forwarding is
+# known.
 # `pick`, and `lend` in scalar mode, compile through typed MIR (C442, C449).
 
 args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib

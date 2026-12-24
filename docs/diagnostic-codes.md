@@ -80,7 +80,6 @@ duplicate rows.
 | E0712 | lowering | invalid package SIMD specialization | package callable lowering | package-only and backend-mode admission, parameter/body validation in lower-spmd-package-specialization-function-active | detailed |
 | E0713 | lowering | unsupported C aggregate ABI | C ABI lowering | aggregate argument and result classification at C calls | detailed |
 | E0720 | backend | invalid native symbol | native symbol validation | compiler-backend-native-symbol-error for global, function, export and extern symbol admission | detailed |
-| E0721 | backend | private SIMD calling convention limit | AVX-512 calling convention | varying value and mask parameter admission at both call and function entry | detailed |
 | E0722 | backend | raw syscall requires Linux | target instruction emission | compiler-backend-syscall-target-diagnostic from the function dispatch | detailed |
 | E0723 | backend | raw thread creation in a shared object | Linux shared-object code model | compiler-backend-shared-object-thread-diagnostic for calls and symbol addresses | detailed |
 | E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |

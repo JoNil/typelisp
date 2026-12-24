@@ -5313,7 +5313,7 @@
         (ci.intern-generated-canonical-name logical-symbol)]
       [item : tlci.TlciSpmdSpecialization
         (tlci.tlci-make-spmd-specialization
-          "spmd-call-v1"
+          "spmd-call-v2"
           (lower.lower-spmd-package-backend-name spmd-backend)
           lanes
           args

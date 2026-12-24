@@ -1274,7 +1274,7 @@
 ;; (`CompilerIrSpmdCallOrigin.Private`). The record is immutable facts only: no
 ;; per-call values, source AST, loader or TLCI state, or backend placement. It
 ;; is versioned separately from the imported catalog's serialized
-;; `spmd-call-v1` row, and consumers read roles from it instead of from
+;; `spmd-call-v2` row, and consumers read roles from it instead of from
 ;; generated helper or parameter spellings.
 (defenum CompilerIrSpmdPrivateAbiSchema
   (V1))
@@ -5049,7 +5049,7 @@
           (compiler-ir-spmd-call-signature-valid?
             (& selected.signature)
             payload)
-          (string.eq (& selected.abi) "spmd-call-v1")
+          (string.eq (& selected.abi) "spmd-call-v2")
           (string.eq (& selected.backend) (& backend))
           (or
             (and (string.eq (& backend) "scalar") (= payload.lanes 1))

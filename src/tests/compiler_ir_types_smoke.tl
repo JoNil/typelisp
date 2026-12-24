@@ -783,7 +783,7 @@
         "1.0.0"
         "fixture/helper"
         "(-> i64 i64 i64)"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx512"
         8
         "uv"
@@ -841,7 +841,7 @@
                       "1.0.0"
                       "fixture/helper"
                       "(-> i64 i64 i64)"
-                      "spmd-call-v1"
+                      "spmd-call-v2"
                       "avx512"
                       8
                       "uv"
@@ -901,7 +901,7 @@
               "1.0.0"
               "fixture/helper"
               "(-> i64 i64 i64)"
-              "spmd-call-v1"
+              "spmd-call-v2"
               "avx512"
               8
               "uv"
@@ -917,20 +917,13 @@
     (compiler-ir-smoke-spmd-catalog-varying-index-ok?)
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       0
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 u64)"
-      "spmd-call-v1"
-      "uv"
-      "v"
-      -1
-      "_tl_helper")
-    (compiler-ir-smoke-spmd-catalog-invalid?
-      "(-> i64 i64 i64)"
       "spmd-call-v2"
       "uv"
       "v"
@@ -939,34 +932,41 @@
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
       "spmd-call-v1"
+      "uv"
+      "v"
+      -1
+      "_tl_helper")
+    (compiler-ir-smoke-spmd-catalog-invalid?
+      "(-> i64 i64 i64)"
+      "spmd-call-v2"
       "uu"
       "v"
       -1
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "u"
       -1
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       2
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       0
       "_tl_helper")
     (compiler-ir-smoke-spmd-catalog-invalid?
       "(-> i64 i64 i64)"
-      "spmd-call-v1"
+      "spmd-call-v2"
       "uv"
       "v"
       -1
@@ -974,7 +974,7 @@
     (not
       (compiler-ir-smoke-spmd-catalog-invalid?
         "(-> i64 i64 i64)"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "uv"
         "v"
         1
@@ -3020,7 +3020,7 @@
                     "1.0.0"
                     "fixture/helper"
                     "(-> i64 i64 i64)"
-                    "spmd-call-v1"
+                    "spmd-call-v2"
                     "avx512"
                     8
                     "vuu"
@@ -3111,7 +3111,7 @@
         "1.0.0"
         "helper"
         "sig"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx2"
         4
         "args"
@@ -6596,7 +6596,7 @@
         "1.0.0"
         "smoke/h"
         "(-> i64)"
-        "spmd-call-v1"
+        "spmd-call-v2"
         "scalar"
         4
         ""

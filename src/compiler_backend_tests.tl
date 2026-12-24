@@ -16305,8 +16305,8 @@ entry:
     [location (cdiag.compiler-diagnostic-simple "instruction.tl" 8 3 "")]
     [producer
       (cdiag.compiler-diagnostic-emission
-        (PrivateArguments)
-        (cdiag.compiler-diagnostic-at-start "" "private ABI"))]
+        (SyscallTarget)
+        (cdiag.compiler-diagnostic-at-start "" "raw syscall"))]
     [advice
       (cdiag.compiler-diagnostic-with-help (& producer) "reduce arguments")]
     [related
@@ -16323,7 +16323,7 @@ entry:
         (let
           [diag (& (deref boxed))]
           (and
-            (string.eq (cdiag.compiler-diagnostic-code-or-empty diag) "E0721")
+            (string.eq (cdiag.compiler-diagnostic-code-or-empty diag) "E0722")
             (string.eq (cdiag.compiler-diagnostic-path diag) "instruction.tl")
             (= (cdiag.compiler-diagnostic-line diag) 8)
             (= (cdiag.compiler-diagnostic-col diag) 3)
@@ -21023,193 +21023,6 @@ entry:
         ok)]
     [(Err _) false]))
 
-(define (compiler-backend-test-mask-reg [number : i64]) : i64
-  (cabi.compiler-abi-mask-register-id number))
-
-(define (compiler-backend-test-mask-entry-moves-empty [capacity : i64]) : backend.CompilerBackendSpmdMaskEntryMoveSeq
-  (backend.compiler-backend-spmd-mask-entry-move-seq-with-capacity capacity))
-
-(define (compiler-backend-test-mask-entry-move-push!
-  [moves : (&mut moves backend.CompilerBackendSpmdMaskEntryMoveSeq)]
-  [source : i64]
-  [destination : i64]) : unit
-  (backend.compiler-backend-spmd-mask-entry-move-seq-push!
-    moves
-    (SpmdMaskEntryMove source destination)))
-
-(define (compiler-backend-test-mask-entry-moves-eq?
-  [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq]
-  [expected : String]) : bool
-  (match (backend.compiler-backend-emit-spmd-mask-entry-moves moves)
-    [(Ok asm) (string.eq asm expected)]
-    [(Err _) false]))
-
-(define (compiler-backend-test-mask-entry-moves-error?
-  [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq]) : bool
-  (match (backend.compiler-backend-emit-spmd-mask-entry-moves moves)
-    [(Ok _) false]
-    [(Err _) true]))
-
-(define (compiler-backend-spmd-mask-entry-chain-ok? [reverse? : bool]) : bool
-  (let
-    [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 2)]
-    [k1 : i64 (compiler-backend-test-mask-reg 1)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    [k4 : i64 (compiler-backend-test-mask-reg 4)]
-    (if reverse?
-      (begin
-        (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k4)
-        (compiler-backend-test-mask-entry-move-push! (&mut moves) k1 k2))
-      (begin
-        (compiler-backend-test-mask-entry-move-push! (&mut moves) k1 k2)
-        (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k4)))
-    (compiler-backend-test-mask-entry-moves-eq?
-      moves
-      "    kmovq %k2, %k4\n    kmovq %k1, %k2\n")))
-
-(define (compiler-backend-spmd-mask-entry-identity-subset-ok?) : bool
-  (let
-    [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 2)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    [k4 : i64 (compiler-backend-test-mask-reg 4)]
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k2)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k4)
-    (compiler-backend-test-mask-entry-moves-eq? moves "    kmovq %k2, %k4\n")))
-
-(define (compiler-backend-spmd-mask-entry-two-cycle-ok?) : bool
-  (let
-    [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 2)]
-    [k1 : i64 (compiler-backend-test-mask-reg 1)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k1 k2)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k1)
-    (compiler-backend-test-mask-entry-moves-eq?
-      moves
-      "    kmovq %k1, %k7\n    kmovq %k2, %k1\n    kmovq %k7, %k2\n")))
-
-(define (compiler-backend-spmd-mask-entry-three-cycle-ok?) : bool
-  (let
-    [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 3)]
-    [k1 : i64 (compiler-backend-test-mask-reg 1)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    [k3 : i64 (compiler-backend-test-mask-reg 3)]
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k1 k2)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k3)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k3 k1)
-    (compiler-backend-test-mask-entry-moves-eq?
-      moves
-      "    kmovq %k1, %k7\n    kmovq %k3, %k1\n    kmovq %k2, %k3\n    kmovq %k7, %k2\n")))
-
-(define (compiler-backend-spmd-mask-entry-six-cycle-ok?) : bool
-  (let
-    [moves : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 6)]
-    [k1 : i64 (compiler-backend-test-mask-reg 1)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    [k3 : i64 (compiler-backend-test-mask-reg 3)]
-    [k4 : i64 (compiler-backend-test-mask-reg 4)]
-    [k5 : i64 (compiler-backend-test-mask-reg 5)]
-    [k6 : i64 (compiler-backend-test-mask-reg 6)]
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k1 k2)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k2 k3)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k3 k4)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k4 k5)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k5 k6)
-    (compiler-backend-test-mask-entry-move-push! (&mut moves) k6 k1)
-    (compiler-backend-test-mask-entry-moves-eq?
-      moves
-      "    kmovq %k1, %k7\n    kmovq %k6, %k1\n    kmovq %k5, %k6\n    kmovq %k4, %k5\n    kmovq %k3, %k4\n    kmovq %k2, %k3\n    kmovq %k7, %k2\n")))
-
-(define (compiler-backend-spmd-mask-entry-validation-ok?) : bool
-  (let
-    [duplicate : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 2)]
-    [reserved : backend.CompilerBackendSpmdMaskEntryMoveSeq
-      (compiler-backend-test-mask-entry-moves-empty 1)]
-    [k1 : i64 (compiler-backend-test-mask-reg 1)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    [k3 : i64 (compiler-backend-test-mask-reg 3)]
-    [k7 : i64 (compiler-backend-test-mask-reg 7)]
-    (compiler-backend-test-mask-entry-move-push! (&mut duplicate) k1 k2)
-    (compiler-backend-test-mask-entry-move-push! (&mut duplicate) k3 k2)
-    (compiler-backend-test-mask-entry-move-push! (&mut reserved) k1 k7)
-    (and
-      (compiler-backend-test-mask-entry-moves-error? duplicate)
-      (compiler-backend-test-mask-entry-moves-error? reserved))))
-
-(define (compiler-backend-spmd-mask-entry-spill-first-ok?) : bool
-  (let
-    [plan : backend.CompilerBackendSpmdMaskEntryPlan
-      (backend.compiler-backend-spmd-mask-entry-plan-empty)]
-    [k1 : i64 (compiler-backend-test-mask-reg 1)]
-    [k2 : i64 (compiler-backend-test-mask-reg 2)]
-    (match (backend.compiler-backend-spmd-mask-entry-plan-add-spill!
-      (&mut plan)
-      k2
-      (be_calls.compiler-backend-parallel-spill-resource -8)
-      "-8(%rbp)")
-      [(Ok _)
-        (match (backend.compiler-backend-spmd-mask-entry-plan-add-register!
-          (&mut plan)
-          k1
-          k2)
-          [(Ok _)
-            (match (backend.compiler-backend-emit-spmd-mask-entry-plan plan)
-              [(Ok asm)
-                (string.eq asm "    kmovq %k2, -8(%rbp)\n    kmovq %k1, %k2\n")]
-              [(Err _) false])]
-          [(Err _) false])]
-      [(Err _) false])))
-
-(test
-  spmd-mask-entry-plan-capacity-is-internal
-  (let
-    [plan (backend.compiler-backend-spmd-mask-entry-plan-empty)]
-    [capacity (array-length plan.destinations)]
-    (for [i (iterator.range 0 capacity)]
-      (match (backend.compiler-backend-spmd-mask-entry-plan-record-destination!
-        (&mut plan)
-        i)
-        [(Ok _) unit]
-        [(Err _)
-          (test.assert-true false "mask entry plan rejected an available slot")]))
-    (match (backend.compiler-backend-spmd-mask-entry-plan-record-destination!
-      (&mut plan)
-      capacity)
-      [(Err boxed)
-        (let
-          [diag (& (deref boxed))]
-          (test.assert-string-eq
-            (& (cdiag.compiler-diagnostic-code-or-empty diag))
-            ""
-            "mask plan overflow code")
-          (match (cdiag.compiler-diagnostic-category diag)
-            [(CompilerDiagnosticSomeString category)
-              (test.assert-string-eq
-                (& category)
-                "internal"
-                "mask plan overflow category")]
-            [_ (test.assert-true false "mask plan overflow lacks a category")]))]
-      [(Ok _)
-        (test.assert-true
-          false
-          "mask entry plan accepted a seventh destination")])))
-
-(define (compiler-backend-spmd-mask-entry-parallel-ok?) : bool
-  (and
-    (compiler-backend-spmd-mask-entry-chain-ok? false)
-    (compiler-backend-spmd-mask-entry-chain-ok? true)
-    (compiler-backend-spmd-mask-entry-identity-subset-ok?)
-    (compiler-backend-spmd-mask-entry-two-cycle-ok?)
-    (compiler-backend-spmd-mask-entry-three-cycle-ok?)
-    (compiler-backend-spmd-mask-entry-six-cycle-ok?)
-    (compiler-backend-spmd-mask-entry-validation-ok?)
-    (compiler-backend-spmd-mask-entry-spill-first-ok?)))
-
 ;; The expected immediates are ISA fixtures, independent of the production
 ;; predicate selector. Both ABIs exercise the instruction spine with explicit
 ;; register and spill homes; integer predicates retain their original bytes.
@@ -21438,7 +21251,6 @@ entry:
     (compiler-backend-avx512-mask-binop-same-registers-ok?)
     (compiler-backend-avx512-mask-reduce-ok?)
     (compiler-backend-avx512-mask-spill-ok?)
-    (compiler-backend-spmd-mask-entry-parallel-ok?)
     (compiler-backend-simd-copy-paths-ok?)
     (compiler-backend-vector-load-binop-folding-ok?)
     (compiler-backend-avx2-data-pointer-cse-ok?)
@@ -37304,8 +37116,8 @@ entry:
               "%7=spill:-64 %15=spill:-128")
             16)
           (has
-            "    vmovupd %zmm17, -64(%rbp)\n"
-            "    vmovups %zmm18, -128(%rbp)\n"))
+            "    vmovdqu64 0(%r10), %zmm14\n    vmovupd %zmm14, -64(%rbp)\n"
+            "    vmovdqu64 64(%r10), %zmm14\n    vmovups %zmm14, -128(%rbp)\n"))
         (return false))))
   true)
 
@@ -37313,7 +37125,7 @@ entry:
   backend-spmd-spilled-varying-entry-initialized
   (test.assert-true
     (compiler-backend-spmd-spilled-varying-entry-ok?)
-    "AVX-512 varying frame homes must be initialized from incoming full-width registers"))
+    "AVX-512 varying frame homes must be initialized from the caller's block"))
 
 ;; System V AVX2: the uniforms a..h fill %xmm0-%xmm7, so the f64 i and the f32
 ;; j arrive on the stack, and the varying x is loaded into %ymm2 -- the old
@@ -37429,8 +37241,8 @@ entry:
         (asm-lacks? text ", %xmm2\n"))]
     [(Err _) false]))
 
-;; System V AVX-512: the varying x arrives in %zmm17 and moves to %zmm2. The
-;; entry copies run before the opmask entry plan and that move.
+;; System V AVX-512: the entry copies run before the active mask and the varying
+;; x are loaded from the caller's block.
 (define (compiler-backend-spmd-entry-copy-linux-avx512-ok?) : bool
   (match (compiler-backend-spmd-entry-copy-spills
     (be_state.CompilerBackendTarget.Linux)
@@ -37441,11 +37253,14 @@ entry:
     [(Ok text)
       (let
         [mask : i64
-          (backend.compiler-backend-string-find-from text "    kmovq %k1, " 0)]
+          (backend.compiler-backend-string-find-from
+            text
+            "    kmovq 0(%r10), "
+            0)]
         [varying : i64
           (backend.compiler-backend-string-find-from
             text
-            "    vmovupd %zmm17, %zmm2\n"
+            "    vmovdqu64 64(%r10), %zmm2\n"
             0)]
         (and
           (string.is-string-prefix-at
@@ -37508,7 +37323,7 @@ entry:
           (& sources)))
       (not
         (compiler-backend-entry-preserves-inputs?
-          "    vmovupd %zmm17, %zmm2\n    movsd %xmm2, -8(%rbp)\n    kmovq %k1, %k2\n"
+          "    vmovdqu64 64(%r10), %zmm2\n    movsd %xmm2, -8(%rbp)\n    kmovq %k1, %k2\n"
           (& sources)))
       (not
         (compiler-backend-entry-preserves-inputs?
@@ -37522,8 +37337,8 @@ entry:
 
 ;; #9301: special parameters precede and interleave the uniforms. Both float
 ;; widths have register and frame destinations; the varying homes alias later
-;; incoming XMM2/XMM6. AVX2 also has a frame-homed varying value. AVX-512 keeps
-;; its active/bool mask swap as one graph. WIN1 remains unchanged.
+;; incoming XMM2/XMM6. AVX2 also has a frame-homed varying value, AVX-512 its
+;; masks in opmask registers. WIN1 remains unchanged.
 (define (compiler-backend-spmd-entry-preservation-case?
   [windows? : bool]
   [avx512? : bool]
@@ -37557,7 +37372,7 @@ entry:
           "24(%rbp)"))]
     [special-sources : (__tl_dyn-array String)
       (if avx512?
-        (__tl_make-array "%k1" "%zmm17" "%k2" "%zmm18")
+        (__tl_make-array "0(%r10)" "64(%r10)" "128(%r10)" "192(%r10)")
         (__tl_make-array "0(%r10)" "32(%r10)" "64(%r10)" "96(%r10)"))]
     [first-ty : String
       (if f64?
@@ -37613,7 +37428,8 @@ entry:
           (if avx512?
             (asm-has?
               text
-              "    kmovq %k1, %k7\n    kmovq %k2, %k1\n    kmovq %k7, %k2\n")
+              "    kmovq 0(%r10), %k2\n"
+              "    kmovq 128(%r10), %k1\n")
             (asm-has? text "    vmovdqu %ymm14, -96(%rbp)\n")))]
       [(Err _) false])))
 

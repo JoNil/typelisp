@@ -1011,7 +1011,6 @@
   (ReferenceShape)
   (VectorShape)
   (NativeSymbol)
-  (PrivateArguments)
   (SyscallTarget)
   (SharedThread)
   (MissingEntry)
@@ -1065,12 +1064,6 @@
         "backend"
         "invalid native symbol"
         "native symbol validation")]
-    [(PrivateArguments)
-      (CompilerCommandDiagnosticCode
-        "E0721"
-        "backend"
-        "private SIMD calling convention limit"
-        "AVX-512 calling convention")]
     [(SyscallTarget)
       (CompilerCommandDiagnosticCode
         "E0722"
@@ -1235,17 +1228,16 @@
     [67 (compiler-diagnostic-emission-code (PackageCallable))]
     [68 (compiler-diagnostic-emission-code (CAggregateAbi))]
     [69 (compiler-diagnostic-emission-code (NativeSymbol))]
-    [70 (compiler-diagnostic-emission-code (PrivateArguments))]
-    [71 (compiler-diagnostic-emission-code (SyscallTarget))]
-    [72 (compiler-diagnostic-emission-code (SharedThread))]
-    [73 (compiler-diagnostic-emission-code (MissingEntry))]
-    [74 (compiler-diagnostic-emission-code (PicExternal))]
-    [75 (compiler-diagnostic-emission-code (ObjectAssembly))]
-    [76 (compiler-diagnostic-link-code (LinkUndefinedSymbol))]
-    [77 (compiler-diagnostic-link-code (LinkDuplicateSymbol))]
-    [78 (compiler-diagnostic-link-code (LinkOutputWrite))]
-    [79 (compiler-diagnostic-link-code (LinkHostFailed))]
-    [80 (compiler-diagnostic-link-code (LinkHostUnavailable))]
+    [70 (compiler-diagnostic-emission-code (SyscallTarget))]
+    [71 (compiler-diagnostic-emission-code (SharedThread))]
+    [72 (compiler-diagnostic-emission-code (MissingEntry))]
+    [73 (compiler-diagnostic-emission-code (PicExternal))]
+    [74 (compiler-diagnostic-emission-code (ObjectAssembly))]
+    [75 (compiler-diagnostic-link-code (LinkUndefinedSymbol))]
+    [76 (compiler-diagnostic-link-code (LinkDuplicateSymbol))]
+    [77 (compiler-diagnostic-link-code (LinkOutputWrite))]
+    [78 (compiler-diagnostic-link-code (LinkHostFailed))]
+    [79 (compiler-diagnostic-link-code (LinkHostUnavailable))]
     [_ (CompilerCommandDiagnosticCode "" "" "" "")]))
 
 ;; Machine-readable inventory for the public diagnostic surface. Keep this in
@@ -1254,12 +1246,12 @@
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
-  84)
+  83)
 
 ;; Rows 41 up to here are the command registry; the parse rows added after it
 ;; follow.
 (define (compiler-diagnostic-command-registry-end) : i64
-  81)
+  80)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
   (:cold) : String
@@ -1307,9 +1299,9 @@
     [(= index 39)
       (compiler-diagnostic-code-for-macro-kind (ComptimeEvaluation))]
     [(= index 40) (compiler-diagnostic-code-for-macro-kind (ComptimeFuel))]
-    [(= index 81) (compiler-diagnostic-code-parse-unknown-keyword)]
-    [(= index 82) (compiler-diagnostic-code-parse-duplicate-metadata)]
-    [(= index 83) (compiler-diagnostic-code-parse-removed-syntax)]
+    [(= index 80) (compiler-diagnostic-code-parse-unknown-keyword)]
+    [(= index 81) (compiler-diagnostic-code-parse-duplicate-metadata)]
+    [(= index 82) (compiler-diagnostic-code-parse-removed-syntax)]
     [else (compiler-diagnostic-command-registry-entry index).code]))
 
 (define (compiler-diagnostic-code-registry-title [index : i64])
@@ -1356,9 +1348,9 @@
     [(= index 38) "explicit compile-time error"]
     [(= index 39) "compile-time evaluation failed"]
     [(= index 40) "compile-time evaluation limit exceeded"]
-    [(= index 81) "unknown metadata or keyword"]
-    [(= index 82) "duplicate metadata"]
-    [(= index 83) "removed or deferred syntax"]
+    [(= index 80) "unknown metadata or keyword"]
+    [(= index 81) "duplicate metadata"]
+    [(= index 82) "removed or deferred syntax"]
     [else (compiler-diagnostic-command-registry-entry index).title]))
 
 (define (compiler-diagnostic-code-or-empty [diag : (& diag CompilerDiagnostic)]) : String
