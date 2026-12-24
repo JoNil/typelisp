@@ -4,6 +4,7 @@
 (import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_allocation_profile as alloc_profile)
 (import compiler_optimize as optimize)
+(import compiler_backend_program_data as be_data)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import compiler_builtin_ids as cbi)
@@ -649,15 +650,22 @@
     [left : lower.LowerArrayVarSet
       (lower.lower-array-var-set-add
         (lower.lower-array-var-set-add
-          (lower.lower-array-var-set-add (lower.lower-array-var-set-empty) 10 1)
+          (lower.lower-array-var-set-add
+            (lower.lower-array-var-set-empty)
+            10
+            1
+            8)
           20
-          2)
+          2
+          1)
         10
-        4)]
+        4
+        8)]
     [right : lower.LowerArrayVarSet
       (lower.lower-array-var-set-add
-        (lower.lower-array-var-set-add (lower.lower-array-var-set-empty) 30 3)
+        (lower.lower-array-var-set-add (lower.lower-array-var-set-empty) 30 3 4)
         20
+        1
         1)]
     [merged : lower.LowerArrayVarSet
       (lower.lower-array-var-set-merge left right)]
@@ -671,6 +679,10 @@
       (= (array-ref merged.offsets 1) 2)
       (= (array-ref merged.vars 2) 30)
       (= (array-ref merged.offsets 2) 3)
+      (= (array-length merged.sizes) 3)
+      (= (array-ref merged.sizes 0) 8)
+      (= (array-ref merged.sizes 1) 1)
+      (= (array-ref merged.sizes 2) 4)
       (= (lower.lower-array-var-set-max-offset merged) 4))))
 
 (define (lower-skip-runtime-until-next-module [decls : ast.AstDeclList]) : ast.AstDeclList
@@ -17049,7 +17061,9 @@
         (= (lower.lower-type-align ctx ref) 8)
         (lower.lower-type-register-resident? ctx ref)
         (= (lower.lower-type-register-words-borrowed ctx (& ref)) 2)
-        (tc_core.tc-type-eq (lower.lower-register-word-type ctx ref 0) (U64))
+        (tc_core.tc-type-eq
+          (lower.lower-register-word-type ctx ref 0)
+          (ElemPtr 8))
         (tc_core.tc-type-eq (lower.lower-register-word-type ctx ref 1) (I64))
         (= (lower.lower-type-size ctx mut-ref) 16)
         (= (lower.lower-type-align ctx mut-ref) 8)
@@ -25725,3 +25739,143 @@ dirty.reach.done:
   (dirty_support.test-dirty-arena-each-pattern! dirty-ir-block-builders!)
   (dirty_support.test-dirty-arena-each-pattern! dirty-ir-operand-builders!)
   (dirty_support.test-dirty-arena-each-pattern! dirty-ir-reachable-blocks!))
+
+;; --- `ElemPtr` against `u64` -------------------------------------------------
+;; A pass that lists `U64` and forgets `ElemPtr` skips array data pointers and says
+;; nothing: the code is right, only slower. So optimize one lowered program with
+;; its data pointers named and with them spelled `u64`: both must end the same.
+(define (elem-ptr-spell-u64! [functions : (&mut ir.CompilerIrFunctionSeq)]) : i64
+  (let
+    [sites : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    (for [f (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions f)
+        [(Function _ _ _ _ (Array seq) _ _)
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [i (iterator.range 0 instrs.len)]
+                  (when
+                    (ir.compiler-ir-instr-elem-ptr?
+                      (ir.compiler-ir-instr-seq-borrow instrs i))
+                    (ir.compiler-ir-id-list-push (&mut sites) f)
+                    (ir.compiler-ir-id-list-push (&mut sites) b)
+                    (ir.compiler-ir-id-list-push (&mut sites) i)))]))]))
+    (be_data.compiler-backend-erase-elem-ptrs! functions (& sites))
+    (/ sites.len 3)))
+
+(define (elem-ptr-lowered [source : (& str)]) : lower.ResultCompilerLower
+  (let
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request (lower.CompilerLowerMode.Scalar))]
+    (svec.push-ref! (&mut request.stdlib-roots) "stdlib")
+    (lower.lower-compiler-source-with-request
+      "elem_ptr_twin.tl"
+      (string.copy source)
+      (& request))))
+
+(define (elem-ptr-optimized
+  [source : (& str)]
+  [level : i64]
+  [named? : bool]
+  [count : (&mut i64)]) : String
+  (match (elem-ptr-lowered source)
+    [(Ok program spans _)
+      (match program
+        [(Program globals functions externs authority)
+          (unless
+            named?
+            (set! (deref count) (elem-ptr-spell-u64! (&mut functions))))
+          (match (optimize.optimize-program-with-spans-and-level
+            (&
+              (ir.CompilerIrProgram.Program globals functions externs authority))
+            spans
+            level)
+            [(Program optimized _)
+              (match optimized
+                [(Program globals functions externs authority)
+                  (set! (deref count) (elem-ptr-spell-u64! (&mut functions)))
+                  (ir.compiler-ir-program-render
+                    (cis.intern-structural-session-handle-from-source-names
+                      (ci.intern-source-name-session-capture-active-handle))
+                    (ast.ast-node-pool-reader-type-segment-bases)
+                    (&
+                      (ir.CompilerIrProgram.Program
+                        globals
+                        functions
+                        externs
+                        authority)))])])])]
+    [(Err diagnostic) (cdiag.compiler-diagnostic-render (& (deref diagnostic)))]))
+
+(define (elem-ptr-twin-source) : String
+  "(import stdlib.iterator)
+(import stdlib.vector)
+(import (vector.vector i64) as ivec)
+(import stdlib.hashmap)
+(import (hashmap.hashmap i64 i64) as imap)
+(defstruct Cell (key i64) (hits i32) (tag u8))
+(defstruct Grid (cells (__tl_dyn-array Cell)) (rows (__tl_dyn-array (__tl_dyn-array f64))) (n i64))
+(define table : (__tl_dyn-array i64) (__tl_make-array i64 64))
+(define scratch : (__tl_dyn-array i64) (__tl_make-array i64 64))
+(define (sum [xs : (& (__tl_dyn-array i64))]) (:cold) : i64
+  (let [t : i64 0] (for [i (iterator.range 0 (array-length xs))] (+= t (array-ref xs i))) t))
+(define (dot [a : (& (Slice f64))] [b : (& (Slice f64))]) (:cold) : f64
+  (let [t : f64 0.0] (for [i (iterator.range 0 (array-length a))] (+= t (* (array-ref a i) (array-ref b i)))) t))
+(define (product [g : (& Grid)] [out : (&mut (__tl_dyn-array f64))]) (:cold) : unit
+  (for [r (iterator.range 0 g.n)]
+    (let [row (& (array-ref g.rows r))] [t : f64 0.0]
+      (for [c (iterator.range 0 (array-length row))] (+= t (* (array-ref row c) (array-ref (deref out) c))))
+      (set! (array-ref out r) t))))
+(define (hit! [g : (&mut Grid)] [key : i64]) (:cold) : i64
+  (let [lo : i64 0] [hi : i64 (array-length g.cells)]
+    (while (< lo hi)
+      (let [mid : i64 (/ (+ lo hi) 2)]
+        (if (< (array-ref g.cells mid).key key) (set! lo (+ mid 1)) (set! hi mid))))
+    (when (< lo (array-length g.cells)) (set! (array-ref g.cells lo).hits (+ (array-ref g.cells lo).hits 1)))
+    lo))
+(define (sort! [xs : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (for [i (iterator.range 1 (array-length xs))]
+    (let [x : i64 (array-ref xs i)] [j : i64 i]
+      (while (and (> j 0) (> (array-ref xs (- j 1)) x)) (set! (array-ref xs j) (array-ref xs (- j 1))) (-= j 1))
+      (set! (array-ref xs j) x))))
+(define (twist! [n : i64]) (:cold) : i64
+  (let [t : i64 0]
+    (for [i (iterator.range 0 (array-length table))]
+      (set! (array-ref scratch i) (+ (array-ref table i) n)) (+= t (array-ref scratch (bit-and (* i 7) 63))))
+    t))
+(define (collect [n : i64]) (:cold) : (__tl_dyn-array i64)
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [i (iterator.range 0 n)] (when (= (bit-and i 3) 1) (__tl_array-push! out (* i i)))) out))
+(define (main) : i64
+  (let [v : ivec.Vec (ivec.new)] [m : imap.Map (imap.with-capacity 16)] [xs (collect 40)] [out : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    [rows : (__tl_dyn-array (__tl_dyn-array f64)) (__tl_make-array (__tl_dyn-array f64) 0)]
+    (for [r (iterator.range 0 4)] (let [row : (__tl_dyn-array f64) (__tl_make-array f64 4)] (__tl_array-push! rows row)))
+    (let [g : Grid (Grid (__tl_make-array Cell 8) rows 4)]
+    (for [i (iterator.range 0 32)] (ivec.push! v (* i 3)) (imap.insert-ref! (&mut m) i (+ i 1)))
+    (sort! (&mut xs)) (product (& g) (&mut out))
+    (+ (+ (+ (sum (& xs)) (hit! (&mut g) 5)) (+ (twist! 3) (ivec.len (& v))))
+      (+ (imap.get-value-or (& m) 9 0) (cast (dot (slice-view out 0 4) (slice-view out 0 4)) : i64))))))")
+
+(test
+  elem-ptr-and-u64-optimize-alike
+  (let
+    [source : String (elem-ptr-twin-source)]
+    (for [level (iterator.range 0 4)]
+      (let
+        [named-count : i64 0]
+        [plain-count : i64 0]
+        [named : String
+          (elem-ptr-optimized (& source) level true (&mut named-count))]
+        [plain : String
+          (elem-ptr-optimized (& source) level false (&mut plain-count))]
+        (test.assert-true
+          (> named-count 9)
+          (str_cat.str-cat
+            "the named program lost its types: "
+            (if (> named-count 0)
+              (string.int->string named-count)
+              (string.copy (& named)))))
+        (test.assert-i64-eq plain-count 0 "the plain one has none")
+        (test.assert-string-eq
+          named
+          plain
+          "a pass treats ElemPtr differently from u64")))))

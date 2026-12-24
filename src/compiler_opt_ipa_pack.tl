@@ -2388,7 +2388,7 @@
         [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
         [handled? : bool false]
         (match (& instr)
-          [(Word dst (Var src) lane wty)
+          [(Word dst (Var src) lane word-ty)
             (when
               (and (>= src 0) (< src vars) (or (= lane 0) (= lane 1)))
               (let
@@ -2397,6 +2397,8 @@
                   (>= p 0)
                   (let
                     [lidx : i64 (+ (* p 3) 1 lane)]
+                    ;; A slot of the context is no array header.
+                    [wty : ast.AstType (ir.ir-type-erase-elem-ptr word-ty)]
                     [cached : i64 (array-ref blk-mat lidx)]
                     [wonly? : bool (ipa-plan-word-only? plan f p)]
                     [wv : i64
