@@ -1,0 +1,135 @@
+# The compiler calls a value's cleanup hook where the source shows no call: after a call
+# that borrows a temporary, in a `for` that consumes an array, and at each exit of a
+# `with` (#12903). Each iteration has one such call.
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+file hook.tl
+(defenum R (OkR i64) (ErrR i64))
+(defstruct Pair (x i64) (y i64))
+(define (sum [p : (& Pair)]) (:cold) : i64 (begin (while (< p.x 0) unit) (+ p.x p.y)))
+(define (fail [k : i64]) (:cold) : R (ErrR k))
+(define total : i64 0)
+(define (close-t [k : i64]) (:cold) : unit (set! total (+ total k)))
+(defstruct Tok (:cleanup close-tok) (id i64 (:cleanup close-t)))
+(defenum Slot (:cleanup close-slot) (Empty) (Full i64 (:cleanup close-t)))
+(defstruct Wrap (:cleanup close-wrap) (tok Tok (:owned)) (n i64))
+(define (peek [t : (& Tok)]) (:cold) : i64 (begin (while (< t.id 0) unit) t.id))
+(define (peek! [t : (&mut Tok)]) (:cold) : i64 (begin (while (< t.id 0) unit) t.id))
+(define (peek-slot [_t : (& Slot)]) (:cold) : i64 1)
+(define (peek-wrap [t : (& Wrap)]) (:cold) : i64 t.n)
+(define (make [k : i64]) (:cold) : Tok (begin (while (< k 0) unit) (Tok k)))
+(define (id-of [v : i64] [_t : (& Tok)]) (:cold) : i64 v)
+(define (tried [k : i64]) (:cold) : R (with ([t (Tok k) close-tok]) (begin (peek (& t)) (let [v (try (fail k))] (OkR v)))))
+(define (g [k : i64]) (:cold) : i64
+  (begin (while (< k 0) unit)
+    (cfg temp (peek (& (Tok k))) 
+    (cfg temp-mut (peek! (&mut (Tok k))) 
+    (cfg temp-enum (peek-slot (& (Full k))) 
+    (cfg temp-call (peek (& (make k))) 
+    (cfg temp-nested (peek-wrap (& (Wrap (Tok k) 2))) 
+    (cfg temp-if (if (> k 0) (peek (& (Tok k))) 0) 
+    (cfg temp-second (id-of (peek (& (Tok 0))) (& (Tok k))) 
+    (cfg lambda-temp (let [f (lambda ([t : (& Tok)]) t.id)] (f (& (Tok k)))) 
+    (cfg for-all (let [xs (array (Tok k) (Tok 0))] (for [t xs] (close-tok t)) 0) 
+    (cfg for-break (let [xs (array (Tok 0) (Tok k))] (for [t xs] (begin (close-tok t) (break))) 0) 
+    (cfg with (with ([t (Tok k) close-tok]) (peek (& t))) 
+    (cfg with-return (with ([t (Tok k) close-tok]) (return (peek (& t)))) 
+    (cfg with-value (with ([v k close-t]) (+ v 0)) 
+    (cfg with-break (let [j 0] (while (< j 3) (with ([t (Tok k) close-tok]) (begin (peek (& t)) (break)))) 0) 
+    (cfg with-try (match (tried k) [(OkR v) v] [(ErrR v) 0]) 
+    (cfg explicit (begin (close-tok (Tok k)) 0) 
+    (cfg set-over (let [t (Tok 0)] (close-tok t) (set! t (Tok k)) (close-tok t) 0) 
+    (cfg box (let [b (box (Tok k))] (close-tok (deref b)) 0) 
+    (cfg tuple (let [p (tuple (Tok k) 1)] (match p [(tuple t _) (begin (close-tok t) 0)])) 
+    (cfg temp-pure-type (sum (& (Pair k 0))) 
+    (cfg own-array (let [xs (array k 2 (+ k 2))] [t : i64 0] (for [x xs] (set! t (+ t x))) t) 0)))))))))))))))))))))))
+(define (h [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (g k)))
+(define (run [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (cfg deep (h 1) (g 1)) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (main) : i64 (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] (run (&mut o) 16) (+ total (- (array-ref o 15) 7))))
+end-file
+
+# The hook replaces the array that the loop writes.
+file grow.tl
+;; The cleanup hook of a borrowed temporary replaces the array the loop writes.
+(define (shrink [a : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (when (< (array-length (deref a)) 64) (set! (deref a) (__tl_make-array i64 64))))
+(defstruct Tok (:lifetimes r) (:cleanup close-tok) (at (&mut r (__tl_dyn-array i64)) (:cleanup shrink)))
+(define (peek [t : (& (Tok r))]) (:cold) : unit unit)
+(define (h [a : (&mut (__tl_dyn-array i64))] [k : i64]) (:cold) : unit
+  (begin (while (< k 0) unit) (peek (& (Tok a)))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (h a 1) (if (> i 0) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 8)] [b : (__tl_dyn-array i64) (__tl_make-array i64 64)] [bad : i64 0] [k : i64 0]
+    (run (&mut a) 16)
+    (while (< k 64) (when (!= (array-ref b k) 0) (set! bad (+ bad 1))) (set! k (+ k 1)))
+    bad))
+end-file
+
+file shrink.tl
+;; The cleanup hook of a borrowed temporary replaces the array the loop writes.
+(define (shrink [a : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (when (> (array-length (deref a)) 3) (set! (deref a) (__tl_make-array i64 3))))
+(defstruct Tok (:lifetimes r) (:cleanup close-tok) (at (&mut r (__tl_dyn-array i64)) (:cleanup shrink)))
+(define (peek [t : (& (Tok r))]) (:cold) : unit unit)
+(define (h [a : (&mut (__tl_dyn-array i64))] [k : i64]) (:cold) : unit
+  (begin (while (< k 0) unit) (peek (& (Tok a)))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (h a 1) (if (> i 0) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 16)] [b : (__tl_dyn-array i64) (__tl_make-array i64 64)] [bad : i64 0] [k : i64 0]
+    (run (&mut a) 3)
+    (while (< k 64) (when (!= (array-ref b k) 0) (set! bad (+ bad 1))) (set! k (+ k 1)))
+    (+ bad (* 10 (+ (array-ref a 1) (array-ref a 2))))))
+end-file
+
+# 16 store indexes, each in the next one.
+file nested.tl
+(define (tick [k : i64]) (:cold) : i64 k)
+(define (h [k : i64]) (:cold) : unit (let [a : (__tl_dyn-array i64) (__tl_make-array i64 4)] (while (< k 0) unit) (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a (begin (set! (array-ref a 0) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0)) 0) 0) unit))
+(define (run [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (h 1) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (main) : i64 (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] (run (&mut o) 16) (array-ref o 3)))
+end-file
+
+case c449-hook-{{each}}
+each temp temp-mut temp-enum temp-call temp-nested temp-if temp-second lambda-temp for-all for-break with with-return with-value with-break with-try explicit set-over box tuple
+source {{work}}/hook.tl
+do link-run
+args --cfg {{each}}
+exit 16
+
+case c449-hook-deep-{{each}}
+each temp temp-enum for-all with
+source {{work}}/hook.tl
+do link-run
+args --cfg deep --cfg {{each}}
+exit 16
+
+# Values without a hook keep the loop's gangs.
+case c449-hook-none-{{each}}
+each temp-pure-type own-array
+source {{work}}/hook.tl
+mode sse2 avx2 avx512
+do compile
+args --cfg {{each}}
+in fn _tl_hook_run
+contains foreach_avx512_mask_body
+
+case c449-hook-grow
+source {{work}}/grow.tl
+do link-run
+exit 0
+
+case c449-hook-shrink
+source {{work}}/shrink.tl
+do link-run
+exit 140
+
+case c449-nested-store-indexes
+source {{work}}/nested.tl
+do link-run
+exit 7

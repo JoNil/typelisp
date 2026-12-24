@@ -53240,24 +53240,19 @@
           (lower_i64_i64_map.insert-ref! (&mut out) name lanes))))
     out))
 
-;; TYPES with a `let` name, which is `Unit` if its INIT has no type here.
-(define (lower-spmd-let-name-type-env
+;; The type of ID, or `Unit` if it has none here.
+(define (lower-spmd-type
   [ctx : tc_core.TcContext]
   [types : tc_core.TcTypeEnv]
-  [name : i64]
-  [maybe-ty : ast.AstMaybeType]
-  [init : i64]) : tc_core.TcTypeEnv
-  (tc_core.tc-bind-id
+  [id : i64]) : ast.AstType
+  (match (lower-query-with-visible-lifetimes
     types
-    name
-    (match maybe-ty
-      [(Some _) (lower-let-binding-type ctx maybe-ty (Unit))]
-      [(No)
-        (match (lower-query-with-visible-lifetimes
-          types
-          (tc_core.tc-expr ctx types (& (lower-context-expr-get ctx init))))
-          [(Ok ty) (tc_core.tc-type-without-regions ty)]
-          [(Err _) (Unit)])])))
+    (tc_core.tc-expr
+      ctx
+      (tc_core.tc-enter-unsafe types)
+      (& (lower-context-expr-get ctx id))))
+    [(Ok ty) ty]
+    [(Err _) (Unit)]))
 
 (define (lower-spmd-numeric-let-type-env
   [ctx : tc_core.TcContext]
@@ -53271,7 +53266,13 @@
       [(Binding name maybe-ty init)
         (set!
           type-env
-          (lower-spmd-let-name-type-env ctx type-env name maybe-ty init))]))
+          (tc_core.tc-bind-id
+            type-env
+            name
+            (lower-let-binding-type
+              ctx
+              maybe-ty
+              (lower-spmd-type ctx type-env init))))]))
   type-env)
 
 (define (lower-lane-bound? [name : i64] [index : (& str)] [lanes : i64]) : bool
@@ -54729,23 +54730,17 @@
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
     [types : tc_core.TcTypeEnv (lower-spmd-scope-type-env s)]
-    [place : ast.AstExpr
-      (lower-row-origin-unwrap ctx (lower-context-expr-get ctx id))]
-    (match (lower-query-with-visible-lifetimes
-      types
-      (tc_core.tc-expr ctx types (& place)))
-      [(Ok ty)
-        (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))
-          [(or (Struct _) (StructArgs _ _) (Tuple _) (Array _ _) (DynArray _)
-               (Box _))
-            (match (& place)
-              [(or (StructGet base _) (TupleRef base _) (ArrayRef base _)
-                   (BoxGet base))
-                (lower-spmd-own-storage? s base)]
-              [(Var name) (tc_core.tc-name-lexically-bound-id? types name)]
-              [_ false])]
+    (match (tc_core.tc-type-strip-region
+      (tc_core.tc-resolve-type ctx (lower-spmd-type ctx types id)))
+      [(or (Struct _) (StructArgs _ _) (Tuple _) (Array _ _) (DynArray _)
+           (Box _))
+        (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx id))
+          [(or (StructGet base _) (TupleRef base _) (ArrayRef base _)
+               (BoxGet base))
+            (lower-spmd-own-storage? s base)]
+          [(Var name) (tc_core.tc-name-lexically-bound-id? types name)]
           [_ false])]
-      [(Err _) false])))
+      [_ false])))
 
 ;; Log every array access of the body ID, and return the marks of what it reads. B
 ;; maps a local array to its variable and any other name the body binds to its mark.
@@ -54765,6 +54760,10 @@
     [reads : i64 0]
     [mark : i64 0]
     [effect : i64 log.effect]
+    [call : i64
+      (if (< log.call 0)
+        id
+        log.call)]
     [budget : i64 lower-snapshot-scan-budget]
     (match (& u)
       [(or (Literal _) (Var _) (Unary _ _) (Binary _ _ _) (Cast _ _) (Ann _ _)
@@ -54782,27 +54781,22 @@
       [_
         (set! reads 47)
         (set! log.changes 47)
-        (set! log.one-gang id)])
-    ;; The body itself has no plan with these forms. A varying index is the loop's.
-    (when
-      (and
-        (>= log.call 0)
-        (match (& u)
-          [(ArraySet place at _)
-            (and
-              (< (lower-spmd-log-accesses! s idx b at log) lower-spmd-any)
-              (not (lower-spmd-own-storage? s place)))]
-          [(or (StructSet place _ _) (BoxSet place _) (Replace place _)
-               (ArrayPush place _) (ArrayTake place _ _))
-            (not (lower-spmd-own-storage? s place))]
-          [(Set name _)
-            (not
-              (tc_core.tc-name-lexically-bound-id?
-                (lower-spmd-scope-type-env s)
-                name))]
-          [(or (PtrWrite _ _) (Syscall _) (WithResource _)) true]
-          [_ false]))
-      (set! log.effect log.call))
+        (set! log.one-gang id)
+        ;; A helper's write to other storage is an effect, and so is any form not listed
+        ;; here or above. The loop's body itself has no plan with them.
+        (when
+          (match (& u)
+            [(or (StructSet place _ _) (BoxSet place _) (Replace place _)
+                 (ArrayPush place _) (ArrayTake place _ _))
+              (not (lower-spmd-own-storage? s place))]
+            [(or (Lambda _) (DynArray _) (MakeArray _ _) (MakeArrayUninit _ _)
+                 (StringData _) (ArrayData _) (PtrNull _) (PtrNullCheck _)
+                 (PtrAddrOf _) (PtrOffset _ _) (PtrCast _ _) (PtrToInt _)
+                 (WithScratch _) (CloneOut _ _) (ForeachActive _ _)
+                 (LaneValue _) (ForOwnedState _) (ForOwnedStep _))
+              false]
+            [_ true])
+          (set! log.effect call))])
     (match (& u)
       [(Let let-box)
         (match let-box
@@ -54825,12 +54819,13 @@
                       (set! reads (bit-or reads (bit-and mark 127)))
                       (set!
                         scope.type-env
-                        (lower-spmd-let-name-type-env
-                          ctx
+                        (tc_core.tc-bind-id
                           scope.type-env
                           name
-                          maybe-ty
-                          init))
+                          (lower-let-binding-type
+                            ctx
+                            maybe-ty
+                            (lower-spmd-type ctx scope.type-env init))))
                       (lower_i64_i64_map.insert-ref!
                         (&mut nb)
                         name
@@ -54857,9 +54852,16 @@
                     [ab (lower_i64_i64_map.clone-map b)]
                     (set!
                       scope.type-env
-                      (lower-pattern-bind-local-names
+                      (match (tc_core.tc-bind-match-pattern
+                        ctx
                         scope.type-env
-                        (ast.clone-ast-pattern (& pat))))
+                        (lower-spmd-type ctx scope.type-env scrut-box)
+                        (& pat))
+                        [(Ok types) types]
+                        [(Err _)
+                          (lower-pattern-bind-local-names
+                            scope.type-env
+                            (ast.clone-ast-pattern (& pat)))]))
                     (lower-masked-vector-pattern-locals! pat idx mark (&mut ab))
                     (when
                       (and (> arms.len 1) (>= mark lower-spmd-any))
@@ -54911,13 +54913,20 @@
           (when
             (or (< off 0) (and (>= array-var lower-spmd-uniform) (< lanes 0)))
             (set! log.unmasked true))
+          (set! mark (lower-spmd-log-accesses! s idx b idx-box log))
           (set!
             reads
             (bit-or
               (bit-or reads (lower-spmd-log-accesses! s idx b arr-box log))
-              (lower-spmd-log-accesses! s idx b idx-box log)))
+              mark))
           (match (& u)
             [(ArraySet _ _ value)
+              ;; A varying index is the loop's.
+              (when
+                (and
+                  (< mark lower-spmd-any)
+                  (not (lower-spmd-own-storage? s arr-box)))
+                (set! log.effect call))
               (when
                 (or
                   (< lanes 0)
@@ -55032,7 +55041,12 @@
         (unless
           (lower_i64_i64_map.contains? b name)
           (set! reads 2)
-          (set! log.changes (bit-or log.changes 2)))]
+          (set! log.changes (bit-or log.changes 2))
+          (unless
+            (tc_core.tc-name-lexically-bound-id?
+              (lower-spmd-scope-type-env s)
+              name)
+            (set! log.effect call)))]
       [_ unit])
     (let
       [kids (ast.ast-expr-ref-child-ids (& u))]
@@ -55056,15 +55070,27 @@
       [(Call func args)
         (set!
           reads
-          (bit-or reads (lower-spmd-log-call! s idx b id func args reads log)))
-        ;; No iteration repeats a call that ends the program.
+          (bit-or reads (lower-spmd-log-call! s idx b id func args reads log)))]
+      [_ unit])
+    (match (& u)
+      [(or (Call _ _) (PtrRead _))
+        ;; Lowering calls the cleanup hook of a value that a call makes, after a call
+        ;; that borrows it or in a `for` that consumes it. No iteration repeats a call
+        ;; that ends the program: one that a `return`, `break` or `try` in an argument
+        ;; leaves has no type here.
         (when
-          (!= log.effect effect)
           (match (lower-query-with-visible-lifetimes
             (lower-spmd-scope-type-env s)
-            (tc_core.tc-expr ctx (lower-spmd-scope-type-env s) (& u)))
-            [(Ok (Never)) (set! log.effect effect)]
-            [_ unit]))]
+            (tc_core.tc-expr
+              ctx
+              (tc_core.tc-enter-unsafe (lower-spmd-scope-type-env s))
+              (& u)))
+            [(Ok (Never))
+              (set! log.effect effect)
+              false]
+            [(Ok ty) (tc_core.tc-type-reaches-cleanup? ctx ty)]
+            [(Err _) true])
+          (set! log.effect call))]
       ;; Comparing arrays reads all their elements. A pattern's names have no type here.
       [(Binary (or (Eq) (Ne)) _ right)
         (when
@@ -67062,8 +67088,13 @@
   (unless (lower-mode-simd? (lower-state-mode state)) (return plan))
   (let
     [ctx : tc_core.TcContext binding.scope.ctx]
+    [scope : LowerSpmdScope
+      (LowerSpmdScope
+        ctx
+        binding.scope.env
+        (tc_core.tc-bind-id binding.scope.type-env binding.index-id (I64)))]
     [log : LowerSpmdAccessLog
-      (lower-spmd-access-log (& binding.scope) state index body-id)]
+      (lower-spmd-access-log (& scope) state index body-id)]
     [lanes : i64
       (match (& plan)
         [(NativeMap stores _ n)
