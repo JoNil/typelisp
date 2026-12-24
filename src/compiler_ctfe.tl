@@ -19,6 +19,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
+(import compiler_symbols as csym)
 (import compiler_diagnostic as cdiag)
 (import compiler_float as cfloat)
 (import lex)
@@ -1468,22 +1469,17 @@
   (len i64))
 
 (defenum CtfeLayoutInfo
-  (Info String bool i64 i64 CtfeLayoutFieldList)
-  ;; Points at the canonical entry's slot after a module's declaration added a
-  ;; bare-name alias; resolved by `ctfe-layout-info-list-ref`.
-  (Alias i64))
+  (Info String bool i64 i64 CtfeLayoutFieldList))
 
 ;; A nominal declaration whose layout was unknown when its entry was recorded:
-;; `slot`, and `alias-slot` (the bare-name entry it added, or -1), hold the -1
-;; unknown sentinel until the names its layout needs are published (#11055).
+;; `slot` holds the -1 unknown sentinel until the names its layout needs are
+;; published (#11055).
 ;; `alias-name` is the unpublished `alias.Name` it waits for (-1 once known,
 ;; -2 when not named), resolved in module `alias-module-id`.
 (defstruct CtfeLayoutPending
   (key String)
   (key-id i64)
   (slot i64)
-  (name String)
-  (alias-slot i64)
   (alias-name i64)
   (alias-module-id i64))
 
@@ -1546,7 +1542,13 @@
   ;; -1. A declaration's field and payload types are written in its own module,
   ;; so reflection scopes their resolution to it: `svec.Vec` means whatever
   ;; `svec` names there, wherever the reflecting macro expands (#8474).
-  (alias-scope i64))
+  (alias-scope i64)
+  ;; The address of the word that points to the `CompilerSymbols`, which knows
+  ;; the type each module binds to a bare name; 0 without one (#12652).
+  (symbols u64)
+  ;; The `[comptime T : type]` parameters of the template whose body the macro
+  ;; walk is in. They are bound names that denote no type yet.
+  (type-params (__tl_dyn-array i64)))
 
 (define (clone-ctfe-reflect-field-list [items : (& CtfeReflectFieldList)]) : CtfeReflectFieldList
   (let
@@ -2054,12 +2056,7 @@
 (define (ctfe-layout-info-list-ref
   [items : (& CtfeLayoutInfoList)]
   [index : i64]) : CtfeLayoutInfo
-  (let
-    [entry : CtfeLayoutInfo
-      (owned_view.compiler-owned-element-view items.slots index)]
-    (match (& entry)
-      [(Alias target) (ctfe-layout-info-list-ref items target)]
-      [_ entry])))
+  (owned_view.compiler-owned-element-view items.slots index))
 
 (define (ctfe-layout-info-list-push-id
   [items : CtfeLayoutInfoList]
@@ -2073,17 +2070,7 @@
     (ctfe_key_map.insert-ref! (&mut index) name-id n)
     (CtfeLayoutInfoList slots index (+ n 1) items.pending)))
 
-;; A compile-root declaration took over `slot`, a bare-name entry a module
-;; declaration added: retrying that declaration must not overwrite it.
-(define (ctfe-layout-info-list-release-alias-slot
-  [items : (&mut items CtfeLayoutInfoList)]
-  [slot : i64]) : unit
-  (for [index (iterator.range 0 (array-length items.pending))]
-    (when
-      (= (array-ref items.pending index).alias-slot slot)
-      (set! (array-ref items.pending index).alias-slot -1))))
-
-;; Record that the entry at `pending`'s slots is the unknown sentinel.
+;; Record that the entry at `pending`'s slot is the unknown sentinel.
 (define (ctfe-layout-info-list-add-pending
   [items : CtfeLayoutInfoList]
   [pending : CtfeLayoutPending]) : CtfeLayoutInfoList
@@ -2134,7 +2121,9 @@
     0
     (CtfeReflectAlignTable (__tl_make-array i64 0) 0)
     (ctfe_key_map.with-capacity 1)
-    -1))
+    -1
+    (cast 0 : u64)
+    (__tl_make-array i64 0)))
 
 ;; Record a struct's declared alignments under its canonical key.
 (define (ctfe-reflect-info-list-add-aligns
@@ -2172,7 +2161,9 @@
       items.len
       (CtfeReflectAlignTable words needed)
       items.aliases
-      items.alias-scope)))
+      items.alias-scope
+      items.symbols
+      items.type-params)))
 
 ;; The declared alignment of the struct with canonical key `key-id`: its own
 ;; value for `field` -1, otherwise that field's. 0 when it declares none.
@@ -2243,34 +2234,15 @@
       (+ n 1)
       aligns
       items.aliases
-      items.alias-scope)))
+      items.alias-scope
+      items.symbols
+      items.type-params)))
 
 ;; Retained as a compatibility hook for callers that delimit metadata builds.
 ;; Each metadata list now owns its id index, so no shared String-derived set is
 ;; reset here.
 (define (ctfe-build-seen-reset!) : unit
   unit)
-
-;; Ensure `key-id` is present (storing `info` when absent) and point a missing
-;; `alias-id` at its own slot holding a reference to the canonical slot, so the
-;; metadata stays copy-free while a later root declaration may overwrite the
-;; alias slot independently.
-(define (ctfe-layout-info-list-add-with-alias
-  [layouts : CtfeLayoutInfoList]
-  [info : CtfeLayoutInfo]
-  [key-id : i64]
-  [alias-id : i64]) : CtfeLayoutInfoList
-  (let
-    [with-key : CtfeLayoutInfoList
-      (match (ctfe_key_map.get (& layouts.index) key-id)
-        [(LookupFound _) layouts]
-        [(LookupMissing) (ctfe-layout-info-list-push-id layouts info key-id)])]
-    (if (ctfe_key_map.contains? (& with-key.index) alias-id)
-      with-key
-      (match (ctfe_key_map.get (& with-key.index) key-id)
-        [(LookupFound slot)
-          (ctfe-layout-info-list-push-id with-key (Alias slot) alias-id)]
-        [(LookupMissing) with-key]))))
 
 (define (ctfe-layout-info-lookup-name-id
   [layouts : (& CtfeLayoutInfoList)]
@@ -2488,12 +2460,17 @@
 
 ;; `env` evaluating as code of REPRESENTATION: outside an (:opaque)
 ;; aggregate's module family or provider, its layout and reflection queries
-;; fail (#8735, #8733).
+;; fail (#8735, #8733). `symbols` and `type-params` say what the names that
+;; reflection reads mean.
 (define (ctfe-env-with-representation
   [env : CtfeEnv]
-  [representation : CtfeRepresentation]) : CtfeEnv
+  [representation : CtfeRepresentation]
+  [symbols : u64]
+  [type-params : (__tl_dyn-array i64)]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
+    (set! metadata.reflections.symbols symbols)
+    (set! metadata.reflections.type-params type-params)
     (set! metadata.representation representation)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
@@ -2613,11 +2590,15 @@
 (define (ctfe-env-rebase-pools-and-representation
   [env : CtfeEnv]
   [pools : ast.AstNodePoolContext]
-  [representation : CtfeRepresentation]) : CtfeEnv
+  [representation : CtfeRepresentation]
+  [symbols : u64]
+  [type-params : (__tl_dyn-array i64)]) : CtfeEnv
   (let
     [metadata : CtfeEnvMetadata (ctfe-env-metadata-read env.metadata)]
     (set! metadata.pools pools)
     (set! metadata.representation representation)
+    (set! metadata.reflections.symbols symbols)
+    (set! metadata.reflections.type-params type-params)
     (set! env.metadata (ctfe-env-metadata-box-new metadata))
     env))
 
@@ -3092,14 +3073,6 @@
           [else (Some (ast.ty-node-get type-id) false)]))
       (None))))
 
-(define (ctfe-reflect-info-list-add-if-missing-id
-  [infos : CtfeReflectInfoList]
-  [info : CtfeReflectInfo]
-  [key-id : i64]) : CtfeReflectInfoList
-  (if (ctfe_key_map.contains? (& infos.index) key-id)
-    infos
-    (ctfe-reflect-info-list-push-id infos info key-id)))
-
 (define (ctfe-reflect-info-lookup-name-id
   [infos : (& infos CtfeReflectInfoList)]
   [name-id : i64]) : CtfeMaybeReflectInfo
@@ -3155,23 +3128,6 @@
     0
     (ctfe-reflect-variant-list-with-capacity variants.len)))
 
-(define (ctfe-reflect-info-add-alias
-  [infos : CtfeReflectInfoList]
-  [info : CtfeReflectInfo]
-  [alias : String]
-  [alias-id : i64]) : CtfeReflectInfoList
-  (match info
-    [(Struct _ module name canonical-id cleanup fields markers)
-      (ctfe-reflect-info-list-add-if-missing-id
-        infos
-        (Struct alias module name canonical-id cleanup fields markers)
-        alias-id)]
-    [(Enum _ module name canonical-id cleanup variants markers)
-      (ctfe-reflect-info-list-add-if-missing-id
-        infos
-        (Enum alias module name canonical-id cleanup variants markers)
-        alias-id)]))
-
 (define (ctfe-reflect-cleanup-function [module : (& str)] [name-id : i64]) : CtfeReflectCleanup
   (Fn
     (ctfe-symbol-module-key
@@ -3195,54 +3151,13 @@
     [(Fn name)
       (ctfe-reflect-cleanup-function module (ci.intern-syntax-id-value name))]))
 
-;; Whether a root declaration replaces a prior non-root bare alias at `slot`.
-(define (ctfe-reflect-info-root-overwrites-slot?
-  [infos : (& CtfeReflectInfoList)]
-  [module : (& str)]
-  [slot : i64]) : bool
-  (and
-    (= (string.string-length module) 0)
-    (match (& (array-ref infos.slots slot))
-      [(or (Struct _ existing-module _ _ _ _ _)
-           (Enum _ existing-module _ _ _ _ _))
-        (> (string.string-length existing-module) 0)])))
-
-;; Whether `(module, key-id)` should be recorded: either `key-id` is absent or
-;; a root declaration is replacing a prior non-root bare alias.
-(define (ctfe-reflect-info-should-record-key?
-  [infos : (& CtfeReflectInfoList)]
-  [module : (& str)]
-  [key-id : i64]) : bool
-  (match (ctfe_key_map.get (& infos.index) key-id)
-    [(LookupMissing) true]
-    [(LookupFound slot)
-      (ctfe-reflect-info-root-overwrites-slot? infos module slot)]))
-
-(define (ctfe-reflect-info-add-names
+(define (ctfe-reflect-info-list-add-if-missing-id
   [infos : CtfeReflectInfoList]
   [info : CtfeReflectInfo]
-  [key-id : i64]
-  [name : String]
-  [name-id : i64]
-  [module : (& str)]) : CtfeReflectInfoList
-  (let
-    [with-key : CtfeReflectInfoList
-      (match (ctfe_key_map.get (& infos.index) key-id)
-        [(LookupFound slot)
-          (when
-            (ctfe-reflect-info-root-overwrites-slot? (& infos) module slot)
-            (set!
-              (array-ref infos.slots slot)
-              (clone-ctfe-reflect-info (& info))))
-          infos]
-        [(LookupMissing)
-          (ctfe-reflect-info-list-push-id
-            infos
-            (clone-ctfe-reflect-info (& info))
-            key-id)])]
-    (if (= (string.string-length module) 0)
-      with-key
-      (ctfe-reflect-info-add-alias with-key info name name-id))))
+  [key-id : i64]) : CtfeReflectInfoList
+  (if (ctfe_key_map.contains? (& infos.index) key-id)
+    infos
+    (ctfe-reflect-info-list-push-id infos info key-id)))
 
 (define (ctfe-reflections-add-struct
   [infos : CtfeReflectInfoList]
@@ -3275,10 +3190,10 @@
     [with-aligns : CtfeReflectInfoList
       (if (and
         (ast.ast-struct-repr-declares-align? repr)
-        (ctfe-reflect-info-should-record-key? (& infos) module key-id))
+        (not (ctfe-reflect-info-list-contains-key-id? (& infos) key-id)))
         (ctfe-reflect-info-list-add-aligns infos key-id repr fields.len)
         infos)]
-    (ctfe-reflect-info-add-names with-aligns info key-id name-str name module)))
+    (ctfe-reflect-info-list-add-if-missing-id with-aligns info key-id)))
 
 (define (ctfe-reflections-add-enum
   [infos : CtfeReflectInfoList]
@@ -3307,7 +3222,7 @@
         (ctfe-reflect-enum-cleanup (& (string.copy module)) cleanup)
         (ctfe-reflect-variant-list-from-variants variants)
         markers)]
-    (ctfe-reflect-info-add-names infos info key-id name-str name module)))
+    (ctfe-reflect-info-list-add-if-missing-id infos info key-id)))
 
 (define (ctfe-reflections-from-decls
   [decls : (& ast.AstDeclList)]
@@ -3374,7 +3289,7 @@
       (match (ast.ast-decl-list-ref-borrowed decls index)
         [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
              (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
-          (+= capacity 2)]
+          (+= capacity 1)]
         [_ unit]))
     capacity))
 
@@ -5421,7 +5336,9 @@
       infos.len
       infos.aligns
       aliases
-      infos.alias-scope)))
+      infos.alias-scope
+      infos.symbols
+      infos.type-params)))
 
 ;; `infos` resolving dotted names through `module-id`'s import aliases.
 (define (ctfe-reflect-info-list-in-scope
@@ -5532,17 +5449,71 @@
           ty
           (ast.ast-type-pool-cell-push! pools.type-pool (& resolved))
           (ctfe-type-lifetime ty)))]
-    [(or (Struct name) (Enum name) (Var name))
+    [(or (Struct name) (Enum name))
       (match (ctfe-reflect-info-canonical-type-lookup infos alias-scope name)
         [(Some canonical) canonical]
         [(No) (deref ty)])]
-    [(or (StructArgs name lifetimes) (EnumArgs name lifetimes)
-         (VarArgs name lifetimes))
-      (match (ctfe-reflect-info-canonical-type-lookup infos alias-scope name)
-        [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
-        [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
-        [_ (deref ty)])]
+    [(Var name)
+      (match (ctfe-reflect-info-written-type-lookup infos alias-scope name)
+        [(Some canonical) canonical]
+        [(No) (deref ty)])]
+    [(or (StructArgs name lifetimes) (EnumArgs name lifetimes))
+      (ctfe-type-with-lifetimes
+        ty
+        (ctfe-reflect-info-canonical-type-lookup infos alias-scope name)
+        lifetimes)]
+    [(VarArgs name lifetimes)
+      (ctfe-type-with-lifetimes
+        ty
+        (ctfe-reflect-info-written-type-lookup infos alias-scope name)
+        lifetimes)]
     [_ (deref ty)]))
+
+;; The nominal `found` with `lifetimes`, or `ty` when nothing was found.
+(define (ctfe-type-with-lifetimes
+  [ty : (& ast.AstType)]
+  [found : ast.AstMaybeType]
+  [lifetimes : i64]) : ast.AstType
+  (match found
+    [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
+    [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
+    [_ (deref ty)]))
+
+;; The type a name written in module `alias-scope` denotes. A bare name means
+;; what that module declares or imports, never a type of that name elsewhere
+;; (#12652); without a scope it means nothing.
+(define (ctfe-reflect-info-written-type-lookup
+  [infos : (& infos CtfeReflectInfoList)]
+  [alias-scope : i64]
+  [name-id : i64]) : ast.AstMaybeType
+  (cond
+    [(or
+        (= infos.symbols (cast 0 : u64))
+        (not (ci.intern-renderable-id? name-id))
+        (ci.intern-dotted? name-id)
+        (ci.intern-qualified? name-id))
+      (ctfe-reflect-info-canonical-type-lookup infos alias-scope name-id)]
+    [(< alias-scope 0) (No)]
+    [else
+      (let
+        [symbols : (& infos csym.CompilerSymbols)
+          (unsafe
+            (ptr-read
+              (int->ptr infos.symbols : (Ptr (& infos csym.CompilerSymbols)))))]
+        [handle : i64
+          (csym.compiler-symbols-lookup-type-in-module-id-or
+            symbols
+            alias-scope
+            name-id
+            (csym.compiler-symbols-missing-handle))]
+        (if (csym.compiler-symbols-handle-found? handle)
+          (ctfe-reflect-info-canonical-type-for-key
+            infos
+            (csym.compiler-symbols-owner-id-at-index-or
+              symbols
+              (csym.compiler-symbol-handle-index handle)
+              -1))
+          (No)))]))
 
 ;; Nominal resolution without a whole-list clone: the map lookup and the
 ;; canonical-id field read both work through shared views, so a nested type-key
@@ -5638,9 +5609,11 @@
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : CtfeMaybeReflectInfo
-  (match (ctfe-type-beneath-qualifiers pools ty)
-    [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)
-         (Var name) (VarArgs name _))
+  (match (ctfe-reflect-resolve-type
+    pools
+    infos
+    (& (ctfe-type-beneath-qualifiers pools ty)))
+    [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (ctfe-reflect-info-lookup-name-id infos name)]
     [_ (None)]))
 
@@ -6155,6 +6128,59 @@
       env)
     (No)))
 
+;; `fields` with the types their names denote in the declaring module, which
+;; the queried values no longer name.
+(define (ctfe-reflect-field-list-resolved
+  [pools : ast.AstNodePoolContext]
+  [infos : (& infos CtfeReflectInfoList)]
+  [module-id : i64]
+  [fields : (& fields CtfeReflectFieldList)]
+  [foreign? : bool]) : CtfeReflectFieldList
+  (let
+    [out : CtfeReflectFieldList
+      (ctfe-reflect-field-list-with-capacity fields.len)]
+    (for [index (iterator.range 0 fields.len)]
+      (match (ctfe-reflect-field-list-ref fields index)
+        [(Field name ty opaque?)
+          (set!
+            out
+            (ctfe-reflect-field-list-push
+              out
+              (Field
+                name
+                (ctfe-reflect-resolve-type-in-scope
+                  pools
+                  infos
+                  module-id
+                  (& ty))
+                opaque?)))]))
+    (set! out.foreign? foreign?)
+    out))
+
+(define (ctfe-reflect-variant-list-resolved
+  [pools : ast.AstNodePoolContext]
+  [infos : (& infos CtfeReflectInfoList)]
+  [module-id : i64]
+  [variants : (& variants CtfeReflectVariantList)]) : CtfeReflectVariantList
+  (let
+    [out : CtfeReflectVariantList
+      (ctfe-reflect-variant-list-with-capacity variants.len)]
+    (for [index (iterator.range 0 variants.len)]
+      (match (ctfe-reflect-variant-list-ref variants index)
+        [(Variant name payloads)
+          (set!
+            out
+            (ctfe-reflect-variant-list-push
+              out
+              (Variant
+                name
+                (ctfe-reflect-resolve-type-list-with-pools
+                  pools
+                  infos
+                  module-id
+                  (& payloads)))))]))
+    out))
+
 (define (ctfe-match-type-info-nominal
   [variant : i64]
   [args : (& ast.AstPatternList)]
@@ -6171,7 +6197,7 @@
           (if (ctfe-opaque-foreign-info? (& env) (& info))
             (ctfe-match-type-info-opaque variant args ty env)
             (match info
-              [(Struct _ _ _ _ _ fields _)
+              [(Struct _ _ _ canonical-id _ fields _)
                 (if want-struct
                   (if (ctfe-pattern-variant-name? (& env) variant "Struct")
                     (ctfe-match-pattern-list-at
@@ -6182,14 +6208,16 @@
                           (ctfe-generated-string-value
                             (ctfe-type-info-key-in-env env ty))
                           (TypeFieldList
-                            (CtfeReflectFieldList
-                              fields.slots
-                              fields.len
+                            (ctfe-reflect-field-list-resolved
+                              (ctfe-env-pools env)
+                              (& infos)
+                              (ctfe-reflect-canonical-module-id canonical-id)
+                              (& fields)
                               foreign?))))
                       env)
                     (No))
                   (No))]
-              [(Enum _ _ _ _ _ variants _)
+              [(Enum _ _ _ canonical-id _ variants _)
                 (if want-struct
                   (No)
                   (if (ctfe-pattern-variant-name? (& env) variant "Enum")
@@ -6200,7 +6228,12 @@
                         (ctfe-value-list2
                           (ctfe-generated-string-value
                             (ctfe-type-info-key-in-env env ty))
-                          (TypeVariantList variants)))
+                          (TypeVariantList
+                            (ctfe-reflect-variant-list-resolved
+                              (ctfe-env-pools env)
+                              (& infos)
+                              (ctfe-reflect-canonical-module-id canonical-id)
+                              (& variants)))))
                       env)
                     (No)))])))]
       [(None) (ctfe-match-type-info-opaque variant args ty env)])))
@@ -6577,8 +6610,7 @@
         [(Info _ _ size align _)
           (if alignment?
             align
-            size)]
-        [(Alias _) missing])]
+            size)])]
     [(None) missing]))
 
 ;; Distinguish an oversized array from an unknown or unsized element (-1).
@@ -6956,8 +6988,7 @@
   [layouts : (& CtfeLayoutInfoList)]
   [ty : (& ast.AstType)]) : CtfeMaybeLayoutInfo
   (match (ctfe-type-beneath-qualifiers pools ty)
-    [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)
-         (Var name))
+    [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (ctfe-layout-info-lookup-name-id layouts name)]
     [_ (None)]))
 
@@ -6985,8 +7016,7 @@
                 (str_cat.str-cat
                   "offset-of unknown field "
                   (ci.intern-str field-name-id)))]))
-        (ctfe-eval-error expr "offset-of requires struct layout type"))]
-    [(Alias _) (ctfe-eval-error expr "offset-of requires struct layout type")]))
+        (ctfe-eval-error expr "offset-of requires struct layout type"))]))
 
 (define (ctfe-opaque-field-diagnostic [expr : (& ast.AstExpr)]) : cdiag.CompilerDiagnostic
   (ctfe-diagnostic-at-expr
@@ -7249,11 +7279,21 @@
                     [(Err message) (Err (str_cat.str-cat name " " message))])])]
             [_ (ctfe-reflection-requires name "enum type")])])]))
 
-;; Whether TY names a type of an incomplete output scope that is not declared yet.
+;; Whether TY names a type of an incomplete output scope that is not declared
+;; yet or, when `infos` knows the modules, a name that nothing binds.
 (define (ctfe-type-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
+  [infos : (& CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Var name) (VarArgs name _))
+      (when
+        (and
+          (!= infos.symbols (cast 0 : u64))
+          (not (ctfe-type-param? infos name)))
+        (return true))]
+    [_ unit])
   (match ty
     [(or (Struct name) (Enum name) (Var name) (StructArgs name _)
          (EnumArgs name _) (VarArgs name _))
@@ -7270,15 +7310,23 @@
         false
         ctfe-type-id-unsettled?
         session
-        pools)]))
+        pools
+        infos)]))
+
+(define (ctfe-type-param? [infos : (& CtfeReflectInfoList)] [name : i64]) : bool
+  (for [index (iterator.range 0 (array-length infos.type-params))]
+    (when (= (array-ref infos.type-params index) name) (return true)))
+  false)
 
 (define (ctfe-type-id-unsettled?
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
+  [infos : (& CtfeReflectInfoList)]
   [id : i64]) : bool
   (ctfe-type-unsettled?
     session
     pools
+    infos
     (& (ast.ast-node-pool-context-type-get pools id))))
 
 ;; One type reflection query, named by its builtin, over an evaluated type and
@@ -7293,7 +7341,7 @@
   [index : i64]
   [second-index : i64]) : CtfeBuilt
   (cond
-    [(ctfe-type-unsettled? session pools ty)
+    [(ctfe-type-unsettled? session pools infos ty)
       (ctfe-reflection-requires name "a declared type")]
     [(string.eq name "type-info")
       (Ok (TypeInfo (ctfe-reflect-resolve-type pools infos ty)))]
@@ -11109,16 +11157,20 @@
         [(Err diag) (Err diag)]))
     (ctfe-eval-error expr "expr-while expects exactly two args")))
 
-;; `(syntax-name-fresh text)`: the generated syntax identity for a spelling.
+;; `(syntax-name-fresh text)`: a template name over the generated spelling.
+;; Hygiene binds it per expansion, as it does a symbol of the macro's template.
 (define (ctfe-syntax-name-fresh
   [state : CompilerCtfeMacroState]
   [text : String]) : CompilerCtfeValue
   (Name
     (string.copy text)
-    (ctfe-note-made-name!
-      state
-      (& text)
-      (ctfe-materialize-generated-name-id (string.copy text)))))
+    (cis.intern-template-source-identity-raw
+      (cis.intern-structural-session-template-source-identity
+        (compiler-ctfe-macro-state-structural-session state)
+        (ctfe-note-made-name!
+          state
+          (& text)
+          (ctfe-materialize-generated-name-id (string.copy text)))))))
 
 (define (ctfe-eval-syntax-name-fresh-call
   [args : (& ast.AstExprList)]

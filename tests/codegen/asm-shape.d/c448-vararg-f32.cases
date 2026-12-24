@@ -1,0 +1,25 @@
+# A C call promotes a variadic f32 argument to f64 (#12653).
+# tests/integration/manifest.d/c448-vararg-f32.manifest runs -O0 to -O2.
+
+args --stdlib-root {{root}}/stdlib
+
+case c448-vararg-f32-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/c_abi_vararg_f32/baseline.c" -o "{{dir}}/callee.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/c_abi_vararg_f32.tl" --target linux-x86_64 --backend-mode {{mode}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callee.o" -o "{{dir}}/main"
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42
+
+# Win64 passes a variadic float in the XMM and the GP register of its position.
+# Both hold the double.
+case c448-vararg-f32-win64
+source tests/integration/c_abi_vararg_f32.tl
+target windows-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_c_abi_vararg_f32_fold_variable
+match ^[[:space:]]+v?cvtss2sd
+match ^[[:space:]]+v?movq %xmm1, %rdx$

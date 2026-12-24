@@ -89,6 +89,7 @@ cli_transcripts_files() {
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
                 tests/cli/public-c410-strict-callbacks.cases \
+                tests/cli/public-c451-entry-name-buckets.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
@@ -99,6 +100,7 @@ cli_transcripts_files() {
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
                 tests/cli/public-macro-made-names.cases \
+                tests/cli/public-macro-fresh-names.cases \
                 tests/cli/public-macro-names.cases \
                 tests/cli/public-macro-output-paths.cases \
                 tests/cli/public-generated-decl-context.cases \
@@ -151,6 +153,7 @@ cli_transcripts_files() {
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
+                tests/cli/public-stdin.cases \
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-extra-tli-qualified-enum.cases \
@@ -177,6 +180,7 @@ cli_transcripts_files() {
                 tests/cli/public-flat-import-overlaps.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
+                tests/cli/public-extra-tli-macro-operands.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \

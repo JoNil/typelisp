@@ -471,6 +471,21 @@
       (ci.intern-renderable-id? source-id)
       (string.eq (ci.intern-str source-id) expected))))
 
+;; A fresh name leaves the macro as a template identity over its spelling.
+(define (producer-test-fresh-name-spelling-ok?
+  [name-id : i64]
+  [expected : (& str)]) : bool
+  (let
+    [source-id : i64
+      (cis.intern-structural-session-template-source-name-id-or
+        (cis.intern-structural-session-handle-from-source-names
+          (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-source-names-value))
+        name-id
+        -1)]
+    (and
+      (ci.intern-renderable-id? source-id)
+      (string.eq (ci.intern-str source-id) expected))))
+
 (define (producer-test-literal-var-result-ok?
   [pools : ast.AstNodePoolContext]
   [expected-name : String]) : bool
@@ -2219,8 +2234,8 @@
                     (ast.ast-param-fallback))
                     [(Param parameter-name actual false)
                       (and
-                        (string.eq
-                          (ci.intern-str parameter-name)
+                        (producer-test-fresh-name-spelling-ok?
+                          parameter-name
                           "lambda1-values")
                         (producer-test-lambda1-parameter-type-ok?
                           pools

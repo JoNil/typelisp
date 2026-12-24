@@ -2,6 +2,7 @@
 ;; declared it. Producers append each declaration and never drop one;
 ;; `native_link_lower` puts them in link order.
 (import cli_event_core as events)
+(import native_link_manifest_types as n)
 (import stdlib.clone as clone_gen)
 (import stdlib.iterator)
 (import stdlib.set)
@@ -29,8 +30,9 @@
 (defenum NativeLinkOrigin
   ;; Option name and its argv index.
   (Cli String i64)
-  ;; `extern` symbol and module path.
-  (Extern String String)
+  ;; `extern` symbol, its file, the module's name ("" for the entry file) and
+  ;; the row's place in the file.
+  (Extern String String String n.SourceSpan)
   ;; Package name, manifest path, the field's scope and the element's index.
   (Package String String NativeLinkPlatform i64)
   ;; Package name and manifest path of a dependency's static archive.
@@ -238,12 +240,19 @@
       [(WindowsResource) "resources"]
       [(WindowsManifest) "manifest"])))
 
+;; The value of `fact` for a report. A directory can be in the package cache,
+;; as can the file that declares it.
+(define (native-link-shown-value [fact : (& NativeLinkFact)]) : String
+  (if (native-link-kind? fact (& (SearchPath)))
+    (events.redacted-cache-path (& fact.value))
+    (string.copy (& fact.value))))
+
 ;; Who declared `fact`, such as "package `w` (w/typelisp.pkg) field
 ;; `linux-libraries`".
 (define (native-link-declared-by [fact : (& NativeLinkFact)]) : String
   (match (& fact.origin)
     [(Cli option _) (string.copy option)]
-    [(Extern symbol path)
+    [(Extern symbol path _ _)
       (str_cat.str-cat
         "extern `"
         (string.copy symbol)
@@ -259,3 +268,22 @@
     [(DependencyArchive name manifest-path)
       (native-link-package name manifest-path)]
     [(Undeclared) ""]))
+
+;; Who declared `fact`, with the line and column of an `extern` row, for an
+;; error about it.
+(define (native-link-declared-at [fact : (& NativeLinkFact)]) : String
+  (let
+    [by : String (native-link-declared-by fact)]
+    (match (& fact.origin)
+      [(Extern _ _ _ span)
+        (if (= span.start-line (cast 0 : u64))
+          by
+          ;; Inside the closing parenthesis.
+          (str_cat.str-cat
+            (string.substring (& by) 0 (- (string.string-length (& by)) 1))
+            ":"
+            (string.int->string (cast span.start-line : i64))
+            ":"
+            (string.int->string (cast span.start-col : i64))
+            ")"))]
+      [_ by])))

@@ -156,12 +156,6 @@ function:stdlib.env/array-u64-addr	lifetime-ownership	-	-
 function:stdlib.env/array-u64-addr	memory-validity	-	-
 function:stdlib.env/array-u8-ptr	lifetime-ownership	-	-
 function:stdlib.env/array-u8-ptr	memory-validity	-	-
-function:stdlib.env/linux-futex-wait	abi-callback	-	-
-function:stdlib.env/linux-futex-wait	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
-function:stdlib.env/linux-futex-wait	memory-validity	-	-
-function:stdlib.env/linux-futex-wake-all	abi-callback	-	-
-function:stdlib.env/linux-futex-wake-all	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
-function:stdlib.env/linux-futex-wake-all	memory-validity	-	-
 function:stdlib.env/linux-publication-gate-pass!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
 function:stdlib.env/linux-publication-gate-pass!	lifetime-ownership	-	-
 function:stdlib.env/linux-publication-gate-pass!	memory-validity	-	-
@@ -720,6 +714,13 @@ function:stdlib.io/stderr-write	resource-state	-	-
 function:stdlib.io/stderr-write-line	lifetime-ownership	-	-
 function:stdlib.io/stderr-write-line	memory-validity	-	-
 function:stdlib.io/stderr-write-line	resource-state	-	-
+function:stdlib.io/io-win-hold!	abi-callback	-	-
+function:stdlib.io/io-win-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+function:stdlib.io/io-win-hold!	memory-validity	-	-
+function:stdlib.io/io-win-hold!	resource-state	-	-
+function:stdlib.io/stdin-hold!	data-race-ordering	fixture|tests/safety/thread_global_race_stdlib_io_stdin_ok.tl|  (if (= (fan 8) 8)	-
+function:stdlib.io/stdin-hold!	memory-validity	-	-
+function:stdlib.io/stdin-hold!	resource-state	-	-
 function:stdlib.io/stdin-read-bytes	data-race-ordering	-	-
 function:stdlib.io/stdin-read-bytes	memory-validity	-	-
 function:stdlib.io/stdin-read-bytes	resource-state	-	-
@@ -740,9 +741,6 @@ function:stdlib.io/try-append-file	resource-state	fixture|tests/integration/io_p
 function:stdlib.io/try-append-file	untrusted-input	fixture|tests/integration/io_path_publication.tl|          (unless (string.eq (byte_buf.to-string data) "abcde") (return 11))]	fixture|tests/integration/io_path_publication.tl|        (unless (= (string-length (& path)) 0) (return 3))]
 function:stdlib.io/write-file-failure-message	lifetime-ownership	-	-
 function:stdlib.io/write-file-failure-message	untrusted-input	-	-
-function:stdlib.io/write-print-bool	lifetime-ownership	-	-
-function:stdlib.io/write-print-bool	memory-validity	-	-
-function:stdlib.io/write-print-bool	resource-state	-	-
 function:stdlib.io/write-print-char	lifetime-ownership	-	-
 function:stdlib.io/write-print-char	memory-validity	-	-
 function:stdlib.io/write-print-char	resource-state	-	-
@@ -761,6 +759,17 @@ function:stdlib.io/write-print-signed	resource-state	-	-
 function:stdlib.io/write-print-unsigned	lifetime-ownership	-	-
 function:stdlib.io/write-print-unsigned	memory-validity	-	-
 function:stdlib.io/write-print-unsigned	resource-state	-	-
+function:stdlib.io_core/io-linux-futex	abi-callback	-	-
+function:stdlib.io_core/io-linux-futex	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_GATED" "first")) 29]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-child-sees-previous?)) 25]
+function:stdlib.io_core/io-linux-futex	memory-validity	-	-
+function:stdlib.io_core/io-word-lock!	abi-callback	-	-
+function:stdlib.io_core/io-word-lock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+function:stdlib.io_core/io-word-lock!	memory-validity	-	-
+function:stdlib.io_core/io-word-lock!	resource-state	-	-
+function:stdlib.io_core/io-word-unlock!	abi-callback	-	-
+function:stdlib.io_core/io-word-unlock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+function:stdlib.io_core/io-word-unlock!	memory-validity	-	-
+function:stdlib.io_core/io-word-unlock!	resource-state	-	-
 function:stdlib.msvc/auto-result	lifetime-ownership	-	-
 function:stdlib.msvc/auto-result	memory-validity	-	-
 function:stdlib.msvc/auto-result	untrusted-input	-	-

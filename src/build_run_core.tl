@@ -43,6 +43,8 @@
 (import compiler_x64_mir_print as mir_print)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
+(import compiler_builtin_ids as cbi)
+(import compiler_intern as ci)
 (import compiler_load as load)
 (import tli_cli_core as tli_cli)
 (import package_dep_core)
@@ -228,14 +230,10 @@
     (nlf.NativeLinkOrigin.Undeclared)
     ""))
 
-;; The declared inputs as the linker takes them (native_link_lower.link-rows).
-(define (source-tool-link-rows
-  [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolNativeLink)])
-  (:cold) : native_lower.ResultRows
-  (native_lower.link-rows
-    (& inputs.facts)
-    (be_facts.compiler-backend-target-windows? target)))
+;; The inputs `source-tool-check-link-inputs` admits, as the linker takes them.
+(define (source-tool-link-rows [inputs : (& SourceToolNativeLink)])
+  (:cold) : nlf.NativeLinkFacts
+  (native_lower.link-rows (& inputs.facts)))
 
 (define (source-tool-link-inputs-add
   [inputs : SourceToolNativeLink]
@@ -332,68 +330,83 @@
     (set! out.facts.rows facts.rows)
     out))
 
+(define (source-tool-link-span [span : (& ast.AstSourceSpan)])
+  (:cold) : native_types.SourceSpan
+  (native_types.SourceSpan
+    (cast span.start-line : u64)
+    (cast span.start-col : u64)
+    (cast span.end-line : u64)
+    (cast span.end-col : u64)))
+
+;; The file that holds declaration `index`. A package lowers its declarations
+;; under the names its symbols use; their provenance keeps the file.
+(define (source-tool-decl-file [paths : (& ast.AstDeclPathList)] [index : i64])
+  (:cold) : String
+  (let
+    [id : i64 (ast.ast-decl-path-list-provenance-id paths index -1)]
+    [file : String
+      (if (ci.intern-renderable-id? id)
+        (string.copy (& (ci.intern-str id)))
+        "")]
+    (if (load.compiler-load-synthetic-provenance-path? (& file))
+      (ast.ast-decl-path-list-get paths index "")
+      file)))
+
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)])
   (:cold) : SourceToolNativeLink
   (let
     [out : SourceToolNativeLink (source-tool-link-inputs-empty)]
+    [module : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped-ref
         (ast.ast-decl-list-ref-borrowed decls index))
+        [(Module next) (set! module next)]
         [(Extern _ _ _ metadata _)
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
-              (for [item-index
-                (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+              (for [item-index (iterator.range 0 items.len)]
                 (let
-                  [item : ast.AstExternLinkInput
-                    (ast.ast-extern-link-input-list-get
-                      items
-                      item-index
-                      (ast.ast-extern-link-input-fallback))]
-                  [origin : nlf.NativeLinkOrigin
-                    (nlf.NativeLinkOrigin.Extern
-                      (string.copy
-                        (&
-                          (ast.ast-extern-metadata-symbol (& (deref metadata)))))
-                      (string.copy
-                        (& (ast.ast-decl-path-list-get paths index ""))))]
+                  [item (& (array-ref items.slots item-index))]
+                  [path : String (source-tool-decl-file paths index)]
                   (set!
                     out
-                    (match (& item)
-                      [(Lib value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.Library)
-                          value
-                          origin)]
-                      [(Search value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.SearchPath)
-                          value
-                          origin)]
-                      [(Arg value)
-                        (source-tool-link-inputs-add
-                          out
-                          (nlf.NativeLinkKind.RawArg)
-                          value
-                          origin)]))))])]
+                    (source-tool-link-inputs-add
+                      out
+                      (match (& item.kind)
+                        [(Lib) (nlf.NativeLinkKind.Library)]
+                        [(Search) (nlf.NativeLinkKind.SearchPath)]
+                        [(Arg) (nlf.NativeLinkKind.RawArg)])
+                      (&
+                        (match (& item.kind)
+                          [(Search)
+                            (source-tool-link-resolve-search-path
+                              (& (load.compiler-load-dirname (& path)))
+                              (string.copy (& item.text)))]
+                          [_ (string.copy (& item.text))]))
+                      (nlf.NativeLinkOrigin.Extern
+                        ;; Copies: the declarations are freed before the link.
+                        (string.copy
+                          (&
+                            (ast.ast-extern-metadata-symbol
+                              (& (deref metadata)))))
+                        (string.copy (& path))
+                        (string.copy (& (ci.intern-str module)))
+                        (source-tool-link-span (& item.span)))))))])]
         [_ unit]))
     out))
 
-;: Resolve a manifest `search-paths` value against the manifest directory.
-;: Relative paths are joined and normalized so package builds do not depend on
-;: the caller's working directory; absolute paths are left as written.
-(define (build-package-link-resolve-search-path
-  [manifest-dir : (& str)]
-  [value : String])
+;: Resolve a declared search path against `dir`, the directory of the manifest
+;: or source file that declares it. Relative paths are joined and normalized so
+;: builds do not depend on the caller's working directory; absolute paths are
+;: left as written.
+(define (source-tool-link-resolve-search-path [dir : (& str)] [value : String])
   (:cold) : String
   (if (load.compiler-load-absolute-path? value)
     value
     (load.compiler-load-normalize-path
-      (load.compiler-load-join-root-path (string.copy manifest-dir) value))))
+      (load.compiler-load-join-root-path dir value))))
 
 ;; Append every value of one `(link ...)` field; search paths anchor at the
 ;; declaring manifest.
@@ -417,7 +430,7 @@
         [raw : String (fs.string-vector-get vec index "")]
         [value : String
           (if anchored?
-            (build-package-link-resolve-search-path manifest-dir raw)
+            (source-tool-link-resolve-search-path manifest-dir raw)
             raw)]
         (set!
           out
@@ -497,7 +510,7 @@
         [_ false])
       (set!
         resolved.path
-        (build-package-link-resolve-search-path manifest-dir resolved.path)))
+        (source-tool-link-resolve-search-path manifest-dir resolved.path)))
     (set! inputs.windows-manifest resolved)
     (if (load.compiler-pkg-windows-manifest-set? (& inputs.windows-manifest))
       (let
@@ -631,26 +644,28 @@
     (events.report-error (& rendered))))
 
 (defstruct SourceToolObservedLinks
-  (has-decls bool)
+  ;; Lowering may retire the arena it expands the program in.
+  (home arena.Arena)
   (inputs SourceToolNativeLink))
 
-(define (source-tool-observe-loaded-links
+(define (source-tool-observe-links
   [context : i64]
-  [decls : (& decls ast.AstDeclList)]
-  [paths : (& paths ast.AstDeclPathList)])
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
   (:cold) : unit
   (let
     [slot : (MutPtr SourceToolObservedLinks)
       (unsafe
         (int->ptr (cast context : u64) : (MutPtr SourceToolObservedLinks)))]
     (unsafe
-      (set! (deref slot).has-decls true)
-      (set!
-        (deref slot).inputs
-        (source-tool-link-inputs-from-decls decls paths)))))
+      (in-arena
+        (deref slot).home
+        (set!
+          (deref slot).inputs
+          (source-tool-link-inputs-from-decls decls paths))))))
 
-;; Derive the native inputs before lowering can retire the declarations.
-;; Keep the inputs in the caller's scope for CRT selection and the linker.
+;; Lower `source` and add the link rows of its expanded program, which holds
+;; the externs its macros made, to `link-inputs`.
 (define (source-tool-lower-source
   [state : (&mut compiler_driver_core.CompilerDriverState)]
   [source : (& str)]
@@ -672,7 +687,9 @@
           user-cfgs))]
     [observed : (__tl_dyn-array SourceToolObservedLinks)
       (__tl_make-array
-        (SourceToolObservedLinks false (source-tool-link-inputs-empty)))]
+        (SourceToolObservedLinks
+          (arena.current)
+          (source-tool-link-inputs-empty)))]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -683,23 +700,20 @@
         cfgs
         (>= opt-level 1)
         opt-level
-        (compiler_driver_core.CompilerDriverAfterLoadObserver.Inspect
+        (compiler_lower.LowerPostExpand.Inspect
           (unsafe
             (cast (ptr->int (__tl_array-data observed)) : i64))
-          source-tool-observe-loaded-links))]
-    (when
-      (array-ref observed 0).has-decls
-      (let
-        ;; A source compile links equal raw arguments once, wherever they were
-        ;; declared.
-        [inputs : SourceToolNativeLink
-          (source-tool-link-inputs-scoped
-            (&
-              (source-tool-link-inputs-merge-with
-                (& (array-ref observed 0).inputs)
-                link-inputs))
-            "")]
-        (set! (deref link-inputs) inputs)))
+          source-tool-observe-links))]
+    ;; A source compile links equal raw arguments once, wherever they were
+    ;; declared.
+    [inputs : SourceToolNativeLink
+      (source-tool-link-inputs-scoped
+        (&
+          (source-tool-link-inputs-merge-with
+            (& (array-ref observed 0).inputs)
+            link-inputs))
+        "")]
+    (set! (deref link-inputs) inputs)
     lowered))
 
 (define (source-tool-path-separator? [c : char])
@@ -961,8 +975,9 @@
   (source-tool-stderr-write (process.output-stderr output)))
 
 ;; The library a linker reported missing in `line`, or "": GNU ld's
-;; `cannot find -lNAME`, lld's `unable to find library -lNAME`, and link.exe's
-;; LNK1181 `cannot open input file 'NAME.lib'`.
+;; `cannot find -lNAME`, lld's `unable to find library -lNAME`, link.exe's
+;; LNK1181 `cannot open input file 'NAME.lib'`, and lld-link's
+;; `could not open 'NAME.lib'`.
 (define (source-tool-missing-library-in-line [line : (& line str)])
   (:cold) : String
   (let
@@ -979,11 +994,14 @@
         line
         "cannot open input file '"
         0)]
+    [lld-link : i64
+      (backend.compiler-backend-string-find-from line "could not open '" 0)]
     [start : i64
       (cond
         [(>= gnu 0) (+ gnu 14)]
         [(>= lld 0) (+ lld 25)]
         [(>= msvc 0) (+ msvc 24)]
+        [(>= lld-link 0) (+ lld-link 16)]
         [else -1])]
     [end : i64 start]
     (if (< start 0)
@@ -998,7 +1016,7 @@
         (let
           [name : String (string.substring line start (- end start))]
           (if (and
-            (>= msvc 0)
+            (or (>= msvc 0) (>= lld-link 0))
             (< gnu 0)
             (< lld 0)
             (> (string.string-length name) 4)
@@ -1065,7 +1083,7 @@
                     "\nnote: native library `"
                     (& name)
                     "` is required by "
-                    (nlf.native-link-declared-by fact)))
+                    (nlf.native-link-declared-at fact)))
                 (set! named true))))
           (if named
             (let
@@ -1073,7 +1091,10 @@
               (for [dir (& dirs)]
                 (set!
                   searched
-                  (str_cat.str-cat searched " " (source-tool-quote dir))))
+                  (str_cat.str-cat
+                    searched
+                    " "
+                    (source-tool-quote (& (events.redacted-cache-path dir))))))
               (set!
                 out
                 (str_cat.str-cat
@@ -1138,7 +1159,10 @@
               (events.json-quote
                 (&mut out)
                 (& (nlf.native-link-kind-name (& fact.kind))))
-              (events.string-field (&mut out) "value" (& fact.value))
+              (events.string-field
+                (&mut out)
+                "value"
+                (& (nlf.native-link-shown-value fact)))
               (events.string-field
                 (&mut out)
                 "declared_by"
@@ -1507,7 +1531,7 @@
         obj-path
         bin-path
         link-inputs
-        (& (try (source-tool-link-rows (Windows) link-inputs)))
+        (& (source-tool-link-rows link-inputs))
         debug?
         pdb-name)]
     (match (& tools.selection)
@@ -1754,7 +1778,7 @@
         reason
         (str_cat.str-cat
           "native search directory: "
-          (cli_svec.get (& dirs) 0 ""))))
+          (events.redacted-cache-path (& (cli_svec.get (& dirs) 0 ""))))))
     (for [row (& rows.rows)]
       (let
         [value : String (string.copy (& row.value))]
@@ -1808,12 +1832,10 @@
   [inputs : (& SourceToolNativeLink)]) : bool
   (and
     (be_facts.compiler-backend-target-windows? target)
-    (match (source-tool-link-rows target inputs)
-      [(Ok rows)
-        (let
-          [native : SourceToolPeInputs (source-tool-pe-inputs (& rows))]
-          (string.eq (& native.reason) ""))]
-      [(Err _) false])))
+    (let
+      [native : SourceToolPeInputs
+        (source-tool-pe-inputs (& (source-tool-link-rows inputs)))]
+      (string.eq (& native.reason) ""))))
 
 ;; `--link-explain`: the internal link's explanation, or why the host linker
 ;; links instead. A host route overwrites what an abandoned internal link
@@ -1886,7 +1908,7 @@
   (:cold) : SourceToolCommandStatus
   (let
     [why : String
-      (native_lower.link-fault
+      (native_lower.link-problem
         (& inputs.facts)
         (be_facts.compiler-backend-target-windows? target))]
     (if (string.eq (& why) "")
@@ -1951,7 +1973,7 @@
       (match (native_dynamic.link-inputs
         (& sealed)
         debug?
-        (& (try (source-tool-link-rows target inputs)))
+        (& (source-tool-link-rows inputs))
         (&
           (match (native_tools.inherited-value
             (& tools.inherited-env)
@@ -2105,8 +2127,7 @@
         [(Other) unit])
       (let
         [capacity : String ""]
-        [archives : nlf.NativeLinkFacts
-          (try (source-tool-link-rows target (& link-inputs)))]
+        [archives : nlf.NativeLinkFacts (source-tool-link-rows (& link-inputs))]
         (when
           (source-tool-static-elf? target (& link-inputs) (& archives))
           (let
@@ -2180,8 +2201,7 @@
         [manifest-request : pe_manifest.Request
           (try (source-tool-resolve-windows-manifest (& link-inputs)))]
         [native : SourceToolPeInputs
-          (source-tool-pe-inputs
-            (& (try (source-tool-link-rows target (& link-inputs)))))]
+          (source-tool-pe-inputs (& (source-tool-link-rows (& link-inputs))))]
         [reason : String (string.copy (& native.reason))]
         (when
           (string.eq (& reason) "")
@@ -4065,6 +4085,25 @@
         (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
   1)
 
+;; The active dependencies of a package, each at the directory that holds it.
+(defenum ResultSourceToolPackageDeps
+  (:must-use)
+  (Ok load.CompilerPkgDeps)
+  (Err SourceToolDependencyWorkerFailure))
+
+;; What a package command needs of the builder: `fetched-deps` finds the
+;; checkouts the dependency worker fetched, as `build` does. The builder imports
+;; this module, so `main` hands it to each command.
+(defstruct SourceToolPackageBuilder
+  (fetched-deps
+    (->
+      cli_option.CompilerInvocationPaths
+      String
+      load.CompilerPkgManifest
+      package_dep_core.PackageDepContext
+      target_cfg.CompilerTargetCfg
+      ResultSourceToolPackageDeps)))
+
 ;; Whether a package consumer needs its dependency worker: to build active
 ;; dependencies, or, under `--locked`, `--frozen`, or `--update-lock`, to check
 ;; or maintain the lock when the package declares a remote dependency or has a
@@ -4090,57 +4129,69 @@
         (return true))))
   false)
 
-;; Whether a package of the graph has a stdlib root that overrides a bundled
-;; module. The root package is first in `manifests` and fixes the target.
-(define (source-tool-graph-overrides-stdlib?
+;; Build the active dependencies of MANIFEST in the worker, and return them.
+;; Inactive remote ones need no checkout, so they start no second resolution.
+(define (source-tool-build-package-deps!
+  [manifest-path : (& str)]
+  [target : target_cfg.CompilerTargetCfg]
+  [context : package_dep_core.PackageDepContext]
   [options : (& cli_option.CliCompileOptions)]
-  [manifests : (& (__tl_dyn-array load.CompilerPackageManifestInput))])
-  (:cold) : bool
-  (let
-    [target : target_cfg.CompilerTargetCfg
-      (target_cfg.clone-compiler-target-cfg (& options.target))]
-    [roots : cli_svec.Vec (cli_svec.new)]
-    (for [index (iterator.range 0 (array-length manifests))]
-      (match (& (array-ref manifests index).value)
-        [(Rejected _ _ _ _) unit]
-        [(Admitted manifest)
-          (when
-            (= index 0)
-            (set!
-              target
-              (load.compiler-pkg-graph-target (& manifest.settings) options)))
-          (let
-            [merged : cli_svec.Vec
-              (load.compiler-pkg-merge-stdlib-roots
-                (& manifest.settings)
-                (&
-                  (load.compiler-load-dirname
-                    (& (array-ref manifests index).path)))
-                (target_cfg.clone-compiler-target-cfg (& target))
-                (& options.stdlib-roots)
-                (& options.paths))]
-            (for [i (iterator.range 0 (cli_svec.len (& merged)))]
-              (unless
-                (cli_svec.contains? (& roots) (& (array-ref merged.slots i)))
-                (cli_svec.push-ref! (&mut roots) (cli_svec.get (& merged) i "")))))]))
-    (tli_cli.tli-sysroot-stdlib-roots-override-cached?
-      (& roots.slots)
-      (cli_svec.len (& roots))
-      (& options.paths.sysroot.environment-stdlib-root))))
+  [manifest : (& load.CompilerPkgManifest)]
+  [builder : (& SourceToolPackageBuilder)])
+  (:cold) : ResultSourceToolPackageDeps
+  (match (source-tool-build-package-deps-only!
+    manifest-path
+    (target_cfg.clone-compiler-target-cfg (& target))
+    (package_dep_core.clone-package-dep-context (& context))
+    options
+    manifest)
+    [(Err failure) (Err failure)]
+    [(Ok)
+      (let
+        [active : load.CompilerPkgDeps
+          (source-tool-package-deps-view
+            (& manifest.deps)
+            (package_dep_core.clone-package-dep-context (& context))
+            (target_cfg.clone-compiler-target-cfg (& target)))]
+        (if (source-tool-declares-remote? (& active.ordered))
+          (builder.fetched-deps
+            (cli_option.clone-compiler-invocation-paths (& options.paths))
+            (string.copy manifest-path)
+            (load.clone-compiler-pkg-manifest manifest)
+            context
+            target)
+          (Ok active)))]))
 
-;; Enter the session of a package graph and settle its one stdlib route. When a
-;; package overrides a bundled module, the whole graph reads the source stdlib,
-;; as under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy
-;; of a module it was built from, and the loader compares every copy (#12393).
+;; Enter the session of a package graph and settle its one stdlib: the root
+;; manifest, first in MANIFESTS, adds its stdlib roots for every package. When
+;; they override a bundled module, the whole graph reads the source stdlib, as
+;; under `--no-prebuilt-stdlib`: prebuilt code never links with a source copy of
+;; a module it was built from (#12393).
 (define (source-tool-enter-package-session!
   [options : (&mut cli_option.CliCompileOptions)]
   [manifests : (__tl_dyn-array load.CompilerPackageManifestInput)])
   (:cold) : load.CompilerCommandSession
+  (when
+    (> (array-length manifests) 0)
+    (match (& (array-ref manifests 0).value)
+      [(Rejected _ _ _ _) unit]
+      [(Admitted manifest)
+        (set!
+          options.stdlib-roots
+          (load.compiler-pkg-merge-stdlib-roots
+            (& manifest.settings)
+            (& (load.compiler-load-dirname (& (array-ref manifests 0).path)))
+            (load.compiler-pkg-graph-target (& manifest.settings) options)
+            (& options.stdlib-roots)
+            (& options.paths)))]))
   (unless
     options.paths.sysroot.disabled
     (set!
       options.paths.sysroot.disabled
-      (source-tool-graph-overrides-stdlib? options (& manifests))))
+      (tli_cli.tli-sysroot-stdlib-roots-override-cached?
+        (& options.stdlib-roots.slots)
+        (cli_svec.len (& options.stdlib-roots))
+        (& options.paths.sysroot.environment-stdlib-root))))
   (load.compiler-command-session-enter-with-manifests
     (& options.paths)
     manifests))

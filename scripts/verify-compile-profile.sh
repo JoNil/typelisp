@@ -874,10 +874,15 @@ ROWS
 MISMATCH_IDENTITY=0000000000000000000000000000000000000000
 
 run_profile_build() {
+    # The Linux gate stage2-ir-exec runs this CLI with TYPELISP_IR_EXEC set,
+    # which is what switches the IR check on.
+    _pb_ir_exec=
+    [ "$NL_HOST_OS" = windows ] || _pb_ir_exec='--cfg ir-exec'
     build_profile_cli "$COMPILER" profile-enabled-cli src/main.tl "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
         "$BUILD_STDOUT" "$BUILD_STDERR" --stdlib-root stdlib --stdlib-root src \
         --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci \
-        --cfg tlci-native-route-stress --cfg dependency-tlci-verification
+        --cfg tlci-native-route-stress --cfg dependency-tlci-verification \
+        $_pb_ir_exec
 }
 
 run_compiler_lane() {

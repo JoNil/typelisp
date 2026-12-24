@@ -801,7 +801,10 @@
       (array 71 forms.vmovups-z-store 64)
       (array 66 forms.vpaddq-z 64)
       ;; One element, whatever the mask.
-      (array 66 forms.vpbroadcastq-z 8))]
+      (array 66 forms.vpbroadcastq-z 8)
+      ;; An opmask, which has 64 bits at most.
+      (array 64 forms.kmovw-kk 8)
+      (array 64 forms.kmovw-store 8))]
     (test.assert-i64-eq
       (fx.mir-instr-mem-bytes
         (&
@@ -986,6 +989,43 @@
       "call *8(%rbx,%rcx,8) | %rcx %rbx %rsp >")
     (spot-reads (mk mo.mir-op-ret 0 0 0 0 0 0 0 0) "ret | %rsp > %rsp")))
 
+;; What reads a global's cell in place of a loaded value uses its other operand and
+;; nothing for the address.
+(test
+  x64-mir-effects-global-cell-operands
+  (let
+    [fp : i64 mo.mir-op-fp]
+    [add : i64 mo.mir-alu-add]
+    [rip : i64 mo.mir-rip-reg]
+    [sym : i64 0x100000000]
+    (for [ins
+      (array
+        (mk mo.mir-op-alu-rm-sym 8 add 3 0 0 0 0 0)
+        (mk mo.mir-op-imul-rm-sym 8 0 3 0 0 0 0 0)
+        (mk mo.mir-op-load-sym 8 0 3 0 0 0 0 0))]
+      (test.assert-string-eq (spell (fx.mir-instr-uses (& ins))) " %rbx" "uses")
+      (test.assert-string-eq
+        (spell (fx.mir-instr-writes (& ins)))
+        " %rbx"
+        "writes"))
+    (for [ins
+      (array
+        (mk mo.mir-op-alu-mr 8 add 3 rip no-reg 0 0 sym)
+        (mk mo.mir-op-cmp-mr 8 0 3 rip no-reg 0 0 sym))]
+      (test.assert-true (emits? (& ins)) "encodes")
+      (test.assert-string-eq (spell (fx.mir-instr-uses (& ins))) " %rbx" "uses")
+      (test.assert-string-eq (spell (fx.mir-instr-writes (& ins))) "" "writes"))
+    (for [ins
+      (array
+        (mk fp 8 mo.mir-fp-arith 3 rip no-reg 0 5 sym)
+        (mk fp 8 mo.mir-fp-load 3 rip no-reg 0 0 sym))]
+      (test.assert-true (emits? (& ins)) "encodes")
+      (test.assert-string-eq (spell (fx.mir-instr-uses (& ins))) " xmm3" "uses")
+      (test.assert-string-eq
+        (spell (fx.mir-instr-writes (& ins)))
+        " xmm3"
+        "writes"))))
+
 (test
   x64-mir-effects-spot-vector-rows
   (let
@@ -1087,6 +1127,12 @@
       "vmovdqu64 %zmm3, 8(%rsp){%k2} >")
     (spot (vec 64 reg forms.kandw 3 2 1 0 0) "kandw %k1, %k2, %k3 >")
     (spot (vec 64 reg forms.kmovw-gk 3 2 0 0 0) "kmovw %edx, %k3 >")
+    (spot (vec 64 reg forms.kmovw-kk 3 2 0 0 0) "kmovw %k2, %k3 >")
+    (spot (vec 64 mem forms.kmovw-kk 3 4 no-reg 0 8) "kmovw 8(%rsp), %k3 >")
+    (spot (vec 64 mem forms.kmovw-store 3 4 no-reg 0 8) "kmovw %k3, 8(%rsp) >")
+    (spot (vec 64 reg forms.knotb 3 2 0 0 0) "knotb %k2, %k3 >")
+    (spot (vec 64 reg forms.knotw 3 2 0 0 0) "knotw %k2, %k3 >")
+    (spot (vec 32 reg forms.vpxor 3 2 0 0 0) "vpxor %ymm0, %ymm2, %ymm3 > xmm3")
     (spot
       (vec 64 reg forms.vpbroadcastq-z-g 3 2 0 0 0)
       "vpbroadcastq %rdx, %zmm3 > xmm3")))

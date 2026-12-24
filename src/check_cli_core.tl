@@ -997,7 +997,8 @@
 (define (selfhost-check-package
   [manifest-path : String]
   [has-manifest : bool]
-  [cli-options : cli_option.CliCompileOptions])
+  [cli-options : cli_option.CliCompileOptions]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (match (package_source_core.package-source-resolve-manifest
     "check"
@@ -1013,11 +1014,12 @@
           (compiler_load.compiler-package-acquire-local-manifests
             (& source-set.manifest-path)
             (& source-set.manifest)))
-        (selfhost-check-package-sources source-set cli-options))]))
+        (selfhost-check-package-sources source-set cli-options builder))]))
 
 (define (selfhost-check-package-sources
   [source-set : package_source_core.PackageSourceSet]
-  [cli-options : cli_option.CliCompileOptions]) : i64
+  [cli-options : cli_option.CliCompileOptions]
+  [builder : build_run_core.SourceToolPackageBuilder]) : i64
   (let
     [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
     [manifest-dir : String source-set.manifest-dir]
@@ -1050,38 +1052,36 @@
         [(Failed status) (return status)])]
     [options : compiler_load.ResolvedCompilerConfig lint-config.compiler]
     [lint : SelfhostCheckLint (Enabled lint-config.policy run)]
-    ;; The entry and public surface check against normal dependencies; inline
-    ;; tests and doctests add the test-only ones.
-    [normal-deps : compiler_load.CompilerPkgDeps
-      (build_run_core.source-tool-package-deps-view
-        (& manifest.deps)
-        (package_dep_core.PackageDepContext.NormalContext)
-        (target_cfg.clone-compiler-target-cfg (& options.values.target)))]
-    [test-deps : compiler_load.CompilerPkgDeps
-      (build_run_core.source-tool-package-deps-view
-        (& manifest.deps)
-        (package_dep_core.PackageDepContext.TestContext)
-        (target_cfg.clone-compiler-target-cfg (& options.values.target)))]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
         (& options.values))
       (return 1))
-    (match (build_run_core.source-tool-build-package-deps-only!
-      (& source-set.manifest-path)
-      (target_cfg.clone-compiler-target-cfg (& options.values.target))
-      (package_dep_core.PackageDepContext.TestContext)
-      (& cli-options)
-      (& manifest))
-      [(Ok) unit]
-      [(Err failure)
-        (match failure
-          [(ManifestFailure manifest)
-            (build_run_core.source-tool-report-worker-manifest-failure manifest)]
-          [(or (Reported message) (InvocationFailure message))
-            (events.report-error message)])
-        (return 1)])
     (let
+      ;; The entry and public surface check against normal dependencies; inline
+      ;; tests and doctests add the test-only ones.
+      [test-deps : compiler_load.CompilerPkgDeps
+        (match (build_run_core.source-tool-build-package-deps!
+          (& source-set.manifest-path)
+          (target_cfg.clone-compiler-target-cfg (& options.values.target))
+          (package_dep_core.PackageDepContext.TestContext)
+          (& cli-options)
+          (& manifest)
+          (& builder))
+          [(Ok deps) deps]
+          [(Err failure)
+            (match failure
+              [(ManifestFailure manifest)
+                (build_run_core.source-tool-report-worker-manifest-failure
+                  manifest)]
+              [(or (Reported message) (InvocationFailure message))
+                (events.report-error message)])
+            (return 1)])]
+      [normal-deps : compiler_load.CompilerPkgDeps
+        (build_run_core.source-tool-package-deps-view
+          (& test-deps)
+          (package_dep_core.PackageDepContext.NormalContext)
+          (target_cfg.clone-compiler-target-cfg (& options.values.target)))]
       ;; Must-use facts come from the one entry check; the observation covers
       ;; its parse so macro origins match `typelisp lint`. A configured lint
       ;; observes every package source the check reaches, seeded with the
@@ -1197,7 +1197,10 @@
           1)))))
 
 ;; Run the `check` command over arguments starting at `start`.
-(define (selfhost-check-run-from [start : i64] [count : i64])
+(define (selfhost-check-run-from
+  [start : i64]
+  [count : i64]
+  [builder : build_run_core.SourceToolPackageBuilder])
   (:cold) : i64
   (match (selfhost-check-config-from start count)
     [(Ok config)
@@ -1213,7 +1216,7 @@
         [(Package manifest-path has-manifest options)
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& options.paths))
-            (selfhost-check-package manifest-path has-manifest options))])]
+            (selfhost-check-package manifest-path has-manifest options builder))])]
     [(Err message)
       (events.report-error message)
       1]))

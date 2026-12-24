@@ -566,6 +566,38 @@
         "the repeated root comparisons exhaust the semantic scan budget"))))
 
 (test
+  native-link-span-never-ends-before-it-starts
+  (for [case (iterator.range 0 5)]
+    (let
+      [input : n.NativeLinkSemanticInput (support.sample false)]
+      [limits : core.NativeLinkLimits (core.default-limits)]
+      [zero : u64 (cast 0 : u64)]
+      [one : u64 (cast 1 : u64)]
+      [two : u64 (cast 2 : u64)]
+      (set!
+        (array-ref input.manifest.events 0).provenance
+        (n.SourceOrigin
+          "src.main"
+          "foreign"
+          (match case
+            [0 (n.SourceSpan zero zero zero zero)]
+            [1 (n.SourceSpan one two one two)]
+            ;; A later line may end at an earlier column.
+            [2 (n.SourceSpan one two two one)]
+            [3 (n.SourceSpan two one one two)]
+            [_ (n.SourceSpan one two one one)])))
+      (let
+        [validation (core.validate (& input) (& limits))]
+        [refused? : bool false]
+        (for [i (iterator.range 0 validation.count)]
+          (when
+            (string.eq
+              (& (array-ref validation.diagnostics i).field)
+              "provenance.source.span")
+            (set! refused? true)))
+        (test.assert-bool-eq refused? (> case 2) "span order")))))
+
+(test
   native-link-nested-scope-order
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]

@@ -1918,54 +1918,6 @@
             [(Err _) false])))]
     [(Err _) false]))
 
-(define (compiler-backend-pic-source) : String
-  "(define greeting : String \"hi\")
-(define (answer) : i64 42)
-(define callback : (-> i64) answer)
-(define (main) : i64
-  (length greeting))")
-
-(define (compiler-backend-pic-extern-source) : String
-  "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
-(define (main) : i64
-  (foreign-call 1))")
-
-(define (compiler-backend-pic-output-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    (compiler-backend-pic-source)
-    target)
-    [(Ok output)
-      (let
-        [asm : String output.asm]
-        [fixups : String output.fixups]
-        [data-label : String (be_facts.compiler-backend-string-data-label "hi")]
-        (and
-          (be_state.backend-and8
-            (asm-has? asm ".text\n.L_tl_pic_image_base:\n")
-            (>= (backend.compiler-backend-string-count asm "    .quad 0\n") 1)
-            (not (asm-has? asm " - .L_tl_pic_image_base\n"))
-            (not
-              (let
-                [needle (str_cat.str-cat "    .quad " data-label "\n")]
-                (asm-has? asm needle)))
-            (asm-has? fixups "typelisp-pic-fixups v1\n")
-            (asm-has? fixups "data ")
-            (asm-has? fixups data-label)
-            (asm-has? fixups "rodata 8 .L_tl_fn_desc_"))))]
-    [(Err _) false]))
-
-(define (compiler-backend-pic-extern-reject-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    (compiler-backend-pic-extern-source)
-    target)
-    [(Ok _) false]
-    [(Err diag)
-      (let
-        [text (cdiag.compiler-diagnostic-render (deref diag))]
-        (asm-has? text "backend: --pic supports only internal references"))]))
-
 (define (compiler-backend-pic-final-layout-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (let
@@ -1992,20 +1944,6 @@
             ".L_end:\n    .long .L_end - .L_slot\n"))]
       [(Err _) false])))
 
-(define (compiler-backend-pic-static-array-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    "(define table : (Array i64 2) (array 41 42))
-(define (main) : i64 (array-ref table 1))"
-    target)
-    [(Ok output)
-      (and
-        (asm-has?
-          output.asm
-          "_tl_table:\n    .byte 41,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0\n")
-        (asm-lacks? output.fixups "_tl_table"))]
-    [(Err _) false]))
-
 ;; One label's run holds several slots, with other words and bytes between them.
 (define (compiler-backend-pic-shared-label-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -2023,28 +1961,6 @@
           ".L_next:\n    .quad 0\n"))]
     [(Err _) false]))
 
-(define (compiler-backend-pic-string-array-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-pic-for-target
-    "(define names : (Array String 4) (array \"left\" \"\" \"right\" \"left\"))
-(define (main) : i64 (length (array-ref names 0)))"
-    target)
-    [(Ok output)
-      (let
-        [left (be_facts.compiler-backend-string-data-label "left")]
-        [right (be_facts.compiler-backend-string-data-label "right")]
-        [site " _tl_names "]
-        (and
-          (=
-            (backend.compiler-backend-string-count
-              output.fixups
-              " _tl_names .L_tl_str_data_")
-            3)
-          (asm-has? output.fixups (str_cat.str-cat "data 0" site left "\n"))
-          (asm-has? output.fixups (str_cat.str-cat "data 32" site right "\n"))
-          (asm-has? output.fixups (str_cat.str-cat "data 48" site left "\n"))))]
-    [(Err _) false]))
-
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
   [text : (& str)]) : bool
@@ -2058,12 +1974,8 @@
 (define (compiler-backend-pic-ok-for-target?
   [target : be_state.CompilerBackendTarget]) : bool
   (and
-    (compiler-backend-pic-output-ok? target)
-    (compiler-backend-pic-extern-reject-ok? target)
     (compiler-backend-pic-final-layout-ok? target)
-    (compiler-backend-pic-static-array-ok? target)
     (compiler-backend-pic-shared-label-ok? target)
-    (compiler-backend-pic-string-array-ok? target)
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
@@ -14413,6 +14325,81 @@ entry:
             (= (ast.ast-source-span-start-col span) 5))]
         [(No) false]))))
 
+;; A record of two checks under the label `lose__run2`, and how many of them the
+;; emitters find after the first KEEP entries.
+(define (compiler-backend-short-record-count [keep : i64]) : i64
+  (let
+    [name : i64 (ci.intern "lose-record")]
+    [label : i64 (ir.compiler-ir-label "lose__run2")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (for [at (iterator.range 0 keep)]
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-earlier
+          spans
+          (ir.compiler-ir-symbol-typed-id name)
+          label
+          (- at 2)
+          (Some
+            (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 at))))))
+    (match (& spans)
+      [(Spans _ entries _ _)
+        (ir.compiler-source-spans-record entries name label).len])))
+
+;; #12658: both emitters ask this about every bounds check. A record that lost
+;; one of its entries stops the compile, like one that is gone.
+(test
+  backend-refuses-a-bounds-record-that-lost-an-entry
+  (for [found (iterator.range 0 4)]
+    (test.assert-true
+      (=
+        (be_scalar.compiler-backend-bounds-record-whole?
+          (ir.compiler-ir-label "lose__run2")
+          (compiler-backend-short-record-count found))
+        (= found 2))
+      "only the two checks the label counts"))
+  (test.assert-true
+    (be_scalar.compiler-backend-bounds-record-whole?
+      (ir.compiler-ir-label "plain")
+      0)
+    "a check that did not move has no record"))
+
+;; #12658: the backend's renumbering of values keeps every bounds entry and the
+;; record of a widened check as they are.
+(test
+  backend-remap-keeps-the-record-of-a-widened-check
+  (let
+    [name : i64 (ci.intern "remap-record")]
+    [label : i64 (ir.compiler-ir-label "remap__run1")]
+    [spans : ir.CompilerSourceSpans
+      (ir.compiler-source-spans-insert-earlier
+        (ir.compiler-source-spans-insert-instr-entry-located
+          (ir.compiler-source-spans-empty)
+          (Value (ir.compiler-ir-symbol-typed-id name) 0)
+          4
+          (compiler-backend-test-span 10 1))
+        (ir.compiler-ir-symbol-typed-id name)
+        label
+        -3
+        (Some (ir.CompilerSourceLocation 4 (compiler-backend-test-span 11 2))))]
+    [remap : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref remap 0) 17)
+    (match (be_state.compiler-backend-remap-source-spans spans name remap)
+      [(Spans _ entries _ _)
+        (let
+          [record (ir.compiler-source-spans-record (& entries) name label)]
+          (test.assert-i64-eq (array-ref entries.slots 0).id 17 "value")
+          (test.assert-i64-eq record.len 1 "record")
+          (test.assert-i64-eq
+            (cast (array-ref record.slots 0).offset : i64)
+            -3
+            "distance")
+          (test.assert-i64-eq
+            (ast.ast-source-span-start-line
+              (ir.clone-ast-source-span (& (array-ref record.slots 0).span)))
+            11
+            "line"))])))
+
 ;; Debug file numbering is a sparse, state-owned path map.  Disabled debug
 ;; info must stay allocation-free (`No`), while enabled info preserves exact
 ;; source-span lookups and assigns deterministic one-based numbers even for a
@@ -14863,6 +14850,27 @@ entry:
     [(Ok _) true]
     [(Err _) false]))
 
+;; PIC output as `compile --pic` makes it.
+(define (compiler-backend-test-emit-mir-pic
+  [state : be_state.CompilerBackendState]
+  [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [mode : be_state.CompilerBackendMode]
+  [spans : ir.CompilerSourceSpans]) : be_state.ResultCompilerBackendPic
+  (match (backend.compiler-backend-emit-program-mir-object-pic-with-pools-and-crt-and-profile-state-backend-state
+    state
+    (ast.ast-node-pool-context-capture-active)
+    program
+    target
+    mode
+    spans
+    false
+    false
+    (profile_state.compiler-profile-state-new))
+    [(Ok unit-out)
+      (backend.compiler-backend-print-mir-pic state target (& unit-out))]
+    [(Err diag) (Err diag)]))
+
 (define (compiler-backend-explicit-state-pic-result-ok?
   [result : (& result be_state.ResultCompilerBackendPic)]) : bool
   (match result
@@ -15046,55 +15054,39 @@ entry:
     [pic-a1 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-a
-          0
           (ir.clone-compiler-ir-program (& program-a))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          (ir.compiler-source-spans-escape (& spans))))]
     [pic-b1 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-b
-          0
           (ir.clone-compiler-ir-program (& program-b))
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          (ir.compiler-source-spans-escape (& spans))))]
     [pic-a2 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-a
-          0
           program-a
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          (ir.compiler-source-spans-escape (& spans))))]
     [pic-b2 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (compiler-backend-test-emit-mir-pic
           state-b
-          0
           program-b
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
-          spans
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+          spans))]
     [ok : bool
       (and
         (= name-a name-b)
@@ -15211,16 +15203,12 @@ entry:
         (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_pic-result : be_state.ResultCompilerBackendPic
-      (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      (compiler-backend-test-emit-mir-pic
         pic-state
-        0
         program
         (be_state.CompilerBackendTarget.Linux)
         (Avx512)
-        spans
-        false
-        false
-        (profile_state.compiler-profile-state-new))]
+        spans)]
     [linux-policy : be_state.CompilerBackendTargetPolicy
       (be_state.compiler-backend-state-emission-target-policy linux-state)]
     [windows-policy : be_state.CompilerBackendTargetPolicy
@@ -15737,113 +15725,42 @@ entry:
           (asm-lacks? body "    cmpq $5" "    ja ")))]
     [(Err _) false]))
 
-(define (compiler-backend-total-switch-pic-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-    (be_state.compiler-backend-state-new
-      (ci.intern-compat-state-capture-active))
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (compiler-backend-total-switch-test-program)
-    (be_state.CompilerBackendTarget.Linux)
-    (Scalar)
-    (ir.compiler-source-spans-empty)
-    true
-    false
-    (profile_state.compiler-profile-state-new))
-    [(Ok output)
-      (let
-        [asm : String output.asm]
-        [body : String (compiler-backend-asm-function-body asm "main")]
-        (and
-          (asm-has?
-            body
-            "    leaq .Lf0_entry_switch_table(%rip), "
-            "    movslq ("
-            "    addq ")
-          (asm-lacks? body "    cmpq $5" "    ja " "leaq .Lf0_match_total_trap")
-          (asm-has?
-            asm
-            "    .text\n"
-            "    .long .Lf0_zero - .Lf0_entry_switch_table\n")))]
-    [(Err _) false]))
-
 (define (compiler-backend-total-switch-compact-os-asm-ok?) : bool
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [program : ir.CompilerIrProgram
       (compiler-backend-total-switch-test-program)]
-    [state-nonpic : be_state.CompilerBackendState
+    [state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [state-pic : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    (be_state.compiler-backend-state-set-optimize-for-size! state-nonpic true)
-    (be_state.compiler-backend-state-set-optimize-for-size! state-pic true)
-    (let
-      [nonpic-ok : bool
-        (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-          state-nonpic
-          (ast.ast-node-pool-context-capture-active)
-          program
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-empty)
-          true
-          false
-          (profile_state.compiler-profile-state-new))
-          [(Ok asm)
-            (let
-              [body : String (compiler-backend-asm-function-body asm "main")]
-              (and
-                (asm-has?
-                  body
-                  "    movswq .Lf0_entry_switch_table(,%r"
-                  ",2), %r")
-                (asm-has?
-                  body
-                  ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
-                  "    addq "
-                  "    jmp *%r")
-                (=
-                  (backend.compiler-backend-string-count asm "    .word .Lf0_")
-                  6)
-                (asm-has?
-                  asm
-                  "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
-                  "    .word .Lf0_zero - .Lf0_entry_switch_base\n"
-                  "    .word .Lf0_five - .Lf0_entry_switch_base\n")))]
-          [(Err _) false])]
-      [pic-ok : bool
-        (match (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-pic
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (compiler-backend-total-switch-test-program)
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-empty)
-          true
-          false
-          (profile_state.compiler-profile-state-new))
-          [(Ok output)
-            (let
-              [asm : String output.asm]
-              [body : String (compiler-backend-asm-function-body asm "main")]
-              (and
-                (asm-has?
-                  body
-                  "    leaq .Lf0_entry_switch_table(%rip), "
-                  "    movswq ("
-                  ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
-                  "    addq ")
-                (=
-                  (backend.compiler-backend-string-count asm "    .word .Lf0_")
-                  6)
-                (asm-has?
-                  asm
-                  "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
-                  "    .word .Lf0_zero - .Lf0_entry_switch_base\n")))]
-          [(Err _) false])]
-      (and nonpic-ok pic-ok))))
+    (be_state.compiler-backend-state-set-optimize-for-size! state true)
+    (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+      state
+      (ast.ast-node-pool-context-capture-active)
+      program
+      (be_state.CompilerBackendTarget.Linux)
+      (Scalar)
+      (ir.compiler-source-spans-empty)
+      true
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok asm)
+        (let
+          [body : String (compiler-backend-asm-function-body asm "main")]
+          (and
+            (asm-has? body "    movswq .Lf0_entry_switch_table(,%r" ",2), %r")
+            (asm-has?
+              body
+              ".Lf0_entry_switch_base:\n    leaq .Lf0_entry_switch_base(%rip), "
+              "    addq "
+              "    jmp *%r")
+            (= (backend.compiler-backend-string-count asm "    .word .Lf0_") 6)
+            (asm-has?
+              asm
+              "    .section .rodata\n    .balign 2\n.Lf0_entry_switch_table:\n"
+              "    .word .Lf0_zero - .Lf0_entry_switch_base\n"
+              "    .word .Lf0_five - .Lf0_entry_switch_base\n")))]
+      [(Err _) false])))
 
 (test
   backend-total-switch-compact-os
@@ -16413,7 +16330,6 @@ entry:
     (compiler-backend-switch-asm-ok?)
     (compiler-backend-total-switch-asm-ok?)
     (compiler-backend-forwarded-total-switch-asm-ok?)
-    (compiler-backend-total-switch-pic-asm-ok?)
     (compiler-backend-total-switch-object-image-ok?)
     (compiler-backend-spoofed-total-switch-stays-checked?)
     (compiler-backend-total-switch-lowered-opt2-asm-ok?)
@@ -26997,6 +26913,45 @@ entry:
         (compiler-backend-remat-narrow-load-asm (Remat (I64 -1)) (U8))
         "    movl $255, %r8d\n"))))
 
+;; A float whose uses read its global's cell: a load reads the cell, an operand is
+;; the cell, and a store of the value it already holds writes nothing.
+(define (compiler-backend-remat-float-cell-ok?) : bool
+  (let
+    [home : regalloc.CompilerRegLocation
+      (RematLoad (ci.intern "tls_current_arena"))]
+    [homes : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignments-prepend
+        (& (regalloc.CompilerRegAssignment 0 home))
+        (regalloc.compiler-reg-assignment-table-empty))]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (and
+      (string.eq
+        (be_operand.compiler-backend-emit-float-var-transfer
+          true
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        "    movsd _tl_tls_current_arena(%rip), %xmm2\n")
+      (string.eq
+        (be_scalar.compiler-backend-float-memory-operand
+          homes
+          (& (Var 0))
+          (& (F32))
+          state)
+        "_tl_tls_current_arena(%rip)")
+      (string.eq
+        (be_operand.compiler-backend-emit-store-float-var
+          homes
+          0
+          "%xmm2"
+          (& (F64))
+          state)
+        ""))))
+
 (define (compiler-backend-spill-int-to-float-cast-asm [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-cast
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -34593,26 +34548,51 @@ entry:
             (asm-has? asm needle))))]
     [(Err _) false]))
 
+(define (compiler-backend-test-function-mode
+  [mode : be_state.CompilerBackendMode]
+  [body : (& str)]) : be_state.CompilerBackendMode
+  (match (irt.program
+    (str_cat.str-cat
+      "typelisp-ir v1
+function @f(p=%0:(Ptr i64), n=%1:i64) -> unit vars 4 {
+entry:
+"
+      body
+      "  return
+}"))
+    [(Program _ functions _ _)
+      (match (& (array-ref functions.slots 0))
+        [(Function _ _ _ _ blocks abi _)
+          (be_simd.compiler-backend-function-mode mode abi blocks)])]))
+
+;; Sized lanes tell a function's mode in any build. Masks keep the build's mode if
+;; it holds their lanes.
 (define (compiler-backend-dispatch-variant-mode-ok?) : bool
-  (and
-    (be_state.backend-and4
-      (compiler-backend-test-mode-avx2?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Scalar)
-          "__tl_dispatch_variant_avx2_dot__dot-avx2"))
-      (compiler-backend-test-mode-avx512?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Scalar)
-          "__tl_dispatch_variant_avx512_dot__dot-avx512"))
-      (compiler-backend-test-mode-scalar?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Scalar)
-          "__tl_dispatch_variant_scalar_dot__dot-scalar"))
-      (compiler-backend-test-mode-avx2?
-        (be_simd.compiler-backend-effective-mode-for-function-name
-          (Avx2)
-          "ordinary")))
-    (compiler-backend-defdispatch-thunk-ok?)))
+  (let
+    [ymm "  %2 = splat %1 lanes 4 : i64\n"]
+    [zmm "  %2 = tail_mask 0, %1 lanes 16\n  %3 = splat 1 lanes 16 : i32\n"]
+    [mask16 "  %2 = tail_mask 0, %1 lanes 16\n"]
+    [mask32 "  %2 = tail_mask 0, %1 lanes 32\n"]
+    (and
+      (be_state.backend-and4
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Scalar) ymm))
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Avx512) ymm))
+        (compiler-backend-test-mode-avx512?
+          (compiler-backend-test-function-mode (Sse2) zmm))
+        (compiler-backend-test-mode-scalar?
+          (compiler-backend-test-function-mode (Scalar) "")))
+      (be_state.backend-and4
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Avx2) mask16))
+        (compiler-backend-test-mode-avx512?
+          (compiler-backend-test-function-mode (Avx512) mask32))
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Sse2) mask32))
+        (compiler-backend-test-mode-avx2?
+          (compiler-backend-test-function-mode (Scalar) mask32)))
+      (compiler-backend-defdispatch-thunk-ok?))))
 
 (define (compiler-backend-signature-i64-to-i64?
   [sig : be_state.CompilerBackendMaybeSignature]) : bool
@@ -40056,6 +40036,7 @@ entry:
         (compiler-backend-direct-int-to-float-cast-home-ok?)
         (compiler-backend-narrow-int-to-float-cast-home-ok?)
         (compiler-backend-remat-narrow-load-ok?)
+        (compiler-backend-remat-float-cell-ok?)
         (compiler-backend-spill-int-to-float-cast-home-ok?)
         (compiler-backend-spill-u64-to-float-cast-home-ok?)
         (compiler-backend-direct-float-to-int-cast-home-ok?)
@@ -48813,7 +48794,10 @@ entry:
             "expected multi-use AddrOf IR emission to succeed")])))
   ;; Regression: multi-use spilled AddrOf of a 4-word vector where
   ;; frame-slots >= vars must rematerialize cleanly via regalloc's explicit
-  ;; remat set without colliding with vector sub-slots.
+  ;; remat set without colliding with vector sub-slots. A function with a vector
+  ;; takes the SIMD register plan, so values live across calls take the
+  ;; registers here and leave the address none; two of them spill beside the
+  ;; vector.
   (for [abi (iterator.range 0 2)]
     (let
       [ir-fn : ir.CompilerIrFunction
@@ -48821,15 +48805,48 @@ entry:
           (ci.intern "stdlib_crypto_v")
           (ir.compiler-ir-param-seq-empty)
           (ast.AstType.I64)
-          4
+          37
           (irt.blocks
             "entry:
              %0 = vector_load 0, 0 lanes 4 : i64
              %1 = addr_of %0
              store_ptr %1, 10 : i64
-             %2 = load %1 : i64
-             %3 = load %1 : i64
-             return %2")
+             %2 = call main() : i64
+             %3 = call main() : i64
+             %4 = call main() : i64
+             %5 = call main() : i64
+             %6 = call main() : i64
+             %7 = call main() : i64
+             %8 = load %1 : i64
+             %9 = call main() : i64
+             %10 = load %1 : i64
+             %11 = add %8, %10 : i64
+             %12 = add %11, %9 : i64
+             %13 = add %12, %2 : i64
+             %14 = add %13, %3 : i64
+             %15 = add %14, %4 : i64
+             %16 = add %15, %5 : i64
+             %17 = add %16, %6 : i64
+             %18 = add %17, %7 : i64
+             %19 = add %18, %2 : i64
+             %20 = add %19, %3 : i64
+             %21 = add %20, %4 : i64
+             %22 = add %21, %5 : i64
+             %23 = add %22, %6 : i64
+             %24 = add %23, %7 : i64
+             %25 = add %24, %2 : i64
+             %26 = add %25, %3 : i64
+             %27 = add %26, %4 : i64
+             %28 = add %27, %5 : i64
+             %29 = add %28, %6 : i64
+             %30 = add %29, %7 : i64
+             %31 = add %30, %2 : i64
+             %32 = add %31, %3 : i64
+             %33 = add %32, %4 : i64
+             %34 = add %33, %5 : i64
+             %35 = add %34, %6 : i64
+             %36 = add %35, %7 : i64
+             return %36")
           ir.CompilerIrFunctionAbi.Ordinary
           false)]
       [main-fn : ir.CompilerIrFunction
@@ -48871,31 +48888,62 @@ entry:
           (let
             [body : String
               (compiler-backend-asm-function-body asm "_tl_stdlib_crypto_v")]
-            (test.assert-true
+            [slot : i64
               (if (= abi 0)
-                (and
-                  (asm-has? body "    vmovdqu %ymm14, -48(%rsp)\n")
-                  (asm-has? body "    leaq -48(%rsp), %r10\n")
-                  (asm-lacks? body "    movq %r8, -48(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, -40(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, -32(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, -24(%rsp)\n"))
-                ;; Win64: the %ymm14 spill scratch is callee-saved, so the
-                ;; SIMD function saves %xmm14/%xmm15 at the bottom of its
-                ;; frame (#11451) and the vector slot sits above them.
-                (and
+                16
+                208)]
+            [at
+              (lambda ([word : i64]) : String
+                (string.int->string (+ slot (* 8 word))))]
+            (test.assert-true
+              (and
+                (asm-has?
+                  body
+                  (str_cat.str-cat "    vmovdqu %ymm14, " (at 0) "(%rsp)\n")
+                  ;; The first word past the vector holds a spilled value.
+                  (str_cat.str-cat ", " (at 4) "(%rsp)\n"))
+                (=
+                  (backend.compiler-backend-string-count
+                    body
+                    (str_cat.str-cat "    leaq " (at 0) "(%rsp), %r10\n"))
+                  3)
+                (all? [word (iterator.range 0 4)]
+                  (all? [reg
+                    (array
+                      "ax"
+                      "bx"
+                      "cx"
+                      "dx"
+                      "si"
+                      "di"
+                      "bp"
+                      "8"
+                      "9"
+                      "10"
+                      "11"
+                      "12"
+                      "13"
+                      "14"
+                      "15")]
+                    (asm-lacks?
+                      body
+                      (str_cat.str-cat
+                        "    movq %r"
+                        reg
+                        ", "
+                        (at word)
+                        "(%rsp)\n"))))
+                ;; Win64: the %ymm14 spill scratch is callee-saved, so the SIMD
+                ;; function saves %xmm14/%xmm15 at the bottom of its frame
+                ;; (#11451), below the vector.
+                (or
+                  (= abi 0)
                   (asm-has?
                     body
-                    "    movdqu %xmm14, -240(%rbp)\n"
-                    "    movdqu %xmm15, -256(%rbp)\n"
+                    "    movdqu %xmm14, 16(%rsp)\n"
+                    "    movdqu %xmm15, 0(%rsp)\n"
                     "    movdqu 0(%rsp), %xmm15\n"
-                    "    movdqu 16(%rsp), %xmm14\n")
-                  (asm-has? body "    vmovdqu %ymm14, 208(%rsp)\n")
-                  (asm-has? body "    leaq 208(%rsp), %r10\n")
-                  (asm-lacks? body "    movq %r8, 208(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 216(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 224(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 232(%rsp)\n")))
+                    "    movdqu 16(%rsp), %xmm14\n")))
               "spilled AddrOf alongside 4-word vector rematerializes leaq without clobbering vector sub-slots"))]
         [(Err _)
           (test.assert-true

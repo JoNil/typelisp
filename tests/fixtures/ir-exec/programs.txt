@@ -1,0 +1,54 @@
+# Programs scripts/verify-ir-exec.sh compiles, one path per line.
+#
+# The issue_*.tl programs were miscompiled by the pass their issue names. The fault
+# in 12432, 12434 and 12438 was in bce_version, which is gone; counted_version now
+# rewrites those loops. The others were picked from the integration tests and
+# benchmarks for many different functions and passes per second of checking.
+# nonneg_global_load.tl raised a false alarm: a pass used a fact it had not reported.
+# Each was clean in nine orders of this list: the inputs depend on what the process
+# compiled before. Most programs left out repeat stdlib code already covered.
+tests/fixtures/ir-exec/issue_11745.tl
+tests/fixtures/ir-exec/issue_12288.tl
+tests/fixtures/ir-exec/issue_12296.tl
+tests/fixtures/ir-exec/issue_12296_taint.tl
+tests/fixtures/ir-exec/issue_12428.tl
+tests/fixtures/ir-exec/issue_12430.tl
+tests/fixtures/ir-exec/issue_12431.tl
+tests/fixtures/ir-exec/issue_12432.tl
+tests/fixtures/ir-exec/issue_12434.tl
+tests/fixtures/ir-exec/issue_12438.tl
+tests/fixtures/ir-exec/issue_12446.tl
+tests/fixtures/ir-exec/issue_12618.tl
+tests/fixtures/ir-exec/issue_12618_call.tl
+tests/fixtures/ir-exec/issue_12622.tl
+tests/fixtures/ir-exec/nonneg_global_load.tl
+benchmarks/hashmap_get/bench.tl
+benchmarks/ray_bvh_trace/bench.tl
+tests/integration/alu_mem_operand_tie.tl
+tests/integration/arena_early_exits.tl
+tests/integration/arg_global_len_eq_pair.tl
+tests/integration/c147_soa_foreach.tl
+tests/integration/c147_soa_particles.tl
+tests/integration/c86_icf.tl
+tests/integration/counter_sink_loops.tl
+tests/integration/extern_data_structs.tl
+tests/integration/generated_option_result_families.tl
+tests/integration/gep_load_cmp_spilled_stage.tl
+tests/integration/hidden_owner_storage.tl
+tests/integration/inline_dynarray_nested_disjoint.tl
+tests/integration/inline_dynarray_zii.tl
+tests/integration/loop_promote_multi_exit.tl
+tests/integration/moved_owner_generated.tl
+tests/integration/opt_narrow_cast_ops.tl
+tests/integration/or_pattern_dispatch.tl
+tests/integration/owned_array_cleanup_drain_break.tl
+tests/integration/regalloc_coalesce_class_return_value.tl
+tests/integration/region_float_arith.tl
+tests/integration/scavenge_phi_edge_liveness.tl
+tests/integration/short_trip_copy.tl
+tests/integration/slice_match_pattern.tl
+tests/integration/spmd_shuffle_simd.tl
+tests/integration/stdlib_math_trig.tl
+tests/integration/sync_mutex_forged_lock_abort.tl
+tests/integration/tail_param_phi_swap.tl
+tests/integration/wide_power_multiply.tl

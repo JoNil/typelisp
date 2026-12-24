@@ -10430,10 +10430,11 @@
                 [(Ok value _)
                   (ast.ast-extern-link-input-list-push
                     links
-                    (cond
-                      [lib? (ast.AstExternLinkInput.Lib value)]
-                      [search? (ast.AstExternLinkInput.Search value)]
-                      [else (ast.AstExternLinkInput.Arg value)]))
+                    (ast.AstExternLinkInput
+                      (cond [lib? (Lib)] [search? (Search)] [else (Arg)])
+                      value
+                      (ast-source-span-from-source-span
+                        (reader.spanned-sexpr-span head))))
                   (Ok state)]
                 [(Err message) (Err message)]))]
           [(compiler-parse-metadata-key? dispatch key)

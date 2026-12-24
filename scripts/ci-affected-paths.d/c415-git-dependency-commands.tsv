@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c415-git-dependency-commands.cases	stage2-c415-git-dependency-commands	@corpus	Package commands with a git dependency cases.

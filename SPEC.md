@@ -136,7 +136,7 @@ this table.
 | Integer shift counts | Deterministic runtime trap | `shl`/`shr` trap when the count is negative or not less than the left operand's bit width. See section 5.4. |
 | Scalar numeric casts | Defined result | Integer/integer, integer/`char`, `f64` ↔ `f32`, and integer/`char` ↔ float casts use defined truncation, sign/zero-extension, and round-to-nearest/truncate-toward-zero rules. See section 3.8. |
 | Non-numeric casts | Static reject | Casts touching non-numeric types are rejected before lowering. See section 3.8. |
-| Array, string, slice, and generated collection bounds | Deterministic runtime trap | Out-of-bounds indexing, invalid slice ranges, invalid buffer lengths, and allocation byte-count overflow trap through the bounds-check abort path. SPMD inactive tail lanes perform no bounds checks or memory accesses. See sections 5.15 and 6.1. |
+| Array, string, slice, and generated collection bounds | Deterministic runtime trap | Out-of-bounds indexing, invalid slice ranges, invalid buffer lengths, and allocation byte-count overflow trap through the bounds-check abort path. A bounds abort names the first failing access in program order, at every optimization level. SPMD inactive tail lanes perform no bounds checks or memory accesses. See sections 5.15 and 6.1. |
 | Initialized-before-use and no use-after-move | Static reject | Safe code cannot read an uninitialized place or a place whose move-only value has been moved. Move-only aggregate semantics are specified in section 4.7.2. |
 | Borrow/reference validity and arena escape | Static reject | References and region-tagged values cannot outlive their lifetime/arena, be returned or stored into a longer-lived slot, or be captured by an escaping closure. Non-lexical last-use shortening applies to straight-line sequences, path-sensitive `if`/`match` joins, and bounded scalar-loop exit/backedge summaries. See sections 3.9, 3.10, 4.7.2, 5.16, and 7.3. |
 | Mutation through shared references | Static reject | Safe code cannot write through an immutable/shared reference; mutable-reference writes require exclusive access. Aggregate-handle mutation is governed by the move and aliasing rules in sections 4.7.2 and 7.6. |
@@ -984,7 +984,7 @@ module's name followed by `.` (its dotted descendants, such as `db.pool` for a
 type defined in `db`), whose source has the same **provider** as the type's.
 The provider is where a source file lies, never the module it declares: the
 stdlib, for the embedded stdlib, a directory named by `--stdlib-root` or by
-a package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
+the root package's `(stdlib-root ...)`, and a prebuilt stdlib `.tli`, but not for
 a `stdlib/` directory that is only found beside the program, unless the file is
 the embedded one; else the package of the nearest `typelisp.pkg` at or above the file
 (the root package or the dependency that holds it, loaded from source or from
@@ -1265,8 +1265,14 @@ place without moving it; for an rvalue it first evaluates the expression once
 into a hidden owner whose lifetime encloses the shared-reference binding.
 `expr-begin-unit`, `expr-not`, and `expr-while` provide the remaining generic
 statement-loop composition used by source macros. `syntax-name-fresh` gives
-computed text a reusable fresh syntax identity: builders that bind or refer to
-that returned value preserve the identity even if caller source uses the same
+computed text a fresh syntax identity, scoped to one macro expansion like a
+template symbol (section 3.7.2): the same text gives the same name throughout
+that expansion, also in helper macros its transformer runs. A local bound to it
+is never visible to caller source, a template symbol or another expansion with
+the same spelling. A macro call in the output is its own expansion; pass the
+name to it as an operand. Only locals are renamed per expansion. A generated
+declaration, and a name that its own expansion leaves unbound, can be shared
+with other fresh names of the same text, but never mean a source name of that
 spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
@@ -3987,8 +3993,13 @@ Metadata appears outside the function head after the return type:
   The name is a plain library name without a path separator (`/`, and `\` for
   a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
-  `build`/`run`.
-- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
+  `build`/`run`. A relative directory starts at the directory of the file that
+  declares the `extern`, never at the working directory, also when a dependency
+  declares it. An `extern` that a macro makes belongs to the module it expands
+  into, so it starts at that module's file. In a fetched package the resulting
+  directory follows the rule for its manifest's `search-paths` (§4.6).
+- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`. It is
+  passed as written, also when it is a path.
 
 For bare-name external data declarations, metadata appears before the `:`:
 
@@ -4000,9 +4011,17 @@ For bare-name external data declarations, metadata appears before the `:`:
 
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
 Source `build`/`run` collects extern-owned link inputs from the source and its
-imports, then merges explicit CLI `--link-lib`, `--link-search`, and
+imports after macro expansion, so an `extern` that a macro makes links as if
+written there, then merges explicit CLI `--link-lib`, `--link-search`, and
 `--link-arg` inputs after metadata inputs. They link in that order, as written;
 §4.6 states the order and which repeated values link once.
+
+When a package build has a fetched package, even an unused or test-only one, an
+`extern` that a macro makes outside the fetched packages may only have
+`:link-lib` rows, with the plain names a fetched package may use. Code of a
+fetched package can take part in any expansion, so the rule also refuses other
+rows that the package's own macros make. Write such an `extern` by hand, or put
+it in a local library package.
 
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic
@@ -4055,9 +4074,11 @@ callee's contract.
 For function-head varargs declarations, the backend emits the extra platform
 call setup needed by the C ABI: SysV x86_64 sets `%al` to the vector-register
 argument count, and Windows x64 duplicates variadic floating-point register
-arguments into the corresponding integer argument registers. An 8- or 16-bit
-integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
-code reads back as `int`.
+arguments into the corresponding integer argument registers. Both tail forms
+promote as C does. An `f32` in the tail is passed as an `f64`, which C code reads
+back as `double`; a fixed `f32` parameter before the tail stays a single. An 8-
+or 16-bit integer, `bool` or `char` is promoted to a 32-bit integer, which C code
+reads back as `int`.
 
 When C hosts TypeLisp code, a library with a function that has
 `:export-symbol` or `:c-export` brings a constructor. It runs each of the
@@ -4269,12 +4290,15 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears.
+appears. A program that uses files of two packages with one module identity is
+rejected, whatever the import order. An import whose alias is never used does
+not count.
 
 Identity resolution maps a dotted identity to a source file:
 
 - Identities under `stdlib.` resolve through the configured stdlib roots.
-  Explicit `--stdlib-root <dir>` entries are searched first, then the optional
+  Explicit `--stdlib-root <dir>` entries are searched first, then in a package
+  build the root package's `(stdlib-root ...)` entries (§4.6), then the optional
   `TYPELISP_STDLIB_ROOT` environment root, then the compiler's embedded stdlib.
   A module reachable from the importing module's own source tree takes
   precedence over configured stdlib roots and embedded modules. Stdlib roots
@@ -9690,7 +9714,9 @@ while allocating operations return owned `String`.
 `replace!`, the imported
 `string-ref`, and `substring` / `string-slice` / `substring-view` perform
 runtime bounds checks. An out-of-bounds access calls the `tl_oob_abort`
-runtime trap, which writes to stderr and exits with code 134. Slice views also
+runtime trap, which writes to stderr and exits with code 134. A bounds abort
+names the first failing access in program order, at every optimization level:
+its index, length, file, line and column are that access's. Slice views also
 reject a negative `start` or `len`, `start` greater than the source length, and
 `len` greater than the remaining range; the checks are ordered to avoid signed
 overflow. Slice splits reject a negative midpoint or one past the input length,
@@ -9889,8 +9915,8 @@ transparent: they forward the same Debug mode and options and never print a
 checked-reference address. A raw-pointer referent is converted but never
 dereferenced. Retained Arguments replay their stored plan byte-for-byte under
 ordinary, alternate, lower-hex, or upper-hex Debug. Outer Debug options never
-rewrite or enter that plan, and writer/stdout/stderr replay remains direct
-without a final combined String.
+rewrite or enter that plan, and writer replay remains direct without a final
+combined String.
 
 A nominal struct or enum can provide Debug in its canonical owner module with
 `debug` or `debug-<NominalName>`. The hook has signature
@@ -10063,8 +10089,16 @@ borrow of that tuple and returns the updated Formatter state to the caller's
 exclusive reference. The raw formatter-cell and scalar renderer helpers are
 unsafe, as are the raw range helpers behind Debug quoting and padding
 (`format-debug-*`, `format-write-fill!`, `format-copy-rendered-range!`).
-Stdout and stderr
-use the same bounded callback contract without a writer cell. Direct sinks and
+`io.print`, `io.println`, `io.eprint` and `io.eprintln` render their whole
+output, newline included, before they write it with one host write call, which
+repeats only after a partial write or an interruption by a signal. A
+process-wide lock per stream, held around the writes, keeps the output of one
+call together between threads. Output to stdout never waits for stderr, or the
+reverse. `stdout-write`, `stderr-write`, `print-error` and `BufWriter` take no
+lock, so their bytes can land inside a line. No lock is held while hooks run, so
+what a hook prints comes out before the output of the call that runs it. No output stays buffered between
+calls. If a hook replaces the Formatter callback, the output rendered so far is
+written first and later pieces go to the new callback. Direct sinks and
 retained Arguments construction do not allocate the final combined String,
 although Arguments aggregate storage, scalar conversion, option rendering,
 TextBuf's
@@ -10403,12 +10437,35 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
   unterminated last line therefore has `eof` false, unlike the one from
   `stdin-read-line`. A line may exceed the buffer. After a read error, every
   later `read-line` and every later `read-bytes` with a positive count return
-  that first error. On Linux a read that a signal interrupts is issued again.
+  that first error. On Linux a read or write that a signal interrupts is issued
+  again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host
 operation's `GetLastError` before cleanup. Common errors use the stdlib
 status mapping, and synchronous reads still treat a broken pipe as EOF.
+
+**Standard input.** `stdin-read-line`, `stdin-read-bytes`, their
+`read-stdin-line` / `read-stdin-bytes` forms and `stdin-at-eof?` share one
+process-wide, locked buffer:
+
+- Each call is atomic with respect to other threads: no line or byte range is
+  split between readers. A thread waits while another is blocked in a read.
+- A refill is one host read and takes whatever is available. A complete line is
+  returned as soon as it has arrived. `stdin-read-bytes` waits for all `count`
+  bytes or the end of input.
+- `stdin-at-eof?` is true exactly when no byte is left, so it is already true
+  after the last line, terminated or not. With nothing buffered it reads ahead
+  and can block; an interactive program prints its prompt first.
+- `stdin-read-eof?` never blocks. It reports whether that read ran into the end
+  of input: true for an unterminated last line, a short byte read or a read at
+  the end, and false for a line that had its newline. A zero-length read reports
+  whether the end has been seen.
+- End of input is permanent for the process, also on a terminal or a file that
+  grows later. A host read error panics; an interrupted read is retried.
+- Reading ahead takes bytes from the descriptor before the program asks for
+  them. A child process that inherits stdin, or code that reads descriptor 0
+  directly, misses the bytes already buffered. Pass such input on explicitly.
 
 ### 6.5 Task threading and structural thread safety
 
@@ -11958,6 +12015,12 @@ emits ordinary library assembly with no program entry point (the form for a
 module without `main`), and `--batch <file>` reads `input|output` pairs and
 compiles them in one compiler process; with a batch, `--no-entry` applies to
 every entry.
+
+A `--pic` image keeps every function that the compiled file itself declares,
+used or not, every function with `:export-symbol` or `:c-export`, and what
+those and the kept globals reach. It drops an imported function that none of
+them uses. A kept function that needs an external symbol is an error, which
+names the symbol.
 
 With `--windows-coff-plan <result-plan>` and
 `--target windows-x86_64`, batch input rows use

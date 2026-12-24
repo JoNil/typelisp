@@ -196,7 +196,8 @@
     item.id
     item.path-id
     (compiler_ast_types.clone-ast-source-span (& item.span))
-    item.kind))
+    item.kind
+    item.offset))
 
 (define (clone-compiler-source-spans
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : compiler_ir_types.CompilerSourceSpans
@@ -4880,18 +4881,6 @@
         dest-committed?
         frontend-released?))))
 
-;; Optional caller hook invoked in the caller's arena right after loading
-;; succeeds and before lowering can retire the parsed declarations.
-(defenum CompilerDriverAfterLoadObserver
-  (None)
-  (Inspect
-    i64
-    (->
-      i64
-      (& decls compiler_ast_types.AstDeclList)
-      (& paths compiler_ast_types.AstDeclPathList)
-      unit)))
-
 ;; Lower a loaded program while borrowing the enclosing job's load session and
 ;; prefix cache on every route.
 (define (compiler-driver-lower-loaded-program
@@ -4905,7 +4894,8 @@
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
   [pools : compiler_ast_types.AstNodePoolContext]
-  [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
+  [source-names : ci.InternSourceNameSessionHandle]
+  [post-expand : compiler_lower.LowerPostExpand]) : compiler_lower.ResultCompilerLower
   (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
     (compiler-driver-state-owned-lower-state state)
     (&mut state.load-session)
@@ -4922,7 +4912,8 @@
     pools
     source-names
     (compiler-driver-state-owned-interns state)
-    (compiler-driver-state-owned-builtins state)))
+    (compiler-driver-state-owned-builtins state)
+    post-expand))
 
 ;; Both file routes hand off the same loaded declarations. The caller chooses
 ;; the source-name owner and whether the frontend arena can retire during lower.
@@ -4937,7 +4928,8 @@
   [paths : compiler_ast_types.AstDeclPathList]
   [modules : (& compiler_ast_types.AstDeclModuleList)]
   [pools : compiler_ast_types.AstNodePoolContext]
-  [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
+  [source-names : ci.InternSourceNameSessionHandle]
+  [post-expand : compiler_lower.LowerPostExpand]) : compiler_lower.ResultCompilerLower
   (let
     [cache-scope : String
       (compiler_load.compiler-load-prelude-cache-key
@@ -4955,7 +4947,8 @@
       cfgs
       cache-scope
       pools
-      source-names)))
+      source-names
+      post-expand)))
 
 (define (compiler-driver-load-and-lower-escaping-with-state-and-retirement
   [state : (&mut CompilerDriverState)]
@@ -4966,7 +4959,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [retire-after-lower? : bool]
   [opt-level : i64]
-  [after-load : CompilerDriverAfterLoadObserver]) : ResultCompilerDriverLowered
+  [post-expand : compiler_lower.LowerPostExpand]) : ResultCompilerDriverLowered
   (let
     [_configure-input : unit
       (compiler-driver-lower-state-configure-input!
@@ -5072,16 +5065,6 @@
           loaded)
           [(Ok decls paths modules _)
             (begin
-              (match after-load
-                [(None) unit]
-                [(Inspect context inspect)
-                  (if route-source-allocations?
-                    (in-arena
-                      (unsafe
-                        (arena.from-raw-handle
-                          compiler-driver-pending-frontend-return-arena))
-                      (inspect context (& decls) (& paths)))
-                    (inspect context (& decls) (& paths)))])
               (cfg
                 compile-profile
                 (compiler-driver-profile-emit-load-lifetime!
@@ -5175,7 +5158,8 @@
                       paths
                       (& modules)
                       pools
-                      source-names))]
+                      source-names
+                      post-expand))]
                 [checked : CompilerDriverCheckedLowerResult
                   (compiler-driver-state-finish-checked-lower!
                     state
@@ -5453,7 +5437,8 @@
                   paths
                   (& modules)
                   pools
-                  source-names))]
+                  source-names
+                  compiler_lower.LowerPostExpand.Keep))]
             [checked : CompilerDriverCheckedLowerResult
               (compiler-driver-state-finish-checked-lower!
                 state
@@ -5572,7 +5557,7 @@
         target-cfgs
         (>= opt-level 1)
         opt-level
-        CompilerDriverAfterLoadObserver.None)]
+        compiler_lower.LowerPostExpand.Keep)]
     ;; No builtin reinstall here: this state's parse already derived the
     ;; installed table, and nothing between parse and emission invalidates
     ;; it. Builtin id values are spelling-derived and identical across
@@ -5876,7 +5861,8 @@
   [paths : compiler_ast_types.AstDeclPathList]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
-  [source-root : String]) : ResultCompilerDriverLowered
+  [source-root : String]
+  [post-expand : compiler_lower.LowerPostExpand]) : ResultCompilerDriverLowered
   (let
     [_configure-input : unit
       (compiler-driver-lower-state-configure-input!
@@ -5932,7 +5918,8 @@
         cfgs
         (compiler_typecheck_core.tc-prefix-default-cache-scope)
         pools
-        source-names)]
+        source-names
+        post-expand)]
     [checked : CompilerDriverCheckedLowerResult
       (compiler-driver-state-finish-checked-lower!
         (& scope.state)

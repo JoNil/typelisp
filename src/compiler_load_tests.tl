@@ -4861,6 +4861,7 @@
           -1
           -1
           -1
+          -1
           (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
@@ -4904,6 +4905,7 @@
               0
               0
               (__tl_make-array i64 0)
+              -1
               -1
               -1
               -1
@@ -4982,6 +4984,7 @@
           0
           0
           (__tl_make-array i64 0)
+          -1
           -1
           -1
           -1
@@ -8213,7 +8216,6 @@
         raw-id
         "stdlib/comptime.tl"
         (& embedded-path))]
-    [deps : load.CompilerPkgDeps (load.compiler-pkg-deps-empty)]
     (match stamped
       [(Ok out-decls out-paths _ out-seen)
         (let
@@ -8225,21 +8227,17 @@
             (sym_i64_env.sym-i64-lookup-id-or (& out-seen) dedup-key -1)]
           [closure-ok? : bool
             (<
-              (load.compiler-load-imported-closure-identity-taken
+              (load.compiler-load-imported-closure-identity-clash
                 (& out-decls)
                 (& out-paths)
-                out-seen
-                "."
-                (& deps))
+                out-seen).holder
               0)]
           [forged-rejected? : bool
             (>=
-              (load.compiler-load-imported-closure-identity-taken
+              (load.compiler-load-imported-closure-identity-clash
                 (& out-decls)
                 (& out-paths)
-                seen0
-                "."
-                (& deps))
+                seen0).holder
               0)]
           [same-id-ok? : bool
             (and

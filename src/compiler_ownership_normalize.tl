@@ -1802,10 +1802,6 @@
   ;; global can conflict with a call's effect on it
   ;; (`OwnershipNormalizeGlobalWrites`).
   (borrowed-globals (__tl_dyn-array i64))
-  ;; The source expressions reading or copying a view a write went through
-  ;; (its loan is exclusive): such a view shares the viewed storage, so
-  ;; lowering binds it there instead of copying it.
-  (mutable-views (__tl_dyn-array i64))
   ;; The `Invalidate`s that end a binder's storage (`normalize-retire!`), as
   ;; `block * 4294967296 + instruction`, unlike an invalidation the body makes.
   (storage-ends (__tl_dyn-array i64))
@@ -2091,10 +2087,6 @@
   ;; makes, `normalize-borrow!`): each stays shared unless a write goes through
   ;; it (`normalize-exclusive-ok`).
   (view-loans (__tl_dyn-array i64))
-  ;; The expressions that read a view or copy one, with the view's loan: one
-  ;; whose loan ends exclusive is a mutable view (`mutable-views`).
-  (view-site-loans (__tl_dyn-array i64))
-  (view-site-exprs (__tl_dyn-array i64))
   ;; Opaque-referent loans of a `&mut` reached through a shared loan: shared,
   ;; and a write through one writes through that shared reference.
   (downgraded-loans (__tl_dyn-array i64))
@@ -6998,48 +6990,19 @@
     (& state.local-referent-loans)
     place))
 
-;; A copy `dest` of the reference or view `source` (copied by `expression`)
-;; refers to its referent through the same loan (`local-referents`), so a
-;; copied mutable view stays one.
+;; A copy `dest` of the reference or view `source` refers to its referent
+;; through the same loan (`local-referents`).
 (define (normalize-note-copied-referent!
   [state : (&mut state NormalizeState)]
   [source : i64]
   [dest : i64]
-  [type : i64]
-  [expression : i64]) : unit
+  [type : i64]) : unit
   (let
     [referent : i64 (normalize-local-referent-loan (& state) source)]
     (when
       (and (>= referent 0) (normalize-copy-type? (& state) type))
       (normalize-push! state.local-referents dest)
-      (normalize-push! state.local-referent-loans referent)
-      (when
-        (normalize-i64-member? (& state.view-loans) referent)
-        (normalize-view-site! state referent expression)))))
-
-(define (normalize-view-site!
-  [state : (&mut state NormalizeState)]
-  [loan : i64]
-  [expression : i64]) : unit
-  (when
-    (>= expression 0)
-    (normalize-push! state.view-site-loans loan)
-    (normalize-push! state.view-site-exprs expression)))
-
-;; The expressions of the view sites whose loan a write made exclusive.
-(define (normalize-mutable-views [state : (& state NormalizeState)]) : (__tl_dyn-array
-    i64)
-  (let
-    [views : (__tl_dyn-array i64) (normalize-no-i64s)]
-    [index : i64 0]
-    (while (< index (array-length state.view-site-loans))
-      (when
-        (own.ownership-loan-exclusive?
-          (&
-            (array-ref state.body.loans (array-ref state.view-site-loans index))))
-        (normalize-push! views (array-ref state.view-site-exprs index)))
-      (set! index (+ index 1)))
-    views))
+      (normalize-push! state.local-referent-loans referent))))
 
 ;; The single loan noted directly on a reference value's place, or -1.
 (define (normalize-direct-origin
@@ -7755,12 +7718,7 @@
             formed.place
             dest
             (& node.source)))
-        (normalize-note-copied-referent!
-          w.state
-          formed.place
-          dest
-          node.type
-          node.expression)
+        (normalize-note-copied-referent! w.state formed.place dest node.type)
         (cond
           [(and
               (normalize-let-owner?
@@ -8683,8 +8641,7 @@
             (own.ownership-loan-exclusive?
               (& (array-ref w.state.body.loans parent))))
           (normalize-push! w.state.view-loans parent))
-        (normalize-push! w.state.view-loans loan)
-        (normalize-view-site! w.state loan node.expression))
+        (normalize-push! w.state.view-loans loan))
       (try
         (normalize-borrow-emit!
           w.state
@@ -10520,12 +10477,7 @@
               (try (normalize-local! w.state type false (& node.source)))]
             (try
               (normalize-transfer! w.state block source dest (& node.source)))
-            (normalize-note-copied-referent!
-              w.state
-              source
-              dest
-              type
-              node.expression)
+            (normalize-note-copied-referent! w.state source dest type)
             (when
               (and
                 (normalize-let-owner?
@@ -21461,7 +21413,7 @@
             (__tl_make-array NormalizeDeferredReceiver 0)
             0)
           0
-          (rep 7 (normalize-no-i64s))
+          (rep 5 (normalize-no-i64s))
           (rep 3 (NormalizeTable (normalize-no-i64s)))
           normalize-first-value-type
           (rep 2 0)
@@ -21495,8 +21447,6 @@
               (try (normalize-deferred-effects (& state) state.limits.core))]
             [borrowed-globals : (__tl_dyn-array i64)
               (normalize-borrowed-globals (& state))]
-            [mutable-views : (__tl_dyn-array i64)
-              (normalize-mutable-views (& state))]
             [unjoined-thread-binders : (__tl_dyn-array i64)
               (normalize-live-marker-owners
                 (& state)
@@ -21532,7 +21482,6 @@
                 state.bytes
                 deferred
                 borrowed-globals
-                mutable-views
                 storage-ends
                 lenders
                 unjoined-thread-binders

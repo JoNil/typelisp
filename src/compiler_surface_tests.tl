@@ -551,7 +551,7 @@
 
 (cfg
   compiler-surface-selftest
-  (define (surface-ast-old-schema-rejected?) : bool
+  (define (surface-ast-old-schema-rejected? [schema : i64]) : bool
     (let
       [intern-state : ci.InternCompatState
         (ci.intern-compat-state-capture-active)]
@@ -560,7 +560,7 @@
           (ci.intern-source-name-session-handle-from-state intern-state))]
       [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
       (codec.surface-ast-write-i64! (&mut out) surface_ast.surface-ast-magic)
-      (codec.surface-ast-write-i64! (&mut out) 9)
+      (codec.surface-ast-write-i64! (&mut out) schema)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
@@ -661,6 +661,52 @@
         [_decoded : ast.AstExternAbi
           (surface_ast.surface-ast-read-extern-abi! (&mut reader))]
         (not (codec.surface-ast-reader-valid? (& reader)))))))
+
+;; Extern link rows keep their kind, text and span; a kind past the last one
+;; fails the reader.
+(cfg
+  compiler-surface-selftest
+  (define (surface-ast-extern-links-roundtrip-ok?) : bool
+    (let
+      [intern-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [structural-session : cis.InternStructuralSessionHandle
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-handle-from-state intern-state))]
+      [links : ast.AstExternLinkInputList (ast.ast-extern-link-input-list-new)]
+      [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
+      [bad : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
+      (for [tag (iterator.range 0 3)]
+        (ast.ast-extern-link-input-list-push
+          (&mut links)
+          (ast.AstExternLinkInput
+            (ast.ast-extern-link-kind-from-tag tag)
+            (string.int->string (+ tag 40))
+            (ast.ast-source-span (+ tag 1) 5 (+ tag 2) 6))))
+      (surface_ast.surface-ast-write-extern-link-list! (&mut out) (& links))
+      (codec.surface-ast-write-i64! (&mut bad) 1)
+      (codec.surface-ast-write-i64! (&mut bad) 3)
+      (codec.surface-ast-write-string! (&mut bad) "x")
+      (codec.surface-ast-write-span! (&mut bad) (ast.ast-source-span 1 1 1 2))
+      (let
+        [reader : codec.SurfaceAstReader
+          (codec.surface-ast-reader-new
+            (& (byte_buf_core.byte-buf-builder-finish-array (& out)))
+            structural-session
+            (__tl_make-array i64 0))]
+        [bad-reader : codec.SurfaceAstReader
+          (codec.surface-ast-reader-new
+            (& (byte_buf_core.byte-buf-builder-finish-array (& bad)))
+            structural-session
+            (__tl_make-array i64 0))]
+        [decoded : ast.AstExternLinkInputList
+          (surface_ast.surface-ast-read-extern-link-list! (&mut reader))]
+        [_bad : ast.AstExternLinkInputList
+          (surface_ast.surface-ast-read-extern-link-list! (&mut bad-reader))]
+        (and
+          (codec.surface-ast-reader-valid? (& reader))
+          (ast.ast-extern-link-input-list-eq? (& decoded) (& links))
+          (not (codec.surface-ast-reader-valid? (& bad-reader))))))))
 
 ;; Source-like spelling of a pattern, for comparing a decoded pattern.
 (cfg
@@ -981,11 +1027,14 @@
       (surface-ast-extern-abi-roundtrip-ok? CVarargsOpen)
       (surface-ast-extern-abi-roundtrip-ok? TypeLisp)
       (surface-ast-extern-abi-unknown-tag-rejected?)
+      (surface-ast-extern-links-roundtrip-ok?)
       (surface-ast-slice-pattern-roundtrip-ok?)
       (surface-ast-or-fields-pattern-roundtrip-ok?)
       (surface-ast-or-slice-pattern-roundtrip-ok?)
       (surface-ast-declared-align-tests-ok?)
-      (surface-ast-old-schema-rejected?)
+      (surface-ast-old-schema-rejected? 9)
+      (surface-ast-old-schema-rejected?
+        (- surface_ast.surface-ast-schema-version 1))
       (surface-ast-c-function-reference-decode-ok? 1)
       (surface-ast-c-function-reference-decode-ok? 0)
       (surface-ast-c-function-reference-decode-ok? 2)

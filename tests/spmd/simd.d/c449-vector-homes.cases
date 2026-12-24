@@ -1,0 +1,41 @@
+# C449: scalar operands of vector instructions that no register holds.
+
+case c449-vector-cell-reads-run
+source tests/spmd/c449_vector_cell_reads.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+# A splat reads a cell without a register from the global again.
+case c449-vector-cell-reads-shape
+source tests/spmd/c449_vector_cell_reads.tl
+opt 0
+mode avx2
+in fn _tl_c449_vector_cell_reads_fill
+after ^[[:space:]]+movq _tl_c449_vector_cell_reads_g4[(]%rip[)], %rax$
+next-line ^[[:space:]]+vmovq %rax, %xmm[0-9]+$
+
+# An SSE2 masked access whose array base is spilled needs a scratch register for
+# the base besides its two for the mask and the lanes. `.Lmir_fn_end` is only in
+# typed MIR.
+case c449-masked-access-spilled-base-typed
+source tests/spmd/c421_vector_spills.tl
+opt 0 1 2 s
+mode sse2
+args --debug
+in fn _tl_c421_vector_spills_fill
+contains .Lmir_fn_end
+
+# A vector store with no free register for a spilled base borrows one.
+case c449-vector-store-spilled-base-typed
+source tests/spmd/c433_load_fold_pressure.tl
+target windows-x86_64
+opt 0 1 2 s
+mode sse2 avx2 avx512
+args --debug
+in fn _tl_c433_load_fold_pressure_add10
+contains .Lmir_fn_end

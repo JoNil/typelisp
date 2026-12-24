@@ -368,7 +368,7 @@
                             load-state
                             prefix-cache
                             job-state
-                            (& final-program)
+                            (&mut final-program)
                             final-paths
                             stdlib-roots
                             cache-scope

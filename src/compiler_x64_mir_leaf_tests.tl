@@ -18,6 +18,7 @@
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
+(import compiler_x64_encode_vector_forms as vf)
 (import compiler_x64_mir_effects as fx)
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
@@ -47,6 +48,7 @@
 (import (vector.vector i64 core) as i64_vec)
 (import (vector.vector mir_obj.MirInstr core) as mir_instrs)
 (import (vector.vector mir_leaf.PhiTramp core) as phi_tramps)
+(import (vector.vector mir_leaf.EarlierCheck core) as earlier_checks)
 
 ;; The general register that `ins` writes and its `dst` names, or -1.
 (define (written-dst [ins : mir_obj.MirInstr]) : i64
@@ -2979,6 +2981,7 @@
       (array 0 0 0 0)
       false
       mir_leaf.no-slot
+      mir_leaf.no-slot
       false
       false
       false
@@ -2990,7 +2993,8 @@
       false
       (__tl_make-array i64 0)
       false
-      true)))
+      true
+      (earlier_checks.new))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -4400,6 +4404,51 @@
             (= (mir_obj.mir-instr-disp ins) disp))
           (+= n 1))))
     n))
+
+(test
+  mir-leaf-vector-slot-accesses-cover-their-whole-width
+  ;; A 16-, 32- or 64-byte access reads every spill word under it: of 15
+  ;; stored words, one zmm, one ymm and one xmm load read 14, and only the
+  ;; store to the last goes. A ymm store ends the reuse of a word it covers.
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool 15)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [k (iterator.range 0 15)]
+      (set! (array-ref cand k) true)
+      (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax (* k 8)))
+    (mir_leaf.vec-mem!
+      (&mut b)
+      64
+      vf.vmovdqu64-z-load
+      2
+      0
+      (mir_leaf.rsp-addr 0))
+    (mir_leaf.vec-mem! (&mut b) 32 vf.vmovdqu-load 3 0 (mir_leaf.rsp-addr 64))
+    (mir_leaf.vec-slot-load! (&mut b) mir_leaf.ty-vi 4 96)
+    (let
+      [ends (mir_leaf.tail-ends-new)]
+      [ds (mir_leaf.DseSlots 0 cand)]
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends) false))
+    (for [k (iterator.range 0 15)]
+      (test.assert-i64-eq
+        (rsp-stores-at (& b) (* k 8))
+        (if (< k 14)
+          1
+          0)
+        "a store under a vector load stays")))
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [ends (mir_leaf.tail-ends-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 16)
+    (mir_leaf.vec-mem! (&mut b) 32 vf.vmovdqu-store 2 0 (mir_leaf.rsp-addr 0))
+    (mir_leaf.rsp-load! (&mut b) mir_leaf.r-rcx 16)
+    (mir_leaf.compact-block! (&mut b) 0 0 (&mut ends))
+    (test.assert-i64-eq
+      (cast (array-ref b.instrs.slots 2).op : i64)
+      mir_obj.mir-op-load
+      "the word a vector store covers is loaded again")))
 
 (test
   mir-leaf-dead-spill-store-elimination-keeps-read-slots
@@ -10731,6 +10780,121 @@ good:
       "line row")
     (test.assert-i64-eq b.rows.len 4 "rows kept")))
 
+;; #12658: the stub of a widened check reruns the checks of its record between
+;; its staging and its call. One at the same position as a plain check, or with
+;; another record, keeps its own code, whichever comes first.
+(define (widened-stub-block!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [seen : (&mut lmap.Map)]
+  [offset : i64]
+  [target : i64]) : i64
+  (let
+    [row : i64 b.rows.len]
+    [mov : i64 mir_obj.mir-op-mov-rr]
+    (mir_obj.mir-fn-builder-begin-block! b)
+    (mir_obj.mir-fn-builder-push-instr! b mov 8 0 6 0 0 0 0 0)
+    (when
+      (!= offset 0)
+      (mir_obj.mir-fn-builder-push-instr!
+        b
+        mir_obj.mir-op-lea-idx
+        8
+        0
+        6
+        6
+        mir_obj.mir-no-reg
+        0
+        0
+        offset)
+      (mir_obj.mir-fn-builder-push-instr!
+        b
+        mir_obj.mir-op-cmp-rr
+        8
+        0
+        0
+        6
+        2
+        0
+        0
+        0)
+      (mir_obj.mir-fn-builder-push-instr!
+        b
+        mir_obj.mir-op-jcc
+        0
+        3
+        0
+        0
+        0
+        0
+        0
+        target))
+    (mir_obj.mir-fn-builder-push-instr!
+      b
+      mir_obj.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      (mir_obj.mir-fn-builder-intern-sym! b "tl_oob_abort_at"))
+    (mir_obj.mir-fn-builder-add-abort-row! b 1 5 "p.tl" "p.tl")
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+
+(test
+  mir-widened-abort-stub-shares-only-its-own-record
+  (for [plain-first? (array true false)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [seen (lmap.with-capacity 4)]
+      [first : i64
+        (if plain-first?
+          0
+          -2)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (test.assert-i64-eq
+        (widened-stub-block! (&mut b) (&mut seen) first 9)
+        1
+        "first stub at the position")
+      (test.assert-i64-eq
+        (widened-stub-block! (&mut b) (&mut seen) (- -2 first) 9)
+        2
+        "a plain check and a widened check never share")
+      (test.assert-i64-eq
+        (widened-stub-block! (&mut b) (&mut seen) -1 9)
+        3
+        "another distance")
+      (test.assert-i64-eq
+        (widened-stub-block! (&mut b) (&mut seen) -2 8)
+        4
+        "another earlier check")
+      (test.assert-i64-eq
+        (widened-stub-block! (&mut b) (&mut seen) first 9)
+        1
+        "the same code and record")
+      (test.assert-i64-eq b.rows.len 4 "every kept stub has its row"))))
+
+;; The entries of one check are counted alone: those of the next check follow.
+(test
+  mir-earlier-checks-are-counted-per-check
+  (let
+    [earlier : earlier_checks.Vec (earlier_checks.new)]
+    (for [key (array 4 4 8)]
+      (earlier_checks.push-ref!
+        (&mut earlier)
+        (mir_leaf.EarlierCheck (cast key : i64) -1 -1)))
+    (for [row (array 402 801 600)]
+      (let
+        [key : i64 (/ (cast row : i64) 100)]
+        (test.assert-i64-eq
+          (mir_leaf.earlier-count
+            (& earlier)
+            key
+            (mir_leaf.earlier-start (& earlier) key))
+          (% (cast row : i64) 100)
+          "entries of one key")))))
+
 ;; #12450: whatever form enters an emptied stub's block goes to the shared one,
 ;; a `jmp` as well as a `jcc`; the same number elsewhere is no block and stays.
 (test
@@ -10776,6 +10940,7 @@ good:
           0
           (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
           true
+          0
           0)))
     (test.assert-i64-eq
       (array-ref tramps.slots 1).mir-blk
@@ -16682,6 +16847,7 @@ exit:
           (array 0 0 0 0)
           false
           mir_leaf.no-slot
+          mir_leaf.no-slot
           false
           false
           false
@@ -16693,7 +16859,8 @@ exit:
           false
           (__tl_make-array i64 0)
           false
-          true)]
+          true
+          (earlier_checks.new))]
       [bregs : (__tl_dyn-array (__tl_dyn-array i64))
         (__tl_make-array (__tl_dyn-array i64) 3)]
       ;; Leave only rax (0), rcx (1), and r11 (11) free in loop so s1/s2 take
@@ -16821,6 +16988,7 @@ exit:
           (array 0 0 0 0)
           false
           mir_leaf.no-slot
+          mir_leaf.no-slot
           false
           false
           false
@@ -16832,7 +17000,8 @@ exit:
           false
           (__tl_make-array i64 0)
           false
-          true)]
+          true
+          (earlier_checks.new))]
       [busy : mir_leaf.Busy (mir_leaf.busy-none)]
       (match (& blks)
         [(Array seq)
@@ -17212,6 +17381,7 @@ b:
           (array 0 0 0 0)
           false
           mir_leaf.no-slot
+          mir_leaf.no-slot
           false
           false
           false
@@ -17223,7 +17393,8 @@ b:
           false
           (__tl_make-array i64 0)
           false
-          true)]
+          true
+          (earlier_checks.new))]
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
       ;; Emit `mov %rdi,%r8; sub %rsi,%r8; mov %r8,24(%rsp)` matching spilled sub.
       (mir_leaf.rr! (&mut b) 8 7)

@@ -6,7 +6,7 @@ arg -all
 arg -lin
 arg -first
 library x
-search-path native/lib
+search-path /co/app/src/net/native/lib
 archive /co/two/out/libtwo.a
 search-path /co/two/all
 search-path /co/two/lin

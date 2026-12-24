@@ -1,0 +1,7 @@
+# Safety corpus cases: a fresh name belongs to one macro expansion (#12779).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_fresh_name_for_done_reject|check-fail|tests/safety/macro_fresh_name_for_done_reject.tl|tests/safety/macro_fresh_name_for_done_reject.tl:5:71|error[E0201]: typecheck: unbound name __for_done_0
+macro_fresh_name_for_index_reject|check-fail|tests/safety/macro_fresh_name_for_index_reject.tl|tests/safety/macro_fresh_name_for_index_reject.tl:7:6|error[E0201]: typecheck: unbound name __for_owned_index_0
+macro_fresh_name_other_macro_reject|check-fail|tests/safety/macro_fresh_name_other_macro_reject.tl|tests/safety/macro_fresh_name_other_macro_reject.tl:14:11|error[E0201]: typecheck: unbound name n
+macro_fresh_name_same_macro_reject|check-fail|tests/safety/macro_fresh_name_same_macro_reject.tl|tests/safety/macro_fresh_name_same_macro_reject.tl:12:22|error[E0201]: typecheck: unbound name n

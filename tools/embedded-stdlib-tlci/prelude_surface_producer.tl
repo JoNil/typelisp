@@ -118,7 +118,7 @@
         (& load-state)
         (& prefix-cache)
         job-state
-        (& program)
+        (&mut program)
         paths
         roots
         (tc.tc-prefix-default-cache-scope)

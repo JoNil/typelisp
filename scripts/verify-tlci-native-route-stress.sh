@@ -458,12 +458,14 @@ assert_macro_profile_counts \
 # disjunction, and the fixed-float shape check one more disjunction. Debug
 # builders add three conjunctions for indentation and closing punctuation.
 # `string.parse-i64` adds three conjunctions (digit scan, digit range, and
-# overflow cutoff) and two disjunctions (sign and overflow test).
-CORE_AND_CALLS=92
+# overflow cutoff) and two disjunctions (sign and overflow test). Buffered
+# stdin adds three conjunctions: the interrupted-read retry, the refill of an
+# empty buffer, and the byte-count loop of `stdin-read-bytes`.
+CORE_AND_CALLS=95
 if [ "$NL_HOST_OS" = windows ]; then
     # stdlib.io adds one conjunction for the first-writer TLS slot CAS
     # and one for the TlsGetValue error check in every batch entry.
-    CORE_AND_CALLS=94
+    CORE_AND_CALLS=97
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
@@ -483,8 +485,14 @@ assert_macro_profile_counts \
 # Debug adds two `unless` calls for the default pointer width and the compact
 # entry separator, alongside the explicit `unless` in the fixture and
 # the file registry guard that checks table publication before acquire.
+CORE_UNLESS_CALLS=4
+if [ "$NL_HOST_OS" = windows ]; then
+    # The stdin and print lock's semaphore call must succeed, or stdlib.io panics.
+    CORE_UNLESS_CALLS=5
+fi
 assert_macro_profile_counts \
-    "$NATIVE_STDERR" stdlib.core_macros/unless 2 4 4 "$ROW_COUNT"
+    "$NATIVE_STDERR" stdlib.core_macros/unless 2 \
+    "$CORE_UNLESS_CALLS" "$CORE_UNLESS_CALLS" "$ROW_COUNT"
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.hash/hash 1 1 1 "$ROW_COUNT"
 assert_macro_profile_counts \

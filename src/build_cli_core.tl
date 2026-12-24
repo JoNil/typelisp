@@ -702,6 +702,14 @@
   [path : String]
   [message : String])
   (:cold) : BuildPackageFailure
+  (build-package-failure-at kind path (ast.ast-source-span 1 1 1 1) message))
+
+(define (build-package-failure-at
+  [kind : compiler_diagnostic.CompilerPackageKind]
+  [path : String]
+  [span : ast.AstSourceSpan]
+  [message : String])
+  (:cold) : BuildPackageFailure
   (let
     [cache?
       (match kind
@@ -709,10 +717,13 @@
         [_ false])]
     [diag
       (box
-        (compiler_diagnostic.compiler-diagnostic-package-at-start
+        (compiler_diagnostic.compiler-diagnostic-package
           kind
-          path
-          message))]
+          (compiler_diagnostic.compiler-diagnostic-simple
+            path
+            (ast.ast-source-span-start-line span)
+            (ast.ast-source-span-start-col span)
+            message)))]
     (if cache?
       (CacheFailure diag)
       (PackageFailure diag))))
@@ -1976,59 +1987,97 @@
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
+;; `member` is the declaring file below the checkout `root`. It is "" for rows
+;; that a macro made outside every checkout: code of a fetched package can have
+;; taken part in them, so they may only name libraries (SPEC 4.3).
 (define (build-package-fetched-extern-links
   [root : (& str)]
   [name : (& str)]
   [decl-path : (& str)]
+  [member : (& str)]
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
-  (for [i (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
-    (match (ast.ast-extern-link-input-list-get
-      items
-      i
-      (ast.ast-extern-link-input-fallback))
-      [(Arg _)
+  (for [i (iterator.range 0 items.len)]
+    (let
+      [text : String (string.copy (& (array-ref items.slots i).text))]
+      [span : ast.AstSourceSpan
+        (ast.clone-ast-source-span (& (array-ref items.slots i).span))]
+      [made? : bool (string.eq member "")]
+      [key : String
+        (match (& (array-ref items.slots i).kind)
+          [(Lib) ":link-lib"]
+          [(Search) ":link-search"]
+          [(Arg) ":link-arg"])]
+      [admitted? : bool
+        (match (& (array-ref items.slots i).kind)
+          [(Lib) (build-package-native-library-name? (& text))]
+          [(Arg) false]
+          [(Search)
+            (let
+              [paths : fs.FsStringVector (fs.string-vector-new)]
+              (fs.string-vector-push!
+                (&mut paths)
+                (build_run_core.source-tool-link-resolve-search-path
+                  (& (load.compiler-load-dirname member))
+                  (string.copy (& text))))
+              (match (build-package-fetched-search-paths
+                root
+                name
+                (& key)
+                (& paths))
+                [(Ok _) (not made?)]
+                [(Err _) false]))])]
+      (unless
+        admitted?
         (return
           (Err
-            (build-package-failure
-              DependencyPolicy
+            (build-package-failure-at
+              (if (or made? (string.eq key ":link-arg"))
+                DependencyPolicy
+                CacheIntegrity)
               (string.copy decl-path)
-              (build-package-fetched-raw-args-message
-                name
-                (str_cat.str-cat-scoped
-                  "extern `"
-                  (string.copy (& symbol))
-                  "` `(:link-arg ...)`")))))]
-      [(Lib library)
-        (unless
-          (build-package-native-library-name? (& library))
-          (return
-            (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy decl-path)
-                (str_cat.str-cat-scoped
-                  "build: fetched package `"
-                  (string.copy name)
-                  "` extern `"
-                  (string.copy (& symbol))
-                  "` `:link-lib` requires a plain native library name, got `"
-                  library
-                  "`")))))]
-      [(Search path)
-        (let
-          [paths : fs.FsStringVector (fs.string-vector-new)]
-          (fs.string-vector-push! (&mut paths) path)
-          (let
-            [_
-              (try
-                (build-package-fetched-search-paths
-                  root
-                  name
-                  ":link-search"
-                  (& paths)))]
-            unit))]))
+              ;; A row read from a `.tli` has no span.
+              (if (= (ast.ast-source-span-start-line span) 0)
+                (ast.ast-source-span 1 1 1 1)
+                span)
+              (cond
+                [made?
+                  (str_cat.str-cat-scoped
+                    "build: a macro makes extern `"
+                    symbol
+                    "` with `("
+                    (& key)
+                    " \""
+                    text
+                    "\")`. This build has a fetched package, `"
+                    (string.copy name)
+                    "`, so an extern that a macro makes may only link plain library names with `:link-lib`. Write the extern by hand, or put it in a local library")]
+                [(string.eq key ":link-arg")
+                  (build-package-fetched-raw-args-message
+                    name
+                    (str_cat.str-cat-scoped
+                      "extern `"
+                      symbol
+                      "` `(:link-arg ...)`"))]
+                [else
+                  (str_cat.str-cat-scoped
+                    "build: fetched package `"
+                    (string.copy name)
+                    "` extern `"
+                    symbol
+                    "` `"
+                    (& key)
+                    (if (string.eq key ":link-lib")
+                      "` requires a plain native library name, got `"
+                      "` path `")
+                    text
+                    (if (string.eq key ":link-lib")
+                      "`"
+                      (str_cat.str-cat-scoped
+                        "` is not confined to locked checkout `"
+                        (string.copy root)
+                        "`")))])))))))
   (Ok ""))
 
 (define (build-package-validate-fetched-extern-links
@@ -2048,18 +2097,31 @@
           (match (& (deref metadata))
             [(Metadata _ _ items _ _)
               (when
-                (> (ast.ast-extern-link-input-list-len items) 0)
+                (> items.len 0)
                 (let
-                  [path : String (ast.ast-decl-path-list-get paths index "")]
-                  [checkout : i64
+                  [path : String
+                    (build_run_core.source-tool-decl-file paths index)]
+                  [canonical : String
+                    (source_overlay.compiler-source-canonical-path
+                      (& invocation.cwd)
+                      (& path))]
+                  [own : i64
                     (load.compiler-load-fetched-source-index
                       invocation
-                      (&
-                        (source_overlay.compiler-source-canonical-path
-                          (& invocation.cwd)
-                          (& path))))]
+                      (& canonical))]
+                  ;; Outside every checkout only a macro's rows are checked. The
+                  ;; error names the first fetched package.
+                  [checkout : i64
+                    (if (< own 0)
+                      0
+                      own)]
                   (when
-                    (>= checkout 0)
+                    (or
+                      (>= own 0)
+                      (match (ast.ast-decl-generated-meta-ref
+                        (ast.ast-decl-list-ref-borrowed decls index))
+                        [(Some _ _ _ _) true]
+                        [(No) false]))
                     (let
                       [root : String
                         (string.copy
@@ -2076,18 +2138,59 @@
                                 checkout))
                             (&mut names)
                             checkout))]
+                      [start : i64
+                        (if (< own 0)
+                          (string.string-length (& canonical))
+                          (+ (string.string-length (& root)) 1))]
                       [_
                         (try
                           (build-package-fetched-extern-links
                             (& root)
                             (& name)
                             (& path)
+                            (string.substring-view
+                              (& canonical)
+                              start
+                              (- (string.string-length (& canonical)) start))
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))
                             items))]
                       unit))))])]
         [_ unit])))
   (Ok ""))
+
+;; The link rows of a package's expanded program, and whether its fetched
+;; dependencies may declare theirs.
+(defstruct BuildPackageObservedLinks
+  (:lifetimes p)
+  (home arena.Arena)
+  (invocation (& p cli_option.CompilerInvocationPaths))
+  (inputs build_run_core.SourceToolNativeLink)
+  (admitted ResultBuildPackageString))
+
+(define (build-package-observe-links
+  [context : i64]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : unit
+  (let
+    [slot : (MutPtr (BuildPackageObservedLinks decls))
+      (unsafe
+        (int->ptr
+          (cast context : u64)
+          : (MutPtr (BuildPackageObservedLinks decls))))]
+    (unsafe
+      (in-arena
+        (deref slot).home
+        (set!
+          (deref slot).admitted
+          (build-package-validate-fetched-extern-links
+            (deref slot).invocation
+            decls
+            paths))
+        (set!
+          (deref slot).inputs
+          (build_run_core.source-tool-link-inputs-from-decls decls paths))))))
 
 (define (build-package-validate-fetched-manifest
   [alias : (& str)]
@@ -4248,6 +4351,57 @@
           (load.clone-compiler-pkg-manifest manifest)
           (load.compiler-pkg-deps-from-list resolved.deps))))))
 
+;; Resolve again once the dependency worker is done: under its policy, and from
+;; the lock it wrote rather than the one MANIFEST was read with, so a branch or
+;; tag keeps the commit the worker built.
+(define (build-package-resolve-after-worker
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : ResultBuildManifest
+  (set!
+    paths.package-policy
+    (pkg_policy.package-policy-after-worker (& paths.package-policy)))
+  (set!
+    manifest.lock-input
+    (package_lock_core.package-edit-read-file
+      (build-package-lock-path
+        (load.compiler-load-dirname (string.copy (& manifest-path))))))
+  (build-package-resolve-manifest-deps
+    paths
+    manifest-path
+    (& manifest)
+    context
+    target))
+
+(define (build-package-fetched-deps
+  [paths : cli_option.CompilerInvocationPaths]
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : build_run_core.ResultSourceToolPackageDeps
+  (match (build-package-resolve-after-worker
+    (&mut paths)
+    (build-package-normalize-manifest-path manifest-path)
+    manifest
+    context
+    target)
+    [(Ok resolved) (Ok resolved.deps)]
+    [(Err failure)
+      (when
+        (events.machine?)
+        (build-package-print-failure failure)
+        (return
+          (Err (InvocationFailure "failed to build package dependencies"))))
+      (Err (Reported (build-package-render-failure failure)))]))
+
+(define (build-package-builder)
+  (:cold) : build_run_core.SourceToolPackageBuilder
+  (build_run_core.SourceToolPackageBuilder build-package-fetched-deps))
+
 (define (build-package-normalize-manifest-path [manifest-path : String])
   (:cold) : String
   (load.compiler-load-normalize-path manifest-path))
@@ -4363,9 +4517,10 @@
           production)])))
 
 ;; The graph node of a dependency manifest that was read: its fetched checkout
-;; must pass the audit and it must be a static library. Do not resolve or read
-;; the acquired library's lock; its dependency-free invariant is checked when
-;; the node enters the graph (build-package-graph-add-node).
+;; must pass the audit, it must leave the stdlib to the root package, and it
+;; must be a static library. Do not resolve or read the acquired library's
+;; lock; its dependency-free invariant is checked when the node enters the
+;; graph (build-package-graph-add-node).
 (define (build-package-admitted-dep-node
   [dep-manifest-path : String]
   [dep-manifest : load.CompilerPkgManifest]
@@ -4379,6 +4534,14 @@
         (build-package-validate-fetched-checkout
           (& provenance)
           (& dep-manifest)))]
+    (when
+      (load.compiler-pkg-settings-stdlib-root? (& dep-manifest.settings))
+      (return
+        (Err
+          (PackageFailure
+            (load.compiler-pkg-dependency-stdlib-root-diagnostic
+              (& dep-manifest-path)
+              (& dep-manifest))))))
     (if (not (build-package-kind-lib? dep-manifest.kind))
       (Err
         (build-package-failure
@@ -6332,7 +6495,7 @@
     [(Other)
       (let
         [rows : nlf.NativeLinkFacts
-          (try (build_run_core.source-tool-link-rows target inputs))]
+          (build_run_core.source-tool-link-rows inputs)]
         [dirs : cli_svec.Vec (nlf.native-link-search-paths (& rows))]
         [remaining : i64 pe_input.max-bytes]
         [out : text_buf.TextBuf (text_buf.empty)]
@@ -6427,9 +6590,7 @@
             [(build_run_core.source-tool-static-elf?
                 target
                 link-inputs
-                (&
-                  (try
-                    (build_run_core.source-tool-link-rows target link-inputs))))
+                (& (build_run_core.source-tool-link-rows link-inputs)))
               (str_cat.str-cat
                 (build-package-transcript-field
                   "runtime artifact tool"
@@ -8216,14 +8377,14 @@
     [producer-identity : String]
     [entry-path : String]
     [emit-entry : bool]
-    [crt-entry : bool]
     [decls : ast.AstDeclList]
     [owned-paths : ast.AstDeclPathList]
     [output-dir : String]
     [asm-path : String]
     [obj-path : String]
     [artifact-path : String]
-    [link-inputs : build_run_core.SourceToolNativeLink]
+    [manifest-link-inputs : (& build_run_core.SourceToolNativeLink)]
+    [dep-link-inputs : (& build_run_core.SourceToolNativeLink)]
     [announce : bool]
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
@@ -8241,6 +8402,15 @@
           (string.copy (& entry-path))
           (& decls)
           (& owned-paths))]
+      [observed
+        (in-arena
+          scope.home
+          (__tl_make-array
+            (BuildPackageObservedLinks
+              scope.home
+              paths
+              (build_run_core.source-tool-link-inputs-empty)
+              (Ok ""))))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -8258,19 +8428,47 @@
               (& session.state)
               cfgs)
             opt-level
-            (load.compiler-load-dirname (& entry-path))))]
-      ;; A denied lint result of the checked program stops the build before
-      ;; any assembly, object, or fingerprint is written.
-      [_lint : unit
+            (load.compiler-load-dirname (& entry-path))
+            (lower.LowerPostExpand.Inspect
+              (unsafe
+                (cast (ptr->int (__tl_array-data observed)) : i64))
+              build-package-observe-links)))]
+      [admitted : bool
+        (match (replace! (array-ref observed 0).admitted (Ok ""))
+          [(Ok _) true]
+          [(Err failure)
+            (build-package-print-failure failure)
+            false])]
+      ;; A refused link row or a denied lint result of the checked program
+      ;; stops the build before any assembly, object, or fingerprint is
+      ;; written.
+      [_gate : unit
         (match (& lowered)
           [(Ok _ _ _ _ _ _ lower-state)
             (when
-              (build-package-lint-gate! session lint (& entry-path))
+              (or
+                (not admitted)
+                (build-package-lint-gate! session lint (& entry-path)))
               (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [_ unit])]
+          [_
+            (unless
+              admitted
+              (build-package-runtime-scope-release! scope)
+              (return 1))])]
+      [observed-inputs : build_run_core.SourceToolNativeLink
+        (replace!
+          (array-ref observed 0).inputs
+          (build_run_core.source-tool-link-inputs-empty))]
+      [link-inputs : build_run_core.SourceToolNativeLink
+        (build-package-effective-link-inputs
+          (& name)
+          manifest-path
+          manifest-link-inputs
+          (& observed-inputs)
+          dep-link-inputs)]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -8291,7 +8489,9 @@
           mode
           opt-level
           emit-entry
-          crt-entry
+          (and
+            emit-entry
+            (build_run_core.source-tool-linux-crt-entry? target (& link-inputs)))
           false)
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
@@ -10351,72 +10551,44 @@
                       paths
                       owned-paths
                       cfgs)))
-                (let
-                  [_
-                    (match (build-package-validate-fetched-extern-links
+                (ObservedReleased
+                  (Finished
+                    (build-package-finish-bin-artifacts
+                      request.resolved.values.debug
                       (& request.invocation)
-                      (& decls)
-                      (& paths))
-                      [(Err failure)
-                        (build-package-print-failure failure)
-                        (return (ObservedLive (Finished 1) scope))]
-                      [(Ok _) unit])]
-                  [metadata-link-inputs : build_run_core.SourceToolNativeLink
-                    (build_run_core.source-tool-link-inputs-from-decls
-                      (& decls)
-                      (& paths))]
-                  [effective-link-inputs : build_run_core.SourceToolNativeLink
-                    (build-package-effective-link-inputs
-                      (& request.manifest.name)
+                      (& request.tools)
+                      scope
                       (& request.manifest-path)
-                      (& request.manifest-link-inputs)
-                      (& metadata-link-inputs)
-                      (& request.dep-link-inputs))]
-                  [crt-entry : bool
-                    (and
+                      (& request.manifest-dir)
+                      (& request.manifest)
+                      (string.copy (& request.manifest.name))
+                      (load.clone-compiler-pkg-kind (& request.kind))
+                      (be_state.clone-compiler-backend-target
+                        (& request.target))
+                      request.resolved.values.opt-level
+                      (pkg_profile.clone-package-profile
+                        (& request.resolved.values.profile))
+                      (be_state.clone-compiler-backend-mode (& request.mode))
+                      (string.copy (& request.producer-identity))
+                      (string.copy (& request.entry-path))
                       request.emit-entry
-                      (build_run_core.source-tool-linux-crt-entry?
-                        (be_state.clone-compiler-backend-target
-                          (& request.target))
-                        effective-link-inputs))]
-                  (ObservedReleased
-                    (Finished
-                      (build-package-finish-bin-artifacts
-                        request.resolved.values.debug
-                        (& request.invocation)
-                        (& request.tools)
-                        scope
-                        (& request.manifest-path)
-                        (& request.manifest-dir)
-                        (& request.manifest)
+                      decls
+                      owned-paths
+                      (build-package-output-dir-profile
+                        (string.copy (& request.manifest-dir))
                         (string.copy (& request.manifest.name))
-                        (load.clone-compiler-pkg-kind (& request.kind))
-                        (be_state.clone-compiler-backend-target
-                          (& request.target))
-                        request.resolved.values.opt-level
                         (pkg_profile.clone-package-profile
-                          (& request.resolved.values.profile))
-                        (be_state.clone-compiler-backend-mode (& request.mode))
-                        (string.copy (& request.producer-identity))
-                        (string.copy (& request.entry-path))
-                        request.emit-entry
-                        crt-entry
-                        decls
-                        owned-paths
-                        (build-package-output-dir-profile
-                          (string.copy (& request.manifest-dir))
-                          (string.copy (& request.manifest.name))
-                          (pkg_profile.clone-package-profile
-                            (& request.resolved.values.profile)))
-                        (string.copy (& request.asm-path))
-                        (string.copy (& request.obj-path))
-                        (string.copy (& request.artifact-path))
-                        effective-link-inputs
-                        request.announce
-                        cfgs
-                        (& request.resolved.stdlib-bindings)
-                        session
-                        (& request.lint)))))))])))))
+                          (& request.resolved.values.profile)))
+                      (string.copy (& request.asm-path))
+                      (string.copy (& request.obj-path))
+                      (string.copy (& request.artifact-path))
+                      (& request.manifest-link-inputs)
+                      (& request.dep-link-inputs)
+                      request.announce
+                      cfgs
+                      (& request.resolved.stdlib-bindings)
+                      session
+                      (& request.lint))))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

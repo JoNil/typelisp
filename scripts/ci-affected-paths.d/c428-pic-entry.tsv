@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c428-pic-entry.cases	stage2-c428-pic-entry	@corpus	PIC image entry and kept function cases.
