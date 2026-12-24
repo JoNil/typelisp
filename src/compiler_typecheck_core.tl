@@ -4088,6 +4088,18 @@
   (unsafe
     (ptr-read (int->ptr ctx.shared : (Ptr (& ctx csym.CompilerSymbols))))))
 
+;; Replace the symbols of CTX and of every context derived from it, after an
+;; import marker added to the live ones.
+(define (tc-context-symbols-set!
+  [ctx : TcContext]
+  [symbols : csym.CompilerSymbols]) : unit
+  (unsafe
+    (ptr-write!
+      (int->ptr
+        (tc-context-shared-field ctx symbols-address u64)
+        : (MutPtr csym.CompilerSymbols))
+      symbols)))
+
 (define (tc-context-symbols-ref [ctx : (& ctx TcContext)]) : (&
     ctx
     csym.CompilerSymbols)
@@ -62448,6 +62460,9 @@
                 target
                 (csym.compiler-symbols-decl-ref-at-index (& symbols) i))))))
       (tc-macro-walk-set! state macro-live-symbols-value symbols)
+      (tc-context-symbols-set!
+        ctx
+        (tc-macro-walk-field state macro-live-symbols-value))
       (Ok current))
     (let
       [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
@@ -88572,6 +88587,26 @@
           result)]
       [(Err message) (Err (box (tc-diag-at-start message)))])))
 
+;; Retry the waiting entries of the cached env's layouts, in place.
+(define (tc-ctfe-env-retry-layouts! [ctx : TcContext]) : unit
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [owner : i64 (tc-macro-walk-field state macro-expand-ctfe-env-owner-arena)]
+    (when
+      (and
+        (tc-macro-walk-field state macro-expand-ctfe-env-has-metadata)
+        (!= owner 0))
+      (let
+        [env : ctfe_support.CtfeEnv
+          (tc-macro-walk-field state macro-expand-ctfe-env-value)]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner))
+          (tc-ctfe-layouts-retry-pending
+            ctx
+            (ctfe_support.ctfe-env-layouts (& env)))
+          unit)))))
+
 ;; CTFE base environment (reflection + layout metadata). This is invariant across
 ;; a single compile (same program/symbols/registries), but is requested up to ~8
 ;; times per compile -- once in macro expansion plus once per comptime evaluation
@@ -88614,15 +88649,12 @@
       (= owner 0))
       env
       (let
+        [_retried : unit (tc-ctfe-env-retry-layouts! ctx)]
         [synced-env : ctfe_support.CtfeEnv
           (in-arena
             (unsafe
               (arena.from-raw-handle owner))
             (let
-              [_retried : ctfe_support.CtfeLayoutInfoList
-                (tc-ctfe-layouts-retry-pending
-                  ctx
-                  (ctfe_support.ctfe-env-layouts (& env)))]
               [reflections : ctfe_support.CtfeReflectInfoList
                 (ctfe_support.ctfe-env-reflections (& env))]
               [index : i64 synced]
@@ -143558,7 +143590,7 @@
 (define (macro-extend-top-env-with-module-marker
   [ctx : TcContext]
   [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
+  [decls : (& ast.AstDeclList)]
   [module-id : i64]) : ResultTcEnv
   ;; The marker publishes an import alias (or the unaliased module surface).
   ;; The surface extends the top env, so it binds as an explicit top-env build.
@@ -143567,9 +143599,9 @@
   ;; before this import and so missed the generated-delta replay, are
   ;; published to the importer too (#10604).
   (tc-top-env-resolution-inputs-changed!)
-  (if (<= (ast.ast-decl-list-len (& decls)) 0)
+  (if (<= (ast.ast-decl-list-len decls) 0)
     (Ok top-env)
-    (match (ast.ast-decl-list-ref-borrowed (& decls) 0)
+    (match (ast.ast-decl-list-ref-borrowed decls 0)
       [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
         (if (= alias cbi.compiler-builtin-id-fix-empty)
           (tc-topenv-explicit-build-end!
@@ -146890,7 +146922,7 @@
             (macro-extend-top-env-with-module-marker
               ctx
               module-env
-              marker
+              (& marker)
               module-id))]
         ;; The marker records a named lazy-import surface before old
         ;; unresolved signatures are revisited. The combined summary
@@ -148559,7 +148591,7 @@
                                         (macro-extend-top-env-with-module-marker
                                           cur-ctx
                                           cur-top-env
-                                          expanded
+                                          (& expanded)
                                           cur-module-id)]
                                       extend-result)
                                       [(Ok next-top-env)
@@ -148574,6 +148606,21 @@
                                           cur-module-id)
                                         (tc-job-state-reset-derived-caches!
                                           (tc-context-job-state cur-ctx))
+                                        ;; An unaliased marker binds types that
+                                        ;; layouts may wait for.
+                                        (match (ast.ast-decl-list-ref-borrowed
+                                          (& expanded)
+                                          0)
+                                          [(Import
+                                              _
+                                              (Spec _ _ _ (Some alias) _))
+                                            (when
+                                              (=
+                                                alias
+                                                cbi.compiler-builtin-id-fix-empty)
+                                              (tc-ctfe-env-retry-layouts!
+                                                cur-ctx))]
+                                          [_ unit])
                                         (if defer-cache?
                                           (begin
                                             (cfg
