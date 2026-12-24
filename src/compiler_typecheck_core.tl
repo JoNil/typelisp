@@ -34483,6 +34483,8 @@
         [(None) diag])
       diag)))
 
+;; MESSAGE located at EXPR. For caller syntax a macro spliced into its template,
+;; the span is in the caller's file, which its caller-origin marker names.
 (define (tc-locate-error-at-expr-ref
   [pools : (& pools ast.AstNodePoolContext)]
   [expr : (& ast.AstExpr)]
@@ -34492,9 +34494,26 @@
     message
     (match (tc-expr-maybe-span-ref pools expr)
       [(Some span)
-        (if (tc-borrow-place-error-message? message)
-          (tc-rich-borrow-place-error span message)
-          (tc-located-error span message))]
+        (let
+          [located : String
+            (if (tc-borrow-place-error-message? message)
+              (tc-rich-borrow-place-error span message)
+              (tc-located-error span message))]
+          (match expr
+            [(Spanned inner _)
+              (match (ast.ast-node-pool-context-expr-get pools inner)
+                [(MacroExpansion _ provenance-id macro-name-id)
+                  (if (< macro-name-id 0)
+                    (tc-framed-error
+                      (tc-macro-framed-error-prefix)
+                      -1
+                      span
+                      (macro-expansion-origin-path-id provenance-id)
+                      macro-name-id
+                      located)
+                    located)]
+                [_ located])]
+            [_ located]))]
       [(No) message])))
 
 (define (tc-locate-error-at-expr-id
@@ -34502,14 +34521,12 @@
   [expr-id : i64]
   [message : String])
   (:cold) : String
-  (if (tc-encoded-error? message)
+  (if (< expr-id 0)
     message
-    (match (tc-expr-id-maybe-span-with-pools pools expr-id)
-      [(Some span)
-        (if (tc-borrow-place-error-message? message)
-          (tc-rich-borrow-place-error span message)
-          (tc-located-error span message))]
-      [(No) message])))
+    (tc-locate-error-at-expr-ref
+      pools
+      (& (ast.ast-node-pool-context-expr-get pools expr-id))
+      message)))
 
 (define (tc-ctx-locate-error
   [ctx : TcContext]
