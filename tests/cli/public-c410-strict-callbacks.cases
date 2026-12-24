@@ -30,6 +30,7 @@ file lib.tl
 (define (hook-run [h : (& Hook)] [k : (-> (-> unit) unit)]) : unit (k h.f))
 (define (hook-close [h : Hook]) : unit (unsafe (with-arena z (h.f))))
 (define (hook-give [h : Hook] [k : (-> (-> unit) unit)]) : unit (k h.f))
+(define (hook-fix [h : Hook]) : unit (hook-give h scoped))
 (defstruct Action (f (-> unit)) (run (-> (-> unit) unit)))
 (define (act [a : Action]) : unit (a.run a.f))
 (defenum Job (Idle) (Do (-> unit)))
@@ -191,12 +192,16 @@ file any-of-the-type/main.tl
 (define (go [h : L.Hook]) : unit (slot h.f))
 (define (main) : i64 (go (L.Hook count 1)) (L.call keep) (intact))
 end-file
-# Known open case (#12915): unsafe, but accepted through the dependency's interface,
-# because a local names the library function and the callback is in a struct. Its
-# fix makes `open-12915` an E0205 like `open-12915-one`, the same in one file. The
-# program reads freed memory, so it is only checked, never run.
+# Known open cases (#12915): unsafe, but accepted through the dependency's
+# interface, because the library function is used as a value and the callback is in
+# a struct. Their fix makes each an E0205 like its `-one` step, the same in one
+# file. They read freed memory, so they are only checked, never run.
 file open-12915/main.tl
 (define (main) : i64 (let [r L.hook-give] (r (L.Hook keep 1) L.scoped)) (intact))
+end-file
+file open-12915-argument/main.tl
+(define (use [r : (-> L.Hook unit)]) : unit (r (L.Hook keep 1)))
+(define (main) : i64 (use L.hook-fix) (intact))
 end-file
 # Accepted: safe twins, the rewrites, and values that stay known.
 file issue-12028-safe/main.tl
@@ -766,3 +771,13 @@ step open-12915-one
 run check "{{dir}}/open-12915/one.tl" --target {{host-target}}
 exit 1
 stderr contains cannot pass a function that may be or run `keep` here: the function called is not known and may run it inside an arena scope
+
+step open-12915-argument
+sh sh "{{dir}}/mk.sh" "{{dir}}" open-12915-argument
+run check --manifest-path "{{dir}}/open-12915-argument/app/typelisp.pkg" --target {{host-target}}
+exit 0
+
+step open-12915-argument-one
+run check "{{dir}}/open-12915-argument/one.tl" --target {{host-target}}
+exit 1
+stderr contains cannot pass a function that may be or run `keep` to `hook-give`: the function may be called inside an arena scope

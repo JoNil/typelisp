@@ -8334,8 +8334,10 @@ tuple, enum or array:
 
 - when the application or the dependency passes it to a callee that is not known
   (#12790)
-- when it is passed to a library function that a local names, as in
-  `(let [r dep.run] (r (Hook keep) dep.scoped))` (#12915)
+- when it is passed to a library function used as a value: one that a local,
+  global, parameter, field, element or `with` cleanup names, as in
+  `(let [r dep.run] (r (Hook keep) dep.scoped))`, also when an application
+  function passes on part of its own parameter that way (#12915)
 
 It can also miss a function value that a dependency holds but another one
 declares (#12790), and a dependency's closure called under the application's own
