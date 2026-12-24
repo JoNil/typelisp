@@ -75,7 +75,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
 
 ### Address-taken locals
 
-A stage can use the installed set, use its loop-taint closure, invalidate the set, or justify why the set is unobservable. The test build checks stage declarations against the transformed IR. See {{fn|src/compiler_optimize.tl|opt-addr-taken-check-stage!}} and {{test|src/compiler_optimize_tests.tl|opt-addr-taken-check-stage-catches-contract-breaks}}.
+A stage can use the installed set, invalidate the set, or justify why the set is unobservable. The test build checks stage declarations against the transformed IR. See {{fn|src/compiler_optimize.tl|opt-addr-taken-check-stage!}} and {{test|src/compiler_optimize_tests.tl|opt-addr-taken-check-stage-catches-contract-breaks}}.
 
 {{contract|src/compiler_optimize.tl|opt-addr-taken-contract}}
 

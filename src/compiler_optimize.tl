@@ -13148,18 +13148,8 @@
           (match (opt-verify-definition defs proof.body var)
             [(Some instr)
               (match instr
-                [(AddrOf _ src words)
-                  (or
-                    ;; A declared extent is a storage run, which
-                    ;; `return_storage.instruction-proof` checks slot by slot.
-                    (> words 0)
-                    (match (opt-verify-definition defs proof.body src)
-                      [(Some other)
-                        (match other
-                          [(Alloc _ ty)
-                            (opt-verify-inline-storage-type? (& ty))]
-                          [_ false])]
-                      [_ false]))]
+                ;; `return_storage.instruction-proof` checks the run slot by slot.
+                [(AddrOf _ _ _) true]
                 [(Mov _ source ty)
                   (and
                     (or
@@ -15738,7 +15728,7 @@
 
 (define (opt-return-storage-instr-needs-proof? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(ir.CompilerIrInstr.AddrOf _ _ words) (not (= words 0))]
+    [(ir.CompilerIrInstr.AddrOf _ _ _) true]
     [(ir.CompilerIrInstr.Call _ _ (ir.CompilerIrCallArgs.Sret sret) _)
       (and (>= sret.index 0) (< sret.index (array-length sret.values)))]
     [(ir.CompilerIrInstr.CallIndirect payload)
@@ -21888,7 +21878,6 @@
       [(AddrOf dst src words)
         (when
           (and
-            (> words 0)
             (= (ir.compiler-ir-object-words entry at) words)
             (or (>= src (array-length uses)) (= (array-ref uses src) 1))
             (< scan.count (opt-loop-promote-candidate-limit)))
@@ -22577,7 +22566,7 @@
               [found : bool false]
               (for [at (iterator.range 0 instrs.len)]
                 (match (& (array-ref instrs.slots at))
-                  [(AddrOf _ _ words) (when (> words 0) (set! found true))]
+                  [(AddrOf _ _ _) (set! found true)]
                   [_ unit]))
               found)]))]))
 
@@ -24284,17 +24273,6 @@
     [recs : OptRotateSsaPhiRecs (Nil)]
     [index : i64 (- (ir.compiler-ir-instr-seq-count phis) 1)]
     (while (>= index 0)
-      ;; Rotation gives the exit its own phis and renames the reads after the
-      ;; loop, but not the source of an `addr_of`: the address would still be
-      ;; that of the header phi, which holds another trip's value there. Safe
-      ;; code gets here: `tailrec` joins a lent parameter's values in a header
-      ;; phi. c442-lent-per-trip, c442-tail-call-unswitched and
-      ;; c442-tail-call-lent-after in tests/addr-taken-matrix give wrong results
-      ;; at -O2 without this check. The `lend` instruction of C442 stage 3 makes
-      ;; the source an operand that rotation renames, and then this check goes.
-      (when
-        (opt-addr-taken-write? (ir.compiler-ir-instr-seq-borrow phis index))
-        (return (No)))
       (match (ir.compiler-ir-instr-seq-borrow phis index)
         [(Phi dst inputs ty)
           (match (opt-phi-edge-values inputs preheader latch)
@@ -25928,15 +25906,10 @@
 ;;   sinking never clones a read or a def of one, neither guard sinking nor gep
 ;;   splitting moves or re-evaluates such a read, and load sinking stops a
 ;;   moving load at a def of one.
-;; - bounds_narrow, unrolling, fill/copy-call recognition and LFTR refuse a
-;;   loop that reads or writes a tainted value, one a store can change through a
-;;   pointer, and every loop of a function that branches on one
-;;   (`opt-loop-tainted?`, #9420).
 ;; `ids` lists the marked vars, so a loop pays for the few there are rather
 ;; than for the whole frame.
 ;;
-;; The record also holds the loop-taint closure built from the set
-;; (`opt-loop-taint-install!`). The pass manager resets both for each pipeline
+;; The pass manager resets the record for each pipeline
 ;; run (`opt-function-addr-taken-invalidate!`), so no reader sees another
 ;; function's arrays once the scratch region that held them is reset.
 (defstruct OptFunctionAddrTaken
@@ -25946,20 +25919,13 @@
   ;; refreshes (`opt-addr-taken-refresh!`).
   (stale? bool)
   ;; An Effect stage ran since install; `marks` is a conservative monotonic superset.
-  (superset? bool)
-  ;; `marks` closed under value flow; empty, and never walked, for a function
-  ;; with no `addr_of`.
-  (taint (__tl_dyn-array bool))
-  ;; The function branches or switches on a tainted value.
-  (taint-branches? bool))
+  (superset? bool))
 
 (define opt-function-addr-taken : OptFunctionAddrTaken
   (OptFunctionAddrTaken
     (__tl_make-array bool 0)
     (opt_dense_i64_vec.new)
     false
-    false
-    (__tl_make-array bool 0)
     false))
 
 ;; How many vars the set marks. It lets a stage that can delete an `addr_of`
@@ -25972,9 +25938,7 @@
 (define (opt-function-addr-taken-invalidate!) : unit
   (set! opt-function-addr-taken.marks (__tl_make-array bool 0))
   (set! opt-function-addr-taken.stale? true)
-  (set! opt-function-addr-taken.superset? false)
-  (set! opt-function-addr-taken.taint (__tl_make-array bool 0))
-  (set! opt-function-addr-taken.taint-branches? false))
+  (set! opt-function-addr-taken.superset? false))
 
 ;; One walk of the function: each `addr_of` source is marked and listed once.
 ;; The mark array is allocated at the first `addr_of`, so a function with none
@@ -26182,8 +26146,7 @@
 
 ;; C11: the pass manager collects the set once per function (`opt-pass-state`)
 ;; and every pass reads that one set, so each pipeline stage's relationship to
-;; it is one table row. `shared` reads the installed set; `taint` reads the
-;; loop-taint closure built from it; `effect` can delete an `addr_of` and so
+;; it is one table row. `shared` reads the installed set; `effect` can delete an `addr_of` and so
 ;; reinstalls the set from its own output (`opt-stage-effect`);
 ;; `not-observable` neither reads the set nor can create or remove an
 ;; `addr_of`, for the reason recorded. A test build checks every stage against
@@ -26195,7 +26158,6 @@
   (defenum OptAddrTakenContract
     (Missing)
     (Shared)
-    (Taint)
     (Effect)
     (NotObservable String)))
 
@@ -26216,7 +26178,7 @@
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
       [(string.eq pass "bounds_bypass") (Shared)]
-      [(string.eq pass "rotation") (Taint)]
+      [(string.eq pass "rotation") (Shared)]
       [(string.eq pass "group_split")
         (NotObservable
           "splits group defs; an addr_of source is not a group def")]
@@ -26225,12 +26187,12 @@
       [(string.eq pass "global_entry_loads") (Shared)]
       [(string.eq pass "gvn") (Shared)]
       [(string.eq pass "bounds_dom") (Shared)]
-      [(string.eq pass "bounds_narrow") (Taint)]
+      [(string.eq pass "bounds_narrow") (Shared)]
       [(string.eq pass "cvp_range") (Shared)]
       [(string.eq pass "sccp") (NotObservable "folds constants and phis")]
       [(string.eq pass "bool_branch")
         (NotObservable "rewrites branch conditions")]
-      [(string.eq pass "thread_branch") (Taint)]
+      [(string.eq pass "thread_branch") (Shared)]
       [(string.eq pass "cfg") (Effect)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
@@ -26239,21 +26201,21 @@
         (NotObservable "splits edges, moves instructions")]
       [(string.eq pass "rotate_ssa") (Shared)]
       [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
-      [(string.eq pass "induction") (Taint)]
-      [(string.eq pass "counted_version") (Taint)]
-      [(string.eq pass "flag_exit") (Taint)]
-      [(string.eq pass "fill_call") (Taint)]
-      [(string.eq pass "copy_call") (Taint)]
-      [(string.eq pass "unroll") (Taint)]
+      [(string.eq pass "induction") (Shared)]
+      [(string.eq pass "counted_version") (Shared)]
+      [(string.eq pass "flag_exit") (Shared)]
+      [(string.eq pass "fill_call") (Shared)]
+      [(string.eq pass "copy_call") (Shared)]
+      [(string.eq pass "unroll") (Shared)]
       [(string.eq pass "load_combine") (Shared)]
-      [(string.eq pass "lftr") (Taint)]
+      [(string.eq pass "lftr") (Shared)]
       [(string.eq pass "post_lftr_licm") (Shared)]
       [(string.eq pass "licm_unswitch") (Effect)]
       [(string.eq pass "licm") (Shared)]
       [(string.eq pass "pre_induction_sink") (Shared)]
       [(string.eq pass "bounds_dom_le") (Shared)]
-      [(string.eq pass "mul_shift") (Taint)]
-      [(string.eq pass "gep_offset") (Taint)]
+      [(string.eq pass "mul_shift") (Shared)]
+      [(string.eq pass "gep_offset") (Shared)]
       [(string.eq pass "phi_pre") (Shared)]
       [(string.eq pass "global_gvn") (Shared)]
       [(string.eq pass "bit_length")
@@ -26331,270 +26293,6 @@
         (when
           (not opt-function-addr-taken.stale?)
           (opt-addr-taken-check-current! pass frame blocks))])))
-
-;; The value-fact and loop transforms' address-taken gate (#9420). Div/rem
-;; safety, global multiply-to-shift and pure-call dedupe gate each rewrite and
-;; the facts it consumes; their function-wide tables admit no tainted copies,
-;; arguments or result slots (including seeded sites after inlining).
-;; Gep offset splitting and induction gate natural loops, including preheader
-;; preparation, using the same closure and branch rule below.
-;; bounds_narrow, unrolling, fill/copy-call recognition and LFTR prove facts
-;; about the values a loop reads and the values those were computed from. A store through a pointer can change an
-;; address-taken local between where such a fact holds and where the loop
-;; relies on it, so each transform refuses, at its entry, every loop that reads
-;; or writes a TAINTED value: an address-taken local, or a value whose
-;; definition reads a tainted one, transitively (phi inputs included). An
-;; `addr_of` result is an address, which no store changes, so it carries no
-;; taint; a load through a tainted pointer does. The loop gate protects reads
-;; and definitions in that region. Gep offset also checks every affected base,
-;; including outside-loop uses, before reading it in a preheader.
-;; Branch facts are the one source outside the loop: a rule reads a condition's
-;; definition, and with no branch or switch on a tainted value that definition
-;; is the value the branch tested and names no mutable storage. So a function
-;; with such a branch has every loop refused. Each transform installs the set
-;; for its own function before its first gate; vars a transform adds come from
-;; loops the gate admitted.
-(defstruct OptLoopTaintScan
-  (taint (__tl_dyn-array bool))
-  ;; [0] the instruction reads a tainted value, [1] as a branch condition
-  (hit (__tl_dyn-array bool))
-  ;; [0] a pass tainted a new var, [1] a pass saw a tainted branch condition
-  (changed (__tl_dyn-array bool))
-  ;; the use scratch of opt-loop-taint-reads?
-  (uses ir.CompilerIrUseList))
-
-(define (opt-loop-taint-note-use!
-  [taint : (& taint (__tl_dyn-array bool))]
-  [hit : (&mut hit (__tl_dyn-array bool))]
-  [use : (& ir.CompilerIrUse)]) : unit
-  (match use.kind
-    [(VarUse)
-      (when
-        (opt-addr-taken-var? taint use.id)
-        (set! (array-ref hit 0) true)
-        (match use.role
-          [(Condition) (set! (array-ref hit 1) true)]
-          [_ unit]))]
-    [_ unit]))
-
-;; Whether `instr` reads a tainted value; the use walk gives `addr_of` none.
-(define (opt-loop-taint-reads?
-  [uses : (&mut uses ir.CompilerIrUseList)]
-  [taint : (& taint (__tl_dyn-array bool))]
-  [hit : (&mut hit (__tl_dyn-array bool))]
-  [instr : (& instr ir.CompilerIrInstr)]) : bool
-  (set! (array-ref hit 0) false)
-  (set! (array-ref hit 1) false)
-  (let
-    [short (ir.compiler-ir-instr-short-var-uses instr)]
-    (if (>= short.second -2)
-      (let
-        [reads? : bool
-          (or
-            (opt-addr-taken-var? taint short.first)
-            (opt-addr-taken-var? taint short.second))]
-        (when
-          reads?
-          (match instr
-            [(or (Branch _ _ _) (Switch _ _ _ _ _) (TotalEnumSwitch _ _ _ _ _)
-                 (TotalEnumBranch _ _ _))
-              (set! (array-ref hit 1) true)]
-            [_ unit]))
-        reads?)
-      (begin
-        (set! uses.len 0)
-        (ir.compiler-ir-instr-complex-uses-into! instr true uses)
-        (for [use (& uses)]
-          (opt-loop-taint-note-use! taint hit use))
-        (array-ref hit 0)))))
-
-(define (opt-loop-taint-step!
-  [scan : (&mut scan OptLoopTaintScan)]
-  [instr : (& instr ir.CompilerIrInstr)]) : unit
-  (match (opt-instr-def-var instr)
-    [(Some dst)
-      (when
-        (and
-          (>= dst 0)
-          (< dst (array-length scan.taint))
-          (not (array-ref scan.taint dst))
-          (opt-loop-taint-reads?
-            (&mut scan.uses)
-            (& scan.taint)
-            (&mut scan.hit)
-            instr))
-        (set! (array-ref scan.taint dst) true)
-        (set! (array-ref scan.changed 0) true))]
-    [(None)
-      (when
-        (and
-          (opt-loop-taint-reads?
-            (&mut scan.uses)
-            (& scan.taint)
-            (&mut scan.hit)
-            instr)
-          (array-ref scan.hit 1))
-        (set! (array-ref scan.changed 1) true))]))
-
-(define (opt-loop-taint-walk!
-  [scan : (&mut scan OptLoopTaintScan)]
-  [remaining : (& remaining (Slice ir.CompilerIrBlock))]) : unit
-  (match remaining
-    [(slice) unit]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (for [index
-            (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-            (let
-              [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-              (opt-loop-taint-step! scan (& instr))))])
-      (opt-loop-taint-walk! scan rest)]))
-
-;; The function's address-taken locals, closed under value flow; empty, and
-;; never walked, for a function with no `addr_of`.
-(define (opt-loop-taint-install!
-  [frame : i64]
-  [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (opt-addr-taken-refresh! frame blocks)
-  (let
-    [count : i64 (opt-addr-taken-count)]
-    (set! opt-function-addr-taken.taint-branches? false)
-    (if (= count 0)
-      (set! opt-function-addr-taken.taint (__tl_make-array bool 0))
-      (let
-        [scan : OptLoopTaintScan
-          (OptLoopTaintScan
-            (__tl_make-array bool frame)
-            (__tl_make-array bool 2)
-            (__tl_make-array bool 2)
-            (ir.compiler-ir-use-list-new))]
-        (for [index (iterator.range 0 count)]
-          (let
-            [id : i64 (array-ref opt-function-addr-taken.ids.slots index)]
-            (when
-              (and (>= id 0) (< id frame))
-              (set! (array-ref scan.taint id) true))))
-        (set! (array-ref scan.changed 0) true)
-        ;; The last pass taints nothing new, so its branch verdict is final.
-        (while (array-ref scan.changed 0)
-          (set! (array-ref scan.changed 0) false)
-          (set! (array-ref scan.changed 1) false)
-          (opt-loop-taint-walk!
-            (&mut scan)
-            (ir.compiler-ir-block-list-view blocks)))
-        (set!
-          opt-function-addr-taken.taint-branches?
-          (array-ref scan.changed 1))
-        (set! opt-function-addr-taken.taint scan.taint)))))
-
-(define (opt-loop-taint-install-for-loops!
-  [frame : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [loops : (& loops (Slice OptNaturalLoop))]) : unit
-  (match loops
-    [(slice) unit]
-    [_ (opt-loop-taint-install! frame blocks)]))
-
-;; Whether `instrs` read or write a tainted value, or the function branches on
-;; one.
-(define (opt-loop-instrs-tainted? [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
-  (cfg test (opt-addr-taken-require-current! "opt-loop-instrs-tainted?"))
-  (if (= (array-length opt-function-addr-taken.taint) 0)
-    false
-    (let
-      [hit : (__tl_dyn-array bool) (__tl_make-array bool 2)]
-      [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-      (when opt-function-addr-taken.taint-branches? (return true))
-      (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-        (let
-          [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-          (when
-            (or
-              (match (opt-instr-def-var (& instr))
-                [(Some dst)
-                  (opt-addr-taken-var? (& opt-function-addr-taken.taint) dst)]
-                [(None) false])
-              (opt-loop-taint-reads?
-                (&mut uses)
-                (& opt-function-addr-taken.taint)
-                (&mut hit)
-                (& instr)))
-            (return true))))
-      false)))
-
-(define (opt-loop-block-tainted? [block : (& block ir.CompilerIrBlock)]) : bool
-  (match block
-    [(Block _ instrs) (opt-loop-instrs-tainted? (& instrs))]))
-
-;; Value facts may name only untainted values. This also applies to a fact's
-;; destination and to a cached result, not just a rewritten operation's inputs.
-;; The branch rule covers premises supplied by conditions outside the rewrite.
-(define (opt-value-tainted? [value : (& ir.CompilerIrValue)]) : bool
-  (cfg test (opt-addr-taken-require-current! "opt-value-tainted?"))
-  (or
-    opt-function-addr-taken.taint-branches?
-    (match value
-      [(Var id) (opt-addr-taken-var? (& opt-function-addr-taken.taint) id)]
-      [_ false])))
-
-;; Install this function's closure before any fact/rewrite gate. Only the
-;; inherited tainted-branch rule refuses every rewrite in the function.
-(define (opt-value-function-branches-tainted?
-  [frame : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (opt-loop-taint-install! frame blocks)
-  opt-function-addr-taken.taint-branches?)
-
-(define (opt-loop-tainted-from?
-  [remaining : (& remaining (Slice ir.CompilerIrBlock))]
-  [labels : OptLabelSet]) : bool
-  (for [bi (iterator.range 0 (array-length remaining))]
-    (match (& (array-ref remaining bi))
-      [(Block label instrs)
-        (when
-          (and
-            (opt-label-contains labels label)
-            (opt-loop-instrs-tainted? instrs))
-          (return true))]))
-  false)
-
-(define (opt-loop-tainted-with-index?
-  [index : (& OptCfgIndex)]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [labels : OptLabelSet]) : bool
-  (cfg test (opt-addr-taken-require-current! "opt-loop-tainted?"))
-  (if (= (array-length opt-function-addr-taken.taint) 0)
-    false
-    (if opt-function-addr-taken.taint-branches?
-      true
-      (let
-        [view (ir.compiler-ir-block-list-view blocks)]
-        [vlen : i64 (array-length view)]
-        (if (!= vlen (opt-cfg-index-block-count index))
-          (opt-loop-tainted-from? view labels)
-          (let
-            [n : i64 (opt-label-count labels)]
-            (for [i (iterator.range 0 n)]
-              (match (opt-cfg-index-id index (opt-label-ref labels i))
-                [(Some bid)
-                  (match (& (array-ref view bid))
-                    [(Block _ instrs)
-                      (when (opt-loop-instrs-tainted? (& instrs)) (return true))])]
-                [(None) unit]))
-            false))))))
-
-;; Whether the loop made of `labels` reads or writes a tainted value, or the
-;; function branches on one.
-(define (opt-loop-tainted?
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [labels : OptLabelSet]) : bool
-  (cfg test (opt-addr-taken-require-current! "opt-loop-tainted?"))
-  (if (= (array-length opt-function-addr-taken.taint) 0)
-    false
-    (or
-      opt-function-addr-taken.taint-branches?
-      (opt-loop-tainted-from? (ir.compiler-ir-block-list-view blocks) labels))))
 
 ;; The vars a loop may redefine: its own defs plus every address-taken local.
 (define (opt-licm-loop-defs
@@ -31683,9 +31381,6 @@
 (define (opt-licm-filter-classify-seq!
   [cfg : (OptLicmFilterCfg cells facts analysis context)]
   [need-deref? : (&mut bool)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& OptCfgIndex)]
-  [body : (& OptLoopBody)]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [is-header? : bool]
   [hoisted : (&mut (__tl_dyn-array i32))]
@@ -31814,9 +31509,6 @@
           (opt-licm-filter-classify-seq!
             cfg
             need-deref?
-            blocks
-            index
-            body
             instrs
             (= label header)
             (&mut hoisted)
@@ -36229,9 +35921,7 @@
 ;; loop defines it, which only a var can be: a value read from a global is the var
 ;; of its load. Every other operand is a literal or a link-time address.
 ;;
-;; The caller must first refuse a loop where `opt-loop-tainted?` holds, or rely on
-;; `opt-verify-address-taken`: a var whose address is taken is then lent, and no
-;; store changes it. And `GlobalAddr` fixes the address only, not what the memory
+;; No store changes a var either: `opt-verify-address-taken`. And `GlobalAddr` fixes the address only, not what the memory
 ;; there holds.
 (define (opt-loop-value-fixed?
   [value : (& value ir.CompilerIrValue)]
@@ -37281,14 +36971,6 @@
   (unless
     (= (opt-natural-loop-latch-count loop) 1)
     (return (Result (ir.compiler-ir-block-list-empty) frame false)))
-  (when
-    (opt-loop-tainted-with-index?
-      (& context.doms.index)
-      blocks
-      (opt-label-add
-        (opt-natural-loop-body loop)
-        (opt-natural-loop-header loop)))
-    (return (Result (ir.compiler-ir-block-list-empty) frame false)))
   (match (opt-natural-loop-preheader loop)
     [(Some preheader)
       (let
@@ -37451,10 +37133,6 @@
           [natural-loops-guard
             (opt-cfg-natural-loops-with-context blocks (& context))]
           [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
-          (opt-loop-taint-install-for-loops!
-            frame
-            blocks
-            (opt_natural_loop_vec.view natural-loops))
           (opt-induction-apply-loops
             type-segment-bases
             (& context)
@@ -42800,17 +42478,10 @@
         (match (opt-lftr-plan env blocks index frame loop preheader uses-cache)
           [(No) (Result (ir.compiler-ir-block-list-empty) frame false)]
           [(Some plan)
-            ;; The address-taken gate refuses a tainted loop (#9420).
-            (if (opt-loop-tainted?
-              blocks
-              (opt-label-add
-                (opt-natural-loop-body loop)
-                (opt-natural-loop-header loop)))
-              (Result (ir.compiler-ir-block-list-empty) frame false)
-              (Result
-                (opt-blocks-build blocks opt-lftr-rewrite-blocks! plan)
-                (opt-lftr-plan-frame (& plan))
-                true))]))]))
+            (Result
+              (opt-blocks-build blocks opt-lftr-rewrite-blocks! plan)
+              (opt-lftr-plan-frame (& plan))
+              true)]))]))
 
 (define (opt-lftr-apply-loops
   [env : (& (OptLftrEnv params representations))]
@@ -42870,10 +42541,6 @@
           [natural-loops-guard
             (opt-cfg-natural-loops-with-context blocks (& context))]
           [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
-          (opt-loop-taint-install-for-loops!
-            frame
-            blocks
-            (opt_natural_loop_vec.view natural-loops))
           (opt-lftr-apply-loops
             (& (OptLftrEnv type-segment-bases params representations))
             (opt_natural_loop_vec.view natural-loops)
@@ -46933,7 +46600,6 @@
 (define (opt-thread-last-const-mov
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [var : i64]) : OptThreadConstBool
-  (when (opt-value-tainted? (& (ir.CompilerIrValue.Var var))) (return (No)))
   (let
     [found : OptThreadConstBool (No)]
     (for [slot (iterator.range 0 (- (ir.compiler-ir-instr-seq-count instrs) 1))]
@@ -47098,7 +46764,6 @@
             (= true-label false-label)
             (= true-label merge-label)
             (= false-label merge-label)
-            (opt-value-tainted? (& (ir.CompilerIrValue.Var cond-var)))
             (>= (opt-thread-phi-slot-for-var instrs phi-count cond-var) 0)
             (opt-thread-latch-merge?
               index
@@ -47583,7 +47248,7 @@
   [remaining : i64]
   [cache : (&mut OptUseCache)]) : OptBlockListPassResult
   (when (<= remaining 0) (return (Result blocks false)))
-  (opt-loop-taint-install! frame (& blocks))
+  (opt-addr-taken-refresh! frame (& blocks))
   (let
     [_refresh : unit
       (opt-cfg-index-refresh-blocks! (&mut context.doms.index) (& blocks))]
@@ -47921,10 +47586,7 @@
   (let
     [n : i64 (array-ref facts 0)]
     (unless
-      (or
-        (= type-tag 0)
-        (>= n (opt-thread-facts-capacity))
-        (opt-value-tainted? (& (ir.CompilerIrValue.Var var))))
+      (or (= type-tag 0) (>= n (opt-thread-facts-capacity)))
       (set! (array-ref facts (+ 1 (* 3 n))) var)
       (set! (array-ref facts (+ 2 (* 3 n))) literal)
       (set!
@@ -48188,9 +47850,7 @@
         [(Literal right)
           (opt-thread-chain-var-literal facts op ty var (& right))]
         [(Var other)
-          (if (and
-            (= var other)
-            (not (opt-value-tainted? (& (ir.CompilerIrValue.Var var)))))
+          (if (= var other)
             (opt-thread-chain-self-compare op ty)
             (No))]
         [(Unknown) (No)])]))
@@ -66563,11 +66223,6 @@
 (define (opt-unroll-reason-short-trip) : i64
   19)
 
-;; The loop reads or writes a value a store can change through a pointer
-;; (`opt-loop-tainted?`, #9420).
-(define (opt-unroll-reason-addr-taken) : i64
-  20)
-
 (define (opt-unroll-reason-text [reason : i64]) : String
   (cond
     [(= reason (opt-unroll-reason-candidate)) "examined"]
@@ -66589,7 +66244,6 @@
     [(= reason (opt-unroll-reason-dead-clone)) "dead-clone"]
     [(= reason (opt-unroll-reason-short-remainder)) "short-remainder"]
     [(= reason (opt-unroll-reason-short-trip)) "short-trip"]
-    [(= reason (opt-unroll-reason-addr-taken)) "addr-taken"]
     [else "none"]))
 
 (define (opt-unroll-dir-text [dir : i64]) : String
@@ -72045,9 +71699,7 @@
   (next-frame i64)
   (changed? bool)
   (entry-index OptCfgIndex)
-  (entry-defs (__tl_dyn-array OptBoolBranchDef))
-  ;; the address-taken gate's set is installed for this function (#9420)
-  (taint-ready? bool))
+  (entry-defs (__tl_dyn-array OptBoolBranchDef)))
 
 (define (opt-loop-call-alloc-var [state : (&mut state OptLoopCallRewriteState)]) : i64
   (let
@@ -72220,24 +71872,6 @@
 
 ;; `outside` is only built once the cheap structural checks have passed, so the
 ;; whole-function use scan is paid per CANDIDATE block, not per block.
-;; Fill/copy-call recognition's loop shape, behind the address-taken gate: the
-;; gate's set is installed at the function's first candidate (#9420).
-(define (opt-loop-call-admitted-shape
-  [blocks : (& ir.CompilerIrBlockList)]
-  [entry-label : i64]
-  [block : (& block ir.CompilerIrBlock)]
-  [state : (&mut state OptLoopCallRewriteState)]) : OptLoopCallMaybeShape
-  (match (opt-loop-call-shape entry-label block)
-    [(No) (No)]
-    [(Some shape)
-      (unless
-        state.taint-ready?
-        (opt-loop-taint-install! state.next-frame blocks)
-        (set! state.taint-ready? true))
-      (if (opt-loop-block-tainted? block)
-        (No)
-        (Some shape))]))
-
 ;; Shared transaction for counted-loop call rewrites. The callback owns only
 ;; pass-specific recognition/emission. It is a noncapturing function value;
 ;; traversal and frame tracking have one authority.
@@ -72315,8 +71949,7 @@
               (opt-function-frame (& func))
               false
               entry-index
-              (__tl_make-array OptBoolBranchDef 0)
-              false)]
+              (__tl_make-array OptBoolBranchDef 0))]
           [input-ok? : bool (opt-verify-input-ok? "loop_call" (& func))]
           [taken : ir.CompilerIrBlockList
             (opt-function-take-blocks! (&mut func))]
@@ -73152,7 +72785,7 @@
   [block : (& block ir.CompilerIrBlock)]
   [derived : (__tl_dyn-array i64)]
   [state : (&mut state OptLoopCallRewriteState)]) : OptMaybeBlock
-  (match (opt-loop-call-admitted-shape blocks entry-label block state)
+  (match (opt-loop-call-shape entry-label block)
     [(No) (No)]
     [(Some admitted)
       (let
@@ -75637,15 +75270,13 @@
           [block (ir.compiler-ir-block-seq-borrow seq index)]
           (match (opt-unroll-const-block-shape blocks entry-label block)
             [(Some const-shape)
-              (unless
-                (opt-loop-block-tainted? block)
-                (return
-                  (opt-unroll-const-apply
-                    edits
-                    blocks
-                    block
-                    (& const-shape)
-                    frame)))]
+              (return
+                (opt-unroll-const-apply
+                  edits
+                  blocks
+                  block
+                  (& const-shape)
+                  frame))]
             [(No)
               ;; A trace verdict describes scanning, before post-application verify.
               (opt-unroll-trace-begin!)
@@ -75660,8 +75291,6 @@
                         (& shape))]
                     (opt-unroll-trace-k! copies)
                     (cond
-                      [(opt-loop-block-tainted? block)
-                        (opt-unroll-trace-note! (opt-unroll-reason-addr-taken))]
                       [(opt-unroll-short-remainder? blocks (& shape))
                         (opt-unroll-trace-note!
                           (opt-unroll-reason-short-remainder))]
@@ -75699,15 +75328,6 @@
         (when (opt-unroll-simd-instrs-have-store? (& instrs)) (return true))]))
   false)
 
-;; The mutable-SIMD entry has no prescan, so it installs the address-taken
-;; gate's set only for a block it would otherwise rewrite (#9420).
-(define (opt-unroll-simd-block-admitted?
-  [frame : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [block : (& block ir.CompilerIrBlock)]) : bool
-  (opt-loop-taint-install! frame blocks)
-  (not (opt-loop-block-tainted? block)))
-
 (define (opt-unroll-simd-blocks-scan
   [edits : (&mut edits OptCloneSpans)]
   [type-segment-bases : i64]
@@ -75732,8 +75352,7 @@
                     (and
                       (or
                         (not require-store?)
-                        (opt-unroll-simd-instrs-have-store? instrs))
-                      (opt-unroll-simd-block-admitted? frame blocks block))
+                        (opt-unroll-simd-instrs-have-store? instrs)))
                     (return
                       (opt-unroll-simd-apply
                         edits
@@ -75957,9 +75576,6 @@
       "entry.unroll_verified"
       (opt-verify-gate verified? (& func) (& context))))
     [(Ok)
-      (match (& func)
-        [(Function _ _ _ frame blocks _ _)
-          (opt-loop-taint-install! frame blocks)])
       (opt-unroll-function-budget-result
         edits
         type-segment-bases
@@ -78666,8 +78282,6 @@
   (header-at i64)
   (preheader-at i64))
 
-;; A phi of a global is refused as well: a fold can turn it into a copy of the cell
-;; (#12510). The guard and the loop would still read that one copy; this is a second lock.
 (define (opt-counted-operand-ok?
   [scan : (& (OptCountedScan blocks defs members doms))]
   [value : (& value ir.CompilerIrValue)]) : bool
@@ -79242,8 +78856,7 @@
                 (opt-bce-mb-fast-labels-fresh? blocks labels)
                 (not (opt-loop-preheaders-remainder-tail? blocks header))
                 (not (opt-bce-mb-has-nested-loop? loops header labels))
-                (opt-counted-body-ok? (& scan) preheader instr-max)
-                (not (opt-loop-tainted-with-index? index blocks labels)))
+                (opt-counted-body-ok? (& scan) preheader instr-max))
               (match (counted.counted-loop
                 (& scan.body)
                 header-at
@@ -79290,7 +78903,6 @@
             verified?
             (opt-verify-entry? "counted_version" (& func) (& context))))
         (return (Result func context)))
-      (opt-loop-taint-install! frame blocks)
       (let
         ;; The next free var, and how many loops have a plan.
         [cell : (__tl_dyn-array i64) (__tl_make-array i64 2)]
@@ -80233,32 +79845,18 @@
     [(slice loop & rest)
       (match (opt-unroll-mb-loop-shape blocks index entry-label loop)
         [(Some shape)
-          ;; The address-taken gate refuses a tainted loop (#9420).
-          (if (opt-loop-tainted?
-            blocks
-            (opt-label-add
-              (opt-natural-loop-body loop)
-              (opt-natural-loop-header loop)))
-            (opt-unroll-mb-loops-scan
-              edits
-              blocks
-              index
-              _all-loops
-              rest
-              entry-label
-              frame)
-            (match (opt-unroll-mb-apply edits blocks shape frame)
-              [(Result next-blocks next-frame changed)
-                (if changed
-                  (Result next-blocks next-frame true)
-                  (opt-unroll-mb-loops-scan
-                    edits
-                    blocks
-                    index
-                    _all-loops
-                    rest
-                    entry-label
-                    frame))]))]
+          (match (opt-unroll-mb-apply edits blocks shape frame)
+            [(Result next-blocks next-frame changed)
+              (if changed
+                (Result next-blocks next-frame true)
+                (opt-unroll-mb-loops-scan
+                  edits
+                  blocks
+                  index
+                  _all-loops
+                  rest
+                  entry-label
+                  frame))])]
         [(No)
           (opt-unroll-mb-loops-scan
             edits
@@ -80834,19 +80432,11 @@
         [(Some _) unit]
         [(No)
           (when
-            (and
-              (not
-                (opt-loop-tainted-with-index?
-                  (& context.doms.index)
-                  blocks
-                  (opt-label-add
-                    (opt-natural-loop-body loop)
-                    (opt-natural-loop-header loop))))
-              (opt-gep-offset-loop-has-candidate?
-                loop
-                blocks
-                (& context.doms.index)
-                census))
+            (opt-gep-offset-loop-has-candidate?
+              loop
+              blocks
+              (& context.doms.index)
+              census)
             (match (opt-loop-preheaders-synthesize-loop
               blocks
               context
@@ -80878,10 +80468,6 @@
     [natural-loops-guard
       (opt-cfg-natural-loops-with-context cur-blocks cur-context)]
     [natural-loops (opt-cfg-natural-loops-ref (& natural-loops-guard))]
-    (opt-loop-taint-install-for-loops!
-      frame
-      cur-blocks
-      (opt_natural_loop_vec.view natural-loops))
     (opt-gep-offset-synthesize-first-candidate
       (opt_natural_loop_vec.view natural-loops)
       cur-blocks
@@ -80927,9 +80513,6 @@
               (opt-use-cache-bump! uses-cache)
               (-= remaining 1))
             (set! done true))]))
-    (when
-      (and (<= remaining 0) changed)
-      (opt-loop-taint-install! frame (& blocks)))
     (Result blocks context frame changed)))
 
 (define (opt-gep-offset-prepare-preheaders
@@ -81047,9 +80630,6 @@
                     (when
                       (or
                         (opt-gep-offset-var-in-loop? b def-block body)
-                        (opt-addr-taken-var?
-                          (& opt-function-addr-taken.taint)
-                          b)
                         (not
                           (opt-gep-offset-available-at-end?
                             b
@@ -81288,14 +80868,6 @@
   [context : (& context OptCfgContext)]
   [plan : (&mut plan OptGepOffsetPlan)]
   [acc : OptGepOffsetDerivedList]) : OptGepOffsetDerivedList
-  (when
-    (opt-loop-tainted-with-index?
-      (& context.doms.index)
-      blocks
-      (opt-label-add
-        (opt-natural-loop-body loop)
-        (opt-natural-loop-header loop)))
-    (return acc))
   (match (opt-natural-loop-preheader loop)
     [(No) acc]
     [(Some preheader)
@@ -94346,7 +93918,7 @@
                           (or
                             (< di 0)
                             (match (ir.compiler-ir-instr-seq-borrow instrs di)
-                              [(AddrOf _ _ w) (> w 0)]
+                              [(AddrOf _ _ _) true]
                               [_ false])))
                         (unless
                           inited?
@@ -95347,37 +94919,19 @@
             [_ (No)]))])))
 
 ;; What a site needs from the CFG as a whole: `pre` lies outside the loop the
-;; header heads, and that natural loop reads and writes no tainted value (the
-;; address-taken gate). A header heading no natural loop is refused there.
+;; header heads.
 (define (opt-bounds-narrow-loop-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [site : (& site OptBoundsNarrowSite)]) : bool
   (let
     [context : OptCfgContext (opt-cfg-context-build-tail-only blocks)]
-    (when
-      (match (opt-cfg-index-id context.doms.index site.pre)
-        [(Some pre)
-          (match (opt-cfg-index-id context.doms.index site.header)
-            [(Some header)
-              (opt-dom-info-dominates-id? (& context.doms) header pre)]
-            [(None) true])]
-        [(None) true])
-      (return false))
-    (when (= (array-length opt-function-addr-taken.taint) 0) (return true))
-    (let
-      [loops (opt-cfg-natural-loops-build blocks (& context))]
-      [view (opt_natural_loop_vec.view loops)]
-      (for [i (iterator.range 0 (array-length view))]
-        (let
-          [loop (& (array-ref view i))]
-          (when
-            (= (opt-natural-loop-header loop) site.header)
-            (return
-              (not
-                (opt-loop-tainted?
-                  blocks
-                  (opt-label-add (opt-natural-loop-body loop) site.header)))))))
-      false)))
+    (match (opt-cfg-index-id context.doms.index site.pre)
+      [(Some pre)
+        (match (opt-cfg-index-id context.doms.index site.header)
+          [(Some header)
+            (not (opt-dom-info-dominates-id? (& context.doms) header pre))]
+          [(None) false])]
+      [(None) false])))
 
 (define (opt-bounds-narrow-find-site
   [type-segment-bases : i64]
@@ -95611,7 +95165,6 @@
             (opt-blocks-any-seq? blocks opt-bounds-narrow-candidate-seq?))
             (No)
             (let
-              [_taint : unit (opt-loop-taint-install! frame blocks)]
               [index : OptCfgIndex (opt-cfg-index-build-tail-only blocks)]
               (opt-bounds-narrow-find-site
                 type-segment-bases
@@ -103005,8 +102558,6 @@
           (__tl_make-array bool 0)
           (opt_dense_i64_vec.new)
           true
-          false
-          (__tl_make-array bool 0)
           false))]
     (set! (deref a) (replace! (deref b) t))))
 
@@ -121198,9 +120749,7 @@
     [(None) unit])
   (match instr
     [(Load dst (GlobalAddr name) (or (I64) (U64)))
-      (unless
-        (opt-value-tainted? (& (ir.CompilerIrValue.Var dst)))
-        (opt_i64_i64_map.insert-ref! copies dst (ir.compiler-ir-symbol-id name)))]
+      (opt_i64_i64_map.insert-ref! copies dst (ir.compiler-ir-symbol-id name))]
     [_ unit]))
 
 (define (opt-const-global-mul-shift-count-params!
@@ -121230,19 +120779,11 @@
         (&mut builder)
         (let
           [instr (ir.compiler-ir-instr-seq-take! (&mut instrs) index)]
-          (if (match (& instr)
-            [(BinOp dst (Mul) lhs rhs _)
-              (or
-                (opt-value-tainted? (& lhs))
-                (opt-value-tainted? (& rhs))
-                (opt-value-tainted? (& (ir.CompilerIrValue.Var dst))))]
-            [_ false])
-            instr
-            (opt-const-global-mul-shift-instr constants copies counts instr)))))
+          (opt-const-global-mul-shift-instr constants copies counts instr))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-;; The raw matcher rewrites only i64/u64 Mul. Without one, neither its
-;; candidate tables nor the function's taint closure can enable a rewrite.
+;; The raw matcher rewrites only i64/u64 Mul. Without one, its candidate tables
+;; cannot enable a rewrite.
 (define (opt-const-global-mul-shift-candidate-op?
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
@@ -121275,11 +120816,6 @@
       [(Function name params ret-ty frame blocks function-abi cold?)
         (unless
           (opt-blocks-any? blocks opt-const-global-mul-shift-candidate-op?)
-          (return (Function name params ret-ty frame blocks function-abi cold?)))
-        ;; The taint gate installs the set for the function, which the copy
-        ;; walk below reads.
-        (when
-          (opt-value-function-branches-tainted? frame (& blocks))
           (return (Function name params ret-ty frame blocks function-abi cold?)))
         (let
           [copies : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
@@ -133374,19 +132910,11 @@
         (opt-pure-call-sites-collect-instrs! call-memory instrs acc)])))
 
 ;; Push the site whose result var is `dst` onto `cur`, when there is one.
-(define (opt-pure-call-args-tainted? [args : (& ir.CompilerIrCallArgs)]) : bool
+;; A hidden result makes the call no value.
+(define (opt-pure-call-hidden-result? [args : (& ir.CompilerIrCallArgs)]) : bool
   (match args
-    [(Nil) false]
-    [(One x) (opt-value-tainted? (& x))]
-    [(Two pair)
-      (or
-        (opt-value-tainted? (& pair.first))
-        (opt-value-tainted? (& pair.second)))]
-    [(Array xs)
-      (for [index (iterator.range 0 (array-length xs))]
-        (when (opt-value-tainted? (& (array-ref xs index))) (return true)))
-      false]
-    [(Sret _) true]))
+    [(Sret _) true]
+    [_ false]))
 
 (define (opt-pure-call-sites-seed!
   [sites : (& sites OptPureCallTable)]
@@ -133400,9 +132928,7 @@
         (when
           (= entry.dst dst)
           (unless
-            (or
-              (opt-value-tainted? (& (ir.CompilerIrValue.Var entry.dst)))
-              (opt-pure-call-args-tainted? (& entry.args)))
+            (opt-pure-call-hidden-result? (& entry.args))
             (opt-pure-call-table-push! cur (opt-pure-call-entry-clone entry)))
           (return unit)))
       (-= i 1))))
@@ -133431,14 +132957,11 @@
   [defs : (& defs (__tl_dyn-array i32))]
   [env : (& env (__tl_dyn-array i32))]
   [value : (& ir.CompilerIrValue)]) : bool
-  (when (opt-value-tainted? value) (return false))
   (match value
     [(Var id)
       (let
         [root (opt-pure-call-root env id)]
-        (and
-          (not (opt-value-tainted? (& (ir.CompilerIrValue.Var root))))
-          (opt-var-count-one? defs root)))]
+        (opt-var-count-one? defs root))]
     [_ true]))
 
 (define (opt-pure-call-array-args-stable?
@@ -133701,27 +133224,19 @@
         (match (ir.compiler-ir-instr-seq-borrow instrs index)
           [(or (Mov dst _ _) (Phi dst _ _))
             (when
-              (and
-                (opt-var-count-one? defs dst)
-                (not (opt-value-tainted? (& (ir.CompilerIrValue.Var dst)))))
+              (opt-var-count-one? defs dst)
               (opt-pure-call-sites-seed! sites dst (&mut cur)))]
           [_ unit]))
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(Mov dst src _)
           (when
-            (and
-              (opt-var-count-one? defs dst)
-              (not (opt-value-tainted? (& (ir.CompilerIrValue.Var dst))))
-              (not (opt-value-tainted? src)))
+            (opt-var-count-one? defs dst)
             (match src
               [(Var var)
                 (let
                   [root (opt-pure-call-root env var)]
                   (when
-                    (and
-                      (opt-var-count-one? defs root)
-                      (not
-                        (opt-value-tainted? (& (ir.CompilerIrValue.Var root)))))
+                    (opt-var-count-one? defs root)
                     (when
                       (< (cast dst : u64) (cast (array-length env) : u64))
                       (set! (array-ref env dst) (cast (+ root 1) : i32)))))]
@@ -133737,14 +133252,10 @@
                 (and
                   (opt-pure-call-scalar-type? ty)
                   (opt-var-count-one? defs dst)
-                  (not (opt-value-tainted? (& (ir.CompilerIrValue.Var dst))))
                   (opt-pure-call-args-stable? defs env args))
                 (let
                   [found : i64 (opt-pure-call-table-find (& cur) env name args)]
-                  (if (and
-                    (>= found 0)
-                    (not
-                      (opt-value-tainted? (& (ir.CompilerIrValue.Var found)))))
+                  (if (>= found 0)
                     (begin
                       (when
                         (< (cast dst : u64) (cast (array-length env) : u64))
@@ -134809,49 +134320,70 @@
           false)
         (begin
           (opt-function-addr-taken-install! frame (& blocks))
-          (if (opt-value-function-branches-tainted? frame (& blocks))
-            (Result
-              (Function name params ret-ty frame blocks function-abi cold?)
-              false)
-            (let
-              [index : OptCfgIndex (opt-cfg-index-build (& blocks))]
-              [count : i64 (array-length index.labels)]
-              [exits : (__tl_dyn-array OptPureCallTable)
-                (__tl_make-array OptPureCallTable count)]
-              [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-              [env : (__tl_dyn-array i32) (__tl_make-array i32 (+ frame 1))]
-              [defs : (__tl_dyn-array i32) (__tl_make-array i32 (+ frame 1))]
-              [_defs-params : unit
-                (opt-def-counts-params! (&mut defs) (& params))]
-              [_defs : unit (opt-def-counts-blocks! (&mut defs) (& blocks))]
-              [builder : ir.CompilerIrBlockBuilder
-                (ir.compiler-ir-block-builder-with-capacity count)]
-              (for [id (iterator.range 0 count)]
-                (set! (array-ref exits id) (opt-pure-call-table-empty)))
-              (match blocks
-                [(ir.CompilerIrBlockList.Array blocks-owned)
-                  (for [id (iterator.range 0 count)]
-                    (let
-                      [entry : OptPureCallTable
-                        (opt-pure-call-entry-table index (& exits) id)]
-                      (match (ir.compiler-ir-block-seq-take!
-                        (&mut blocks-owned)
-                        id)
-                        [(Block label instrs)
-                          (match (opt-pure-call-block
-                            call-memory
-                            defs
-                            sites
-                            (&mut env)
-                            entry
-                            instrs
-                            (&mut changed))
-                            [(Out new-instrs exit-table)
-                              (set! (array-ref exits id) exit-table)
-                              (ir.compiler-ir-block-builder-push!
-                                (&mut builder)
-                                (ir.CompilerIrBlock.Block label new-instrs))])])))])
-              (if (= (array-ref changed 0) 0)
+          (let
+            [index : OptCfgIndex (opt-cfg-index-build (& blocks))]
+            [count : i64 (array-length index.labels)]
+            [exits : (__tl_dyn-array OptPureCallTable)
+              (__tl_make-array OptPureCallTable count)]
+            [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+            [env : (__tl_dyn-array i32) (__tl_make-array i32 (+ frame 1))]
+            [defs : (__tl_dyn-array i32) (__tl_make-array i32 (+ frame 1))]
+            [_defs-params : unit
+              (opt-def-counts-params! (&mut defs) (& params))]
+            [_defs : unit (opt-def-counts-blocks! (&mut defs) (& blocks))]
+            [builder : ir.CompilerIrBlockBuilder
+              (ir.compiler-ir-block-builder-with-capacity count)]
+            (for [id (iterator.range 0 count)]
+              (set! (array-ref exits id) (opt-pure-call-table-empty)))
+            (match blocks
+              [(ir.CompilerIrBlockList.Array blocks-owned)
+                (for [id (iterator.range 0 count)]
+                  (let
+                    [entry : OptPureCallTable
+                      (opt-pure-call-entry-table index (& exits) id)]
+                    (match (ir.compiler-ir-block-seq-take!
+                      (&mut blocks-owned)
+                      id)
+                      [(Block label instrs)
+                        (match (opt-pure-call-block
+                          call-memory
+                          defs
+                          sites
+                          (&mut env)
+                          entry
+                          instrs
+                          (&mut changed))
+                          [(Out new-instrs exit-table)
+                            (set! (array-ref exits id) exit-table)
+                            (ir.compiler-ir-block-builder-push!
+                              (&mut builder)
+                              (ir.CompilerIrBlock.Block label new-instrs))])])))])
+            (if (= (array-ref changed 0) 0)
+              (Result
+                (Function
+                  name
+                  params
+                  ret-ty
+                  frame
+                  (ir.compiler-ir-block-builder-to-list builder)
+                  function-abi
+                  cold?)
+                false)
+              (begin
+                (if (and
+                  compiler-opt-debug-trace-passes
+                  (not compiler-opt-debug-suppressed?))
+                  (io.print-error
+                    (str_cat.str-cat
+                      (str_cat.str-cat
+                        (str_cat.str-cat
+                          "pure-call-dedupe|"
+                          (ir.compiler-ir-symbol-text name))
+                        "|replaced=")
+                      (str_cat.str-cat
+                        (string.int->string (array-ref changed 0))
+                        "\n")))
+                  unit)
                 (Result
                   (Function
                     name
@@ -134861,32 +134393,7 @@
                     (ir.compiler-ir-block-builder-to-list builder)
                     function-abi
                     cold?)
-                  false)
-                (begin
-                  (if (and
-                    compiler-opt-debug-trace-passes
-                    (not compiler-opt-debug-suppressed?))
-                    (io.print-error
-                      (str_cat.str-cat
-                        (str_cat.str-cat
-                          (str_cat.str-cat
-                            "pure-call-dedupe|"
-                            (ir.compiler-ir-symbol-text name))
-                          "|replaced=")
-                        (str_cat.str-cat
-                          (string.int->string (array-ref changed 0))
-                          "\n")))
-                    unit)
-                  (Result
-                    (Function
-                      name
-                      params
-                      ret-ty
-                      frame
-                      (ir.compiler-ir-block-builder-to-list builder)
-                      function-abi
-                      cold?)
-                    true)))))))]))
+                  true))))))]))
 
 (define (opt-pure-call-dedupe-function-sites
   [call-memory : (& call-memory OptSymMap)]
