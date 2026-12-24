@@ -1,0 +1,20 @@
+# Globals that change between calls, passed as uniform arguments to vector helpers
+# that are not inlined: each call takes the value the global has then.
+
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+case c442_helper_global_uniforms-run
+source tests/spmd/c442_helper_global_uniforms.tl
+do link-run
+exit 42
+in stderr
+empty
+
+case c442_helper_global_float_uniforms-run
+source tests/spmd/c442_helper_global_float_uniforms.tl
+do link-run
+exit 42
+in stderr
+empty

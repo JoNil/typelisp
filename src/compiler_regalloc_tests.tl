@@ -7489,7 +7489,7 @@
           (ir.compiler-ir-label "entry")
           (ir.compiler-ir-instr-seq3
             (irt.instr "%0 = mov 7 : i64")
-            (AddrOf 1 0 0)
+            (AddrOf 1 0 1)
             (Return No))))
       Ordinary
       false)))
@@ -11287,7 +11287,7 @@
                 (compiler-reg-test-instr-seq-prepend
                   (Mov 5 (I64 5) (compiler-reg-i64-ty))
                   (compiler-reg-test-instr-seq-prepend
-                    (AddrOf 6 3 0)
+                    (AddrOf 6 3 1)
                     (compiler-reg-test-instr-seq-prepend
                       (TailMask 7 (Var 5) (Var 5) 4)
                       (compiler-reg-test-instr-seq-prepend
@@ -17019,7 +17019,7 @@
         "function @address_slot(seed=%0:i64) -> i64 vars 6 {
          entry:
            %1 = mov %0 : i64
-           %2 = addr_of %1
+           %2 = lend %1 : i64
            %3 = mov %2 : (MutPtr i64)
            %4 = mov 1 : i64
            %5 = load %3 : i64
@@ -17030,7 +17030,7 @@
         "function @address_join(flag=%0:bool) -> i64 vars 8 {
          entry:
            %1 = mov 1 : i64
-           %2 = addr_of %1
+           %2 = addr_of %1 storage 1
            branch %0, left, right
          left:
            %3 = load %2 : i64
@@ -17050,7 +17050,7 @@
       (compiler-reg-stack-only-address-slot-ok?
         "function @address_param(value=%0:i64) -> i64 vars 4 {
          entry:
-           %1 = addr_of %0
+           %1 = lend %0 : i64
            %2 = mov 1 : i64
            %3 = load %1 : i64
            return %3
@@ -21802,12 +21802,12 @@
            %1 = alloc MultiBuf
            %2 = addr_of %1 storage 2
            store_ptr %2, 11 : i64
-           %3 = addr_of %1
+           %3 = addr_of %1 storage 1
            %4 = load %3 : i64
            %6 = alloc MultiBuf
            %7 = addr_of %6 storage 2
            store_ptr %7, 22 : i64
-           %8 = addr_of %6
+           %8 = addr_of %6 storage 1
            %9 = load %8 : i64
            %10 = add %4, %9 : i64
            return %10
@@ -21822,7 +21822,7 @@
            %6 = alloc MultiBuf
            %7 = addr_of %6 storage 2
            store_ptr %7, 22 : i64
-           %3 = addr_of %1
+           %3 = addr_of %1 storage 1
            %4 = load %3 : i64
            %9 = load %7 : i64
            %10 = add %4, %9 : i64
@@ -21838,7 +21838,7 @@
            jump loop
          loop:
            %4 = phi [0, entry], [%12, loop] : i64
-           %5 = addr_of %2
+           %5 = addr_of %2 storage 1
            %6 = load %5 : i64
            store_ptr %5, %6 : i64
            %8 = alloc MultiBuf
@@ -21934,7 +21934,7 @@
            %2 = alloc MultiBuf
            %3 = addr_of %2 storage 2
            store_ptr %3, 7 : i64
-           %4 = addr_of %2
+           %4 = addr_of %2 storage 1
            %5 = load %4 : i64
            %6 = lt %5, %0 : i64
            branch %6, b1, b2
@@ -21962,7 +21962,7 @@
            store_ptr %8, 22 : i64
            jump b0
          b2:
-           %9 = addr_of %7
+           %9 = addr_of %7 storage 1
            %10 = load %9 : i64
            return %10
          }")]
@@ -22022,7 +22022,7 @@
         "function @spilled_addr_remat() -> i64 vars 6 {
          entry:
            %0 = alloc i64
-           %1 = addr_of %0
+           %1 = addr_of %0 storage 1
            store_ptr %1, 41 : i64
            %2 = load %1 : i64
            %3 = add %2, 1 : i64
@@ -22077,7 +22077,7 @@
         "function @remat_vec_subslot() -> i64 vars 4 {
          entry:
            %0 = vector_load 0, 0 lanes 4 : i64
-           %1 = addr_of %0
+           %1 = addr_of %0 storage 1
            store_ptr %1, 41 : i64
            %2 = load %1 : i64
            %3 = load %1 : i64
@@ -22151,7 +22151,7 @@
          entry:
            %0 = alloc i64
            %1 = alloc i64
-           %2 = addr_of %0
+           %2 = addr_of %0 storage 1
            store_ptr %2, 11 : i64
            %3 = load %2 : i64
            return %3

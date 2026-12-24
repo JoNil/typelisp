@@ -16814,8 +16814,8 @@
 ;;
 ;; Nothing may write through an address a shared borrow gave out (SPEC 7.4), so
 ;; a local with a single definition whose address only shared borrows take never
-;; changes. It stays a value, and `AddrOf d v 0` at the borrow says that `d` is
-;; the address of read-only storage holding `v`'s value. This form is closed by
+;; changes. It stays a value, and `Lend d v` at the borrow says that `d` is the
+;; address of read-only storage holding `v`'s value. This form is closed by
 ;; default: `lower-lent-address` is its one producer, and a second definition or
 ;; any use of `lower-home-address` gives the local a home instead.
 ;; `lower-home-lent` marks such a local in `local-homes` until then.
@@ -16848,6 +16848,7 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [local-id : i64]
+  [value-ty : ast.AstType]
   [origin : i64]
   [result-ty : ast.AstType]) : LowerExpr
   (match (lower-state-alloc-var state)
@@ -16858,7 +16859,7 @@
           (lower-state-emit-at-id
             ctx
             allocated
-            (AddrOf address local-id 0)
+            (Lend address (Var local-id) value-ty)
             origin)]
         (when
           (=
@@ -16966,7 +16967,7 @@
     [(Some ty) ty]
     [(No)
       (match instr
-        [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _)) (U64)]
+        [(or (Alloc _ _) (AddrOf _ _ _) (Lend _ _ _) (Gep _ _ _ _)) (U64)]
         [_
           (io.panic
             "lower: the address of a local that holds no scalar was taken")])]))
@@ -17078,7 +17079,7 @@
   [phi-writes : (&mut (__tl_dyn-array i64))]
   [instr : ir.CompilerIrInstr]) : unit
   (match (& instr)
-    [(AddrOf address local-id 0)
+    [(Lend address (Var local-id) _)
       ;; A shared borrow of a local that turned out to need a home.
       (when
         (>= (lower-home-of homes local-id) 0)
@@ -21060,7 +21061,8 @@
             (if (not (> (lower-state-pattern-place state id) 0))
               (cond
                 [(lower-shared-borrow-needs-home? ctx (deref (& value-ty)))
-                  (Ok (lower-lent-address ctx state id origin result-ty))]
+                  (Ok
+                    (lower-lent-address ctx state id value-ty origin result-ty))]
                 [else
                   (lower-borrow-copy-to-inline-storage
                     ctx

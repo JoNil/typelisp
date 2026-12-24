@@ -1080,7 +1080,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v22-wire-tags-and-digests
+  tli-v26-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -1090,7 +1090,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 431 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 22 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 26 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1103,7 +1103,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "379ccc3c76be0bc77b327d75a0dfb639459c2818f15dcfbcd5d133819ac47d3f"
+            "3b3eefe9f5963efcf92e0ef7d0016315f7b8e2835f432376cbe0896d4b88757d"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1113,7 +1113,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "f7422c67704a383b45b131d7a5da751d27245f56bca3cd173b81055fb237321c"
+              "db592bbe4bd35bf117fa54803d6a0f18ac5a3ea39054a132b932d815b9c46396"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1731,6 +1731,44 @@
     [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
     (test.assert-i64-eq (cast (array-ref bytes at) : i64) 20 "the last tag")
     (set! (array-ref bytes at) (cast 21 : u8))
+    (tli-test-body-tag-refused!
+      (& bytes)
+      summary.inline-ir-offset
+      summary.inline-ir-len)))
+
+;; A bundle whose first instruction is INSTR.
+(define (tli-test-instr-bundle-bytes [instr : tli.TliCompactInstr]) : (__tl_dyn-array
+    u8)
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 0).body.ir-body.blocks 0).instrs
+        0)
+      instr)
+    (codec.tli-encode-bundle (& bundle))))
+
+;; Lend has the last instruction tag, and one past it is refused. Hydration drops a
+;; body that does not decode, so a last tag the reader refuses costs every inline of
+;; such a body and nothing else shows it.
+(test
+  tli-compact-ir-instr-tag-past-the-last
+  (let
+    [mov (tli-test-instr-bundle-bytes (Mov 2 (Var 0) (String)))]
+    [bytes (tli-test-instr-bundle-bytes (Lend 2 (Var 0) (String)))]
+    [at (tli-test-tag-at (& bytes) (& mov))]
+    [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+    [summary (& (array-ref (array-ref decoded.modules 0).functions 0).summary)]
+    (test.assert-i64-eq (cast (array-ref bytes at) : i64) 27 "the last tag")
+    (test.assert-true
+      (match (&
+        (array-ref
+          (array-ref (array-ref decoded.compact-bodies 0).body.ir-body.blocks 0).instrs
+          0))
+        [(tli.TliCompactInstr.Lend 2 (Var 0) (String)) true]
+        [_ false])
+      "a lend of a string reads back")
+    (set! (array-ref bytes at) (cast 28 : u8))
     (tli-test-body-tag-refused!
       (& bytes)
       summary.inline-ir-offset

@@ -27,7 +27,7 @@
         [text
           (if (= kind 0)
             "entry:\n%1 = mov 2 : i64\njump end\nend:\nreturn"
-            "entry:\n%1 = mov 2 : i64\njump middle\nmiddle:\n%4 = addr_of %2\n%5 = addr_of %31\njump end\nend:\n%6 = addr_of %2\n%7 = addr_of %0\nreturn")]
+            "entry:\n%1 = mov 2 : i64\njump middle\nmiddle:\n%4 = addr_of %2 storage 1\n%5 = addr_of %31 storage 1\njump end\nend:\n%6 = addr_of %2 storage 1\n%7 = addr_of %0 storage 1\nreturn")]
         [expected (visitor-scan frame (irt.blocks (string.copy (& text))))]
         [blocks (irt.blocks text)]
         [actual (opt.opt-function-addr-taken-scan-new frame)]

@@ -7625,7 +7625,7 @@
                     [instr
                       (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
                     (match instr
-                      [(AddrOf dst src _)
+                      [(or (AddrOf dst src _) (Lend dst (Var src) _))
                         (when
                           (and (>= dst 0) (< dst vars))
                           (set! (array-ref table dst) 2))

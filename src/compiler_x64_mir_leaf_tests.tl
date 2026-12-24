@@ -6896,7 +6896,7 @@ entry:
   %6 = alloc i64
   %7 = alloc i64
   %8 = alloc i64
-  %9 = addr_of %2
+  %9 = addr_of %2 storage 1
   %10 = call take(%3) : i64
   store_ptr %9, %4 : i64
   %11 = addr_of %7 storage 2
@@ -7045,7 +7045,7 @@ entry:
 }
 function @shows(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, s=%6:String) -> i64 vars 10 cold {
 entry:
-  %7 = addr_of %6
+  %7 = lend %6 : String
   %8 = call see(%7) : i64
   return %8
 }"
@@ -7169,7 +7169,7 @@ function @taken(x=%0:i64) -> String vars 5 cold {
 entry:
   %1 = call mk(%0) : String
   %2 = mov %1 : String
-  %3 = addr_of %1
+  %3 = lend %1 : String
   %4 = load %3 : String
   return %4
 }")]
@@ -7860,10 +7860,10 @@ function @twice(x=%0:i64) -> i64 vars 6 cold {
 entry:
   %1 = alloc i64
   %2 = alloc i64
-  %3 = addr_of %1
+  %3 = addr_of %1 storage 1
   store_ptr %3, %0 : i64
   %4 = call see(%3) : i64
-  %3 = addr_of %2
+  %3 = addr_of %2 storage 1
   store_ptr %3, %4 : i64
   %5 = load %3 : i64
   return %5
@@ -7873,7 +7873,7 @@ entry:
   %6 = alloc i64
   %7 = call nine(%0, %1, %2, %3, %4, 6, 7, %0, 9) : i64
   %8 = load %5 : i64
-  %5 = addr_of %6
+  %5 = addr_of %6 storage 1
   store_ptr %5, %8 : i64
   %9 = load %5 : i64
   return %9
@@ -7881,7 +7881,7 @@ entry:
 function @offset(x=%0:i64) -> i64 vars 6 cold {
 entry:
   %1 = alloc i64
-  %2 = addr_of %1
+  %2 = addr_of %1 storage 1
   %3 = call see(%2) : i64
   %4 = gep %0, %2 : i64
   %5 = load %4 : i64
@@ -17742,7 +17742,7 @@ entry:
 function @gep_dead() -> i64 vars 8 {
 entry:
   %0 = alloc (Array String 4)
-  %1 = addr_of %0
+  %1 = addr_of %0 storage 1
   %2 = call mk() : i64
   %3 = gep %1, %2 : String
   %4 = load %3 : i64
@@ -20057,7 +20057,7 @@ entry:
 outer:
   jump inner
 inner:
-  %3 = addr_of %1
+  %3 = addr_of %1 storage 1
   %4 = add %2, 1 : i64
   %5 = add %2, 2 : i64
   %6 = add %2, 3 : i64
@@ -20298,7 +20298,7 @@ inner:
   %51 = add %49, %48 : i64
   %33 = add %51, %50 : i64
   %2 = add %1, 1 : i64
-  %3 = addr_of %2
+  %3 = lend %2 : i64
   %4 = gep %0, %2 : i64
   %5 = load %4 : i64
   %6 = load %3 : i64
@@ -22269,7 +22269,7 @@ done:
 function @fwd_addr(x=%0:i64) -> i64 vars 4 {
 entry:
   %1 = mov 32 : i64
-  %3 = addr_of %1
+  %3 = lend %1 : i64
   %2 = div %0, %1 : i64
   return %2
 }
