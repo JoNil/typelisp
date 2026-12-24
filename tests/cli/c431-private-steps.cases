@@ -383,6 +383,9 @@ stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the s
 exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root "{{dir}}/app/src"
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
 step macro-under-a-root
 exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root ../dep/src
 exit 0
@@ -395,6 +398,8 @@ exit 0
 exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
 exit 0
 exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
+exit 42
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root "{{dir}}/dep/src"
 exit 42
 
 # A library whose entry lies at a stdlib path, changed or an unmodified copy, is
