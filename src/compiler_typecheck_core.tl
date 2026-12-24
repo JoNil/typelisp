@@ -107299,30 +107299,19 @@
               (tc-arena-store-use-dag? (tc-global-call-effects-ensure! ctx)))]
           [(No) indirect])])))
 
-;; Whether handle `id`, read below binding `limit`, is known to be of an arena
-;; that no caller's scope ends: a global holds it, where no scope's handle can be
-;; stored (#11921), or unsafe code names it by its raw value.
+;; Whether handle `id` is known to be of an arena that no caller's scope ends:
+;; a global holds it, where no scope's handle can be stored (#11921), or unsafe
+;; code names it by its raw value.
 (define (tc-arena-store-other-arena?
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
-  [id : i64]
-  [limit : i64]) : bool
+  [id : i64]) : bool
   (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
     [(Call func _)
       (tc-sync-stdlib-function?
         ctx
         (tc-flow-function ctx collector (tc-context-semantic-id ctx func))
         "stdlib.arena/from-raw-handle")]
-    [(Var name)
-      (let
-        [found : i64 (tc-global-effect-binding-index collector name limit)]
-        (if (>= found 0)
-          (match (tc-global-effect-binding collector found)
-            [(Binding _ _ init)
-              (and
-                (>= init 0)
-                (tc-arena-store-other-arena? ctx collector init found))])
-          (tc-global-effect-global-place? (& ctx) collector id true)))]
     [_ (tc-global-effect-global-place? (& ctx) collector id true)]))
 
 ;; Whether value `id`, below binding `limit`, is allocated inside the current
@@ -107608,11 +107597,7 @@
       (if (and
         (> items.len 0)
         (tc-arena-store-fact? (& collector.tagged) target 6)
-        (tc-arena-store-other-arena?
-          ctx
-          collector
-          target
-          collector.bindings.len))
+        (tc-arena-store-other-arena? ctx collector target))
         (let
           [outer : i64 collector.inarena]
           (set! collector.inarena collector.bindings.len)
@@ -108819,11 +108804,7 @@
               (tc-arena-store-fact? (& collector.tagged) arena 6)
               (or
                 (> collector.flowing 0)
-                (tc-arena-store-other-arena?
-                  (deref ctx)
-                  collector
-                  arena
-                  collector.bindings.len)))
+                (tc-arena-store-other-arena? (deref ctx) collector arena)))
               collector.bindings.len
               -1))
           (+= collector.scoped 1)
@@ -109379,6 +109360,8 @@
             (and
               collector.arena
               (>= collector.inarena 0)
+              ;; A function value may hold a handle too.
+              (!= callee collector.graph.indirect)
               (tc-arena-store-safe-arguments? ctx collector args))]
           (when
             (or (< var-name 0) (= callee collector.graph.indirect))
