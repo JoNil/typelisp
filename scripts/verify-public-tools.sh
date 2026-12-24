@@ -182,6 +182,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-macro-alias.cases \
                 tests/cli/public-extra-tli-macro-operands.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
+                tests/cli/public-imported-holds-reference.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
