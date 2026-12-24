@@ -4011,9 +4011,17 @@ For bare-name external data declarations, metadata appears before the `:`:
 
 Extern link metadata strings must be non-empty. Link metadata may be repeated.
 Source `build`/`run` collects extern-owned link inputs from the source and its
-imports, then merges explicit CLI `--link-lib`, `--link-search`, and
+imports after macro expansion, so an `extern` that a macro makes links as if
+written there, then merges explicit CLI `--link-lib`, `--link-search`, and
 `--link-arg` inputs after metadata inputs. They link in that order, as written;
 §4.6 states the order and which repeated values link once.
+
+When a package build has a fetched package, even an unused or test-only one, an
+`extern` that a macro makes outside the fetched packages may only have
+`:link-lib` rows, with the plain names a fetched package may use. Code of a
+fetched package can take part in any expansion, so the rule also refuses other
+rows that the package's own macros make. Write such an `extern` by hand, or put
+it in a local library package.
 
 External calls and `extern` declarations use the metadata symbol without the
 `_tl_` TypeLisp function prefix. Symbol text is passed through the deterministic

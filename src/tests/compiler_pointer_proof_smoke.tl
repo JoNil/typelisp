@@ -643,7 +643,7 @@
       (cfg_core.compiler-cfg-empty)
       true
       1
-      driver.CompilerDriverAfterLoadObserver.None)
+      lower.LowerPostExpand.Keep)
       [(InvalidSysroot _) (io.panic "unexpected strict sysroot error")]
       [(Err error _)
         (let

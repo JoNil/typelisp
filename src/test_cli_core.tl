@@ -1213,8 +1213,8 @@
     cfgs
     cache-scope
     (if inline-harness?
-      tltest-prune-expanded
-      compiler_typecheck_api.typecheck-post-expand-keep)))
+      (lower.LowerPostExpand.Rewrite tltest-prune-expanded)
+      lower.LowerPostExpand.Keep)))
 
 ;; Generated runtime, main and combined harness declarations are not physically
 ;; present in any source file, so their provenance lane names the synthetic
