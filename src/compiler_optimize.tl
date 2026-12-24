@@ -123490,7 +123490,9 @@
 ;; no site ever passes one. That is GAP-1's fact channel, computed here over
 ;; the same call sites for the same reason and with the same soundness
 ;; argument (a non-address-taken function's activation always comes from a call
-;; site this walk reads). A SHARED (`&`) parameter is seeded 0 whatever the
+;; site this walk reads). A parameter of any other type -- a raw pointer, an integer, a
+;; one-word struct that holds a pointer -- carries no owner into the body, so a global
+;; whose address a site passes there ESCAPES. A SHARED (`&`) parameter is seeded 0 whatever the
 ;; sites pass: the borrow is immutable for the whole activation (SPEC.md's
 ;; exclusivity rule), so no write inside the callee can go through it.
 ;;
@@ -123498,7 +123500,7 @@
 ;; through a pointer with owner 0 is treated as writing no cell at all, which
 ;; is only sound while no cell address can reach such a pointer. The walk below
 ;; therefore checks every use of every tracked value: a cell address may appear
-;; only as a `Load` source, a `Mov`/`Cast`/`Bitcast`/`AddrOf` source, a `Gep`
+;; only as a `Load` source, a `Mov`/`Cast`/`Bitcast` source, a `Gep`
 ;; base, a `Phi` input, the POINTER of a `StorePtr`, the DESTINATION of a
 ;; `CopyBytes`, or an argument of a DIRECT call (where the parameter owners
 ;; above take over). Anywhere else -- stored into memory, returned, handed to
@@ -123579,7 +123581,10 @@
         0
         (opt-global-obj-owner-decode encoded)))))
 
+;; `@g` of a scalar global is the value in its cell and no address. Such a global has no
+;; bit, and two of them must not join into "some global".
 (define (opt-global-obj-owner-of-value
+  [index : (& OptSymMap)]
   [owners : (& OptStampedSlots)]
   [has-any? : bool]
   [value : (& ir.CompilerIrValue)]) : i64
@@ -123588,7 +123593,10 @@
       (if has-any?
         (opt-global-obj-owner-of-var owners var)
         0)]
-    [(or (Global name) (GlobalAddr name)) (+ 1 (ir.compiler-ir-symbol-id name))]
+    [(or (Global name) (GlobalAddr name))
+      (if (= (opt-global-mod-ref-cell-bit index name) 0)
+        0
+        (+ 1 (ir.compiler-ir-symbol-id name)))]
     [_ 0]))
 
 ;; Join `owner` into `var`'s binding. Returns true iff the table moved,
@@ -123612,6 +123620,7 @@
           true)))))
 
 (define (opt-global-obj-phi-owner
+  [index : (& OptSymMap)]
   [owners : (& OptStampedSlots)]
   [has-any? : bool]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : i64
@@ -123624,10 +123633,11 @@
           acc
           (opt-global-obj-owner-join
             acc
-            (opt-global-obj-owner-of-value owners has-any? (& head.value))))))
+            (opt-global-obj-owner-of-value index owners has-any? (& head.value))))))
     acc))
 
 (define (opt-global-obj-owners-step-instr!
+  [index : (& OptSymMap)]
   [owners : (&mut OptStampedSlots)]
   [has-any? : bool]
   [instr : (& ir.CompilerIrInstr)]) : bool
@@ -123635,7 +123645,8 @@
     [(or (Gep dst base _ _) (Mov dst base _) (Cast dst base _ _)
          (Bitcast dst base _ _))
       (let
-        [owner : i64 (opt-global-obj-owner-of-value owners has-any? (& base))]
+        [owner : i64
+          (opt-global-obj-owner-of-value index owners has-any? (& base))]
         (opt-global-obj-owners-bind! owners dst owner))]
     [(AddrOf dst src _)
       (if has-any?
@@ -123645,11 +123656,12 @@
         false)]
     [(Phi dst inputs _)
       (let
-        [owner : i64 (opt-global-obj-phi-owner owners has-any? inputs)]
+        [owner : i64 (opt-global-obj-phi-owner index owners has-any? inputs)]
         (opt-global-obj-owners-bind! owners dst owner))]
     [_ false]))
 
 (define (opt-global-obj-owners-step-recorded!
+  [index : (& OptSymMap)]
   [owners : (&mut OptStampedSlots)]
   [prop-instrs : (& opt_dense_i64_vec.Vec)]
   [bseq : (& ir.CompilerIrBlockSeq)]) : bool
@@ -123665,6 +123677,7 @@
           [(Block _ iseq)
             (when
               (opt-global-obj-owners-step-instr!
+                index
                 owners
                 true
                 (ir.compiler-ir-instr-seq-borrow iseq ii))
@@ -123711,9 +123724,9 @@
 
 ;; A SHARED (`&`) reference parameter carries no writes whatever its call sites
 ;; pass: the borrow is immutable for the whole activation, so no store inside
-;; the callee can go through it. Every other parameter takes the owner its call
-;; sites give it; a non-pointer parameter never becomes a store base, so its
-;; owner is only ever consulted through a `Gep`/`Mov` chain that cannot exist.
+;; the callee can go through it. A `&mut` parameter takes the owner its call sites
+;; give it. In a parameter of any other type a cell address escapes
+;; (opt-global-obj-escape-params!), so its owner is never consulted.
 (define (opt-global-obj-shared-param?
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]) : bool
@@ -123771,9 +123784,10 @@
     any?))
 
 ;; The owner lattice has height two per var, so a few rounds settle ordinary
-;; shapes and the cap only bounds a pathological phi chain. A function whose
-;; owners have not settled when it runs out is reported as writing any storage
-;; (opt-global-obj-own-writes!).
+;; shapes and the cap only bounds a pathological phi chain. In a function whose
+;; owners have not settled when it runs out, a var can hold the address of a global
+;; and have no owner. Nothing says then where that address goes, so every global
+;; escapes: both walks set the "any" bit.
 (define (opt-global-obj-owner-round-cap) : i64
   8)
 
@@ -123794,7 +123808,8 @@
          (Gep _ src _ _) (StorePtr src _ _) (StoreOwned src _ _)
          (CopyBytes src _ _))
       (opt-global-obj-value-var src)]
-    [(AddrOf _ src _) src]
+    ;; `AddrOf` gives the address of the var that holds the cell address: a load
+    ;; through it gives the cell address back, with no owner.
     [_ -1]))
 
 (define (opt-global-obj-escape!
@@ -123806,6 +123821,50 @@
     (set!
       (array-ref escaped 0)
       (bit-or (array-ref escaped 0) (opt-global-obj-owner-mask index owner)))))
+
+;; Each global whose address a call site passes to a parameter that is no reference
+;; escapes: the body can write through it, and no owner says so. A position past the
+;; limit escaped at the site (opt-global-obj-scan-args!).
+(define (opt-global-obj-escape-params!
+  [type-segment-bases : i64]
+  [param-owners : (& param-owners opt_i64_i64_map.Map)]
+  [escaped : (&mut escaped (__tl_dyn-array i64))]
+  [index : (& index OptSymMap)]
+  [id : i64]
+  [params : (& ir.CompilerIrParamSeq)]) : unit
+  (for [position
+    (iterator.range
+      0
+      (if (< params.len (opt-call-memory-param-limit))
+        params.len
+        (opt-call-memory-param-limit)))]
+    (match (ir.compiler-ir-param-seq-borrow params position)
+      [(Param _ ty _)
+        (unless
+          (or
+            (opt-global-obj-shared-param? type-segment-bases (& ty))
+            (opt-global-obj-mut-param? type-segment-bases (& ty)))
+          (opt-global-obj-escape!
+            escaped
+            index
+            (opt-global-obj-param-owner param-owners id position)))])))
+
+;; A cell address stored through itself is in memory like any other one, but the walk
+;; over the vars of an instruction takes it for the address.
+(define (opt-global-obj-escape-stored!
+  [owners : (& OptStampedSlots)]
+  [escaped : (&mut escaped (__tl_dyn-array i64))]
+  [index : (& index OptSymMap)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(or (StorePtr _ value _) (StoreOwned _ value _) (CopyBytes _ value _))
+      (opt-global-obj-refuse-short-use!
+        owners
+        -1
+        escaped
+        index
+        (opt-global-obj-value-var value))]
+    [_ unit]))
 
 (define (opt-global-obj-escape-id!
   [escaped : (&mut escaped (__tl_dyn-array i64))]
@@ -123886,7 +123945,7 @@
     [(or (StorePtr ptr _ _) (StoreOwned ptr _ _) (CopyBytes ptr _ _))
       (opt-global-obj-owner-mask
         index
-        (opt-global-obj-owner-of-value owners has-any? (& ptr)))]
+        (opt-global-obj-owner-of-value index owners has-any? (& ptr)))]
     [(or (Call _ name _ _) (TailCall name _ _))
       (if (opt-program-function? program name)
         0
@@ -123922,7 +123981,7 @@
       [(Some value)
         (let
           [owner : i64
-            (opt-global-obj-owner-of-value owners has-any? (& value))]
+            (opt-global-obj-owner-of-value index owners has-any? (& value))]
           (if (= owner 0)
             unit
             (if (or
@@ -124023,6 +124082,7 @@
                             [(or (Gep _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
                                  (Bitcast _ _ _ _) (AddrOf _ _ _) (Phi _ _ _))
                               (opt-global-obj-record-prop!
+                                index
                                 scratch
                                 bi
                                 ii
@@ -124039,14 +124099,17 @@
                   (when
                     changed?
                     (let
-                      [_settled? : bool
+                      [settled? : bool
                         (opt-fixpoint-rounds
                           (- (opt-global-obj-owner-round-cap) 1)
                           (opt-global-obj-owners-step-recorded!
+                            index
                             (&mut scratch.owners)
                             (& scratch.prop-instrs)
                             bseq))]
-                      unit))
+                      (unless
+                        settled?
+                        (set! (array-ref escaped 0) (opt-global-mod-ref-any)))))
                   (for [ci
                     (iterator.range
                       0
@@ -124067,6 +124130,7 @@
                             (ir.compiler-ir-instr-seq-borrow iseq ii))]))))]))]))))
 
 (define (opt-global-obj-record-prop!
+  [index : (& OptSymMap)]
   [scratch : (&mut OptGlobalObjScratch)]
   [bi : i64]
   [ii : i64]
@@ -124078,6 +124142,7 @@
     (bit-or (shl bi 32) ii))
   (when
     (opt-global-obj-owners-step-instr!
+      index
       (&mut scratch.owners)
       (deref has-any?)
       instr)
@@ -124106,6 +124171,13 @@
           (opt-stamped-slots-clear! (&mut scratch.owners))
           (set! scratch.prop-instrs.len 0)
           (set! (array-ref scratch.spec-escaped 0) 0)
+          (opt-global-obj-escape-params!
+            type-segment-bases
+            param-owners
+            escaped
+            index
+            (ir.compiler-ir-symbol-id name)
+            params)
           (let
             [has-any? : bool
               (opt-global-obj-seed-params!
@@ -124132,6 +124204,7 @@
                             [(or (Gep _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
                                  (Bitcast _ _ _ _) (AddrOf _ _ _) (Phi _ _ _))
                               (opt-global-obj-record-prop!
+                                index
                                 scratch
                                 bi
                                 ii
@@ -124175,11 +124248,14 @@
                         (opt-fixpoint-rounds
                           (opt-global-obj-owner-round-cap)
                           (opt-global-obj-owners-step-recorded!
+                            index
                             (&mut scratch.owners)
                             (& scratch.prop-instrs)
                             bseq)))]
                     (if (not settled?)
-                      (set! (array-ref rows slot) (opt-global-mod-ref-any))
+                      (begin
+                        (set! (array-ref escaped 0) (opt-global-mod-ref-any))
+                        (set! (array-ref rows slot) (opt-global-mod-ref-any)))
                       (let
                         [mask : i64 0]
                         (for [bi
@@ -124199,6 +124275,11 @@
                                     (opt-global-obj-allowed-use instr)]
                                   (opt-global-obj-escape-instr-refs!
                                     (&mut scratch.symbol-uses)
+                                    escaped
+                                    index
+                                    instr)
+                                  (opt-global-obj-escape-stored!
+                                    (& scratch.owners)
                                     escaped
                                     index
                                     instr)

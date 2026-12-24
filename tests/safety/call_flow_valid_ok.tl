@@ -193,11 +193,8 @@
 (define pool : arena.Arena
   (arena.make))
 
-(define (pool-arena) : arena.Arena
-  pool)
-
 (define (grow) : unit
-  (set! kept.s (in-arena (pool-arena) (string.append "ab" "cd"))))
+  (set! kept.s (in-arena pool (string.append "ab" "cd"))))
 
 (define (pool-grown) : i64
   (let
