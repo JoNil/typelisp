@@ -199,6 +199,7 @@ cli_transcripts_files() {
                 tests/cli/public-elem-ptr-tli.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
                 tests/cli/public-imported-holds-reference.cases \
+                tests/cli/public-arena-part-move.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \

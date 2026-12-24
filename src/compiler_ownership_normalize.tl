@@ -6768,6 +6768,41 @@
     (= (normalize-reference-kind state route.place) 0)
     (= (array-ref state.body.places route.place).type type)))
 
+;; Whether such a dereference names a place that holds references without being
+;; a reference or a view itself (typed type `container`). It is reached through
+;; a deferred shared loan of the place itself, which refuses writes while a
+;; borrow of it or of a part still conflicts with moving the place (#12908).
+(define (normalize-held-deref?
+  [state : (& state NormalizeState)]
+  [store : (& store typed.TypedStore)]
+  [route : (& route NormalizePlaceRoute)]
+  [container : i64]
+  [type : i64]) : bool
+  (and
+    (>= route.place 0)
+    (< route.loan 0)
+    (>= state.form-block 0)
+    (> (normalize-reference-kind state route.place) 0)
+    (= (array-ref state.body.places route.place).type type)
+    (= (array-ref store.types container).view 0)
+    (not
+      (typed.typed-reference-type? (& (array-ref store.types container).value)))))
+
+(define (normalize-held-loan!
+  [state : (&mut state NormalizeState)]
+  [route : (& route NormalizePlaceRoute)]) : NormalizeRouteResult
+  (let
+    [source : own.OwnershipSource
+      (try (normalize-source-copy-at! state 0 route.place))]
+    [loan : i64 state.loan-count]
+    (try (normalize-charge! state 1 1 0))
+    (normalize-loan-append!
+      state
+      (own.OwnershipLoan route.place -1 false)
+      source)
+    (normalize-push! state.deferred-loans loan)
+    (Ok (NormalizePlaceRoute route.place loan route.place false route.boxed))))
+
 ;; The referent of a reference parameter, reached through its entry loan, or
 ;; of a local reference binder holding exactly one loan (`local-referents`),
 ;; reached through that loan. Any other reference's referent is outside the
@@ -7295,12 +7330,14 @@
                     -1)]
                 (unless route.boxed (set! w.state.walk-box route.place))
                 (if (>= contents 0)
-                  (NormalizePlaceRoute
-                    contents
-                    route.loan
-                    route.binder
-                    false
-                    true)
+                  (begin
+                    (try (normalize-narrow-view-loan! w (& route) contents))
+                    (NormalizePlaceRoute
+                      contents
+                      route.loan
+                      route.binder
+                      false
+                      true))
                   (NormalizePlaceRoute
                     route.place
                     route.loan
@@ -7317,6 +7354,8 @@
                   ;; payload) is reached as the whole box, as before the
                   ;; contents had places.
                   [(and route.boxed (< own 0))
+                    (try
+                      (normalize-narrow-view-loan! w (& route) w.state.walk-box))
                     (NormalizePlaceRoute
                       w.state.walk-box
                       route.loan
@@ -7447,6 +7486,16 @@
                   step.container
                   type))
               route]
+            [(and
+                (= step.ordinal -1)
+                (not arena-box-step?)
+                (normalize-held-deref?
+                  (& w.state)
+                  (& w.store)
+                  (& route)
+                  step.container
+                  type))
+              (try (normalize-held-loan! w.state (& route)))]
             ;; A reference whose loan holds a larger place (box contents, an
             ;; element) reaches a part of it.
             [(= step.ordinal -1)
@@ -8739,7 +8788,9 @@
       (>= route.binder 0)
       (normalize-deferred-loan? (& w.state) route.loan)
       (= (array-ref w.state.body.loans route.loan).place route.place)
-      (try (normalize-view-binder-route? w (& binder))))
+      (or
+        (own.ownership-descendant? (& w.state.body) route.place route.binder)
+        (try (normalize-view-binder-route? w (& binder)))))
       (let
         [_source : own.OwnershipSource
           (try (normalize-source-copy-at! w.state 1 route.loan))]
