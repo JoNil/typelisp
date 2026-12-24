@@ -3,3 +3,4 @@ benchmark/typelisp/json_parse	+125000	jp-sum-tree reads the hash prime once into
 benchmark/typelisp/large_multimod_ir	+41000	ir-verify-and-checksum! keeps two more values in frame slots across its calls; measured +39366 (+0.013%), rounded up
 benchmark/typelisp/sim_des_events	+13000	des-handle-packet-arrive selects the acknowledge code without a branch now that it reads a constant; measured +12278 (+0.004%), rounded up
 benchmark/typelisp/proto_wire_codec	+400	other register choices around the hash prime in pw-bench; measured +179 (+0.0001%), rounded up
+benchmark/typelisp/fp_mixed_recurrence	+10	main reads the global that holds the called function before the arguments, as the source orders it, so one argument passes through the stack once per run; measured +2 (+0.000001%)
