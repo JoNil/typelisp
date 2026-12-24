@@ -8234,7 +8234,8 @@ other function value, and, for a call that passes on the calling function's own
 function parameter, its result, that function's locals, and, inside an arena
 scope, all it may store. A bare handle that is neither a tracked owner nor
 branded has no region; the paragraph on bare handles below says when an
-`in-arena` over one keeps its allocations out of this count. A call through a function value,
+`in-arena` over one keeps its allocations out of this count.
+A call through a function value,
 including a local binding that shadows a function of the same name, may reach
 any function or lambda of the same parameter types whose value is taken, and
 the function value itself counts as an argument, so a closure capturing a
