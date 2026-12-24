@@ -603,6 +603,30 @@ step helper-first
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/helper-first.tl --stdlib-root "{{each}}" --stdlib-root alt
 exit 82
 
+# An entry in the working directory's `stdlib/` and a root that names the same
+# directory are one file each, however the root is spelled (#12744).
+case c415-stdlib-root-entry-sibling
+each stdlib ./stdlib ../p/stdlib
+file p/stdlib/helper.tl
+(define (two) : i64 2)
+end-file
+file p/stdlib/mine.tl
+(import stdlib.helper as g) (define (v) : i64 (g.two))
+end-file
+file p/stdlib/entry.tl
+(import helper as h) (import stdlib.mine as m) (define (main) : i64 (+ (h.two) (m.v)))
+end-file
+cwd {{dir}}/p
+step option
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{each}}"
+exit 4
+step environment
+exec env TYPELISP_STDLIB_ROOT="{{each}}" "{{compiler}}" run stdlib/entry.tl
+exit 4
+step absolute
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run stdlib/entry.tl --stdlib-root "{{dir}}/p/stdlib"
+exit 4
+
 # The compiled program names the root's file alike for every spelling (#12744).
 case c415-stdlib-root-spelling-output
 each ./stdlib stdlib/ ../p/stdlib

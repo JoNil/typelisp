@@ -7276,6 +7276,16 @@
   [suffix : (& str)]
   [candidate : String]
   [paths : (& cli_option.CompilerInvocationPaths)]) : String
+  ;; The cwd's `stdlib` has one spelling, the one its files have as entries.
+  (let
+    [own : String (str_cat.str-cat "stdlib/" (string.copy suffix))]
+    (when
+      (and
+        (string.eq (& paths.cwd) (fs.current-dir))
+        (string.eq
+          (compiler-load-canonical-path-at (& paths.cwd) (& candidate))
+          (compiler-load-canonical-path-at (& paths.cwd) (& own))))
+      (return own)))
   ;; Retain the first CLI spelling of the selected physical root. A relative
   ;; source path can be reopened only from the directory that bound it.
   (when
@@ -7294,9 +7304,7 @@
             (fs.path-absolute? (& spelling))
             (not (string.eq (& paths.cwd) (fs.current-dir)))
             ;; It would spell another module.
-            (and
-              (compiler-load-stdlib-import? (& path))
-              (not (string.eq (compiler-load-stdlib-suffix (& path)) suffix))))
+            (compiler-load-stdlib-import? (& path)))
             (return candidate)
             (return path))))))
   candidate)
