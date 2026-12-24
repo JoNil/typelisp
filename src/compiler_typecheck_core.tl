@@ -52792,7 +52792,6 @@
 (define (tc-comptime-helper-qualified-lookup-key-id
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [name : (& str)]
   [name-id : i64]
   [first-dot : i64]) : TcMaybeNameId
   (if (and
@@ -52871,7 +52870,6 @@
     (match (tc-comptime-helper-qualified-lookup-key-id
       ctx
       env
-      (& name)
       name-id
       first-dot)
       [(Some key-id) (return (Ok (ci.intern-str key-id) key-id))]
