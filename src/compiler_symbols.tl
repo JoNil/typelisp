@@ -1373,7 +1373,7 @@
     (match symbols
       [(CompilerSymbols _ _ macros _ _ _)
         (compiler-symbol-map-contains-id?
-          (& macros)
+          macros
           (compiler-symbols-flat-import-key-id importer-id target-id))])))
 
 ;; The value, type or macro that `module-id` binds to `name-id`, or -1. A module
