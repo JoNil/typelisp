@@ -130608,6 +130608,26 @@
           depth
           out)])))
 
+;; A pattern's constructor. In a Decls output a name that the macro's module
+;; does not bind waits for the output's own imports, as a free name of an
+;; expression does.
+(define (macro-hygiene-rename-constructor-id
+  [env : MacroHygieneEnv]
+  [macro-name : MacroHygieneContext]
+  [name-id : i64]) : i64
+  (let
+    [renamed : i64 (macro-hygiene-rename-var-id env macro-name -1 name-id)]
+    (if (and
+      env.output?
+      (=
+        renamed
+        (tc-hygiene-template-source-id-or
+          (macro-hygiene-env-structural-session env)
+          name-id
+          -1)))
+      (macro-hygiene-free-local-id env macro-name 0 renamed)
+      renamed)))
+
 (define (macro-hygiene-pattern
   [pattern : ast.AstPattern]
   [env : MacroHygieneEnv]
@@ -130654,7 +130674,7 @@
           0)
           (Pattern
             (ast.ast-pat-binding-id
-              (macro-hygiene-rename-var-id env macro-name -1 name))
+              (macro-hygiene-rename-constructor-id env macro-name name))
             env)
           (match (macro-hygiene-env-lookup-kind
             env
@@ -130679,7 +130699,7 @@
             (< source-name-id (ci.intern-capacity))
             (> (ci.intern-qualified-last-slash source-name-id) 0))
             source-name-id
-            (macro-hygiene-rename-var-id env macro-name -1 name))]
+            (macro-hygiene-rename-constructor-id env macro-name name))]
         [args : ast.AstPatternList (deref args-box)]
         (match (macro-hygiene-pattern-list args env macro-name depth)
           [(PatternList nargs next-env)
@@ -147724,22 +147744,22 @@
                 [bound : i64 (effect_words.get imports (+ (* index 3) 1) -1)]
                 [target : i64 (effect_words.get imports (+ (* index 3) 2) -1)]
                 (cond
-                  [(>= leading 0)
-                    (when
+                  [(and
+                      (>= leading 0)
                       (or
                         (and (= kind 0) (= bound leading))
                         (tc-module-identity-id-eq?
                           session
                           target
-                          (ci.intern-dotted-prefix-id source)))
-                      (return source))]
+                          (ci.intern-dotted-prefix-id source))))
+                    (return source)]
                   [(= kind 1)
                     (when
                       (>=
                         (macro-hygiene-module-declaration-index
                           symbols
                           target
-                          source)
+                          name)
                         0)
                       (return
                         (macro-hygiene-global-id session target source false)))]
@@ -147829,6 +147849,23 @@
       settled)
     id))
 
+;; A constructor name that the scope does not bind stays the plain name.
+(define (macro-decl-output-settle-constructor
+  [ctx : TcContext]
+  [s : (& s (MacroDeclOutputScope k))]
+  [changed : (&mut bool)]
+  [id : i64]) : i64
+  (let
+    [settled : i64 (macro-decl-output-settle-name ctx s changed id)]
+    (if (macro-decl-output-free-name? ctx settled)
+      (begin
+        (set! (deref changed) true)
+        (macro-hygiene-source-name-id-or
+          (tc-context-structural-session ctx)
+          settled
+          settled))
+      settled)))
+
 (define (macro-decl-output-settle-type
   [ctx : TcContext]
   [s : (& s (MacroDeclOutputScope k))]
@@ -147899,7 +147936,7 @@
   (match pattern
     [(Var name maybe-ty)
       (Var
-        (macro-decl-output-settle-name ctx s changed name)
+        (macro-decl-output-settle-constructor ctx s changed name)
         (ast.ast-maybe-type-map
           maybe-ty
           macro-decl-output-settle-type
@@ -147907,10 +147944,10 @@
           s
           changed))]
     [(Binding name)
-      (Binding (macro-decl-output-settle-name ctx s changed name))]
+      (Binding (macro-decl-output-settle-constructor ctx s changed name))]
     [(Variant name items)
       (Variant
-        (macro-decl-output-settle-name ctx s changed name)
+        (macro-decl-output-settle-constructor ctx s changed name)
         (box (macro-decl-output-settle-patterns ctx s changed (deref items))))]
     [(Tuple items)
       (Tuple
@@ -148011,18 +148048,24 @@
           (when
             embeds
             (let
+              ;; The node outlives the walk, so its patterns must too.
               [node : ast.AstExpr
-                (ast.ast-expr-map-children
-                  (tc-context-expr-get ctx id)
-                  ast.ast-child-keep
-                  macro-decl-output-settle-type-id
-                  macro-decl-output-settle-type
-                  macro-decl-output-settle-pattern
-                  ast.ast-child-keep
-                  ast.ast-child-keep
-                  ctx
-                  s
-                  (&mut changed))]
+                (in-arena
+                  (unsafe
+                    (arena.from-raw-handle
+                      (ast.ast-node-pool-context-payload-arena
+                        (tc-context-pools ctx))))
+                  (ast.ast-expr-map-children
+                    (tc-context-expr-get ctx id)
+                    ast.ast-child-keep
+                    macro-decl-output-settle-type-id
+                    macro-decl-output-settle-type
+                    macro-decl-output-settle-pattern
+                    ast.ast-child-keep
+                    ast.ast-child-keep
+                    ctx
+                    s
+                    (&mut changed)))]
               (when changed (macro-decl-output-replace-expr! ctx id node))))
           (for [index (iterator.range 0 children.len)]
             (macro-decl-output-settle-expr!
