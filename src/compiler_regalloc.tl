@@ -14082,6 +14082,152 @@
                             mark))))])))])])
     out))
 
+;; READING A CELL AT ITS USE WITHOUT A PLAN. Below -O2 no var has an interval and each
+;; one that gets no register has a slot. `%x = load &@g` then costs a load and a store,
+;; and its use a load of the slot. If `%x` has one use, that use reads the cell
+;; instead. Nothing moves code after this, so the read is where the emitter puts it.
+;;
+;; The value is the one the load read, because the use is in the same block and nothing
+;; between the two can write the cell. Only what this lists may stand there: a call may
+;; write it or order another thread's write, and so may anything unknown.
+(define (compiler-reg-cell-read-passes?
+  [instr : (& ir.CompilerIrInstr)]
+  [frozen? : bool]) : bool
+  (match instr
+    [(or (Call _ _ _ _) (Alloc _ _)) false]
+    [(BoundsCheck _ _ _) true]
+    [_
+      (match (ir.compiler-ir-instr-effect instr)
+        [(or (Pure) (MemoryRead)) true]
+        ;; No store of the program reaches a cell that nothing writes.
+        [(MemoryWrite) frozen?]
+        [(or (ControlFlow) (CpuProbe) (Unknown)) false])]))
+
+;; Whether a value of type `to` is read from a cell of type `ty` as the load reads it.
+(define (compiler-reg-cell-read-same-width?
+  [to : (& ast.AstType)]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(F32)
+      (match to
+        [(F32) true]
+        [_ false])]
+    [(F64)
+      (match to
+        [(F64) true]
+        [_ false])]
+    [_ (compiler-reg-remat-word-int-type? to)]))
+
+;; Whether `instr` reads `var`, a cell's value of type `ty`, once and at that type's
+;; width. A division reads its divisor into a register, and checks and divides by that.
+;; The divisor must be a var itself: a division by a literal takes other steps. A
+;; bounds check reads its operands again for the abort, so it is not listed.
+(define (compiler-reg-cell-read-once?
+  [instr : (& ir.CompilerIrInstr)]
+  [var : i64]
+  [ty : (& ast.AstType)]
+  [ret-ty : (& ast.AstType)]) : bool
+  (let
+    [float? : bool (not (compiler-reg-remat-word-int-type? ty))]
+    (match instr
+      [(BinOp _ op lhs rhs _)
+        (and
+          (or
+            (compiler-reg-cell-fold-op? op float?)
+            (and
+              (not float?)
+              (match op
+                [(or (Div) (Mod) (SafeDiv) (SafeMod))
+                  (compiler-reg-value-is-var? rhs var)]
+                [_ false])))
+          (not
+            (and
+              (compiler-reg-value-is-var? lhs var)
+              (compiler-reg-value-is-var? rhs var))))]
+      [(or (StorePtr address value to) (StoreOwned address value to))
+        (and
+          (not (compiler-reg-value-is-var? address var))
+          (compiler-reg-cell-read-same-width? to ty))]
+      [(Store _ _ to) (compiler-reg-cell-read-same-width? to ty)]
+      [(Return (Some _)) (compiler-reg-cell-read-same-width? ret-ty ty)]
+      [(Call _ _ args _)
+        (and (not float?) (compiler-reg-args-name-once? args var))]
+      [_ false])))
+
+;; Whether the use of the cell `instrs[at]` loads can read it instead.
+(define (compiler-reg-cell-read-at-use?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [at : i64]
+  [use-counts : (& (__tl_dyn-array i64))]
+  [def-counts : (& (__tl_dyn-array i64))]
+  [ret-ty : (& ast.AstType)]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs at)
+    [(Load dst (GlobalAddr name) ty)
+      (let
+        [id : i64 (ir.compiler-ir-symbol-id name)]
+        (unless
+          (and
+            (compiler-reg-cell-fold-type? ty)
+            (compiler-reg-sv-single-def? def-counts dst)
+            (= (array-ref use-counts dst) 1)
+            ;; The address of an imported float needs a register of its own.
+            (or
+              (compiler-reg-remat-word-int-type? ty)
+              (compiler-reg-global-own? id)))
+          (return false))
+        (for [index (iterator.range (+ at 1) instrs.len)]
+          (let
+            [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+            (when
+              (compiler-reg-instr-reads-var? instr dst)
+              (return (compiler-reg-cell-read-once? instr dst ty ret-ty)))
+            (unless
+              (compiler-reg-cell-read-passes?
+                instr
+                (compiler-reg-global-frozen? id))
+              (return false))))
+        false)]
+    [_ false]))
+
+;; Note in `cells` the global of each load whose use reads the cell; -1 for any other
+;; var. Returns whether there is one.
+(define (compiler-reg-note-cell-reads-at-use!
+  [params : (& ir.CompilerIrParamSeq)]
+  [ret-ty : (& ast.AstType)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [cells : (&mut (__tl_dyn-array i64))]) : bool
+  (let
+    [vars : i64 (array-length cells)]
+    [uses : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [found? : bool false]
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs at)
+                  [(Load dst (GlobalAddr name) _)
+                    (when
+                      (= (array-length uses) 0)
+                      (set! uses (__tl_make-array i64 vars))
+                      (set! defs (__tl_make-array i64 vars))
+                      (compiler-reg-param-count-defs! params (&mut defs))
+                      (compiler-reg-count-block-defs! blocks (&mut defs))
+                      (compiler-reg-alu-use-counts-blocks! blocks (&mut uses)))
+                    (when
+                      (compiler-reg-cell-read-at-use?
+                        instrs
+                        at
+                        (& uses)
+                        (& defs)
+                        ret-ty)
+                      (set! (array-ref cells dst) name)
+                      (set! found? true))]
+                  [_ unit]))]))])
+    found?))
+
 (define (compiler-reg-mark [marks : (& marks (__tl_dyn-array i64))] [var : i64]) : i64
   (if (and (>= var 0) (< var (array-length marks)))
     (array-ref marks var)

@@ -25227,3 +25227,184 @@
                   1))
               (= q-evicts-p -1))
             "param-roots call-at-0 density eviction is anti-symmetric in both directions"))))))
+
+;; Whether the use of `%2`, a load of a cell of type `ty`, reads the cell itself, with
+;; `between` in front of the use. `frozen?`: nothing in the program writes the cell.
+(cfg
+  test
+  (define (compiler-reg-reads-at-use?
+    [ty : String]
+    [between : String]
+    [use : String]
+    [frozen? : bool]) : bool
+    (match (irt.program
+      (str_cat.str-cat
+        "global @rau_cell : "
+        (string.copy (& ty))
+        " = 7
+global @rau_other : i64 = 7
+function @main(a=%0:i64, p=%1:(MutPtr i64), x=%3:f64) -> "
+        (string.copy (& ty))
+        " vars 16 {
+entry:
+  %2 = load &@rau_cell : "
+        ty
+        "
+  "
+        between
+        "
+  "
+        use
+        "
+}"))
+      [(Program globals functions externs _)
+        (begin
+          (reg.compiler-reg-frozen-globals-begin!)
+          (reg.compiler-reg-frozen-globals-finish! globals functions externs)
+          (unless
+            frozen?
+            (reg.compiler-reg-add-nonfrozen-global!
+              (ir.compiler-ir-symbol-id (irt.ir-text-symbol "rau_cell"))))
+          (match (ir.compiler-ir-function-seq-borrow (& functions) 0)
+            [(Function _ params ret-ty vars blocks _ _)
+              (let
+                [cells : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                (for [v (iterator.range 0 vars)]
+                  (set! (array-ref cells v) -1))
+                (let
+                  [found? : bool
+                    (reg.compiler-reg-note-cell-reads-at-use!
+                      params
+                      ret-ty
+                      blocks
+                      (&mut cells))]
+                  (reg.compiler-reg-frozen-globals-begin!)
+                  (test.assert-true
+                    (= found? (>= (array-ref cells 2) 0))
+                    "the answer is the var's")
+                  found?))]))])))
+
+(test
+  cell-read-at-use-takes-one-read
+  (for [use
+    (array
+      "%4 = add %0, %2 : i64\n  return %4"
+      "%4 = mul %2, %0 : i64\n  return %4"
+      "%4 = lt %0, %2 : i64\n  return %0"
+      "%4 = div %0, %2 : i64\n  return %4"
+      "%4 = mod %0, %2 : i64\n  return %4"
+      "%4 = call g(%0, %2) : i64\n  return %4"
+      "store_ptr %1, %2 : i64\n  return %0"
+      "store @rau_other, %2 : i64\n  return %0"
+      "return %2")]
+    (test.assert-true
+      (compiler-reg-reads-at-use? "i64" "" (string.copy use) false)
+      (string.copy use)))
+  (for [use
+    (array
+      "%4 = add %3, %2 : f64\n  return %4"
+      "%4 = div %3, %2 : f64\n  return %4"
+      "%4 = lt %2, %3 : f64\n  return %3"
+      "return %2")]
+    (test.assert-true
+      (compiler-reg-reads-at-use? "f64" "" (string.copy use) false)
+      (string.copy use))))
+
+(test
+  cell-read-at-use-refuses-uses
+  (for [use
+    (array
+      ;; two uses, one of them in another instruction or in the same
+      "%4 = add %2, %2 : i64\n  return %4"
+      "%4 = add %0, %2 : i64\n  %5 = add %4, %2 : i64\n  return %5"
+      "%4 = call g(%2, %2) : i64\n  return %4"
+      ;; read again for the abort, or in steps of its own
+      "bounds_check %0, %2 message \"m\"\n  return %0"
+      "%4 = div %2, 3 : i64\n  return %4"
+      "%4 = shl %0, %2 : i64\n  return %4"
+      ;; an address, another width, a type the list does not have
+      "store_ptr %2, %0 : i64\n  return %0"
+      "store_ptr %1, %2 : i32\n  return %0"
+      "%4 = cast %2 : i64 to i32\n  return %0"
+      "%4 = load %2 : i64\n  return %4"
+      "%4 = mov %2 : i64\n  return %4"
+      ;; the read would be on another path
+      "jump next\n\nnext:\n  return %2"
+      "branch %0, next, next\n\nnext:\n  %4 = add %0, %2 : i64\n  return %4"
+      ;; the var has another value too
+      "%4 = add %0, %2 : i64\n  %2 = mov 1 : i64\n  return %4")]
+    (test.assert-true
+      (not (compiler-reg-reads-at-use? "i64" "" (string.copy use) false))
+      (string.copy use)))
+  (for [ty (array "i32" "u8" "bool" "(Ptr i64)")]
+    (test.assert-true
+      (not
+        (compiler-reg-reads-at-use?
+          (string.copy ty)
+          ""
+          (str_cat.str-cat
+            "store_ptr %1, %2 : "
+            (string.copy ty)
+            "\n  return %0")
+          false))
+      ty)))
+
+(test
+  cell-read-at-use-crosses-no-write
+  (let
+    [use "%4 = add %0, %2 : i64\n  return %4"]
+    (for [between
+      (array
+        "%5 = mul %0, 3 : i64"
+        "%5 = load %1 : i64"
+        "%5 = gep %1, %0 : i64"
+        "bounds_check %0, 9 message \"m\"")]
+      (test.assert-true
+        (compiler-reg-reads-at-use?
+          "i64"
+          (string.copy between)
+          (string.copy (& use))
+          false)
+        (string.copy between)))
+    ;; stores and copies pass only a cell that nothing writes
+    (for [between
+      (array
+        "store @rau_cell, 9 : i64"
+        "store @rau_other, 9 : i64"
+        "store_ptr %1, 9 : i64"
+        "copy_bytes %1, %1, 16")]
+      (test.assert-true
+        (not
+          (compiler-reg-reads-at-use?
+            "i64"
+            (string.copy between)
+            (string.copy (& use))
+            false))
+        (string.copy between))
+      (unless
+        (string.is-string-prefix-at (string.copy between) "store @rau_cell" 0)
+        (test.assert-true
+          (compiler-reg-reads-at-use?
+            "i64"
+            (string.copy between)
+            (string.copy (& use))
+            true)
+          (string.copy between))))
+    ;; calls, system calls and what may order another thread's write pass none
+    (for [between
+      (array
+        "%5 = call g(%0) : i64"
+        "%5 = call* %1(%0) : i64"
+        "%5 = call_c* %1(%0) : i64"
+        "%5 = syscall(60, %0)"
+        "%5 = cpuid 7, 0 word 1"
+        "%5 = xgetbv 0")]
+      (for [frozen? (array false true)]
+        (test.assert-true
+          (not
+            (compiler-reg-reads-at-use?
+              "i64"
+              (string.copy between)
+              (string.copy (& use))
+              frozen?))
+          (string.copy between))))))

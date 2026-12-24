@@ -16516,6 +16516,29 @@
       (ok-next (emit-return! b ctx pi seq (lbl-blk ctx from-lbl) mv) ii)]
     [_ -1]))
 
+;; Give each var that holds a cell's value for one use the cell as its home
+;; (compiler-reg-cell-read-at-use?). A var with no reference, an address-taken one and
+;; one whose cell is reached through the GOT keep what `assign-o1!` gives them.
+(define (read-cells-at-uses!
+  [pi : bs.CompilerBackendProgramIndex]
+  [params : (& ir.CompilerIrParamSeq)]
+  [ret-ty : (& ast.AstType)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [scan : (& ScanInfo)]
+  [regs : (&mut (__tl_dyn-array i64))]
+  [rloads : (&mut (__tl_dyn-array i64))]) : unit
+  (when
+    (regalloc.compiler-reg-note-cell-reads-at-use! params ret-ty blocks rloads)
+    (for [v (it.range 0 (array-length rloads))]
+      (when
+        (>= (array-ref rloads v) 0)
+        (if (and
+          (array-ref scan.var-refs v)
+          (not (array-ref scan.force-stack v))
+          (not (extern-got-global? pi (array-ref rloads v))))
+          (set! (array-ref regs v) reg-remat-load)
+          (set! (array-ref rloads v) -1))))))
+
 (define (assign-o1!
   [fn-abi : abi.CompilerRegTargetAbi]
   [params : (& ir.CompilerIrParamSeq)]
@@ -22099,7 +22122,20 @@
                     (&mut remats)
                     (&mut rloads)
                     (&mut used-xmm))
-                  (assign-o1! tp.abi params use-vars (& scan) (&mut regs)))]
+                  (begin
+                    ;; The slots of a crypto function are shared. With debug info the code
+                    ;; is the same: only a parameter has a location there.
+                    (unless
+                      crypto?
+                      (read-cells-at-uses!
+                        pi
+                        params
+                        ret-ty
+                        use-blocks
+                        (& scan)
+                        (&mut regs)
+                        (&mut rloads)))
+                    (assign-o1! tp.abi params use-vars (& scan) (&mut regs))))]
               (when
                 (< used 0)
                 (set! (deref fail-reason) fb-lower-regalloc)
