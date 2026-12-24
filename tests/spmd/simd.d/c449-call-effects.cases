@@ -50,15 +50,6 @@ do link-run
 args --cfg deep --cfg {{each}}
 exit 16
 
-# Writes to storage of its own keep the loop's gangs.
-case c449-shadowed-own-gangs
-source tests/spmd/c449_shadowed_storage.tl
-mode sse2 avx2 avx512
-do compile
-args --cfg own
-in fn _tl_c449_shadowed_storage_run
-contains foreach_avx512_mask_body
-
 case c449-kind-{{each}}
 each atomic push element loop-elements loop-references fixed slice global-element replace
 source tests/spmd/c449_effect_kinds.tl

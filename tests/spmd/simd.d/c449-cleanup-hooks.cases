@@ -44,7 +44,7 @@ file hook.tl
     (cfg box (let [b (box (Tok k))] (close-tok (deref b)) 0) 
     (cfg tuple (let [p (tuple (Tok k) 1)] (match p [(tuple t _) (begin (close-tok t) 0)])) 
     (cfg temp-pure-type (sum (& (Pair k 0))) 
-    (cfg own-array (let [xs (array k 2 (+ k 2))] [t : i64 0] (for [x xs] (set! t (+ t x))) t) 0)))))))))))))))))))))))
+    0))))))))))))))))))))))
 (define (h [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (g k)))
 (define (run [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n]) (begin (cfg deep (h 1) (g 1)) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
@@ -109,13 +109,12 @@ do link-run
 args --cfg deep --cfg {{each}}
 exit 16
 
-# Values without a hook keep the loop's gangs.
-case c449-hook-none-{{each}}
-each temp-pure-type own-array
+# A value without a hook keeps the loop's gangs.
+case c449-hook-none
 source {{work}}/hook.tl
 mode sse2 avx2 avx512
 do compile
-args --cfg {{each}}
+args --cfg temp-pure-type
 in fn _tl_hook_run
 contains foreach_avx512_mask_body
 

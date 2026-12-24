@@ -54649,24 +54649,6 @@
             [(No) lower-spmd-any]))]
       [_ lower-spmd-any])))
 
-;; Whether the place ID is storage of the helper body S itself: one of its names, or
-;; reached from one through nothing but values.
-(define (lower-spmd-own-storage? [s : (& LowerSpmdScope)] [id : i64]) : bool
-  (let
-    [ctx : tc_core.TcContext (lower-spmd-scope-ctx s)]
-    [types : tc_core.TcTypeEnv (lower-spmd-scope-type-env s)]
-    (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (lower-spmd-type ctx types id)))
-      [(or (Struct _) (StructArgs _ _) (Tuple _) (Array _ _) (DynArray _)
-           (Box _))
-        (match (lower-row-origin-unwrap ctx (lower-context-expr-get ctx id))
-          [(or (StructGet base _) (TupleRef base _) (ArrayRef base _)
-               (BoxGet base))
-            (lower-spmd-own-storage? s base)]
-          [(Var name) (tc_core.tc-name-lexically-bound-id? types name)]
-          [_ false])]
-      [_ false])))
-
 ;; Log every array access of the body ID, and return the marks of what it reads. B
 ;; maps a local array to its variable and any other name the body binds to its mark.
 (define (lower-spmd-log-accesses!
@@ -54695,10 +54677,12 @@
            (ArraySet _ _ _) (SpmdProgramIndex) (SpmdProgramCount)
            (SpmdBroadcast _ _) (SpmdShuffle _ _) (Let _) (Match _) (If _ _ _)
            (While _ _) (Begin _) (Set _ _) (Call _ _) (Borrow _ _ _) (Tuple _)
-           (Array _) (FixedMakeArray _ _) (StringRef _ _) (Foreach _)
-           (SpmdReduce _) (SpmdScan _) (SpmdCompact _) (Comptime _)
+           (Array _) (FixedMakeArray _ _) (StringRef _ _) (Comptime _)
            (WithRegion _ _) (Box _) (Return _) (Try _) (Break) (Continue))
         unit]
+      ;; The walk doesn't bind the index, which could hide another name of a helper.
+      [(or (Foreach _) (SpmdReduce _) (SpmdScan _) (SpmdCompact _))
+        (when (>= log.call 0) (set! log.effect call))]
       [(ArrayRef _ _) (set! reads 32)]
       [(or (StructGet _ _) (TupleRef _ _) (BoxGet _)) (set! reads 4)]
       [(or (BoxTake _) (PtrRead _)) (set! reads 39)]
@@ -54707,21 +54691,14 @@
         (set! reads 47)
         (set! log.changes 47)
         (set! log.one-gang id)
-        ;; A helper's write to other storage is an effect, and so is any form not listed
-        ;; here or above. The loop's body itself has no plan with them.
-        (when
-          (match (& u)
-            [(or (StructSet place _ _) (BoxSet place _) (Replace place _)
-                 (ArrayPush place _) (ArrayTake place _ _))
-              (not (lower-spmd-own-storage? s place))]
-            [(or (Lambda _) (DynArray _) (MakeArray _ _) (MakeArrayUninit _ _)
-                 (StringData _) (ArrayData _) (PtrNull _) (PtrNullCheck _)
-                 (PtrAddrOf _) (PtrOffset _ _) (PtrCast _ _) (PtrToInt _)
-                 (WithScratch _) (CloneOut _ _) (ForeachActive _ _)
-                 (LaneValue _) (ForOwnedState _) (ForOwnedStep _))
-              false]
-            [_ true])
-          (set! log.effect call))])
+        ;; Every write is an effect, and so is any form not listed here or above.
+        (match (& u)
+          [(or (DynArray _) (MakeArray _ _) (MakeArrayUninit _ _) (StringData _)
+               (ArrayData _) (PtrNull _) (PtrNullCheck _) (PtrAddrOf _)
+               (PtrOffset _ _) (PtrCast _ _) (PtrToInt _) (WithScratch _)
+               (LaneValue _))
+            unit]
+          [_ (set! log.effect call)])])
     (match (& u)
       [(Let let-box)
         (match let-box
@@ -54847,11 +54824,7 @@
           (match (& u)
             [(ArraySet _ _ value)
               ;; A varying index is the loop's.
-              (when
-                (and
-                  (< mark lower-spmd-any)
-                  (not (lower-spmd-own-storage? s arr-box)))
-                (set! log.effect call))
+              (when (< mark lower-spmd-any) (set! log.effect call))
               (when
                 (or
                   (< lanes 0)
@@ -54966,12 +54939,17 @@
         (unless
           (lower_i64_i64_map.contains? b name)
           (set! reads 2)
-          (set! log.changes (bit-or log.changes 2))
-          (unless
+          (set! log.changes (bit-or log.changes 2)))
+        ;; Setting a number, `bool` or `char` that the walk has bound changes a copy.
+        (unless
+          (and
             (tc_core.tc-name-lexically-bound-id?
               (lower-spmd-scope-type-env s)
               name)
-            (set! log.effect call)))]
+            (match (tc_core.tc-lookup-id (lower-spmd-scope-type-env s) name)
+              [(or (Err _) (Ok (Unit))) false]
+              [(Ok ty) (lower-spmd-primitive-scalar-type? (& ty))]))
+          (set! log.effect call))]
       [_ unit])
     (let
       [kids (ast.ast-expr-ref-child-ids (& u))]

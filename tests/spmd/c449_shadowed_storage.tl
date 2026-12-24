@@ -1,5 +1,5 @@
 ;; #12903: a helper that writes through a reference has an effect, also when the
-;; reference has the name of a local or a parameter that is the helper's own storage.
+;; reference has the name of a number of the helper's own.
 ;; Each iteration calls `bump` once, so `count` ends at 16. One cfg tells how `bump`
 ;; gets at the reference; with `own` it only writes storage of its own.
 (defenum Hold

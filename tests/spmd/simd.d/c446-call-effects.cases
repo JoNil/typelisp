@@ -40,7 +40,7 @@ file lane.tl
 end-file
 
 # These helpers only compute a value: from the length behind a `&mut`, with storage
-# of their own, or by recursion. `checked` may only trap, which no iteration repeats.
+# or numbers of their own, or by recursion. `checked` may only trap, which no iteration repeats.
 # `put` stores at the loop's index.
 file pure.tl
 (import stdlib.format)
@@ -51,6 +51,7 @@ file pure.tl
   (let [t (__tl_make-array i64 4)] [p : Pair (Pair k 0)] [b : (Box i64) (box k)]
     (while (> k 0) (set! k (- k 1)) (set! (array-ref t k) 1) (set! p.y (+ p.y (array-ref t k))) (set! (deref b) p.y))
     (deref b)))
+(define (triangle [k : i64]) (:cold) : i64 (let [t : i64 0] (while (> k 0) (set! t (+ t k)) (set! k (- k 1))) t))
 (define (down [k : i64] [t : i64]) (:cold) : i64 (if (> k 0) (down (- k 1) (+ t 1)) t))
 (define (checked [k : i64]) (:cold) : i64
   (let [t : (__tl_dyn-array i64) (__tl_make-array i64 4)]
@@ -60,7 +61,7 @@ file pure.tl
   (if (> v 3) (set! (array-ref a i) v) (set! (array-ref a i) (- 0 v))))
 (define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n])
-    (cfg in-put (put a i (- i 5)) (if (< i (cfg in-size (size a) (cfg in-own (own 4) (cfg in-down (down 4 0) (checked (- n (cfg big-index 8 (cfg big -9 10)))))))) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
+    (cfg in-put (put a i (- i 5)) (if (< i (cfg in-size (size a) (cfg in-own (own 4) (cfg in-numbers (- (triangle 4) 6) (cfg in-down (down 4 0) (checked (- n (cfg big-index 8 (cfg big -9 10))))))))) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
 (define (main) : i64
   (let [a : (__tl_dyn-array i64) (__tl_make-array i64 16)] (run (&mut a) 13) (array-ref a (cfg in-put 12 2))))
 end-file
@@ -140,7 +141,7 @@ contains error[E0711]
 contains each iteration must repeat this call's effect
 
 case c446-pure-{{each}}
-each in-size in-own in-down in-checked in-put
+each in-size in-own in-numbers in-down in-checked in-put
 source {{work}}/pure.tl
 do link-run
 args --cfg {{each}}
@@ -162,8 +163,9 @@ exit 134
 in stderr
 contains array index out of bounds: index=5 length=4
 
+# `own` writes an array, so its loop runs in scalar order.
 case c446-pure-gangs-{{each}}
-each in-size in-own in-down in-put
+each in-size in-numbers in-down in-put
 source {{work}}/pure.tl
 mode sse2 avx2 avx512
 do compile
