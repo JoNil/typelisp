@@ -292,3 +292,105 @@
   divide-marks-come-from-the-final-slot
   (test.assert-true (opt-motion-final-slot-ok? "div") "div")
   (test.assert-true (opt-motion-final-slot-ok? "mod") "mod"))
+
+(define (opt-motion-final-text [blocks : ir.CompilerIrBlockList]) : String
+  (opt.opt-function-addr-taken-install! 8 (& blocks))
+  (irt.blocks-text
+    (opt.opt-divide-proofs-blocks
+      (ast.ast-node-pool-reader-type-segment-bases)
+      false
+      (& (irt.params "a=%0:i64, b=%1:i64"))
+      8
+      (& (opt.opt-sym-map-empty))
+      0
+      blocks)))
+
+;; What the final slot leaves of a divide below a guard. The divisor `%1` is an
+;; i64, as `fold` leaves it when it drops a narrowing cast.
+(define (opt-motion-narrow [guard : (& str)] [divide : (& str)]) : String
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             %2 = "
+          guard
+          "
+             branch %2, body, done
+           body:
+             %3 = "
+          divide
+          "
+             return %3
+           done:
+             return 0"))]
+    (opt-motion-final-text blocks)))
+
+(define (opt-motion-narrow-marked? [guard : (& str)] [divide : (& str)]) : bool
+  (string.contains (& (opt-motion-narrow guard divide)) "= safe_"))
+
+(test
+  divide-marks-use-a-guard-of-the-same-width
+  (test.assert-true
+    (and
+      (opt-motion-narrow-marked? "gt %1, 0 : i32" "mod %0, %1 : i32")
+      (opt-motion-narrow-marked? "lt 0, %1 : i16" "div %0, %1 : i16")
+      (opt-motion-narrow-marked? "lt %1, -1 : i8" "div %0, %1 : i8")
+      (opt-motion-narrow-marked? "ne %1, 0 : u32" "mod %0, %1 : u32")
+      (opt-motion-narrow-marked? "gt %1, 9 : u8" "div %0, %1 : u8"))
+    "the guard and the divide read the same low bits")
+  (test.assert-true
+    (not
+      (or
+        (opt-motion-narrow-marked? "gt %1, 0 : i32" "mod %0, %1 : i64")
+        (opt-motion-narrow-marked? "ne %1, 0 : u32" "mod %0, %1 : u64")
+        (opt-motion-narrow-marked? "gt %1, 0 : i32" "mod %0, %1 : i16")
+        (opt-motion-narrow-marked? "gt %1, 0 : i64" "mod %0, %1 : i32")
+        (opt-motion-narrow-marked? "ne %1, 0 : u64" "mod %0, %1 : u32")))
+    "a guard of another width proves nothing")
+  (test.assert-true
+    (not
+      (or
+        ;; The divisor may still be -1.
+        (opt-motion-narrow-marked? "ne %1, 0 : i32" "mod %0, %1 : i32")
+        (opt-motion-narrow-marked? "lt %1, 0 : i32" "mod %0, %1 : i32")
+        ;; It may still be 0.
+        (opt-motion-narrow-marked? "ge %1, 0 : i32" "mod %0, %1 : i32")
+        (opt-motion-narrow-marked? "ne %1, 7 : u32" "mod %0, %1 : u32")
+        ;; The guard reads the dividend.
+        (opt-motion-narrow-marked? "gt %0, 0 : i32" "mod %0, %1 : i32")))
+    "a guard that leaves 0 or -1 proves nothing"))
+
+;; A u32 loop such as gcd's: its first divisor is the low half of `%1`.
+(define (opt-motion-narrow-loop-marked? [guard : (& str)]) : bool
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             %2 = "
+          guard
+          "
+             branch %2, loop, done
+           loop:
+             %3 = phi [%0, entry], [%4, loop] : u32
+             %4 = phi [%1, entry], [%5, loop] : u32
+             %5 = mod %3, %4 : u32
+             %6 = ne %5, 0 : u32
+             branch %6, loop, done
+           done:
+             return 0"))]
+    (string.contains (& (opt-motion-final-text blocks)) "%5 = safe_mod")))
+
+(test
+  divide-marks-use-a-guard-of-the-same-width-through-a-loop
+  (test.assert-true
+    (opt-motion-narrow-loop-marked? "ne %1, 0 : u32")
+    "the first divisor's low half is not 0")
+  (test.assert-true
+    (not
+      (or
+        (opt-motion-narrow-loop-marked? "ne %1, 0 : u64")
+        (opt-motion-narrow-loop-marked? "ne %1, 0 : u16")
+        (opt-motion-narrow-loop-marked? "ne %0, 0 : u32")))
+    "a guard of another width or value proves nothing"))
