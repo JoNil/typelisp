@@ -8329,17 +8329,25 @@ only when the program calls a function of its type inside an arena scope.
   [(Twice) (twice keep)])
 ```
 
-The check can miss a function value that a dependency passes, inside a struct,
-tuple or enum, to a callee that is not known, and one that a dependency holds
-but another one declares (#12790). It can also miss a dependency's closure
-called under the application's own arena (#12044). The compiler reports the
-result once it has checked the whole program. The exemption for a call inside
-`unsafe` covers that call only. A function parameter passed in
-`(unsafe (scoped g))` is still followed, as in `(unsafe (with-arena z (g)))`.
-Part of a parameter, as in `(unsafe (scoped h.f))`, is not checked at the
-callers: whoever writes the `unsafe` answers for it.
-Other calls outside every scoped arena are unaffected, so a helper that grows a
-caller's vector stays valid there.
+Through a dependency's interface, the check can miss a function inside a struct,
+tuple, enum or array:
+
+- when the application or the dependency passes it to a callee that is not known
+  (#12790)
+- when it is passed to a library function that a local names, as in
+  `(let [r dep.run] (r (Hook keep) dep.scoped))` (#12915)
+
+It can also miss a function value that a dependency holds but another one
+declares (#12790), and a dependency's closure called under the application's own
+arena (#12044).
+
+The compiler reports the result once it has checked the whole program. The
+exemption for a call inside `unsafe` covers that call only. A function parameter
+passed in `(unsafe (scoped g))` is still followed, as in
+`(unsafe (with-arena z (g)))`. Part of a parameter, as in
+`(unsafe (scoped h.f))`, is not checked at the callers: whoever writes the
+`unsafe` answers for it. Other calls outside every scoped arena are unaffected,
+so a helper that grows a caller's vector stays valid there.
 
 **Bare arena parameters (#8173):** inside a function, a bare `arena.Arena`
 parameter is an arena with an elided brand of its own: allocating through it
