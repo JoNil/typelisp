@@ -51115,7 +51115,26 @@
 ;; wildcard or declaration-macro import always may, and so may any import
 ;; when the module is not indexed.
 (define (tc-context-imports-stdlib-string? [ctx : TcContext]) : bool
-  (tc-context-module-import-matches? ctx (tc-context-module-id ctx) -1))
+  (let
+    [module-id : i64 (tc-context-module-id ctx)]
+    [target : i64 cbi.compiler-builtin-id-fix-stdlib_dot_string]
+    (or
+      (tc-context-module-import-matches? ctx module-id -1)
+      ;; During expansion the context's program lacks the appended rows.
+      (and
+        (macro-segmented-program-active? (tc-context-job-state ctx))
+        (tc_i64_i64_map.contains?
+          (&
+            (tc-macro-walk-field
+              (tc-context-macro-state ctx)
+              macro-live-import-targets))
+          (csym.compiler-composite-pair-key-id module-id target))
+        (=
+          (tc-stdlib-module-state
+            ctx
+            target
+            cbi.compiler-builtin-id-string-length)
+          1)))))
 
 ;; `tc-decl-list-module-import-matches?` over the whole program.
 (define (tc-context-module-import-matches?
@@ -118242,7 +118261,8 @@
   (macro-live-prescan-needs-expansion bool)
   (macro-live-prescan-summary-import bool)
   (macro-live-prescan-visible-names TcNameIdList)
-  ;; The modules that a wildcard or selected import names.
+  ;; The modules that a wildcard or selected import names, and a pair key of
+  ;; each module that imports `stdlib.string` in any form with that module.
   (macro-live-import-targets tc_i64_i64_map.Map)
   (macro-expand-scratch-enabled bool)
   (macro-expand-scratch-arena i64)
@@ -119410,6 +119430,12 @@
     ;; non-inert splice fallback (macro-live-symbols-fallback).
     (ctfe_support.ctfe-module-macro-export-reset-for-state!
       (tc-macro-ctfe-state state))
+    ;; A safeguard: no target of a reused job's last program can count here.
+    (let
+      [targets : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-live-import-targets)]
+      (tc-cache-map-clear! (&mut targets))
+      (tc-macro-walk-set! state macro-live-import-targets targets))
     (tc-macro-walk-set!
       state
       macro-live-prescan-visible-names
@@ -126774,13 +126800,19 @@
           (match kind
             [(ModuleItem _) true]
             [_ false])]
-        (when
-          (or item? (= alias cbi.compiler-builtin-id-fix-empty))
-          (let
-            [targets : tc_i64_i64_map.Map
-              (tc-macro-walk-field state macro-live-import-targets)]
-            (macro-name-set-insert! state (&mut targets) target)
-            (tc-macro-walk-set! state macro-live-import-targets targets)))
+        (let
+          [targets : tc_i64_i64_map.Map
+            (tc-macro-walk-field state macro-live-import-targets)]
+          (when
+            (or item? (= alias cbi.compiler-builtin-id-fix-empty))
+            (macro-name-set-insert! state (&mut targets) target))
+          (when
+            (= target cbi.compiler-builtin-id-fix-stdlib_dot_string)
+            (macro-name-set-insert!
+              state
+              (&mut targets)
+              (csym.compiler-composite-pair-key-id module-id target)))
+          (tc-macro-walk-set! state macro-live-import-targets targets))
         ;; Selected imports can rename a macro. Include the local spelling in
         ;; the prescan so the call reaches normal symbol-table resolution; a
         ;; selected value/type is harmless here and resolves as a non-macro.
