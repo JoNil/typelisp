@@ -122,7 +122,8 @@
   ;; (`borrow` is where that arena's lender was made), 9 an `:invalidate`
   ;; call's argument that holds the arena the call ends under a lifetime the
   ;; callee takes to outlive it (`borrow` as for 8), 10 a write or mutable
-  ;; borrow of a lambda's by-value capture (`borrow` is the write).
+  ;; borrow of a lambda's by-value capture (`borrow` is the write), 11 a write
+  ;; or move in an index of what its borrow goes through.
   (access i64)
   (borrow own.OwnershipSource)
   (callee i64)
@@ -1906,6 +1907,10 @@
   ;; The outermost owned box the place walk entered the contents of, for
   ;; `formed-box`.
   (walk-box i64)
+  ;; Whether the place walk holds what the place goes through, and every loan
+  ;; that holds it (`normalize-walk-borrowed!`).
+  (hold? bool)
+  (hold-loans (__tl_dyn-array i64))
   ;; By class key, the contents' typed type of an owned box this body
   ;; dereferences (else -1): its contents are its one field, so their parts
   ;; have places of their own as a tuple's do (`normalize-box-contents!`).
@@ -6157,7 +6162,7 @@
   [depth : i64]) : NormalizeValueResult
   (let
     [borrowed : NormalizeValue
-      (try (normalize-walk-child! w node 0 block depth))]
+      (try (normalize-walk-borrowed! w node block depth))]
     (unless (= node.child-count 1) (return (normalize-value-type-error)))
     (normalize-reserve-place!
       w.state
@@ -7493,7 +7498,130 @@
                 w.state
                 target.place
                 (cast step.result.handle.index : i64)))
+            ;; Past a reference or an arena box the place has a new root.
+            (when
+              (and
+                w.state.hold?
+                (or
+                  (and (= step.ordinal -3) (or route.indexed route.boxed))
+                  (not
+                    (own.ownership-descendant?
+                      (& w.state.body)
+                      target.place
+                      route.place))))
+              (try (normalize-hold! w.state (& route) use-source)))
             (Ok target))))]))
+
+(define (normalize-hold!
+  [state : (&mut state NormalizeState)]
+  [route : (& route NormalizePlaceRoute)]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [loan : i64 state.loan-count]
+    (try (normalize-charge! state 1 1 0))
+    (normalize-push! state.hold-loans loan)
+    (normalize-loan-append!
+      state
+      (own.OwnershipLoan route.place route.loan false)
+      (try (normalize-source-copy! state source)))
+    (normalize-borrow-emit!
+      state
+      state.form-block
+      loan
+      route.loan
+      route.binder
+      source)))
+
+;; Whether evaluating `id` may write or move a place: anything but reads,
+;; borrows and scalar operations on them.
+(define (normalize-effect?
+  [store : (& store typed.TypedStore)]
+  [id : (& id typed.TypedOccurrenceId)]) : bool
+  (let
+    [row : (& store typed.TypedOccurrence)
+      (& (array-ref store.occurrences id.handle.index))]
+    (or
+      (match (& row.operation)
+        [(or (typed.TypedOperation.Literal _) (typed.TypedOperation.Read _)
+             (typed.TypedOperation.FormPlace _)
+             (typed.TypedOperation.CopyPlace _) (typed.TypedOperation.Borrow _)
+             (typed.TypedOperation.Unary _) (typed.TypedOperation.Binary _)
+             (typed.TypedOperation.Primitive _))
+          false]
+        [_ true])
+      (any? [child
+        (iterator.range row.child-start (+ row.child-start row.child-count))]
+        (normalize-effect? store (& (array-ref store.children child)))))))
+
+;; Walks child 0 of borrow `node`, the place it forms. The code selects an
+;; array before it runs the index, so until the last index that may write has
+;; run, shared loans hold the references, boxes and outer elements above it:
+;; were one replaced, the borrow's loan would name other storage than its
+;; reference. A variable's own array stays put, so an index may write it.
+(define (normalize-walk-borrowed!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [node : (& node NormalizeNode)]
+  [block : i64]
+  [depth : i64]) : NormalizeValueResult
+  (let
+    [id : typed.TypedOccurrenceId (normalize-child-id (& w.store) node 0)]
+    [formed : (& w typed.TypedOccurrence)
+      (& (array-ref w.store.occurrences id.handle.index))]
+    [start : i64 formed.child-start]
+    [end : i64 (+ start formed.child-count)]
+    [place : typed.TypedPlaceId
+      (match (& formed.operation)
+        [(typed.TypedOperation.FormPlace place)
+          (typed.TypedPlaceId (normalize-handle-copy place.handle))]
+        [_ (return (normalize-walk! w id block depth))])]
+    [first : i64 (array-length w.state.hold-loans)]
+    [found? : bool false]
+    (while (and (not found?) (> end start))
+      (match (try (normalize-place-step-of! w place))
+        [(NormalizePlaceStep.Root _) (set! end start)]
+        [(NormalizePlaceStep.Projection parent projection)
+          (when
+            (=
+              (try (normalize-projection-step! w.store w.lease projection)).ordinal
+              -3)
+            (set! end (- end 1))
+            (set!
+              found?
+              (normalize-effect?
+                (& w.store)
+                (& (array-ref w.store.children end)))))
+          (unless found? (set! place parent))]))
+    (when
+      (and
+        found?
+        ;; No index can name the temporary the first operand initializes.
+        (match (&
+          (array-ref
+            w.store.occurrences
+            (array-ref w.store.children start).handle.index).operation)
+          [(typed.TypedOperation.Initialize _) false]
+          [_ true]))
+      (set! w.state.hold? true)
+      (set! w.state.form-block block)
+      ;; This walk's own loan is not used: the borrow forms another.
+      (let
+        [route : NormalizePlaceRoute
+          (try (normalize-place! w place (& node.source) 0))]
+        (try (normalize-issue-deferred! w.state block route.loan false)))
+      (set! w.state.form-block -1)
+      (set! w.state.hold? false))
+    (let
+      [held : i64 (array-length w.state.hold-loans)]
+      [value : NormalizeValue (try (normalize-walk! w id block depth))]
+      (for [index (iterator.range first held)]
+        (try
+          (normalize-emit!
+            w.state
+            value.block
+            (own.OwnershipInstruction.UseLoan
+              (array-ref w.state.hold-loans index))
+            (& node.source))))
+      (Ok value))))
 
 ;; Forming a place evaluates its index children in root-to-leaf order (each a
 ;; value); the route is left for the consumer, which accesses the place after
@@ -8005,7 +8133,8 @@
   [block : i64]
   [depth : i64]) : NormalizeValueResult
   (let
-    [formed : NormalizeValue (try (normalize-walk-child! w node 0 block depth))]
+    [formed : NormalizeValue
+      (try (normalize-walk-borrowed! w node block depth))]
     [loan : i64 w.state.formed-loan]
     [binder : i64 w.state.formed-binder]
     ;; A part of owned box contents is stored as an unnamed part is: the
@@ -8610,7 +8739,7 @@
   [depth : i64]) : NormalizeValueResult
   (let
     [borrowed : NormalizeValue
-      (try (normalize-walk-child! w node 0 block depth))]
+      (try (normalize-walk-borrowed! w node block depth))]
     ;; A view binder stands for the place it views (Rust's binding mode makes
     ;; it a reference): borrowing it whole borrows that referent through the
     ;; view's loan, as a dereference does, so a write through the view while
@@ -18031,9 +18160,13 @@
                 (>= element 0)
                 (normalize-push! fields (- -1000000 element)))
               fields)
-            (if (>= effect 0)
-              6
-              access)
+            (cond
+              [(normalize-i64-member?
+                  (& state.hold-loans)
+                  failure.conflicting-loan)
+                11]
+              [(>= effect 0) 6]
+              [else access])
             (own.ownership-source-copy
               (& (array-ref body.loan-sources failure.conflicting-loan)))
             (if (>= effect 0)
@@ -21521,7 +21654,7 @@
           (rep 2 -1)
           (seq false -1)
           (rep 2 false)
-          (seq -1 (normalize-no-i64s) -1)
+          (seq -1 false (normalize-no-i64s) (normalize-no-i64s) -1)
           (__tl_make-array typed.TypedBinderId 0)
           (rep 3 (normalize-no-i64s))
           0

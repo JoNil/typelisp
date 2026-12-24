@@ -1,0 +1,42 @@
+# Safety corpus cases: an index may not write, move or rebind the references,
+# boxes and outer elements its own borrow goes through (SPEC 3.10, #12891).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+borrow_index_box_enum_reject|check-fail|tests/safety/borrow_index/box_enum_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_shared_reject|check-fail|tests/safety/borrow_index/shared_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_nested_outer_reject|check-fail|tests/safety/borrow_index/nested_outer_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_field_below_reject|check-fail|tests/safety/borrow_index/field_below_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_call_argument_reject|check-fail|tests/safety/borrow_index/call_argument_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_auto_borrow_reject|check-fail|tests/safety/borrow_index/auto_borrow_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_slice_view_reject|check-fail|tests/safety/borrow_index/slice_view_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_with_resource_reject|check-fail|tests/safety/borrow_index/with_resource_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_for_source_reject|check-fail|tests/safety/borrow_index/for_source_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_called_function_reject|check-fail|tests/safety/borrow_index/called_function_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_loop_reject|check-fail|tests/safety/borrow_index/loop_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_one_branch_reject|check-fail|tests/safety/borrow_index/one_branch_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_second_name_reject|check-fail|tests/safety/borrow_index/second_name_reject.tl|-|error[E0207]: typecheck: an index cannot change `h.b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_earlier_name_reject|check-fail|tests/safety/borrow_index/earlier_name_reject.tl|-|error[E0207]: typecheck: cannot mutably borrow borrowed place `h.b`
+borrow_index_lambda_reject|check-fail|tests/safety/borrow_index/lambda_reject.tl|-|error[E0207]: typecheck: an index cannot change `h`, which its own borrow goes through; bind the index with `let` first
+borrow_index_macro_place_reject|check-fail|tests/safety/borrow_index/macro_place_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_replace_reject|check-fail|tests/safety/borrow_index/replace_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_update_reject|check-fail|tests/safety/borrow_index/update_reject.tl|stdlib/core_macros.tl|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_push_reject|check-fail|tests/safety/borrow_index/push_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_box_field_reject|check-fail|tests/safety/borrow_index/box_field_reject.tl|-|error[E0207]: typecheck: an index cannot change `h.b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_box_behind_reference_reject|check-fail|tests/safety/borrow_index/box_behind_reference_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_box_element_reject|check-fail|tests/safety/borrow_index/box_element_reject.tl|-|error[E0207]: typecheck: an index cannot change `v[0]`, which its own borrow goes through; bind the index with `let` first
+borrow_index_arena_box_reject|check-fail|tests/safety/borrow_index/arena_box_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_reference_field_reject|check-fail|tests/safety/borrow_index/reference_field_reject.tl|-|error[E0207]: typecheck: an index cannot change `h.s`, which its own borrow goes through; bind the index with `let` first
+borrow_index_slice_rebound_reject|check-fail|tests/safety/borrow_index/slice_rebound_reject.tl|-|error[E0207]: typecheck: an index cannot change `s`, which its own borrow goes through; bind the index with `let` first
+borrow_index_replace_slice_rebound_reject|check-fail|tests/safety/borrow_index/replace_slice_rebound_reject.tl|-|error[E0207]: typecheck: an index cannot change `s`, which its own borrow goes through; bind the index with `let` first
+borrow_index_outer_element_reject|check-fail|tests/safety/borrow_index/outer_element_reject.tl|-|error[E0207]: typecheck: an index cannot change `v`, which its own borrow goes through; bind the index with `let` first
+borrow_index_global_outer_element_reject|check-fail|tests/safety/borrow_index/global_outer_element_reject.tl|-|error[E0207]: typecheck: an index cannot change `rows`, which its own borrow goes through; bind the index with `let` first
+borrow_index_nested_assign_reject|check-fail|tests/safety/borrow_index/nested_assign_reject.tl|-|error[E0207]: typecheck: an index cannot change `m[0]`, which its own borrow goes through; bind the index with `let` first
+borrow_index_boxed_grow_reject|check-fail|tests/safety/borrow_index/boxed_grow_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_outer_grow_reject|check-fail|tests/safety/borrow_index/outer_grow_reject.tl|-|error[E0207]: typecheck: an index cannot change `m`, which its own borrow goes through; bind the index with `let` first
+borrow_index_let_first_ok|run-exit|tests/safety/borrow_index/let_first_ok.tl|42|-
+borrow_index_arena_argument_reject|check-fail|tests/safety/borrow_index/arena_argument_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_arena_replace_reject|check-fail|tests/safety/borrow_index/arena_replace_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_arena_swap_reject|check-fail|tests/safety/borrow_index/arena_swap_reject.tl|-|error[E0207]: typecheck: an index cannot change `b`, which its own borrow goes through; bind the index with `let` first
+borrow_index_reads_ok|run-exit|tests/safety/borrow_index/reads_ok.tl|42|-
+borrow_index_arena_read_ok|run-exit|tests/safety/borrow_index/arena_read_ok.tl|42|-
+borrow_index_own_array_ok|run-exit|tests/safety/borrow_index/own_array_ok.tl|42|-

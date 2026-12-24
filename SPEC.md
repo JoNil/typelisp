@@ -2781,6 +2781,12 @@ mutations, mutable borrows, and shared borrows that remain live at activation
 are rejected. Tracked sibling fields remain independent; runtime indexes from
 the same root are conservatively overlapping.
 
+While an index of a place borrowed by `&`, `&mut`, `+=`, `-=`, `replace!` or a
+call argument runs, the references, boxes and outer array elements the place
+goes through are borrowed shared: an index that writes, moves or rebinds one is
+rejected (E0207), and `let` can bind such an index before the borrow. The array
+a variable itself holds is not borrowed, so an index may write or grow it.
+
 ```lisp test=ignore name=auto-borrow-reject-temporary reason="negative example for immutable call-site auto-borrowing"
 (define (takes-ref [n : (& value i64)]) : i64
   (read-ref n))
