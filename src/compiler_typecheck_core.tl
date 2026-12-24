@@ -136968,7 +136968,8 @@
             -2
             helper))])))
 
-;; The current pools' map of what each call head of a transformer body calls.
+;; The current pools' map of what each call head of a transformer body calls;
+;; the last record of a head counts.
 (define (macro-call-targets! [ctx : TcContext]) : i64
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
@@ -136979,7 +136980,7 @@
         (!= (tc-macro-walk-field state macro-call-target-bases) bases))
       (let
         [targets : i64
-          (ctfe_support.ctfe-kinds-new (tc-macro-state-owner-arena state) -1)]
+          (ctfe_support.ctfe-kinds-new (tc-macro-state-owner-arena state) -2)]
         (ctfe_support.ctfe-call-targets-checked! targets)
         (tc-macro-walk-set! state macro-call-targets targets)
         (tc-macro-walk-set! state macro-call-target-bases bases)))
@@ -137056,9 +137057,9 @@
     (ast.ast-expr-list-truncate! child-ids start)
     own?))
 
-;; Give the evaluator the call targets of transformer body BODY-ID, resolved
-;; once at its definition site HYGIENE: a macro expands before its body is
-;; checked, and the evaluator has no scope. Returns the targets it had.
+;; Give the evaluator the call targets of transformer body BODY-ID, resolved at
+;; its definition site HYGIENE: a macro expands before its body is checked, and
+;; the evaluator has no scope. Returns the targets it had.
 (define (macro-call-targets-enter!
   [ctx : TcContext]
   [hygiene : MacroHygieneContext]
@@ -137068,10 +137069,15 @@
       (tc-context-ctfe-macro-state ctx)]
     [saved : i64 (ctfe_support.ctfe-macro-call-targets state)]
     [targets : i64 (macro-call-targets! ctx)]
-    ;; The body's own slot, which no callee has, marks it done and says whether
-    ;; it calls an own function by its bare name (`macro-body-calls-own?`).
+    [declared : i64 (csym.compiler-symbols-decl-count (tc-context-symbols ctx))]
+    ;; The body's own slot, which no callee has: the declarations its heads were
+    ;; resolved among, as a generated one may claim a name, and in the low bit
+    ;; whether it calls an own function by its bare name.
+    [seen : i64 (ctfe_support.ctfe-call-target targets body-id)]
     (when
-      (< (ctfe_support.ctfe-call-target targets body-id) 0)
+      (or
+        (< seen 0)
+        (!= (shr (ctfe_support.ctfe-call-target-payload seen) 1) declared))
       (let
         [child-ids : ast.AstExprList (ast.ast-expr-list-new)]
         [own? : bool
@@ -137086,16 +137092,20 @@
           targets
           body-id
           (ctfe_support.ctfe-call-target-declaration)
-          (if own?
-            1
-            0))))
+          (+
+            (* 2 declared)
+            (if own?
+              1
+              0)))))
     (ctfe_support.ctfe-macro-call-targets-set! state targets)
     saved))
 
 (define (macro-body-calls-own? [ctx : TcContext] [body-id : i64]) : bool
   (=
-    (ctfe_support.ctfe-call-target-payload
-      (ctfe_support.ctfe-call-target (macro-call-targets! ctx) body-id))
+    (bit-and
+      (ctfe_support.ctfe-call-target-payload
+        (ctfe_support.ctfe-call-target (macro-call-targets! ctx) body-id))
+      1)
     1))
 
 ;; Whether `expr` has a `(type T)` literal naming a nominal type (`Var` or
