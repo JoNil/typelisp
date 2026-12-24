@@ -12,5 +12,5 @@ qualified_helper_macro_body|run-exit|tests/safety/qualified_helper/macro_body.tl
 qualified_helper_arguments_reject|check-fail|tests/safety/qualified_helper/arguments_reject.tl|-|error[E0207]: typecheck: borrow requires a local, parameter, or aggregate place
 qualified_helper_result_reject|check-fail|tests/safety/qualified_helper/result_reject.tl|-|error[E0206]: typecheck: return type mismatch: expected i64, found String
 qualified_helper_aggregate_reject|check-fail|tests/safety/qualified_helper/aggregate_reject.tl|-|error[E0206]: typecheck: field projection .s requires struct, got String
-qualified_helper_unimported_reject|check-fail|tests/safety/qualified_helper/unimported_reject.tl|-|error[E0200]: typecheck: unknown qualified name string.append
+qualified_helper_unexported_reject|check-fail|tests/safety/qualified_helper/unexported_reject.tl|-|error[E0201]: typecheck: unbound name string.string-append
 qualified_helper_macro_name_reject|check-fail|tests/safety/qualified_helper/macro_name_reject.tl|-|error[E0201]: typecheck: unbound name string.string-append
