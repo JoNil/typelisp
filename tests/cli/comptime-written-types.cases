@@ -33,6 +33,10 @@ file reflect.tl
       [_ 0])))
 (defmacro (size [e : Expr]) : i64
   (comptime.expr-int (size-of (comptime.expr-type e))))
+(defmacro (align [e : Expr]) : i64
+  (comptime.expr-int (align-of (comptime.expr-type e))))
+(defmacro (fields [e : Expr]) : i64
+  (comptime.expr-int (struct-field-count (comptime.expr-type e))))
 (defmacro (kind [e : Expr]) : i64
   (comptime.expr-int
     (string.string-length (type-kind (comptime.expr-type e)))))
@@ -139,6 +143,8 @@ file kinds.tl
   (comptime.expr-string (type-kind (comptime.expr-type e))))
 (defmacro (key [e : Expr]) : String
   (comptime.expr-string (type-key (comptime.expr-type e))))
+(defmacro (type-size [t : type]) : i64
+  (comptime.expr-int (size-of t)))
 (defmacro (nested [e : Expr]) : String
   `(kind ,e))
 (defmacro (referent [e : Expr]) : String
@@ -158,6 +164,11 @@ file lib-template.tl
 (import kinds as k)
 (define (kind [comptime T : type] [x : T]) : String (k.kind x))
 end-file
+file lib-own.tl
+(import kinds as k)
+(defstruct T (a i64) (b i64) (c i64))
+(define (kind [comptime T : type] [x : T]) : String (k.kind x))
+end-file
 file template-rows
 # declarations|query in a template with `[comptime T : type] [x : T]`|answer
 |(k.kind x)|type-var
@@ -168,13 +179,25 @@ file template-rows
 |(k.own x)|type-var
 |(let [T : i64 3] (k.kind x))|type-var
 |(lt.kind (type i64) 3)|type-var
-(defstruct T (a i64))|(k.kind x)|struct
-(import dep.V as T)|(k.kind x)|struct
+|(lo.kind (type i64) 3)|type-var
+(defstruct T (a i64))|(k.kind x)|type-var
+(import dep.V as T)|(k.kind x)|type-var
+(import other.*)|(k.kind (tuple-ref (tuple x 1) 0))|type-var
+(import dep) (import (dep.made))|(k.kind (ann x : T))|type-var
+(import dep) (dep.late)|(k.kind (let [y : T x] y))|type-var
+(defenum T (A) (B))|(k.referent (& x))|type-var
+(defstruct T (a i64)) (define (mk) : T (T 1))|(k.kind (mk))|struct
+(defstruct T (a i64)) (defstruct W (t T)) (define (mk) : W (W (T 1)))|(k.kind (mk).t)|struct
+(defstruct T (a i64)) (defmacro (mine [e : Expr]) : String `(let [t : T (T 1)] (k.kind t)))|(mine x)|struct
+(defstruct T (a i64)) (define (mk) : T (T 1)) (defmacro (takes [t : T]) : String `(k.kind ,t))|(takes (mk))|struct
+(defstruct T (a i64)) (define (id [comptime T : type] [y : T]) : T y)|(k.kind (id (type i64) 3))|i64
+(defstruct T (a i64)) (define (id [comptime T : type] [y : T]) : T y)|(k.kind (id (type T) x))|type-var
 end-file
 file templates
 # A template's type parameter is a bound name: it answers `type-var`, and no
-# other module's `T` answers for it. A `T` the template's own module binds does,
-# as in the annotation `[x : T]`.
+# `T` answers for it, neither another module's nor one its own module declares,
+# imports or generates (#12853). A declaration of that module still means its
+# own `T`.
 failed=0
 grep -v '^#' template-rows | while IFS='|' read -r decls query answer; do
     for other in '' '(import other)'; do
@@ -182,6 +205,7 @@ grep -v '^#' template-rows | while IFS='|' read -r decls query answer; do
 (import stdlib.string)
 (import kinds as k)
 (import lib-template as lt)
+(import lib-own as lo)
 $other
 $decls
 (defstruct P (x i64) (y i64))
@@ -199,6 +223,46 @@ EOF
 done || failed=1
 exit $failed
 end-file
+file template-rejected.txt
+(reflect.size x)|E0506]: size-of expects a known type argument
+(reflect.size (let [y : T x] y))|E0506]: size-of expects a known type argument
+(reflect.size (tuple x 1))|E0506]: size-of expects a known type argument
+(reflect.size (array x x))|E0506]: size-of expects a known type argument
+(reflect.align x)|E0506]: align-of expects a known type argument
+(reflect.fields x)|E0506]: struct-field-count requires struct type
+(own-size x)|E0506]: size-of expects a known type argument
+(reflect.size x.a)|E0206]: typecheck: field projection .a requires struct, got T
+(k.type-size (type T))|E0201]: typecheck: unknown type T;
+end-file
+file template-rejected
+# A query that needs the type of a template's type parameter gives the same
+# error with and without a type of that name in the template's module.
+failed=0
+for decls in '' '(defstruct T (a i64) (b i64) (c i64))' '(defenum T (A) (B))' \
+    '(import dep.V as T)' '(import other.T)' '(import other.*)' \
+    '(import (dep.made))' '(dep.late)'; do
+    while IFS='|' read -r query message; do
+        cat > main.tl <<EOF
+(import stdlib.comptime)
+(import reflect)
+(import dep)
+(import kinds as k)
+$decls
+(defmacro (own-size [e : Expr]) : i64
+  (comptime.expr-int (size-of (comptime.expr-type e))))
+(defstruct P (x i64) (y i64))
+(define (f [comptime T : type] [x : T]) : i64 $query)
+(define (main) : i64 (f (type P) (P 1 2)))
+EOF
+        "$TYPELISP_UNDER_TEST" check main.tl $1 < /dev/null 2>&1 | tr -d '\r' | head -1 > out.txt
+        case "$(cat out.txt)" in
+            "error[$message"*) ;;
+            *) echo "$decls $query: $(cat out.txt)" >&2; failed=1 ;;
+        esac
+    done < template-rejected.txt
+done
+exit $failed
+end-file
 step fields
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh fields
 step fields-source-stdlib
@@ -211,3 +275,70 @@ step templates
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh templates
 step templates-source-stdlib
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh templates --no-prebuilt-stdlib
+step template-rejected
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh template-rejected
+step template-rejected-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh template-rejected --no-prebuilt-stdlib
+
+# The macros come from an interface.
+case comptime-written-types-interface
+file src/kinds.tl
+(import stdlib.comptime)
+(defstruct T (a i64) (b i64) (c i64))
+(defmacro (size [e : Expr]) : i64
+  (comptime.expr-int (size-of (comptime.expr-type e))))
+end-file
+file src/producer.tl
+(import kinds)
+(define (main) : i64 0)
+end-file
+file app/main.tl
+(import kinds as k)
+(defstruct T (a i64) (b i64) (c i64))
+(define (f [comptime T : type] [x : T]) : i64 (k.size x))
+(define (main) : i64 (f (type i64) 3))
+end-file
+step emit
+run compile "{{dir}}/src/producer.tl" --emit-tli --target {{host-target}} -o "{{dir}}/kinds.tli"
+exit 0
+step rejected
+run compile "{{dir}}/app/main.tl" --extra-tli "{{dir}}/kinds.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 1
+stderr contains error[E0506]: size-of expects a known type argument
+
+# The template and the macros it calls come from a prebuilt dependency.
+case comptime-written-types-package
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defstruct T (a i64) (b i64) (c i64))
+(defmacro (kind [e : Expr]) : String
+  (comptime.expr-string (type-kind (comptime.expr-type e))))
+(define (var? [comptime T : type] [x : T]) : bool
+  (string.eq (kind x) "type-var"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/use.tl
+(import dep.src.lib as dep)
+(import stdlib.string)
+(defstruct T (a i64) (b i64) (c i64))
+(define (both? [comptime T : type] [x : T]) : bool
+  (and (string.eq (dep.kind x) "type-var") (dep.var? (type T) x)))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import src.use as use)
+(defstruct T (a i64) (b i64) (c i64))
+(defstruct P (x i64) (y i64))
+(define (main) : i64
+  (if (and (dep.var? (type P) (P 1 2)) (use.both? (type P) (P 1 2))) 42 1))
+end-file
+step run
+run run --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 42

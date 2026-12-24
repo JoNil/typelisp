@@ -6753,11 +6753,13 @@
         8)]
     ;; A nominal type without a recorded layout is unknown (-1), never a
     ;; guessed word: every query and enclosing aggregate rejects it (#11045).
-    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _)
-         (Var name) (VarArgs name _))
+    [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _))
       (CtfeTypeLayout
         (ctfe-layout-or false layouts name -1)
-        (ctfe-layout-or true layouts name -1))]))
+        (ctfe-layout-or true layouts name -1))]
+    ;; So is a name that is still unresolved, such as a template's type
+    ;; parameter, whatever type the root module gives that name (#12853).
+    [(or (Var _) (VarArgs _ _)) (ctfe-layout-failed -1)]))
 
 (define (ctfe-type-layout
   [alignment? : bool]
