@@ -118601,7 +118601,7 @@
 ;; (the lowering of `(set! global ...)`, see compiler_lower.tl AstExpr.Set), or
 ;; (2) a write through a pointer derived from its address, which only exists if
 ;; `(& global)` was taken: a `CompilerIrValue.GlobalAddr name` that goes on from the
-;; instruction naming it (ir.compiler-ir-cell-use). Disqualifying a global on EITHER
+;; instruction naming it (opt-cell-exposed-by?). Disqualifying a global on EITHER
 ;; signal leaves only provably-never-written globals, whose value equals the
 ;; initializer at every load. The disqualify walk reaches operands
 ;; through `ir.compiler-ir-instr-uses-into!`, which has no wildcard arm, so adding

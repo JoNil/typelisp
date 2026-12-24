@@ -33,7 +33,9 @@ tests/addr-taken-matrix/12901-array-mutptr.tl
 tests/addr-taken-matrix/12901-chain-returned-09.tl
 tests/addr-taken-matrix/12901-inner-mutptr.tl
 tests/addr-taken-matrix/12901-word-second.tl
+tests/addr-taken-matrix/c442-aggregate-bytes.tl
 tests/addr-taken-matrix/c442-aggregate-first-word.tl
+tests/addr-taken-matrix/c442-aggregate-strings.tl
 tests/integration/alu_mem_operand_tie.tl
 tests/integration/arena_early_exits.tl
 tests/integration/arg_global_len_eq_pair.tl
