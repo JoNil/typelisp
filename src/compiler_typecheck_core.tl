@@ -52738,12 +52738,21 @@
         [(TcMaybeNameId.Some target-module-id) target-module-id]
         [(TcMaybeNameId.No) fallback])]))
 
+;; The bare helper that `string.x` or `comptime.x` names in a transformer body
+;; without the import: `tc-macro-helper-env` binds it. Any other environment
+;; binds the bare name only to something the qualified name does not mean.
 (define (tc-comptime-helper-qualified-lookup-key-id
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [name : (& str)]
   [name-id : i64]
   [first-dot : i64]) : TcMaybeNameId
-  (if (if (<= first-dot 0)
+  (if (if (or
+    (<= first-dot 0)
+    (not
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        defmacro-transformer-active)))
     false
     ;; The prefixes are builtin ids, which already follow the active intern
     ;; table; mirroring them in generation-stamped cells added only state.
@@ -52792,13 +52801,6 @@
         name-id
         first-dot))
     (return (Ok name name-id)))
-  (match (tc-comptime-helper-qualified-lookup-key-id
-    env
-    (& name)
-    name-id
-    first-dot)
-    [(Some key-id) (return (Ok (ci.intern-str key-id) key-id))]
-    [(No) unit])
   ;; The environment binds no variant, and a module's value can have the
   ;; variant's key, so a variant keeps its own spelling.
   (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
@@ -52838,6 +52840,14 @@
                 current-module-id
                 name-id)
               -1)))]
+      [(No) unit])
+    (match (tc-comptime-helper-qualified-lookup-key-id
+      ctx
+      env
+      (& name)
+      name-id
+      first-dot)
+      [(Some key-id) (return (Ok (ci.intern-str key-id) key-id))]
       [(No) unit])
     (if (tc-source-name-bound-exact-id? env name-id)
       (Ok name name-id)
