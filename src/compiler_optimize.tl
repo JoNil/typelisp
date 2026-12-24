@@ -28644,6 +28644,13 @@
         [_ (opt-licm-store-summary-header-or-unknown-store)])]
     [_ (opt-licm-store-summary-header-or-unknown-store)]))
 
+;; Can a load of this type be a load of an array's data pointer? Not one of a
+;; reference: the header masks look through it, at what it points to.
+(define (opt-licm-data-pointer-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (U64) (I64) (Ptr _) (MutPtr _)) true]
+    [_ false]))
+
 (define (opt-licm-provenance-classify-load!
   [type-segment-bases : i64]
   [types : (& OptSsaVarTypes)]
@@ -28652,38 +28659,27 @@
   [src : (& ir.CompilerIrValue)]
   [load-ty : (& ast.AstType)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
-  (match src
-    [(Var ptr-var)
-      (match (opt-licm-ptr-lookup ptrs ptr-var)
-        [(or (DataSlot object) (InlineHeader object) (LocalHeader object))
-          (opt-licm-ptr-bind! ptrs dst (DataBuffer object))]
-        [(GlobalDataSlot _)
-          (if (not (opt-licm-array-header-type? type-segment-bases load-ty))
-            (opt-licm-ptr-bind! ptrs dst (DataBuffer dst))
-            (when
-              (opt-licm-array-header-var? type-segment-bases types ptr-var)
-              (opt-licm-ptr-bind! ptrs dst (DataBuffer ptr-var))))]
-        [_
-          (when
-            (or
-              (opt-licm-array-header-var? type-segment-bases types ptr-var)
-              (and
-                (not (opt-licm-array-header-type? type-segment-bases load-ty))
-                (= (opt-load-loc-type-size type-segment-bases load-ty) 8)
+  (when
+    (and
+      (opt-licm-data-pointer-type? load-ty)
+      (match src
+        [(Var ptr-var)
+          (match (opt-licm-ptr-lookup ptrs ptr-var)
+            [(or (DataSlot _) (InlineHeader _) (LocalHeader _)
+                 (GlobalDataSlot _))
+              true]
+            [_
+              (or
+                (opt-licm-array-header-var? type-segment-bases types ptr-var)
                 (opt-licm-var-header-at-byte-zero?
                   type-segment-bases
                   types
                   ptr-var
-                  representations)))
-            (opt-licm-ptr-bind! ptrs dst (DataBuffer ptr-var)))])]
-    [(or (Global name) (GlobalAddr name))
-      (when
-        (and
-          (opt-licm-global-header-at-byte-zero? (ir.compiler-ir-symbol-id name))
-          (not (opt-licm-array-header-type? type-segment-bases load-ty))
-          (= (opt-load-loc-type-size type-segment-bases load-ty) 8))
-        (opt-licm-ptr-bind! ptrs dst (DataBuffer dst)))]
-    [_ unit]))
+                  representations))])]
+        [(or (Global name) (GlobalAddr name))
+          (opt-licm-global-header-at-byte-zero? (ir.compiler-ir-symbol-id name))]
+        [_ false]))
+    (opt-licm-ptr-bind! ptrs dst (DataBuffer dst))))
 
 (define (opt-licm-provenance-note!
   [type-segment-bases : i64]
@@ -118491,7 +118487,7 @@
 ;; SUM-3. The global CELLS whose declared type is a descriptor handle
 ;; (opt-licm-array-header-type?), keyed by symbol id. `Gep <that global>, 0`
 ;; names its data slot exactly as `Gep <descriptor-typed var>, 0` does in
-;; opt-call-memory-element-kind-for-instr. Only buffers whose element type is
+;; opt-call-memory-element-data-slot?. Only buffers whose element type is
 ;; provably header-free are admitted here: a write into an element buffer that
 ;; can contain inline DynArray descriptors (`(__tl_dyn-array (__tl_dyn-array T))`
 ;; / `(__tl_dyn-array Vec)`) is NOT header-clean and must summarize as `unknown`.
@@ -118600,11 +118596,10 @@
               (opt-call-memory-element-kind-data-slot)]
             [else 0])]
         ;; The data pointer read out of a slot address, or out of the var or
-        ;; global whose word 0 the slot is. An array handle is no data pointer.
+        ;; global whose word 0 the slot is.
         [(Load _ src ty)
           (if (and
-            (not (opt-licm-array-header-type? type-segment-bases (& ty)))
-            (= (opt-load-loc-type-size type-segment-bases (& ty)) 8)
+            (opt-licm-data-pointer-type? (& ty))
             (opt-call-memory-element-data-slot?
               type-segment-bases
               descriptor-globals
