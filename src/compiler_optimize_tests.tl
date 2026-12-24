@@ -12231,33 +12231,6 @@
           b)
           [(Result out _ _) out])])))
 
-(define (opt-c179-install-struct-masks!) : unit
-  (let
-    [index : ir.CompilerIrRepresentationIndex
-      (ir.compiler-ir-representation-index-empty)]
-    [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179Counts"))
-      3)
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179Small"))
-      1)
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179HalfStable"))
-      1)
-    (ir.compiler-ir-representation-index-set-stable-mask!
-      (&mut index)
-      (ast.ast-nominal-name-id-key (ci.intern "C179TagEnum"))
-      1)
-    (set! opt-test-representations index)
-    (opt.opt-licm-deref-program-facts!
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (& globals)
-      (& opt-test-representations))))
-
 (define (opt-c179-test-phi-pre-join-loop) : unit
   ;; 1c + 1a + 1b: sift-down diamond with right evaluated before left, empty
   ;; forwarding block `fwd`, missing edge `only_left`, and loop header `hdr`
@@ -12709,10 +12682,9 @@
       "kind-1 stride-add gep rewrites via base+56 after kind-3 addr-vars")))
 
 (test
-  c179-load-cse-typed-struct-non-overlay
-  (opt-c179-install-struct-masks!)
-  ;; Positive 1: i32 Slice store inside a loop (with hoisted `word s, 0` and
-  ;; hoisted `gep c, 8`) preserves 8B `i64` field at stable slot of `&mut Struct`.
+  c179-load-cse-element-store-kills-struct-field
+  ;; An i32 Slice store inside a loop (with hoisted `word s, 0` and hoisted
+  ;; `gep c, 8`): the slice may view the struct's bytes.
   (let
     [pos-loop : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12737,9 +12709,9 @@
            return %9")]
     (test.assert-i64-eq
       (opt-c179-count-loads (& pos-loop))
-      1
-      "i32 Slice store preserves stable i64 struct field across loop hoisted ptrs"))
-  ;; Positive 2: u16 Slice store preserves f64 struct field at offset 0.
+      2
+      "i32 Slice store must invalidate an i64 struct field across loop hoisted ptrs"))
+  ;; A u16 Slice store and an f64 struct field at offset 0.
   (let
     [pos-u16 : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12757,9 +12729,9 @@
            return %8")]
     (test.assert-i64-eq
       (opt-c179-count-loads (& pos-u16))
-      1
-      "u16 Slice store preserves stable f64 struct field"))
-  ;; Negative 1: u8 Slice store MUST NOT preserve struct field (byte aliasing).
+      2
+      "u16 Slice store must invalidate an f64 struct field"))
+  ;; A u8 Slice store.
   (let
     [neg-u8 : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12779,99 +12751,7 @@
       (opt-c179-count-loads (& neg-u8))
       2
       "u8 Slice store must invalidate struct i64 field"))
-  ;; Negative 2: aggregate-element Slice (`Slice C179Small`) MUST NOT apply.
-  (let
-    [neg-agg-slice : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (irt.params
-          "s=%0:(&mut a (Slice C179Small)), c=%1:(&mut b C179Counts), idx=%2:i64")
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = gep %1, 8 : u8
-           %5 = load %4 : i64
-           %6 = gep %3, %2 : i32
-           store_ptr %6, 1 : i32
-           %7 = load %4 : i64
-           %8 = add %5, %7 : i64
-           return %8")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-agg-slice))
-      2
-      "Slice of aggregate element must not trigger scalar-subword non-overlay"))
-  ;; Negative 3: unstable struct slot (mask bit 1 clear) MUST NOT apply.
-  (let
-    [neg-unstable : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (irt.params
-          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179HalfStable), idx=%2:i64")
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = gep %1, 8 : u8
-           %5 = load %4 : i64
-           %6 = gep %3, %2 : i32
-           store_ptr %6, 1 : i32
-           %7 = load %4 : i64
-           %8 = add %5, %7 : i64
-           return %8")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-unstable))
-      2
-      "unstable struct word must not survive subword element store"))
-  ;; Negative 4: explicit Enum reference MUST NOT apply even at word 0.
-  (let
-    [pb : ir.CompilerIrParamBuilder
-      (ir.compiler-ir-param-builder-with-capacity 3)]
-    [p0-seq : ir.CompilerIrParamSeq
-      (irt.params "s=%0:(&mut a (Slice i32)), idx=%2:i64")]
-    [enum-ref : ast.AstType
-      (ast.ast-ty-mut-ref 0 (& (ast.AstType.Enum (ci.intern "C179TagEnum"))))]
-    [_p0 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.clone-compiler-ir-param (ir.compiler-ir-param-seq-borrow p0-seq 0)))]
-    [_p1 : unit
-      (ir.compiler-ir-param-builder-push! (&mut pb) (Param "e" enum-ref 1))]
-    [_p2 : unit
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.clone-compiler-ir-param (ir.compiler-ir-param-seq-borrow p0-seq 1)))]
-    [neg-enum : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (ir.compiler-ir-param-builder-to-seq pb)
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = load %1 : i64
-           %5 = gep %3, %2 : i32
-           store_ptr %5, 1 : i32
-           %6 = load %1 : i64
-           %7 = add %4, %6 : i64
-           return %7")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-enum))
-      2
-      "Enum reference must never trigger struct non-overlay rule"))
-  ;; Negative 5: raw MutPtr base MUST NOT apply.
-  (let
-    [neg-raw-ptr : ir.CompilerIrBlockList
-      (opt-c179-run-gvn
-        (irt.params "s=%0:(&mut a (Slice i32)), p=%1:(MutPtr u8), idx=%2:i64")
-        16
-        "entry:
-           %3 = word %0, 0 : u64
-           %4 = load %1 : i64
-           %5 = gep %3, %2 : i32
-           store_ptr %5, 1 : i32
-           %6 = load %1 : i64
-           %7 = add %4, %6 : i64
-           return %7")]
-    (test.assert-i64-eq
-      (opt-c179-count-loads (& neg-raw-ptr))
-      2
-      "raw MutPtr must never trigger struct non-overlay rule"))
-  ;; Negative 6: ALIAS-3 — two `Slice i32` params may alias each other.
+  ;; Two `Slice i32` params may alias each other.
   (let
     [neg-alias3 : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -12893,8 +12773,8 @@
     (test.assert-i64-eq
       (opt-c179-count-loads (& neg-alias3))
       2
-      "ALIAS-3: two Slice i32 params must still invalidate each other"))
-  ;; Negative 7: CopyBytes into Slice i32 MUST invalidate struct field.
+      "two Slice i32 params must invalidate each other"))
+  ;; CopyBytes into Slice i32 MUST invalidate struct field.
   (let
     [neg-copy : ir.CompilerIrBlockList
       (opt-c179-run-gvn
@@ -33402,14 +33282,6 @@ tailcall pos_other() : i64"))]
       "opt-load-loc-type-size"
       (opt.opt-load-loc-type-size bases (& elem))
       (opt.opt-load-loc-type-size bases (& word)))
-    (width
-      "opt-load-type-alias-class"
-      (opt.opt-load-type-alias-class bases (& elem))
-      (opt.opt-load-type-alias-class bases (& word)))
-    (width
-      "opt-licm-word-alias-class"
-      (opt.opt-licm-word-alias-class bases (& elem))
-      (opt.opt-licm-word-alias-class bases (& word)))
     (same
       "opt-range-type-unsigned?"
       (opt_range.opt-range-type-unsigned? (& elem))
@@ -33438,10 +33310,6 @@ tailcall pos_other() : i64"))]
       "opt-copy-call-elem-width"
       (opt.opt-copy-call-elem-width (& elem))
       (opt.opt-copy-call-elem-width (& word)))
-    (same
-      "register word"
-      (opt.opt-load-register-word-covers? (& elem) (& (I32)))
-      (opt.opt-load-register-word-covers? (& word) (& (I32))))
     (same
       "allocator scalar"
       (reg.compiler-reg-scalar-type? (& elem))
@@ -43136,8 +43004,7 @@ tailcall pos_other() : i64"))]
     [call-summary : opt.OptLicmStoreSummary
       (opt-licm-summary-for-instr (ir.ir-call 81 symbols.touch (Nil) (I64)))]
     [element-summary : opt.OptLicmStoreSummary
-      (opt.opt-licm-store-summary-element-only-store
-        (opt.opt-licm-element-class-any))]
+      (opt.opt-licm-store-summary-element-only-store false)]
     ;; The clean map that feeds the clean-callee LICM refinement, read off the
     ;; call-memory rows of three fixtures: `leaf` writes no memory at all, so
     ;; its packed summary is exactly 0 and the map admits it; `writer` carries a
@@ -43348,8 +43215,7 @@ tailcall pos_other() : i64"))]
       ;; Element-only stores write element storage, which the memory model
       ;; keeps disjoint from named global cells.
       [(opt.opt-licm-store-summary-global-write?
-          (opt.opt-licm-store-summary-element-only-store
-            (opt.opt-licm-element-class-any)))
+          (opt.opt-licm-store-summary-element-only-store false))
         131]
       [(opt.opt-licm-store-summary-global-write?
           (opt.opt-licm-store-summary-empty))
@@ -56334,7 +56200,7 @@ exit:
         "loop calling trap-only bounds-check helper is classified read-only"))
     (opt.opt-external-summaries-clear!)))
 
-;; --- ALIAS-3: the typed-word rule --------------------------------------------
+;; --- a store of another type keeps the load in the loop (#12919) ---------------
 ;;
 ;; The shape the memory-root census is made of, in the smallest program that
 ;; has it. One loop, one write, and a descriptor chain reached through a
@@ -56350,20 +56216,9 @@ exit:
 ;;
 ;; `%6` is NOT a header-slot address: `%2` is a `(&mut ...)` parameter, not a
 ;; descriptor handle, not an `Alloc` of this function and not a global, so
-;; every other disjointness proof declines it and would leave `%7` in the loop
-;; with the whole chain behind it. What moves it is the ONLY fact that
-;; holds here without an aliasing rule: the store writes an `i64` word and `%7`
-;; reads a descriptor-handle word, and a store of one alias class cannot write
-;; a word of another.
-;;
-;; The negatives are the boundary of exactly that claim. The first is the one
-;; the packet's parameter-root rule would have moved and this one must not: a
-;; SAME-CLASS load off the same parameter (`out.len`, an i64, against an i64
-;; element store) is refused, because separating those two words needs the
-;; objects to be disjoint and this language does not make two borrows disjoint
-;; (see opt-licm-root-disjoint-store?). It is also the control that proves the
-;; positive comes from the class rule and not from some header-slot path: if
-;; `%6` were classified as a descriptor word, this load would move too.
+;; every disjointness proof declines it. The store writes an `i64` word and `%7`
+;; reads a descriptor-handle word, which proves nothing: a raw pointer may touch
+;; memory of any type. So `%7` stays in the loop, with the chain behind it.
 (define (opt-ec-params) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
     (Param "cond" (Bool) 0)
@@ -56471,7 +56326,7 @@ exit:
   (opt-ec-loop-blocks-general head-offset load-ty (Mov 14 (I64 0) (I64)) write))
 
 ;; The same loop with an INDIRECT call in front of the write: it may land on
-;; any function of the program, so it writes words no static type bounds.
+;; any function of the program.
 (define (opt-ec-loop-blocks-with-call
   [load-ty : ast.AstType]
   [write : ir.CompilerIrInstr]) : ir.CompilerIrBlockList
@@ -56481,12 +56336,11 @@ exit:
     (irt.instr "%13 = call* %20() : i64")
     write))
 
-;; One scalar element store of class i64: the write the whole rule is about.
+;; One scalar element store.
 (define (opt-ec-element-store-i64) : ir.CompilerIrInstr
   (irt.instr "store_ptr %10, 100 : i64"))
 
-;; The same element store writing a DESCRIPTOR HANDLE -- the candidate's own
-;; class -- which the rule must refuse.
+;; The same element store writing a DESCRIPTOR HANDLE, the candidate's own type.
 (define (opt-ec-element-store-handle) : ir.CompilerIrInstr
   (ir.CompilerIrInstr.StorePtr
     (Var 10)
@@ -56494,13 +56348,12 @@ exit:
     (opt-ec-descriptor-handle-type)))
 
 ;; A store through the `raw` parameter: a pointer whose provenance the walk
-;; cannot place, so it is a header-or-unknown store and no class bounds it.
+;; cannot place, so it is a header-or-unknown store.
 (define (opt-ec-raw-store) : ir.CompilerIrInstr
   (irt.instr "store_ptr %20, 100 : i64"))
 
 ;; A write to a GLOBAL CELL. The cell may hold the very object the parameter
-;; borrows, and `(set! g v)` copies a whole aggregate over it, so it names no
-;; class at all.
+;; borrows, and `(set! g v)` copies a whole aggregate over it.
 (define (opt-ec-cell-store [global : i64]) : ir.CompilerIrInstr
   (Store global (Var 12) (opt-ec-descriptor-handle-type)))
 
@@ -56544,63 +56397,55 @@ exit:
     (ir.compiler-ir-label "loop")
     7))
 
-(define (compiler-optimize-licm-element-class-self-test) : i64
+(define (compiler-optimize-licm-store-type-self-test) : i64
   (let
-    ;; positive: a descriptor-handle word off `out`, against an i64 element
-    ;; store. Different classes, so the load and the two links behind it leave.
-    [moved : ir.CompilerIrBlockList
+    ;; a descriptor-handle word off `out`, against an i64 element store.
+    [other-type : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-element-store-i64)))]
-    ;; negative 1 -- the packet's rule, refused: a SAME-CLASS i64 word off the
-    ;; same parameter (`out.len`) against the same i64 element store.
+    ;; an i64 word off the same parameter (`out.len`) against the same store.
     [same-class : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks 8 (I64) (opt-ec-element-store-i64)))]
-    ;; negative 2: the store writes the candidate's OWN class.
+    ;; the store writes the candidate's own type.
     [same-word : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-element-store-handle)))]
-    ;; negative 3: a store through a pointer of unknown provenance.
+    ;; a store through a pointer of unknown provenance.
     [raw : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-raw-store)))]
-    ;; negative 4: an indirect call in the loop.
+    ;; an indirect call in the loop.
     [indirect : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks-with-call
           (opt-ec-descriptor-handle-type)
           (opt-ec-element-store-i64)))]
-    ;; negative 5: a write to a global cell that may hold this very object.
+    ;; a write to a global cell that may hold this very object.
     [cell : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks
           0
           (opt-ec-descriptor-handle-type)
           (opt-ec-cell-store (opt-test-symbol "ec_cell"))))]
-    ;; negative 6: an i64 word against an i32 element store. The classes
-    ;; differ, but a register-resident aggregate's i64 word holds i32 fields.
+    ;; an i64 word against an i32 element store.
     [register-word : ir.CompilerIrBlockList
       (opt-ec-licm-early
         (opt-ec-loop-blocks 8 (I64) (irt.instr "store_ptr %10, 100 : i32")))]
     (cond
-      ;; the candidate moved to the preheader...
-      [(not (opt-ec-hoisted? moved)) 1]
-      ;; ...and is gone from the body
-      [(opt-ec-kept? moved) 2]
-      ;; and the data slot and the buffer behind it came out with it: three
-      ;; loads in the preheader, none left in the loop
-      [(not (= (opt-fz-preheader-loads moved) 3)) 3]
-      [(!= (opt-fz-body-loads (& moved)) 0) 4]
-      ;; every negative keeps the candidate in the loop
+      ;; every write keeps the candidate in the loop, and the chain with it
+      [(opt-ec-hoisted? other-type) 1]
+      [(not (opt-ec-kept? other-type)) 2]
+      [(!= (opt-fz-preheader-loads other-type) 0) 3]
       [(opt-ec-hoisted? same-class) 5]
       [(not (opt-ec-kept? same-class)) 6]
       [(opt-ec-hoisted? same-word) 7]
@@ -56611,19 +56456,19 @@ exit:
       [(opt-ec-hoisted? cell) 12]
       ;; and a refused candidate takes the whole chain down with it: nothing
       ;; behind it reaches the preheader either
-      [(not (= (opt-fz-preheader-loads raw) 0)) 13]
-      [(not (= (opt-fz-preheader-loads indirect) 0)) 14]
-      [(not (= (opt-fz-preheader-loads cell) 0)) 15]
+      [(!= (opt-fz-preheader-loads raw) 0) 13]
+      [(!= (opt-fz-preheader-loads indirect) 0) 14]
+      [(!= (opt-fz-preheader-loads cell) 0) 15]
       [(opt-ec-hoisted? register-word) 16]
       [(not (opt-ec-kept? register-word)) 17]
       [else 42])))
 
 (test
-  licm-element-class-typed-word
+  licm-store-of-another-type-keeps-load
   (test.assert-i64-eq
-    (compiler-optimize-licm-element-class-self-test)
+    (compiler-optimize-licm-store-type-self-test)
     42
-    "a load of a descriptor-handle word off a `(&mut ...)` parameter leaves a loop whose only write is an i64 element store, and the descriptor's data slot and buffer leave with it; a same-class i64 word off that same parameter, an element store of the candidate's own class, a store through a pointer of unknown provenance, an indirect call in the loop, a whole-cell global write, and an i32 element store against an i64 register word each keep the chain inside"))
+    "a load of a word off a `(&mut ...)` parameter stays in a loop with an element store of its own or another type, a store through a pointer of unknown provenance, an indirect call or a whole-cell global write"))
 
 (test
   licm-root-disjointness
@@ -63856,14 +63701,14 @@ done:
         (&mut run)
         (&mut kinds1)
         1
-        (OptLoadLocElement true false))]
+        (OptLoadLocElement true))]
     [kinds2 : opt.OptLoadPtrKinds kinds1]
     [_kbind2 : unit
       (opt.opt-load-kinds-bind!
         (&mut run)
         (&mut kinds2)
         2
-        (OptLoadLocElement true false))]
+        (OptLoadLocElement true))]
     [field-ok : opt.OptLoadLocKind
       (opt.opt-load-loc-field-checked
         (&mut run.profile-state)
@@ -63908,7 +63753,7 @@ done:
             [_ false])]
         [(No) false])
       (match (opt.opt-load-kinds-lookup (& run.work) (& kinds2) 1)
-        [(OptLoadLocElement true false) true]
+        [(OptLoadLocElement true) true]
         [_ false])
       (match (opt.opt-load-kinds-lookup (& run.work) (& kinds2) 2)
         [(OptLoadLocUnknown) true]
@@ -64135,8 +63980,8 @@ done:
     (opt-load-cse-global-cell-store-loads
       "%4 = gep %0, 0 : i64
        store_ptr %4, %8 : f64")
-    2
-    "a float changes neither the pointer nor the i32 behind it"))
+    4
+    "so can a store of a float"))
 
 ;; #12722: a slice can view an array in a global, so an element store through a
 ;; slice can write the global's own words, but not the length of a global array.
@@ -64171,8 +64016,8 @@ done:
     "the store can write a word of a global array of i64")
   (test.assert-i64-eq
     (opt-load-cse-global-slice-store-loads (Array 0 4) true "f64")
-    1
-    "it writes no f64")
+    2
+    "also a word that is read as f64")
   (test.assert-i64-eq
     (opt-load-cse-global-slice-store-loads (DynArray 0) false "i64")
     1
@@ -64295,11 +64140,12 @@ done:
     "an ordinary parameter cannot point at such an allocation")
   (test.assert-i64-eq
     (opt-taken-fold-shape
-      "%2 = load %1 : f64
+      "%4 = call fresh(16) : u64
+       %9 = gep %4, 0 : u8
+       %2 = load %0 : f64
        %3 = addr_of %2 storage 1
-       %4 = gep %3, 0 : u8
-       store_ptr %4, 5 : i64
-       %5 = load %1 : f64
+       store_ptr %9, 5 : i64
+       %5 = load %0 : f64
        %6 = cast %2 : f64 to i64
        %7 = cast %5 : f64 to i64
        %8 = add %6, %7 : i64
@@ -64308,18 +64154,17 @@ done:
     "a loaded value whose own address is taken is not reused")
   (test.assert-i64-eq
     (opt-taken-fold-shape
-      "%3 = alloc i64
-       %4 = addr_of %3 storage 1
+      "%4 = call fresh(16) : u64
        %9 = gep %4, 0 : u8
-       %2 = load %1 : f64
+       %2 = load %0 : f64
        store_ptr %9, 5 : i64
-       %5 = load %1 : f64
+       %5 = load %0 : f64
        %6 = cast %2 : f64 to i64
        %7 = cast %5 : f64 to i64
        %8 = add %6, %7 : i64
        return %8")
     11
-    "an ordinary loaded value is, past the same kind of store")
+    "an ordinary loaded value is, past a store in a new allocation")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
@@ -65611,15 +65456,8 @@ done:
         (&
           (opt-cl-test-init-self-data-function
             (opt-test-symbol "__global_init_cl_self_data"))))]
-    ;; The whole summary of an element-only member of the cycle. Its one write
-    ;; is `store_ptr <buffer>, 7 : u64`, so besides the element bit the summary
-    ;; carries the ALIAS CLASS that write stores (packet T2-2 / MF-4 ii,
-    ;; opt-call-memory-element-class-bit): u64 is class 1. Before that field
-    ;; existed the element bit stood alone, which is what these assertions used
-    ;; to spell -- the summaries below are compared for EQUALITY, so the class
-    ;; has to be part of them.
-    [cycle-element-summary : i64
-      (opt.opt-call-memory-summary-add-element-class 0 1)]
+    ;; The whole summary of an element-only member of the cycle.
+    [cycle-element-summary : i64 (opt.opt-call-memory-summary-add-element 0)]
     ;; GAP4: a store through an UNKNOWN pointer still clears everything.
     [store : bool
       (opt-load-cse-barrier-blocked? (irt.instr "store_ptr %99, 9 : i64"))]
@@ -65959,12 +65797,12 @@ done:
           (ir.compiler-ir-symbol-id global-element-scalar))
         237]
       ;; ...so a store through the array's own data slot is an element write of
-      ;; its class (u64 -> class 1) and nothing else...
+      ;; that array and nothing else...
       [(not
           (opt-call-memory-summary-is?
             global-element-summaries
             global-element-writer
-            (opt.opt-call-memory-summary-add-element-class 0 1)))
+            (opt.opt-call-memory-summary-add-element 0)))
         238]
       ;; ...while the descriptor-global-free builder still answers `unknown`.
       [(not
@@ -77447,13 +77285,7 @@ return 0" true)
     [symbols : OptCmElemSymbols (opt-cm-elem-symbols)]
     [lp : OptLpTestSymbols (opt-lp-test-symbols)]
     [element-bit : i64 (opt.opt-call-memory-element-bit)]
-    ;; MF-4 (ii): an element write also records the ALIAS CLASS of its stored
-    ;; type, so the whole summary of this fixture's `i64` slot write is the
-    ;; element bit plus class 1. The bit-level assertions below still read
-    ;; `element-bit` alone: the class field is not a parameter write, not a
-    ;; global write and not an unknown effect, so nothing that already asked
-    ;; about those moves.
-    [element-summary : i64 (opt.opt-call-memory-summary-add-element-class 0 1)]
+    [element-summary : i64 (opt.opt-call-memory-summary-add-element 0)]
     [unknown-bit : i64 (opt.opt-call-memory-unknown-bit)]
     [global-bit : i64 (opt.opt-direct-call-clean-global-bit)]
     [memory-bit : i64 (opt.opt-direct-call-clean-memory-bit)]
@@ -77492,22 +77324,6 @@ return 0" true)
       [(not
           (opt-call-memory-summary-is? summaries symbols.slot element-summary))
         1]
-      ;; the class field reads back as the single class the writes store ...
-      [(not (= (opt.opt-call-memory-summary-element-class element-summary) 1))
-        27]
-      ;; ... and two different classes, or an unmodelled one, read back as 0
-      [(not
-          (=
-            (opt.opt-call-memory-summary-element-class
-              (opt.opt-call-memory-summary-add-element-class element-summary 2))
-            0))
-        28]
-      [(not
-          (=
-            (opt.opt-call-memory-summary-element-class
-              (opt.opt-call-memory-summary-add-element-class 0 0))
-            0))
-        29]
       ;; a header/length-slot write does not
       [(not (opt-call-memory-summary-is? summaries symbols.length unknown-bit))
         2]
@@ -83046,13 +82862,10 @@ return 0" true)
     42
     "a phi whose surviving inputs all name one value (literal or var, self-references skipped) folds to a Mov of it, disagreeing inputs keep the phi, and a chain collapses in one sweep"))
 
-;; --- P1: typed-word store filtering in the redundant-load CSE ---------------
+;; --- stores and the type they write, in the redundant-load CSE (#12919) -------
 ;;
-;; TypeLisp memory is typed: the word that holds a `(Box i64)`
-;; handle is only ever written by a store of that handle type, so an i64
-;; element store cannot change it. These fixtures pin the survival cases that
-;; buys, and the fences that keep it sound -- same-class stores, byte stores,
-;; CopyBytes, and same-object punning all still drop the entry.
+;; A raw pointer may touch memory of any type, so an element or field store
+;; drops a cached word whatever the two types are.
 ;; Two reads of `(gep param 0) : (Box i64)` with one ELEMENT store of
 ;; `store-ty` in between: var 3 is the handle word, var 5 its data pointer,
 ;; var 6 an element address inside the buffer.
@@ -83069,9 +82882,8 @@ return 0" true)
 
 ;; A generic FIELD store of `store-ty` through base var `store-base`, between
 ;; two reads of `Field(1, 0, (Box i64))`. With store-base 0 the two
-;; bases are DIFFERENT handles (the typed-word rule is the only thing that can
-;; separate them); with store-base 1 they are the SAME object, where only the
-;; byte-range rule applies.
+;; bases are DIFFERENT handles, which may name one object; with store-base 1 they
+;; are the SAME object, where the byte-range rule applies.
 (define (opt-load-cse-typed-field-store-instrs
   [store-base : i64]
   [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
@@ -83083,8 +82895,7 @@ return 0" true)
     (irt.instr "%5 = gep %1, 0 : (Box i64)")
     (irt.instr "%6 = load %5 : (Box i64)")))
 
-;; The same shape with a CopyBytes in the store's place: raw bytes carry no
-;; static type, so the generic Field entry must still die.
+;; The same shape with a CopyBytes in the store's place.
 (define (opt-load-cse-typed-copybytes-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %1, 0 : (Box i64)
@@ -83112,15 +82923,6 @@ return 0" true)
 (define (opt-load-cse-typed-run [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-load-cse-run-with-params (opt-load-cse-shared-ref-params) instrs))
 
-(define (opt-load-cse-typed-element-kept? [store-ty : ast.AstType]) : bool
-  (let
-    [out : ir.CompilerIrInstrSeq
-      (opt-load-cse-typed-run
-        (opt-load-cse-typed-element-store-instrs store-ty))]
-    (and
-      (= (opt-count-load-instr-seq out) 2)
-      (= (opt-count-mov-dst-instr-seq out 9) 1))))
-
 (define (opt-load-cse-typed-element-dropped? [store-ty : ast.AstType]) : bool
   (let
     [out : ir.CompilerIrInstrSeq
@@ -83129,17 +82931,6 @@ return 0" true)
     (and
       (= (opt-count-load-instr-seq out) 3)
       (= (opt-count-mov-dst-instr-seq out 9) 0))))
-
-(define (opt-load-cse-typed-field-kept?
-  [store-base : i64]
-  [store-ty : ast.AstType]) : bool
-  (let
-    [out : ir.CompilerIrInstrSeq
-      (opt-load-cse-typed-run
-        (opt-load-cse-typed-field-store-instrs store-base store-ty))]
-    (and
-      (= (opt-count-load-instr-seq out) 1)
-      (= (opt-count-mov-dst-instr-seq out 6) 1))))
 
 (define (opt-load-cse-typed-field-dropped?
   [store-base : i64]
@@ -83152,7 +82943,7 @@ return 0" true)
       (= (opt-count-load-instr-seq out) 2)
       (= (opt-count-mov-dst-instr-seq out 6) 0))))
 
-;; Returns 42 only when every typed-store survival case AND every fence holds.
+;; Returns 42 only when every store drops the entry.
 (define (compiler-optimize-load-cse-typed-store-self-test) : i64
   (let
     [copybytes : ir.CompilerIrInstrSeq
@@ -83160,18 +82951,16 @@ return 0" true)
     [copybytes-header : ir.CompilerIrInstrSeq
       (opt-load-cse-typed-run (opt-load-cse-copybytes-kills-header-instrs))]
     (cond
-      ;; (a) an i64 ELEMENT store cannot write the Box handle word.
-      [(not (opt-load-cse-typed-element-kept? (I64))) 1]
-      ;; (b) an element store of the SAME class (a buffer of handles) can.
+      ;; (a) an i64 ELEMENT store against the Box handle word.
+      [(not (opt-load-cse-typed-element-dropped? (I64))) 1]
+      ;; (b) an element store of the same type (a buffer of handles).
       [(not (opt-load-cse-typed-element-dropped? (ast.ast-ty-box (& (I64))))) 2]
-      ;; (c) a byte store re-types any word it touches: no exemption.
+      ;; (c) a byte store.
       [(not (opt-load-cse-typed-element-dropped? (U8))) 3]
-      ;; (d) a FIELD store of i64 through a DIFFERENT base leaves a handle
-      ;; entry alone; the same store typed as the handle does not.
-      [(not (opt-load-cse-typed-field-kept? 0 (I64))) 4]
+      ;; (d) a FIELD store through a DIFFERENT base, of i64 and of the handle.
+      [(not (opt-load-cse-typed-field-dropped? 0 (I64))) 4]
       [(not (opt-load-cse-typed-field-dropped? 0 (ast.ast-ty-box (& (I64))))) 5]
-      ;; (e) SAME object, overlapping range, different class: still dropped --
-      ;; one object's own storage can be punned through a Bitcast.
+      ;; (e) SAME object, overlapping range, another type.
       [(not (opt-load-cse-typed-field-dropped? 1 (I64))) 6]
       ;; (f) CopyBytes still drops a generic Field entry and kills header loads.
       [(not (= (opt-count-load-instr-seq copybytes) 2)) 7]
@@ -83181,11 +82970,11 @@ return 0" true)
       [else 42])))
 
 (test
-  load-cse-typed-word-store-filter
+  load-cse-store-of-another-type-drops-entry
   (test.assert-i64-eq
     (compiler-optimize-load-cse-typed-store-self-test)
     42
-    "an i64 element or field store keeps a differently typed handle entry alive, while same-class, byte, CopyBytes and same-object stores still drop it"))
+    "element, field, byte, CopyBytes and same-object stores drop a cached handle word, whatever type they write"))
 
 ;; --- register words and object-relative scaled stores ------------------------
 ;;
@@ -83195,8 +82984,7 @@ return 0" true)
 ;; reloads the i64 word. The i32 store must kill the i64 entry, whether f's
 ;; address reaches the slot through another base var (a copied reference) or
 ;; through lowering's var-offset field projection `gep (gep slot 0) (add 0 4)`
-;; -- the latter is no data-buffer element address and must not inherit the
-;; element layer's typed-word exemption.
+;; -- the latter is no data-buffer element address.
 (define (opt-load-cse-register-word-other-base-instrs
   [word-ty : ast.AstType]
   [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
@@ -83224,7 +83012,7 @@ return 0" true)
 
 ;; An object-relative scaled store on base %0 between two reads of a handle
 ;; word through base %1, followed by a re-read of the stored i32 word itself:
-;; the other-base handle entry and the store's own key both survive.
+;; the other-base handle entry dies and the store's own key survives.
 (define (opt-load-cse-object-scaled-keep-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %1, 0 : (Box i64)
@@ -83253,8 +83041,7 @@ return 0" true)
     [keep : ir.CompilerIrInstrSeq
       (opt-load-cse-typed-run (opt-load-cse-object-scaled-keep-instrs))]
     (cond
-      ;; (a) a different base var: i32 and i64 are not distinct classes when
-      ;; the i64 may be a register word over the i32 field.
+      ;; (a) a different base var: the i64 may be a register word over the i32.
       [(not
           (opt-load-cse-register-word-reloaded?
             (opt-load-cse-register-word-other-base-instrs (I64) (I32))))
@@ -83270,17 +83057,16 @@ return 0" true)
           (opt-load-cse-register-word-reloaded?
             (opt-load-cse-object-scaled-store-instrs (I32))))
         3]
-      ;; (d) same base, a class pair the typed-word rule WOULD separate (f32
-      ;; vs i64): only the object fence drops it, as it must for one object.
+      ;; (d) same base, f32 against i64.
       [(not
           (opt-load-cse-register-word-reloaded?
             (opt-load-cse-object-scaled-store-instrs (F32))))
         4]
-      ;; (e) an object store keeps a different base's handle entry, and
+      ;; (e) an object store drops a different base's handle entry, and
       ;; forwards its own value to a re-read of the same address.
-      [(not (= (opt-count-load-instr-seq keep) 1)) 5]
-      [(not (= (opt-count-mov-dst-instr-seq keep 10) 1)) 6]
-      [(not (= (opt-count-mov-dst-instr-seq keep 6) 1)) 7]
+      [(!= (opt-count-load-instr-seq keep) 2) 5]
+      [(!= (opt-count-mov-dst-instr-seq keep 10) 0) 6]
+      [(!= (opt-count-mov-dst-instr-seq keep 6) 1) 7]
       [else 42])))
 
 (test
@@ -83288,7 +83074,7 @@ return 0" true)
   (test.assert-i64-eq
     (compiler-optimize-load-cse-register-word-self-test)
     42
-    "an i64 register word dies at a narrower field store through another base or a var-offset projection of its own base, while an object store keeps other-base handle entries and forwards its own word"))
+    "an i64 register word dies at a narrower field store through another base or a var-offset projection of its own base, while an object store drops other-base handle entries and forwards its own word"))
 
 ;; --- the index scale is part of a ScaledField location -----------------------
 ;;
@@ -86419,13 +86205,12 @@ exit:
         (& functions))
       (opt-t22-blocks (opt-t22-cell-instrs symbols middle)))))
 
-;; --- (d)/(e) MF-4: element class and cell rows at a call --------------------
+;; --- (d)/(e) MF-4: element writes and cell rows at a call --------------------
 ;;
 ;; Two shared-ref params, so the alias layer proves nothing and every verdict is
 ;; the location rule's alone (as in the P1 fixtures above). The entry is a
 ;; NON-header `Field(1, 0, (__tl_dyn-array i64))` -- a handle word -- which an
-;; element-only callee can only be separated from by the typed-word rule, i.e.
-;; by MF-4 (ii)'s class field.
+;; element-only callee may write, whatever type it stores.
 (define (opt-t22-element-call-instrs [callee : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%2 = gep %1, 0 : (Box i64)")
@@ -86435,8 +86220,7 @@ exit:
     (irt.instr "%6 = load %5 : (Box i64)")
     (irt.instr "return %6")))
 
-;; The `cm_elem` accessor writer, with the stored element type as a parameter:
-;; i64 gives class 1, u8 gives the unmodelled class 0.
+;; The `cm_elem` accessor writer, with the stored element type as a parameter.
 (define (opt-t22-element-writer-instrs [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
   (opt-cm-elem-accessor-instrs
     (opt-test-instrs
@@ -86754,10 +86538,9 @@ exit:
               cells.g)
             2))
         7]
-      ;; (d) an element-only callee storing i64 cannot have written a handle
-      ;; word, so the second load of it is CSE'd; the same callee storing bytes
-      ;; has no class and drops the entry.
-      [(not (= (opt-t22-element-call-loads (I64)) 1)) 11]
+      ;; (d) an element-only callee may have written the handle word, whether it
+      ;; stores i64 or bytes, so the word is read again.
+      [(!= (opt-t22-element-call-loads (I64)) 2) 11]
       [(not (= (opt-t22-element-call-loads (U8)) 2)) 12]
       ;; (e) the consumer honors a proven callee row, while the whole-program
       ;; builder refuses that table when the reader takes a stored cell's address.
@@ -92646,9 +92429,9 @@ return 5
     42
     "compiler-optimize-licm-dh-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-licm-element-class-self-test)
+    (compiler-optimize-licm-store-type-self-test)
     42
-    "compiler-optimize-licm-element-class-self-test")
+    "compiler-optimize-licm-store-type-self-test")
   (test.assert-i64-eq
     (compiler-optimize-affine-pipeline-self-test)
     42
@@ -97099,18 +96882,18 @@ i0.cont:
         (ir.CompilerIrValue.Var 10)
         0)]
     [nested-elem-store : opt.OptLoadStoreClass
-      (opt.OptLoadStoreClass.OptLoadStoreElement (ast.AstType.I64) false)]
+      (opt.OptLoadStoreClass.OptLoadStoreElement false)]
     [scalar-elem-store : opt.OptLoadStoreClass
-      (opt.OptLoadStoreClass.OptLoadStoreElement (ast.AstType.I64) true)]
+      (opt.OptLoadStoreClass.OptLoadStoreElement true)]
     (test.assert-true
       (not
-        (opt-load-entry-survives-store-location?
+        (opt.opt-load-entry-survives-store-location?
           type-segment-bases
           (& nested-elem-store)
           (& header-entry)))
-      "non-header-free OptLoadStoreElement kills same-class header load")
+      "non-header-free OptLoadStoreElement kills header load")
     (test.assert-true
-      (opt-load-entry-survives-store-location?
+      (opt.opt-load-entry-survives-store-location?
         type-segment-bases
         (& scalar-elem-store)
         (& header-entry))
@@ -104352,18 +104135,6 @@ i0.cont:
 (define (opt-load-table-len [table : (& opt.OptLoadTable)]) : i64
   table.len)
 
-(define (opt-load-entry-survives-store-location?
-  [type-segment-bases : i64]
-  [class : (& opt.OptLoadStoreClass)]
-  [entry : (& opt.OptLoadEntry)]) : bool
-  (let
-    [empty-hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
-    (opt.opt-load-entry-survives-store-location-with-headers?
-      type-segment-bases
-      (& empty-hs)
-      class
-      entry)))
-
 (define (opt-dead-store-instr-seq-known-with-kinds
   [marks : (& marks (__tl_dyn-array bool))]
   [profile-state : profile_state.CompilerProfileMetrics]
@@ -105508,18 +105279,13 @@ i0.cont:
         (& index)
         8
         (& (opt.opt-call-inputs (& opt-test-representations))))]
-    [u64-class : i64
-      (opt.opt-load-type-alias-class
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& (U64)))]
-    [expected-elem : i64
-      (opt.opt-call-memory-summary-add-element-class 0 u64-class)]
+    [expected-elem : i64 (opt.opt-call-memory-summary-add-element 0)]
     (test.assert-true
       (opt-call-memory-summary-is? (& with-desc) writer expected-elem)
-      "cyclic descriptor-global writer must summarize as element class")
+      "cyclic descriptor-global writer must summarize as an element write")
     (test.assert-true
       (opt-call-memory-summary-is? (& with-desc) caller expected-elem)
-      "cyclic caller must inherit descriptor-global element class")
+      "cyclic caller must inherit the descriptor-global element write")
     (test.assert-true
       (opt-call-memory-summary-has?
         (& without-desc)
