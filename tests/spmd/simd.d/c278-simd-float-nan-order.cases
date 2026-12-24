@@ -45,10 +45,10 @@ contains vaddps
 in fn _tl_c278_simd_float_nan_order_rhs_load_mul_f32
 contains vmulps
 in fn _tl_c278_simd_float_nan_order_lhs_load_add_f64
-contains vmovupd
+contains vmovups
 contains vaddpd
 in fn _tl_c278_simd_float_nan_order_lhs_load_mul_f64
-contains vmovupd
+contains vmovups
 contains vmulpd
 in fn _tl_c278_simd_float_nan_order_rhs_load_add_f64
 contains vaddpd

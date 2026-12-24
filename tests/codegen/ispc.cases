@@ -47,7 +47,7 @@ if-mode avx2
 contains vaddps
 end-if
 if-mode avx512
-contains vextractf32x8
+contains vextracti64x4
 end-if
 
 case perfbench_loads-ispc
