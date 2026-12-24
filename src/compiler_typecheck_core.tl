@@ -107028,11 +107028,6 @@
     [(Some known) (tc-arena-store-copy-type? ctx known Nil)]
     [(No) false]))
 
-(define (tc-arena-store-fresh-copy? [ctx : TcContext] [ty : ast.AstMaybeType]) : bool
-  (match ty
-    [(Some known) (tc-type-allocation-free? ctx known Nil)]
-    [(No) false]))
-
 ;; The syntactically known type of the slot a store writes: the field of a
 ;; struct place, the element of an array place (`kind` 1), the contents of a
 ;; box place or the referent of a reference place (`kind` 2), or the place
@@ -107388,7 +107383,7 @@
         (let
           [found : i64 (tc-global-effect-binding-index collector name limit)]
           (or
-            (tc-arena-store-fresh-copy?
+            (tc-arena-store-copy?
               ctx
               (tc-global-effect-known-type ctx collector id limit))
             (tc-global-function-symbol?
