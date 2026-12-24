@@ -111160,18 +111160,21 @@
                  (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
               (let
                 [hs (effect_words.new)]
+                [selected : i64 collector.selected]
                 (tc-decl-cleanup-callees!
                   owner
                   collector.graph.indirect
                   decl
                   false
                   (&mut hs))
+                (set! collector.selected (tc-flow-entry collector index))
                 (for [i (iterator.range 0 hs.len)]
                   (let
                     [cl (shr (effect_words.get (& hs) i 0) 1)]
                     (if (> collector.flowing 0)
                       (tc-flow-clean! owner collector cl 1)
-                      (tc-global-effect-add-call! collector index cl)))))]
+                      (tc-global-effect-add-call! collector index cl))))
+                (set! collector.selected selected))]
             [(Extern _ name kind metadata ty)
               (let
                 [meta metadata]
@@ -114855,6 +114858,17 @@
       [(< at 59) (shl 1 at)]
       [else tc-flow-unknown])))
 
+;; `selected` at the start of function `key`.
+(define (tc-flow-entry [c : (& c TcGlobalEffectCollector)] [key : i64]) : i64
+  (cond
+    ;; The arena-store queries: what `arena.current` gives (#11921).
+    [(!= c.outside 0) tc-flow-owner]
+    [(and
+        (= key c.declaration)
+        (= (bit-and (tc-flow-get c (+ key tc-flow-wanted) 0) tc-flow-owner) 0))
+      tc-flow-own]
+    [else (bit-or tc-flow-own tc-flow-seen)]))
+
 ;; Scan function `key`, whose `count` parameters were just bound.
 (define (tc-flow-function!
   [ctx : (& ctx TcContext)]
@@ -114868,20 +114882,7 @@
     [params : i64 c.params]
     [selected : i64 c.selected]
     (set! c.function key)
-    (set!
-      c.selected
-      (if (and
-        (= c.outside 0)
-        (or
-          (!= key c.declaration)
-          (!=
-            (bit-and (tc-flow-get c (+ key tc-flow-wanted) 0) tc-flow-owner)
-            0)))
-        (bit-or tc-flow-own tc-flow-seen)
-        ;; The arena-store queries: what `arena.current` gives (#11921).
-        (if (= c.outside 0)
-          tc-flow-own
-          tc-flow-owner)))
+    (set! c.selected (tc-flow-entry c key))
     (set! c.base (- c.bindings.len count))
     (set! c.params count)
     (tc-global-effect-scan! ctx c c.declaration body false)
@@ -114944,9 +114945,27 @@
   [value : i64]) : unit
   (let
     [args : effect_words.Vec (effect_words.new)]
+    ;; A function value: neither -1 nor the indirect node has a body to scan.
+    (when
+      (or (= cleanup -1) (= cleanup c.graph.indirect))
+      (tc-flow-add! c c.function 0 value)
+      (return unit))
+    (when
+      (>= cleanup 0)
+      (effect_words.push-ref! (&mut c.reads) cleanup)
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        (tc-context-symbols ctx)
+        cleanup)
+        [(DefDispatch _ _ variants)
+          (let
+            [owner (tc-context-with-nominal-owner-index-module ctx cleanup)]
+            [ids (tc-dispatch-variant-decl-indices owner variants)]
+            (for [at (iterator.range 0 variants.len)]
+              (tc-flow-clean! ctx c (array-ref ids at) value)))
+          (return unit)]
+        [_ unit]))
     (effect_words.push-ref! (&mut args) value)
     (tc-flow-want! c cleanup (& args) 0)
-    (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
     (if (!= (tc-flow-kind! ctx c cleanup) 1)
       (tc-flow-add! c c.function 0 value)
       (for [role (iterator.range 0 2)]

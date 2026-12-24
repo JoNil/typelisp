@@ -1,0 +1,37 @@
+# Safety corpus cases: what a cleanup function that a struct field, an enum payload or a `with` names
+# allocates in an arena and stores is followed to that arena's end (#12889). The `value_*` and `c_function`
+# cases have a cleanup that cannot be followed; they store nothing and stay valid.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_cleanup_field_handle_reject|check-fail|tests/safety/arena_cleanup_field_handle_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_field_handle_ok|run-exit|tests/safety/arena_cleanup_field_handle_ok.tl|42|-
+arena_cleanup_field_owner_reject|check-fail|tests/safety/arena_cleanup_field_owner_reject.tl|-|error[E0205]: typecheck: cannot call `drop-file` here: it allocates in the active arena and may store an allocation into a global
+arena_cleanup_field_owner_ok|run-exit|tests/safety/arena_cleanup_field_owner_ok.tl|42|-
+arena_cleanup_field_scope_reject|check-fail|tests/safety/arena_cleanup_field_scope_reject.tl|-|error[E0205]: typecheck: cannot call `feed` here: it allocates in the active arena and may store an allocation into a global
+arena_cleanup_field_scope_ok|run-exit|tests/safety/arena_cleanup_field_scope_ok.tl|42|-
+arena_cleanup_field_rewind_reject|check-fail|tests/safety/arena_cleanup_field_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_cleanup_field_rewind_ok|run-exit|tests/safety/arena_cleanup_field_rewind_ok.tl|42|-
+arena_cleanup_nested_struct_reject|check-fail|tests/safety/arena_cleanup_nested_struct_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_nested_struct_ok|run-exit|tests/safety/arena_cleanup_nested_struct_ok.tl|42|-
+arena_cleanup_payload_reject|check-fail|tests/safety/arena_cleanup_payload_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_payload_ok|run-exit|tests/safety/arena_cleanup_payload_ok.tl|42|-
+arena_cleanup_temporary_reject|check-fail|tests/safety/arena_cleanup_temporary_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_temporary_ok|run-exit|tests/safety/arena_cleanup_temporary_ok.tl|42|-
+arena_cleanup_direct_call_reject|check-fail|tests/safety/arena_cleanup_direct_call_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_direct_call_ok|run-exit|tests/safety/arena_cleanup_direct_call_ok.tl|42|-
+arena_cleanup_callee_reject|check-fail|tests/safety/arena_cleanup_callee_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_callee_ok|run-exit|tests/safety/arena_cleanup_callee_ok.tl|42|-
+arena_cleanup_function_value_reject|check-fail|tests/safety/arena_cleanup_function_value_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_function_value_ok|run-exit|tests/safety/arena_cleanup_function_value_ok.tl|42|-
+arena_cleanup_dispatch_field_reject|check-fail|tests/safety/arena_cleanup_dispatch_field_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_dispatch_field_ok|run-exit|tests/safety/arena_cleanup_dispatch_field_ok.tl|42|-
+arena_cleanup_dispatch_reject|check-fail|tests/safety/arena_cleanup_dispatch_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_dispatch_ok|run-exit|tests/safety/arena_cleanup_dispatch_ok.tl|42|-
+arena_cleanup_dispatch_reference_reject|check-fail|tests/safety/arena_cleanup_dispatch_reference_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+arena_cleanup_dispatch_reference_ok|run-exit|tests/safety/arena_cleanup_dispatch_reference_ok.tl|42|-
+arena_cleanup_value_parameter_ok|run-exit|tests/safety/arena_cleanup_value_parameter_ok.tl|42|-
+arena_cleanup_value_local_ok|run-exit|tests/safety/arena_cleanup_value_local_ok.tl|42|-
+arena_cleanup_value_field_ok|run-exit|tests/safety/arena_cleanup_value_field_ok.tl|42|-
+arena_cleanup_value_payload_ok|run-exit|tests/safety/arena_cleanup_value_payload_ok.tl|42|-
+arena_cleanup_value_field_set_later_ok|run-exit|tests/safety/arena_cleanup_value_field_set_later_ok.tl|42|-
+arena_cleanup_c_function_ok|run-exit|tests/safety/arena_cleanup_c_function_ok.tl|42|-
