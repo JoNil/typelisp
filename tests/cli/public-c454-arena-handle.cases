@@ -198,10 +198,10 @@ file string_unbranded/src/main.tl
           42
           7)))))
 end-file
-file dep_list_branded/typelisp.pkg
+file dep_tree_branded/typelisp.pkg
 (package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
-file dep_list_branded/src/lib.tl
+file dep_tree_branded/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
 (import stdlib.iterator)
@@ -210,7 +210,7 @@ file dep_list_branded/src/lib.tl
 (defenum Names
   (:lifetimes r)
   (End)
-  (Name (in r String) (in r (Box (Names r)))))
+  (Name (in r String) (in r (Box (Names r))) (in r (Box (Names r)))))
 
 (defstruct Pool
   (:lifetimes r)
@@ -219,14 +219,14 @@ file dep_list_branded/src/lib.tl
   (count i64))
 
 (define (store! [pool : (&mut (Pool r))] [n : i64]) : unit
-  (in-arena pool.home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))))))
+  (in-arena pool.home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))) (box (Names.End)))))
   (+= pool.count 1))
 
 ;; How many of the names stored read back as they were.
 (define (check-from [names : (& (Names r))] [index : i64]) : i64
   (match names
     [(End) 0]
-    [(Name name rest)
+    [(Name name rest _)
       (+
         (with-scratch
           (if (string.string=? name (string.append "name-" (string.int->string index)))
@@ -237,11 +237,11 @@ file dep_list_branded/src/lib.tl
 (define (check-names [pool : (& (Pool r))]) : i64
   (check-from (& pool.names) (- pool.count 1)))
 end-file
-file list_branded/typelisp.pkg
+file tree_branded/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../dep_list_branded")))
+  (dependencies (dep "../dep_tree_branded")))
 end-file
-file list_branded/src/main.tl
+file tree_branded/src/main.tl
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -277,10 +277,10 @@ file list_branded/src/main.tl
           42
           7)))))
 end-file
-file dep_list_global_handle/typelisp.pkg
+file dep_tree_global_handle/typelisp.pkg
 (package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
-file dep_list_global_handle/src/lib.tl
+file dep_tree_global_handle/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
 (import stdlib.iterator)
@@ -288,7 +288,7 @@ file dep_list_global_handle/src/lib.tl
 
 (defenum Names
   (End)
-  (Name String (Box Names)))
+  (Name String (Box Names) (Box Names)))
 
 (define home : arena.Arena
   (arena.make))
@@ -298,14 +298,14 @@ file dep_list_global_handle/src/lib.tl
   (count i64))
 
 (define (store! [pool : (&mut Pool)] [n : i64]) : unit
-  (in-arena home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))))))
+  (in-arena home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))) (box (Names.End)))))
   (+= pool.count 1))
 
 ;; How many of the names stored read back as they were.
 (define (check-from [names : (& Names)] [index : i64]) : i64
   (match names
     [(End) 0]
-    [(Name name rest)
+    [(Name name rest _)
       (+
         (with-scratch
           (if (string.string=? name (string.append "name-" (string.int->string index)))
@@ -316,11 +316,11 @@ file dep_list_global_handle/src/lib.tl
 (define (check-names [pool : (& Pool)]) : i64
   (check-from (& pool.names) (- pool.count 1)))
 end-file
-file list_global_handle/typelisp.pkg
+file tree_global_handle/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../dep_list_global_handle")))
+  (dependencies (dep "../dep_tree_global_handle")))
 end-file
-file list_global_handle/src/main.tl
+file tree_global_handle/src/main.tl
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -355,10 +355,10 @@ file list_global_handle/src/main.tl
           42
           7)))))
 end-file
-file dep_list_globals/typelisp.pkg
+file dep_tree_globals/typelisp.pkg
 (package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
-file dep_list_globals/src/lib.tl
+file dep_tree_globals/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
 (import stdlib.iterator)
@@ -366,7 +366,7 @@ file dep_list_globals/src/lib.tl
 
 (defenum Names
   (End)
-  (Name String (Box Names)))
+  (Name String (Box Names) (Box Names)))
 
 (define home : arena.Arena
   (arena.make))
@@ -380,7 +380,7 @@ file dep_list_globals/src/lib.tl
 
 ;; Allocates where its caller does.
 (define (push-name! [to : (&mut Pool)] [n : i64]) : unit
-  (set! to.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! to.names (Names.End))))))
+  (set! to.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! to.names (Names.End))) (box (Names.End)))))
 
 (define (store! [n : i64]) : unit
   (in-arena home (push-name! (&mut pool) n))
@@ -390,7 +390,7 @@ file dep_list_globals/src/lib.tl
 (define (check-from [names : (& Names)] [index : i64]) : i64
   (match names
     [(End) 0]
-    [(Name name rest)
+    [(Name name rest _)
       (+
         (with-scratch
           (if (string.string=? name (string.append "name-" (string.int->string index)))
@@ -401,11 +401,11 @@ file dep_list_globals/src/lib.tl
 (define (check-names) : i64
   (check-from (& pool.names) (- pool.count 1)))
 end-file
-file list_globals/typelisp.pkg
+file tree_globals/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../dep_list_globals")))
+  (dependencies (dep "../dep_tree_globals")))
 end-file
-file list_globals/src/main.tl
+file tree_globals/src/main.tl
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -439,10 +439,10 @@ file list_globals/src/main.tl
           42
           7)))))
 end-file
-file dep_list_unbranded/typelisp.pkg
+file dep_tree_unbranded/typelisp.pkg
 (package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
-file dep_list_unbranded/src/lib.tl
+file dep_tree_unbranded/src/lib.tl
 (module dep.src.lib)
 (import stdlib.arena)
 (import stdlib.iterator)
@@ -450,7 +450,7 @@ file dep_list_unbranded/src/lib.tl
 
 (defenum Names
   (End)
-  (Name String (Box Names)))
+  (Name String (Box Names) (Box Names)))
 
 (defstruct Pool
   (home arena.Arena)
@@ -458,14 +458,14 @@ file dep_list_unbranded/src/lib.tl
   (count i64))
 
 (define (store! [pool : (&mut Pool)] [n : i64]) : unit
-  (in-arena pool.home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))))))
+  (in-arena pool.home (set! pool.names (Names.Name (string.append "name-" (string.int->string n)) (box (replace! pool.names (Names.End))) (box (Names.End)))))
   (+= pool.count 1))
 
 ;; How many of the names stored read back as they were.
 (define (check-from [names : (& Names)] [index : i64]) : i64
   (match names
     [(End) 0]
-    [(Name name rest)
+    [(Name name rest _)
       (+
         (with-scratch
           (if (string.string=? name (string.append "name-" (string.int->string index)))
@@ -476,11 +476,11 @@ file dep_list_unbranded/src/lib.tl
 (define (check-names [pool : (& Pool)]) : i64
   (check-from (& pool.names) (- pool.count 1)))
 end-file
-file list_unbranded/typelisp.pkg
+file tree_unbranded/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../dep_list_unbranded")))
+  (dependencies (dep "../dep_tree_unbranded")))
 end-file
-file list_unbranded/src/main.tl
+file tree_unbranded/src/main.tl
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -823,32 +823,32 @@ step string-unbranded-src
 run build --manifest-path "{{dir}}/string_unbranded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
-step list-branded
-run run --manifest-path "{{dir}}/list_branded/typelisp.pkg" --target {{host-target}}
+step tree-branded
+run run --manifest-path "{{dir}}/tree_branded/typelisp.pkg" --target {{host-target}}
 exit 42
-step list-branded-src
-run run --manifest-path "{{dir}}/list_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+step tree-branded-src
+run run --manifest-path "{{dir}}/tree_branded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step list-global-handle
-run build --manifest-path "{{dir}}/list_global_handle/typelisp.pkg" --target {{host-target}}
+step tree-global-handle
+run build --manifest-path "{{dir}}/tree_global_handle/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
-step list-global-handle-src
-run build --manifest-path "{{dir}}/list_global_handle/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+step tree-global-handle-src
+run build --manifest-path "{{dir}}/tree_global_handle/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
-step list-globals
-run run --manifest-path "{{dir}}/list_globals/typelisp.pkg" --target {{host-target}}
+step tree-globals
+run run --manifest-path "{{dir}}/tree_globals/typelisp.pkg" --target {{host-target}}
 exit 42
-step list-globals-src
-run run --manifest-path "{{dir}}/list_globals/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+step tree-globals-src
+run run --manifest-path "{{dir}}/tree_globals/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step list-unbranded
-run build --manifest-path "{{dir}}/list_unbranded/typelisp.pkg" --target {{host-target}}
+step tree-unbranded
+run build --manifest-path "{{dir}}/tree_unbranded/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
-step list-unbranded-src
-run build --manifest-path "{{dir}}/list_unbranded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+step tree-unbranded-src
+run build --manifest-path "{{dir}}/tree_unbranded/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains may store an allocation through this argument, which would outlive the arena (via store!); region value would escape
 step vector-globals

@@ -1,4 +1,4 @@
-;; A pool and its handle in globals grow a `Box` list under two nested scopes.
+;; A pool and its handle in globals grow a `Box` tree under two nested scopes.
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -7,7 +7,7 @@
 
 (defenum Names
   (End)
-  (Name String (Box Names)))
+  (Name String (Box Names) (Box Names)))
 
 (define home : arena.Arena
   (arena.make))
@@ -25,7 +25,8 @@
     to.names
     (Names.Name
       (string.append "name-" (string.int->string n))
-      (box (replace! to.names (Names.End))))))
+      (box (replace! to.names (Names.End)))
+      (box (Names.End)))))
 
 (define (store! [n : i64]) : unit
   (in-arena home (push-name! (&mut pool) n))
@@ -35,7 +36,7 @@
 (define (check-from [names : (& Names)] [index : i64]) : i64
   (match names
     [(End) 0]
-    [(Name name rest)
+    [(Name name rest _)
       (+
         (with-scratch
           (if (string.string=?

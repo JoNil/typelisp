@@ -1,4 +1,4 @@
-;; The old list is a value from outside the `in-arena`, so it counts though the handle is in a global. A branded pool, or one in a global too, is accepted.
+;; The old tree is a value from outside the `in-arena`, so it counts though the handle is in a global. A branded pool, or one in a global too, is accepted.
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -7,7 +7,7 @@
 
 (defenum Names
   (End)
-  (Name String (Box Names)))
+  (Name String (Box Names) (Box Names)))
 
 (define home : arena.Arena
   (arena.make))
@@ -23,14 +23,15 @@
       pool.names
       (Names.Name
         (string.append "name-" (string.int->string n))
-        (box (replace! pool.names (Names.End))))))
+        (box (replace! pool.names (Names.End)))
+        (box (Names.End)))))
   (+= pool.count 1))
 
 ;; How many of the names stored read back as they were.
 (define (check-from [names : (& Names)] [index : i64]) : i64
   (match names
     [(End) 0]
-    [(Name name rest)
+    [(Name name rest _)
       (+
         (with-scratch
           (if (string.string=?
