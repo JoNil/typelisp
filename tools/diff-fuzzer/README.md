@@ -20,7 +20,7 @@ Options:
 - `--jobs N` (parallel workers; auto-detected by default)
 - `--verify-ir` / `--no-verify-ir` (IR verification enabled by default)
 - `--out-dir <dir>` (default `target/exp/diff-fuzzer`)
-- `--campaign <classic|valid|neg|all>` (default `all`): `classic` is the
+- `--campaign <classic|valid|neg|all|vector>` (default `all`): `classic` is the
   original nine-profile seed mapping (seed `N` generates exactly the program it
   generated before the negative mode existed), `valid` cycles all twelve valid
   profiles, `neg` mutates every seed, and `all` mutates every fourth seed and
@@ -100,6 +100,51 @@ finding; a crash, a non-1 exit, a `check`/`build` disagreement or a rejection
 with another code (`reject-wrong-code`, such as a parse or type error) also
 fails. A rejected control (`control-invalid`) means the mutation template
 itself is wrong and fails its seed.
+
+### Vector campaign
+
+`--campaign vector` (CI gate `generated-vector-sweep`) generates one program
+per form family: `memory`, `arith`, `bits`, `compare`, `select` and `mask`
+(`vector_sweep.tl`). An item is one form for one lane type, such as
+`shl_u16`. It has a `foreach` kernel, the same body in a scalar loop, and a
+table of results from the generator's model of SPEC 5.4, 5.5 and 5.15. The model
+works on bit patterns, so no compiler output decides what is right. Operands
+include the integer limits of each width, NaN, both zeros and both infinities on
+either side. Every kernel runs at the lengths 0, 1, width-1, width and width+1
+of all three vector widths and at 150, a masked one with no, all and some lanes
+selected, and the elements around the written range must keep their fill.
+
+Each program is built in every backend mode at every level. For each item:
+
+1. The route report must list the kernel.
+2. The `--dump-ir --verify-ir` output of the kernel must hold the item's vector
+   operations with the right lane type and the full lane count (SIMD modes, at
+   -O0 and -O2: lowering decides the form, before any optimization).
+3. The program must print the model's results. A mode the host cannot execute is
+   only compiled.
+
+What does not reach typed MIR as vector code is listed in
+`vector.d/<family>.tsv`, one row `item modes targets levels reason`. The
+reason is the one of the route report, `no-vector-ir` for a kernel without the
+vector operations, or the error code (`backend` without one) if the mode
+rejects the item; then the levels are `-`. The list is exact in both
+directions: a new row, a stale row and a changed reason all fail. A wrong
+result is never listed. After a change to the backend, regenerate the lists for
+both targets with
+
+```sh
+scripts/run-diff-fuzzer.sh --campaign vector --write-expected --compiler target/bootstrap-fixpoint/stage3
+```
+
+and check every changed row. A normal run never writes them. It ends with four
+negative controls: a wrong expected value, a removed kernel, a missing route
+report and a forced fallback each have to fail.
+
+A failing unit is named `SEED.MODE.TARGET`; its program and logs are in
+`<out-dir>/failures`. Seeds 0 to 5 are the six families and further seeds repeat
+them with random integer operands. From Linux, `--target windows-x86_64
+--runner wine` runs the Win64 programs; without `--runner` they are compiled
+and checked but not run.
 
 ## Optional local rustc differential oracle
 

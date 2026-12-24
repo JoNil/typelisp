@@ -31,6 +31,7 @@
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import vector_sweep)
 
 (defstruct GenState
   (seed i64)
@@ -2835,8 +2836,27 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n")
+    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> [\" id... \"]\n")
   2)
+
+;; Write program `seed` of the vector campaign as `stem`.tl, .expect and .items
+;; and print its label.
+(define (run-vector
+  [seed : i64]
+  [stem : String]
+  [mutation : (& mutation str)]
+  [chosen : (& chosen str)]) : i64
+  (let
+    [program : vector_sweep.Program
+      (vector_sweep.generate seed mutation chosen)]
+    [source : String (str_cat.str-cat (string.copy (& stem)) ".tl")]
+    [expect : String (str_cat.str-cat (string.copy (& stem)) ".expect")]
+    [items : String (str_cat.str-cat stem ".items")]
+    (write-text (& source) (& program.source))
+    (write-text (& expect) (& program.expect))
+    (write-text (& items) (& program.items))
+    (io.print-format "{}\n" program.label)
+    0))
 
 (define (write-text [path : (& path str)] [text : (& text str)]) : unit
   (io.write-file path (byte_buf.str-as-bytes text)))
@@ -2904,6 +2924,21 @@
   (let
     [argc : i64 (io.arg-count)]
     (cond
+      [(and (or (= argc 5) (= argc 6)) (string.eq (& (io.arg 1)) "--vector"))
+        (let
+          [seed-s : String (io.arg 2)]
+          [mutation : String (io.arg 4)]
+          [chosen : String
+            (if (= argc 6)
+              (io.arg 5)
+              "")]
+          (if (is-decimal-int? (& seed-s))
+            (run-vector
+              (string.>int (& seed-s))
+              (io.arg 3)
+              (& mutation)
+              (& chosen))
+            (usage)))]
       [(or (= argc 5) (= argc 6))
         (let
           [flag : String (io.arg 1)]
