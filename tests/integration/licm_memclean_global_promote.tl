@@ -4,7 +4,7 @@
 ;; global-cell promotion (opt-licm-direct-call-keeps-globals-clean?,
 ;; opt-licm-global-promote-live-in-budget).
 ;;
-;; A `CompilerIrValue.Global` OPERAND is a hidden `movq SYM(%rip), %rX` at every
+;; A read of a global is a `movq SYM(%rip), %rX` at every
 ;; use site. When nothing the loop body executes can write a cell, LICM loads
 ;; the cell ONCE into the preheader and rewrites the body's operands to that
 ;; var. The interesting case is a body that CALLS: the function-scope global
@@ -21,7 +21,7 @@
 ;;   pressured-scan  refused    -- same callee, but the body enters with more
 ;;                                 live values than the budget allows, so the
 ;;                                 promoted copy would spill instead of taking a
-;;                                 register. Both per-iteration cell reads stay.
+;;                                 register. The load stays in the loop, one a trip.
 ;;   writer-scan     refused    -- the callee `set!`s the cell, so nothing is
 ;;                                 provable and both reads stay. This one is a
 ;;                                 WRONG-ANSWER guard as well: the sum depends on

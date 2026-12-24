@@ -35,28 +35,28 @@
       (ir.CompilerIrGlobal.Global
         pa
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
       (ir.CompilerIrGlobal.Global
         pb
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
       (ir.CompilerIrGlobal.Global
         pc
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-push!
       (&mut builder)
       (ir.CompilerIrGlobal.Global
         pd
         (I64)
-        (I64 0)
+        (Const (I64 0))
         (ir.CompilerIrGlobalStorage.Word)))
     (ir.compiler-ir-global-builder-to-seq builder)))
 

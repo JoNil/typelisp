@@ -57,7 +57,7 @@ make_array_len_ok.2:
 after gvn @main
 function @main() -> i64 vars 14 {
 entry:
-  %0 = mov @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc-fn : (-> (__tl_dyn-array i64) i64)
+  %0 = load &@optimizer_load_fresh_alloc.tl::load-across-fresh-alloc-fn : (-> (__tl_dyn-array i64) i64)
   %1 = mov 2 : i64
   %2 = mov true : bool
   branch true, make_array_len_nonneg.0, make_array_len_fail.1
@@ -86,7 +86,7 @@ make_array_len_ok.2:
 after gvn @main
 function @main() -> i64 vars 14 {
 entry:
-  %0 = mov @optimizer_load_fresh_alloc.tl::load-across-fresh-alloc-fn : (-> (__tl_dyn-array i64) i64)
+  %0 = load &@optimizer_load_fresh_alloc.tl::load-across-fresh-alloc-fn : (-> (__tl_dyn-array i64) i64)
   jump make_array_len_nonneg.0
 
 make_array_len_nonneg.0:

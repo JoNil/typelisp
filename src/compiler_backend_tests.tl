@@ -4368,7 +4368,7 @@
     (ir.CompilerIrGlobal.Global
       (ci.intern name)
       ty
-      value
+      (Const value)
       (ir.CompilerIrGlobalStorage.Word))))
 
 (define (compiler-backend-test-global-seq-single
@@ -9924,7 +9924,7 @@ entry:
     (match (be_scalar.compiler-backend-emit-branch
       (regalloc.compiler-reg-assignment-table-empty)
       "global_branch_restore"
-      (& (Global (ci.intern "global_branch_restore_condition")))
+      (& (GlobalAddr (ci.intern "global_branch_restore_condition")))
       (ir.compiler-ir-label "yes")
       (ir.compiler-ir-label "no")
       (No)
@@ -10121,6 +10121,60 @@ entry:
         (compiler-backend-string-list-contains?
           (& collections.bytes.items)
           "return-bytes")))))
+
+;; A global of bytes holds the address and the length in its own cell, so only bytes
+;; that an instruction names get a descriptor beside the data.
+(test
+  bytes-descriptor-only-for-an-operand
+  (let
+    [collections : be_state.CompilerBackendProgramCollections
+      (compiler-backend-collect-program-collections
+        (Program
+          (compiler-backend-test-global-seq-single
+            "global_bytes"
+            (DynArray 0)
+            (Bytes (ir.compiler-ir-payload "cell-bytes")))
+          (ir.compiler-ir-function-seq-prepend
+            (Function
+              (ci.intern "main")
+              (ir.compiler-ir-param-seq-empty)
+              (I64)
+              0
+              (ir.compiler-ir-blocks
+                (ir.CompilerIrBlock.Block
+                  (ir.compiler-ir-label "entry")
+                  (compiler-backend-test-instr-seq-prepend
+                    (Return
+                      (Some (Bytes (ir.compiler-ir-payload "used-bytes"))))
+                    (ir.compiler-ir-instr-seq-empty))))
+              Ordinary
+              false)
+            (ir.compiler-ir-function-seq-empty))
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None)))]
+    [text : String
+      (text_buf.render
+        (be_data.compiler-backend-emit-bytes-data-into
+          collections.bytes.items
+          (& collections.bytes-descs)
+          (text_buf.empty)))]
+    (for [name (array "cell-bytes" "used-bytes")]
+      (test.assert-true
+        (string.contains
+          (& text)
+          (str_cat.str-cat
+            (be_facts.compiler-backend-bytes-data-label name)
+            ":"))
+        "both have their data")
+      (test.assert-true
+        (=
+          (string.contains
+            (& text)
+            (str_cat.str-cat
+              (be_operand.compiler-backend-bytes-fat-label name)
+              ":"))
+          (string.eq name "used-bytes"))
+        "only the operand has a descriptor"))))
 
 (define (compiler-backend-ir-walker-group-metadata-array-ok?) : bool
   (let
@@ -10409,7 +10463,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (regalloc.compiler-reg-var-types-empty)
-      (& (ir.compiler-ir-representation-index-empty))
       assignments
       2
       (Add)
@@ -10422,7 +10475,6 @@ entry:
         (match (be_scalar.compiler-backend-emit-binop
           (ast.ast-node-pool-reader-type-segment-bases)
           (regalloc.compiler-reg-var-types-empty)
-          (& (ir.compiler-ir-representation-index-empty))
           assignments
           2
           (Mul)
@@ -10435,7 +10487,6 @@ entry:
             (match (be_scalar.compiler-backend-emit-binop
               (ast.ast-node-pool-reader-type-segment-bases)
               (regalloc.compiler-reg-var-types-empty)
-              (& (ir.compiler-ir-representation-index-empty))
               assignments
               2
               (ShlI64)
@@ -10448,7 +10499,6 @@ entry:
                 (match (be_scalar.compiler-backend-emit-binop
                   (ast.ast-node-pool-reader-type-segment-bases)
                   (regalloc.compiler-reg-var-types-empty)
-                  (& (ir.compiler-ir-representation-index-empty))
                   assignments
                   2
                   (Lt)
@@ -10942,7 +10992,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (regalloc.compiler-reg-var-types-empty)
-      (& (ir.compiler-ir-representation-index-empty))
       rhs-spill
       2
       (Add)
@@ -10955,7 +11004,6 @@ entry:
         (match (be_scalar.compiler-backend-emit-binop
           (ast.ast-node-pool-reader-type-segment-bases)
           cmp-types
-          (& (ir.compiler-ir-representation-index-empty))
           rhs-spill
           2
           (Lt)
@@ -11330,7 +11378,6 @@ entry:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         (compiler-backend-peephole-assignments)
         2
         (Eq)
@@ -11345,7 +11392,6 @@ entry:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         (compiler-backend-peephole-assignments)
         2
         (Gt)
@@ -11360,7 +11406,6 @@ entry:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         (compiler-backend-peephole-assignments)
         2
         (BitTestNe)
@@ -26054,24 +26099,38 @@ entry:
           (asm-lacks? body "    cmpq ")))]
     [(Err _) false]))
 
-;; M6-I: a scalar GLOBAL read (`Mov dst @g`, rendered `movq g(%rip), %r`)
-;; whose only reader is the compare behind it folds into that compare's
-;; rip-relative memory operand. The fixtures share the M6 homes above, so the
-;; moved value is %r13, the compare's other operand %r14 and its result %r15.
+;; M6-I: a load of a scalar global, `movq g(%rip), %r`, whose reader can take the
+;; cell as a memory operand has no register: its home is the cell
+;; (compiler-reg-folded-cell-loads), and the compare spells `g(%rip)`. Loaded into
+;; a register, it stays a load. The fixtures share the M6 homes above, so the
+;; loaded value is %r13, the compare's other operand %r14 and its result %r15.
 (define (compiler-backend-cmp-mem-global-asm-target
   [rest : ir.CompilerIrInstrSeq]
+  [folded? : bool]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs-target
     (compiler-backend-test-instr-seq-prepend
-      (Mov 3 (Global (ci.intern "m6i_gen")) (I64))
+      (Load 3 (GlobalAddr (ci.intern "m6i_gen")) (I64))
       rest)
-    (compiler-backend-cmp-mem-fold-assignments)
+    (if folded?
+      (regalloc.compiler-reg-assignments-prepend
+        (& (regalloc.CompilerRegAssignment 3 (RematLoad (ci.intern "m6i_gen"))))
+        (compiler-backend-cmp-mem-fold-assignments))
+      (compiler-backend-cmp-mem-fold-assignments))
     8
     target))
 
 (define (compiler-backend-cmp-mem-global-asm [rest : ir.CompilerIrInstrSeq]) : be_state.ResultCompilerBackend
   (compiler-backend-cmp-mem-global-asm-target
     rest
+    false
+    (be_state.CompilerBackendTarget.Linux)))
+
+(define (compiler-backend-cmp-mem-global-folded-asm
+  [rest : ir.CompilerIrInstrSeq]) : be_state.ResultCompilerBackend
+  (compiler-backend-cmp-mem-global-asm-target
+    rest
+    true
     (be_state.CompilerBackendTarget.Linux)))
 
 ;; `compare-with-a-literal ; branch`, with the global read on either side. An
@@ -26094,14 +26153,16 @@ entry:
     (irt.instr "branch %5, hit, miss")))
 
 ;; The global read is the compare's LEFT operand, which is the AT&T
-;; DESTINATION slot: `movq g(%rip), %r13 ; cmpq %r14, %r13` becomes one line.
+;; DESTINATION slot: the compare reads the cell through its address.
 (define (compiler-backend-cmp-mem-global-lhs-fold-ok?) : bool
-  (match (compiler-backend-cmp-mem-global-asm
+  (match (compiler-backend-cmp-mem-global-folded-asm
     (compiler-backend-cmp-mem-wide-tail false))
     [(Ok asm)
       (and
-        (asm-has? asm "    cmpq %r14, _tl_m6i_gen(%rip)\n" "    jl ")
-        (asm-lacks? asm "    movq _tl_m6i_gen(%rip)")
+        (asm-has?
+          asm
+          "    leaq _tl_m6i_gen(%rip), %r10\n    cmpq %r14, (%r10)\n    jl ")
+        (asm-lacks? asm "    movq ")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -26113,20 +26174,19 @@ entry:
 ;; The jcc is unchanged, because the AT&T operand order flipped with it.
 (define (compiler-backend-cmp-mem-global-rhs-fold-ok?) : bool
   (asm-ok?
-    (compiler-backend-cmp-mem-global-asm
+    (compiler-backend-cmp-mem-global-folded-asm
       (compiler-backend-cmp-mem-wide-tail true))
     (has "    cmpq _tl_m6i_gen(%rip), %r14\n" "    jl ")
     (lacks "    movq _tl_m6i_gen(%rip)")))
 
-;; An equality compare against a literal folds from either side: the operands
-;; may be exchanged, so the literal reaches the source slot and the cell the
-;; destination one.
+;; An equality compare against a literal reads the cell in the compare from
+;; either side.
 (define (compiler-backend-cmp-mem-global-imm-fold-ok?) : bool
   (asm-ok?
-    (compiler-backend-cmp-mem-global-asm
+    (compiler-backend-cmp-mem-global-folded-asm
       (compiler-backend-cmp-mem-global-imm-tail (Eq) true))
-    (has "    cmpq $7, _tl_m6i_gen(%rip)\n")
-    (lacks "    movq _tl_m6i_gen(%rip)")))
+    (has "    cmpq _tl_m6i_gen(%rip), ")
+    (lacks "    movq ")))
 
 ;; An ORDERED compare with the literal on the side the memory operand does not
 ;; occupy cannot be exchanged, so the fold declines and the read survives.
@@ -26134,8 +26194,8 @@ entry:
   (asm-ok?
     (compiler-backend-cmp-mem-global-asm
       (compiler-backend-cmp-mem-global-imm-tail (Lt) true))
-    (has "    movq _tl_m6i_gen(%rip), %r13\n")
-    (lacks "    cmpq $7, _tl_m6i_gen(%rip)\n")))
+    (has "    leaq _tl_m6i_gen(%rip), %r10\n    movq (%r10), %r13\n")
+    (lacks "    cmpq $7, (%r10)\n" "    cmpq $7, _tl_m6i_gen(%rip)\n")))
 
 ;; A SECOND use of the moved value keeps the read: the fold would drop the only
 ;; definition that use reads. The extra use sits behind the branch so the
@@ -26148,8 +26208,8 @@ entry:
         (irt.instr "%5 = lt %3, %4 : i64")
         (irt.instr "branch %5, lt, ge")
         (Mov 6 (Var 3) (I64))))
-    (has "    movq _tl_m6i_gen(%rip), %r13\n")
-    (lacks "    cmpq %r14, _tl_m6i_gen(%rip)\n")))
+    (has "    leaq _tl_m6i_gen(%rip), %r10\n    movq (%r10), %r13\n")
+    (lacks "    cmpq %r14, (%r10)\n" "    cmpq %r14, _tl_m6i_gen(%rip)\n")))
 
 ;; A memory write between the read and the compare ends the fold walk at
 ;; itself, so the probe finds no compare there and declines: the folded operand
@@ -26161,8 +26221,8 @@ entry:
         "store_ptr %0, 7 : i64
          %5 = lt %3, %4 : i64
          branch %5, lt, ge"))
-    (has "    movq _tl_m6i_gen(%rip), %r13\n")
-    (lacks "    cmpq %r14, _tl_m6i_gen(%rip)\n")))
+    (has "    leaq _tl_m6i_gen(%rip), %r10\n    movq (%r10), %r13\n")
+    (lacks "    cmpq %r14, (%r10)\n" "    cmpq %r14, _tl_m6i_gen(%rip)\n")))
 
 ;; A store to the CELL ITSELF between the read and the compare is refused for
 ;; the same reason: the fold walk admits only size-preserving casts, so the
@@ -26174,8 +26234,10 @@ entry:
       (compiler-backend-test-instr-seq-prepend
         (Store (ci.intern "m6i_gen") (I64 7) (I64))
         (compiler-backend-cmp-mem-wide-tail false)))
-    (has "    movq _tl_m6i_gen(%rip), %r13\n" "_tl_m6i_gen(%rip)\n")
-    (lacks "    cmpq %r14, _tl_m6i_gen(%rip)\n")))
+    (has
+      "    leaq _tl_m6i_gen(%rip), %r10\n    movq (%r10), %r13\n"
+      "    movq $7, _tl_m6i_gen(%rip)\n")
+    (lacks "    cmpq %r14, (%r10)\n" "    cmpq %r14, _tl_m6i_gen(%rip)\n")))
 
 ;; Win64 spells a global read `g(%rip)` exactly as SysV does, so the fold is
 ;; target-independent and the Windows body must carry the same folded compare.
@@ -26183,9 +26245,10 @@ entry:
   (asm-ok?
     (compiler-backend-cmp-mem-global-asm-target
       (compiler-backend-cmp-mem-wide-tail false)
+      true
       (be_state.CompilerBackendTarget.Windows))
-    (has "    cmpq %r14, _tl_m6i_gen(%rip)\n")
-    (lacks "    movq _tl_m6i_gen(%rip)")))
+    (has "    leaq _tl_m6i_gen(%rip), %r10\n    cmpq %r14, (%r10)\n")
+    (lacks "    movq ")))
 
 (define (compiler-backend-cmp-mem-global-fold-shapes-ok?) : bool
   (and
@@ -26890,10 +26953,10 @@ entry:
     [name : i64 (ci.intern "tls_current_arena")]
     (and
       (string.eq
-        (compiler-backend-remat-narrow-load-asm (Remat (Global name)) (I64))
+        (compiler-backend-remat-narrow-load-asm (RematLoad name) (I64))
         "    movq _tl_tls_current_arena(%rip), %r8\n")
       (string.eq
-        (compiler-backend-remat-narrow-load-asm (Remat (Global name)) (I16))
+        (compiler-backend-remat-narrow-load-asm (RematLoad name) (I16))
         "    movq _tl_tls_current_arena(%rip), %r8\n    movswq %r8w, %r8\n")
       (string.eq
         (compiler-backend-remat-narrow-load-asm (RematLoad name) (U32))
@@ -28581,7 +28644,6 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%xmm4")
     2
     op
@@ -28631,7 +28693,6 @@ entry:
           (deref (& ty)))
         0
         (deref (& ty)))
-      (& (ir.compiler-ir-representation-index-empty))
       (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
       2
       (Add)
@@ -28737,7 +28798,6 @@ entry:
         (deref (& ty)))
       0
       ty)
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%r12")
     2
     (Lt)
@@ -28784,7 +28844,6 @@ entry:
         (deref (& ty)))
       0
       ty)
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
     2
     (Lt)
@@ -28830,7 +28889,6 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%xmm2 %2=%xmm4")
     2
     (Add)
@@ -28853,7 +28911,6 @@ entry:
         (deref (& ty)))
       0
       ty)
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=spill:-24 %1=%xmm3 %2=%r12")
     2
     (Lt)
@@ -28905,7 +28962,6 @@ entry:
           (F64))
         0
         (F64))
-      (& (ir.compiler-ir-representation-index-empty))
       (regalloc.compiler-reg-assignments-prepend
         (& (regalloc.CompilerRegAssignment 0 (Register lhs-home)))
         (regalloc.compiler-reg-assignments-prepend
@@ -28958,7 +29014,6 @@ entry:
           (F64))
         0
         (F64))
-      (& (ir.compiler-ir-representation-index-empty))
       (reg-homes "%0=%xmm2 %1=%xmm3")
       2
       (Lt)
@@ -28984,7 +29039,6 @@ entry:
           (F64))
         0
         (F64))
-      (& (ir.compiler-ir-representation-index-empty))
       (reg-homes "%0=spill:-24 %1=%xmm3")
       2
       (Lt)
@@ -29049,7 +29103,6 @@ entry:
         name-id
         (& (ir.compiler-ir-block-list-empty))
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Add)
@@ -29079,7 +29132,6 @@ entry:
         (ci.intern "ret_int_compare")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Eq)
@@ -29103,7 +29155,6 @@ entry:
         (ci.intern "ret_int_compare_memory")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Ge)
@@ -29132,7 +29183,6 @@ entry:
         (ci.intern "ret_int_compare_remat")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Ge)
@@ -29154,7 +29204,7 @@ entry:
         (&
           (regalloc.CompilerRegAssignment 0 (Register cabi.compiler-reg-id-rax)))
         (regalloc.compiler-reg-assignments-prepend
-          (& (regalloc.CompilerRegAssignment 1 (Remat (Global global-name))))
+          (& (regalloc.CompilerRegAssignment 1 (RematLoad global-name)))
           (regalloc.compiler-reg-assignment-table-empty)))]
     (asm-ok?
       (be_scalar.compiler-backend-emit-binop-return
@@ -29163,7 +29213,6 @@ entry:
         function-name
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Eq)
@@ -29186,7 +29235,6 @@ entry:
         (ci.intern "ret_int_compare_reuse_lhs")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 1)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         1
         (Ne)
@@ -29210,7 +29258,6 @@ entry:
         (ci.intern "ret_int_compare_rax_frame")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Ne)
@@ -29242,7 +29289,6 @@ entry:
         (ci.intern "ret_int_compare_swapped_memory")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Lt)
@@ -29274,7 +29320,6 @@ entry:
         (ci.intern "ret_int_compare_remat_frame")
         (& (ir.compiler-ir-block-list-empty))
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (ir.compiler-ir-representation-index-empty))
         assignments
         2
         (Lt)
@@ -29649,7 +29694,6 @@ entry:
       (regalloc.compiler-reg-var-types-empty)
       0
       (I64))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
     (BitAnd)
@@ -29698,7 +29742,6 @@ entry:
         (Bool))
       0
       (I64))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%r12 %2=%r13")
     1
     (Lt)
@@ -29743,7 +29786,6 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
     op
@@ -29791,7 +29833,6 @@ entry:
         (I64))
       0
       (I64))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r15 %1=%rcx %2=%r12")
     2
     op
@@ -29838,7 +29879,6 @@ entry:
         (deref (& result-ty)))
       0
       (I64))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r12 %1=spill:-16")
     1
     op
@@ -29917,7 +29957,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       vars
-      (& (ir.compiler-ir-representation-index-empty))
       assignments
       1
       (Add)
@@ -29987,7 +30026,6 @@ entry:
         (I64))
       0
       (I64))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r12 %1=%r13")
     1
     op
@@ -30035,7 +30073,6 @@ entry:
         (I64))
       0
       (I64))
-    (& (ir.compiler-ir-representation-index-empty))
     (reg-homes "%0=%r12 %1=%r13 %2=spill:-16")
     2
     op
@@ -30689,7 +30726,6 @@ entry:
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-divrem-binop-types (deref (& ty)))
-    (& (ir.compiler-ir-representation-index-empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
     op
@@ -30771,7 +30807,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-divrem-binop-types (I64))
-      (& (ir.compiler-ir-representation-index-empty))
       assignments
       2
       (Div)
@@ -31096,7 +31131,6 @@ entry:
   (match (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-narrow-binop-types lhs-ty rhs-ty)
-    (& (ir.compiler-ir-representation-index-empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
     op
@@ -31243,12 +31277,15 @@ entry:
   (match (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-global-compare-types)
-    (& (compiler-backend-global-compare-representations))
-    (regalloc.compiler-reg-assignment-table-empty)
+    (regalloc.compiler-reg-assignments-prepend
+      (& (regalloc.CompilerRegAssignment 1 (RematLoad (ci.intern "g_next"))))
+      (regalloc.compiler-reg-assignments-prepend
+        (& (regalloc.CompilerRegAssignment 2 (RematLoad (ci.intern "g_cap"))))
+        (regalloc.compiler-reg-assignment-table-empty)))
     0
     (Ge)
-    (Global (ci.intern "g_next"))
-    (Global (ci.intern "g_cap"))
+    (Var 1)
+    (Var 2)
     (Bool)
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
@@ -31268,23 +31305,15 @@ entry:
         (ci.intern "main")
         (ir.compiler-ir-param-seq-empty)
         (I64)
-        1
+        3
         (ir.compiler-ir-blocks
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "entry")
-            (compiler-backend-test-instr-seq-prepend
-              (ir.ir-binop
-                0
-                (Ge)
-                (Global (ci.intern "g_next"))
-                (Global (ci.intern "g_cap"))
-                (Bool))
-              (compiler-backend-test-instr-seq-prepend
-                (Branch
-                  (Var 0)
-                  (ir.compiler-ir-label "full")
-                  (ir.compiler-ir-label "ok"))
-                (ir.compiler-ir-instr-seq-empty))))
+            (irt.instrs
+              "%1 = load &@g_next : i64
+               %2 = load &@g_cap : i64
+               %0 = ge %1, %2 : bool
+               branch %0, full, ok"))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "full")
             (compiler-backend-test-instr-seq-prepend
@@ -31306,17 +31335,12 @@ entry:
     (compiler-backend-global-compare-program))
     [(Ok asm)
       (and
-        ;; M6-I: the compare-branch path reads ONE of the two cells through the
-        ;; compare's own rip-relative memory operand, so only the other is
-        ;; staged. Both operands here are globals, so the left one keeps the
-        ;; staging register the plan reserved for it and the right one becomes
-        ;; the compare's memory SOURCE. Pre-M6-I both were staged and the line
-        ;; read `cmpq %r8, %r9`.
-        (asm-has? asm "    movq _tl_g_next(%rip), %r9\n")
-        (asm-has? asm "    cmpq _tl_g_cap(%rip), %r9\n")
-        (asm-lacks? asm "    movq _tl_g_cap(%rip)")
-        ;; The load-bearing width check is unchanged: a full-word compare, not
-        ;; the byte one the `bool` result type would suggest.
+        ;; Each cell is read once, by its load.
+        (asm-has? asm "    leaq _tl_g_next(%rip), %r10\n    movq (%r10), %r8\n")
+        (asm-has? asm "    leaq _tl_g_cap(%rip), %r10\n    movq (%r10), %r8\n")
+        (asm-has? asm "    cmpq %r8, ")
+        ;; A full-word compare, not the byte one the `bool` result type would
+        ;; suggest.
         (asm-lacks? asm "    cmpb %r8b, "))]
     [(Err _) false]))
 
@@ -31327,7 +31351,6 @@ entry:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         rhs-spill
         2
         (Lt)
@@ -39152,7 +39175,7 @@ entry:
           ;; (i) the cell reserves the aggregate itself, not a box pointer.
           (asm-has? asm "    .comm _tl_cell, 24, 8\n")
           (asm-has? asm "    .comm _tl_triple, 24, 8\n")
-          ;; (i) `CompilerIrValue.Global` materialises as the symbol's address.
+          ;; (i) `CompilerIrValue.GlobalAddr` materialises as the symbol's address.
           (asm-has? asm "    leaq _tl_cell(%rip), %rdi\n")
           ;; (ii) a constant-offset field read folds to ONE rip-relative load.
           (asm-has? asm "    movq _tl_cell+16(%rip), %r8\n")
@@ -39196,15 +39219,15 @@ entry:
            }
            function @fields() -> i64 vars 4 {
            entry:
-             %0 = load @pair : u64
-             %1 = gep @pair, 1 : i64
+             %0 = load &@pair : u64
+             %1 = gep &@pair, 1 : i64
              %2 = load %1 : i64
              %3 = add %0, %2 : i64
              return %3
            }
            function @follow() -> i64 vars 2 {
            entry:
-             %0 = load @pair : u64
+             %0 = load &@pair : u64
              %1 = load %0 : i64
              return %1
            }")]
@@ -39304,7 +39327,7 @@ entry:
       (compiler-backend-inline-aggregate-global-indirect-source))))
 
 ;; The object image mirrors the text backend: a `.bss` reservation of the whole
-;; aggregate, the symbol's ADDRESS for a `Global` read, and a byte copy for the
+;; aggregate, the symbol's ADDRESS for `&@g`, and a byte copy for the
 ;; rebind rather than a pointer store.
 (define (compiler-backend-inline-aggregate-global-object-shape-ok?) : bool
   (and
@@ -39871,6 +39894,10 @@ entry:
           (if (= mode 2)
             "_tl_shared_data(%rip)"
             (str_cat.str-cat (string.copy (& link)) "(%rip)"))]
+        [cell-home : regalloc.CompilerRegAssignmentTable
+          (regalloc.compiler-reg-assignments-prepend
+            (& (regalloc.CompilerRegAssignment 0 (RematLoad name)))
+            (regalloc.compiler-reg-assignment-table-empty))]
         (test.assert-true
           (asm-ok?
             (be_operand.compiler-backend-emit-load-value
@@ -39890,10 +39917,10 @@ entry:
           "typed address emission shares the same symbol authority")
         (test.assert-true
           (asm-ok?
-            (be_data.compiler-backend-global-value-asm
+            (be_data.compiler-backend-global-init-asm
               bases
               ast.AstType.I64
-              (ir.CompilerIrValue.GlobalAddr name)
+              (& (Const (GlobalAddr name)))
               index)
             (has
               (if (= mode 2)
@@ -39901,24 +39928,21 @@ entry:
                 (string.copy (& link)))))
           "static address initializers resolve external data")
         (test.assert-owned-string-eq
-          (be_scalar.compiler-backend-value-global-memory-operand
-            state
-            bases
-            (& (ir.CompilerIrValue.Global name))
-            (& ast.AstType.I64))
+          (be_scalar.compiler-backend-compare-memory-operand
+            cell-home
+            (& (ir.CompilerIrValue.Var 0))
+            state)
           (string.copy (& expected))
           "compare folds use the current program's link symbol")
         (be_state.compiler-backend-state-user-symbol-cache-reset! state)
         (test.assert-owned-string-eq
-          (be_operand.compiler-backend-remat-global-cell-operand
-            state
-            (ir.CompilerIrValue.Global name))
+          (be_operand.compiler-backend-remat-load-operand state name)
           (string.copy (& expected))
           "function cache reset keeps program symbol authority")
         (test.assert-owned-string-eq
           (be_scalar.compiler-backend-float-memory-operand
-            (regalloc.compiler-reg-assignment-table-empty)
-            (& (ir.CompilerIrValue.Global name))
+            cell-home
+            (& (ir.CompilerIrValue.Var 0))
             (& (ast.AstType.F32))
             state)
           expected
@@ -40441,24 +40465,11 @@ entry:
     "%rax"))
 
 (define (compiler-backend-global-type-table-ok?) : bool
-  (let
-    [types : regalloc.CompilerRegVarTypes
-      (compiler-backend-global-compare-types)]
-    [representations : ir.CompilerIrRepresentationIndex
-      (compiler-backend-global-compare-representations)]
-    (and
-      (match (regalloc.compiler-reg-value-type
-        types
-        (& representations)
-        (& (Global (ci.intern "g_cap"))))
-        [(Some (I64)) true]
-        [_ false])
-      (match (regalloc.compiler-reg-value-type
-        types
-        (& representations)
-        (& (Global (ir.compiler-ir-test-symbol "missing"))))
-        [(No) true]
-        [_ false]))))
+  (match (regalloc.compiler-reg-value-type
+    (compiler-backend-global-compare-types)
+    (& (GlobalAddr (ci.intern "g_cap"))))
+    [(Some (U64)) true]
+    [_ false]))
 
 (define (compiler-backend-program-index-build-with-profile-state
   [type-segment-bases : i64]
@@ -40650,6 +40661,7 @@ entry:
         (text_buf.render
           (be_data.compiler-backend-emit-bytes-entry-into
             (string.copy (& (array-ref items.slots 0)))
+            true
             (text_buf.empty)))
         (let
           [out (byte_buf_core.byte-buf-builder-new)]
@@ -40933,7 +40945,7 @@ entry:
       (ir.CompilerIrGlobal.Global
         (compiler-backend-test-symbol "fixture.tl::foreign-value")
         (I64)
-        (Function source-name-id)
+        (Const (Function source-name-id))
         (ir.CompilerIrGlobalStorage.Word)))
     (Program
       (ir.compiler-ir-global-builder-to-seq globals)
@@ -42718,15 +42730,16 @@ user_fn:
         (ci.intern "worker")
         (ir.compiler-ir-param-seq-empty)
         (I64)
-        1
+        2
         (ir.compiler-ir-blocks
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "entry")
-            (ir.compiler-ir-instr-seq2
+            (ir.compiler-ir-instr-seq3
+              (Load 1 (GlobalAddr name) (I64))
               (ir.ir-call
                 0
                 (irt.ir-text-symbol "observe")
-                (ir.compiler-ir-call-args-two (GlobalAddr name) (Global name))
+                (ir.compiler-ir-call-args-two (GlobalAddr name) (Var 1))
                 (I64))
               (Return (Some (Var 0))))))
         Ordinary
@@ -42756,8 +42769,11 @@ user_fn:
       [(Ok asm)
         (test.assert-true
           (and
-            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip)")
-            (string.contains (& asm) "movq _tl_tl_thread_init(%rip)"))
+            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip), %rdi")
+            (string.contains
+              (& asm)
+              "leaq _tl_tl_thread_init(%rip), %r10\n    movq (%r10), ")
+            (not (string.contains (& asm) " tl_thread_init(%rip)")))
           "the address and read must both use the user data symbol")]
       [(Err diag)
         (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
@@ -42922,7 +42938,7 @@ entry:
         (let
           [private-count : i64 (bit-and mode 1)]
           [raw? : bool (< mode 2)]
-          [private-load? : bool (and (= private-count 1) (< kind 2))]
+          [private-load? : bool (= private-count 1)]
           [program : ir.CompilerIrProgram
             (irt.program
               (str_cat.str-cat
@@ -42989,9 +43005,10 @@ entry:
   return %38
 }"]
                   [else
-                    "function @read() -> u64 vars 0 {
+                    "function @read() -> u64 vars 40 {
 entry:
-  return @subject
+  %39 = load &@subject : i64
+  return %39
 }"])))]
           [state : be_state.CompilerBackendState
             (be_state.compiler-backend-state-new
@@ -43057,11 +43074,15 @@ entry:
                         (string.contains
                           (& asm)
                           (str_cat.str-cat "addq " operand))]
+                      [private-load?
+                        (string.contains
+                          (& asm)
+                          (str_cat.str-cat "leaq " operand))]
                       [else
                         (string.contains
                           (& asm)
                           (str_cat.str-cat "movq " operand))]))
-                  "byte loads, spilled words and direct data reads use their resolved symbol"))]
+                  "byte loads, spilled words and single word loads use their resolved symbol"))]
             [(Err diag)
               (test.assert-true
                 (and
@@ -43070,7 +43091,7 @@ entry:
                   (string.eq
                     (cdiag.compiler-diagnostic-message (& (deref diag)))
                     "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))
-                "literal loads follow address precedence and direct data reads follow data precedence")])
+                "a load follows address precedence")])
           (backend.compiler-backend-state-release-final-arenas! state))))))
 
 (test
@@ -43265,7 +43286,7 @@ entry:
           (Global
             (compiler-backend-test-symbol "package_layout_address")
             (U64)
-            (GlobalAddr name)
+            (Const (GlobalAddr name))
             (ir.CompilerIrGlobalStorage.Word))))]
     [program : ir.CompilerIrProgram
       (Program
@@ -45084,7 +45105,7 @@ entry:
     [assignments (reg-homes "%0=%r12/%r13")]
     [name (ir.compiler-ir-symbol "pair_sink")]
     [destinations : (Array ir.CompilerIrValue 2)
-      (array (Global name) (GlobalAddr name))]
+      (array (GlobalAddr name) (I64 7))]
     [sources : (Array ir.CompilerIrValue 2) (array (I64 7) (Var 0))]
     (for [at (iterator.range 0 2)]
       (test.assert-true
@@ -46687,7 +46708,7 @@ entry:
   [externs : ir.CompilerIrExternSeq]) : ir.CompilerIrProgram
   (compiler-backend-archive-object-test-main-program
     (compiler-backend-test-instr-seq-prepend
-      (Mov 0 (Global global-id) (I64))
+      (Load 0 (GlobalAddr global-id) (I64))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 0)))
         (ir.compiler-ir-instr-seq-empty)))
@@ -48520,7 +48541,6 @@ entry:
             (F64))
           0
           (F64))
-        (& (ir.compiler-ir-representation-index-empty))
         (reg-homes "%0=%xmm2 %1=%xmm2")
         1
         (Mul)
@@ -48539,7 +48559,6 @@ entry:
             (F64))
           0
           (F64))
-        (& (ir.compiler-ir-representation-index-empty))
         (reg-homes "%0=%xmm3 %1=%xmm2")
         1
         (Mul)
@@ -49863,7 +49882,6 @@ entry:
       (match (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         comm-assign
         2
         (BitXor)
@@ -49880,15 +49898,17 @@ entry:
             "commutative spilled-lhs BitXor does not stage rhs out of dst-home")]
         [(Err _)
           (test.assert-true false "commutative spilled-lhs BitXor failed")]))
-    ;; Case 6: commutative BitAnd with Global lhs and rhs already in dst-home (%rax)
-    ;; keeps the `movq global(%rip), %rax ; andq %scav, %rax` RMW shape so the RMW-2
-    ;; peephole can fold a following store into one `andq %scav, global(%rip)`.
+    ;; Case 6: commutative BitAnd with a cell read as lhs and rhs already in dst-home (%rax)
+    ;; takes the cell as its memory operand, as case 5 takes a slot.
     (let
       [rmw-name : i64 (ci.intern "rmw_and")]
       [rmw-assign : regalloc.CompilerRegAssignmentTable
         (regalloc.compiler-reg-assignment-table-insert
           (regalloc.compiler-reg-assignment-table-insert
-            (regalloc.compiler-reg-assignment-table-make 4)
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-make 4)
+              3
+              (RematLoad rmw-name))
             1
             (Register cabi.compiler-reg-id-rax))
           2
@@ -49899,23 +49919,21 @@ entry:
       (match (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         rmw-assign
         2
         (BitAnd)
-        (Global rmw-name)
+        (Var 3)
         (Var 1)
         (I64)
         state6)
         [(Ok asm)
           (test.assert-true
-            (asm-has? asm "    movq _tl_rmw_and(%rip), %rax\n")
-            "global-lhs BitAnd loads global into dst-home for RMW-2 folding")
+            (asm-has? asm "    andq _tl_rmw_and(%rip), %rax\n")
+            "a cell read as lhs of BitAnd is its memory operand")
           (test.assert-true
-            (not (asm-has? asm "    andq _tl_rmw_and(%rip), %rax\n"))
-            "global-lhs BitAnd does not fold global into source operand")]
-        [(Err _)
-          (test.assert-true false "global-lhs BitAnd RMW preservation failed")]))))
+            (not (asm-has? asm "movq "))
+            "a cell read as lhs of BitAnd needs no register of its own")]
+        [(Err _) (test.assert-true false "BitAnd of a cell read failed")]))))
 
 (define (compiler-backend-tail-call-emergency-restore-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -50199,7 +50217,6 @@ entry:
         fn-id
         (& (ir.compiler-ir-block-list-empty))
         (regalloc.compiler-reg-var-types-empty)
-        (& (ir.compiler-ir-representation-index-empty))
         (regalloc.compiler-reg-assignment-table-empty)
         0
         (Add)

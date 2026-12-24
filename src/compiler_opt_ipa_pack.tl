@@ -3287,7 +3287,7 @@
             (ir.compiler-ir-symbol-id gname)
             1)
           (match init-val
-            [(RuntimeGlobal init-sym)
+            [(Runtime init-sym)
               (ipa_i64_map.insert-ref!
                 (&mut exported)
                 (ir.compiler-ir-symbol-id init-sym)

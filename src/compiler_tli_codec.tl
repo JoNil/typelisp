@@ -889,32 +889,29 @@
     [(tli.TliCompactValue.Var id)
       (tli-write-u8! ctx 0)
       (tli-write-u32! ctx id)]
-    [(tli.TliCompactValue.Global sym)
+    [(tli.TliCompactValue.GlobalAddr sym)
       (tli-write-u8! ctx 1)
       (tli-write-name! ctx sym)]
-    [(tli.TliCompactValue.GlobalAddr sym)
+    [(tli.TliCompactValue.Function sym)
       (tli-write-u8! ctx 2)
       (tli-write-name! ctx sym)]
-    [(tli.TliCompactValue.Function sym)
-      (tli-write-u8! ctx 3)
-      (tli-write-name! ctx sym)]
     [(tli.TliCompactValue.I64 n)
-      (tli-write-u8! ctx 4)
+      (tli-write-u8! ctx 3)
       (tli-write-u64! ctx n)]
     [(tli.TliCompactValue.F64Bits bits)
-      (tli-write-u8! ctx 5)
+      (tli-write-u8! ctx 4)
       (tli-write-u64! ctx bits)]
     [(tli.TliCompactValue.Bool b)
-      (tli-write-u8! ctx 6)
+      (tli-write-u8! ctx 5)
       (tli-write-bool! ctx b)]
     [(tli.TliCompactValue.Char c)
-      (tli-write-u8! ctx 7)
+      (tli-write-u8! ctx 6)
       (tli-write-u32! ctx c)]
     [(tli.TliCompactValue.String s)
-      (tli-write-u8! ctx 8)
+      (tli-write-u8! ctx 7)
       (tli-write-name! ctx s)]
     [(tli.TliCompactValue.StrDesc s)
-      (tli-write-u8! ctx 12)
+      (tli-write-u8! ctx 8)
       (tli-write-name! ctx s)]
     [(tli.TliCompactValue.Bytes raw)
       (tli-write-u8! ctx 9)
@@ -922,8 +919,15 @@
       (when
         (not ctx.collecting?)
         (buf.byte-buf-builder-append-array (&mut ctx.out) raw))]
-    [(tli.TliCompactValue.Unit) (tli-write-u8! ctx 10)]
-    [(tli.TliCompactValue.StaticArray raw)
+    [(tli.TliCompactValue.Unit) (tli-write-u8! ctx 10)]))
+
+(define (tli-write-compact-global-init!
+  [ctx : (&mut ctx TliWriteContext)]
+  [init : (& tli.TliCompactGlobalInit)]) : unit
+  (match init
+    [(tli.TliCompactGlobalInit.Const value)
+      (tli-write-compact-value! ctx value)]
+    [(tli.TliCompactGlobalInit.StaticArray raw)
       (tli-write-u8! ctx 11)
       (tli-write-u32! ctx (array-length raw))
       (when
@@ -1139,7 +1143,7 @@
   (tli-write-name! ctx (& row.symbol))
   (tli-write-type! ctx (& row.ty))
   (tli-write-u8! ctx row.flags)
-  (tli-write-compact-value! ctx (& row.init)))
+  (tli-write-compact-global-init! ctx (& row.init)))
 
 (defstruct TliEncodedCompactIr
   (bytes (__tl_dyn-array u8))
@@ -1860,8 +1864,7 @@
                       [else `(tli-write-spmd-let-bindings! ctx ,fvar)])]
                   [rinit : comptime.Expr
                     (cond
-                      [(string-eq k "val")
-                        `(tli-read-compact-value! rd pool false)]
+                      [(string-eq k "val") `(tli-read-compact-value! rd pool)]
                       [(string-eq k "ty") `(tli-read-type! rd pool false 1)]
                       [(string-eq k "u32") `(tli-read-u32! rd)]
                       [(string-eq k "expr")
@@ -1890,7 +1893,7 @@
                         `(tli-read-compact-switch-cases! rd)]
                       [(string-eq k "opt-val")
                         `(if ,(comptime.expr-var "f0")
-                          (tli-read-compact-value! rd pool false)
+                          (tli-read-compact-value! rd pool)
                           (tli.TliCompactValue.Unit))]
                       [(string-eq k "lit") `(tli-read-spmd-literal! rd pool)]
                       [else `(tli-read-spmd-let-bindings! rd pool next)])]
@@ -4059,40 +4062,43 @@
             (return false)))))
     true))
 
+;; Tags 0..10 are the values an instruction can name; 11 is a global's static data.
 (define (tli-read-compact-value!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
-  [pool : (& pool TliPool)]
-  [allow-static-array? : bool]) : tli.TliCompactValue
+  [pool : (& pool TliPool)]) : tli.TliCompactValue
+  (tli-read-compact-value-tagged! rd pool (tli-read-tag! rd 10)))
+
+(define (tli-read-compact-global-init!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]) : tli.TliCompactGlobalInit
   (let
-    [max-tag : i64
-      (if allow-static-array?
-        11
-        10)]
-    [tag : i64 (tli-read-tag! rd max-tag)]
-    (match tag
-      [0 (tli.TliCompactValue.Var (cursor.read-u32! (&mut rd.cursor)))]
-      [1 (tli.TliCompactValue.Global (tli-read-name! rd pool))]
-      [2 (tli.TliCompactValue.GlobalAddr (tli-read-name! rd pool))]
-      [3 (tli.TliCompactValue.Function (tli-read-name! rd pool))]
-      [4 (tli.TliCompactValue.I64 (cursor.read-u64! (&mut rd.cursor)))]
-      [5 (tli.TliCompactValue.F64Bits (cursor.read-u64! (&mut rd.cursor)))]
-      [6 (tli.TliCompactValue.Bool (tli-read-bool! rd))]
-      [7 (tli.TliCompactValue.Char (tli-read-char! rd))]
-      [8 (tli.TliCompactValue.String (tli-read-name! rd pool))]
-      [9 (tli.TliCompactValue.Bytes (tli-read-blob! rd))]
-      [10 (tli.TliCompactValue.Unit)]
-      [11 (tli.TliCompactValue.StaticArray (tli-read-blob! rd))]
-      [12 (tli.TliCompactValue.StrDesc (tli-read-name! rd pool))]
-      [_ (tli.TliCompactValue.Unit)])))
+    [tag : i64 (tli-read-tag! rd 11)]
+    (if (= tag 11)
+      (tli.TliCompactGlobalInit.StaticArray (tli-read-blob! rd))
+      (tli.TliCompactGlobalInit.Const
+        (tli-read-compact-value-tagged! rd pool tag)))))
+
+(define (tli-read-compact-value-tagged!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [pool : (& pool TliPool)]
+  [tag : i64]) : tli.TliCompactValue
+  (match tag
+    [0 (tli.TliCompactValue.Var (cursor.read-u32! (&mut rd.cursor)))]
+    [1 (tli.TliCompactValue.GlobalAddr (tli-read-name! rd pool))]
+    [2 (tli.TliCompactValue.Function (tli-read-name! rd pool))]
+    [3 (tli.TliCompactValue.I64 (cursor.read-u64! (&mut rd.cursor)))]
+    [4 (tli.TliCompactValue.F64Bits (cursor.read-u64! (&mut rd.cursor)))]
+    [5 (tli.TliCompactValue.Bool (tli-read-bool! rd))]
+    [6 (tli.TliCompactValue.Char (tli-read-char! rd))]
+    [7 (tli.TliCompactValue.String (tli-read-name! rd pool))]
+    [8 (tli.TliCompactValue.StrDesc (tli-read-name! rd pool))]
+    [9 (tli.TliCompactValue.Bytes (tli-read-blob! rd))]
+    [_ (tli.TliCompactValue.Unit)]))
 
 (define (tli-read-compact-values!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]) : (__tl_dyn-array tli.TliCompactValue)
-  (read-counted!
-    rd
-    tli.TliCompactValue
-    1
-    (tli-read-compact-value! rd pool false)))
+  (read-counted! rd tli.TliCompactValue 1 (tli-read-compact-value! rd pool)))
 
 (define (tli-read-compact-call-args!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
@@ -4128,7 +4134,7 @@
     tli.TliCompactPhiInput
     5
     (let
-      [val : tli.TliCompactValue (tli-read-compact-value! rd pool false)]
+      [val : tli.TliCompactValue (tli-read-compact-value! rd pool)]
       [lbl : i64 (tli-read-u32! rd)]
       (tli.TliCompactPhiInput val lbl))))
 
@@ -4347,7 +4353,7 @@
     [sym : String (tli-read-name! rd pool)]
     [ty : tli.TliType (tli-read-type! rd pool false 1)]
     [flags : i64 (cursor.read-u8! (&mut rd.cursor))]
-    [init : tli.TliCompactValue (tli-read-compact-value! rd pool true)]
+    [init : tli.TliCompactGlobalInit (tli-read-compact-global-init! rd pool)]
     (when
       (not (= flags (bit-and flags tli.tli-compact-global-never-written)))
       (tli-fail!
@@ -4356,10 +4362,16 @@
         "TLI compact global flags contain reserved bits"))
     (when
       (match (& init)
-        [(or (tli.TliCompactValue.I64 _) (tli.TliCompactValue.F64Bits _)
-             (tli.TliCompactValue.Bool _) (tli.TliCompactValue.Char _)
-             (tli.TliCompactValue.String _) (tli.TliCompactValue.Bytes _)
-             (tli.TliCompactValue.Unit) (tli.TliCompactValue.StaticArray _))
+        [(or (StaticArray _)
+             (Const
+               (or
+                 (I64 _)
+                 (F64Bits _)
+                 (Bool _)
+                 (Char _)
+                 (String _)
+                 (Bytes _)
+                 (Unit))))
           false]
         [_ true])
       (tli-fail!

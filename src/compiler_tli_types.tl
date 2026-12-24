@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  21)
+  22)
 (define tli-header-size : i64
   144)
 
@@ -485,7 +485,6 @@
 
 (defenum TliCompactValue
   (Var i64)
-  (Global String)
   (GlobalAddr String)
   (Function String)
   (I64 i64)
@@ -495,7 +494,11 @@
   (String String)
   (StrDesc String)
   (Bytes (__tl_dyn-array u8))
-  (Unit)
+  (Unit))
+
+;; A compact global's initializer: a literal, or a constant array's static data.
+(defenum TliCompactGlobalInit
+  (Const TliCompactValue)
   (StaticArray (__tl_dyn-array u8)))
 
 (defstruct TliCompactCallArgs
@@ -658,7 +661,7 @@
   (symbol String)
   (ty TliType)
   (flags i64)
-  (init TliCompactValue))
+  (init TliCompactGlobalInit))
 
 (define (tli-compact-ir-body-empty) : TliCompactIrBody
   (TliCompactIrBody

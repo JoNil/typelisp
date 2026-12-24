@@ -2159,7 +2159,19 @@
   (tli.TliConst.Bytes
     (byte_buf.to-array (byte_buf.from-bytes (byte_buf.str-as-bytes text)))))
 
-(define (tli-extract-const [value : (& ir.CompilerIrValue)] [ty : ast.AstType])
+(define (tli-extract-const
+  [init : (& ir.CompilerIrGlobalInit)]
+  [ty : ast.AstType])
+  (:cold) : tli.TliConst
+  (match init
+    [(Const value) (tli-extract-value-const (& value) ty)]
+    [(StaticArray bytes)
+      (tli-extract-bytes (& (ir.compiler-ir-payload-text bytes)))]
+    [(Runtime _) (tli.TliConst.None)]))
+
+(define (tli-extract-value-const
+  [value : (& ir.CompilerIrValue)]
+  [ty : ast.AstType])
   (:cold) : tli.TliConst
   (match value
     [(I64 n)
@@ -2186,8 +2198,7 @@
     [(String value)
       (tli.TliConst.String
         (string.copy (& (ir.compiler-ir-payload-text value))))]
-    [(or (Bytes value) (StaticArray value))
-      (tli-extract-bytes (& (ir.compiler-ir-payload-text value)))]
+    [(Bytes value) (tli-extract-bytes (& (ir.compiler-ir-payload-text value)))]
     [_ (tli.TliConst.None)]))
 
 (define (tli-extract-macro-params
@@ -2396,13 +2407,13 @@
             [(Err message) (io.panic message)])])]
     [const : tli.TliConst (tli.TliConst.None)]
     [runtime-init : bool false]
-    (match (lower.lower-global-value
+    (match (lower.lower-global-init
       ctx
       (tli-extract-mode roots.windows)
-      names
-      (tc.tc-context-expr-get ctx expr)
+      (& names)
+      (& (tc.tc-context-expr-get ctx expr))
       (tc.tc-type-without-regions (deref (& ty))))
-      [(Ok value) (set! const (tli-extract-const (& value) (deref (& ty))))]
+      [(Ok init) (set! const (tli-extract-const (& init) (deref (& ty))))]
       [(Err _) (set! runtime-init (= (bit-and flags 1) 0))])
     (when runtime-init (set! out.flags (bit-or out.flags 1)))
     (values.push-ref!
@@ -4384,7 +4395,6 @@
   (:cold) : unit
   (match value
     [(ir.CompilerIrValue.Function name) (tli-partition-note-ref! refs name)]
-    [(ir.CompilerIrValue.Global name) (tli-partition-note-ref! refs name)]
     [(ir.CompilerIrValue.GlobalAddr name) (tli-partition-note-ref! refs name)]
     [_ unit]))
 
@@ -4475,7 +4485,7 @@
               (set! (array-ref gl-kept i) true)
               (set! changed true)
               (match (& value)
-                [(ir.CompilerIrValue.RuntimeGlobal init)
+                [(ir.CompilerIrGlobalInit.Runtime init)
                   (tli-partition-note-ref! (&mut refs) init)
                   (let
                     [wrapper : i64
@@ -4492,7 +4502,9 @@
                           "tli-partition: no startup init for global "
                           (ir.compiler-ir-symbol-text name))))
                     (tli-partition-note-ref! (&mut refs) wrapper))]
-                [_ (tli-partition-collect-value-refs! (&mut refs) (& value))]))]))
+                [(ir.CompilerIrGlobalInit.Const initial)
+                  (tli-partition-collect-value-refs! (&mut refs) (& initial))]
+                [(ir.CompilerIrGlobalInit.StaticArray _) unit]))]))
       (for [i (iterator.range 0 functions.len)]
         (match (& (array-ref functions.slots i))
           [(ir.CompilerIrFunction.Function name _ _ _ _ _ _)
@@ -4565,8 +4577,9 @@
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [gi (iterator.range 0 globals.len)]
       (match (& (array-ref globals.slots gi))
-        [(ir.CompilerIrGlobal.Global _ _ value _)
-          (tli-partition-collect-value-refs! (&mut refs) (& value))]))
+        [(ir.CompilerIrGlobal.Global _ _ (Const value) _)
+          (tli-partition-collect-value-refs! (&mut refs) (& value))]
+        [_ unit]))
     (for [fi (iterator.range 0 functions.len)]
       (match (& (array-ref functions.slots fi))
         [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)

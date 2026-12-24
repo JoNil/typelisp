@@ -343,14 +343,10 @@
   (cond
     [(string.is-string-prefix-at word "%" 0)
       (Var (ir-text-int-of cur (ir-text-after word "%")))]
-    [(string.is-string-prefix-at word "@" 0)
-      (Global (ir-text-symbol (ir-text-after word "@")))]
     [(string.is-string-prefix-at word "&@" 0)
       (GlobalAddr (ir-text-symbol (ir-text-after word "&@")))]
     [(string.is-string-prefix-at word "fn@" 0)
       (Function (ir-text-symbol (ir-text-after word "fn@")))]
-    [(string.is-string-prefix-at word "runtime-init@" 0)
-      (RuntimeGlobal (ir-text-symbol (ir-text-after word "runtime-init@")))]
     [(string.is-string-prefix-at word "float-bits:" 0)
       (F64 (cast (ir-text-int-of cur (ir-text-after word "float-bits:")) : u64))]
     [(string.eq word "true") (Bool true)]
@@ -362,6 +358,13 @@
   (let
     [word : String (ir-text-word! cur ",()[]")]
     (ir-text-value-of cur word)))
+
+(define (ir-text-global-init! [cur : (&mut cur IrTextCursor)]) : ir.CompilerIrGlobalInit
+  (let
+    [word : String (ir-text-word! cur ",()[]")]
+    (if (string.is-string-prefix-at word "runtime-init@" 0)
+      (Runtime (ir-text-symbol (ir-text-after word "runtime-init@")))
+      (Const (ir-text-value-of cur word)))))
 
 (define (ir-text-comma-value! [cur : (&mut cur IrTextCursor)]) : ir.CompilerIrValue
   (ir-text-expect! cur ",")
@@ -1269,11 +1272,11 @@
     [ty : ast.AstType (ir-text-typed! (&mut cur))]
     (ir-text-expect! (&mut cur) "=")
     (let
-      [value : ir.CompilerIrValue (ir-text-value! (&mut cur))]
+      [init : ir.CompilerIrGlobalInit (ir-text-global-init! (&mut cur))]
       (Global
         name
         ty
-        value
+        init
         (if (ir-text-accept! (&mut cur) "inline")
           (let
             [size : i64 (ir-text-int! (&mut cur))]
@@ -1495,12 +1498,12 @@
   %33 = cpuid 7, 0 word 1
   %34 = xgetbv 0
   %35 = syscall(60, %1)
-  %36 = call ir_text_helper(%1, @ir_text_g, &@ir_text_g, fn@ir_text_helper) : i64
+  %36 = call ir_text_helper(%1, &@ir_text_g, fn@ir_text_helper) : i64
   %37 = call* %36() : unit abi (->  unit)
   %38 = call_c* %36(true, false, unit, float-bits:4607182418800017408) : f64
   call_c_store ir_text_helper(%1) -> %3 [i64@0, f64@8]
   call_c_store* %36([sret arg 0] %3, %1) -> %3 [i64@0]
-  store @ir_text_g, runtime-init@ir_text_g : (__tl_dyn-array i64)
+  store @ir_text_g, &@ir_text_g : (__tl_dyn-array i64)
   %39 = phi [%1, entry], [%8, loop] : i64
   %40 = pack [%1, %5] : (Tuple i64 bool)
   %41 = word %40, 1 : (-> i64 (Ptr u8) (MutPtr char))
@@ -1534,6 +1537,7 @@ exit:
     [text : String
       "typelisp-ir v1
 global @ir_text_g : i64 = 7
+global @ir_text_late : i64 = runtime-init@ir_text_h
 
 function @ir_text_f(a=%0:i64, b=%1:(& ir_text_a (Slice i64))) -> i64 vars 3 {
 entry:

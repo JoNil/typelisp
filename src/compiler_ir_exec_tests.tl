@@ -572,7 +572,8 @@
        jump head
      head:
        %1 = phi [0, entry], [%2, next] : i64
-       %3 = lt %1, @len : i64
+       %6 = load &@len : i64
+       %3 = lt %1, %6 : i64
        branch %3, body, done
      body:
        %4 = eq %1, %0 : i64
@@ -588,7 +589,7 @@
      }"
     "function @f(n=%0:i64) -> i64 vars 20 {
      entry:
-       %5 = mov @len : i64
+       %5 = load &@len : i64
        jump head
      head:
        %1 = phi [0, entry], [%2, next] : i64
@@ -612,7 +613,8 @@
      global @fixed : i64 = 9
      function @f() -> i64 vars 20 {
      entry:
-       return @fixed
+       %7 = load &@fixed : i64
+       return %7
      }"
     "function @f() -> i64 vars 20 {
      entry:
@@ -630,7 +632,8 @@
      }
      function @f() -> i64 vars 20 {
      entry:
-       return @len
+       %8 = load &@len : i64
+       return %8
      }"
     "function @f() -> i64 vars 20 {
      entry:
@@ -643,7 +646,8 @@
      function @f() -> i64 vars 20 {
      entry:
        store @len, 1 : i64
-       %0 = add @len, 1 : i64
+       %9 = load &@len : i64
+       %0 = add %9, 1 : i64
        return %0
      }"
     "function @f() -> i64 vars 20 {
@@ -705,13 +709,14 @@
     (with-callees
       "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = mov @len : i64
+       %2 = load &@len : i64
        %3 = call shrink() : unit
-       return @len
+       %6 = load &@len : i64
+       return %6
      }")
     "function @f(a=%0:i64, b=%1:i64) -> i64 vars 20 {
      entry:
-       %2 = mov @len : i64
+       %2 = load &@len : i64
        %3 = call shrink() : unit
        return %2
      }")
@@ -1161,7 +1166,7 @@
     (with-arrays
       "function @f() -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check 3, %2 message \"x\"
        return 1
@@ -1176,13 +1181,13 @@
     (with-arrays
       "function @reset(n=%0:i64) -> unit vars 4 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        store_ptr %1, %0 : i64
        return
      }
      function @f() -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check 3, %2 message \"x\"
        return 1
@@ -1196,7 +1201,7 @@
     (with-arrays
       "function @far(a=%0:i64) -> unit vars 4 {
      entry:
-       %1 = gep @ga, 1152921504606846976 : i64
+       %1 = gep &@ga, 1152921504606846976 : i64
        %2 = gep %1, 1152921504606846976 : i64
        store_ptr %2, %0 : i64
        return
@@ -1217,30 +1222,30 @@
     (with-arrays
       "function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 8 {
      entry:
-       store_ptr @ga, %2 : u64
-       %3 = gep @ga, 8 : u8
+       store_ptr &@ga, %2 : u64
+       %3 = gep &@ga, 8 : u8
        store_ptr %3, %0 : i64
-       store_ptr @gb, %2 : u64
-       %4 = gep @gb, 8 : u8
+       store_ptr &@gb, %2 : u64
+       %4 = gep &@gb, 8 : u8
        store_ptr %4, %0 : i64
        return
      }
      function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gb, 8 : u8
+       %3 = gep &@gb, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
      }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gb, 8 : u8
+       %3 = gep &@gb, 8 : u8
        %4 = load %3 : i64
        return 1
      }")
@@ -1248,32 +1253,32 @@
     "reset together, but to two lengths"
     "trap bounds|return 1"
     (with-arrays
-      "function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 8 {
+      "function @reset(n=%0:i64, m=%1:i64, p=%2:u64) -> unit vars 9 {
      entry:
-       store_ptr @ga, %2 : u64
-       %3 = gep @ga, 8 : u8
+       store_ptr &@ga, %2 : u64
+       %3 = gep &@ga, 8 : u8
        store_ptr %3, %0 : i64
-       store_ptr @gb, %2 : u64
-       %4 = gep @gb, 8 : u8
+       store_ptr &@gb, %2 : u64
+       %4 = gep &@gb, 8 : u8
        store_ptr %4, %1 : i64
        return
      }
      function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gb, 8 : u8
+       %3 = gep &@gb, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
      }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gb, 8 : u8
+       %3 = gep &@gb, 8 : u8
        %4 = load %3 : i64
        return 1
      }"))
@@ -1297,25 +1302,25 @@
        %2 = alloc (__tl_dyn-array i64)
        %3 = addr_of %2 storage 2
        %4 = call make([sret arg 0] %3, %0) : u64
-       copy_bytes @ga, %3, 16
-       store_ptr @gb, %1 : u64
-       %5 = gep @gb, 8 : u8
+       copy_bytes &@ga, %3, 16
+       store_ptr &@gb, %1 : u64
+       %5 = gep &@gb, 8 : u8
        store_ptr %5, %0 : i64
        return
      }
      function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gb, 8 : u8
+       %3 = gep &@gb, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
      }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
        return 1
@@ -1339,25 +1344,25 @@
        %2 = alloc (__tl_dyn-array i64)
        %3 = addr_of %2 storage 2
        %4 = call make([sret arg 0] %3, %0) : u64
-       copy_bytes @ga, %3, 16
-       store_ptr @gb, %1 : u64
-       %5 = gep @gb, 8 : u8
+       copy_bytes &@ga, %3, 16
+       store_ptr &@gb, %1 : u64
+       %5 = gep &@gb, 8 : u8
        store_ptr %5, %0 : i64
        return
      }
      function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
-       %3 = gep @gb, 8 : u8
+       %3 = gep &@gb, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
      }")
     "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
        return 1
@@ -1398,7 +1403,7 @@
        "
         call
         "
-       %1 = gep @gv, 16 : u8
+       %1 = gep &@gv, 16 : u8
        %2 = load %1 : i64
        bounds_check %0, %2 message \"a\"
        ")]
@@ -1411,13 +1416,13 @@
         "global @gv : Pair = runtime-init@initv inline 24 8
      function @reset(n=%0:i64) -> unit vars 8 {
      entry:
-       %1 = gep @gv, 16 : u8
+       %1 = gep &@gv, 16 : u8
        store_ptr %1, %0 : i64
        return
      }
      "
         (& head)
-        "%3 = gep @gv, 8 : u8
+        "%3 = gep &@gv, 8 : u8
        %4 = load %3 : i64
        bounds_check %0, %4 message \"b\"
        return 1
@@ -1434,7 +1439,8 @@
     (with-callees
       "function @f() -> bool vars 20 {
      entry:
-       %1 = lt @len, 0 : i64
+       %5 = load &@len : i64
+       %1 = lt %5, 0 : i64
        return %1
      }")
     "function @f() -> bool vars 20 {
@@ -1450,7 +1456,8 @@
       "function @f() -> bool vars 20 {
      entry:
        %0 = call shrink() : unit
-       %1 = lt @len, 0 : i64
+       %6 = load &@len : i64
+       %1 = lt %6, 0 : i64
        return %1
      }")
     "function @f() -> bool vars 20 {
@@ -1467,7 +1474,8 @@
         (with-callees
           "function @f(i=%0:i64) -> i64 vars 20 {
      entry:
-       bounds_check %0, @len message \"m\"
+       %10 = load &@len : i64
+       bounds_check %0, %10 message \"m\"
        return 1
      }")
         "function @f(i=%0:i64) -> i64 vars 20 {
@@ -1485,14 +1493,14 @@
     (with-arrays
       "function @reset(n=%0:i64) -> unit vars 4 {
      entry:
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        store_ptr %1, %0 : i64
        return
      }
      function @f(n=%0:i64) -> i64 vars 20 {
      entry:
        %3 = call reset(%0) : unit
-       %1 = gep @ga, 8 : u8
+       %1 = gep &@ga, 8 : u8
        %2 = load %1 : i64
        bounds_check 3, %2 message \"x\"
        return 1
@@ -1511,7 +1519,7 @@
      entry:
        %1 = gep %0, 8 : u8
        %2 = load %1 : i64
-       %3 = gep @ga, 8 : u8
+       %3 = gep &@ga, 8 : u8
        %4 = load %3 : i64
        %5 = sub %2, %4 : i64
        return %5
@@ -2093,7 +2101,7 @@
      }
      function @g() -> unit vars 2 {
      entry:
-       %0 = mov @w : i64
+       %0 = load &@w : i64
        %1 = call out(1) : unit
        return
      }")]
@@ -2498,13 +2506,14 @@
      }
      function @f(g=%0:(-> unit)) -> i64 vars 20 {
      entry:
-       %1 = mov @len : i64
+       %1 = load &@len : i64
        %2 = call* %0() : unit abi (-> unit)
-       return @len
+       %8 = load &@len : i64
+       return %8
      }"
     "function @f(g=%0:(-> unit)) -> i64 vars 20 {
      entry:
-       %1 = mov @len : i64
+       %1 = load &@len : i64
        %2 = call* %0() : unit abi (-> unit)
        return %1
      }")
@@ -2513,13 +2522,14 @@
     "global @len : i64 = 4
      function @f(g=%0:(-> unit)) -> i64 vars 20 {
      entry:
-       %1 = mov @len : i64
+       %1 = load &@len : i64
        %2 = call* %0() : unit abi (-> unit)
-       return @len
+       %9 = load &@len : i64
+       return %9
      }"
     "function @f(g=%0:(-> unit)) -> i64 vars 20 {
      entry:
-       %1 = mov @len : i64
+       %1 = load &@len : i64
        %2 = call* %0() : unit abi (-> unit)
        return %1
      }"))
@@ -2642,9 +2652,10 @@
        store_ptr %5, %4 : u8
        return
      }
-     function @flagged(p=%0:(MutPtr bool)) -> unit vars 2 {
+     function @flagged(p=%0:(MutPtr bool)) -> unit vars 7 {
      entry:
-       store_ptr %0, @flag : bool
+       %6 = load &@flag : bool
+       store_ptr %0, %6 : bool
        return
      }
      function @byte(p=%0:(MutPtr u8), n=%1:u8) -> unit vars 2 {
@@ -3009,7 +3020,7 @@
      }
      function @g() -> i64 vars 1 {
      entry:
-       %0 = mov @w : i64
+       %0 = load &@w : i64
        return 1
      }
      function @h() -> unit vars 1 {

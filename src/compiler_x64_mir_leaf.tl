@@ -798,16 +798,14 @@
 (define (val-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
   (match v
     [(Var id) (var-ok? id vars)]
-    [(or (I64 _) (F64 _) (Bool _) (Char _) (Unit) (GlobalAddr _) (Global _)
-         (StrDesc _) (String _) (Bytes _) (Function _))
-      true]
-    [_ false]))
+    [(or (I64 _) (F64 _) (Bool _) (Char _) (Unit) (GlobalAddr _) (StrDesc _)
+         (String _) (Bytes _) (Function _))
+      true]))
 
 (define (ptr-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
   (match v
     [(Var id) (var-ok? id vars)]
-    [(or (GlobalAddr _) (Global _) (StrDesc _) (String _) (Bytes _) (Function _)
-         (I64 _))
+    [(or (GlobalAddr _) (StrDesc _) (String _) (Bytes _) (Function _) (I64 _))
       true]
     [_ false]))
 
@@ -885,7 +883,6 @@
     [(Bool b) (ir.CompilerIrValue.Bool b)]
     [(Char c) (ir.CompilerIrValue.Char c)]
     [(GlobalAddr g) (ir.CompilerIrValue.GlobalAddr g)]
-    [(Global g) (ir.CompilerIrValue.Global g)]
     [(Unit) (ir.CompilerIrValue.Unit)]
     [_ (deref v)]))
 
@@ -1092,8 +1089,6 @@
       (set! (array-ref pos (+ (* idx 2) 1)) c1))))
 
 (define (arg-val-ty
-  [bases : i64]
-  [pi : bs.CompilerBackendProgramIndex]
   [tys : (& (__tl_dyn-array i64))]
   [v : (& ir.CompilerIrValue)]) : i64
   (match v
@@ -1102,15 +1097,6 @@
         (array-ref tys id)
         24)]
     [(F64 _) ty-f64]
-    [(Global g)
-      (match (ir.compiler-ir-representation-index-global-type
-        (& (bs.compiler-backend-program-index-representations pi))
-        g)
-        [(Some gty)
-          (let
-            [tt : i64 (ty-of bases pi (& gty) false)]
-            (pick (!= tt 0) tt 24))]
-        [(No) 24])]
     [_ 24]))
 
 ;; The size of the struct that C argument `i` passes by value in memory, or 0.
@@ -1195,7 +1181,7 @@
               false)
             (let
               [av : ir.CompilerIrValue (call-arg-at args i)]
-              (arg-val-ty bases pi tys (& av))))]
+              (arg-val-ty tys (& av))))]
         [msz : i64
           (if (> c-mem 0)
             c-mem
@@ -1231,36 +1217,8 @@
       0
       pos)))
 
-(define (c-global-arg-ok?
-  [bases : i64]
-  [st : bs.CompilerBackendState]
-  [pi : bs.CompilerBackendProgramIndex]
-  [g : i64]) : bool
-  (if (bs.compiler-backend-inline-aggregate-global? st g)
-    true
-    (match (ir.compiler-ir-representation-index-global-type
-      (& (bs.compiler-backend-program-index-representations pi))
-      g)
-      [(Some gty)
-        (let
-          [gt : i64 (ty-of bases pi (& gty) false)]
-          (and (!= gt 0) (not (grp? gt))))]
-      [(No) false])))
-
-(define (c-arg-ok?
-  [bases : i64]
-  [st : bs.CompilerBackendState]
-  [pi : bs.CompilerBackendProgramIndex]
-  [v : (& ir.CompilerIrValue)]
-  [vars : i64]) : bool
-  ;; A global of a register group has no single word to pass.
-  (match v
-    [(Global g) (c-global-arg-ok? bases st pi g)]
-    [_ (val-ok? v vars)]))
-
 (define (indirect-call-ok?
   [bases : i64]
-  [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [callee : (& ir.CompilerIrValue)]
@@ -1279,13 +1237,7 @@
       (all? [i (it.range 0 ac)]
         (let
           [av : ir.CompilerIrValue (call-arg-at args i)]
-          (and
-            (val-ok? (& av) vars)
-            (or
-              (> ptypes.len 0)
-              (match (& av)
-                [(Global g) (c-global-arg-ok? bases st pi g)]
-                [_ true])))))
+          (val-ok? (& av) vars)))
       (all? [i (it.range 0 ptypes.len)]
         (let
           [pt : ast.AstType
@@ -1339,9 +1291,6 @@
   (bit-and (+ (* st 8) 15) (bit-not 15)))
 
 (define (c-indirect-ok?
-  [bases : i64]
-  [st : bs.CompilerBackendState]
-  [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [callee : (& ir.CompilerIrValue)]
   [args : (& ir.CompilerIrCallArgs)]) : bool
@@ -1350,7 +1299,7 @@
     (all? [i (it.range 0 (ir.compiler-ir-call-args-count args))]
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
-        (c-arg-ok? bases st pi (& av) vars)))))
+        (val-ok? (& av) vars)))))
 
 ;; The byte size legacy's fast-alloc path serves for this call (the bump
 ;; stub, or its inline form in a loop block), or 0 for an ordinary call.
@@ -1384,7 +1333,6 @@
 
 (define (call-ok?
   [bases : i64]
-  [st : bs.CompilerBackendState]
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
@@ -1419,19 +1367,11 @@
         (and (not tail?) (!= name cbi.compiler-builtin-id-tl-alloc-global))))
     (let
       [ptypes : ast.AstTypeList (direct-call-ptypes pi name ac)]
-      (if (> ptypes.len 0)
-        (for [i (it.range 0 ptypes.len)]
-          (let
-            [pt : ast.AstType
-              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
-            (unless (arg-ty-ok? bases pi (& pt)) (return false))))
-        (for [i (it.range 0 ac)]
-          (let
-            [av : ir.CompilerIrValue (call-arg-at args i)]
-            (match (& av)
-              [(Global g)
-                (unless (c-global-arg-ok? bases st pi g) (return false))]
-              [_ unit]))))
+      (for [i (it.range 0 ptypes.len)]
+        (let
+          [pt : ast.AstType
+            (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
+          (unless (arg-ty-ok? bases pi (& pt)) (return false))))
       true)))
 
 (define (c-result-slots-ok?
@@ -1496,14 +1436,13 @@
     [(Call d name args ty)
       (and
         (var-ok? d vars)
-        (call-ok? bases st plan pi vars name args (& (ir-ty ty)) false))]
-    [(TailCall name args ty) (call-ok? bases st plan pi vars name args ty true)]
+        (call-ok? bases plan pi vars name args (& (ir-ty ty)) false))]
+    [(TailCall name args ty) (call-ok? bases plan pi vars name args ty true)]
     [(CallIndirect p)
       (and
         (var-ok? p.dst vars)
         (indirect-call-ok?
           bases
-          st
           pi
           vars
           (& p.callee)
@@ -1514,7 +1453,7 @@
       (let
         [s : ast.AstType (ir-ty sig)]
         [rt : ast.AstType (ir.compiler-ir-signature-result s)]
-        (indirect-call-ok? bases st pi vars func args (& rt) (& s)))]
+        (indirect-call-ok? bases pi vars func args (& rt) (& s)))]
     [(SpmdCall p)
       (let
         [args : ir.CompilerIrCallArgs
@@ -1555,13 +1494,12 @@
           (var-ok? p.dst vars)
           (!= rt 0)
           (not (grp? rt))
-          (c-indirect-ok? bases st pi vars (& p.callee) (& p.args))))]
+          (c-indirect-ok? vars (& p.callee) (& p.args))))]
     [(CallCAbiStoreResult p)
       (and
         (val-ok? (& p.base) vars)
         (call-ok?
           bases
-          st
           plan
           pi
           vars
@@ -1573,7 +1511,7 @@
     [(CallIndirectCAbiStoreResult p)
       (and
         (val-ok? (& p.base) vars)
-        (c-indirect-ok? bases st pi vars (& p.callee) (& p.args))
+        (c-indirect-ok? vars (& p.callee) (& p.args))
         (c-result-slots-ok? bases pi (& p.slots)))]
     [(Syscall d args)
       (let
@@ -1660,7 +1598,6 @@
           (match off
             [(Var oid)
               (and (var-ok? oid vars) (or (= esz 0) (gep-stride-ok? esz)))]
-            [(Global _) (or (= esz 0) (gep-stride-ok? esz))]
             [(I64 _) true]
             [_ false])))]
     [(Cast d s fty tty)
@@ -1751,14 +1688,7 @@
           [(And) true]
           [_ false]))]
     [(TailMask d idx end _)
-      (and
-        (var-ok? d vars)
-        (gp-arg-ok? idx vars)
-        (or
-          (gp-arg-ok? end vars)
-          (match end
-            [(Global _) true]
-            [_ false])))]
+      (and (var-ok? d vars) (gp-arg-ok? idx vars) (gp-arg-ok? end vars))]
     [(PredicatedLoad p)
       (and
         (var-ok? p.dst vars)
@@ -2229,7 +2159,7 @@
     (return true))
   (for [i (it.range 0 globals.len)]
     (match (ir.compiler-ir-global-seq-borrow globals i)
-      [(Global _ _ (RuntimeGlobal _) _) (return true)]
+      [(Global _ _ (Runtime _) _) (return true)]
       [_ unit]))
   false)
 
@@ -2252,7 +2182,7 @@
   [sel : i64]) : unit
   (for [i (it.range 0 globals.len)]
     (match (ir.compiler-ir-global-seq-borrow globals i)
-      [(Global gname ty (RuntimeGlobal init) storage)
+      [(Global gname ty (Runtime init) storage)
         (when
           (main-global-init-selected? st gname sel)
           (let
@@ -3799,7 +3729,7 @@
                       (and
                         (ir.compiler-ir-binop-shift? op)
                         (match r
-                          [(or (Var _) (Global _)) true]
+                          [(Var _) true]
                           [_
                             (const-shift-traps?
                               bases
@@ -4738,16 +4668,9 @@
     (bo.compiler-backend-index-extern-references? pi g)))
 
 ;; The global whose address `v` is, or -1.
-(define (addr-global
-  [pi : bs.CompilerBackendProgramIndex]
-  [v : (& ir.CompilerIrValue)]) : i64
+(define (addr-global [v : (& ir.CompilerIrValue)]) : i64
   (match v
     [(GlobalAddr g) g]
-    [(Global g)
-      (pick
-        (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
-        g
-        -1)]
     [_ -1]))
 
 ;; The storage `v` names, as a memory operand. An import may be an absolute
@@ -4765,7 +4688,7 @@
           (sym-addr! b (& lbl))))]
     [_
       (let
-        [g : i64 (addr-global pi v)]
+        [g : i64 (addr-global v)]
         (when (or (< g 0) (extern-got-global? pi g)) (return (no-addr)))
         (sym-addr-ext!
           b
@@ -4812,35 +4735,36 @@
       g
       (var-addr ctx p))))
 
-;; The spill slot or scalar global that holds `v`, as a memory operand.
+;; The word cell of global `g`, as a memory operand.
+(define (cell-mem!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [g : i64]) : MirAddr
+  (if (or
+    (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+    (extern-got-global? pi g))
+    (no-addr)
+    (sym-addr-ext!
+      b
+      (& (bo.compiler-backend-global-symbol-index pi g))
+      (bo.compiler-backend-index-extern-references? pi g))))
+
+;; The spill slot that holds `v`, or the cell it reads, as a memory operand.
 (define (value-mem!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
   [v : (& ir.CompilerIrValue)]) : MirAddr
-  (let
-    [g : i64
-      (match v
-        [(Global g) g]
-        [(Var id)
-          (let
-            [r : i64 (array-ref ctx.regs id)]
-            (when
-              (= r reg-spill)
-              (return
-                (MirAddr true false r-rsp no-reg 0 (array-ref ctx.slots id))))
-            (if (= r reg-remat-load)
-              (array-ref ctx.remat-loads id)
-              (return (no-addr))))]
-        [_ (return (no-addr))])]
-    (if (or
-      (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
-      (extern-got-global? pi g))
-      (no-addr)
-      (sym-addr-ext!
-        b
-        (& (bo.compiler-backend-global-symbol-index pi g))
-        (bo.compiler-backend-index-extern-references? pi g)))))
+  (match v
+    [(Var id)
+      (let
+        [r : i64 (array-ref ctx.regs id)]
+        (cond
+          [(= r reg-spill)
+            (MirAddr true false r-rsp no-reg 0 (array-ref ctx.slots id))]
+          [(= r reg-remat-load) (cell-mem! b pi (array-ref ctx.remat-loads id))]
+          [else (no-addr)]))]
+    [_ (no-addr)]))
 
 (define (load-f!
   [b : (&mut mo.MirFnBuilder)]
@@ -4896,18 +4820,6 @@
             0
             0
             (mo.mir-fn-builder-intern-sym! b (& sym)))
-          true)]
-      [(Global g)
-        (let
-          [sym : String (bo.compiler-backend-global-symbol-index pi g)]
-          [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
-          (cond
-            [(bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
-              (mov! b mo.mir-op-lea-sym (global-addr-w pi g) d 0 0 sid)]
-            [(extern-got-global? pi g)
-              (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
-              (mem! b mo.mir-op-load (ty-w t) d d no-reg 0 (ty-s t) 0)]
-            [else (mov! b mo.mir-op-load-sym (ty-w t) d 0 (ty-s t) sid)])
           true)]
       [(or (StrDesc _) (String _) (Bytes _) (Function _))
         (let
@@ -4972,13 +4884,6 @@
           [(= sr reg-remat)
             (fp-mem-operand! b ctx pi (& (array-ref ctx.remats sid)) w)]
           [else (no-addr)]))]
-    [(Global g)
-      (if (extern-got-global? pi g)
-        (no-addr)
-        (sym-addr-ext!
-          b
-          (& (bo.compiler-backend-global-symbol-index pi g))
-          (bo.compiler-backend-index-extern-references? pi g)))]
     [(F64 bits) (sym-addr! b (& (float-label-for-w w bits)))]
     [_ (no-addr)]))
 
@@ -4988,14 +4893,13 @@
     [(and (>= ctx.s2 0) (!= ctx.s2 a) (!= ctx.s2 b)) ctx.s2]
     [else -1]))
 
-(define (load-fp-scr!
+(define (load-fp!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
   [rv : (& ir.CompilerIrValue)]
   [t : i64]
-  [dx : i64]
-  [gscr : i64]) : bool
+  [dx : i64]) : bool
   (let
     [w : i64 (ty-w t)]
     (match rv
@@ -5013,37 +4917,17 @@
               (fp-load-rsp! b w dx (array-ref ctx.slots sid))
               true]
             [(= sr reg-remat)
-              (load-fp-scr! b ctx pi (& (array-ref ctx.remats sid)) t dx gscr)]
+              (load-fp! b ctx pi (& (array-ref ctx.remats sid)) t dx)]
             [(= sr reg-remat-load)
+              ;; A float's cell is one of the program's own
+              ;; (compiler-reg-cell-load-folds?), so it is never in the GOT.
               (let
-                [g : i64 (array-ref ctx.remat-loads sid)]
-                (load-fp-scr!
-                  b
-                  ctx
-                  pi
-                  (& (ir.CompilerIrValue.Global g))
-                  t
-                  dx
-                  gscr))]
+                [cell : MirAddr
+                  (cell-mem! b pi (array-ref ctx.remat-loads sid))]
+                (unless cell.ok (return false))
+                (fp-load-addr! b w dx cell)
+                true)]
             [else false]))]
-      [(Global g)
-        (if (extern-got-global? pi g)
-          (begin
-            (when (< gscr 0) (return false))
-            (let
-              [sym : String (bo.compiler-backend-global-symbol-index pi g)]
-              [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
-              (mov! b mo.mir-op-lea-sym 8 gscr 0 0 sid)
-              (fp-ins! b w mo.mir-fp-load dx gscr no-reg 0 0 0)
-              true))
-          (let
-            [a : MirAddr
-              (sym-addr-ext!
-                b
-                (& (bo.compiler-backend-global-symbol-index pi g))
-                (bo.compiler-backend-index-extern-references? pi g))]
-            (fp-load-addr! b w dx a)
-            true))]
       [(F64 bits)
         (if (= bits (cast 0 : u64))
           (mov! b mo.mir-op-xorps-zero 16 dx 0 0 0)
@@ -5060,15 +4944,6 @@
             (fp-load-addr! b w dx a)))
         true]
       [_ false])))
-
-(define (load-fp!
-  [b : (&mut mo.MirFnBuilder)]
-  [ctx : (& LeafCtx)]
-  [pi : bs.CompilerBackendProgramIndex]
-  [rv : (& ir.CompilerIrValue)]
-  [t : i64]
-  [dx : i64]) : bool
-  (load-fp-scr! b ctx pi rv t dx ctx.s1))
 
 (define (store-fp-var!
   [b : (&mut mo.MirFnBuilder)]
@@ -5442,14 +5317,14 @@
   [val : ir.CompilerIrValue]
   [scr : i64]
   [xscr : i64]) : bool
-  (when (= dk 2) (return (load-fp-scr! b ctx pi (& val) t dv scr)))
+  (when (= dk 2) (return (load-fp! b ctx pi (& val) t dv)))
   (when
     (and (= dk 0) (ty-f? t))
     (let
       [w : i64 (ty-w t)]
       (when
         (>= xscr 0)
-        (unless (load-fp-scr! b ctx pi (& val) t xscr scr) (return false))
+        (unless (load-fp! b ctx pi (& val) t xscr) (return false))
         (fp-x2g! b w dv xscr)
         (return true))
       (match (& val)
@@ -5477,7 +5352,7 @@
         [_ unit])
       (when
         (>= xscr 0)
-        (unless (load-fp-scr! b ctx pi (& val) t xscr scr) (return false))
+        (unless (load-fp! b ctx pi (& val) t xscr) (return false))
         (fp-store-rsp! b w xscr dv)
         (return true))
       ;; No free XMM scratch: copy bits through GP scratch.
@@ -7218,24 +7093,12 @@
     (let
       [lt : i64
         (match lhs
-          [(Global g)
-            (match (ir.compiler-ir-representation-index-global-type
-              (& (bs.compiler-backend-program-index-representations pi))
-              g)
-              [(Some gty) (ty-of ctx.bases pi (& gty) false)]
-              [(No) 0])]
           [(F64 _) ty-f64]
           [(Bool _) 65]
           [(Char _) 33]
           [_ 24])]
       [rt : i64
         (match rhs
-          [(Global g)
-            (match (ir.compiler-ir-representation-index-global-type
-              (& (bs.compiler-backend-program-index-representations pi))
-              g)
-              [(Some gty) (ty-of ctx.bases pi (& gty) false)]
-              [(No) 0])]
           [(F64 _) ty-f64]
           [(Bool _) 65]
           [(Char _) 33]
@@ -7248,14 +7111,13 @@
         [else 24]))))
 
 ;; Emit `ucomiss/ucomisd rhs, lhs` for scalar float comparison.
-(define (emit-fp-cmp-flags-scr!
+(define (emit-fp-cmp-flags!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
   [lhs : (& c ir.CompilerIrValue)]
   [rhs : (& c ir.CompilerIrValue)]
-  [ft : i64]
-  [gscr : i64]) : bool
+  [ft : i64]) : bool
   (let
     [w : i64 (ty-w ft)]
     [lx : i64
@@ -7269,7 +7131,7 @@
         [_ -1])]
     (when
       (< lx 0)
-      (unless (load-fp-scr! b ctx pi lhs ft 0 gscr) (return false))
+      (unless (load-fp! b ctx pi lhs ft 0) (return false))
       (set! lx 0))
     (let
       [rx : i64
@@ -7290,18 +7152,9 @@
         (return true)))
     (let
       [sx : i64 (pick (= lx 0) 1 0)]
-      (unless (load-fp-scr! b ctx pi rhs ft sx gscr) (return false))
+      (unless (load-fp! b ctx pi rhs ft sx) (return false))
       (fp-ins! b w mo.mir-fp-cmp lx sx 0 0 0 0)
       true)))
-
-(define (emit-fp-cmp-flags!
-  [b : (&mut mo.MirFnBuilder)]
-  [ctx : (& c LeafCtx)]
-  [pi : bs.CompilerBackendProgramIndex]
-  [lhs : (& c ir.CompilerIrValue)]
-  [rhs : (& c ir.CompilerIrValue)]
-  [ft : i64]) : bool
-  (emit-fp-cmp-flags-scr! b ctx pi lhs rhs ft ctx.s1))
 
 ;; Fused float compare + branch (handles NaN parity cleanly without `setcc`).
 (define (emit-fp-cmp-branch!
@@ -7463,11 +7316,8 @@
             [(Ne) true]
             [_ false])]
         [skip : i64 (mo.mir-fn-builder-new-label! b)]
-        [gscr : i64 (free-gp-scr ctx dr -1)]
         (mov! b mo.mir-op-mov-ri 4 dr 0 0 (pick ne? 1 0))
-        (unless
-          (emit-fp-cmp-flags-scr! b ctx pi lhs rhs ft gscr)
-          (return false))
+        (unless (emit-fp-cmp-flags! b ctx pi lhs rhs ft) (return false))
         (br! b mo.mir-op-jcc-local 10 skip)
         (alu! b mo.mir-op-setcc 1 (pick ne? 5 4) dr 0 0)
         (br! b mo.mir-op-local 0 skip)
@@ -7678,10 +7528,6 @@
     [(F64 a)
       (match y
         [(F64 b) (= a b)]
-        [_ false])]
-    [(Global a)
-      (match y
-        [(Global b) (= a b)]
         [_ false])]
     [_ false]))
 
@@ -8195,31 +8041,6 @@
                       sid)
                     (return true)))))]
           [(None)
-            (when
-              (or (not mul?) (>= w 2))
-              (match rhs
-                [(Global g)
-                  (when
-                    (and
-                      (not
-                        (bs.compiler-backend-inline-aggregate-global?
-                          pi.backend-state
-                          g))
-                      (not (extern-got-global? pi g)))
-                    (unless (load! b ctx pi lhs t dr) (return false))
-                    (let
-                      [sym : String
-                        (bo.compiler-backend-global-symbol-index pi g)]
-                      (alu!
-                        b
-                        (pick mul? mo.mir-op-imul-rm-sym mo.mir-op-alu-rm-sym)
-                        w
-                        ak
-                        dr
-                        0
-                        (mo.mir-fn-builder-intern-sym! b (& sym)))
-                      (return true)))]
-                [_ unit]))
             (unless mul? (unless (load! b ctx pi lhs t dr) (return false)))])
         (when (and mul? (not (load! b ctx pi lhs t dr))) (return false))
         (when (or (< scr 0) (not (load! b ctx pi rhs t scr))) (return false))
@@ -8328,7 +8149,7 @@
                 (or (!= c 0) (= w 4))
                 (alu! b mo.mir-op-shift-imm w kind tr 0 c))
               tr)))]
-      [(or (Var _) (Global _)) unit]
+      [(Var _) unit]
       [_ (return -1)])
     ;; A count in %rcx: a var, or the constant that a trap reports.
     (let
@@ -8679,7 +8500,7 @@
             (when (!= brg dr) (rr! b dr brg))
             (mem! b mo.mir-op-lea-idx 8 dr brg mo.mir-no-reg 0 0 disp))
           true)]
-      [(or (Var _) (Global _))
+      [(Var _)
         (let
           [sh : i64 (scale-shift esz)]
           [oreg : i64
@@ -8841,7 +8662,7 @@
   [rb : (& c ir.CompilerIrValue)]
   [ro : (& c ir.CompilerIrValue)]) : i64
   (let
-    [g : i64 (addr-global pi (resolve-val ctx rb))]
+    [g : i64 (addr-global (resolve-val ctx rb))]
     [indexed? : bool
       (match (resolve-val ctx ro)
         [(Var _) true]
@@ -9011,7 +8832,7 @@
         [_ unit])
       (let
         [xscr : i64 (pick (= (bit-and ctx.used-xmm 2) 0) 1 0)]
-        (unless (load-fp-scr! b ctx pi val t xscr vscr) (return false))
+        (unless (load-fp! b ctx pi val t xscr) (return false))
         (fp-store-addr! b w addr xscr)
         (return true)))
     (when
@@ -9075,7 +8896,7 @@
                                   raw)
                                 (continue))
                               (unless
-                                (load-fp-scr! b ctx pi (& wv) ty-f64 0 vscr)
+                                (load-fp! b ctx pi (& wv) ty-f64 0)
                                 (return false))
                               (fp-store-addr!
                                 b
@@ -9252,7 +9073,8 @@
 ;; may be either operand of a commutative op. `x` may be `load b` between
 ;; them, read first into its own register: nothing stores in between, so it
 ;; reads what it would after `t`, and no register of `a` changes. Each load
-;; and the store may take its address from a fused Gep just before it.
+;; and the store may take its address from a fused Gep just before it. A cell
+;; `store @g, u` also takes a `u` used again, which is then loaded back.
 (define (try-rmw!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -9293,7 +9115,6 @@
             (or
               (< ak 0)
               (> ak mo.mir-alu-xor)
-              (!= (array-ref ctx.uses bdst) 1)
               (not (or l? (and (!= ak mo.mir-alu-sub) (var-is? rhs ldst)))))
             (return -1))
           (when
@@ -9323,10 +9144,36 @@
             (set! k (pick sa.ok (+ g 1) g))
             (when (>= k instrs.len) (return -1))
             (match (& (array-ref instrs.slots k))
+              [(Store sg sv sty)
+                (let
+                  [dr : i64 (array-ref ctx.regs bdst)]
+                  [again? : bool (> (array-ref ctx.uses bdst) 1)]
+                  (when
+                    (or
+                      sa.ok
+                      (match (& (array-ref instrs.slots load-ii))
+                        [(Load _ p _) (!= (addr-global (resolve-val ctx p)) sg)]
+                        [_ true])
+                      (!= (ty-w (cty ctx pi sty)) w)
+                      (not (var-is? sv bdst))
+                      (and again? (< dr 0) (or (!= dr reg-spill) (< ctx.s1 0))))
+                    (return -1))
+                  (when (>= xr 0) (load-addr! b lt xr xa))
+                  (unless (emit-rmw! b ctx w ak addr (& x)) (return -1))
+                  (when
+                    again?
+                    (let
+                      [treg : i64 (pick (>= dr 0) dr ctx.s1)]
+                      (load-addr! b lt treg addr)
+                      (let
+                        [_ok : bool (store-var! b ctx bdst treg)]
+                        unit)))
+                  (+ k 1))]
               [(or (StorePtr sp sv sty) (StoreOwned sp sv sty))
                 (unless sa.ok (set! sa (var-addr ctx sp)))
                 (when
                   (or
+                    (!= (array-ref ctx.uses bdst) 1)
                     (not sa.ok)
                     (!= sa.base addr.base)
                     (!= sa.idx addr.idx)
@@ -9362,7 +9209,6 @@
 ;; The global whose cell `v` reads, or -1.
 (define (cell-of [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
   (match v
-    [(Global g) g]
     [(Var id)
       (pick
         (= (array-ref ctx.regs id) reg-remat-load)
@@ -11012,7 +10858,7 @@
                       [(Char) (pick c-abi? 17 33)]
                       [_ (ty-of ctx.bases pi (& pt) false)])]
                   (pick (!= tt 0) tt 24))]
-              [c-abi? (c-arg-ty ctx pi (& av))]
+              [c-abi? (c-arg-ty ctx (& av))]
               [else 24])]
           [f32? : bool (and (ty-f? arg-t) (= (ty-w arg-t) 4))]
           [dki : i64
@@ -12017,24 +11863,9 @@
         (pick (and (>= r 0) (!= (bit-and callee-gp-mask (shl 1 r)) 0)) r -1))]
     [_ -1]))
 
-(define (c-arg-ty
-  [ctx : (& LeafCtx)]
-  [pi : bs.CompilerBackendProgramIndex]
-  [v : (& ir.CompilerIrValue)]) : i64
+(define (c-arg-ty [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
   (match v
     [(Var id) (pick (!= (array-ref ctx.tys id) 0) (array-ref ctx.tys id) 24)]
-    [(Global g)
-      (match (ir.compiler-ir-representation-index-global-type
-        (& (bs.compiler-backend-program-index-representations pi))
-        g)
-        [(Some gty)
-          (let
-            [tt : i64
-              (match (& gty)
-                [(Char) 17]
-                [_ (ty-of ctx.bases pi (& gty) false)])]
-            (pick (!= tt 0) tt 24))]
-        [(No) 24])]
     [(F64 _) ty-f64]
     [(Char _) 17]
     [(Bool _) 65]
@@ -16238,7 +16069,7 @@
       (when (unit-ty? ctx.bases ty) (return (+ ii 1)))
       (let
         [t : i64 (cty ctx pi ty)]
-        [m : MirAddr (value-mem! b ctx pi (& (ir.CompilerIrValue.Global g)))]
+        [m : MirAddr (cell-mem! b pi g)]
         (when (= t 0) (return -1))
         (when m.ok (return (ok-next (emit-store-addr! b ctx pi m val ty) ii)))
         (when
@@ -16975,16 +16806,33 @@
                 (ok-next
                   (emit-phi-br! b ctx pi seq tramps from-lbl 5 tb fb cur)
                   ii)]
-              ;; A global flag read in place.
-              [(Global _)
-                (unless (emit-test-or-emerg! b ctx pi rc 65 1) (return -1))
-                (ok-next
-                  (emit-phi-br! b ctx pi seq tramps from-lbl 5 tb fb cur)
-                  ii)]
               [_ -1])]))]
     [(Return mv)
       (ok-next (emit-return! b ctx pi seq (lbl-blk ctx from-lbl) mv) ii)]
     [_ -1]))
+
+;; Give each var that holds a cell's value for one use the cell as its home
+;; (compiler-reg-cell-read-at-use?). A var with no reference, an address-taken one and
+;; one whose cell is reached through the GOT keep what `assign-o1!` gives them.
+(define (read-cells-at-uses!
+  [pi : bs.CompilerBackendProgramIndex]
+  [params : (& ir.CompilerIrParamSeq)]
+  [ret-ty : (& ast.AstType)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [scan : (& ScanInfo)]
+  [regs : (&mut (__tl_dyn-array i64))]
+  [rloads : (&mut (__tl_dyn-array i64))]) : unit
+  (when
+    (regalloc.compiler-reg-note-cell-reads-at-use! params ret-ty blocks rloads)
+    (for [v (it.range 0 (array-length rloads))]
+      (when
+        (>= (array-ref rloads v) 0)
+        (if (and
+          (array-ref scan.var-refs v)
+          (not (array-ref scan.force-stack v))
+          (not (extern-got-global? pi (array-ref rloads v))))
+          (set! (array-ref regs v) reg-remat-load)
+          (set! (array-ref rloads v) -1))))))
 
 (define (assign-o1!
   [fn-abi : abi.CompilerRegTargetAbi]
@@ -17819,9 +17667,7 @@
                     (set! (array-ref regs v) r)
                     (set! used (bit-or used (shl 1 r)))])]
               [(Some (Remat inner))
-                (if (match (& inner)
-                  [(Global _) true]
-                  [_ (remat-word? (& inner))])
+                (if (remat-word? (& inner))
                   (begin
                     (set! (array-ref regs v) reg-remat)
                     (set! (array-ref remats v) inner))
@@ -22648,7 +22494,20 @@
                     (&mut remats)
                     (&mut rloads)
                     (&mut used-xmm))
-                  (assign-o1! tp.abi params use-vars (& scan) (&mut regs)))]
+                  (begin
+                    ;; The slots of a crypto function are shared. This holds with debug
+                    ;; info too, where only a parameter has a location.
+                    (unless
+                      crypto?
+                      (read-cells-at-uses!
+                        pi
+                        params
+                        ret-ty
+                        use-blocks
+                        (& scan)
+                        (&mut regs)
+                        (&mut rloads)))
+                    (assign-o1! tp.abi params use-vars (& scan) (&mut regs))))]
               (when
                 (< used 0)
                 (set! (deref fail-reason) fb-lower-regalloc)
