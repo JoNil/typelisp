@@ -118862,6 +118862,26 @@
       (set! cache.epoch 1))
     (+= cache.epoch 1)))
 
+;; Where the answer for body `key` is or goes: the slot that holds it, else the
+;; first one free in this epoch, among four neighbours. With one slot a body, two
+;; hot macros whose ids met there made every expansion reread both (#9571).
+(define (macro-body-epoch-cache-slot
+  [cache : (& cache MacroBodyEpochCache)]
+  [key : i64]) : i64
+  (let
+    [home : i64 (bit-xor key (shr key 11))]
+    [way : i64 0]
+    (while (< way 4)
+      (let
+        [i : i64 (shl (bit-and (+ home way) 2047) 1)]
+        (when
+          (or
+            (!= (shr (array-ref cache.slots (+ i 1)) 4) cache.epoch)
+            (= (array-ref cache.slots i) key))
+          (return i)))
+      (set! way (+ way 1)))
+    (shl (bit-and home 2047) 1)))
+
 (define (macro-body-epoch-cache-get!
   [cache : (&mut cache MacroBodyEpochCache)]
   [bases : i64]
@@ -118873,7 +118893,7 @@
   (if (= (array-length cache.slots) 0)
     -1
     (let
-      [i : i64 (shl (bit-and (bit-xor key (shr key 11)) 2047) 1)]
+      [i : i64 (macro-body-epoch-cache-slot cache key)]
       [entry : i64 (array-ref cache.slots (+ i 1))]
       (if (and (= (shr entry 4) cache.epoch) (= (array-ref cache.slots i) key))
         (bit-and entry 15)
@@ -118891,7 +118911,7 @@
         (arena.from-raw-handle owner-arena))
       (set! cache.slots (__tl_make-array i64 4096))))
   (let
-    [i : i64 (shl (bit-and (bit-xor key (shr key 11)) 2047) 1)]
+    [i : i64 (macro-body-epoch-cache-slot cache key)]
     (set! (array-ref cache.slots i) key)
     (set!
       (array-ref cache.slots (+ i 1))
