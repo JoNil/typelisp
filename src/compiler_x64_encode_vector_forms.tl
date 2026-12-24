@@ -2514,6 +2514,10 @@
   0)
 (define addps : i64
   1)
+(define cmppd : i64
+  6)
+(define cmpps : i64
+  7)
 (define divpd : i64
   29)
 (define divps : i64
@@ -2542,6 +2546,8 @@
   131)
 (define pcmpeqd : i64
   133)
+(define pcmpgtd : i64
+  136)
 (define pmuludq : i64
   153)
 (define por : i64
@@ -2594,6 +2600,14 @@
   215)
 (define vbroadcastss-z : i64
   216)
+(define vcmppd : i64
+  217)
+(define vcmppd-z : i64
+  218)
+(define vcmpps : i64
+  219)
+(define vcmpps-z : i64
+  220)
 (define vextracti128 : i64
   226)
 (define vextracti64x4-z : i64
@@ -2646,6 +2660,8 @@
   330)
 (define vpcmpeqq : i64
   332)
+(define vpcmpgtq : i64
+  340)
 (define vpcmpq-z : i64
   344)
 (define vperm2i128 : i64
@@ -2660,8 +2676,10 @@
   401)
 (define vpmuludq : i64
   404)
-(define vpshufd : i64
-  411)
+(define vpor : i64
+  406)
+(define vporq-z : i64
+  408)
 (define vpslldq-i : i64
   418)
 (define vpsllq-i : i64
@@ -2680,6 +2698,8 @@
   472)
 (define vpxord-z : i64
   473)
+(define vpxorq-z : i64
+  474)
 (define vsqrtpd : i64
   477)
 (define vsqrtpd-z : i64

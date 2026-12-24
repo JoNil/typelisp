@@ -711,6 +711,8 @@
     (array
       (NamedRow forms.addpd 16 "addpd %xmm10, %xmm9" "66450f58ca")
       (NamedRow forms.addps 16 "addps %xmm10, %xmm9" "450f58ca")
+      (NamedRow forms.cmppd 16 "cmppd $156, %xmm10, %xmm9" "66450fc2ca9c")
+      (NamedRow forms.cmpps 16 "cmpps $156, %xmm10, %xmm9" "450fc2ca9c")
       (NamedRow forms.divpd 16 "divpd %xmm10, %xmm9" "66450f5eca")
       (NamedRow forms.divps 16 "divps %xmm10, %xmm9" "450f5eca")
       (NamedRow forms.kandw 64 "kandw %k3, %k2, %k1" "c5ec41cb")
@@ -729,6 +731,7 @@
       (NamedRow forms.pand 16 "pand %xmm10, %xmm9" "66450fdbca")
       (NamedRow forms.pandn 16 "pandn %xmm10, %xmm9" "66450fdfca")
       (NamedRow forms.pcmpeqd 16 "pcmpeqd %xmm10, %xmm9" "66450f76ca")
+      (NamedRow forms.pcmpgtd 16 "pcmpgtd %xmm10, %xmm9" "66450f66ca")
       (NamedRow forms.pmuludq 16 "pmuludq %xmm10, %xmm9" "66450ff4ca")
       (NamedRow forms.por 16 "por %xmm10, %xmm9" "66450febca")
       (NamedRow forms.pshufd 16 "pshufd $156, %xmm10, %xmm9" "66450f70ca9c")
@@ -771,6 +774,26 @@
         64
         "vbroadcastss %xmm10, %zmm9"
         "62527d4818ca")
+      (NamedRow
+        forms.vcmppd
+        32
+        "vcmppd $156, %ymm3, %ymm10, %ymm9"
+        "c52dc2cb9c")
+      (NamedRow
+        forms.vcmppd-z
+        64
+        "vcmppd $156, %zmm3, %zmm10, %k1"
+        "62f1ad48c2cb9c")
+      (NamedRow
+        forms.vcmpps
+        32
+        "vcmpps $156, %ymm3, %ymm10, %ymm9"
+        "c52cc2cb9c")
+      (NamedRow
+        forms.vcmpps-z
+        64
+        "vcmpps $156, %zmm3, %zmm10, %k1"
+        "62f12c48c2cb9c")
       (NamedRow
         forms.vextracti128
         32
@@ -857,6 +880,7 @@
         "6252fd487cca")
       (NamedRow forms.vpcmpeqd 32 "vpcmpeqd %ymm3, %ymm10, %ymm9" "c52d76cb")
       (NamedRow forms.vpcmpeqq 32 "vpcmpeqq %ymm3, %ymm10, %ymm9" "c4622d29cb")
+      (NamedRow forms.vpcmpgtq 32 "vpcmpgtq %ymm3, %ymm10, %ymm9" "c4622d37cb")
       (NamedRow
         forms.vpcmpq-z
         64
@@ -884,7 +908,8 @@
         "vpmullq %zmm3, %zmm10, %zmm9"
         "6272ad4840cb")
       (NamedRow forms.vpmuludq 32 "vpmuludq %ymm3, %ymm10, %ymm9" "c52df4cb")
-      (NamedRow forms.vpshufd 32 "vpshufd $156, %ymm10, %ymm9" "c4417d70ca9c")
+      (NamedRow forms.vpor 32 "vpor %ymm3, %ymm10, %ymm9" "c52debcb")
+      (NamedRow forms.vporq-z 64 "vporq %zmm3, %zmm10, %zmm9" "6271ad48ebcb")
       (NamedRow forms.vpslldq-i 32 "vpslldq $156, %ymm10, %ymm9" "c4c13573fa9c")
       (NamedRow forms.vpsllq-i 32 "vpsllq $156, %ymm10, %ymm9" "c4c13573f29c")
       (NamedRow forms.vpsrldq-i 32 "vpsrldq $156, %ymm10, %ymm9" "c4c13573da9c")
@@ -898,6 +923,7 @@
         "c52d6dcb")
       (NamedRow forms.vpxor 32 "vpxor %ymm3, %ymm10, %ymm9" "c52defcb")
       (NamedRow forms.vpxord-z 64 "vpxord %zmm3, %zmm10, %zmm9" "62712d48efcb")
+      (NamedRow forms.vpxorq-z 64 "vpxorq %zmm3, %zmm10, %zmm9" "6271ad48efcb")
       (NamedRow forms.vsqrtpd 32 "vsqrtpd %ymm10, %ymm9" "c4417d51ca")
       (NamedRow forms.vsqrtpd-z 64 "vsqrtpd %zmm10, %zmm9" "6251fd4851ca")
       (NamedRow forms.vsqrtps 32 "vsqrtps %ymm10, %ymm9" "c4417c51ca")
@@ -913,7 +939,12 @@
       ;; the opmask operands are those registers' low three bits.
       [k? : bool (string.is-string-prefix-at (& named.text) "k" 0)]
       [k-dst? : bool
-        (or k? (string.is-string-prefix-at (& named.text) "vpcmpq" 0))]
+        (or
+          k?
+          (string.is-string-prefix-at
+            (& named.text)
+            "%k1"
+            (- (string.string-length (& named.text)) 3)))]
       [ins : mir_obj.MirInstr
         (vec-ins
           named.width
