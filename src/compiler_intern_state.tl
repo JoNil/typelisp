@@ -828,21 +828,23 @@
     [(Some record) record.source-name-id]
     [(No) fallback]))
 
-;; The name of a template's `[comptime NAME : type]` parameter (#12853): a fresh
-;; local with one of the last portable ordinals, so nothing else can have it. A
-;; macro can write its own `T` next to a caller's; they stay two names.
+;; The name of type parameter NAME, at position AT of a template (#12853), that
+;; nothing else can have. AT keeps names apart that macros spelled alike.
 (define (intern-structural-session-type-param-id
   [handle : InternStructuralSessionHandle]
-  [name : i64]) : i64
+  [name : i64]
+  [at : i64]) : i64
   (let
     [source : i64
       (intern-structural-session-syntax-source-name-id-or handle name name)]
     (intern-fresh-local-identity-raw
       (intern-structural-session-fresh-local-identity
         handle
-        (if (= source name)
+        (-
           8796093022207
-          8796093022206)
+          (if (= source name)
+            0
+            (+ at 1)))
         source))))
 
 (define (intern-structural-session-macro-definition-identity

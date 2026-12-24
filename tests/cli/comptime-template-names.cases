@@ -148,6 +148,7 @@ file rejected.txt
 (let [T : i64 3] (k.type-size (type T)))|E0201]: typecheck: unknown type T;
 (set! T 3)|E0702]: type-valued comptime parameter 'T' cannot be assigned
 (+ T 1)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
+(let [p (unsafe (ptr-addr-of T))] 1)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
 end-file
 file rejected
 # No `T` of the module answers a query that needs the parameter's type.
@@ -180,6 +181,11 @@ file decls.tl
 (defmacro (paired [n : Expr]) : Decls
   `(define (second [comptime T : type] [comptime ,n : type] [x : T] [y : ,n]) : ,n
     y))
+;; Two macros each write a `T`: two parameters.
+(defmacro (outer) : Decls `(decls.inner T))
+(defmacro (inner [n : Expr]) : Decls
+  `(define (second [comptime T : type] [comptime ,n : type] [x : T] [y : ,n]) : ,n
+    y))
 end-file
 file decls
 # Hygiene names the parameter of a template that a `: Decls` call writes, and the
@@ -194,10 +200,12 @@ for order in "$t (decls.template)" "(decls.template) $t" "(decls.template)"; do
         failed=1
     }
 done
-echo "(import decls) $t (decls.paired T)
+for call in '(decls.paired T)' '(decls.outer)'; do
+    echo "(import decls) $t $call
 (define (main) : i64 (second (type bool) (type i64) true 5))" > main.tl
-"$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
-[ $? = 5 ] || { echo paired >&2; cat out.txt >&2; failed=1; }
+    "$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
+    [ $? = 5 ] || { echo "$call" >&2; cat out.txt >&2; failed=1; }
+done
 # A file that only a generated module imports is loaded during expansion.
 cat > late.tl <<END
 (import k)

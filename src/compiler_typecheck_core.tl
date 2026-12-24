@@ -61640,12 +61640,9 @@
               [(Ann _ ty-id) (Ok (tc-resolve-type ctx (ast.ty-node-get ty-id)))]
               [_ (Err "typecheck: top-level value requires annotation")])]))]
     [(DefFn decl-meta _ params ret _ _)
-      ;; Every signature is read here first, so no way into the program can
-      ;; skip `spec-own-type-params!` unnoticed.
-      (when
-        (and
-          (tc-comptime-params-present?)
-          (not (spec.spec-params-owned? params)))
+      ;; No template can skip `spec-own-type-params!` unnoticed.
+      (unless
+        (spec.spec-params-owned? params)
         (return (Err "internal: a template's type parameter was not renamed")))
       (let
         [signature
@@ -130269,9 +130266,8 @@
             macro-name))))
     out))
 
-;; NAME as type syntax in the output of MACRO-NAME. Source text and quoted text
-;; have other names by now, so a plain one that is spelled like a type parameter
-;; of the enclosing template was made by macro code, and means it (#12853).
+;; A type name in the output of MACRO-NAME. A plain one spelled like a type
+;; parameter of the enclosing template is text macro code made, and means it.
 (define (macro-hygiene-type-name
   [env : MacroHygieneEnv]
   [macro-name : MacroHygieneContext]
@@ -130282,7 +130278,8 @@
       [own : i64
         (cis.intern-structural-session-type-param-id
           (macro-hygiene-env-structural-session env)
-          name)]
+          name
+          0)]
       (match (tc-macro-walk-field env.state macro-hygiene-callee)
         [(Some _ type-env _)
           (when (tc-name-lexically-bound-id? type-env own) (return own))]
