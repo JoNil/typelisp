@@ -5876,6 +5876,7 @@
   [mode : be_state.CompilerBackendMode]
   [decls : compiler_ast_types.AstDeclList]
   [paths : compiler_ast_types.AstDeclPathList]
+  [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
   [source-root : String]) : ResultCompilerDriverLowered
@@ -5930,7 +5931,7 @@
         decls
         paths
         (compiler-driver-lower-mode-for-target target mode)
-        (svec.new)
+        stdlib-roots
         cfgs
         (compiler_typecheck_core.tc-prefix-default-cache-scope)
         pools
