@@ -115312,18 +115312,27 @@
                 (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
             [else
               (tc-flow-unfollowed! c at held true)
-              ;; Nor is what it allocates in the arena selected here (#12789).
-              ;; If that is the function's own, nothing is asked: the answer
-              ;; would go into the interface as an assumption.
-              (when
-                (and
-                  calls?
-                  (!= (bit-and (tc-flow-allocated c) (bit-not tc-flow-own)) 0)
-                  (tc-flow-value-keeps?
-                    ctx
-                    (tc-global-effect-known-type ctx c arg c.bindings.len)
-                    0))
-                (tc-flow-add! c at 0 (tc-flow-allocated c)))])))
+              ;; Nor is what it allocates in the arena selected here (#12789). If
+              ;; that is the function's own, its callers ask with what they select:
+              ;; the interface needs no assumption.
+              (let
+                [state : (MutPtr TcGlobalCallEffects)
+                  (tc-global-call-effects-ensure! ctx)]
+                [assumed : effect_words.Vec
+                  (unsafe
+                    (deref state).arena-assumed)]
+                (when
+                  (and
+                    calls?
+                    (tc-flow-value-keeps?
+                      ctx
+                      (tc-global-effect-known-type ctx c arg c.bindings.len)
+                      0))
+                  (tc-flow-add! c at 0 (tc-flow-allocated c)))
+                (when
+                  (= (bit-and (tc-flow-allocated c) (bit-not tc-flow-own)) 0)
+                  (unsafe
+                    (set! (deref state).arena-assumed assumed))))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
       (for [sink (iterator.range 0 2)]
