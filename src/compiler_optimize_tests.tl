@@ -78231,6 +78231,229 @@ return 0" true)
       (not (opt-og-address-escapes? "i64" (string.copy run)))
       "the values of two scalar globals are no addresses")))
 
+;; A chain of `length` phis in a loop: each turn hands the address of `oe_a` one var on,
+;; and the last var goes to `use`. The phis stand in the order of the chain or against it.
+(define (opt-og-chain-escapes? [length : i64] [against? : bool] [use : String]) : bool
+  (let
+    [phis : String ""]
+    (for [step (iterator.range 0 length)]
+      (let
+        [at : i64
+          (if against?
+            (- length (+ step 1))
+            step)]
+        (set!
+          phis
+          (str_cat.str-cat
+            phis
+            "%"
+            (string.int->string (+ at 1))
+            " = phi [@oe_b, entry], ["
+            (if (= at 0)
+              "@oe_a"
+              (str_cat.str-cat "%" (string.int->string at)))
+            ", loop] : u64\n"))))
+    (match (irt.program
+      (str_cat.str-cat
+        "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       function @oe_put(p=%0:(MutPtr i64)) -> unit vars 1 {
+       entry:
+         store_ptr %0, 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_shift() -> u64 vars 80 {
+       entry:
+         jump loop
+       loop:
+         "
+        phis
+        "branch %70, loop, done
+       done:
+         "
+        (string.copy (& use))
+        " %"
+        (string.int->string length)
+        (if (string.eq (string.copy (& use)) "return")
+          ""
+          ") : unit\n return 0")
+        "
+       }"))
+      [(Program globals functions _ _)
+        (let
+          [obj : opt.OptGlobalModRef
+            (opt-test-global-obj-build globals functions false 64)]
+          [quiet (irt.ir-text-symbol "oe_quiet")]
+          (and
+            (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_a"))
+            (opt-og-writes? obj quiet (irt.ir-text-symbol "oe_b"))))])))
+
+(test
+  global-obj-chain-of-any-length-escapes
+  (for [length : i64 (array (ann 1 : i64) 2 7 8 9 10 11 20 60)]
+    (for [against? (array false true)]
+      (for [use (array "return" "%75 = call oe_put(")]
+        (test.assert-true
+          (opt-og-chain-escapes? length against? (string.copy use))
+          (str_cat.str-cat (string.int->string length) " vars"))))))
+
+;; The address at parameter `position` of a function with one parameter more. Up to the
+;; limit the function's `&mut` parameter says who writes; past it the address escapes.
+(define (opt-og-late-parameter-escapes? [position : i64]) : bool
+  (let
+    [params : String ""]
+    [args : String ""]
+    (for [at (iterator.range 0 position)]
+      (set!
+        params
+        (str_cat.str-cat
+          params
+          "z"
+          (string.int->string at)
+          "=%"
+          (string.int->string at)
+          ":i64, "))
+      (set! args (str_cat.str-cat args "1, ")))
+    (match (irt.program
+      (str_cat.str-cat
+        "global @oe_a : (__tl_dyn-array i64) = unit inline 16 8
+       global @oe_b : (__tl_dyn-array i64) = unit inline 16 8
+       function @oe_put("
+        params
+        "p=%"
+        (string.int->string position)
+        ":(&mut a (__tl_dyn-array i64))) -> unit vars 90 {
+       entry:
+         store_ptr %"
+        (string.int->string position)
+        ", 0 : u64
+         return
+       }
+       function @oe_quiet() -> unit vars 0 {
+       entry:
+         return
+       }
+       function @oe_run() -> unit vars 4 {
+       entry:
+         %0 = call oe_put("
+        args
+        "@oe_a) : unit
+         return
+       }"))
+      [(Program globals functions _ _)
+        (let
+          [obj : opt.OptGlobalModRef
+            (opt-test-global-obj-build globals functions false 64)]
+          (test.assert-true
+            (opt-og-writes?
+              obj
+              (irt.ir-text-symbol "oe_run")
+              (irt.ir-text-symbol "oe_a"))
+            "the caller writes the global on either side of the limit")
+          (opt-og-writes?
+            obj
+            (irt.ir-text-symbol "oe_quiet")
+            (irt.ir-text-symbol "oe_a")))])))
+
+(test
+  global-obj-parameter-past-the-limit-escapes
+  (let
+    [limit : i64 (opt.opt-call-memory-param-limit)]
+    (test.assert-true
+      (not (opt-og-late-parameter-escapes? (- limit 1)))
+      "the last position with an owner")
+    (test.assert-true
+      (opt-og-late-parameter-escapes? limit)
+      "the first one without")))
+
+;; Globals past the mask share a bit: a write of one is a write of all of these, and of
+;; none in front of them.
+(test
+  global-obj-globals-past-the-mask-share-a-bit
+  (let
+    [limit : i64 (opt.opt-global-mod-ref-limit)]
+    (for [count (array limit (+ limit 1) (+ limit 9))]
+      (let
+        [globals-text : String ""]
+        (for [at (iterator.range 0 count)]
+          (set!
+            globals-text
+            (str_cat.str-cat
+              globals-text
+              "global @om_"
+              (string.int->string at)
+              " : (__tl_dyn-array i64) = unit inline 16 8\n")))
+        (match (irt.program
+          (str_cat.str-cat
+            globals-text
+            "function @om_run() -> unit vars 2 {
+             entry:
+               %0 = gep @om_"
+            (string.int->string (- count 1))
+            ", 0 : u8
+               store_ptr %0, 0 : u64
+               return
+             }"))
+          [(Program globals functions _ _)
+            (let
+              [obj : opt.OptGlobalModRef
+                (opt-test-global-obj-build globals functions false 128)]
+              [run (irt.ir-text-symbol "om_run")]
+              (test.assert-true obj.built? "there is a table for any number")
+              (for [at (iterator.range 0 count)]
+                (test.assert-true
+                  (=
+                    (opt-og-writes?
+                      obj
+                      run
+                      (irt.ir-text-symbol
+                        (str_cat.str-cat "om_" (string.int->string at))))
+                    (if (= count limit)
+                      (= at (- count 1))
+                      (>= at (- limit 1))))
+                  (str_cat.str-cat
+                    "global "
+                    (string.int->string at)
+                    " of "
+                    (string.int->string count)))))])))))
+
+;; A program with more functions than the limit has no table: every call may write.
+(test
+  global-obj-too-many-functions-write-anything
+  (let
+    [limit : i64 (opt.opt-summary-function-limit)]
+    (for [count (array limit (+ limit 1))]
+      (let
+        [text : String "global @ol_a : (__tl_dyn-array i64) = unit inline 16 8"]
+        (for [at (iterator.range 0 count)]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "\nfunction @ol_"
+              (string.int->string at)
+              "() -> unit vars 0 {\nentry:\nreturn\n}")))
+        (match (irt.program text)
+          [(Program globals functions _ _)
+            (let
+              [obj : opt.OptGlobalModRef
+                (opt-test-global-obj-build globals functions false 64)]
+              (test.assert-true
+                (= obj.built? (= count limit))
+                "the table exists up to the limit")
+              (test.assert-true
+                (=
+                  (opt-og-writes?
+                    obj
+                    (irt.ir-text-symbol "ol_0")
+                    (irt.ir-text-symbol "ol_a"))
+                  (!= count limit))
+                "without it a function that writes nothing may write"))])))))
+
 (test
   licm-global-header-hoist-chain-split
   (test.assert-i64-eq

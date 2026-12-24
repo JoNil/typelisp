@@ -123784,9 +123784,10 @@
     any?))
 
 ;; The owner lattice has height two per var, so a few rounds settle ordinary
-;; shapes and the cap only bounds a pathological phi chain. A function whose
-;; owners have not settled when it runs out is reported as writing any storage
-;; (opt-global-obj-own-writes!).
+;; shapes and the cap only bounds a pathological phi chain. In a function whose
+;; owners have not settled when it runs out, a var can hold the address of a global
+;; and have no owner. Nothing says then where that address goes, so every global
+;; escapes: both walks set the "any" bit.
 (define (opt-global-obj-owner-round-cap) : i64
   8)
 
@@ -124098,7 +124099,7 @@
                   (when
                     changed?
                     (let
-                      [_settled? : bool
+                      [settled? : bool
                         (opt-fixpoint-rounds
                           (- (opt-global-obj-owner-round-cap) 1)
                           (opt-global-obj-owners-step-recorded!
@@ -124106,7 +124107,9 @@
                             (&mut scratch.owners)
                             (& scratch.prop-instrs)
                             bseq))]
-                      unit))
+                      (unless
+                        settled?
+                        (set! (array-ref escaped 0) (opt-global-mod-ref-any)))))
                   (for [ci
                     (iterator.range
                       0
@@ -124250,7 +124253,9 @@
                             (& scratch.prop-instrs)
                             bseq)))]
                     (if (not settled?)
-                      (set! (array-ref rows slot) (opt-global-mod-ref-any))
+                      (begin
+                        (set! (array-ref escaped 0) (opt-global-mod-ref-any))
+                        (set! (array-ref rows slot) (opt-global-mod-ref-any)))
                       (let
                         [mask : i64 0]
                         (for [bi
