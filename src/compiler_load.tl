@@ -18682,29 +18682,6 @@
         [(Err _) (CompilerLoadNoPath)]))
     (CompilerLoadNoPath)))
 
-(define (compiler-load-path-in-package-dependency?
-  [path : (& str)]
-  [manifest-dir : (& str)]
-  [deps : (& CompilerPkgDeps)]) : bool
-  (if (compiler-load-synthetic-provenance-path? path)
-    false
-    (begin
-      (for [index
-        (iterator.range 0 (compiler-pkg-dep-list-count (& deps.ordered)))]
-        (let
-          [dep : CompilerPkgDep
-            (compiler-pkg-dep-list-at (& deps.ordered) index)]
-          (when
-            (compiler-load-path-under-root?
-              path
-              (&
-                (compiler-load-normalize-path
-                  (compiler-load-join-root-path
-                    manifest-dir
-                    (string.copy dep.path)))))
-            (return true))))
-      false)))
-
 (define (compiler-load-same-source-path-id? [a : i64] [b : i64]) : bool
   (or
     (= a b)
@@ -18723,71 +18700,101 @@
             (compiler-load-canonical-path (& pa))
             (compiler-load-canonical-path (& pb))))))))
 
+;; Two sources of one module identity: the module, the source that holds it
+;; (-1 when there is no clash) and the source an import brings.
+(defstruct CompilerLoadIdentityClash
+  (module-id i64)
+  (holder i64)
+  (source-id i64))
+
+(define (compiler-load-identity-clash-none) : CompilerLoadIdentityClash
+  (CompilerLoadIdentityClash cbi.compiler-builtin-id-fix-empty -1 -1))
+
+;; Whether HOLDER is a source of a package other than the one in MANIFEST-DIR.
+;; Paths differ in spelling (a hydrated `.tli` names absolute ones), so the
+;; packages are compared. A source without a package belongs to no other one.
+(define (compiler-load-source-in-other-package?
+  [holder : i64]
+  [manifest-dir : (& str)]) : bool
+  (and
+    (> holder 1)
+    (let
+      [package : i64
+        (compiler-load-provider-id-for-path (& (ci.intern-str holder)))]
+      (and
+        (> package 0)
+        (!=
+          package
+          (compiler-load-provider-id-for-path
+            (& (compiler-load-join-root-path manifest-dir "typelisp.pkg"))))))))
+
 ;; A module identity has one recorded holder. A package import that finds its
 ;; module already held by another source would lose its declarations and bind
 ;; its alias to that source. Local sources may share a module among themselves.
-(define (compiler-load-package-import-identity-taken?
+(define (compiler-load-package-import-identity-clash
   [source-path-id : i64]
-  [module : ast.AstMaybeModuleName]
+  [module-id : i64]
   [seen : sym_i64_env.SymI64Env]
   [package-externs : bool]
-  [manifest-dir : (& str)]
-  [deps : (& CompilerPkgDeps)]) : bool
-  (match module
-    [(Some module-id)
-      (let
-        [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
+  [manifest-dir : (& str)]) : CompilerLoadIdentityClash
+  (let
+    [holder : i64 (sym_i64_env.sym-i64-lookup-id-or (& seen) module-id -1)]
+    (if (and
+      (!= module-id cbi.compiler-builtin-id-fix-empty)
+      (>= holder 0)
+      (not (compiler-load-same-source-path-id? holder source-path-id))
+      (or
+        package-externs
+        (compiler-load-source-in-other-package? holder manifest-dir))
+      ;; The provider registry decides between two stdlib sources.
+      (not
         (and
-          (not (= module-id cbi.compiler-builtin-id-fix-empty))
-          (>= holder 0)
-          (not (compiler-load-same-source-path-id? holder source-path-id))
-          (or
-            package-externs
-            (and
-              (> holder 1)
-              (compiler-load-path-in-package-dependency?
-                (& (ci.intern-str holder))
-                manifest-dir
-                deps)))
-          ;; The provider registry decides between two stdlib sources.
-          (not
-            (and
-              (> holder 1)
-              (compiler-load-provider-path? (& (ci.intern-str holder)))
-              (compiler-load-provider-path? (& (ci.intern-str source-path-id)))))))]
-    [(No) false]))
+          (> holder 1)
+          (compiler-load-provider-path? (& (ci.intern-str holder)))
+          (compiler-load-provider-path? (& (ci.intern-str source-path-id))))))
+      (CompilerLoadIdentityClash module-id holder source-path-id)
+      (compiler-load-identity-clash-none))))
 
 ;; Check every module hydrated in the transitive closure of a package
 ;; dependency import against the pre-import holder table: the first module
-;; another source holds, or -1.
-(define (compiler-load-imported-closure-identity-taken
+;; another source holds.
+(define (compiler-load-imported-closure-identity-clash
   [imported-decls : (& ast.AstDeclList)]
   [imported-paths : (& ast.AstDeclPathList)]
-  [seen : sym_i64_env.SymI64Env]
-  [manifest-dir : (& str)]
-  [deps : (& CompilerPkgDeps)]) : i64
+  [seen : sym_i64_env.SymI64Env]) : CompilerLoadIdentityClash
   (let
     [n : i64 (ast.ast-decl-list-len imported-decls)]
     (for [i (iterator.range 0 n)]
       (match (ast.ast-decl-list-ref-borrowed imported-decls i)
         [(Module mod-id)
           (let
-            [prov-id : i64
-              (ast.ast-decl-path-list-provenance-id
-                imported-paths
-                i
-                cbi.compiler-builtin-id-fix-empty)]
-            (when
-              (compiler-load-package-import-identity-taken?
-                prov-id
-                (Some mod-id)
+            [clash : CompilerLoadIdentityClash
+              (compiler-load-package-import-identity-clash
+                (ast.ast-decl-path-list-provenance-id
+                  imported-paths
+                  i
+                  cbi.compiler-builtin-id-fix-empty)
+                mod-id
                 seen
                 true
-                manifest-dir
-                deps)
-              (return mod-id)))]
+                "")]
+            (when (>= clash.holder 0) (return clash)))]
         [_ unit]))
-    -1))
+    (compiler-load-identity-clash-none)))
+
+(define (compiler-load-identity-clash-message
+  [clash : (& CompilerLoadIdentityClash)])
+  (:cold) : String
+  (str_cat.str-cat
+    "compiler-load: import gives module '"
+    (ci.intern-str clash.module-id)
+    "' two sources, "
+    (if (> clash.holder 1)
+      (ci.intern-str clash.holder)
+      "a prebuilt interface")
+    " and "
+    (ci.intern-str clash.source-id)
+    "; declare a distinct module in one of them"))
 
 (define (compiler-load-package-dependency-source-options
   [state : (& CompilerLoadSessionState)]
@@ -19413,28 +19420,30 @@
                                   alias
                                   (& imported-decls))])]
                           (let
-                            [taken : i64
-                              (cond
-                                [(compiler-load-package-import-identity-taken?
+                            ;; An unused import is skipped and brings no source.
+                            [clash-module : ast.AstMaybeModuleName
+                              (if preload-skip
+                                No
+                                validated-module)]
+                            [own-clash : CompilerLoadIdentityClash
+                              (match clash-module
+                                [(Some module-id)
+                                  (compiler-load-package-import-identity-clash
                                     resolved-id
-                                    validated-module
+                                    module-id
                                     seen
                                     package-externs
-                                    (& manifest-dir)
-                                    deps)
-                                  (match validated-module
-                                    [(Some id) id]
-                                    [(No) -1])]
-                                [package-externs
-                                  (compiler-load-imported-closure-identity-taken
-                                    (& imported-decls)
-                                    (& imported-paths)
-                                    seen
-                                    (& manifest-dir)
-                                    deps)]
-                                [else -1])]
+                                    (& manifest-dir))]
+                                [(No) (compiler-load-identity-clash-none)])]
+                            [clash : CompilerLoadIdentityClash
+                              (if (and package-externs (< own-clash.holder 0))
+                                (compiler-load-imported-closure-identity-clash
+                                  (& imported-decls)
+                                  (& imported-paths)
+                                  seen)
+                                own-clash)]
                             (when
-                              (>= taken 0)
+                              (>= clash.holder 0)
                               (return
                                 (Err
                                   (box
@@ -19449,8 +19458,8 @@
                                           [stdlib-id : i64
                                             (cond
                                               [(compiler-load-stdlib-module-id?
-                                                  taken)
-                                                taken]
+                                                  clash.module-id)
+                                                clash.module-id]
                                               [(compiler-load-stdlib-module-id?
                                                   importer-source-module-id)
                                                 importer-source-module-id]
@@ -19458,7 +19467,8 @@
                                           (if (>= stdlib-id 0)
                                             (compiler-load-incompatible-message
                                               stdlib-id)
-                                            "compiler-load: import has the module identity of another loaded source; declare a distinct module in one of them")))))))))
+                                            (compiler-load-identity-clash-message
+                                              (& clash)))))))))))
                           (when
                             (not
                               (or

@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c415-module-clash	4	all	stage2 module name of two packages	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c415-module-clash.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that files of two packages that share a module name are rejected in both import orders under check, build, run, test and the LSP, for relative, absolute, discovered and git paths, and that one file reached twice stays accepted.
