@@ -262,10 +262,17 @@ file cycle_nine.tl
   `(nine))
 end-file
 file cycles.txt
-late-prelude-name|2|(import (cycle.prelude) as m)|m.value
 late-macro-file|9|(import (cycle.macro-file) as m)|m.value
 late-macro-module|9|(import (cycle.macro-module) as m)|m.value
 late-type|32|(import (cycle.type-module) as m)(import (cycle.type-user) as n)|(reflect.size n.Wrap)
+end-file
+file prelude.tl
+(import cycle)
+(import (cycle.prelude) as m)
+(define (main) : i64 m.value)
+end-file
+file prelude.expected
+error[E0305]: compiler-load: a macro's output binds 'and' in module 'generated.cycle_prelude', where it is a prelude macro
 end-file
 file cycles
 # A module imported without an alias while it is still being generated: the
@@ -296,6 +303,8 @@ step nesting
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
 step cycles
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh cycles
+step late-prelude-name
+sh cd "{{dir}}" && "{{compiler}}" check prelude.tl 2>&1 | tr -d '\r' | head -1 | diff prelude.expected - >&2
 step early
 sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | diff early.expected - >&2
 step candidates
