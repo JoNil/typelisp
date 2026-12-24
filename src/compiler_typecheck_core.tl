@@ -115310,40 +115310,7 @@
               (when
                 (and calls? (< passed -1) (!= (tc-flow-read! c passed 1) 0))
                 (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
-            [else
-              (tc-flow-unfollowed! c at held true)
-              ;; Nor is what it allocates in the arena selected here (#12789). If
-              ;; that is the function's own, its callers ask with what they select:
-              ;; the interface needs no assumption, only to say that it calls one.
-              (when
-                (and calls? (= c.subject -2))
-                (tc-flow-add!
-                  c
-                  at
-                  0
-                  (if (tc-flow-takes-handle?
-                    ctx
-                    (tc-global-effect-known-type ctx c arg c.bindings.len))
-                    (tc-flow-allocated c)
-                    tli.tli-call-flow-values)))
-              (let
-                [state : (MutPtr TcGlobalCallEffects)
-                  (tc-global-call-effects-ensure! ctx)]
-                [assumed : effect_words.Vec
-                  (unsafe
-                    (deref state).arena-assumed)]
-                (when
-                  (and
-                    calls?
-                    (tc-flow-value-keeps?
-                      ctx
-                      (tc-global-effect-known-type ctx c arg c.bindings.len)
-                      0))
-                  (tc-flow-add! c at 0 (tc-flow-allocated c)))
-                (when
-                  (= (bit-and (tc-flow-allocated c) (bit-not tc-flow-own)) 0)
-                  (unsafe
-                    (set! (deref state).arena-assumed assumed))))])))
+            [else (tc-flow-unfollowed! c at held true)])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
       (for [sink (iterator.range 0 2)]

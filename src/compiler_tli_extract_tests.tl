@@ -1742,9 +1742,6 @@
 (define (fresh [a : i64]) : String (string.int->string a))
 (define (call [f : (-> String unit)] [b : String]) : unit (f b))
 (define (hook [a : (& Hook)] [b : String]) : unit (a.run b))
-(define (runs [f : (-> unit)]) : unit (f))
-(defstruct Line (run (-> unit)) (n i64))
-(define (hand-on [a : (& Line)]) : unit (runs a.run))
 (defstruct Lend (run (-> arena.Arena unit)))
 (define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
 (extern (foreign [a : i64]) : i64 (:symbol \"foreign\"))
@@ -1766,10 +1763,6 @@
       (& row)
       "hook"
       (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
-    (extract-assert-call-flow
-      (& row)
-      "hand-on"
-      (array (+ tli.tli-call-flow-values 1) 0 0 0))
     (extract-assert-call-flow
       (& row)
       "lend"

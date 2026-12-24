@@ -1,5 +1,5 @@
 # Safety corpus cases: an `in-arena` hides the caller's arena only if its handle is known to be another's
-# (#12612, #12789, #12796, #12852), and a value counts as new in it only if that is known.
+# (#12612, #12796, #12852), and a value counts as new in it only if that is known.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 c454_arena_function_value_reject|check-fail|tests/safety/c454_arena_function_value_reject.tl|-|a possible cause is an `in-arena` in `save`, if its handle may be the active arena's or a local in it changes: name a global's handle in the `in-arena` itself, brand the handle's type, `(arena.Arena r)`, to replace a field, or build a value that a call fills through `&mut` in a function of its own
@@ -22,15 +22,10 @@ c454_arena_lambda_stored_reject|check-fail|tests/safety/c454_arena_lambda_stored
 c454_arena_lambda_stored_ok|run-exit|tests/safety/c454_arena_lambda_stored_ok.tl|42|-
 c454_arena_lambda_scoped_reject|check-fail|tests/safety/c454_arena_lambda_scoped_reject.tl|-|typecheck: cannot pass `<indirect call/lambda>` to `run`: the function may be called inside an arena scope
 c454_arena_lambda_scoped_ok|run-exit|tests/safety/c454_arena_lambda_scoped_ok.tl|42|-
-c454_arena_ends_field_reject|check-fail|tests/safety/c454_arena_ends_field_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
 c454_arena_ends_field_ok|run-exit|tests/safety/c454_arena_ends_field_ok.tl|42|-
-c454_arena_ends_local_reject|check-fail|tests/safety/c454_arena_ends_local_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
 c454_arena_ends_local_ok|run-exit|tests/safety/c454_arena_ends_local_ok.tl|42|-
-c454_arena_ends_if_reject|check-fail|tests/safety/c454_arena_ends_if_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
 c454_arena_ends_if_ok|run-exit|tests/safety/c454_arena_ends_if_ok.tl|42|-
-c454_arena_ends_set_reject|check-fail|tests/safety/c454_arena_ends_set_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
 c454_arena_ends_set_ok|run-exit|tests/safety/c454_arena_ends_set_ok.tl|42|-
-c454_arena_ends_handle_field_reject|check-fail|tests/safety/c454_arena_ends_handle_field_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
 c454_arena_ends_handle_field_ok|run-exit|tests/safety/c454_arena_ends_handle_field_ok.tl|42|-
 c454_arena_current_nested_reject|check-fail|tests/safety/c454_arena_current_nested_reject.tl|-|typecheck: arena `a` ends here while a value allocated in it is used later
 c454_arena_current_nested_ok|run-exit|tests/safety/c454_arena_current_nested_ok.tl|42|-

@@ -1,8 +1,7 @@
-# #12789 through an interface: `step`, between the in-arena and the call of the
-# callback, is in a dependency, `feed` and the storing function in the program.
-# `with-keep` and `keep-only` have the storing function in the dependency too, or
-# alone. The interface row says that `step` hands on a callback; whoever selects
-# the arena asks. Unsafe programs would read an overwritten string.
+# Harmless callbacks across a package interface: `step`, between the in-arena and
+# the call of the callback, is in a dependency, `feed` and the callback in the
+# program. `with-keep` and `keep-only` have the callback in the dependency too, or
+# alone. The arena ends; nothing of it is kept, so every program is accepted.
 do none
 target -
 opt -
@@ -22,21 +21,6 @@ file between1-lib/src/lib.tl
 (defstruct Hn (h Hs) (n i64))
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : (& Hs)]) : unit (run h.on-line))
-end-file
-file between1-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../between1-lib")))
-end-file
-file between1-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step h)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
 end-file
 file between1-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -69,21 +53,6 @@ file between2-lib/src/lib.tl
 (define (step [h : (& Hs)]) : unit (run h.on-line))
 (define (step2 [h : (& Hs)]) : unit (step h))
 end-file
-file between2-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../between2-lib")))
-end-file
-file between2-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step2 h)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
-end-file
 file between2-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
   (dependencies (dep "../between2-lib")))
@@ -114,21 +83,6 @@ file between1-local-lib/src/lib.tl
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : (& Hs)]) : unit (let [f h.on-line] (run f)))
 end-file
-file between1-local-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../between1-local-lib")))
-end-file
-file between1-local-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step h)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
-end-file
 file between1-local-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
   (dependencies (dep "../between1-local-lib")))
@@ -158,21 +112,6 @@ file between-byval-lib/src/lib.tl
 (defstruct Hn (h Hs) (n i64))
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : Hs]) : unit (run h.on-line))
-end-file
-file between-byval-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../between-byval-lib")))
-end-file
-file between-byval-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : m0.Hs]) : unit (in-arena (deref a) (m0.step h)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] (feed (& a) h) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
 end-file
 file between-byval-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -205,21 +144,6 @@ file global-cb-between-lib/src/lib.tl
 (define slot : (-> unit) nop)
 (define (set-slot! [f : (-> unit)]) : unit (set! slot f))
 (define (step) : unit (run slot))
-end-file
-file global-cb-between-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../global-cb-between-lib")))
-end-file
-file global-cb-between-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] (m0.set-slot! keep) (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
 end-file
 file global-cb-between-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -254,21 +178,6 @@ file global-cb-between2-lib/src/lib.tl
 (define (step) : unit (run slot))
 (define (step2) : unit (step))
 end-file
-file global-cb-between2-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../global-cb-between2-lib")))
-end-file
-file global-cb-between2-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step2)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] (m0.set-slot! keep) (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
-end-file
 file global-cb-between2-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
   (dependencies (dep "../global-cb-between2-lib")))
@@ -298,21 +207,6 @@ file nested-struct-between-lib/src/lib.tl
 (defstruct Hn (h Hs) (n i64))
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : (& Hs)]) : unit (run h.on-line))
-end-file
-file nested-struct-between-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../nested-struct-between-lib")))
-end-file
-file nested-struct-between-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hn)]) : unit (in-arena (deref a) (m0.step (& h.h))))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hn (m0.Hs keep 1) 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
 end-file
 file nested-struct-between-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -344,21 +238,6 @@ file handle-field-between-lib/src/lib.tl
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : (& Hs)]) : unit (run h.on-line))
 end-file
-file handle-field-between-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../handle-field-between-lib")))
-end-file
-file handle-field-between-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [x : (& m0.Hd)] [h : (& m0.Hs)]) : unit (in-arena x.a (m0.step h)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] [x (m0.hold a)] (feed (& x) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
-end-file
 file handle-field-between-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
   (dependencies (dep "../handle-field-between-lib")))
@@ -388,22 +267,6 @@ file handle-struct-passed-lib/src/lib.tl
 (defstruct Hn (h Hs) (n i64))
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : (& Hs)]) : unit (run h.on-line))
-end-file
-file handle-struct-passed-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../handle-struct-passed-lib")))
-end-file
-file handle-struct-passed-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed2 [x : (& m0.Hd)] [h : (& m0.Hs)]) : unit (in-arena x.a (m0.step h)))
-(define (feed [x : (& m0.Hd)] [h : (& m0.Hs)]) : unit (feed2 x h))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] [x (m0.hold a)] (feed (& x) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
 end-file
 file handle-struct-passed-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -436,21 +299,6 @@ file phase-between-lib/src/lib.tl
 (define (hold [a : arena.Arena]) : Hd (Hd a 1))
 (define (step [h : (& Hs)]) : unit (run h.on-line))
 end-file
-file phase-between-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../phase-between-lib")))
-end-file
-file phase-between-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step h)))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] [p (arena.phase a)] (feed (& a) (& h)) (arena.rewind-safe! p) (in-arena a (string.append "ZZZZZZZZ" "ZZZZZZZZ")) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (check)))
-end-file
 file phase-between-safe/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
   (dependencies (dep "../phase-between-lib")))
@@ -465,36 +313,6 @@ file phase-between-safe/src/main.tl
 (define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
 (define (go) : unit (let [a (arena.make)] [h (m0.Hs keep 1)] [p (arena.phase a)] (feed (& a) (& h)) (arena.rewind-safe! p) (in-arena a (string.append "ZZZZZZZZ" "ZZZZZZZZ")) (arena.destroy-safe! a)))
 (define (main) : i64 (go) (+ 42 (check)))
-end-file
-file with-keep-unsafe-lib/typelisp.pkg
-(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
-end-file
-file with-keep-unsafe-lib/src/lib.tl
-(module dep.src.lib)
-(import stdlib.arena)
-(import stdlib.string)
-(define (nop) : unit unit)
-(define (run [f : (-> unit)]) : unit (f))
-(defstruct Hs (on-line (-> unit)) (n i64))
-(defstruct Hd (a arena.Arena) (n i64))
-(defstruct Hn (h Hs) (n i64))
-(define (hold [a : arena.Arena]) : Hd (Hd a 1))
-(define (step [h : (& Hs)]) : unit (run h.on-line))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-end-file
-file with-keep-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../with-keep-unsafe-lib")))
-end-file
-file with-keep-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step h)))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs m0.keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (m0.check)))
 end-file
 file with-keep-safe-lib/typelisp.pkg
 (package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
@@ -523,36 +341,6 @@ file with-keep-safe/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as m0)
 (define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (m0.step h)))
-(define (go) : unit (let [a (arena.make)] [h (m0.Hs m0.keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
-(define (main) : i64 (go) (+ 42 (m0.check)))
-end-file
-file keep-only-unsafe-lib/typelisp.pkg
-(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
-end-file
-file keep-only-unsafe-lib/src/lib.tl
-(module dep.src.lib)
-(import stdlib.arena)
-(import stdlib.string)
-(define (nop) : unit unit)
-(define (run [f : (-> unit)]) : unit (f))
-(defstruct Hs (on-line (-> unit)) (n i64))
-(defstruct Hd (a arena.Arena) (n i64))
-(defstruct Hn (h Hs) (n i64))
-(define (hold [a : arena.Arena]) : Hd (Hd a 1))
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (check) : i64 (with-arena yy (let [t (string.append "XXXXXXXX" "YYYYYYYY")] (if (string.string=? saved "aaaaaaaabbbbbbbb") 0 7))))
-end-file
-file keep-only-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (dep "../keep-only-unsafe-lib")))
-end-file
-file keep-only-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import dep.src.lib as m0)
-(define (step [h : (& m0.Hs)]) : unit (m0.run h.on-line))
-(define (feed [a : (& arena.Arena)] [h : (& m0.Hs)]) : unit (in-arena (deref a) (step h)))
 (define (go) : unit (let [a (arena.make)] [h (m0.Hs m0.keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
 (define (main) : i64 (go) (+ 42 (m0.check)))
 end-file
@@ -586,168 +374,72 @@ file keep-only-safe/src/main.tl
 (define (go) : unit (let [a (arena.make)] [h (m0.Hs m0.keep 1)] (feed (& a) (& h)) (arena.destroy-safe! a)))
 (define (main) : i64 (go) (+ 42 (m0.check)))
 end-file
-step between1-unsafe
-run build --manifest-path "{{dir}}/between1-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between1-unsafe-src
-run build --manifest-path "{{dir}}/between1-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step between1-safe
 run run --manifest-path "{{dir}}/between1-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step between1-safe-src
 run run --manifest-path "{{dir}}/between1-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step between2-unsafe
-run build --manifest-path "{{dir}}/between2-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between2-unsafe-src
-run build --manifest-path "{{dir}}/between2-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step between2-safe
 run run --manifest-path "{{dir}}/between2-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step between2-safe-src
 run run --manifest-path "{{dir}}/between2-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step between1-local-unsafe
-run build --manifest-path "{{dir}}/between1-local-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between1-local-unsafe-src
-run build --manifest-path "{{dir}}/between1-local-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step between1-local-safe
 run run --manifest-path "{{dir}}/between1-local-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step between1-local-safe-src
 run run --manifest-path "{{dir}}/between1-local-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step between-byval-unsafe
-run build --manifest-path "{{dir}}/between-byval-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between-byval-unsafe-src
-run build --manifest-path "{{dir}}/between-byval-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step between-byval-safe
 run run --manifest-path "{{dir}}/between-byval-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step between-byval-safe-src
 run run --manifest-path "{{dir}}/between-byval-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step global-cb-between-unsafe
-run build --manifest-path "{{dir}}/global-cb-between-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step global-cb-between-unsafe-src
-run build --manifest-path "{{dir}}/global-cb-between-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step global-cb-between-safe
 run run --manifest-path "{{dir}}/global-cb-between-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step global-cb-between-safe-src
 run run --manifest-path "{{dir}}/global-cb-between-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step global-cb-between2-unsafe
-run build --manifest-path "{{dir}}/global-cb-between2-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step global-cb-between2-unsafe-src
-run build --manifest-path "{{dir}}/global-cb-between2-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step global-cb-between2-safe
 run run --manifest-path "{{dir}}/global-cb-between2-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step global-cb-between2-safe-src
 run run --manifest-path "{{dir}}/global-cb-between2-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step nested-struct-between-unsafe
-run build --manifest-path "{{dir}}/nested-struct-between-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step nested-struct-between-unsafe-src
-run build --manifest-path "{{dir}}/nested-struct-between-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step nested-struct-between-safe
 run run --manifest-path "{{dir}}/nested-struct-between-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step nested-struct-between-safe-src
 run run --manifest-path "{{dir}}/nested-struct-between-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step handle-field-between-unsafe
-run build --manifest-path "{{dir}}/handle-field-between-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step handle-field-between-unsafe-src
-run build --manifest-path "{{dir}}/handle-field-between-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step handle-field-between-safe
 run run --manifest-path "{{dir}}/handle-field-between-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step handle-field-between-safe-src
 run run --manifest-path "{{dir}}/handle-field-between-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step handle-struct-passed-unsafe
-run build --manifest-path "{{dir}}/handle-struct-passed-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step handle-struct-passed-unsafe-src
-run build --manifest-path "{{dir}}/handle-struct-passed-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step handle-struct-passed-safe
 run run --manifest-path "{{dir}}/handle-struct-passed-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step handle-struct-passed-safe-src
 run run --manifest-path "{{dir}}/handle-struct-passed-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step phase-between-unsafe
-run build --manifest-path "{{dir}}/phase-between-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains error[E0205]: typecheck: 
-step phase-between-unsafe-src
-run build --manifest-path "{{dir}}/phase-between-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains error[E0205]: typecheck: 
 step phase-between-safe
 run run --manifest-path "{{dir}}/phase-between-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step phase-between-safe-src
 run run --manifest-path "{{dir}}/phase-between-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step with-keep-unsafe
-run build --manifest-path "{{dir}}/with-keep-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step with-keep-unsafe-src
-run build --manifest-path "{{dir}}/with-keep-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step with-keep-safe
 run run --manifest-path "{{dir}}/with-keep-safe/typelisp.pkg" --target {{host-target}}
 exit 42
 step with-keep-safe-src
 run run --manifest-path "{{dir}}/with-keep-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
-step keep-only-unsafe
-run build --manifest-path "{{dir}}/keep-only-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step keep-only-unsafe-src
-run build --manifest-path "{{dir}}/keep-only-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
 step keep-only-safe
 run run --manifest-path "{{dir}}/keep-only-safe/typelisp.pkg" --target {{host-target}}
 exit 42

@@ -1,4 +1,4 @@
-;; `c454_arena_ends_if_reject` with a function that stores a literal.
+;; A harmless callback, run in the arena of a caller that ends it: chosen by an `if`.
 (import stdlib.arena)
 (import stdlib.string)
 

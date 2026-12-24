@@ -8297,8 +8297,8 @@ counts as the caller's.
 Under a known handle, a stored value counts too unless it is known to be new in
 the form. New are:
 
-- a literal, and a value whose type rules out an allocation, a handle and a
-  function value;
+- a literal, and a value whose type is known there and rules out an allocation,
+  a handle and a function value;
 - what a constructor, a builtin or a declared function gives, if it is passed
   only new values, shared borrows of values that can hold no handle or function
   value, and borrows of globals;

@@ -1,4 +1,4 @@
-;; `c454_arena_ends_field_reject` with a function that stores a literal.
+;; A harmless callback, run in the arena of a caller that ends it: from a field.
 (import stdlib.arena)
 (import stdlib.string)
 

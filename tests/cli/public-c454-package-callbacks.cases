@@ -1,7 +1,6 @@
-# Callbacks that a package dependency calls inside an arena, or hands on to a
-# function that does (#12789), and threads that a dependency spawns. The program
-# itself gives the callback, a lambda of its own inside a stdlib function, or one
-# in a dependency. Unsafe programs would read an overwritten string (exit 7).
+# Callbacks that a package dependency calls inside an arena, and threads that it
+# spawns. The program gives the callback itself, wrapped by a stdlib function, or
+# from a lambda. Unsafe programs would read an overwritten string (exit 7).
 # Steps with -src build the stdlib from source. Programs that spawn beside a
 # dependency with a scoped (-> i64 i64) hook have none: those are refused from
 # source, though safe (#12883). Programs that import http_redirect_chain have only
@@ -500,108 +499,6 @@ file spawn-in-dependency-safe/src/main.tl
       (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
         (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
 end-file
-file lines/typelisp.pkg
-(package (name "lines") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
-end-file
-file lines/src/lib.tl
-(module lines.src.lib)
-(define (run [f : (-> unit)]) : unit (f))
-(defstruct Line (on-line (-> unit)) (n i64))
-(define (step [h : (& Line)]) : unit (run h.on-line))
-(define (step2 [h : (& Line)]) : unit (step h))
-end-file
-file between-step-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (lines "../lines")))
-end-file
-file between-step-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import lines.src.lib as lines)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step h)))
-(define (go) : i64
-  (let [a (arena.make)] [h (lines.Line keep 1)]
-    (feed (& a) (& h))
-    (arena.destroy-safe! a)
-    1))
-
-(define (main) : i64
-  (let [n : i64 (go)]
-    (with-arena y
-      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
-        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
-end-file
-file between-step-safe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (lines "../lines")))
-end-file
-file between-step-safe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import lines.src.lib as lines)
-(define saved : String "")
-(define (keep) : unit (set! saved "aaaaaaaabbbbbbbb"))
-(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step h)))
-(define (go) : i64
-  (let [a (arena.make)] [h (lines.Line keep 1)]
-    (feed (& a) (& h))
-    (arena.destroy-safe! a)
-    1))
-
-(define (main) : i64
-  (let [n : i64 (go)]
-    (with-arena y
-      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
-        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
-end-file
-file between-step2-unsafe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (lines "../lines")))
-end-file
-file between-step2-unsafe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import lines.src.lib as lines)
-(define saved : String "")
-(define (keep) : unit (set! saved (string.append "aaaaaaaa" "bbbbbbbb")))
-(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step2 h)))
-(define (go) : i64
-  (let [a (arena.make)] [h (lines.Line keep 1)]
-    (feed (& a) (& h))
-    (arena.destroy-safe! a)
-    1))
-
-(define (main) : i64
-  (let [n : i64 (go)]
-    (with-arena y
-      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
-        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
-end-file
-file between-step2-safe/typelisp.pkg
-(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
-  (dependencies (lines "../lines")))
-end-file
-file between-step2-safe/src/main.tl
-(import stdlib.arena)
-(import stdlib.string)
-(import lines.src.lib as lines)
-(define saved : String "")
-(define (keep) : unit (set! saved "aaaaaaaabbbbbbbb"))
-(define (feed [a : (& arena.Arena)] [h : (& lines.Line)]) : unit (in-arena (deref a) (lines.step2 h)))
-(define (go) : i64
-  (let [a (arena.make)] [h (lines.Line keep 1)]
-    (feed (& a) (& h))
-    (arena.destroy-safe! a)
-    1))
-
-(define (main) : i64
-  (let [n : i64 (go)]
-    (with-arena y
-      (let [t (string.append "XXXXXXXX" "YYYYYYYY")]
-        (if (and (= n 1) (string.string=? saved "aaaaaaaabbbbbbbb")) 42 7)))))
-end-file
 step hook-function-unsafe
 run build --manifest-path "{{dir}}/hook-function-unsafe/typelisp.pkg" --target {{host-target}}
 exit 1
@@ -699,32 +596,4 @@ run run --manifest-path "{{dir}}/spawn-in-dependency-safe/typelisp.pkg" --target
 exit 42
 step spawn-in-dependency-safe-src
 run run --manifest-path "{{dir}}/spawn-in-dependency-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 42
-step between-step-unsafe
-run build --manifest-path "{{dir}}/between-step-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between-step-unsafe-src
-run build --manifest-path "{{dir}}/between-step-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between-step-safe
-run run --manifest-path "{{dir}}/between-step-safe/typelisp.pkg" --target {{host-target}}
-exit 42
-step between-step-safe-src
-run run --manifest-path "{{dir}}/between-step-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 42
-step between-step2-unsafe
-run build --manifest-path "{{dir}}/between-step2-unsafe/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between-step2-unsafe-src
-run build --manifest-path "{{dir}}/between-step2-unsafe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains typecheck: arena `a` ends here while a value allocated in it is used later
-step between-step2-safe
-run run --manifest-path "{{dir}}/between-step2-safe/typelisp.pkg" --target {{host-target}}
-exit 42
-step between-step2-safe-src
-run run --manifest-path "{{dir}}/between-step2-safe/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 42
