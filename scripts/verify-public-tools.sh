@@ -89,6 +89,9 @@ cli_transcripts_files() {
                 tests/cli/public-c358-fnflow.cases \
                 tests/cli/public-c379-fnflow-pr3.cases \
                 tests/cli/public-c451-entry-name-buckets.cases \
+                tests/cli/public-c454-arena-handle.cases \
+                tests/cli/public-c454-callback-splits.cases \
+                tests/cli/public-c454-package-callbacks.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
