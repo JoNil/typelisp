@@ -771,8 +771,8 @@ the same nominal type appear first.
 `gep_global_capture.tl` retains a raw pointer's selected global base and offset
 across rebinding and checks the old pointee alongside the new global value at
 opt0/1/2 on both hosts. The `gep-split-mutable-global-capture` optimizer test
-covers implicit `Global` and `RuntimeGlobal` reads in both GEP operands across
-stores and calls, with stable literal, address and SSA splitting controls.
+covers a GEP whose base or offset was loaded from a global across stores and
+calls, with stable literal, address and SSA splitting controls.
 
 `global_aggregate_storage_lifetime.tl` checks that an inline aggregate global
 keeps its static home (SPEC 5.10) after scratch and explicit arena destruction,

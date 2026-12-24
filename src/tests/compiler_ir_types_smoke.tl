@@ -284,13 +284,13 @@
       (Global
         (compiler-ir-smoke-symbol-id "first-global")
         (I64)
-        (I64 1)
+        (Const (I64 1))
         (compiler_ir_types.CompilerIrGlobalStorage.Word))]
     [second-global : compiler_ir_types.CompilerIrGlobal
       (Global
         (compiler-ir-smoke-symbol-id "second-global")
         (Bool)
-        (Bool true)
+        (Const (Bool true))
         (compiler_ir_types.CompilerIrGlobalStorage.Word))]
     [compact-globals : compiler_ir_types.CompilerIrGlobalSeq
       (compiler-ir-smoke-global-seq-two first-global second-global)]
@@ -3750,11 +3750,11 @@
     compiler_ir_types.CompilerIrValue)
   (__tl_make-array
     (compiler_ir_types.CompilerIrValue.Var 33)
-    (compiler_ir_types.CompilerIrValue.Global 301)
+    (compiler_ir_types.CompilerIrValue.GlobalAddr 301)
     (compiler_ir_types.CompilerIrValue.I64 7)
     (compiler_ir_types.CompilerIrValue.GlobalAddr 302)
     (compiler_ir_types.CompilerIrValue.Function 303)
-    (compiler_ir_types.CompilerIrValue.RuntimeGlobal 304)))
+    (compiler_ir_types.CompilerIrValue.Function 304)))
 
 (define (compiler-ir-smoke-operand-extra-spmd-args) : compiler_ir_types.CompilerIrSpmdCallArgSeq
   (let
@@ -3765,7 +3765,10 @@
       (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Uniform) (Var 50) (I64)))
     (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
       (&mut builder)
-      (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Varying) (Global 305) (I64)))
+      (compiler_ir_types.CompilerIrSpmdCallArg.Arg
+        (Varying)
+        (GlobalAddr 305)
+        (I64)))
     (compiler_ir_types.compiler-ir-spmd-call-arg-builder-push!
       (&mut builder)
       (compiler_ir_types.CompilerIrSpmdCallArg.Arg (Mask) (I64 9) (Bool)))
@@ -3808,7 +3811,7 @@
         4
         (I64))]
     [(= index 5) (Return (No))]
-    [(= index 6) (Return (Some (Global 311)))]
+    [(= index 6) (Return (Some (GlobalAddr 311)))]
     [(= index 7) (compiler_ir_types.ir-call 1 0 (Nil) (I64))]
     [(= index 8) (compiler_ir_types.ir-call 1 0 (One (Var 30)) (I64))]
     [(= index 9)
@@ -3832,7 +3835,7 @@
           80
           (&
             (compiler_ir_types.compiler-ir-phi-input-seq-prepend
-              (Global 301)
+              (GlobalAddr 301)
               81
               (&
                 (compiler_ir_types.compiler-ir-phi-input-seq-prepend
@@ -3859,8 +3862,8 @@
         4
         (I64))]
     [(= index 15)
-      (compiler_ir_types.ir-binop 1 (Add) (Global 306) (I64 4) (I64))]
-    [(= index 16) (StoreOwned (GlobalAddr 307) (RuntimeGlobal 308) (I64))]
+      (compiler_ir_types.ir-binop 1 (Add) (GlobalAddr 306) (I64 4) (I64))]
+    [(= index 16) (StoreOwned (GlobalAddr 307) (Function 308) (I64))]
     [(= index 17) (compiler_ir_types.ir-gep 1 (Function 309) (I64 3) (I64))]
     [(= index 18) (AddrOf 1 65 2)]
     [else (Jump 0)]))
@@ -3872,17 +3875,17 @@
     [(= index 3) " Vv10 Vv11 Vv12 Sv13"]
     [(= index 4) " Vv14 Vv15 Sv16"]
     [(= index 5) ""]
-    [(= index 6) " Sg311"]
+    [(= index 6) " Sa311"]
     [(= index 7) ""]
     [(= index 8) " Cv30"]
     [(= index 9) " Cv31 Cv32"]
-    [(= index 10) " Cv33 Cg301 Ca302 Cf303 Cr304"]
-    [(= index 11) " Pv40 Pg301"]
-    [(= index 12) " Mv10 Cv50 Vg305"]
+    [(= index 10) " Cv33 Ca301 Ca302 Cf303 Cf304"]
+    [(= index 11) " Pv40 Pa301"]
+    [(= index 12) " Mv10 Cv50 Va305"]
     [(= index 13) " Sv60 Sv60"]
     [(= index 14) " Vv61 Vv61"]
-    [(= index 15) " Sg306"]
-    [(= index 16) " Aa307 Sr308"]
+    [(= index 15) " Sa306"]
+    [(= index 16) " Aa307 Sf308"]
     [(= index 17) " Af309"]
     [(= index 18) ""]
     [else ""]))
@@ -3916,17 +3919,17 @@
     [(= index 3) ""]
     [(= index 4) ""]
     [(= index 5) ""]
-    [(= index 6) " Sg311"]
+    [(= index 6) " Sa311"]
     [(= index 7) ""]
     [(= index 8) ""]
     [(= index 9) ""]
-    [(= index 10) " Cg301 Ca302 Cf303 Cr304"]
-    [(= index 11) " Pg301"]
-    [(= index 12) " Vg305"]
+    [(= index 10) " Ca301 Ca302 Cf303 Cf304"]
+    [(= index 11) " Pa301"]
+    [(= index 12) " Va305"]
     [(= index 13) ""]
     [(= index 14) ""]
-    [(= index 15) " Sg306"]
-    [(= index 16) " Aa307 Sr308"]
+    [(= index 15) " Sa306"]
+    [(= index 16) " Aa307 Sf308"]
     [(= index 17) " Af309"]
     [(= index 18) ""]
     [else ""]))
@@ -3935,10 +3938,8 @@
   [kind : compiler_ir_types.CompilerIrUseKind]) : String
   (match kind
     [(VarUse) "v"]
-    [(GlobalUse) "g"]
     [(GlobalAddrUse) "a"]
     [(FunctionUse) "f"]
-    [(RuntimeGlobalUse) "r"]
     [(NoUse) "n"]))
 
 (define (compiler-ir-smoke-operand-use-text
@@ -7005,7 +7006,7 @@
       (compiler_ir_types.compiler-ir-label "bb0")
       (&
         (compiler_ir_types.compiler-ir-phi-input-seq-prepend
-          (compiler_ir_types.CompilerIrValue.Global g-sym)
+          (compiler_ir_types.CompilerIrValue.GlobalAddr g-sym)
           (compiler_ir_types.compiler-ir-label "bb1")
           (&
             (compiler_ir_types.compiler-ir-phi-input-seq-prepend
@@ -7031,9 +7032,9 @@
     (and
       (= all.len 2)
       (compiler-ir-smoke-phi-use-is? (& all) 0 (VarUse) 13)
-      (compiler-ir-smoke-phi-use-is? (& all) 1 (GlobalUse) g-sym)
+      (compiler-ir-smoke-phi-use-is? (& all) 1 (GlobalAddrUse) g-sym)
       (= symbols.len 1)
-      (compiler-ir-smoke-phi-use-is? (& symbols) 0 (GlobalUse) g-sym))))
+      (compiler-ir-smoke-phi-use-is? (& symbols) 0 (GlobalAddrUse) g-sym))))
 
 (define (compiler-ir-smoke-phi-use-is?
   [uses : (& uses compiler_ir_types.CompilerIrUseList)]

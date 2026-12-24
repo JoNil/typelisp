@@ -2558,8 +2558,6 @@
               (be_scalar.compiler-backend-emit-binop
                 ctx.type-segment-bases
                 types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
                 assignments
                 dst
                 op
@@ -3147,7 +3145,7 @@
                     (be_scalar.compiler-backend-emit-group-copy
                       ctx.type-segment-bases
                       assignments
-                      (& (Global name))
+                      (& (GlobalAddr name))
                       value
                       ctx.vars
                       ty
@@ -4086,7 +4084,6 @@
   [index : i64]
   [load-dst : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]) : bool
   (if (< index instrs.len)
     (let
@@ -4104,7 +4101,6 @@
             (not
               (be_scalar.compiler-backend-binop-f64?
                 types
-                representations
                 lhs
                 rhs
                 (& (be-ir-ty cmp-ty)))))
@@ -4382,7 +4378,6 @@
 
 (define (compiler-backend-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : bool
@@ -4391,7 +4386,6 @@
       (and
         (be_scalar.compiler-backend-rax-forwardable-binop?
           types
-          representations
           assignments
           op
           lhs
@@ -4412,7 +4406,6 @@
 
 (define (compiler-backend-rest-starts-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
@@ -4422,7 +4415,6 @@
       [instr (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
       (compiler-backend-rax-forwardable-consumer?
         types
-        representations
         assignments
         rax-var
         instr))
@@ -4474,8 +4466,6 @@
               (when
                 (compiler-backend-rax-forwardable-consumer?
                   types
-                  (be_state.compiler-backend-program-index-representations-borrow
-                    program-index)
                   assignments
                   rax-var
                   instr)
@@ -4489,8 +4479,6 @@
                       (be_scalar.compiler-backend-emit-binop-with-rax-value
                         ctx.type-segment-bases
                         types
-                        (be_state.compiler-backend-program-index-representations-borrow
-                          program-index)
                         assignments
                         rax-var
                         dst
@@ -4649,14 +4637,7 @@
         backend-state)
       (let
         [operand-ty : compiler_ast_types.AstType
-          (be_scalar.compiler-backend-binop-operand-ty
-            types
-            (be_state.compiler-backend-program-index-representations-borrow
-              program-index)
-            op
-            lhs
-            rhs
-            ty)]
+          (be_scalar.compiler-backend-binop-operand-ty types op lhs rhs ty)]
         ;; Cross-edge flags carry: this comparison, the block's own first
         ;; instruction when `index` is 2, either spends the flags the
         ;; layout-previous block's tail branch left live or records its own for the
@@ -4953,7 +4934,6 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset0 : (& offset0 compiler_ir_types.CompilerIrValue)]
@@ -5044,13 +5024,7 @@
                 8)
               (not (be_operand.compiler-backend-float-type? load-ty0))
               (not (be_operand.compiler-backend-float-type? load-ty1))
-              (not
-                (be_scalar.compiler-backend-binop-f64?
-                  types
-                  representations
-                  lhs
-                  rhs
-                  ty))
+              (not (be_scalar.compiler-backend-binop-f64? types lhs rhs ty))
               (be_simd.compiler-backend-var-single-use? use-counts load-dst0)
               (be_simd.compiler-backend-var-single-use? use-counts load-dst1)
               (or
@@ -5517,8 +5491,6 @@
                                     ctx.type-segment-bases
                                     assignments
                                     types
-                                    (be_state.compiler-backend-program-index-representations-borrow
-                                      program-index)
                                     (compiler-backend-ctx-use-counts ctx)
                                     base
                                     offset
@@ -5616,7 +5588,6 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [representations : (& compiler_ir_types.CompilerIrRepresentationIndex)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset : (& offset compiler_ir_types.CompilerIrValue)]
@@ -5692,18 +5663,12 @@
                     assignments
                     offset)]
                 [binop-float? : bool
-                  (be_scalar.compiler-backend-binop-f64?
-                    types
-                    representations
-                    lhs
-                    rhs
-                    ty)]
+                  (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)]
                 [operand-size : i64
                   (let
                     [ty-arg
                       (be_scalar.compiler-backend-binop-operand-ty
                         types
-                        representations
                         op
                         lhs
                         rhs
@@ -6669,9 +6634,9 @@
   [a : (& a compiler_ir_types.CompilerIrValue)]
   [b : (& compiler_ir_types.CompilerIrValue)]) : bool
   (match a
-    [(Global x)
+    [(GlobalAddr x)
       (match b
-        [(Global y) (= x y)]
+        [(GlobalAddr y) (= x y)]
         [_ false])]
     [(Var x)
       (match b
@@ -7292,13 +7257,7 @@
                         cmp-ty)
                       8))
                   (not
-                    (be_scalar.compiler-backend-binop-f64?
-                      types
-                      (be_state.compiler-backend-program-index-representations-borrow
-                        program-index)
-                      lhs
-                      rhs
-                      cmp-ty)))
+                    (be_scalar.compiler-backend-binop-f64? types lhs rhs cmp-ty)))
                   (let
                     [other : compiler_ir_types.CompilerIrValue
                       (if mem-is-lhs?
@@ -7768,7 +7727,7 @@
             gep-fold-disp)]
         [inline-base? : bool
           (match (& base)
-            [(Global _) (not (string.eq direct-addr ""))]
+            [(GlobalAddr _) (not (string.eq direct-addr ""))]
             [_ false])]
         [home-staged-base : String
           (compiler-backend-gep-load-cmp-staged-base ctx load-dst)]
@@ -7842,8 +7801,6 @@
           type-segment-bases
           assignments
           types
-          (be_state.compiler-backend-program-index-representations-borrow
-            program-index)
           use-counts
           (& base)
           (& offset)
@@ -8129,13 +8086,7 @@
                 index)]
             (if (or
               (< after-store 0)
-              (be_scalar.compiler-backend-binop-f64?
-                types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
-                lhs
-                rhs
-                alu-ty)
+              (be_scalar.compiler-backend-binop-f64? types lhs rhs alu-ty)
               ;; g2's displacement decides whether the store really addresses the
               ;; word the load read. Peeked, not consumed: a mismatch must decline
               ;; without touching the cursor.
@@ -8281,13 +8232,7 @@
                   (if (or
                     (< after-store 0)
                     (string.eq stage "")
-                    (be_scalar.compiler-backend-binop-f64?
-                      types
-                      (be_state.compiler-backend-program-index-representations-borrow
-                        program-index)
-                      lhs
-                      rhs
-                      alu-ty)
+                    (be_scalar.compiler-backend-binop-f64? types lhs rhs alu-ty)
                     (compiler-backend-gep-rmw-address-uses-register?
                       backend-state
                       assignments
@@ -8582,8 +8527,6 @@
                                               after-load2
                                               load-dst2
                                               types
-                                              (be_state.compiler-backend-program-index-representations-borrow
-                                                program-index)
                                               use-counts)
                                             ;; M6-A: `.ptr` and `.len` of the same
                                             ;; string/vector are the canonical pair, and
@@ -8614,8 +8557,6 @@
                                         type-segment-bases
                                         assignments
                                         types
-                                        (be_state.compiler-backend-program-index-representations-borrow
-                                          program-index)
                                         use-counts
                                         (& base)
                                         (& offset)
@@ -11006,7 +10947,7 @@
             ;; The pointer-chase and compare special cases stage the pointer in a
             ;; register. Let the zero-offset GEP path consume an inline base directly.
             (match (& ptr)
-              [(Global g)
+              [(GlobalAddr g)
                 (not
                   (and
                     (be_state.compiler-backend-inline-aggregate-global?
@@ -11059,8 +11000,6 @@
                       (not
                         (be_scalar.compiler-backend-binop-f64?
                           types
-                          (be_state.compiler-backend-program-index-representations-borrow
-                            program-index)
                           lhs
                           rhs
                           (& (be-ir-ty cmp-ty)))))
@@ -11655,120 +11594,6 @@
           index
           out))]))
 
-;; ============================================================================
-;; M6-I: memory-operand compare for a scalar GLOBAL read.
-;;
-;; A scalar global read lowers to `Mov dst @g` and renders as
-;; `movq g(%rip), %r`. When that register's ONLY reader is the compare right
-;; behind it, x86 reads the cell through the compare itself:
-;;
-;;     movq g(%rip), %r8 ; cmpq %rax, %r8 ; jne L
-;;  -> cmpq g(%rip), %rax ; jne L
-;;
-;; This is the M6-B wide arm with a rip-relative `addr` in place of a SIB
-;; triple, and every rail it runs on is one M6-B already owns:
-;;
-;;   * the moved var must be single-use, so dropping the `Mov` leaves nothing
-;;     observing its home -- the same condition that retires the fused load in
-;;     the Gep+Load arm;
-;;   * `compiler-backend-cmp-fold-walk` admits only size-preserving casts
-;;     between the read and the compare, so no store, call or flag write can
-;;     land inside the window and the cell is read at the same point in the
-;;     program it was read at before. A store to the global (or anywhere) ends
-;;     the walk at itself and the probe then finds no compare, so it declines;
-;;   * the compare's OTHER operand must be an immediate or a register home
-;;     (`compiler-backend-gep-load-cmp-other-operand`), because `cmp mem, mem`
-;;     is illegal -- a spilled operand declines;
-;;   * the compare and its branch are consumed as one contiguous run, so the
-;;     flags the jcc reads are the ones this `cmp` set, and the operand order
-;;     (and the condition-swap an equality compare permits) is decided by
-;;     `compiler-backend-gep-load-wide-cmp-asm`, unchanged.
-;;
-;; A rip-relative operand names no base and no index register, so none of
-;; M6-D's staging and none of M6-H's scavenging applies: the address is always
-;; spellable, and the fold retires one instruction and one register write with
-;; nothing added.
-;;
-;; Only a full-word non-group global takes this path. A narrow global read
-;; carries the load's own extension into the register, which is the M6-C width
-;; table's business and not this arm's; a group-typed move is two words and
-;; never a compare operand.
-;;
-;; Windows spells a global read identically -- the `Global` arm of
-;; `compiler-backend-emit-load-value-into` is target-independent --
-;; so the fold needs no target split.
-(define (compiler-backend-mov-global-cmp-address
-  [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
-  [src : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]) : String
-  (match ctx
-    [(fields backend-state)
-      (be_scalar.compiler-backend-value-global-memory-operand
-        backend-state
-        ctx.type-segment-bases
-        src
-        ty)]))
-
-(define (compiler-backend-emit-mov-global-cmp-step
-  [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
-  [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [dst : i64]
-  [src : (& compiler_ir_types.CompilerIrValue)]
-  [ty : (& compiler_ast_types.AstType)]
-  [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
-  [index : i64]
-  [out : (&mut out be_state.CompilerBackendAsmBuf)]) : CompilerBackendMaybeGepLoadCmpEmission
-  (match ctx
-    [(fields backend-state function-state program-index)
-      (let
-        [addr : String (compiler-backend-mov-global-cmp-address ctx src ty)]
-        (if (or
-          (string.eq addr "")
-          (>= index instrs.len)
-          (be_facts.compiler-backend-copy-group?
-            ctx.type-segment-bases
-            program-index
-            ty
-            dst
-            src)
-          (not
-            (be_simd.compiler-backend-var-single-use?
-              (compiler-backend-ctx-use-counts ctx)
-              dst)))
-          (No)
-          (match (compiler-backend-gep-load-cmp-branch-probe
-            ctx
-            addr
-            dst
-            ty
-            instrs
-            index)
-            [(Some
-                cmp-asm
-                true-jcc
-                false-jcc
-                true-label
-                false-label
-                after-branch)
-              (Some
-                (compiler-backend-emit-fused-result-rest
-                  function-state
-                  backend-state
-                  (compiler-backend-gep-load-cmp-branch-emit
-                    ctx
-                    cmp-asm
-                    true-jcc
-                    false-jcc
-                    true-label
-                    false-label
-                    (compiler-backend-fused-compare-fallthrough
-                      instrs
-                      after-branch
-                      fallthrough))
-                  after-branch
-                  out))]
-            [(No) (No)])))]))
-
 ;; The source kinds the dead-Mov skip is allowed to swallow: a var-to-var copy
 ;; and the integer-family immediates. Everything else -- an f64 immediate above
 ;; all -- is a value the emitter DIAGNOSES rather than emits, and a skip must
@@ -11816,27 +11641,16 @@
         (be_state.compiler-backend-emit-instrs-continue-normal!
           function-state
           index)
-        (match (compiler-backend-emit-mov-global-cmp-step
+        (compiler-backend-emit-mov-step-tail
           ctx
           fallthrough
+          instr
           dst
           src
           ty
           instrs
           index
-          out)
-          [(Some result) result]
-          [(No)
-            (compiler-backend-emit-mov-step-tail
-              ctx
-              fallthrough
-              instr
-              dst
-              src
-              ty
-              instrs
-              index
-              out)]))]))
+          out))]))
 
 (define (compiler-backend-emit-mov-step-tail
   [ctx : (& ctx (be_state.CompilerBackendEmissionContext ctx_l))]
@@ -11910,8 +11724,6 @@
                                 (be_scalar.compiler-backend-emit-binop
                                   type-segment-bases
                                   types
-                                  (be_state.compiler-backend-program-index-representations-borrow
-                                    program-index)
                                   assignments
                                   bin-dst
                                   op
@@ -11962,8 +11774,6 @@
                         (be_scalar.compiler-backend-emit-binop
                           type-segment-bases
                           types
-                          (be_state.compiler-backend-program-index-representations-borrow
-                            program-index)
                           assignments
                           bin-dst
                           op
@@ -12287,8 +12097,6 @@
                                     (not
                                       (be_scalar.compiler-backend-binop-f64?
                                         types
-                                        (be_state.compiler-backend-program-index-representations-borrow
-                                          program-index)
                                         lhs
                                         rhs
                                         (& (be-ir-ty cmp-ty)))))
@@ -13928,14 +13736,7 @@
         [eff-op op]
         [op-ty
           (if cmp?
-            (be_scalar.compiler-backend-binop-operand-ty
-              types
-              (be_state.compiler-backend-program-index-representations-borrow
-                program-index)
-              op
-              lhs
-              rhs
-              ty)
+            (be_scalar.compiler-backend-binop-operand-ty types op lhs rhs ty)
             (deref ty))]
         [matched
           (if cmp?
@@ -13989,13 +13790,7 @@
         (match matched
           [(Some _ tl fl after)
             (unless
-              (be_scalar.compiler-backend-binop-f64?
-                types
-                (be_state.compiler-backend-program-index-representations-borrow
-                  program-index)
-                lhs
-                rhs
-                ty)
+              (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)
               (let
                 [head (try (compiler-backend-emit-instr ctx (No) instr))]
                 [ok?
@@ -14065,8 +13860,6 @@
           (be_simd.compiler-backend-var-single-use? use-counts dst)
           (be_scalar.compiler-backend-rax-forwardable-binop?
             types
-            (be_state.compiler-backend-program-index-representations-borrow
-              program-index)
             assignments
             op
             lhs
@@ -14074,8 +13867,6 @@
             ty)
           (compiler-backend-rest-starts-rax-forwardable-consumer?
             types
-            (be_state.compiler-backend-program-index-representations-borrow
-              program-index)
             assignments
             dst
             instrs
@@ -14086,8 +13877,6 @@
                 (be_scalar.compiler-backend-emit-binop-to-rax
                   type-segment-bases
                   types
-                  (be_state.compiler-backend-program-index-representations-borrow
-                    program-index)
                   assignments
                   dst
                   op
@@ -14114,13 +13903,7 @@
                   (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
                 [after-branch : i64 (+ index 1)]
                 [float? : bool
-                  (be_scalar.compiler-backend-binop-f64?
-                    types
-                    (be_state.compiler-backend-program-index-representations-borrow
-                      program-index)
-                    lhs
-                    rhs
-                    ty)]
+                  (be_scalar.compiler-backend-binop-f64? types lhs rhs ty)]
                 (match next
                   [(Return maybe)
                     (if (or (< after-branch instrs.len) float?)
@@ -14139,8 +13922,6 @@
                                   source-function
                                   blocks
                                   types
-                                  (be_state.compiler-backend-program-index-representations-borrow
-                                    program-index)
                                   assignments
                                   vars
                                   op
@@ -14215,8 +13996,6 @@
                             rhs
                             (be_scalar.compiler-backend-binop-operand-ty
                               types
-                              (be_state.compiler-backend-program-index-representations-borrow
-                                program-index)
                               op
                               lhs
                               rhs
@@ -26550,6 +26329,7 @@ tl_shared_object_init:
             strings
             str-descs
             bytes
+            (& collections.bytes-descs)
             floats
             uses-avx2-i64-lane-id
             uses-avx512-i64-lane-id
@@ -26920,7 +26700,7 @@ tl_shared_object_init:
         [(Program globals _ _ _)
           (for [i (iterator.range 0 globals.len)]
             (match (compiler_ir_types.compiler-ir-global-seq-borrow globals i)
-              [(Global name _ (RuntimeGlobal _) _)
+              [(Global name _ (Runtime _) _)
                 (return
                   (Err
                     (compiler-backend-pic-error

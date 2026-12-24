@@ -1,4 +1,4 @@
-;; #8488: small fixed-array and fixed-tuple RuntimeGlobal startup initializers
+;; #8488: small fixed-array and fixed-tuple runtime startup initializers
 ;; must keep the arena-pointer IR return contract (not reclassify <=16B
 ;; structural returns under integer/register-group ABI), preserve static
 ;; constant arrays on their static path, and support whole-global `set!`.

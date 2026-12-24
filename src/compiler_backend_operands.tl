@@ -2369,47 +2369,35 @@
   [ty : (& ty compiler_ast_types.AstType)]
   [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [mov : String (compiler-backend-float-move ty)]
-    (match value
-      [(Var id)
-        (Ok
-          (compiler-backend-emit-float-var-transfer
-            true
-            assignments
-            id
-            reg
-            ty
-            backend-state))]
-      [(Global name)
-        (Ok
-          (str_cat.str-cat
-            "    "
-            mov
-            " "
-            (compiler-backend-state-global-symbol-id backend-state name)
-            "(%rip), "
-            reg
-            "\n"))]
-      [(F64 bits)
-        (Ok
-          (str_cat.str-cat
-            (if (be_state.compiler-backend-f64-type? ty)
-              "    movsd "
-              "    movss ")
-            (compiler-backend-float-label ty bits)
-            "(%rip), "
-            reg
-            "\n"))]
-      [_
-        (Err
-          (box
-            (compiler_diagnostic.compiler-diagnostic-at-start
-              ""
-              (str_cat.str-cat
-                "backend: expected "
-                (compiler-backend-float-type-name-ref ty)
-                " value"))))])))
+  (match value
+    [(Var id)
+      (Ok
+        (compiler-backend-emit-float-var-transfer
+          true
+          assignments
+          id
+          reg
+          ty
+          backend-state))]
+    [(F64 bits)
+      (Ok
+        (str_cat.str-cat
+          (if (be_state.compiler-backend-f64-type? ty)
+            "    movsd "
+            "    movss ")
+          (compiler-backend-float-label ty bits)
+          "(%rip), "
+          reg
+          "\n"))]
+    [_
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            ""
+            (str_cat.str-cat
+              "backend: expected "
+              (compiler-backend-float-type-name-ref ty)
+              " value"))))]))
 
 ;; A 32-bit destination zero-extends the full unsigned imm32 range. Negative
 ;; signed imm32 values use the sign-extending 64-bit form.
@@ -2506,55 +2494,23 @@
     [(Var id)
       (compiler-backend-emit-load-var-into out assignments id reg backend-state)
       (Ok "")]
-    [(or (Global name) (GlobalAddr name))
+    [(GlobalAddr name)
       (let
-        [address? : bool
-          (match value
-            [(Global _) false]
-            [_ true])]
         [symbol : String
-          (if address?
-            (compiler-backend-state-global-addr-symbol-id backend-state name)
-            (compiler-backend-state-global-symbol-id backend-state name))]
-        ;; An inline aggregate is its address. Materialize an import's GOT
-        ;; pointer before the peephole can fold a LEA into a memory operand.
-        [load? : bool
-          (not
-            (or
-              address?
-              (be_state.compiler-backend-inline-aggregate-global?
-                backend-state
-                name)))]
+          (compiler-backend-state-global-addr-symbol-id backend-state name)]
         (cond
           [(not (compiler-backend-remat-load-foldable? backend-state name))
             (be_state.compiler-backend-asm-append
               out
-              (compiler-backend-got-address symbol reg))
-            (when
-              load?
-              (be_state.compiler-backend-asm-append-movq!
-                out
-                (compiler-backend-mem-base-address 0 reg)
-                reg))]
-          [load?
-            (be_state.compiler-backend-asm-append5
-              out
-              "    movq "
-              symbol
-              "(%rip), "
-              reg
-              "\n")]
+              (compiler-backend-got-address symbol reg))]
           [(and
               (be_state.compiler-backend-state-optimize-for-size? backend-state)
-              (or
-                (not address?)
-                (unsafe
-                  (match (deref
-                    (be_state.compiler-backend-state-view backend-state)).emission-symbols
-                    [(be_state.CompilerBackendEmissionSymbols.Program index)
-                      (not
-                        (compiler-backend-index-extern-references? index name))]
-                    [_ false]))))
+              (unsafe
+                (match (deref
+                  (be_state.compiler-backend-state-view backend-state)).emission-symbols
+                  [(be_state.CompilerBackendEmissionSymbols.Program index)
+                    (not (compiler-backend-index-extern-references? index name))]
+                  [_ false])))
             (compiler-backend-emit-fixed-symbol-address-into
               out
               symbol
@@ -2631,14 +2587,7 @@
           (compiler-backend-bytes-fat-label (& text))
           reg
           backend-state)
-        (Ok ""))]
-    ;; `RuntimeGlobal` and `StaticArray` only initialize globals.
-    [_
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            "backend: global initializer marker used as an instruction value")))]))
+        (Ok ""))]))
 
 ;; String-returning shim for the emitters that still hand their text back to a
 ;; caller instead of appending. One scalar load is one line, so the line buffer
@@ -3713,7 +3662,7 @@
 ;; W3(c): the value a var's plan home RECOMPUTES, or Unit when it has a real
 ;; home. A rematerialised frozen global read owns no slot, but the cell it
 ;; recomputes from is itself a legal memory operand, so the M6-I fold applies to
-;; it exactly as it does to a direct `Global` operand: `cmpq g(%rip), %r` is the
+;; it exactly as it does to any cell read at its use: `cmpq g(%rip), %r` is the
 ;; whole of the remat plus the compare.
 (define (compiler-backend-var-remat-value
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -3766,23 +3715,6 @@
     reg
     "\n"))
 
-(define (compiler-backend-remat-global-cell-operand
-  [backend-state : be_state.CompilerBackendState]
-  [value : compiler_ir_types.CompilerIrValue]) : String
-  (match value
-    [(Global name)
-      (if (or
-        (be_state.compiler-backend-inline-aggregate-global? backend-state name)
-        (not (compiler-backend-remat-load-foldable? backend-state name)))
-        ""
-        (let
-          [symbol : String
-            (compiler-backend-state-global-symbol-id backend-state name)]
-          (if (string.eq symbol "")
-            ""
-            (str_cat.str-cat symbol "(%rip)"))))]
-    [_ ""]))
-
 ;; W3(c): the memory operand a READ of `value` may spell -- this function's own
 ;; frame slot for a spilled var, or the rip-relative CELL for a var whose plan
 ;; home rematerialises a frozen global read. `off(%rsp)` and `sym(%rip)` are
@@ -3815,8 +3747,6 @@
                 (if (compiler-backend-remat-load-foldable? backend-state name)
                   (compiler-backend-remat-load-operand backend-state name)
                   "")]
-              [(Remat inner)
-                (compiler-backend-remat-global-cell-operand backend-state inner)]
               [(Spill offset)
                 (compiler-backend-frame-offset-with-backend-state
                   backend-state

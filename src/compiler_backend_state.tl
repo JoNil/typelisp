@@ -981,7 +981,7 @@
   (metrics profile_state.CompilerProfileMetrics)
   ;; Symbol id -> reserved cell bytes for every global (defined here or an
   ;; extern TypeLisp data symbol) whose IR storage is `Inline`: the symbol IS
-  ;; the aggregate, so a read of `Global g` is its address. Published from the
+  ;; the aggregate, so `&@g` is its address. Published from the
   ;; IR by `compiler-backend-publish-global-storage!` before emission.
   (inline-aggregate-globals backend_i64_i64_map.Map)
   ;; Append-only per-emission capability. Prepared entrypoints replace this
@@ -4149,6 +4149,8 @@
   (str-descs BackendStringSet)
   (floats BackendFloatSet)
   (bytes BackendStringSet)
+  ;; The members of `bytes` an instruction names: only these need a descriptor.
+  (bytes-descs BackendStringSet)
   (uses-avx2-i64-lane-id bool)
   (uses-avx512-i64-lane-id bool)
   (uses-tail-mask-table bool)
@@ -4257,6 +4259,7 @@
     (compiler-backend-string-set-new 64)
     (compiler-backend-float-set-new 256)
     (compiler-backend-string-set-new 64)
+    (compiler-backend-string-set-new 64)
     false
     false
     false
@@ -4304,6 +4307,19 @@
   [collections : (&mut collections CompilerBackendProgramCollections)]
   [text : String]) : unit
   (compiler-backend-string-set-add! (&mut collections.bytes) text))
+
+(define (compiler-backend-program-collections-add-bytes-desc!
+  [collections : (&mut collections CompilerBackendProgramCollections)]
+  [text : String]) : unit
+  (compiler-backend-program-collections-add-bytes!
+    collections
+    (string.copy (& text)))
+  (compiler-backend-string-set-add! (&mut collections.bytes-descs) text))
+
+(define (compiler-backend-string-set-contains?
+  [set : (& BackendStringSet)]
+  [text : (& str)]) : bool
+  (backend_string_i64_map.contains-borrowed? (& set.seen) text))
 
 (define (compiler-backend-program-collections-mark-avx2-i64-lane-id!
   [collections : (&mut collections CompilerBackendProgramCollections)]) : unit

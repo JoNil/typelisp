@@ -601,7 +601,6 @@
 
 (define (opt-range-value-get
   [st : (& OptRangeState)]
-  [ng : (OptRangeNonneg g)]
   [val : (& ir.CompilerIrValue)]) : OptRangeVal
   (match val
     [(I64 c) (opt-range-const c)]
@@ -620,10 +619,6 @@
           (let
             [r2 : OptRangeVal (opt-range-var-get st root)]
             (opt-range-meet (& r1) (& r2)))))]
-    [(Global sym)
-      (if (opt-range-nonneg-global? ng sym)
-        (opt-range-interval 0 opt-range-i64-max)
-        (opt-range-top))]
     [_ (opt-range-top)]))
 
 ;; --- Transfer functions (strictly wrapping-safe) -----------------------------
@@ -1161,8 +1156,8 @@
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : i64
   (let
-    [raw-a : OptRangeVal (opt-range-value-get st nonneg-globals lhs)]
-    [raw-b : OptRangeVal (opt-range-value-get st nonneg-globals rhs)]
+    [raw-a : OptRangeVal (opt-range-value-get st lhs)]
+    [raw-b : OptRangeVal (opt-range-value-get st rhs)]
     [a : OptRangeVal (opt-range-clamp-to-type (& raw-a) ty)]
     [b : OptRangeVal (opt-range-clamp-to-type (& raw-b) ty)]
     [signed? : bool (opt-range-type-signed? ty)]
@@ -1385,9 +1380,9 @@
   [on-false : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : OptRangeVal
   (let
-    [mr : OptRangeVal (opt-range-value-get st cfg.nonneg-globals mask)]
-    [raw-tr : OptRangeVal (opt-range-value-get st cfg.nonneg-globals on-true)]
-    [raw-fr : OptRangeVal (opt-range-value-get st cfg.nonneg-globals on-false)]
+    [mr : OptRangeVal (opt-range-value-get st mask)]
+    [raw-tr : OptRangeVal (opt-range-value-get st on-true)]
+    [raw-fr : OptRangeVal (opt-range-value-get st on-false)]
     [tr : OptRangeVal (opt-range-clamp-to-type (& raw-tr) ty)]
     [fr : OptRangeVal (opt-range-clamp-to-type (& raw-fr) ty)]
     [res : OptRangeVal
@@ -1476,11 +1471,11 @@
   (match instr
     [(Mov _ src ty)
       (let
-        [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
+        [r : OptRangeVal (opt-range-value-get st (& src))]
         (opt-range-clamp-to-type (& r) (& ty)))]
     [(Cast _ src from-ty to-ty)
       (let
-        [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
+        [r : OptRangeVal (opt-range-value-get st (& src))]
         [f-ast : ast.AstType (ir-ty from-ty)]
         [t-ast : ast.AstType (ir-ty to-ty)]
         (opt-range-eval-cast (& r) (& f-ast) (& t-ast)))]
@@ -1504,7 +1499,7 @@
         (opt-range-range-for-type (& ty)))]
     [(UnOp _ op src ty)
       (let
-        [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
+        [r : OptRangeVal (opt-range-value-get st (& src))]
         (match (& op)
           [(Neg)
             (if (opt-range-type-is-i64? (& ty))
@@ -1530,10 +1525,8 @@
               [(or (Add) (Sub) (Mul)) true]
               [_ false]))
           (let
-            [a : OptRangeVal
-              (opt-range-value-get st cfg.nonneg-globals (& lhs))]
-            [b : OptRangeVal
-              (opt-range-value-get st cfg.nonneg-globals (& rhs))]
+            [a : OptRangeVal (opt-range-value-get st (& lhs))]
+            [b : OptRangeVal (opt-range-value-get st (& rhs))]
             (match (& op)
               [(Add) (opt-range-eval-add (& a) (& b))]
               [(Sub) (opt-range-eval-sub (& a) (& b))]
@@ -1556,10 +1549,8 @@
                   [(= cmp 0) (opt-range-const 0)]
                   [else (opt-range-interval 0 1)]))
               (let
-                [a : OptRangeVal
-                  (opt-range-value-get st cfg.nonneg-globals (& lhs))]
-                [b : OptRangeVal
-                  (opt-range-value-get st cfg.nonneg-globals (& rhs))]
+                [a : OptRangeVal (opt-range-value-get st (& lhs))]
+                [b : OptRangeVal (opt-range-value-get st (& rhs))]
                 [tr : OptRangeVal (opt-range-range-for-type (& ty))]
                 (match (& op)
                   [(or (Add) (Sub) (Mul)) tr]
@@ -1704,10 +1695,7 @@
                                     [(Var wv)
                                       (let
                                         [wr : OptRangeVal
-                                          (opt-range-value-get
-                                            st
-                                            cfg.nonneg-globals
-                                            (& rhs))]
+                                          (opt-range-value-get st (& rhs))]
                                         (when
                                           (>= wr.lo 1)
                                           (opt-range-refine-var-both!
@@ -1726,10 +1714,7 @@
                                     (> k 0)
                                     (let
                                       [xr : OptRangeVal
-                                        (opt-range-value-get
-                                          st
-                                          cfg.nonneg-globals
-                                          (& lhs))]
+                                        (opt-range-value-get st (& lhs))]
                                       (when
                                         (or
                                           (>= xr.lo 0)
@@ -1788,8 +1773,8 @@
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : unit
   (let
-    [raw-a : OptRangeVal (opt-range-value-get st cfg.nonneg-globals lhs)]
-    [raw-b : OptRangeVal (opt-range-value-get st cfg.nonneg-globals rhs)]
+    [raw-a : OptRangeVal (opt-range-value-get st lhs)]
+    [raw-b : OptRangeVal (opt-range-value-get st rhs)]
     [a : OptRangeVal (opt-range-clamp-to-type (& raw-a) ty)]
     [b : OptRangeVal (opt-range-clamp-to-type (& raw-b) ty)]
     (match op
@@ -1878,7 +1863,7 @@
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : unit
   (let
-    [raw-b : OptRangeVal (opt-range-value-get st cfg.nonneg-globals rhs)]
+    [raw-b : OptRangeVal (opt-range-value-get st rhs)]
     [b : OptRangeVal (opt-range-clamp-to-type (& raw-b) ty)]
     (match op
       [(or (Lt) (Le))
@@ -2285,7 +2270,6 @@
 ;; Check `idx = x & (len - 1)` when `len >= 1`.
 (define (opt-range-mask-len-minus-one?
   [st : (& OptRangeState)]
-  [nonneg-globals : (OptRangeNonneg g)]
   [block-dense : (& (Slice ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
@@ -2315,13 +2299,13 @@
                         (not (opt-range-value-addr-taken? st rhs))
                         (opt-range-val-same? st rhs len)
                         (let
-                          [b-r (opt-range-value-get st nonneg-globals rhs)]
+                          [b-r (opt-range-value-get st rhs)]
                           (and (= b-r.kind opt-range-kind-known) (>= b-r.lo 1)))
                         (cond
                           [(ir.ir-type-unsigned-int? ty) true]
                           [(ir.ir-type-signed-int? ty)
                             (let
-                              [a-r (opt-range-value-get st nonneg-globals lhs)]
+                              [a-r (opt-range-value-get st lhs)]
                               (and
                                 (not (opt-range-value-addr-taken? st lhs))
                                 (= a-r.kind opt-range-kind-known)
@@ -2492,7 +2476,6 @@
 
 (define (opt-range-bounds-check-provable?
   [st : (& OptRangeState)]
-  [nonneg-globals : (OptRangeNonneg g)]
   [block-dense : (& (Slice ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
@@ -2510,8 +2493,7 @@
         (not (opt-range-is-loop-header-phi? st idx)))
       true]
     ;; 2. Mask by (len - 1) or remainder `a % b` (a >= 0, b >= 1, b == len).
-    [(opt-range-mask-len-minus-one? st nonneg-globals block-dense idx len len-r)
-      true]
+    [(opt-range-mask-len-minus-one? st block-dense idx len len-r) true]
     ;; 3. Dominating relational `idx < len` with `idx >= 0` (defer counted-loop
     ;;    header Phi indices so the versioner, fill_call and copy_call see the
     ;;    check first).
@@ -2649,8 +2631,7 @@
                         (opt-r32 cfg.pred-edges ps)
                         pid)))]
                 [_ref : unit (opt-range-refine-edge! st cfg pid header-id)]
-                [raw-v : OptRangeVal
-                  (opt-range-value-get st cfg.nonneg-globals (& inp.value))]
+                [raw-v : OptRangeVal (opt-range-value-get st (& inp.value))]
                 [v : OptRangeVal (opt-range-clamp-to-type (& raw-v) ty)]
                 ;; A guard on the low bits of a wider input trims the 0 here.
                 [v : OptRangeVal
@@ -3448,16 +3429,13 @@
                     (opt-range-var-set! st dst (& r))))]
               [(BoundsCheck idx len _)
                 (let
-                  [ir-v : OptRangeVal
-                    (opt-range-value-get st cfg.nonneg-globals (& idx))]
-                  [lr-v : OptRangeVal
-                    (opt-range-value-get st cfg.nonneg-globals (& len))]
+                  [ir-v : OptRangeVal (opt-range-value-get st (& idx))]
+                  [lr-v : OptRangeVal (opt-range-value-get st (& len))]
                   (cond
                     [(opt-range-bounds-check-always-traps? (& ir-v) (& lr-v))
                       (set! (array-ref st.block-dead bid) true)]
                     [(opt-range-bounds-check-provable?
                       st
-                      cfg.nonneg-globals
                       cfg.block-dense
                       (& idx)
                       (& len)
@@ -3506,8 +3484,7 @@
                         (not (opt-range-addr-taken? st dst))
                         (opt-range-divmod-op? (& op)))
                       (let
-                        [lr : OptRangeVal
-                          (opt-range-value-get st cfg.nonneg-globals (& lhs))]
+                        [lr : OptRangeVal (opt-range-value-get st (& lhs))]
                         [retype? : bool
                           (and
                             (ir.ir-type-i64? raw-ty)
@@ -3530,11 +3507,7 @@
                             (opt-range-divmod-safe?
                               st
                               (& lr)
-                              (&
-                                (opt-range-value-get
-                                  st
-                                  cfg.nonneg-globals
-                                  (& rhs)))
+                              (& (opt-range-value-get st (& rhs)))
                               (& rhs)
                               (& (ir-ty raw-ty))))]
                         (when
@@ -3552,10 +3525,8 @@
                           [(or (BitAnd) (BitOr) (BitXor)) true]
                           [_ false]))
                       (let
-                        [ar : OptRangeVal
-                          (opt-range-value-get st cfg.nonneg-globals (& lhs))]
-                        [br : OptRangeVal
-                          (opt-range-value-get st cfg.nonneg-globals (& rhs))]
+                        [ar : OptRangeVal (opt-range-value-get st (& lhs))]
+                        [br : OptRangeVal (opt-range-value-get st (& rhs))]
                         [mk : i64
                           (opt-range-mask-fold-kind
                             (& op)
@@ -3599,10 +3570,7 @@
                       (not (opt-range-addr-taken? st payload.dst)))
                     (let
                       [mr : OptRangeVal
-                        (opt-range-value-get
-                          st
-                          cfg.nonneg-globals
-                          (& payload.mask))]
+                        (opt-range-value-get st (& payload.mask))]
                       (when
                         (opt-range-is-const? (& mr))
                         (set!
@@ -3615,8 +3583,7 @@
                 (match (& cond-v)
                   [(Var _)
                     (let
-                      [cr : OptRangeVal
-                        (opt-range-value-get st cfg.nonneg-globals (& cond-v))]
+                      [cr : OptRangeVal (opt-range-value-get st (& cond-v))]
                       [verdict : i64
                         (if (opt-range-is-const? (& cr))
                           (if (!= cr.lo 0)
@@ -3703,8 +3670,7 @@
           (not (opt-range-count-literal-masked? st cfg.block-dense v))
           (let
             [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
-            [raw-r : OptRangeVal
-              (opt-range-value-get st cfg.nonneg-globals rhs)]
+            [raw-r : OptRangeVal (opt-range-value-get st rhs)]
             [r : OptRangeVal (opt-range-clamp-to-type (& raw-r) (& count-ty))]
             (and (= r.kind opt-range-kind-known) (>= r.lo 0) (< r.hi width))))]
       [_ false])))

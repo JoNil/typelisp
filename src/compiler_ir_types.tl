@@ -768,18 +768,16 @@
   (string.string-length
     (& (array-ref compiler-ir-symbol-slots (compiler-ir-payload-slot payload)))))
 
-;; Variants 0..4 (`Var`, `Global`, `GlobalAddr`, `Function`, `RuntimeGlobal`)
-;; are kept contiguous and aligned with `CompilerIrUseKind` tags 0..4 so
-;; hot operand-use checks avoid multi-branch tag chains. String, byte and
-;; static-array payloads are `compiler-ir-payload` ids, so every variant is a
-;; scalar, the value is `Copy` and stays 16 B.
+;; An operand never reads memory: `GlobalAddr` is the link-time address of a global's
+;; storage, and a `Load` of it is the only way to its value.
+;; Variants 0..2 (`Var`, `GlobalAddr`, `Function`) are kept contiguous and
+;; aligned with `CompilerIrUseKind` tags 0..2 so hot operand-use checks avoid
+;; multi-branch tag chains. String and byte payloads are `compiler-ir-payload`
+;; ids, so every variant is a scalar, the value is `Copy` and stays 16 B.
 (defenum CompilerIrValue
   (Var i64)
-  (Global i64)
   (GlobalAddr i64)
   (Function i64)
-  ;; Runtime-initialized globals name their hidden initializer explicitly.
-  (RuntimeGlobal i64)
   (I64 i64)
   (F64 u64)
   (Bool bool)
@@ -789,14 +787,22 @@
   ;; `.data.rel.ro` under PIC) ONLY for borrowed string literals `(& "lit")`.
   (StrDesc i64)
   (Bytes i64)
-  (Unit)
-  ;; A global initializer only: a compile-time-constant fixed array, of
-  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369),
-  ;; which are the global's own writable cell. The payload layout is read by
-  ;; `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
+  (Unit))
+
+;; What a global's cell holds when `main` starts. `Runtime` and `StaticArray` are
+;; no values, so no instruction can take one as an operand.
+(defenum CompilerIrGlobalInit
+  ;; A constant. `Unit` in a cell of any other type is a zero-filled cell.
+  (Const CompilerIrValue)
+  ;; The hidden function that computes the value before `main`.
+  (Runtime i64)
+  ;; A compile-time-constant fixed array, of scalars or of nested constant
+  ;; aggregates, as its exact inline bytes (#8369), which are the global's own
+  ;; writable cell. The payload layout is read by `compiler-ir-static-data-size`
+  ;; and `compiler-ir-static-data-relocs`.
   (StaticArray i64))
 
-;; A non-empty string literal inside a `StaticArray` value: its `{data, len}`
+;; A non-empty string literal inside a `StaticArray` initializer: its `{data, len}`
 ;; pair starts at `offset`, whose data word is the literal's address.
 (defstruct CompilerIrStaticDataReloc
   (offset i64)
@@ -820,13 +826,13 @@
 (define (compiler-ir-static-data-size [payload : (& str)]) : i64
   (compiler-ir-static-data-word payload (- (string.string-length payload) 8)))
 
-;; The bytes of the inline cell static data fills, or 0 for a value that is no
-;; static data or has no bytes. `Bytes` fills a `(__tl_dyn-array u8)` pair.
-(define (compiler-ir-static-value-size [value : (& CompilerIrValue)]) : i64
-  (match value
+;; The bytes of the inline cell static data fills, or 0 for an initializer that is
+;; no static data or has no bytes. `Bytes` fills a `(__tl_dyn-array u8)` pair.
+(define (compiler-ir-static-init-size [init : (& CompilerIrGlobalInit)]) : i64
+  (match init
     [(StaticArray payload)
       (compiler-ir-static-data-size (& (compiler-ir-payload-text payload)))]
-    [(Bytes _) 16]
+    [(Const (Bytes _)) 16]
     [_ 0]))
 
 (define (compiler-ir-static-data-relocs [payload : (& str)]) : (__tl_dyn-array
@@ -3035,10 +3041,8 @@
 ;; no rewrite replaces one.
 (defenum CompilerIrUseKind
   (VarUse)
-  (GlobalUse)
   (GlobalAddrUse)
   (FunctionUse)
-  (RuntimeGlobalUse)
   ;; A constant: never collected.
   (NoUse))
 
@@ -3116,7 +3120,7 @@
       (if (< id 0)
         -2
         id)]
-    [(or (Global _) (GlobalAddr _) (Function _) (RuntimeGlobal _)) -2]
+    [(or (GlobalAddr _) (Function _)) -2]
     [_ -1]))
 
 (define (compiler-ir-value-push-var-id!
@@ -3493,14 +3497,6 @@
   [value : (& value CompilerIrValue)])
   (:cold) : unit
   (match value
-    [(Global id)
-      (let
-        [len : i64 out.len]
-        (if (< len (array-length out.slots))
-          (begin
-            (set! (array-ref out.slots len) (CompilerIrUse role (GlobalUse) id))
-            (set! out.len (+ len 1)))
-          (compiler-ir-use-list-push-slow! out role (GlobalUse) id)))]
     [(GlobalAddr id)
       (let
         [len : i64 out.len]
@@ -3521,16 +3517,6 @@
               (CompilerIrUse role (FunctionUse) id))
             (set! out.len (+ len 1)))
           (compiler-ir-use-list-push-slow! out role (FunctionUse) id)))]
-    [(RuntimeGlobal id)
-      (let
-        [len : i64 out.len]
-        (if (< len (array-length out.slots))
-          (begin
-            (set!
-              (array-ref out.slots len)
-              (CompilerIrUse role (RuntimeGlobalUse) id))
-            (set! out.len (+ len 1)))
-          (compiler-ir-use-list-push-slow! out role (RuntimeGlobalUse) id)))]
     [_ unit]))
 
 (define (compiler-ir-use-borrowed-push!
@@ -3559,10 +3545,8 @@
   (match value
     [(Var id) (CompilerIrUse role (VarUse) id)]
     [(I64 _) (CompilerIrUse role (NoUse) -1)]
-    [(Global id) (CompilerIrUse role (GlobalUse) id)]
     [(GlobalAddr id) (CompilerIrUse role (GlobalAddrUse) id)]
     [(Function id) (CompilerIrUse role (FunctionUse) id)]
-    [(RuntimeGlobal id) (CompilerIrUse role (RuntimeGlobalUse) id)]
     [_ (CompilerIrUse role (NoUse) -1)]))
 
 (define (compiler-ir-call-args-borrowed-uses-push!
@@ -3602,7 +3586,7 @@
   [out : (&mut out CompilerIrUseList)]) : unit
   (compiler-ir-instr-uses-with-into! instr true out))
 
-;: Append the symbol uses of `instr` (globals, functions, runtime globals) to
+;: Append the symbol uses of `instr` (globals and functions) to
 ;: `out`, in operand order. A program-wide symbol scan collects these: most
 ;: instructions name only vars and constants, so `out` stays empty for them and
 ;: a fresh `out` per instruction allocates nothing.
@@ -3622,10 +3606,8 @@
 (define (compiler-ir-use-value [use : (& use CompilerIrUse)]) : CompilerIrValue
   (match use.kind
     [(VarUse) (Var use.id)]
-    [(GlobalUse) (Global use.id)]
     [(GlobalAddrUse) (GlobalAddr use.id)]
     [(FunctionUse) (Function use.id)]
-    [(RuntimeGlobalUse) (RuntimeGlobal use.id)]
     [(NoUse) (Unit)]))
 
 (define (compiler-ir-use-names?
@@ -3637,7 +3619,7 @@
 
 (define (compiler-ir-value-collected? [value : (& value CompilerIrValue)]) : bool
   (match value
-    [(or (Var _) (Global _) (GlobalAddr _) (Function _) (RuntimeGlobal _)) true]
+    [(or (Var _) (GlobalAddr _) (Function _)) true]
     [_ false]))
 
 ;; Labels in compiler-ir-instr-map order: a phi's input labels, a branch's
@@ -5148,7 +5130,7 @@
   "$__sret")
 
 ;; A global initializer's hidden result pointer names the global's inline cell,
-;; which every `Global g` read also reaches: the same ABI slot, but never the
+;; which every use of `&@g` also reaches: the same ABI slot, but never the
 ;; exclusive caller-provided object `$__sret` promises the optimizer.
 (define (compiler-ir-global-init-sret-param-name) : String
   "$__sret_cell")
@@ -5174,16 +5156,15 @@
 ;; Where a global's value lives. `Word` cells hold the value itself (a
 ;; scalar, a float, a one-word handle) or, for a register group, its words.
 ;; `Inline size align` cells ARE a memory-class aggregate: the symbol's address
-;; is the aggregate's address, so a read of `Global g` yields that constant
-;; address. Static data (`StaticArray`, `Bytes`) is the cell's initial bytes; a
-;; `RuntimeGlobal` initializer writes the value through its leading hidden
+;; is the aggregate's address, which `&@g` names. Static data (`StaticArray`, `Bytes`) is the cell's initial bytes; a
+;; `Runtime` initializer writes the value through its leading hidden
 ;; result pointer.
 (defenum CompilerIrGlobalStorage
   (Word)
   (Inline i64 i64))
 
 (defenum CompilerIrGlobal
-  (Global i64 ast.AstType CompilerIrValue CompilerIrGlobalStorage))
+  (Global i64 ast.AstType CompilerIrGlobalInit CompilerIrGlobalStorage))
 
 (defstruct CompilerIrGlobalSeq
   (slots (__tl_dyn-array CompilerIrGlobal))
@@ -6291,19 +6272,6 @@
                 (set! (array-ref types slot) ty)
                 (ir-lane-set! (&mut ids) (compiler-ir-symbol-id name) slot))]))
         (Dense ids types)))))
-
-;; The declared type of a global, or No for a name the program does not declare.
-(define (compiler-ir-representation-index-global-type
-  [index : (& CompilerIrRepresentationIndex)]
-  [name : i64]) : ast.AstMaybeType
-  (match (& index.global-types)
-    [(Empty) (No)]
-    [(Dense ids items)
-      (let
-        [index : i64 (ir-lane-find ids (compiler-ir-symbol-id name))]
-        (if (>= index 0)
-          (Some (array-ref items index))
-          (No)))]))
 
 (defenum CompilerIrRepresentationKind
   (KnownOneWord)
@@ -7757,7 +7725,7 @@
     (CompilerIrGlobal.Global
       -1
       (ast.AstType.Unit)
-      (CompilerIrValue.Unit)
+      (Const (Unit))
       (CompilerIrGlobalStorage.Word))))
 
 (compiler-ir-dense-builder
@@ -9345,7 +9313,6 @@
   (:cold) : String
   (match value
     [(Var id) (str_cat.str-cat "%" (string.int->string id))]
-    [(Global name) (str_cat.str-cat "@" (compiler-ir-symbol-text name))]
     [(GlobalAddr name) (str_cat.str-cat "&@" (compiler-ir-symbol-text name))]
     [(Function name) (str_cat.str-cat "fn@" (compiler-ir-symbol-text name))]
     [(I64 value) (string.int->string value)]
@@ -9367,9 +9334,14 @@
         "<bytes:"
         (string.int->string (compiler-ir-payload-length value))
         ">")]
-    [(RuntimeGlobal init)
-      (str_cat.str-cat "runtime-init@" (compiler-ir-symbol-text init))]
-    [(Unit) "unit"]
+    [(Unit) "unit"]))
+
+(define (compiler-ir-global-init-render [init : (& CompilerIrGlobalInit)])
+  (:cold) : String
+  (match init
+    [(Const value) (compiler-ir-value-render (& value))]
+    [(Runtime function)
+      (str_cat.str-cat "runtime-init@" (compiler-ir-symbol-text function))]
     [(StaticArray _) "<static-array>"]))
 
 (define (compiler-ir-value-seq-render-from
@@ -10546,14 +10518,14 @@
   [type-segment-bases : i64]
   [global : (& CompilerIrGlobal)]) : String
   (match global
-    [(Global name ty value storage)
+    [(Global name ty init storage)
       (str_cat.str-cat
         "global @"
         (compiler-ir-symbol-text name)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty))
         " = "
-        (compiler-ir-value-render value)
+        (compiler-ir-global-init-render (& init))
         (compiler-ir-global-storage-render (& storage))
         "\n")]))
 

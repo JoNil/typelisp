@@ -121,9 +121,9 @@
 (define (constants) : opt.OptSymMap
   (let
     [table (imap.with-capacity 1)]
-    [instr (irt.instr "%0 = mov @wide_power : i64")]
+    [instr (irt.instr "%0 = load &@wide_power : i64")]
     (match instr
-      [(Mov _ (Global name) _)
+      [(Load _ (GlobalAddr name) _)
         (imap.insert-ref!
           (&mut table)
           (ir.compiler-ir-symbol-id name)
@@ -136,7 +136,7 @@
     (cat.str-cat
       "function @mul_storage(n=%0:i64) -> i64 vars 8 {
      entry:
-     %1 = mov @wide_power : i64\n"
+     %1 = load &@wide_power : i64\n"
       (if mutable
         "%2 = addr_of %1\n"
         "%2 = mov 0 : u64\n")
@@ -405,7 +405,7 @@
        entry:
        %1 = mov 5 : i64
        %2 = addr_of %1
-       %3 = mov @wide_power : i64
+       %3 = load &@wide_power : i64
        %4 = mul %0, %3 : i64
        %11 = bit_and %0, 7 : i64
        %12 = add %11, 1 : i64
@@ -445,7 +445,7 @@
     (cat.str-cat
       "function @scalar(n=%0:i64, d=%4:i64) -> i64 vars 8 {
      entry:
-     %1 = mov @wide_power : i64
+     %1 = load &@wide_power : i64
      %5 = bit_and %4, 7 : i64
      %6 = add %5, 1 : i64
      %3 = "
@@ -495,15 +495,15 @@
     [_install (taint! 8 blocks)]
     [copies (imap.with-capacity 1)]
     [counts (imap.with-capacity 1)]
-    [mov (irt.instr "%1 = mov @wide_power : i64")]
+    [mov (irt.instr "%1 = load &@wide_power : i64")]
     (opt.opt-const-global-mul-shift-note! (&mut copies) (&mut counts) mov)
     (test.assert-i64-eq
       (imap.len (& copies))
       0
       "mutable global copy is not a constant fact")
     ;; Deliberately inject a stale fact to test the rewrite boundary as well.
-    (match (irt.instr "%1 = mov @wide_power : i64")
-      [(Mov _ (Global name) _)
+    (match (irt.instr "%1 = load &@wide_power : i64")
+      [(Load _ (GlobalAddr name) _)
         (imap.insert-ref! (&mut copies) 1 (ir.compiler-ir-symbol-id name))]
       [_ unit])
     (let

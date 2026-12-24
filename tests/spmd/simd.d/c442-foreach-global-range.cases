@@ -1,0 +1,89 @@
+# A rank-1 `foreach` from a global to a global that the body changes. Each bound is
+# loaded once, in front of the loop: the loop test, the tail guard and the tail
+# mask then agree on the range, whatever the body stores. 21 elements leave a tail
+# at every lane count. Each main returns the number of its first wrong loop.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file range.tl
+(import stdlib.iterator)
+(define from : i64 0)
+(define limit : i64 0)
+(define (move! [a : i64] [b : i64]) (:cold) : unit (begin (set! from a) (set! limit b)))
+(define (shrink [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from limit])
+    (foreach-active [lane : i64] (set! from 9) (set! limit 4) (set! (array-ref o (lane-value i)) 1))))
+(define (grow [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from limit])
+    (foreach-active [lane : i64] (set! from 0) (set! limit 40) (set! (array-ref o (lane-value i)) 1))))
+(define (call-shrink [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from limit])
+    (foreach-active [lane : i64] (move! 9 4) (set! (array-ref o (lane-value i)) 1))))
+(define (call-grow [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from limit])
+    (foreach-active [lane : i64] (move! 0 40) (set! (array-ref o (lane-value i)) 1))))
+(define (pointer-shrink [o : (&mut (Slice i64))] [p : (MutPtr i64)]) (:cold) : unit
+  (foreach ([i : i64 from limit])
+    (foreach-active [lane : i64] (unsafe (ptr-write! p 4)) (set! (array-ref o (lane-value i)) 1))))
+(define (add [o : (&mut (Slice i64))] [a : (& (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from limit])
+    (set! (array-ref o i) (+ (array-ref a i) 1))))
+;; Locals that hold the globals' values: the body, or the end expression, changes them.
+(define (local-shrink [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [a : i64 from] [b : i64 limit]
+    (foreach ([i : i64 a b])
+      (foreach-active [lane : i64] (set! a 9) (set! b 4) (set! (array-ref o (lane-value i)) 1)))))
+(define (local-grow [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [a : i64 from] [b : i64 limit]
+    (foreach ([i : i64 a b])
+      (foreach-active [lane : i64] (set! a 0) (set! b 40) (set! (array-ref o (lane-value i)) 1)))))
+(define (local-start-moved-by-end [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [a : i64 from] [b : i64 limit]
+    (foreach ([i : i64 a (begin (set! a 9) b)])
+      (set! (array-ref o i) 1))))
+(define (start-moved-by-end [o : (&mut (Slice i64))]) (:cold) : unit
+  (foreach ([i : i64 from (begin (move! 9 40) 24)])
+    (set! (array-ref o i) 1)))
+;; The range is [3, 24) in every loop.
+(define (wrong? [o : (& (Slice i64))]) (:cold) : bool
+  (let [bad : bool false]
+    (for [j (iterator.range 0 48)]
+      (when (!= (array-ref o j) (if (and (>= j 3) (< j 24)) 1 0)) (set! bad true)))
+    bad))
+(define (main) : i64
+  (let [first : i64 0] [zeros (make-array i64 48)]
+    (for [k (iterator.range 1 11)]
+      (let [o (make-array i64 48)]
+        (set! from 3)
+        (set! limit 24)
+        (cond [(= k 1) (shrink (&mut o))] [(= k 2) (grow (&mut o))]
+          [(= k 3) (call-shrink (&mut o))] [(= k 4) (call-grow (&mut o))]
+          [(= k 5) (pointer-shrink (&mut o) (unsafe (ptr-cast (ptr-addr-of limit) : (MutPtr i64))))]
+          [(= k 6) (local-shrink (&mut o))] [(= k 7) (local-grow (&mut o))]
+          [(= k 8) (local-start-moved-by-end (&mut o))] [(= k 9) (start-moved-by-end (&mut o))]
+          [else (add (&mut o) (& zeros))])
+        (when (and (= first 0) (wrong? (& o))) (set! first k))))
+    first))
+end-file
+
+case c442-foreach-global-range
+source {{work}}/range.tl
+do link-run
+exit 0
+in stderr
+empty
+
+# One load of each bound for all of the loop, tail included.
+case c442-foreach-global-range-one-load
+source {{work}}/range.tl
+target linux-x86_64
+do compile
+in fn _tl_range_add
+count = 1 _tl_range_from\(%rip\), %r
+count = 1 _tl_range_limit\(%rip\), %r
+in fn _tl_range_start_moved_by_end
+count = 1 _tl_range_from\(%rip\), %r
+in fn _tl_range_call_grow
+count = 1 _tl_range_from\(%rip\), %r
+count = 1 _tl_range_limit\(%rip\), %r

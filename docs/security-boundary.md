@@ -4914,7 +4914,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
           "splits group defs; an addr_of source is not a group def")]
       [(string.eq pass "ssa")
         (NotObservable "renames values, never an addr_of source")]
-      [(string.eq pass "global_snapshot") (Shared)]
+      [(string.eq pass "global_entry_loads") (Shared)]
       [(string.eq pass "gvn") (Shared)]
       [(string.eq pass "bounds_dom") (Shared)]
       [(string.eq pass "bounds_narrow") (Taint)]

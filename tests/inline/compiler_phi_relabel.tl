@@ -6,7 +6,7 @@
 (define (fixture-value [index : i64]) : ir.CompilerIrValue
   (match index
     [0 (Var 100)]
-    [1 (Global 101)]
+    [1 (GlobalAddr 101)]
     [2 (GlobalAddr 102)]
     [3 (Function 103)]
     [4 (I64 -104)]
@@ -15,7 +15,7 @@
     [7 (Char 'x')]
     [8 (String (ir.compiler-ir-payload "preserved string"))]
     [9 (Bytes (ir.compiler-ir-payload "preserved bytes"))]
-    [10 (RuntimeGlobal 110)]
+    [10 (StrDesc (ir.compiler-ir-payload "preserved view"))]
     [_ (Unit)]))
 
 (define (check-slice [start : i64] [count : i64] [from : i64] [to : i64]) : unit

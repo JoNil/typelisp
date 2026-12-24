@@ -778,7 +778,6 @@
     (CalleeEvidence.Unknown)
     (match value
       [(ir.CompilerIrValue.Function name) (CalleeEvidence.Named name)]
-      [(ir.CompilerIrValue.Global name) (CalleeEvidence.ExternalValue name)]
       [(ir.CompilerIrValue.Var var)
         (if (not (single? facts var))
           (CalleeEvidence.Unknown)
@@ -793,6 +792,11 @@
                   (match (ir.compiler-ir-instr-seq-borrow instrs position)
                     [(ir.CompilerIrInstr.Mov _ source _)
                       (callee-evidence facts source (- fuel 1))]
+                    [(ir.CompilerIrInstr.Load
+                        _
+                        (ir.CompilerIrValue.GlobalAddr name)
+                        _)
+                      (CalleeEvidence.ExternalValue name)]
                     ;; A cast or raw load may produce the right physical bits
                     ;; without preserving a callable declaration contract.
                     [_ (CalleeEvidence.Unknown)])]))))]

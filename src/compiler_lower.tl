@@ -1034,7 +1034,7 @@
 
 ;; Emit an idempotent `() -> unit` startup wrapper `__tl_mod_init_<mod>` (with a
 ;; private 1-byte done guard) for every module that defines non-const
-;; `RuntimeGlobal` initializers, invoking its `__global_init_*` functions in
+;; `Runtime` initializers, invoking its `__global_init_*` functions in
 ;; source order and storing each result into its global. Only active when
 ;; module-ownership lowering is opted in with `emit-module-inits = true`.
 (define (lower-emit-module-init-wrappers!
@@ -1064,7 +1064,7 @@
               [(ir.CompilerIrGlobal.Global
                   global-sym
                   _
-                  (ir.CompilerIrValue.RuntimeGlobal _)
+                  (ir.CompilerIrGlobalInit.Runtime _)
                   _)
                 (let
                   [owner-id : i64
@@ -1124,7 +1124,7 @@
                 (ir.CompilerIrGlobal.Global
                   guard-id
                   (ast.AstType.Bool)
-                  (ir.CompilerIrValue.Unit)
+                  (Const (Unit))
                   (ir.CompilerIrGlobalStorage.Word)))
               (lower-module-ownership-record-global-id!
                 lower-state
@@ -1132,9 +1132,9 @@
                 owner-id)
               (ir.compiler-ir-instr-builder-push!
                 (&mut entry-instrs)
-                (ir.CompilerIrInstr.Mov
+                (ir.CompilerIrInstr.Load
                   0
-                  (ir.CompilerIrValue.Global guard-id)
+                  (ir.CompilerIrValue.GlobalAddr guard-id)
                   (ast.AstType.Bool)))
               (ir.compiler-ir-instr-builder-push!
                 (&mut entry-instrs)
@@ -1153,7 +1153,7 @@
                   [(ir.CompilerIrGlobal.Global
                       g-sym
                       g-ty
-                      (ir.CompilerIrValue.RuntimeGlobal init-sym)
+                      (ir.CompilerIrGlobalInit.Runtime init-sym)
                       storage)
                     (when
                       (=
@@ -3068,6 +3068,11 @@
 (defenum ResultLowerValue
   (:must-use)
   (Ok ir.CompilerIrValue)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(defenum ResultLowerGlobalInit
+  (:must-use)
+  (Ok ir.CompilerIrGlobalInit)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultLowerSize
@@ -17479,8 +17484,6 @@
 ;; is immutable, so neither is copied. A local whose address was taken is
 ;; copied unless every argument only reads; any other local only when an
 ;; argument writes a place rooted at `callee-name` (any place when negative).
-;; Unlike an argument, a global cell is copied unless every argument only
-;; reads, since a call can assign it.
 (define (lower-capture-callable
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -17496,10 +17499,48 @@
         [(lower-state-address-taken-var? state var-id)
           (not (lower-call-args-read-only? ctx args 0))]
         [else (= (lower-call-arg-exprs-write-code ctx callee-name args 0) 2)])]
-    [(Global _) (not (lower-call-args-read-only? ctx args 0))]
     [_ false])
     (lower-materialize state value ty)
     (Ok (Expr state value ty))))
+
+;; Define local `var-id`, just allocated, as `value`. When `value` is the global
+;; load emitted right before, nothing else names its var, so the load defines the
+;; local itself and no copy is needed.
+(define (lower-emit-local-value
+  [state : LowerState]
+  [var-id : i64]
+  [value : ir.CompilerIrValue]
+  [ty : ast.AstType]) : LowerState
+  (let
+    [data (lower-state-box state)]
+    [last : i64 (- (deref data).current-instrs.len 1)]
+    [global : i64
+      (if (< last 0)
+        -1
+        (match (& (array-ref (deref data).current-instrs.slots last))
+          [(ir.CompilerIrInstr.Load
+              dst
+              (ir.CompilerIrValue.GlobalAddr name)
+              load-ty)
+            (if (and
+              (= (+ dst 1) var-id)
+              (match (& value)
+                [(Var loaded) (= loaded dst)]
+                [_ false])
+              (lower-type-eq-borrowed load-ty (& ty)))
+              name
+              -1)]
+          [_ -1]))]
+    (if (< global 0)
+      (lower-state-emit state (Mov var-id value ty))
+      (begin
+        (set!
+          (array-ref (deref data).current-instrs.slots last)
+          (ir.CompilerIrInstr.Load
+            var-id
+            (ir.CompilerIrValue.GlobalAddr global)
+            ty))
+        state))))
 
 (define (lower-materialize-at-id
   [ctx : (& ctx tc_core.TcContext)]
@@ -18981,18 +19022,32 @@
       (lower-register-word-sse-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
-;; A global operand carries only its symbol. Give the load an explicit f64
-;; definition so Pack and one-word struct users see the same SSE class.
-(define (lower-materialize-sse-global
+;; The value of global `name` as it is here. An aggregate in memory is its own
+;; address. Anything else is loaded now, at the type its cell is stored as, so no
+;; later write of the global shows through the value.
+(define (lower-read-global
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [name : i64]
   [ty : ast.AstType]) : LowerExpr
-  (match (lower-state-alloc-var state)
-    [(Alloc allocated var-id)
-      (Expr
-        (lower-state-emit allocated (Mov var-id (Global name) (F64)))
-        (Var var-id)
-        ty)]))
+  (cond
+    [(lower-inline-aggregate-abi-copy-needed? ctx (& ty))
+      (Expr state (GlobalAddr name) ty)]
+    [(> (lower-type-register-words-borrowed ctx (& ty)) 1)
+      (match (lower-load-group-from-ptr ctx state (GlobalAddr name) (& ty))
+        [(Expr load-state value _) (Expr load-state value ty)])]
+    [else
+      (match (lower-state-alloc-var state)
+        [(Alloc allocated var-id)
+          (Expr
+            (lower-state-emit
+              allocated
+              (Load
+                var-id
+                (GlobalAddr name)
+                (lower-one-word-register-storage-type ctx (& ty))))
+            (Var var-id)
+            ty)])]))
 
 (define (lower-materialize-register-word
   [state : LowerState]
@@ -19000,12 +19055,7 @@
   [from-ty : ast.AstType]
   [word-ty : ast.AstType]) : LowerExpr
   (if (lower-type-eq-borrowed (& from-ty) (& word-ty))
-    (match (& value)
-      [(Global name)
-        (if (lower-register-word-sse-type? (& word-ty))
-          (lower-materialize-sse-global state name word-ty)
-          (Expr state value word-ty))]
-      [_ (Expr state value word-ty)])
+    (Expr state value word-ty)
     (if (lower-register-word-sse-type? (& word-ty))
       (lower-bitcast-value state value (U64) word-ty)
       (Expr state value word-ty))))
@@ -19611,7 +19661,7 @@
 
 ;; The storage of a global of type `ty`, defined here or by another object. A
 ;; memory-class value is stored inline: static data is the cell's bytes, and a
-;; `RuntimeGlobal` initializer writes the cell through a leading hidden result
+;; `Runtime` initializer writes the cell through a leading hidden result
 ;; pointer. Every other global keeps a word cell (a register group keeps its
 ;; words, and a value without bytes a zero word).
 (define (lower-global-storage [ctx : tc_core.TcContext] [ty : ast.AstType]) : ir.CompilerIrGlobalStorage
@@ -19688,13 +19738,7 @@
               (& ty))))
           (Ok (Expr s val ty))
           (lower-copy-inline-aggregate-to-inline scope.ctx s val (& ty)))
-        (Ok
-          (match (& val)
-            [(or (Global _) (RuntimeGlobal _))
-              (if (< mark 0)
-                (Expr s val ty)
-                (lower-snapshot-one-word scope.ctx s (& val) (& ty)))]
-            [_ (Expr s val ty)])))]))
+        (Ok (Expr s val ty)))]))
 
 (define (lower-store-aggregate-bytes
   [c : tc_core.TcContext]
@@ -19770,7 +19814,7 @@
           (lower-store-aggregate-bytes
             ctx
             state
-            (& (ir.CompilerIrValue.Global symbol-id))
+            (& (ir.CompilerIrValue.GlobalAddr symbol-id))
             value
             (& ty)
             rhs-mark
@@ -20993,23 +21037,14 @@
     (Expr state slot result-ty)))
 
 (define (lower-borrow-reference-var-address
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [name-id : i64]
+  [place-ty : ast.AstType]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (let
-    [id : i64
-      (sym_i64_env.sym-i64-lookup-id-or
-        env
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (csym.compiler-symbols-handle-found? id)
-      (Ok (Expr state (Var id) result-ty))
-      (Ok
-        (Expr
-          state
-          (Global (lower-resolve-name-symbol-id state name-id))
-          result-ty)))))
+  (match (try (lower-var-id ctx state env name-id place-ty))
+    [(Expr read-state value _) (Ok (Expr read-state value result-ty))]))
 
 (define (lower-shared-borrow-needs-home?
   [ctx : tc_core.TcContext]
@@ -21090,9 +21125,7 @@
       (Ok
         (Expr
           state
-          (if (lower-borrow-place-value-reference? ctx referent-ty)
-            (Global (lower-resolve-name-symbol-id state name-id))
-            (GlobalAddr (lower-resolve-name-symbol-id state name-id)))
+          (GlobalAddr (lower-resolve-name-symbol-id state name-id))
           result-ty)))))
 
 (define (lower-borrow-var-address
@@ -21105,7 +21138,13 @@
     [(Ok place-ty)
       (match (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))
         [(or (Ref _ _) (MutRef _ _))
-          (lower-borrow-reference-var-address state scope.env name result-ty)]
+          (lower-borrow-reference-var-address
+            scope.ctx
+            state
+            scope.env
+            name
+            place-ty
+            result-ty)]
         [_
           (if (and
             (tc_core.tc-type-contains-reference? (& place-ty))
@@ -23820,6 +23859,7 @@
       [(Err message) (Err (lower-err message))])))
 
 (define (lower-var-id
+  [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [name-id : i64]
@@ -23833,9 +23873,10 @@
     (if (csym.compiler-symbols-handle-found? id)
       (Ok (Expr state (Var id) (deref ty)))
       (Ok
-        (Expr
+        (lower-read-global
+          ctx
           state
-          (Global (lower-resolve-name-symbol-id state name-id))
+          (lower-resolve-name-symbol-id state name-id)
           (deref ty))))))
 
 ;; Read an address-backed pattern binding at its current value.
@@ -23952,7 +23993,7 @@
 ;; The symbol table is keyed by the module key (module/name), never by the `::`
 ;; logical/mangled name returned by lower-resolve-name. The declaration NAME-ID
 ;; denotes in this module decides between CompilerIrValue.Function (its
-;; closure-descriptor address) and CompilerIrValue.Global: another module's
+;; closure-descriptor address) and a read of a global: another module's
 ;; same-named global would load the function's code bytes and miscompile an
 ;; indirect call through it (#11529).
 (define (lower-symbol-function-value-id?
@@ -23967,26 +24008,6 @@
       (tc_core.tc-global-function-symbol? ctx handle)
       (= kind (csym.compiler-symbol-kind-struct-cleanup))
       (= kind (csym.compiler-symbol-kind-enum-cleanup)))))
-
-;; A C data symbol holds exactly the bytes of its type, so a read of a scalar is
-;; a load of that type: any other global, also one of a dependency, is a cell of
-;; whole words. A struct or enum has one layout in both, and is read as any other
-;; global of its type.
-(define (lower-c-extern-variable-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
-  (let
-    [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-extern))
-      (match (csym.compiler-symbols-decl-at-index
-        (tc_core.tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle))
-        [(Ok (Extern _ _ (Value) metadata _))
-          (ast.ast-extern-abi-c?
-            (& (ast.ast-extern-metadata-abi (deref metadata))))]
-        [_ false]))))
 
 ;; The link symbol of the extern `name-id`.
 (define (lower-extern-link-symbol-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
@@ -24118,21 +24139,6 @@
     (cond
       [(csym.compiler-symbols-handle-found? local-id)
         (Ok (Expr state (Var local-id) ty))]
-      [(and
-          (not (lower-type-inline-storage? ctx (& ty)))
-          (lower-c-extern-variable-id? ctx name-id))
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (Expr
-                (lower-state-emit
-                  allocated
-                  (Mov
-                    var-id
-                    (Global (lower-resolve-name-symbol-id allocated name-id))
-                    (lower-one-word-register-storage-type ctx (& ty))))
-                (Var var-id)
-                ty))])]
       [(lower-c-extern-value-needs-wrapper?
           ctx
           (lower-state-mode state)
@@ -24149,7 +24155,11 @@
             ty))]
       [else
         (Ok
-          (Expr state (Global (lower-resolve-name-symbol-id state name-id)) ty))])))
+          (lower-read-global
+            ctx
+            state
+            (lower-resolve-name-symbol-id state name-id)
+            ty))])))
 
 (define (lower-lambda-ret-type
   [ctx : tc_core.TcContext]
@@ -27593,15 +27603,9 @@
       (lower-copy-inline-aggregate-to-inline ctx state (deref value) ty)
       (ResultLowerExpr.Ok
         (match value
-          ;; A global or runtime-global operand is a deferred read of mutable
-          ;; storage, exactly like a local variable: snapshot its current value
-          ;; so a later operand's write (directly or through a call) is not
-          ;; observed (#8433).
+          ;; A local variable operand is a deferred read: snapshot its current
+          ;; value so a later operand's write is not observed (#8433).
           [(ir.CompilerIrValue.Var _)
-            (lower-snapshot-one-word ctx state value ty)]
-          [(ir.CompilerIrValue.Global _)
-            (lower-snapshot-one-word ctx state value ty)]
-          [(ir.CompilerIrValue.RuntimeGlobal _)
             (lower-snapshot-one-word ctx state value ty)]
           [_ (LowerExpr.Expr state (deref value) (deref ty))])))))
 
@@ -30185,15 +30189,6 @@
                     ctx
                     (& (lower-context-expr-get ctx origin-box)))
                   tail)])]
-          [(Global _)
-            (if (and
-              (match tail
-                [(Operand _) true]
-                [_ false])
-              (lower-operand-snapshot-type? ctx tail ty)
-              (not (lower-snapshot-tail-reads-only? ctx tail)))
-              2
-              writes)]
           [_ writes]))]
     (if (= code 2)
       (match (lower-state-alloc-var state)
@@ -30989,33 +30984,6 @@
       lookup-name-id
       expr-ty)))
 
-;; A register-group GLOBAL stores its two words inline at the symbol; a
-;; read of it yields `CompilerIrValue.Global name` (the storage), which must be
-;; materialized into a register-group VALUE by loading both words from the
-;; symbol's address. A struct of one SSE word is read as the f64 it is stored as,
-;; since a struct-typed `Global` operand is an integer word. Local group vars
-;; (CompilerIrValue.Var) and other values pass through unchanged.
-(define (lower-materialize-group-global
-  [ctx : tc_core.TcContext]
-  [result : ResultLowerExpr]) : ResultLowerExpr
-  (match (try result)
-    [(Expr s v t)
-      (match v
-        [(Global name)
-          (let
-            [words : i64 (lower-type-register-words-borrowed ctx (& t))]
-            (cond
-              [(> words 1)
-                (match (lower-load-group-from-ptr ctx s (GlobalAddr name) (& t))
-                  [(Expr ls lv _) (Ok (Expr ls lv t))])]
-              [(and
-                  (= words 1)
-                  (lower-register-word-sse-type?
-                    (& (lower-register-word-type ctx (& t) 0))))
-                (Ok (lower-materialize-sse-global s name t))]
-              [else (Ok (Expr s (Global name) t))]))]
-        [_ (Ok (Expr s v t))])]))
-
 (define (lower-var-or-nullary-variant-id
   [scope : LowerExprScope]
   [state : LowerState]
@@ -31036,46 +31004,44 @@
           state
           local-id
           expr-ty))
-      (lower-materialize-group-global
-        scope.ctx
-        (let
-          [name : String
-            (lower-context-intern-str
-              scope.ctx
-              (tc_core.macro-hygiene-global-source-name-id-or
-                (tc_core.tc-context-structural-session scope.ctx)
-                name-id
-                name-id))]
-          (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+      (let
+        [name : String
+          (lower-context-intern-str
             scope.ctx
-            scope.type-env
-            name
-            name-id
-            true)
-            [(Ok _ lookup-name-id)
-              (lower-nullary-variant-or-function-value
-                (LowerExprScope
-                  scope.ctx
-                  (if (and
-                    (tc_core.macro-hygiene-global-id?
+            (tc_core.macro-hygiene-global-source-name-id-or
+              (tc_core.tc-context-structural-session scope.ctx)
+              name-id
+              name-id))]
+        (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+          scope.ctx
+          scope.type-env
+          name
+          name-id
+          true)
+          [(Ok _ lookup-name-id)
+            (lower-nullary-variant-or-function-value
+              (LowerExprScope
+                scope.ctx
+                (if (and
+                  (tc_core.macro-hygiene-global-id?
+                    (tc_core.tc-context-structural-session scope.ctx)
+                    name-id)
+                  (not
+                    (tc_core.macro-hygiene-global-legacy-id?
                       (tc_core.tc-context-structural-session scope.ctx)
-                      name-id)
-                    (not
-                      (tc_core.macro-hygiene-global-legacy-id?
-                        (tc_core.tc-context-structural-session scope.ctx)
-                        name-id)))
-                    (sym_i64_env.sym-i64-empty)
-                    scope.env)
-                  scope.type-env)
-                state
+                      name-id)))
+                  (sym_i64_env.sym-i64-empty)
+                  scope.env)
+                scope.type-env)
+              state
+              name-id
+              (lower-hygiene-root-lookup-id
+                scope.ctx
+                scope.env
                 name-id
-                (lower-hygiene-root-lookup-id
-                  scope.ctx
-                  scope.env
-                  name-id
-                  lookup-name-id)
-                expr-ty)]
-            [(Err message) (Err (lower-err message))]))))))
+                lookup-name-id)
+              expr-ty)]
+          [(Err message) (Err (lower-err message))])))))
 
 (define (lower-bare-length-call? [name-id : i64] [arg-count : i64]) : bool
   (and (= name-id cbi.compiler-builtin-id-length) (= arg-count 1)))
@@ -31898,9 +31864,7 @@
           (Ok
             (Expr
               state
-              (if (lower-borrow-place-value-reference? scope.ctx (& place-ty))
-                (Global (lower-resolve-name-symbol-id state name))
-                (GlobalAddr (lower-resolve-name-symbol-id state name)))
+              (GlobalAddr (lower-resolve-name-symbol-id state name))
               (tc_core.tc-type-without-regions
                 (tc_core.tc-resolve-type scope.ctx place-ty))))]
         [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))))
@@ -44078,7 +44042,7 @@
           (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))]
         (match resolved
           [(or (Ref _ referent-ty) (MutRef _ referent-ty))
-            (match (try (lower-var-id state scope.env name place-ty))
+            (match (try (lower-var-id scope.ctx state scope.env name place-ty))
               [(Expr ref-state ref-value _)
                 (Ok
                   (Expr
@@ -44087,7 +44051,7 @@
                     (tc_core.tc-context-type-get scope.ctx referent-ty)))])]
           [_
             (if (lower-borrow-place-value-reference? scope.ctx (& place-ty))
-              (lower-var-id state scope.env name place-ty)
+              (lower-var-id scope.ctx state scope.env name place-ty)
               (lower-mutable-var-storage-address-id
                 state
                 scope.env
@@ -48423,7 +48387,7 @@
                         unit)
                       (let
                         [argument-state : LowerState
-                          (lower-state-emit
+                          (lower-emit-local-value
                             (if view-place?
                               (lower-state-pattern-place-mark
                                 allocated
@@ -48440,10 +48404,9 @@
                                 name-id
                                 var-id
                                 (& binding-ty)))
-                            (ir.CompilerIrInstr.Mov
-                              var-id
-                              init-value
-                              binding-ir-ty))]
+                            var-id
+                            init-value
+                            binding-ir-ty)]
                         (when
                           (>= debug-id 0)
                           (lower-debug-location!
@@ -76486,7 +76449,7 @@
                 logical-name
                 (& ret-ty))]
             ;; A global initializer's result pointer is the global's own cell, which
-            ;; `Global g` also reaches, so it does not carry the exclusive hidden
+            ;; `&@g` also reaches, so it does not carry the exclusive hidden
             ;; result name the optimizer keys on.
             [sret-name : String
               (if (lower-global-init-function-symbol?
@@ -76590,12 +76553,12 @@
     [(Literal lit) (tc_core.tc-literal-type lit)]
     [_ (deref to-ty)]))
 
-(define (lower-global-value-ref
+(define (lower-global-init
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
   [names : (& LowerNameCache)]
   [expr : (& expr ast.AstExpr)]
-  [ty : ast.AstType]) : ResultLowerValue
+  [ty : ast.AstType]) : ResultLowerGlobalInit
   (let
     [uview
       (ast.ast-expr-unspan-view-with-segment-bases
@@ -76605,7 +76568,7 @@
       [(Ann inner-box _)
         (let
           [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-          (lower-global-value-ref ctx mode names (& inner) ty))]
+          (lower-global-init ctx mode names (& inner) ty))]
       [(Cast inner-box cast-ty-id)
         (let
           [inner : ast.AstExpr
@@ -76618,9 +76581,10 @@
               (tc_core.tc-context-type-get ctx cast-ty-id))]
           [from-ty : ast.AstType
             (lower-static-cast-source-type ctx (& inner) (& to-ty))]
-          (match (lower-global-value-ref ctx mode names (& inner) from-ty)
-            [(Ok value)
-              (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
+          (match (lower-global-init ctx mode names (& inner) from-ty)
+            [(Ok (Const value))
+              (Ok (Const (lower-static-cast-value value (& from-ty) (& to-ty))))]
+            [(Ok init) (Ok init)]
             [(Err message) (Err message)]))]
       ;; `tc-global-initializer-static?` accepts the same one-form `unsafe`.
       [(Unsafe items)
@@ -76628,17 +76592,18 @@
           (let
             [inner : ast.AstExpr
               (lower-context-expr-get ctx (ast.ast-expr-list-get items 0 0))]
-            (lower-global-value-ref ctx mode names (& inner) ty))
+            (lower-global-init ctx mode names (& inner) ty))
           (Err (lower-err "lower: global initializer reads a value at startup")))]
       [(Literal lit)
         (Ok
-          (lower-literal-value-with-type
-            (tc_core.tc-context-source-names ctx)
-            lit
-            ty))]
-      [(BinaryData bytes) (Ok (Bytes (ir.compiler-ir-payload bytes)))]
-      [(SpmdProgramIndex) (Ok (I64 0))]
-      [(SpmdProgramCount) (Ok (I64 1))]
+          (Const
+            (lower-literal-value-with-type
+              (tc_core.tc-context-source-names ctx)
+              lit
+              ty)))]
+      [(BinaryData bytes) (Ok (Const (Bytes (ir.compiler-ir-payload bytes))))]
+      [(SpmdProgramIndex) (Ok (Const (I64 0)))]
+      [(SpmdProgramCount) (Ok (Const (I64 1)))]
       [(Var name)
         (let
           [logical-id : i64
@@ -76646,7 +76611,7 @@
           ;; The caller lowers the wrapper this C extern's value names.
           (when
             (lower-c-extern-value-needs-wrapper? ctx mode logical-id (& ty))
-            (return (Ok (RuntimeGlobal logical-id))))
+            (return (Ok (Runtime logical-id))))
           (if (lower-symbol-function-value-id? ctx logical-id)
             (let
               [display-name : String
@@ -76662,13 +76627,14 @@
               [symbol : i64
                 (lower-name-cache-ir-symbol names logical-id name display-name)]
               (Ok
-                (if (lower-function-type? ty)
-                  ;; Function values are closure-descriptor pointers. A plain
-                  ;; Global initializer names the function's code symbol instead,
-                  ;; which makes the first indirect call interpret instruction
-                  ;; bytes as a closure.
-                  (Function symbol)
-                  (Global symbol))))
+                (Const
+                  (if (lower-function-type? ty)
+                    ;; Function values are closure-descriptor pointers. A plain
+                    ;; address initializer names the function's code symbol
+                    ;; instead, which makes the first indirect call interpret
+                    ;; instruction bytes as a closure.
+                    (Function symbol)
+                    (GlobalAddr symbol)))))
             ;; Any other name is a global variable, an extern data symbol or an
             ;; enum variant, and the initializer wants its value. Static data can
             ;; only hold the symbol's address (`.quad symbol`), so the value is
@@ -76697,14 +76663,6 @@
           [_ (I64 payload)]))]
     [_ value]))
 
-(define (lower-global-value
-  [ctx : tc_core.TcContext]
-  [mode : CompilerLowerMode]
-  [names : LowerNameCache]
-  [expr : ast.AstExpr]
-  [ty : ast.AstType]) : ResultLowerValue
-  (lower-global-value-ref ctx mode (& names) expr ty))
-
 ;; A compile-time-constant fixed array is static data (#8369): the global's cell
 ;; is the array's exact inline bytes instead of storage a startup initializer
 ;; fills one store at a time. Its leaves are scalar literals of
@@ -76717,7 +76675,7 @@
   [ctx : tc_core.TcContext]
   [names : (& LowerNameCache)]
   [expr : (& ast.AstExpr)]
-  [ty : ast.AstType]) : ResultLowerValue
+  [ty : ast.AstType]) : ResultLowerGlobalInit
   (let
     [resolved : ast.AstType (lower-static-data-type ctx ty)]
     [size : i64 (lower-type-size ctx (& resolved))]
@@ -76787,19 +76745,19 @@
       (and
         (= (tc_core.tc-global-static-array-element-kind ctx id) kind)
         (lower-static-data-pad! data offset)
-        (match (lower-global-value-ref
+        (match (lower-global-init
           ctx
           (Scalar)
           names
           (& (lower-context-expr-get ctx id))
           (deref (& resolved)))
-          [(Ok value)
+          [(Ok (Const value))
             (lower-static-data-push!
               (&mut data.bytes)
               (lower-static-array-element-bits (& value))
               (lower-type-size ctx (& resolved)))
             true]
-          [(Err _) false]))
+          [_ false]))
       (lower-static-data-encode!
         ctx
         names
@@ -76875,8 +76833,8 @@
   [data : (&mut data LowerStaticData)]) : bool
   (match expr
     [(Literal (String _))
-      (match (lower-global-value-ref ctx (Scalar) names expr (String))
-        [(Ok (String payload))
+      (match (lower-global-init ctx (Scalar) names expr (String))
+        [(Ok (Const (String payload)))
           (let
             [text : String (ir.compiler-ir-payload-text payload)]
             [length : i64 (string.string-length (& text))]
@@ -77069,7 +77027,7 @@
         1
         0)]
     [(Char c) (cast c : i64)]
-    [_ 0]))
+    [_ (io.panic "lower: static data takes a scalar literal")]))
 
 (define (lower-global-init-function-name
   [lower-state : CompilerLowerState]
@@ -79529,7 +79487,7 @@
                           ;; zero-filled static-cell form. The backend emits
                           ;; this pointer-width cache as an 8-byte-aligned
                           ;; common symbol on Linux and Windows.
-                          (Unit)
+                          (Const (Unit))
                           (ir.CompilerIrGlobalStorage.Word))
                         (ir.compiler-ir-function-builder-to-seq functions)
                         thunk-spans))))]
@@ -79920,11 +79878,17 @@
   [syms : (&mut lower_i64_i64_map.Map)]
   [val : (& ir.CompilerIrValue)]) : unit
   (match val
-    [(or (ir.CompilerIrValue.Function sym) (ir.CompilerIrValue.Global sym)
-         (ir.CompilerIrValue.GlobalAddr sym)
-         (ir.CompilerIrValue.RuntimeGlobal sym))
+    [(or (ir.CompilerIrValue.Function sym) (ir.CompilerIrValue.GlobalAddr sym))
       (lower-collect-needed-sym! syms sym)]
     [_ unit]))
+
+(define (lower-collect-needed-init-sym!
+  [syms : (&mut lower_i64_i64_map.Map)]
+  [init : (& ir.CompilerIrGlobalInit)]) : unit
+  (match init
+    [(Const value) (lower-collect-needed-value-sym! syms (& value))]
+    [(Runtime function) (lower-collect-needed-sym! syms function)]
+    [(StaticArray _) unit]))
 
 (define (lower-collect-needed-instr-syms!
   [syms : (&mut lower_i64_i64_map.Map)]
@@ -79944,9 +79908,8 @@
   (ir.compiler-ir-instr-symbol-uses-into! instr uses)
   (for [use (& uses)]
     (match use.kind
-      [(or (ir.CompilerIrUseKind.FunctionUse) (ir.CompilerIrUseKind.GlobalUse)
-           (ir.CompilerIrUseKind.GlobalAddrUse)
-           (ir.CompilerIrUseKind.RuntimeGlobalUse))
+      [(or (ir.CompilerIrUseKind.FunctionUse)
+           (ir.CompilerIrUseKind.GlobalAddrUse))
         (lower-collect-needed-sym! syms use.id)]
       [_ unit])))
 
@@ -80084,7 +80047,7 @@
       (match (& (array-ref cur-globals.slots gi))
         [(ir.CompilerIrGlobal.Global gname _ ginit _)
           (lower-collect-needed-sym! (&mut needed-syms) gname)
-          (lower-collect-needed-value-sym! (&mut needed-syms) ginit)]))
+          (lower-collect-needed-init-sym! (&mut needed-syms) ginit)]))
     (for [fi (iterator.range 0 cur-functions.len)]
       (match (& (array-ref cur-functions.slots fi))
         [(ir.CompilerIrFunction.Function fname _ _ _ blocks _ _)
@@ -80615,19 +80578,19 @@
                                     global-id
                                     name
                                     global-name)]
-                                [static-value : ResultLowerValue
-                                  (lower-global-value-ref
+                                [static-init : ResultLowerGlobalInit
+                                  (lower-global-init
                                     decl-ctx
                                     pass.mode
                                     (& cur-name-cache)
                                     (& expr)
                                     (deref (& global-ty)))]
                                 [extern-wrapper? : bool
-                                  (match (& static-value)
-                                    [(Ok (RuntimeGlobal _)) true]
+                                  (match (& static-init)
+                                    [(Ok (Runtime _)) true]
                                     [_ false])]
-                                [value : ir.CompilerIrValue
-                                  (match static-value
+                                [global-init : ir.CompilerIrGlobalInit
+                                  (match static-init
                                     ;; A global whose initializer is not a compile-time
                                     ;; constant is evaluated at startup by a hidden
                                     ;; `__global_init_<name>` function whose return
@@ -80636,7 +80599,7 @@
                                     ;; (scalars as well as aggregates), mirroring the
                                     ;; former Rust lowerer, which emits an init function
                                     ;; whenever `extract_const` yields no constant.
-                                    [(or (Err _) (Ok (RuntimeGlobal _)))
+                                    [(or (Err _) (Ok (Runtime _)))
                                       (let
                                         [init-symbol : i64
                                           (lower-global-init-function-name
@@ -80672,15 +80635,14 @@
                                                       (&mut lowered-funcs)
                                                       0))
                                                   lowered-funcs)]
-                                              [init-value : ir.CompilerIrValue
+                                              [init-value : ir.CompilerIrGlobalInit
                                                 (match (ir.compiler-ir-function-seq-borrow
                                                   (& init-funcs)
                                                   0)
                                                   [(Function name _ _ _ _ _ _)
                                                     (if extern-wrapper?
-                                                      (Function name)
-                                                      (RuntimeGlobal
-                                                        init-symbol))])]
+                                                      (Const (Function name))
+                                                      (Runtime init-symbol))])]
                                               (lower-module-ownership-record-functions!
                                                 lower-state
                                                 (& init-funcs)
@@ -80692,7 +80654,7 @@
                                               init-value)]
                                           [(Err init-message)
                                             (return (Err init-message))]))]
-                                    [(Ok value) value])]
+                                    [(Ok init) init])]
                                 (ir.compiler-ir-global-builder-push!
                                   (&mut cur-globals)
                                   (ir.CompilerIrGlobal.Global
@@ -80700,7 +80662,7 @@
                                     (lower-global-cell-type
                                       decl-ctx
                                       (& global-ty))
-                                    value
+                                    global-init
                                     (lower-global-storage decl-ctx global-ty)))
                                 (when
                                   (lower-provider-root? global-symbol)

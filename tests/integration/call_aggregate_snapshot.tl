@@ -83,7 +83,7 @@
     [t : Triple (Triple 21 22 23)]
     (first-a t (overwrite-a! t.a 210))))
 
-;; A global operand changed by a later call that never names it syntactically.
+;; A global argument changed by a later call that never names it syntactically.
 (define (global-case) : i64
   (begin
     (set! global-triple (Triple 31 32 33))
