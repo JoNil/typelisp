@@ -7447,7 +7447,7 @@
               ;; spelling for the read diagnostic.
               (if (and
                 (not primary-stdlib?)
-                (string.eq resolved module-path)
+                (not (compiler-load-module-source-on-disk? state (& resolved)))
                 (not
                   (compiler-load-embedded-stdlib-contains-path? (& resolved))))
                 (Ok primary)

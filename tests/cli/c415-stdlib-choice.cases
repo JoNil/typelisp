@@ -546,6 +546,36 @@ step source
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run main.tl --stdlib-root root --no-prebuilt-stdlib
 exit 65
 
+# An include spelled `stdlib/...` names the file of the named root, however that
+# root is spelled: `stdlib` itself spells the file as the include does (#12744).
+case c415-stdlib-root-include-spelling
+each stdlib ./stdlib ../p/stdlib
+file p/stdlib/data/note.txt
+twelve chars
+end-file
+file p/stdlib/helper.tl
+(define (two) : i64 2)
+end-file
+file p/src/main.tl
+(import stdlib.string)
+(import stdlib.helper as h)
+(include-str note "stdlib/data/note.txt")
+(define (main) : i64 (+ (string.string-length note) (h.two)))
+end-file
+cwd {{dir}}/p
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{each}}"
+exit 15
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{each}}" --no-prebuilt-stdlib
+exit 15
+step environment
+exec env TYPELISP_STDLIB_ROOT="{{each}}" "{{compiler}}" run src/main.tl
+exit 15
+step absolute
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{dir}}/p/stdlib"
+exit 15
+
 # An import that a macro makes resolves through the named root in every phase of
 # a package build, also a module that nothing else imports (#12744).
 case c415-stdlib-root-generated-import
