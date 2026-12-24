@@ -369,20 +369,33 @@
   15)
 (define op-add-uniform : i64
   16)
-(define op-and : i64
+
+;; Float shapes that lose a NaN, an infinity or a zero's sign if folded:
+;; x + 0, x * 0, x - x, (a + b) - b and a * b + a * 4.
+(define op-add-zero : i64
+  17)
+(define op-mul-zero : i64
+  18)
+(define op-sub-self : i64
+  19)
+(define op-add-sub : i64
   20)
-(define op-or : i64
+(define op-mul-sum : i64
   21)
-(define op-xor : i64
+(define op-and : i64
   22)
-(define op-shl : i64
+(define op-or : i64
   23)
-(define op-shr : i64
+(define op-xor : i64
   24)
-(define op-shl-const : i64
+(define op-shl : i64
   25)
-(define op-shr-const : i64
+(define op-shr : i64
   26)
+(define op-shl-const : i64
+  27)
+(define op-shr-const : i64
+  28)
 
 ;; Six comparisons each: = != < <= > >=, stored as bool or choosing a value.
 (define op-compare : i64
@@ -441,6 +454,11 @@
     [(= op op-div) "div"]
     [(= op op-sqrt) "sqrt"]
     [(= op op-add-uniform) "add_uniform"]
+    [(= op op-add-zero) "add_zero"]
+    [(= op op-mul-zero) "mul_zero"]
+    [(= op op-sub-self) "sub_self"]
+    [(= op op-add-sub) "add_sub"]
+    [(= op op-mul-sum) "mul_sum"]
     [(= op op-and) "and"]
     [(= op op-or) "or"]
     [(= op op-xor) "xor"]
@@ -479,6 +497,11 @@
     [(= op op-neg) "vector_neg:$T"]
     [(= op op-div) "vector_div:$T"]
     [(= op op-sqrt) "vector_sqrt:$T"]
+    [(= op op-add-zero) "vector_add:$T"]
+    [(= op op-mul-zero) "vector_mul:$T"]
+    [(= op op-sub-self) "vector_sub:$T"]
+    [(= op op-add-sub) "vector_add:$T,vector_sub:$T"]
+    [(= op op-mul-sum) "vector_mul:$T,vector_add:$T"]
     [(= op op-and) "vector_bit_and:$T"]
     [(= op op-or) "vector_bit_or:$T"]
     [(= op op-xor) "vector_bit_xor:$T"]
@@ -511,9 +534,11 @@
     [(= family 1)
       (and
         (>= op op-add)
-        (<= op op-add-uniform)
+        (< op op-and)
         (!= t type-bool)
-        (or (float? t) (and (!= op op-div) (!= op op-sqrt))))]
+        (or
+          (float? t)
+          (and (<= op op-add-uniform) (!= op op-div) (!= op op-sqrt))))]
     [(= family 2) (and (>= op op-and) (<= op op-shr-const) (< t type-f32))]
     [(= family 3)
       (and (>= op op-compare) (< op (+ op-compare 6)) (!= t type-bool))]
@@ -604,6 +629,12 @@
               [(= op op-mul) (float-mul x y)]
               [(= op op-div) (float-div x y)]
               [(= op op-sqrt) (float-sqrt x)]
+              [(= op op-add-zero) (float-add x (Fin false 0))]
+              [(= op op-mul-zero) (float-mul x (Fin false 0))]
+              [(= op op-sub-self) (float-add x (float-neg x))]
+              [(= op op-add-sub) (float-add (float-add x y) (float-neg y))]
+              [(= op op-mul-sum)
+                (float-add (float-mul x y) (float-mul x (Fin false 1024)))]
               [else (float-add x (float-operand (uniform-operand t)))])))]
       [(= op op-add) (low-bits (+ a b) bits)]
       [(= op op-sub) (low-bits (- a b) bits)]
@@ -795,6 +826,11 @@
         [(= op op-div) "(set! $O (/ $A $B))"]
         [(= op op-sqrt) "(set! $O (math.sqrt $A))"]
         [(= op op-add-uniform) "(set! $O (+ $A u))"]
+        [(= op op-add-zero) "(set! $O (+ $A 0.0))"]
+        [(= op op-mul-zero) "(set! $O (* $A 0.0))"]
+        [(= op op-sub-self) "(set! $O (- $A $A))"]
+        [(= op op-add-sub) "(set! $O (- (+ $A $B) $B))"]
+        [(= op op-mul-sum) "(set! $O (+ (* $A $B) (* $A 4.0)))"]
         [(= op op-and) "(set! $O (bit-and $A $B))"]
         [(= op op-or) "(set! $O (bit-or $A $B))"]
         [(= op op-xor) "(set! $O (bit-xor $A $B))"]

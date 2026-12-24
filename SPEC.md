@@ -6435,6 +6435,12 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 - `+`, `-`, `*`, `/` also operate on `f64` and `f32`; floating-point `+` and
   `*` accept two or more matching operands and are left-associated. `%` is not
   defined on floating-point values and is rejected.
+- Runtime floating-point `+`, `-`, `*`, and `/` follow IEEE-754: each operation
+  is rounded once to its operand type, to nearest with ties to even, and
+  infinities, NaN, signed zeros, and division by zero give the IEEE-754 result
+  without a trap. This holds at every optimization level and in every backend
+  mode. The sign and payload of a NaN result are not specified. SIMD
+  `spmd-reduce` may group its additions differently (section 5.15).
 - `neg` accepts integer, `f32`, and `f64` operands and returns the operand
   type unchanged. Integer `neg` follows the wrapping rule above; floating-point
   negation flips the sign bit. Applying `neg` to a nonnumeric operand is a
