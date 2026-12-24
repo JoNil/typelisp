@@ -119,6 +119,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
+                tests/cli/public-same-module-programs.cases \
                 tests/cli/public-extern-function-params.cases \
                 tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \
