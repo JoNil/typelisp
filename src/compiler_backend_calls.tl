@@ -10240,11 +10240,24 @@
         (& (compiler-backend-spmd-call-values args false)))]
     (compiler_ir_types.compiler-ir-call-args-from-seq (& values))))
 
-;; What a scalar SPMD call passes, of the types
-;; `compiler-backend-spmd-scalar-call-types` gives.
-(define (compiler-backend-spmd-scalar-call-args
+;; What an SPMD call passes as an Internal call does, and its types: on the
+;; scalar backend everything, on a vector one the uniform arguments.
+(define (compiler-backend-spmd-internal-args
   [payload : (& compiler_ir_types.CompilerIrInstrSpmdCallPayload)]) : compiler_ir_types.CompilerIrCallArgs
-  (compiler-backend-spmd-scalar-args (& payload.active-mask) (& payload.args)))
+  (match payload.backend
+    [(Scalar)
+      (compiler-backend-spmd-scalar-args
+        (& payload.active-mask)
+        (& payload.args))]
+    [_
+      (compiler_ir_types.compiler-ir-call-args-from-seq
+        (& (compiler-backend-spmd-call-values (& payload.args) true)))]))
+
+(define (compiler-backend-spmd-internal-arg-types
+  [payload : (& compiler_ir_types.CompilerIrInstrSpmdCallPayload)]) : compiler_ast_types.AstTypeList
+  (match payload.backend
+    [(Scalar) (compiler-backend-spmd-scalar-call-types (& payload.args))]
+    [_ (compiler-backend-spmd-call-types-from (& payload.args) 0 true)]))
 
 (define (compiler-backend-spmd-call-types-from
   [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
