@@ -45,6 +45,12 @@ file range.tl
 (define (start-moved-by-end [o : (&mut (Slice i64))]) (:cold) : unit
   (foreach ([i : i64 from (begin (move! 9 40) 24)])
     (set! (array-ref o i) 1)))
+;; The bounds are locals that start as other locals, which the body changes.
+(define (renamed-bounds [o : (&mut (Slice i64))]) (:cold) : unit
+  (let [a from] [b a] [c limit] [d c]
+    (foreach ([i : i64 b d])
+      (foreach-active [lane : i64] (set! a 9) (set! c 4) (set! (array-ref o (lane-value i)) (- (+ b d) 26))))
+    (when (!= (+ (* a 100) c) 904) (set! (array-ref o 0) 9))))
 ;; The range is [3, 24) in every loop.
 (define (wrong? [o : (& (Slice i64))]) (:cold) : bool
   (let [bad : bool false]
@@ -53,7 +59,7 @@ file range.tl
     bad))
 (define (main) : i64
   (let [first : i64 0] [zeros (make-array i64 48)]
-    (for [k (iterator.range 1 11)]
+    (for [k (iterator.range 1 12)]
       (let [o (make-array i64 48)]
         (set! from 3)
         (set! limit 24)
@@ -62,6 +68,7 @@ file range.tl
           [(= k 5) (pointer-shrink (&mut o) (unsafe (ptr-cast (ptr-addr-of limit) : (MutPtr i64))))]
           [(= k 6) (local-shrink (&mut o))] [(= k 7) (local-grow (&mut o))]
           [(= k 8) (local-start-moved-by-end (&mut o))] [(= k 9) (start-moved-by-end (&mut o))]
+          [(= k 10) (renamed-bounds (&mut o))]
           [else (add (&mut o) (& zeros))])
         (when (and (= first 0) (wrong? (& o))) (set! first k))))
     first))
@@ -87,3 +94,10 @@ count = 1 _tl_range_from\(%rip\), %r
 in fn _tl_range_call_grow
 count = 1 _tl_range_from\(%rip\), %r
 count = 1 _tl_range_limit\(%rip\), %r
+
+# Locals of the loop's body and of its bounds that start as a loaded global or as
+# another local, in every mode.
+case c442-foreach-let-renames-global
+source tests/spmd/c442_foreach_let_renames_global.tl
+do link-run
+exit 42
