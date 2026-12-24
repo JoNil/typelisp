@@ -717,6 +717,27 @@ exercise_nested_backend() {
     echo "[linux-memory-limit] $_nested_backend nested evidence fixtures passed"
 }
 
+# A bounded command, and one nested in it, keeps its caller's nice value. The
+# expected value comes from an unbounded call: this test may itself run niced.
+exercise_nice() {
+    for _nice_value in 7 19; do
+        _nice_expected=$(nice -n "$_nice_value" nice)
+        nice -n "$_nice_value" "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 128 \
+            --report "$WORKDIR/nice.outer" -- sh -c '
+                nice
+                "$1/scripts/run-memory-bounded.sh" --limit-mib 32 --report "$2" -- nice
+            ' sh "$ROOT" "$WORKDIR/nice.inner" \
+            > "$WORKDIR/nice.stdout" 2> "$WORKDIR/nice.stderr" || {
+            cat "$WORKDIR/nice.stderr" >&2
+            fail "bounded command started at nice $_nice_expected failed"
+        }
+        _nice_actual=$(tr '\n' ' ' < "$WORKDIR/nice.stdout")
+        [ "$_nice_actual" = "$_nice_expected $_nice_expected " ] ||
+            fail "bounded and nested commands started at nice $_nice_expected ran at: $_nice_actual"
+    done
+    echo "[linux-memory-limit] bounded and nested commands kept their caller's nice value"
+}
+
 # #7793: nested library and wrapper calls stay inside every enclosing cap.
 # Each scenario of hierarchy.sh runs as the outer workload of a public wrapper
 # call (one as a direct library call), holds fixed 1 MiB AWK allocations and
@@ -1440,6 +1461,7 @@ exercise_delayed_process_group
 exercise_sampled_backend
 exercise_vfork_rss_accounting
 exercise_nested_backend systemd-user-cgroup
+exercise_nice
 exercise_hierarchy
 
 echo "Linux memory-limit helper self-tests passed"
