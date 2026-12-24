@@ -394,7 +394,7 @@
         (clone-compiler-reg-interval-seq seq)
         (clone-compiler-reg-interval-index idx))]))
 
-;; Scalar literal SafeDiv/SafeMod scratch participates in the ordinary greedy
+;; Scalar safe literal div/mod scratch participates in the ordinary greedy
 ;; allocation before the final homes are published.  The model is empty for
 ;; every function without that exact shape, so unrelated worklists keep their
 ;; original size.  Synthetic ids start at `scratch-base` and are stripped from
@@ -40707,34 +40707,21 @@
 ;; simultaneous fixed/general homes. Memory staging remains late: the bounded
 ;; preservation choice can borrow any non-operand home without perturbing the
 ;; ordinary allocation of store-heavy loops.
-(define (compiler-reg-early-scratch-literal? [value : (& ir.CompilerIrValue)]) : bool
-  (match value
-    [(or (I64 _) (Bool _) (Char _)) true]
-    [_ false]))
-
 (define (compiler-reg-early-scratch-target? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(BinOp _ op _ rhs ty)
       (and
         (not (or (= ty.bits 17) (= ty.bits 19)))
         (match op
-          [(or (SafeDiv) (SafeMod)) true]
+          [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
           [_ false])
-        (compiler-reg-early-scratch-literal? (& rhs)))]
+        (ir.compiler-ir-literal-divisor-safe? (& rhs) ty))]
     [_ false]))
 
 (define (compiler-reg-early-scratch-slot-count [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(BinOp _ op _ rhs ty)
-      (if (and
-        (not (or (= ty.bits 17) (= ty.bits 19)))
-        (match op
-          [(or (SafeDiv) (SafeMod)) true]
-          [_ false])
-        (compiler-reg-early-scratch-literal? (& rhs)))
-        5
-        0)]
-    [_ 0]))
+  (if (compiler-reg-early-scratch-target? instr)
+    5
+    0))
 
 (define (compiler-reg-early-scratch-csr-mask
   [target-abi : cabi.CompilerRegTargetAbi]

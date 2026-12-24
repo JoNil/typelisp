@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  19)
+  21)
 (define tli-header-size : i64
   144)
 
@@ -508,8 +508,6 @@
   (Mul)
   (Div)
   (Mod)
-  (SafeDiv)
-  (SafeMod)
   (Eq)
   (Ne)
   (Lt)

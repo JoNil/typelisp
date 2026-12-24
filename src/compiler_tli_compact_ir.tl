@@ -10,6 +10,7 @@
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_types as tli)
 (import stdlib.hashmap)
+(import stdlib.io)
 (import (hashmap.hashmap i64 i64) as i64_map)
 (import (hashmap.hashmap String i64) as str_map)
 (import stdlib.iterator)
@@ -660,8 +661,10 @@
     [(ir.CompilerIrBinOp.Mul) (tli.TliCompactBinOp.Mul)]
     [(ir.CompilerIrBinOp.Div) (tli.TliCompactBinOp.Div)]
     [(ir.CompilerIrBinOp.Mod) (tli.TliCompactBinOp.Mod)]
-    [(ir.CompilerIrBinOp.SafeDiv) (tli.TliCompactBinOp.SafeDiv)]
-    [(ir.CompilerIrBinOp.SafeMod) (tli.TliCompactBinOp.SafeMod)]
+    ;; The marks belong to one compile. A file carries lowered bodies, which
+    ;; have none.
+    [(or (ir.CompilerIrBinOp.SafeDiv) (ir.CompilerIrBinOp.SafeMod))
+      (io.panic "tli: a lowered body has a divide marked as proven")]
     [(ir.CompilerIrBinOp.Eq) (tli.TliCompactBinOp.Eq)]
     [(ir.CompilerIrBinOp.Ne) (tli.TliCompactBinOp.Ne)]
     [(ir.CompilerIrBinOp.Lt) (tli.TliCompactBinOp.Lt)]
@@ -1725,8 +1728,6 @@
     [(Mul) (Mul)]
     [(Div) (Div)]
     [(Mod) (Mod)]
-    [(SafeDiv) (SafeDiv)]
-    [(SafeMod) (SafeMod)]
     [(Eq) (Eq)]
     [(Ne) (Ne)]
     [(Lt) (Lt)]
@@ -2036,8 +2037,6 @@
     [(tli.TliCompactBinOp.Mul) (ir.CompilerIrBinOp.Mul)]
     [(tli.TliCompactBinOp.Div) (ir.CompilerIrBinOp.Div)]
     [(tli.TliCompactBinOp.Mod) (ir.CompilerIrBinOp.Mod)]
-    [(tli.TliCompactBinOp.SafeDiv) (ir.CompilerIrBinOp.SafeDiv)]
-    [(tli.TliCompactBinOp.SafeMod) (ir.CompilerIrBinOp.SafeMod)]
     [(tli.TliCompactBinOp.Eq) (ir.CompilerIrBinOp.Eq)]
     [(tli.TliCompactBinOp.Ne) (ir.CompilerIrBinOp.Ne)]
     [(tli.TliCompactBinOp.Lt) (ir.CompilerIrBinOp.Lt)]

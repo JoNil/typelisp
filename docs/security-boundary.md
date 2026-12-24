@@ -4842,7 +4842,10 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
 ```lisp
 (define (compiler-ir-instr-fault [instr : (& CompilerIrInstr)]) : CompilerIrFault
   (match instr
-    [(BinOp _ op _ _ _) (compiler-ir-binop-fault (& op))]
+    [(BinOp _ op _ rhs ty)
+      (if (compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty)
+        Operands
+        None)]
     [(VectorBinOp payload-box)
       (compiler-ir-binop-fault (& (deref payload-box).op))]
     ;; Selector validation takes the out-of-bounds abort path.
@@ -4872,14 +4875,14 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
 ```lisp
 (define (compiler-ir-binop-fault [op : (& CompilerIrBinOp)]) : CompilerIrFault
   (match op
-    ;; SafeDiv and SafeMod are emitted only once the divisor is proven neither
-    ;; zero nor MIN / -1.
-    [(or (Add) (Sub) (Mul) (SafeDiv) (SafeMod) (Eq) (Ne) (Lt) (Le) (Gt) (Ge)
-         (BitTestEq) (BitTestNe) (And) (Or) (BitAnd) (BitOr) (BitXor) (Rotr))
+    [(or (Add) (Sub) (Mul) (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (BitTestEq) (BitTestNe)
+         (And) (Or) (BitAnd) (BitOr) (BitXor) (Rotr))
       None]
-    [(or (Div) (Mod) (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16)
-         (ShlU32) (ShlU64) (ShlOther) (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8)
-         (ShrU16) (ShrU32) (ShrU64) (ShrOther))
+    ;; SafeDiv and SafeMod tell the backend that the check is redundant where
+    ;; the instruction stands. To every pass they are divisions that can fault.
+    [(or (Div) (Mod) (SafeDiv) (SafeMod) (ShlI8) (ShlI16) (ShlI32) (ShlI64)
+         (ShlU8) (ShlU16) (ShlU32) (ShlU64) (ShlOther) (ShrI8) (ShrI16) (ShrI32)
+         (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64) (ShrOther))
       Operands]))
 ```
 

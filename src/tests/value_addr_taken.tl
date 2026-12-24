@@ -1,7 +1,6 @@
 ;; Refs #9420 sections 2-6: each pass gates its complete fact region.
 (import compiler_optimize as opt)
 (import compiler_ir_types as ir)
-(import compiler_opt_range as opt_range)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
 (import stdlib.iterator)
@@ -32,6 +31,12 @@
   (test.assert-true
     (opt.opt-verify-ok? (& (opt.opt-verify-function func)))
     "fixture and transformed function verify"))
+
+;; What the final slot leaves: only the final verifier accepts a marked divide.
+(define (finished! [func : (& ir.CompilerIrFunction)]) : unit
+  (test.assert-true
+    (opt.opt-verify-ok? (& (opt.opt-verify-final-function func)))
+    "a function with marked divides verifies"))
 
 ;; Count checked/unchecked division, shift, direct call, or multiplication.
 (define (count-blocks [blocks : (& (Slice ir.CompilerIrBlock))] [kind : i64]) : i64
@@ -81,16 +86,16 @@
       (let
         [_addr-taken : unit
           (opt.opt-function-addr-taken-install! frame (& blocks))]
-        [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
-        (match (opt.opt-cvp-range-blocks-with-context
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (&mut ctx)
-          (& params)
-          frame
-          (& (opt.opt-sym-map-empty))
-          blocks)
-          [(opt_range.Result next next-frame)
-            (Function name params ret next-frame next abi cold?)]))]))
+        [marked : ir.CompilerIrBlockList
+          (opt.opt-divide-proofs-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            false
+            (& params)
+            frame
+            (& (opt.opt-sym-map-empty))
+            0
+            blocks)]
+        (Function name params ret frame marked abi cold?))]))
 
 (test
   value-gate-divrem
@@ -101,7 +106,9 @@
       (valid! (& func))
       (let
         [out (div-run func)]
-        (valid! (& out))
+        (if (= mode 0)
+          (finished! (& out))
+          (valid! (& out)))
         (test.assert-i64-eq
           (count (& out) 0)
           mode
@@ -400,7 +407,9 @@
        %2 = addr_of %1
        %3 = mov @wide_power : i64
        %4 = mul %0, %3 : i64
-       %5 = div %0, 2 : i64
+       %11 = bit_and %0, 7 : i64
+       %12 = add %11, 1 : i64
+       %5 = div %0, %12 : i64
        %6 = call sink(%0) : i64
        %7 = call sink(%0) : i64
        %8 = add %4, %5 : i64
@@ -416,7 +425,7 @@
         (& (call-memory))
         (& (opt.opt-pure-call-table-empty))
         div)]
-    (valid! (& out))
+    (finished! (& out))
     (test.assert-i64-eq
       (count (& out) 2)
       1
@@ -434,13 +443,15 @@
 (define (scalar-function [mul? : bool] [mode : i64]) : ir.CompilerIrFunction
   (irt.func
     (cat.str-cat
-      "function @scalar(n=%0:i64) -> i64 vars 8 {
+      "function @scalar(n=%0:i64, d=%4:i64) -> i64 vars 8 {
      entry:
      %1 = mov @wide_power : i64
+     %5 = bit_and %4, 7 : i64
+     %6 = add %5, 1 : i64
      %3 = "
       (if mul?
         "mul %0, %1"
-        "div %0, 2")
+        "div %0, %6")
       " : i64\n"
       (cond
         [(= mode 1) "%2 = addr_of %0\n"]
@@ -462,7 +473,9 @@
           (if (= kind 1)
             (opt.opt-const-global-mul-shift-final (& (constants)) func)
             (div-run func))]
-        (valid! (& out))
+        (if (= kind 1)
+          (valid! (& out))
+          (finished! (& out)))
         (test.assert-i64-eq
           (count
             (& out)

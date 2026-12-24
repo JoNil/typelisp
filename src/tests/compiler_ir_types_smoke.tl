@@ -4732,7 +4732,7 @@
     (string.eq
       (compiler-ir-smoke-instr-fault-rows)
       "NNNNNNNNKNNNNNNNNNNNNNNNNNNNKNNNNNNCCCCCCCCNNNNNNNNCNNNN")
-    (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOONNNNNNNNNNNNNNNOO")
+    (string.eq (compiler-ir-smoke-binop-fault-rows) "NNNOOOONNNNNNNNNNNNNOO")
     ;; A vector operator carries the scalar operator's row.
     (string.eq
       (compiler-ir-smoke-fault-letter
@@ -4747,7 +4747,8 @@
               (I64)))))
       "O")
     (compiler_ir_types.compiler-ir-binop-may-fault? (& (Mod)))
-    (not (compiler_ir_types.compiler-ir-binop-may-fault? (& (SafeMod))))))
+    (compiler_ir_types.compiler-ir-binop-may-fault? (& (SafeMod)))
+    (not (compiler_ir_types.compiler-ir-binop-may-fault? (& (Mul))))))
 
 (define (compiler-ir-effect-predicates-ok?) : bool
   (and

@@ -11504,12 +11504,12 @@
      other:
        return 0"))
 
-;; SafeDiv still has language-level abort semantics and must not be scheduled
+;; A divide still has language-level abort semantics and must not be scheduled
 ;; conditionally, despite otherwise looking like a pure binary definition.
 (define (opt-successor-sink-trapping-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %2 = safe_div %1, 2 : i64
+       %2 = div %1, 2 : i64
        branch %0, use, other
      use:
        return %2
@@ -82344,7 +82344,7 @@ return 0" true)
         "entry:
              %2 = sub %0, 1 : i64
              bounds_check %2, 2 message \"bg_div_a\"
-             %4 = safe_mod %1, %0 : i64
+             %4 = mod %1, %0 : i64
              %3 = sub %0, 2 : i64
              bounds_check %3, 2 message \"bg_div_b\"
              %6 = gep %1, %3 : i64
@@ -90262,7 +90262,7 @@ exit:
 ;; flag_exit's skipped path and fill_call/copy_call's run-once body classify a
 ;; BinOp through the shared DCE fault rule (#8451): a literal in-range shift is
 ;; admissible there, while a dynamic or out-of-range count and a division can
-;; fault. The run-once body also refuses the proven SafeDiv/SafeMod forms.
+;; fault.
 (define (opt-fault-rule-case?
   [op : ir.CompilerIrBinOp]
   [rhs : (& ir.CompilerIrValue)]
@@ -90301,8 +90301,11 @@ exit:
       (opt-fault-rule-case? (Div) (& dynamic) false false)
       "a division can fault")
     (test.assert-true
-      (opt-fault-rule-case? (SafeDiv) (& dynamic) true false)
-      "a proven division is skippable but not run once")
+      (opt-fault-rule-case? (SafeDiv) (& dynamic) false false)
+      "a division whose check the backend drops still can fault")
+    (test.assert-true
+      (opt-fault-rule-case? (Div) (& (I64 10)) true true)
+      "a division by a safe literal cannot fault")
     (test.assert-true
       (opt-fault-rule-case? (Add) (& dynamic) true true)
       "an addition cannot fault")))
@@ -95039,13 +95042,13 @@ i0.cont:
            branch %1, pos, done
          pos:
            %2 = add %0, 1 : i64
-           %3 = safe_mod %2, 1000000007 : i64
+           %3 = mod %2, 1000000007 : i64
            return %3
          done:
            return 0
          }")]
     (test.assert-true
-      (string.contains (& wrap-ir) "safe_mod ")
+      (string.contains (& wrap-ir) " = mod ")
       "wrapping add keeps mod")
     (test.assert-true
       (not (string.contains (& wrap-ir) "1000000007 : u64"))
@@ -95090,9 +95093,9 @@ i0.cont:
         "function @div_retype(x=%0:i64) -> i64 vars 7 {
          entry:
            %1 = bit_and %0, 65535 : i64
-           %2 = safe_mod %1, 1000000007 : i64
-           %3 = safe_div %1, 3 : i64
-           %4 = safe_div %1, 7 : i64
+           %2 = mod %1, 1000000007 : i64
+           %3 = div %1, 3 : i64
+           %4 = div %1, 7 : i64
            %5 = add %2, %3 : i64
            %6 = add %5, %4 : i64
            return %6
@@ -102814,7 +102817,7 @@ i0.cont:
            %3 = gt %1, 0 : i64
            branch %3, ok, done
          ok:
-           %4 = safe_mod %0, %1 : i64
+           %4 = mod %0, %1 : i64
            bounds_check %4, %1 message \"mod_ok\"
            return %4
          done:
@@ -102827,7 +102830,7 @@ i0.cont:
            %2 = gt %1, 0 : i64
            branch %2, ok, done
          ok:
-           %3 = safe_mod %0, %1 : i64
+           %3 = mod %0, %1 : i64
            bounds_check %3, %1 message \"mod_neg\"
            return %3
          done:
@@ -102864,10 +102867,10 @@ i0.cont:
             "extent-declaring AddrOf (words > 0) must not hoist"))])
     (test.assert-true
       (not (string.contains (& mod-pos-ir) "bounds_check"))
-      "cvp_range discharges safe_mod a, len when a >= 0 and len >= 1")
+      "cvp_range discharges mod a, len when a >= 0 and len >= 1")
     (test.assert-true
       (string.contains (& mod-neg-ir) "bounds_check")
-      "cvp_range keeps safe_mod bounds_check when signed dividend a may be negative")))
+      "cvp_range keeps mod bounds_check when signed dividend a may be negative")))
 
 (test
   c290-bounds-narrow-step1-direct-drop

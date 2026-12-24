@@ -2359,13 +2359,13 @@
                 (if (opt-integer-type? operand-ty)
                   (Some (I64 (opt-normalize-int-to-i64 (* a b) operand-ty)))
                   (No))]
-              [(or (Div) (SafeDiv))
+              [(Div)
                 (if (and
                   (opt-integer-type? operand-ty)
                   (opt-divmod-valid? a b operand-ty))
                   (Some (I64 (opt-fold-div-value a b operand-ty)))
                   (No))]
-              [(or (Mod) (SafeMod))
+              [(Mod)
                 (if (and
                   (opt-integer-type? operand-ty)
                   (opt-divmod-valid? a b operand-ty))
@@ -2459,7 +2459,7 @@
             [(Add) (opt-f64-to-ir-value (+ a b) operand-ty)]
             [(Sub) (opt-f64-to-ir-value (- a b) operand-ty)]
             [(Mul) (opt-f64-to-ir-value (* a b) operand-ty)]
-            [(or (Div) (SafeDiv))
+            [(Div)
               (if (= b 0.0)
                 (No)
                 (opt-f64-to-ir-value (/ a b) operand-ty))]
@@ -3787,7 +3787,7 @@
         [(opt-i64-literal? resolved-rhs 1) (Some (deref lhs))]
         [(opt-i64-literal? resolved-lhs 1) (Some (deref rhs))]
         [else (No)])]
-    [(or (Div) (SafeDiv))
+    [(Div)
       (if (opt-i64-literal? resolved-rhs 1)
         (Some (deref lhs))
         (No))]
@@ -3979,7 +3979,7 @@
   [rhs : (& rhs ir.CompilerIrValue)]
   [ty : ir.CompilerIrType]) : ir.CompilerIrMaybeValue
   (match op
-    [(or (Div) (SafeDiv))
+    [(Div)
       (match rhs
         [(F64 bits)
           (cond
@@ -4500,7 +4500,7 @@
     (let
       [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
       (not (opt-dce-shift-count-valid? rhs (& count-ty) ty)))
-    (ir.compiler-ir-binop-may-fault? op)))
+    (ir.compiler-ir-binop-operands-may-fault? op rhs ty)))
 
 ;; `make-array` already returns zeroed memory, so a fresh use-count array needs
 ;; no initialising pass. 32-bit counts halve L1d/zeroing footprint (4 B/var).
@@ -12166,6 +12166,7 @@
 ;; - before SSA: const_global to group_split but unroll_simd; -O1 but cmp_dup.
 ;; Plain `--verify-ir` reports their break at the next assert, as an earlier
 ;; change, or in the check of the finished program, which names no pass.
+;; `divide_proofs` marks divides, so from there on the final verifier runs.
 (define (opt-verify-stage!
   [type-segment-bases : i64]
   [pass : (& str)]
@@ -12181,6 +12182,9 @@
         (if (and starts? (opt-verify-ok? (& (opt-verify-function func))))
           name
           -1)))
+    (when
+      (string.eq pass "divide_proofs")
+      (set! compiler-opt-owned-state.debug-state.ssa-function -1))
     (match (if (= compiler-opt-owned-state.debug-state.ssa-function name)
       (opt-verify-function func)
       (opt-verify-final-function-allowing-dead-phis type-segment-bases func))
@@ -14257,7 +14261,9 @@
   (for [at (iterator.range 0 functions.len)]
     (let
       [func (ir.compiler-ir-function-seq-borrow functions at)]
-      (match (opt-verify-operand-types bases func)
+      (match (match (opt-verify-divides-unmarked func)
+        [(Ok) (opt-verify-operand-types bases func)]
+        [(Err reason) (Err reason)])
         [(Ok) unit]
         [(Err reason)
           (opt-rewrite-ice!
@@ -15273,9 +15279,25 @@
       (let
         [context (opt-cfg-context-build-borrowed blocks)]
         [_ (try (opt-verify-function-with-context func context))]
+        [_ (try (opt-verify-divides-unmarked func))]
         (opt-verify-operand-types
           (ast.ast-node-pool-reader-type-segment-bases)
           func))]))
+
+(define (opt-instr-divide-marked? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BinOp _ (or (SafeDiv) (SafeMod)) _ _ _) true]
+    [_ false]))
+
+;; Only `opt-divide-proofs-final` marks a divide, and no pass may see a mark.
+;; Asked where a verdict asserts and never by `opt-verify-gate`, whose answer
+;; decides whether a pass runs.
+(define (opt-verify-divides-unmarked [func : (& ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
+  (if (opt-blocks-any-borrowed?
+    (opt-function-blocks func)
+    opt-instr-divide-marked?)
+    (Err "optimizer verify: a divide is marked as proven above the final slot")
+    (Ok)))
 
 (define (opt-verify-final-function-with-globals-mode
   [type-segment-bases : i64]
@@ -23513,7 +23535,8 @@
       [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _)
            (Load _ (GlobalAddr _) _))
         true]
-      [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
+      [(BinOp _ op _ rhs ty)
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))]
       [_ false])))
 
 (define (opt-loop-rotation-header-prefix-ok?
@@ -29517,7 +29540,8 @@
          (StorePtr _ _ _) (StoreOwned _ _ _) (Store _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (Jump _) (Branch _ _ _))
       false]
-    [(BinOp _ op _ _ _) (ir.compiler-ir-binop-may-fault? (& op))]
+    [(BinOp _ op _ rhs ty)
+      (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty)]
     [_ true]))
 
 (define (opt-licm-deref-def
@@ -31239,10 +31263,10 @@
           (& cfg.loop.loop-defs)
           hoisted
           (& src)))]
-    [(BinOp dst op lhs rhs _)
+    [(BinOp dst op lhs rhs ty)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) dst)
-        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -31301,7 +31325,7 @@
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
         ;; A checked vector div/mod/shift may still trap when executed.  Do
         ;; not speculate it into a preheader for a zero-trip loop.
-        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
+        (not (ir.compiler-ir-binop-may-fault? (& payload.op)))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -31556,7 +31580,8 @@
          (Gep _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _)
          (Select _))
       true]
-    [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
+    [(BinOp _ op _ rhs ty)
+      (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))]
     [_ false]))
 
 (define (opt-licm-filter-classify-seq!
@@ -33987,13 +34012,13 @@
       (and late? (opt-licm-seed-value? loop-defs (& src)))]
     [(or (Word _ src _ _) (UnOp _ _ src _) (Splat _ src _ _) (Load _ src _))
       (opt-licm-seed-value? loop-defs (& src))]
-    [(BinOp _ op lhs rhs _)
+    [(BinOp _ op lhs rhs ty)
       (and
-        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))
         (opt-licm-seed-values? loop-defs (& lhs) (& rhs)))]
     [(VectorBinOp payload)
       (and
-        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
+        (not (ir.compiler-ir-binop-may-fault? (& payload.op)))
         (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs)))]
     [(VectorCompare payload)
       (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs))]
@@ -42520,9 +42545,9 @@
     [(or (Mov dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (Gep dst _ _ _)
          (UnOp dst _ _ _))
       (not (opt-used-array-contains uses dst))]
-    [(BinOp dst op _ _ _)
+    [(BinOp dst op _ rhs ty)
       (and
-        (not (ir.compiler-ir-binop-may-fault? (& op)))
+        (not (ir.compiler-ir-binop-operands-may-fault? (& op) (& rhs) ty))
         (not (opt-used-array-contains uses dst)))]
     [_ false]))
 
@@ -61636,7 +61661,7 @@
     [(BinOp dst op lhs (I64 divisor) ty)
       (if (and
         (match op
-          [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+          [(or (Div) (Mod)) true]
           [_ false])
         (opt-ir-type-eq-ast env.type-segment-bases ty (& (I64)))
         (be_div.compiler-backend-unsigned-divmod-profitable? divisor)
@@ -63521,6 +63546,25 @@
   [nonneg : (& OptSymMap)]
   [range-scratch : i64]
   [blocks : ir.CompilerIrBlockList]) : opt_range.OptRangeResult
+  (opt-range-blocks-with-context
+    type-segment-bases
+    context
+    params
+    frame
+    nonneg
+    range-scratch
+    false
+    blocks))
+
+(define (opt-range-blocks-with-context
+  [type-segment-bases : i64]
+  [context : (&mut OptCfgContext)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [nonneg : (& OptSymMap)]
+  [range-scratch : i64]
+  [divides-only? : bool]
+  [blocks : ir.CompilerIrBlockList]) : opt_range.OptRangeResult
   (let
     [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
     [_refresh : unit
@@ -63553,6 +63597,7 @@
         (& nonneg.ir-vals)
         (& nonneg.fallback))
       range-scratch
+      divides-only?
       blocks)))
 
 (define (opt-cvp-range-blocks-with-context
@@ -68101,7 +68146,7 @@
                                     (match (& qrhs)
                                       [(I64 lit)
                                         (cond
-                                          [(opt-unroll-divide-op? (& qop))
+                                          [(opt-binop-eq (& qop) (& (Div)))
                                             (= lit factor)]
                                           [(ir.compiler-ir-binop-shr? (& qop))
                                             (= lit shift)]
@@ -69267,14 +69312,6 @@
 (define (opt-unroll-nonneg-fuel) : i64
   6)
 
-;; A constant divide in either spelling. `Div` and `SafeDiv` differ only in
-;; whether the backend still emits a zero/overflow guard; the value is the
-;; same, so every rule here reads them alike.
-(define (opt-unroll-divide-op? [op : (& op ir.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (Div) (SafeDiv)) true]
-    [_ false]))
-
 ;; The instruction defining a value after Mov copies are followed through --
 ;; the loop passes' own spelling of "the same runtime word". SSA construction
 ;; and the rotation leave a `mov` between a loop's seed expression and the phi
@@ -69344,7 +69381,7 @@
       (and
         (= (ir.ir-type-int-width ty) 64)
         (cond
-          [(opt-unroll-divide-op? op)
+          [(opt-binop-eq op (& (Div)))
             (match rhs
               [(I64 divisor)
                 (and
@@ -69489,7 +69526,7 @@
             (match rhs
               [(I64 literal)
                 (cond
-                  [(opt-unroll-divide-op? op) (= literal factor)]
+                  [(opt-binop-eq op (& (Div))) (= literal factor)]
                   [(ir.compiler-ir-binop-shr? op)
                     (= literal (opt-unroll-small-power-shift factor))]
                   [else false])]
@@ -71182,7 +71219,7 @@
     found))
 
 ;; Compute a sound loop-invariant upper bound `max_bound` on `bound` when an
-;; ascending i64 loop body contains a signed Div/Mod/SafeDiv/SafeMod by a
+;; ascending i64 loop body contains a signed Div/Mod by a
 ;; positive profitable literal (`RoundUp` or pow2) whose dividend is a bounded
 ;; non-negative affine function of `k = i - seed` (plus mod-bounded recurrences).
 ;; Whenever `bound <= max_bound`, no intermediate addition/multiplication in any
@@ -71254,7 +71291,7 @@
                   (<= _irty0.bits 1)
                   (> divisor 1)
                   (match (& op)
-                    [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+                    [(or (Div) (Mod)) true]
                     [_ false])
                   (be_div.compiler-backend-unsigned-divmod-profitable? divisor))
                 (set! has-divmod? true))]
@@ -71342,7 +71379,7 @@
                                         (< dv ctx.frame)
                                         (< assumed-cnt 16)
                                         (match (& op)
-                                          [(or (Mod) (SafeMod)) true]
+                                          [(Mod) true]
                                           [_ false]))
                                       (set!
                                         (array-ref vals pvar)
@@ -71441,13 +71478,13 @@
                               (>= ra.kconst 0)
                               (< ra.kconst 64))
                             (set! (array-ref vals dst) la))]
-                        [(or (Mod) (SafeMod) (Div) (SafeDiv))
+                        [(or (Mod) (Div))
                           (when
                             (and la.ok ra.ok (= ra.coeff 0) (> ra.kconst 0))
                             (set!
                               (array-ref vals dst)
                               (match (& op)
-                                [(or (Mod) (SafeMod))
+                                [(Mod)
                                   (OptUnrollAffineVal true 0 (- ra.kconst 1))]
                                 [_ la]))
                             (when
@@ -72438,16 +72475,12 @@
 ;; operation that can fault must not appear in it: a division whose divisor, or
 ;; a shift whose count, only leaves its valid range on a later index would fault
 ;; in the loop and not in the call. `opt-dce-binop-traps?` is the shared fault
-;; classification (a literal in-range shift count cannot fault); the proven
-;; `SafeDiv`/`SafeMod` forms are refused as well.
+;; classification (a literal in-range shift count or divisor cannot fault).
 (define (opt-loop-call-binop-ok?
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : ir.CompilerIrType]) : bool
-  (not
-    (or
-      (ir.compiler-ir-binop-guard-proven? op rhs)
-      (opt-dce-binop-traps? op rhs ty))))
+  (not (opt-dce-binop-traps? op rhs ty)))
 
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check that it steps by the
 ;; fill's eight bytes and that the base is loop-invariant (defined outside).
@@ -78588,20 +78621,10 @@
   (or
     (ir.compiler-ir-effect-has-side-effect?
       (opt-instr-effect (& opt-function-addr-taken.marks) instr))
-    ;; SafeDiv/SafeMod and checked scalar shifts can abort even though their
+    ;; Divisions and checked scalar shifts can abort even though their
     ;; value-producing effect class is Pure.
     (match instr
-      [(BinOp _ op _ (I64 s) ty)
-        (and
-          (ir.compiler-ir-binop-may-fault? (& op))
-          (not
-            (and
-              (or
-                (ir.compiler-ir-binop-shl? (& op))
-                (ir.compiler-ir-binop-shr? (& op)))
-              (>= s 0)
-              (< s (ir.ir-type-int-width ty)))))]
-      [(BinOp _ op _ _ _) (ir.compiler-ir-binop-may-fault? (& op))]
+      [(BinOp _ op _ rhs ty) (opt-dce-binop-traps? (& op) (& rhs) ty)]
       [_ false])))
 
 ;; Peel literal Add/Sub addends off an index expression across the loop's blocks,
@@ -87667,13 +87690,11 @@
   (builder ir.CompilerIrInstrBuilder)
   (origins (__tl_dyn-array i64)))
 
-;; Sinking runs an operator on fewer paths, so only its own faults matter. The
-;; proven division forms stay where they are even with a literal divisor: the
-;; moved divide does not pay for itself in the successor.
+;; Sinking runs an operator on fewer paths, so only its own faults matter. A
+;; division stays where it is even with a literal divisor: the moved divide does
+;; not pay for itself in the successor.
 (define (opt-successor-sink-binop? [op : (& op ir.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (SafeDiv) (SafeMod)) false]
-    [_ (not (ir.compiler-ir-binop-may-fault? op))]))
+  (not (ir.compiler-ir-binop-may-fault? op)))
 
 ;; `Global`/`RuntimeGlobal` operands are implicit mutable reads, not stable
 ;; scalar values. The listed instruction forms are pure only when their value
@@ -102881,13 +102902,165 @@
         false
         s
         (opt-switch-strip-redundant-casts-final-pass (&mut s.uses) func))]
-    (if run-bg?
-      (let
-        [func : ir.CompilerIrFunction s.func]
-        (opt-pass-rebind-func
-          s
-          (opt-bg-function type-segment-bases s.no-mid-term? func)))
-      s)))
+    (opt-pass-observed
+      (opt-divide-proofs-final
+        summaries
+        (if run-bg?
+          (let
+            [func : ir.CompilerIrFunction s.func]
+            (opt-pass-rebind-func
+              s
+              (opt-bg-function type-segment-bases s.no-mid-term? func)))
+          s))
+      "divide_proofs")))
+
+(define (opt-instr-divide-checked? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BinOp _ (or (Div) (Mod)) _ rhs ty)
+      (and
+        (> (ir.ir-type-int-width ty) 0)
+        (not (ir.compiler-ir-literal-divisor-safe? (& rhs) ty)))]
+    [_ false]))
+
+;; Mark the divides whose fault check the value ranges make redundant, for the
+;; backend to leave out. The mark is true only where the divide stands, and the
+;; divide does not name what proves it, so this runs below every pass that
+;; moves, clones or merges code. Few functions divide by a value, and only
+;; those pay for the range analysis.
+(define (opt-divide-proofs-final
+  [summaries : (& OptProgramSummaries)]
+  [s : OptPassState]) : OptPassState
+  (when
+    compiler-opt-debug-verify-ir
+    (match (opt-verify-divides-unmarked (& s.func))
+      [(Ok) unit]
+      [(Err reason)
+        (opt-verify-report! false "divide_proofs" (& s.func) reason)]))
+  (unless
+    (match (& s.func)
+      [(Function _ params _ frame blocks _ _)
+        (and
+          (opt-blocks-any-borrowed? blocks opt-instr-divide-checked?)
+          (opt-verify-single-defs? params frame blocks))])
+    (return s))
+  (let
+    [taken : ir.CompilerIrBlockList (opt-pass-take-blocks! s)]
+    (opt-pass-restore-blocks!
+      (&mut s)
+      (opt-divide-proofs-blocks
+        s.type-segment-bases
+        s.no-mid-term?
+        (opt-pass-params s)
+        (opt-pass-frame s)
+        (& summaries.nonneg-globals)
+        s.memos.range-scratch
+        taken))
+    s))
+
+(define (opt-divide-proofs-blocks
+  [bases : i64]
+  [no-mid-term? : bool]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [nonneg : (& OptSymMap)]
+  [range-scratch : i64]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match (opt-range-blocks-with-context
+    bases
+    (&mut (opt-cfg-context-build-with-mode (& blocks) no-mid-term?))
+    params
+    frame
+    nonneg
+    range-scratch
+    true
+    blocks)
+    [(Result marked _) marked]))
+
+(define (opt-instr-seq-unmark-divides [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (for [i (iterator.range 0 instrs.len)]
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.compiler-ir-instr-seq-take! (&mut instrs) i)]
+      (set!
+        (array-ref instrs.slots i)
+        (match instr
+          [(BinOp dst (SafeDiv) lhs rhs ty) (BinOp dst (Div) lhs rhs ty)]
+          [(BinOp dst (SafeMod) lhs rhs ty) (BinOp dst (Mod) lhs rhs ty)]
+          [_ instr]))))
+  instrs)
+
+;; Under `--verify-ir`, prove every mark again on what the passes below the
+;; final slot left. A divide one of them moved, or whose guard it changed, loses
+;; its proof here. Argument packing may read a guard's value and a divisor from
+;; two loads of the same word, which the ranges cannot match, so its clones are
+;; checked only before it.
+(define (opt-verify-divide-marks!
+  [bases : i64]
+  [level : i64]
+  [nonneg : (& OptSymMap)]
+  [functions : (& ir.CompilerIrFunctionSeq)])
+  (:cold) : unit
+  (for [at (iterator.range 0 functions.len)]
+    (match (ir.compiler-ir-function-seq-borrow functions at)
+      [(Function name params _ frame blocks _ _)
+        (when
+          (and
+            (opt-blocks-any-borrowed? blocks opt-instr-divide-marked?)
+            (not
+              (string.contains
+                (& (ir.compiler-ir-symbol-text name))
+                "__ipa_pack")))
+          (let
+            [cleared : ir.CompilerIrBlockList
+              (opt-blocks-map-seq
+                (ir.clone-compiler-ir-block-list blocks)
+                opt-instr-seq-unmark-divides)]
+            (opt-function-addr-taken-invalidate!)
+            (opt-verify-divide-marks-match!
+              name
+              blocks
+              (&
+                (if (opt_level.opt-level-full? level)
+                  (opt-divide-proofs-blocks
+                    bases
+                    false
+                    params
+                    frame
+                    nonneg
+                    0
+                    cleared)
+                  cleared)))))])))
+
+(define (opt-verify-divide-marks-match!
+  [name : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [again : (& ir.CompilerIrBlockList)])
+  (:cold) : unit
+  (let
+    [view (ir.compiler-ir-block-list-view blocks)]
+    [again-view (ir.compiler-ir-block-list-view again)]
+    (for [b (iterator.range 0 (array-length view))]
+      (match (& (array-ref view b))
+        [(Block label instrs)
+          (match (& (array-ref again-view b))
+            [(Block _ again-instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (when
+                  (and
+                    (opt-instr-divide-marked?
+                      (ir.compiler-ir-instr-seq-borrow instrs i))
+                    (not
+                      (opt-instr-divide-marked?
+                        (ir.compiler-ir-instr-seq-borrow again-instrs i))))
+                  (opt-rewrite-ice!
+                    (str_cat.str-cat
+                      "optimizer: internal error: function `"
+                      (ir.compiler-ir-symbol-text name)
+                      "` block "
+                      (ir.compiler-ir-label-text label)
+                      " instruction "
+                      (string.int->string i)
+                      " is a divide marked as proven that the ranges do not prove"))))])]))))
 
 ;; Levels 2 and s run the full optimizer with different code growth policies.
 (define (optimize-function-with-level-and-summaries-pass-with-scratch
@@ -121883,7 +122056,7 @@
 ;; magic-multiply strength reduction.
 (define (opt-const-global-divisor-op? [op : (& ir.CompilerIrBinOp)]) : bool
   (match op
-    [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+    [(or (Div) (Mod)) true]
     [_ false]))
 
 (define (opt-const-global-wide-power-shift [value : (& ir.CompilerIrValue)]) : i64
@@ -129389,6 +129562,14 @@
                                         (& stripped-externs)
                                         final-functions
                                         level)]
+                                    [_divide-marks : unit
+                                      (when
+                                        compiler-opt-debug-verify-ir
+                                        (opt-verify-divide-marks!
+                                          type-segment-bases
+                                          level
+                                          (& summaries.nonneg-globals)
+                                          (& specialized-functions)))]
                                     [packed-functions : ir.CompilerIrFunctionSeq
                                       (if (opt_level.opt-level-speed? level)
                                         (opt-ipa-arg-pack-program
@@ -129435,6 +129616,16 @@
                                           (ir.compiler-source-spans-debug?
                                             (& inline-spans)))
                                         (Merged final-globals late-functions))]
+                                    [_final-divide-marks : unit
+                                      (when
+                                        compiler-opt-debug-verify-ir
+                                        (match (& merged)
+                                          [(Merged _ merged-functions)
+                                            (opt-verify-divide-marks!
+                                              post-pack-bases
+                                              level
+                                              (& summaries.nonneg-globals)
+                                              merged-functions)]))]
                                     [optimized : ir.CompilerIrProgram
                                       (match merged
                                         [(Merged
