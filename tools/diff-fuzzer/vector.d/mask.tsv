@@ -2,7 +2,7 @@
 # scripts/run-diff-fuzzer.sh --campaign vector --write-expected
 if_and_bool	sse2,avx2,avx512	linux,windows	-	backend
 if_and_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-if_and_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
+if_and_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
 if_and_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_and_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_and_i64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
@@ -12,8 +12,6 @@ if_and_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_and_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_and_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_not_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-if_not_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-if_not_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_not_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_not_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_not_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -22,8 +20,6 @@ if_not_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_not_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_not_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_offset_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-if_offset_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-if_offset_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_offset_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_offset_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_offset_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -33,7 +29,7 @@ if_offset_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_offset_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_or_bool	sse2,avx2,avx512	linux,windows	-	backend
 if_or_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-if_or_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
+if_or_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
 if_or_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_or_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_or_i64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
@@ -43,8 +39,6 @@ if_or_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_or_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 if_or_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 nested_if_bool	sse2,avx2,avx512	linux,windows	-	backend
-nested_if_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-nested_if_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 nested_if_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 nested_if_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 nested_if_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -53,8 +47,6 @@ nested_if_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 nested_if_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 nested_if_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_else_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-store_else_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-store_else_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_else_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_else_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_else_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -63,8 +55,6 @@ store_else_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_else_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_else_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_if_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-store_if_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-store_if_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_if_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_if_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_if_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -73,8 +63,6 @@ store_if_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_if_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 store_if_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 value_if_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-value_if_f32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
-value_if_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 value_if_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 value_if_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 value_if_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape

@@ -990,5 +990,7 @@ END {
     if (fail > 0 || vector_failed) {
         exit 1
     }
+    # ci-verify has no status between PASS and FAIL.
+    if (unrun_count) printf "diff-fuzzer: INCOMPLETE: a PASS after this line does not cover the results above that were not checked\n"
 }
 ' "$SUMMARY"

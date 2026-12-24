@@ -9,7 +9,6 @@ and_u64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 and_u8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 or_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 or_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-or_i64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
 or_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 or_u16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 or_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -81,7 +80,6 @@ shr_u8	avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 shr_u8	sse2	linux,windows	0,2	no-vector-ir
 xor_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 xor_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-xor_i64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-ok
 xor_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 xor_u16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 xor_u32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape

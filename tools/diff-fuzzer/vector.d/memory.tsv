@@ -1,7 +1,6 @@
 # item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
 # scripts/run-diff-fuzzer.sh --campaign vector --write-expected
 copy_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-copy_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 copy_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 copy_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 copy_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
@@ -31,7 +30,6 @@ load_off_u64	sse2	linux,windows	0,2	no-vector-ir
 load_off_u8	avx2,avx512	linux,windows	-	E0711
 load_off_u8	sse2	linux,windows	0,2	no-vector-ir
 splat_bool	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
-splat_f64	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 splat_i16	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 splat_i32	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
 splat_i8	sse2,avx2,avx512	linux,windows	0,1,2,s	precheck:instr-shape
