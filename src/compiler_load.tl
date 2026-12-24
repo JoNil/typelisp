@@ -6177,6 +6177,8 @@
                 (& (array-ref views.tested index))
                 (& canonical))
               (and
+                ;; The first one is the package's own directory, not a root.
+                (> index 0)
                 (compiler-load-stdlib-import? (& logical))
                 (let
                   [source : String
@@ -7290,7 +7292,8 @@
             (not (string.eq (& paths.cwd) (fs.current-dir))))
             (return candidate)
             (return
-              (compiler-load-join-root-path spelling (string.copy suffix))))))))
+              (compiler-load-normalize-path
+                (compiler-load-join-root-path spelling (string.copy suffix)))))))))
   candidate)
 
 (define (compiler-load-resolve-stdlib-root-raw-with-state

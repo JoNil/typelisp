@@ -576,6 +576,48 @@ step absolute
 exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" run src/main.tl --stdlib-root "{{dir}}/p/stdlib"
 exit 15
 
+# The compiled program names the root's file alike for every spelling (#12744).
+case c415-stdlib-root-spelling-output
+each ./stdlib stdlib/ ../p/stdlib
+file p/stdlib/boom.tl
+(import stdlib.io) (define (boom) : i64 (begin (io.panic "boom") 1))
+end-file
+file p/main.tl
+(import stdlib.boom) (define (main) : i64 (boom.boom))
+end-file
+cwd {{dir}}/p
+step plain
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o plain.s --stdlib-root stdlib
+exit 0
+step spelled
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" compile main.tl -o spelled.s --stdlib-root "{{each}}"
+exit 0
+sh cmp "{{dir}}/p/plain.s" "{{dir}}/p/spelled.s"
+
+# A `stdlib/` directory of the package that nothing names doesn't decide how a
+# named root's module is read either: it gets no `cfg test` from it (#12744).
+case c415-stdlib-unnamed-directory-test-cfg
+file p/typelisp.pkg
+(package (name "app") (version "1") (kind bin))
+end-file
+file p/src/main.tl
+(import stdlib.order) (cfg test (import stdlib.test))
+(define (main) : i64 (order.place)) (test place (test.assert-i64-eq (order.place) 2 "place"))
+end-file
+file p/stdlib/order.tl
+(define (junk) : i64 9)
+end-file
+file x/order.tl
+(cfg test (define (place) : i64 1)) (cfg (not test) (define (place) : i64 2))
+end-file
+cwd {{dir}}/p
+step prebuilt
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --stdlib-root ../x
+exit 0
+step source
+exec env TYPELISP_STDLIB_ROOT= "{{compiler}}" test --stdlib-root ../x --no-prebuilt-stdlib
+exit 0
+
 # An import that a macro makes resolves through the named root in every phase of
 # a package build, also a module that nothing else imports (#12744).
 case c415-stdlib-root-generated-import
