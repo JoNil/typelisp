@@ -115315,9 +115315,12 @@
             [else
               (tc-flow-unfollowed! c at held true)
               ;; Nor is what it allocates in the arena selected here (#12789).
+              ;; If that is the function's own, nothing is asked: the answer
+              ;; would go into the interface as an assumption.
               (when
                 (and
                   calls?
+                  (!= (bit-and (tc-flow-allocated c) (bit-not tc-flow-own)) 0)
                   (tc-flow-value-keeps?
                     ctx
                     (tc-global-effect-known-type ctx c arg c.bindings.len)
