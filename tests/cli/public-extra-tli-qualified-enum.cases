@@ -418,8 +418,8 @@ file lib/mm.tl
 
 (defmacro (build [value : Expr]) : Expr
   `(match (Q.A ,value)
-    [(mm.Q.A n) n]
-    [mm.E.B 2]))
+    [(Q.A n) n]
+    [E.B 2]))
 end-file
 file lib/star.tl
 (import gen.*)

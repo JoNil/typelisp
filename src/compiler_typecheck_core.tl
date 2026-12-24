@@ -128811,24 +128811,20 @@
             value-id
             (csym.compiler-symbols-missing-handle))]
         (when
+          (and
+            (macro-hygiene-import-only-item? hygiene module-id value-id)
+            (macro-hygiene-path-module? hygiene module-id))
+          (return
+            (macro-hygiene-global-id
+              session
+              hygiene.definition-module-id
+              source-name-id
+              false)))
+        (when
           (csym.compiler-symbols-handle-found? handle)
           (set! declared? true)
           (when
-            (or
-              (= module-id lookup-module-id)
-              (tc-imported-module-identity-id?
-                (macro-hygiene-definition-context
-                  hygiene.use-context
-                  hygiene.definition-module-id)
-                module-id))
-            (when
-              (macro-hygiene-import-only-item? hygiene module-id value-id)
-              (return
-                (macro-hygiene-global-id
-                  session
-                  hygiene.definition-module-id
-                  source-name-id
-                  false)))
+            (macro-hygiene-path-module? hygiene module-id)
             (return
               (macro-hygiene-global-id
                 session
@@ -128951,6 +128947,19 @@
           hygiene.definition-module-id)
         source-name-id
         handle))))
+
+;; Whether the definition module can name `module-id` by its full path: as its own
+;; or an imported module.
+(define (macro-hygiene-path-module?
+  [hygiene : MacroHygieneContext]
+  [module-id : i64]) : bool
+  (or
+    (= module-id (macro-source-module-id hygiene.definition-module-id))
+    (tc-imported-module-identity-id?
+      (macro-hygiene-definition-context
+        hygiene.use-context
+        hygiene.definition-module-id)
+      module-id)))
 
 ;; Whether `module-id` only imports the item that the path `item-id` starts with.
 ;; A template's name for it stays as written, for the definition module's own
@@ -129106,13 +129115,7 @@
                         hygiene
                         full-module-id
                         final-id)
-                      (or
-                        (= full-module-id lookup-module-id)
-                        (tc-imported-module-identity-id?
-                          (macro-hygiene-definition-context
-                            hygiene.use-context
-                            definition-module-id)
-                          full-module-id)))
+                      (macro-hygiene-path-module? hygiene full-module-id))
                     (macro-hygiene-global-id
                       session
                       definition-module-id
@@ -129120,13 +129123,7 @@
                       false)]
                   [(and
                       (>= full-owner-id -1)
-                      (or
-                        (= full-module-id lookup-module-id)
-                        (tc-imported-module-identity-id?
-                          (macro-hygiene-definition-context
-                            hygiene.use-context
-                            definition-module-id)
-                          full-module-id)))
+                      (macro-hygiene-path-module? hygiene full-module-id))
                     (macro-hygiene-global-id
                       session
                       full-owner-id

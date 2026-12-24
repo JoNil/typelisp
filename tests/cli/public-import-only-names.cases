@@ -339,6 +339,7 @@ file typed.tl
   p.x)
 end-file
 file tpl.tl
+(import dep.E)
 (import dep.None as none)
 (import dep.get)
 (import dep.three)
@@ -352,6 +353,27 @@ file tpl.tl
 
 (defmacro (macro) : Expr
   `(tpl.three))
+
+(defmacro (constructor) : Expr
+  `(match (tpl.E.First 1)
+    [_ 4]))
+
+(defmacro (pattern) : Expr
+  `(match (E.First 1)
+    [(tpl.E.First n) n]
+    [_ 4]))
+end-file
+file constructor.tl
+(import tpl)
+
+(define (main) : i64
+  (tpl.constructor))
+end-file
+file pattern.tl
+(import tpl)
+
+(define (main) : i64
+  (tpl.pattern))
 end-file
 file code.tl
 (import own)
@@ -405,18 +427,28 @@ stderr contains qualified name typed.P is not declared by module `typed`, which 
 step nullary
 run build "{{dir}}/nullary.tl" -o "{{dir}}/out"
 exit 1
-stderr contains tpl.tl:6:11
+stderr contains tpl.tl:7:11
 stderr contains error[E0201]: typecheck: qualified name tpl.none is not declared by module `tpl`, which only imports it; use the imported name without the module path
 step call
 run check "{{dir}}/call.tl"
 exit 1
-stderr contains tpl.tl:10:5
+stderr contains tpl.tl:11:5
 stderr contains qualified name tpl.get is not declared by module `tpl`, which only imports it
 step macro
 run check "{{dir}}/macro.tl"
 exit 1
-stderr contains tpl.tl:13:5
+stderr contains tpl.tl:14:5
 stderr contains qualified name tpl.three is not declared by module `tpl`, which only imports it
+step constructor
+run check "{{dir}}/constructor.tl"
+exit 1
+stderr contains tpl.tl:17:12
+stderr contains qualified name tpl.E.First is not declared by module `tpl`, which only imports it; use the imported name without the module path
+step pattern
+run check "{{dir}}/pattern.tl"
+exit 1
+stderr contains tpl.tl:22:6
+stderr contains qualified name tpl.E.First is not declared by module `tpl`, which only imports it; use the imported name without the module path
 
 # A template's own name has the rule in the module that defines the macro, from
 # source and from an interface. The caller's operand keeps the caller's module.
