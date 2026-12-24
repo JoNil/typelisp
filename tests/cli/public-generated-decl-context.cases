@@ -357,3 +357,60 @@ step source-stdlib
 run run main.tl --no-prebuilt-stdlib
 exit 21
 stderr empty
+
+# A pattern's constructor in a macro's output means the output's own import, also
+# when the module has an earlier flat import with the same names (#12867).
+case generated-output-constructors
+file gm.tl
+(defmacro (mk) : Module
+  `(begin
+    (module gen.a)
+    (defstruct Cell (v i64))
+    (defenum Shape (Sq i64) (Pt) (Cc Cell))
+    (define (cell) : Cell (Cell 11))
+    (define (square) : Shape (Shape.Sq 11))
+    (define (point) : Shape Shape.Pt)
+    (define (nested) : Shape (Shape.Cc (Cell 11)))))
+(defmacro (other) : Module
+  `(begin
+    (module gen.b)
+    (defstruct Cell (v i64) (w i64))
+    (defenum Shape (Zz) (Sq i64 i64) (Pt i64) (Cc))))
+end-file
+file um.tl
+(import gm)
+(defmacro (m) : Decls
+  `(begin
+    (import (gm.mk))
+    (define (struct-pattern) : i64 (match (cell) [(Cell v) v]))
+    (define (variant-pattern) : i64
+      (match (square) [(or (Shape.Sq n) (Shape.Cc (Cell n))) n] [_ 0]))
+    (define (unit-pattern) : i64 (match (point) [Shape.Pt 11] [_ 0]))
+    (define (nested-pattern) : i64
+      (match (nested) [(Shape.Cc (Cell v)) v] [_ 0]))
+    (define (bare-pattern) : i64 (match (square) [(Sq n) n] [_ 0]))
+    (define (constructor) : i64 (match (Shape.Sq 11) [(Sq n) n] [_ 0]))))
+end-file
+file main.tl
+(import um)
+(import gm)
+(defmacro (shadow) : Decls `(import (gm.other)))
+(shadow)
+(um.m)
+(define (main) : i64
+  (+
+    (+ (struct-pattern) (+ (variant-pattern) (unit-pattern)))
+    (+ (nested-pattern) (+ (bare-pattern) (constructor)))))
+end-file
+cwd {{dir}}
+step check
+run check main.tl
+stderr empty
+step run
+run run main.tl
+exit 66
+stderr empty
+step run-source-stdlib-o2
+run run main.tl --no-prebuilt-stdlib --opt-level 2
+exit 66
+stderr empty
