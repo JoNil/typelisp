@@ -581,8 +581,14 @@ bootstrap_tlci_mutation_snapshot() {
 
 # A stage compiled without its stdlib root silently takes the producer's own
 # embedded stdlib (#12744): the mutated text is then missing from ASM.
+# A long run of literal bytes continues in another `.ascii` line, which can start
+# in the middle of the text, so join such lines before looking.
 bootstrap_mutation_linked() {
-    if ! grep -aFq "$BOOTSTRAP_LINKED_SENTINEL" "$2"; then
+    if ! LC_ALL=C awk -v text="$BOOTSTRAP_LINKED_SENTINEL" '
+        /^    \.ascii "/ { sub(/^    \.ascii "/, ""); sub(/"\r?$/, ""); run = run $0; next }
+        run != "" { if (index(run, text)) { found = 1; exit } run = "" }
+        END { exit !(found || index(run, text)) }
+    ' "$2"; then
         echo "bootstrap $1 was not compiled from the selected stdlib tree" >&2
         return 1
     fi
