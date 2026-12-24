@@ -6708,7 +6708,7 @@ entry:
 }
 function @local(x=%0:i64, y=%1:i64) -> i64 vars 5 {
 entry:
-  %2 = addr_of %0
+  %2 = lend %0 : i64
   %3 = call sink(%2) : i64
   %4 = add %3, %1 : i64
   return %4
@@ -23076,7 +23076,7 @@ entry:
 (define (compiler-backend-memory-op-ok?) : bool
   (and
     (compiler-backend-instr-contains?
-      (AddrOf 2 1 0)
+      (AddrOf 2 1 1)
       "    leaq -16(%rbp), %r8\n")
     (compiler-backend-instr-contains?
       (irt.instr "%3 = gep %1, 2 : i32")
@@ -23177,7 +23177,7 @@ entry:
 (define (compiler-backend-addr-of-forwarding-shape-ok?) : bool
   (asm-ok?
     (compiler-backend-emit-test-instrs
-      (irt.instrs "%2 = addr_of %1
+      (irt.instrs "%2 = addr_of %1 storage 1
          store_ptr %2, 7 : i64")
       (reg-homes "%2=%r12")
       4)
@@ -23192,7 +23192,7 @@ entry:
     (asm-ok?
       (compiler-backend-emit-test-instrs
         (irt.instrs
-          "%2 = addr_of %1
+          "%2 = addr_of %1 storage 1
            %3 = mov %2 : (MutPtr i32)
            store_ptr %3, 7 : i32
            %4 = load %3 : i32")
@@ -23203,7 +23203,7 @@ entry:
     ;; The implicit typed return loader must honor the same forwarding map.
     (asm-ok?
       (compiler-backend-emit-test-instrs
-        (irt.instrs "%2 = addr_of %1
+        (irt.instrs "%2 = addr_of %1 storage 1
            return %2")
         (regalloc.compiler-reg-assignment-table-empty)
         3)
@@ -23217,7 +23217,7 @@ entry:
       (asm-ok?
         (compiler-backend-emit-test-instrs-target
           (irt.instrs
-            "%2 = addr_of %1
+            "%2 = addr_of %1 storage 1
              %2 = gep %0, 0 : u8
              %3 = mov 0 : i64
              return %2")
@@ -23238,7 +23238,7 @@ entry:
         (compiler-backend-emit-test-instrs-target
           (irt.instrs
             "%2 = gep %0, 0 : u8
-             %2 = addr_of %1
+             %2 = addr_of %1 storage 1
              return %2")
           (regalloc.compiler-reg-assignment-table-empty)
           4
@@ -23266,7 +23266,7 @@ entry:
       (irt.blocks
         "entry:
            %3 = load %2 : i64
-           %2 = addr_of %1")]
+           %2 = addr_of %1 storage 1")]
     [_forward : unit
       (backend.compiler-backend-addr-of-forwarding-enable-with-remat!
         state
@@ -23280,7 +23280,7 @@ entry:
               (irt.blocks
                 "entry:
                    %3 = load %2 : i64
-                   %2 = addr_of %1"))))
+                   %2 = addr_of %1 storage 1"))))
         (& (__tl_make-array i64 0)))]
     (test.assert-true
       (< (be_operand.compiler-backend-forwarded-addr-of-src state 2) 0)
@@ -23298,7 +23298,7 @@ entry:
         (asm-ok?
           (compiler-backend-emit-test-instrs-target
             (irt.instrs
-              "%2 = addr_of %1
+              "%2 = addr_of %1 storage 1
                          %3 = mov %2 : (MutPtr i64)
                          %4 = load %3 : i64
                          store_ptr %3, 7 : i64")
@@ -23311,7 +23311,7 @@ entry:
         (asm-ok?
           (compiler-backend-emit-test-instrs-target
             (irt.instrs
-              "%2 = addr_of %1
+              "%2 = addr_of %1 storage 1
                          %3 = cast %2 : (MutPtr i64) to (MutPtr i64)
                          %4 = load %3 : i64
                          store_ptr %3, 7 : i64")
@@ -23333,7 +23333,7 @@ entry:
 (define (compiler-backend-test-forwarded-address-phi-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
-       %2 = addr_of %1
+       %2 = addr_of %1 storage 1
        jump join
      join:
        %3 = phi [%2, entry] : (MutPtr i64)
@@ -23446,7 +23446,7 @@ entry:
     "function @join(flag=%0:bool) -> i64 vars 15 {
      entry:
        %2 = mov 1 : i64
-       %3 = addr_of %2
+       %3 = addr_of %2 storage 1
        %4 = mov %3 : (MutPtr i64)
        branch %0, then, else
      then:
@@ -23469,7 +23469,7 @@ entry:
      entry:
        %0 = mov 41 : i64
        %1 = mov 1 : i64
-       %2 = addr_of %1
+       %2 = lend %1 : i64
        jump header
      header:
        %3 = phi [%2, entry], [%4, body] : (MutPtr i64)
@@ -23478,7 +23478,7 @@ entry:
        %5 = lt %6, 1 : i64
        branch %5, body, exit
      body:
-       %4 = addr_of %0
+       %4 = lend %0 : i64
        %7 = add %6, 1 : i64
        jump header
      exit:
@@ -23554,7 +23554,7 @@ entry:
 (define (compiler-backend-addr-of-spill-scratch-shape-ok?) : bool
   (asm-ok?
     (compiler-backend-emit-test-instrs
-      (irt.instrs "%2 = addr_of %1")
+      (irt.instrs "%2 = addr_of %1 storage 1")
       (regalloc.compiler-reg-assignment-table-empty)
       4)
     (has "    leaq -16(%rbp), %r8\n" "    movq %r8, -24(%rbp)\n")
@@ -25233,7 +25233,7 @@ entry:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (compiler-backend-test-instr-seq-prepend
-        (AddrOf 6 1 0)
+        (AddrOf 6 1 1)
         (compiler-backend-gep-fold-test-entry-instrs
           (compiler-backend-gep-fold-test-blocks false))))))
 
@@ -25588,7 +25588,7 @@ entry:
                 (compiler-backend-test-instr-seq-prepend
                   (irt.instr "%6 = load %5 : i64")
                   (compiler-backend-test-instr-seq-prepend
-                    (AddrOf 7 2 0)
+                    (AddrOf 7 2 1)
                     (ir.compiler-ir-instr-seq-empty)))))))))
     10))
 
@@ -26404,7 +26404,7 @@ entry:
     (asm-ok?
       (compiler-backend-emit-test-instrs
         (irt.instrs
-          "%5 = addr_of %3
+          "%5 = addr_of %3 storage 1
            %1 = mul %0, 8 : i64
            %2 = add %1, %5 : i64
            %4 = mov %2 : i64")
@@ -32654,7 +32654,7 @@ entry:
         1))
     (not
       (compiler-backend-identity-snapshot-admitted?
-        (irt.instrs "%1 = addr_of %0")
+        (irt.instrs "%1 = lend %0 : i64")
         1))
     (not
       (compiler-backend-identity-snapshot-admitted?
@@ -32686,7 +32686,7 @@ entry:
     [prefix : ir.CompilerIrInstrSeq
       (irt.instrs
         "%1 = mov 42 : i64
-                   %2 = addr_of %1
+                   %2 = lend %1 : i64
                    %3 = cast %2 : u64 to u64
                    %4 = gep %3, 0 : u8")]
     [body : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
@@ -39641,7 +39641,7 @@ entry:
 ;; Shift counts proven in range (compiler-backend-shift-count-bounds): a var
 ;; whose every definition is a `bit_and` with a literal c >= 0 is bounded by the
 ;; largest such c (stored plus one); a parameter, any other definition, a
-;; negative literal or an `addr_of` of the var leaves it unbounded (-1).
+;; negative literal leaves it unbounded (-1), and lending it changes nothing.
 (define (compiler-backend-shift-count-bounds-ok?) : bool
   (let
     [bounds : (__tl_dyn-array i64)
@@ -39657,7 +39657,7 @@ entry:
              %3 = mov %0 : i64
              %4 = bit_and %0, -1 : i64
              %5 = bit_and %0, 15 : i64
-             %6 = addr_of %5
+             %6 = lend %5 : i64
              %7 = bit_and %1, 40 : i64
              %7 = bit_and %2, 9 : i64
              %9 = cast %1 : i64 to u64
@@ -39670,7 +39670,7 @@ entry:
       (= (array-ref bounds 2) 8)
       (= (array-ref bounds 3) -1)
       (= (array-ref bounds 4) -1)
-      (= (array-ref bounds 5) -1)
+      (= (array-ref bounds 5) 16)
       (= (array-ref bounds 6) -1)
       (= (array-ref bounds 7) 41)
       (= (array-ref bounds 8) 0)
@@ -48744,7 +48744,7 @@ entry:
           (irt.blocks
             "entry:
              %0 = alloc i64
-             %1 = addr_of %0
+             %1 = addr_of %0 storage 1
              store_ptr %1, 10 : i64
              %2 = load %1 : i64
              %3 = load %1 : i64
@@ -48817,7 +48817,7 @@ entry:
           (irt.blocks
             "entry:
              %0 = vector_load 0, 0 lanes 4 : i64
-             %1 = addr_of %0
+             %1 = addr_of %0 storage 1
              store_ptr %1, 10 : i64
              %2 = call main() : i64
              %3 = call main() : i64
@@ -50702,7 +50702,7 @@ entry:
         (backend.compiler-backend-emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = mov float-bits:1031798784 : f32
-             %1 = addr_of %0
+             %1 = addr_of %0 storage 1
              store_ptr %1, float-bits:2143289344 : f32
              %2 = splat %0 lanes 8 : f32
              %3 = vector_load 0, 0 lanes 8 : f32
@@ -50718,7 +50718,7 @@ entry:
           (compiler-backend-float-vector-load-fold-program
             "%0 = mov float-bits:1031798784 : f32
              %1 = splat %0 lanes 8 : f32
-             %2 = addr_of %0
+             %2 = addr_of %0 storage 1
              %3 = vector_load 0, 0 lanes 8 : f32
              %4 = vector_add %3, %1 lanes 8 : f32
              return"
@@ -50731,7 +50731,7 @@ entry:
         (backend.compiler-backend-emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = mov float-bits:4611686018427387904 : f64
-             %1 = addr_of %0
+             %1 = addr_of %0 storage 1
              store_ptr %1, float-bits:9221120237041090560 : f64
              %2 = splat %0 lanes 8 : f64
              %3 = vector_load 0, 0 lanes 8 : f64
@@ -50746,7 +50746,7 @@ entry:
         (backend.compiler-backend-emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = mov float-bits:1031798784 : f32
-             %1 = addr_of %0
+             %1 = addr_of %0 storage 1
              store_ptr %1, float-bits:2143289344 : f32
              %2 = splat %0 lanes 4 : f32
              %3 = vector_load 0, 0 lanes 4 : f32
@@ -51777,7 +51777,7 @@ entry:
 function @neg_addr_taken_u8(p=%0:i64) -> u64 vars 6 {
 entry:
   %1 = load %0 : u8
-  %2 = addr_of %1
+  %2 = lend %1 : u8
   %3 = call @sink(%2) : i64
   %4 = cast %1 : u8 to u64
   %5 = add %4, %3 : u64

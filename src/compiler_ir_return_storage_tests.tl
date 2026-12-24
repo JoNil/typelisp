@@ -673,20 +673,20 @@
             "%5 = mov %3 : u64\n%4 = call make([sret arg 0] %5) : u64")
           1))
       20]
-    ;; Adjacent independent slots do not establish an allocation extent.
+    ;; Adjacent independent slots are not the words of one object.
     [(not
         (case?
           1
           ""
-          "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2\n%4 = call make([sret arg 0] %3) : u64"
-          0))
+          "%0 = alloc SretValue\n%1 = alloc SretValue\n%2 = alloc SretValue\n%3 = addr_of %2 storage 3\n%4 = call make([sret arg 0] %3) : u64"
+          -1))
       21]
     [(not
         (case?
           1
           ""
           (private-body
-            "%5 = addr_of %1\n%4 = call make([sret arg 0] %3) : u64")
+            "%5 = addr_of %1 storage 1\n%4 = call make([sret arg 0] %3) : u64")
           -1))
       22]
     [(not

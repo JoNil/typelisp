@@ -246,17 +246,15 @@ All run at opt0/1/2 on Linux and Windows. The BCE rows
 must keep their checked bounds diagnostic, the unroll row must return 42, the
 tightening row 4, and `lftr_addr_taken_bound.tl` (a store-bearing diamond) must
 return 56.
-The IR tests in `tests/loop_addr_taken_value.tl` drive the transforms behind
-the address-taken gate (bounds_narrow, unrolling, fill/copy-call recognition
-and LFTR) and ask the gate itself about checked loops. They refuse loops on a mutable bound, length, index, seed, counter, snapshot,
-length-slot pointer or pointer induction, and on a value computed from one.
-Controls must still be optimized: an unrelated store, an ordinary index or
-seed, an ordinary length slot, a load through an `addr_of` result, and a loop
-that stores through a local's address without reading the local. A function
-whose entry branch tests a tainted value (the overwritten condition itself, or
-a compare with an overwritten copy of the bound) has every loop refused. A constant-trip loop on a mutable length is not
-unrolled, and a loop that only writes an address-taken local counts as touching
-it. Separate tests pin each driver's own set installation.
+The IR tests in `tests/lent_value.tl` drive the transforms that copy a loop,
+rename its values or use facts about them (unrolling, checked-loop versions,
+rotation, LFTR, induction, gep offsets, bounds_narrow, LICM, div/rem, global
+multiplies and pure calls) over a loop or value that is also lent. Lending must
+not stop the rewrite, and the result must pass the verifier, which wants the
+operand of a `lend` renamed with every other use. They also pin the passes that
+must leave the operand alone, those that replace a var by one of equal value: the
+address stands for the var, and `=` on owners compares addresses
+(`tests/addr-taken-matrix/c442-lend-identity.tl`).
 
 `stdlib_math_table_payloads.tl` hashes every word of the 15 private math tables
 in little-endian order against independent SHA-256 pins at opt0/1/2. Its length
@@ -3485,19 +3483,10 @@ neighbours in `src/compiler_optimize_tests.tl`. Typed MIR and the text emitter
 each render the rerun, so `tests/codegen/asm-shape.d/first-trap-cold-path.cases`
 reads one function of each on both targets.
 
-`src/tests/value_addr_taken.tl` covers #9420 sections 2-6 with direct pass
-fixtures: div/rem branch facts, wide global multiply copies, pure-call copy
-roots, gep offset preheaders and plans, and induction support. Keep ordinary
-controls, tainted snapshots, unrelated storage, tainted outside branches and
-fresh per-entry installation. The corresponding `divrem_addr_taken`,
-`mul_shift_addr_taken`, `pure_call_addr_taken`, `gep_offset_addr_taken` and
-`induction_addr_taken` native rows run at opt0/1/2 on Linux and Windows.
-
-The #9420 value tests also keep clean rewrites in mixed functions, and separately
-pin scalar operand/result gates, stale divisor and multiplier facts, original and
-resolved pure-call arguments, seeded arguments/results, cache result admission,
-and direct writes to address-taken storage as availability barriers. Private
-fact/rewrite tests install their own closure; do not rely on another test's set.
+The `divrem_addr_taken`, `mul_shift_addr_taken`, `pure_call_addr_taken`,
+`gep_offset_addr_taken` and `induction_addr_taken` native rows cover #9420
+sections 2-6 at opt0/1/2 on Linux and Windows. `src/tests/lent_value.tl` runs the
+same passes on values that are lent.
 
 #9510 pins gep_offset's base availability. The
 `gep-offset-exit-gep-base-must-reach-preheader` test in
@@ -3509,10 +3498,9 @@ do-while `ptr-offset` read through an after-loop array panicked at opt2 before
 the fix. Its before-loop data pointer is the splitting control. It runs at
 opt0/1/2 on Linux and Windows.
 
-The outside-loop Gep fixture keeps the loop region clean while its pointer store
-changes an address-taken base read by an exit Gep. Candidate base validation must
-refuse that hoist. Clean and unrelated-storage controls still split, and removing
-only the base-taint check must fail the mutable-base assertion.
+`lent-value-gep-outside-the-loop` in `src/tests/lent_value.tl` lends the base that
+an exit Gep reads. A lent value never changes, so the derived address is still formed
+ahead of the loop.
 
 ## Linux stack protection
 
