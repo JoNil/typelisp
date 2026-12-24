@@ -14,7 +14,8 @@
 
 (defmacro (outer [a : Expr]) : i64
   (let
-    [deep : Expr `(append `(append ,(comptime.expr-int (text.string-length "ab"))) 1)]
+    [deep : Expr
+      `(append `(append ,(comptime.expr-int (text.string-length "ab"))) 1)]
     (match deep
       [(comptime.Expr.Call _ items)
         `(append (quoted ,a) ,(comptime.expr-int (expr-list-length items)))]

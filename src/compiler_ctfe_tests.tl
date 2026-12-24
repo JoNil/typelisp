@@ -6028,6 +6028,7 @@
   (test
     ctfe-source-helper-spellings
     (begin
+      (cbi.compiler-builtin-initialize-for-parse!)
       (for [pair
         (array
           (tuple "string-eq" "string-eq")
@@ -6050,7 +6051,8 @@
         (test.assert-true
           (string.eq
             (ci.intern-str
-              (ctfe.ctfe-source-helper-id (ci.intern (tuple-ref pair 0))))
+              (ctfe.ctfe-source-helper-id
+                (ci.intern (string.copy (& (tuple-ref pair 0))))))
             (tuple-ref pair 1))
           (tuple-ref pair 0))))))
 

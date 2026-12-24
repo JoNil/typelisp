@@ -89,21 +89,21 @@ file app/own.tl
   (dep.own))
 end-file
 cwd {{dir}}/app
-sh cp append.tl src/main.tl
+sh cp "{{dir}}/app/append.tl" "{{dir}}/app/src/main.tl"
 run expand --manifest-path typelisp.pkg
 exit 1
 stderr contains error[E0506]: unsupported compile-time call comptime.string-append: it calls a declaration, not a compile-time helper
 run expand --manifest-path typelisp.pkg --dependency-macros-from-source
 exit 1
 stderr contains error[E0506]: unsupported compile-time call comptime.string-append: it calls a declaration, not a compile-time helper
-sh cp equal.tl src/main.tl
+sh cp "{{dir}}/app/equal.tl" "{{dir}}/app/src/main.tl"
 run expand --manifest-path typelisp.pkg
 exit 1
 stderr contains error[E0506]: unsupported compile-time call string.eq: it calls a declaration, not a compile-time helper
 run expand --manifest-path typelisp.pkg --dependency-macros-from-source
 exit 1
 stderr contains error[E0506]: unsupported compile-time call string.eq: it calls a declaration, not a compile-time helper
-sh cp own.tl src/main.tl
+sh cp "{{dir}}/app/own.tl" "{{dir}}/app/src/main.tl"
 run expand --manifest-path typelisp.pkg
 exit 1
 stderr contains error[E0506]: unsupported compile-time call module-name: it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of module dep.src.lib
