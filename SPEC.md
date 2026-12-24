@@ -3395,7 +3395,9 @@ to captured `x`", or "captured `x` does not live long enough". An annotation
 cannot extend that storage: inside the body, a lifetime spelled like a capture
 names the snapshot. A captured reference keeps its referent's lifetime and
 provenance, so returning it, or a reborrow through it, is accepted: borrow the
-enclosing binding outside the lambda and capture that reference.
+enclosing binding outside the lambda and capture that reference. A borrow
+through a captured `&mut` that outlives the call makes the closure consuming
+(below).
 
 ```lisp test=run name=closure-captured-reference-return exit=42 stdout=""
 (define (main) : i64
@@ -3505,8 +3507,34 @@ retains a call-capability fact that is not present in `(-> ...)`:
   repeatedly through their owned direct local place. Each call uses the
   closure environment exclusively.
 - **Consuming** closures move a non-Copy capture from their body result or
-  another consuming position. A call consumes the closure and a second call or
-  later use rejects.
+  another consuming position, or let a borrow through a captured `&mut` outlive
+  the call. A call consumes the closure and a second call or later use rejects.
+
+A borrow through a captured `&mut` outlives the call when the closure returns
+it, directly or inside a value, or stores it where the caller or the closure's
+creator can reach it. A second call would reach the borrowed storage again
+through the capture, so two live mutable references could name one place. A
+borrow used only inside the call, a borrow through a captured `&`, and a stored
+reference that came in as a parameter leave the closure reusable. To call the
+closure again, pass the reference as a parameter instead of capturing it.
+
+```lisp test=ignore name=closure-lend-capture-twice-reject reason="negative example for the consuming-closure rule"
+(define (twice [h : (&mut p i64)]) : i64
+  (let [w (lambda () : (&mut p i64) (&mut (deref h)))]
+    ; Rejected: the second call would lend `h` again while `a` is live.
+    (let [a (w)] [b (w)] (set! (deref a) 1) (set! (deref b) 2) (deref a))))
+```
+
+```lisp test=run name=closure-lend-parameter exit=42 stdout=""
+(define (add-twice [h : (&mut p i64)]) : i64
+  (let [w (lambda ([g : (&mut r i64)]) : (&mut r i64) (&mut (deref g)))]
+    (let [a (w (&mut (deref h)))] (set! (deref a) 20))
+    (let [b (w (&mut (deref h)))] (+= (deref b) 22))
+    (deref h)))
+
+(define (main) : i64
+  (let [x : i64 0] (add-twice (&mut x))))
+```
 
 The consuming classification is path-sensitive for `if` and `match`: a move on
 any reachable result path makes the concrete closure consuming. Calls in a
