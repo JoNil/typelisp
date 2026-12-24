@@ -60,8 +60,8 @@
 
 ;; `s` is only lent to shared borrows, so it stays a value and the edge that
 ;; chooses it recomputes the address of its storage. Only the text generator has
-;; a jump-forwarding table: the `foreach` over a helper keeps `lend` there, off
-;; the typed MIR path that `pick` takes.
+;; a jump-forwarding table: the `foreach` over a helper keeps `lend` there in
+;; avx512, off the typed MIR path that `pick` takes.
 (defstruct Titles
   (a i64)
   (name String)
