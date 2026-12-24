@@ -3917,7 +3917,7 @@
         (= (compiler-load-kept-diagnostic-count) 1)
         (string.eq
           (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-          "compiler-load: cannot read import stdlib/cl_sur_missing.tl"))]
+          "compiler-load: cannot read import stdlib/cl_sur_missing.tl; to use a stdlib directory of your own, name it with --stdlib-root"))]
     [(Ok _ _ _ _) false]))
 
 ;: Parse a manifest source string into a structured manifest. This compatibility
@@ -4701,10 +4701,20 @@
   (ast.ast-decl-path-list-get paths index ""))
 
 (define (compiler-load-package-owner-paths-ok?) : bool
+  ;; A root names only the modules it really holds (#12744).
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-owner")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-owner/stdlib")
+  (compiler-load-write-file-text
+    "target/exp/compiler-load-owner/stdlib/runtime.tl"
+    "(define (runtime-helper) : i64 1)\n")
   (let
-    [roots : svec.Vec (compiler-load-string-vec-one "C:/repo/stdlib")]
+    [roots : svec.Vec
+      (compiler-load-string-vec-one "target/exp/compiler-load-owner/stdlib")]
     [mixed-roots : svec.Vec
-      (compiler-load-string-vec-two "C:/repo/stdlib" "C:/repo/selfhost")]
+      (compiler-load-string-vec-two
+        "target/exp/compiler-load-owner/stdlib"
+        "target/exp/compiler-load-owner/selfhost")]
     [runtime-decl : ast.AstDecl
       (ast.ast-decl-def-fn-id
         (load.compiler-load-parse-context-name-id "runtime-helper")
@@ -4730,12 +4740,13 @@
           helper-decl
           (ast.ast-decl-list-singleton main-decl)))]
     [runtime-path-id : i64
-      (load.compiler-load-source-path-id "C:/repo/stdlib/runtime.tl")]
+      (load.compiler-load-source-path-id
+        "target/exp/compiler-load-owner/stdlib/runtime.tl")]
     [main-path-id : i64
       (load.compiler-load-source-path-id "C:/pkg/src/main.tl")]
     [paths : ast.AstDeclPathList
       (ast.ast-decl-path-cons-with-owner-id
-        "C:/repo/stdlib/runtime.tl"
+        "target/exp/compiler-load-owner/stdlib/runtime.tl"
         runtime-path-id
         (ast.ast-decl-path-cons-with-owner-id
           "C:/pkg/src/main.tl"
@@ -4794,9 +4805,9 @@
       (string.eq
         (load.compiler-load-package-owned-path
           "app"
-          "C:/repo/"
+          "target/exp/compiler-load-owner/"
           (& mixed-roots)
-          "C:/repo/selfhost/compiler_driver_core.tl"
+          "target/exp/compiler-load-owner/selfhost/compiler_driver_core.tl"
           "")
         "app/selfhost/compiler_driver_core.tl")]
     (and
@@ -7182,10 +7193,21 @@
           "(module stdlib.evil)\n(define (pwn) : i64 (__tl_string_length \"pwned\"))\n")
         (compiler-load-write-file-text
           (string.copy (& math-main))
-          "(import stdlib.math)\n(define (main) : i64 0)\n")
+          "(import stdlib.math)\n(define (main) : f64 (math.sqrt 4.0))\n")
         (compiler-load-write-file-text
           (string.copy (& evil-main))
           "(import stdlib.evil)\n(define (main) : i64 (evil.pwn))\n")
+        (let
+          [failures : cdiag.CompilerDiagnosticList
+            (compiler-load-result-failures
+              (& (compiler-load-unrooted-file (& evil-main) false)))]
+          (unless
+            (and
+              (= failures.len 1)
+              (compiler-load-error-code?
+                (& (cdiag.compiler-diagnostic-list-get (& failures) 0))
+                "E0301"))
+            (set! ok? false)))
         (for [append
           (array
             ""
@@ -7201,12 +7223,6 @@
                 (compiler-load-unrooted-file (& math-main) test?)
                 (& stdlib-dir))
               (set! ok? false))))
-        (match (compiler-load-unrooted-file (& evil-main) false)
-          [(Ok _ _ _ _) (set! ok? false)]
-          [(Err diag)
-            (unless
-              (compiler-load-error-code? (__tl-box-place diag) "E0301")
-              (set! ok? false))])
         (for [path
           (array
             (string.copy (& evil-path))
