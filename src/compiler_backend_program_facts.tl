@@ -51,6 +51,8 @@
     [(or (I64) (U64)) (= lanes 2)]
     [_ false]))
 
+;; Two vectors of qword lane numbers (the second for a gather of dwords), then one
+;; each of dword, word and byte lane numbers.
 (define (compiler-backend-avx512-i64-lane-id-data) : String
   "    .quad 0
     .quad 1
@@ -68,6 +70,30 @@
     .quad 13
     .quad 14
     .quad 15
+    .quad 0x0000000100000000
+    .quad 0x0000000300000002
+    .quad 0x0000000500000004
+    .quad 0x0000000700000006
+    .quad 0x0000000900000008
+    .quad 0x0000000b0000000a
+    .quad 0x0000000d0000000c
+    .quad 0x0000000f0000000e
+    .quad 0x0003000200010000
+    .quad 0x0007000600050004
+    .quad 0x000b000a00090008
+    .quad 0x000f000e000d000c
+    .quad 0x0013001200110010
+    .quad 0x0017001600150014
+    .quad 0x001b001a00190018
+    .quad 0x001f001e001d001c
+    .quad 0x0706050403020100
+    .quad 0x0f0e0d0c0b0a0908
+    .quad 0x1716151413121110
+    .quad 0x1f1e1d1c1b1a1918
+    .quad 0x2726252423222120
+    .quad 0x2f2e2d2c2b2a2928
+    .quad 0x3736353433323130
+    .quad 0x3f3e3d3c3b3a3938
 ")
 
 (define (compiler-backend-avx2-i64-lane-id-data) : String
@@ -79,6 +105,18 @@
     .quad 5
     .quad 6
     .quad 7
+    .quad 0x0000000100000000
+    .quad 0x0000000300000002
+    .quad 0x0000000500000004
+    .quad 0x0000000700000006
+    .quad 0x0003000200010000
+    .quad 0x0007000600050004
+    .quad 0x000b000a00090008
+    .quad 0x000f000e000d000c
+    .quad 0x0706050403020100
+    .quad 0x0f0e0d0c0b0a0908
+    .quad 0x1716151413121110
+    .quad 0x1f1e1d1c1b1a1918
 ")
 
 (define (compiler-backend-tail-mask-table-data) : String
@@ -3189,15 +3227,24 @@
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [lanes : i64]
   [elem-ty : (& compiler_ast_types.AstType)]) : unit
-  (if (compiler-backend-lane-id-avx512-i64-shape-ok? elem-ty lanes)
-    (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id!
-      collections)
-    (when
-      (or
-        (compiler-backend-lane-id-avx2-i64-shape-ok? elem-ty lanes)
-        (compiler-backend-lane-id-sse2-i64-shape-ok? elem-ty lanes))
-      (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id!
-        collections))))
+  (let
+    [bytes : i64
+      (*
+        lanes
+        (match elem-ty
+          [(or (I64) (U64)) 8]
+          [(or (I32) (U32)) 4]
+          [(or (I16) (U16)) 2]
+          [(or (I8) (U8)) 1]
+          [_ 0]))]
+    (cond
+      [(= bytes 64)
+        (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id!
+          collections)]
+      [(or (= bytes 16) (= bytes 32))
+        (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id!
+          collections)]
+      [else unit])))
 
 (define (compiler-backend-collect-lane-offset-gather-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]

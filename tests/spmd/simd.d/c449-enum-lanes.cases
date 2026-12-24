@@ -1,0 +1,40 @@
+# C449: `match` on enum lanes of every payload type in typed MIR.
+
+case c449-enum-lanes-run
+source tests/spmd/c449_enum_lanes.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+# `.Lmir_fn_end` is only in typed MIR.
+case c449-enum-lanes-typed
+source tests/spmd/c449_enum_lanes.tl
+opt 0 2
+mode sse2 avx2 avx512
+args --debug
+in fn _tl_c449_enum_lanes_match_i8
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_u8
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_i16
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_u16
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_i32
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_u32
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_i64
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_u64
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_f32
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_f64
+contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_bool
+contains .Lmir_fn_end

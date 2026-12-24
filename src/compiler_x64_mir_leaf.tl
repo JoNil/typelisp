@@ -1716,7 +1716,7 @@
           [(or (Eq) (Ne)) true]
           [_
             (and (!= (elem-of (& p.ty)) el-bool) (>= (compare-code (& p.op)) 0))]))]
-    [(LaneId d _ ty) (and (var-ok? d vars) (el-in? (elem-of ty) el-64))]
+    [(LaneId d _ ty) (and (var-ok? d vars) (el-in? (elem-of ty) el-int))]
     [(or (MaskNot d v _) (MaskReduce d _ v _))
       (and (var-ok? d vars) (var-val? v vars))]
     [(MaskBinOp d _ l r _)
@@ -14163,15 +14163,17 @@
       (rsp-addr off))
     (fp-ins! b (ty-w t) mo.mir-fp-load x r-rsp no-reg 0 mo.mir-fp-vec-flag off)))
 
-;; `d` of type `t` with each 64-bit lane its own number, by scratch register
-;; `ctx.s1`.
+;; `d` of type `t` with each `size`-byte lane its own number, by scratch register
+;; `ctx.s1`. The table has two vectors of 8-byte lanes, then one of 4, 2 and 1.
 (define (vec-lane-id!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [t : i64]
-  [d : i64]) : bool
+  [d : i64]
+  [size : i64]) : bool
   (let
     [r : i64 ctx.s1]
+    [row : i64 (cond [(= size 8) 0] [(= size 4) 2] [(= size 2) 3] [else 4])]
     [label : String
       (if (ty-vz? t)
         (bf.compiler-backend-avx512-i64-lane-id-label)
@@ -14185,15 +14187,18 @@
       0
       0
       (mo.mir-fn-builder-intern-sym! b (& label)))
-    (if (ty-vw? t)
-      (vec-mem!
-        b
-        (vty-bytes t)
-        (vec-load-row t)
-        d
-        0
-        (MirAddr true false r no-reg 0 0))
-      (fp-ins! b 8 mo.mir-fp-load d r no-reg 0 mo.mir-fp-vec-flag 0))
+    ;; An SSE2 function uses the AVX2 table.
+    (let
+      [disp : i64 (* row (pick (ty-vz? t) 64 32))]
+      (if (ty-vw? t)
+        (vec-mem!
+          b
+          (vty-bytes t)
+          (vec-load-row t)
+          d
+          0
+          (MirAddr true false r no-reg 0 disp))
+        (fp-ins! b 8 mo.mir-fp-load d r no-reg 0 mo.mir-fp-vec-flag disp)))
     true))
 
 ;; Lower the `MaskReduce` `ins`: whether all or any lanes are active.
@@ -15853,7 +15858,14 @@
         [(match ins
             [(LaneId _ _ _) true]
             [_ false])
-          (vec-lane-id! b ctx t dx)]
+          (vec-lane-id!
+            b
+            ctx
+            t
+            dx
+            (match ins
+              [(LaneId _ lanes _) (/ ctx.vw lanes)]
+              [_ 8]))]
         [(match ins
             [(MaskReduce _ _ _ _) true]
             [_ false])
