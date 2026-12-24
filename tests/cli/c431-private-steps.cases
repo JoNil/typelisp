@@ -710,6 +710,68 @@ step under-a-root
 exec "{{compiler}}" run alone.tl --stdlib-root own
 exit 3
 
+# The item of an owned step that a macro builds is a `let` owner: moving a part
+# of it leaves the other part unclean. Only a file below a root may build one.
+case private-steps-item-field-moved
+file own/program.tl
+;; The item of a macro-built step over an owned array is a `let` owner.
+(import stdlib.comptime)
+
+(define closed : i64
+  0)
+
+(define (close-fd [fd : i64]) : unit
+  (set! closed (+ closed fd)))
+
+(defstruct Handle
+  (:cleanup close-handle)
+  (fd i64 (:cleanup close-fd)))
+
+(defstruct Pair
+  (:cleanup close-pair)
+  (a Handle (:owned))
+  (b Handle (:owned)))
+
+(defmacro (first-item [items : Expr]) : Expr
+  (let
+    [src (comptime.expr-var (comptime.syntax-name-fresh "src"))]
+    [idx (comptime.expr-var (comptime.syntax-name-fresh "idx"))]
+    [item (comptime.expr-var (comptime.syntax-name-fresh "item"))]
+    (comptime.expr-for-owned-state
+      src
+      idx
+      items
+      (comptime.expr-for-owned-step
+        src
+        idx
+        item
+        (comptime.expr-bool true)
+        `(match ,item
+          [(Pair a _) (close-handle a)])))))
+
+(define (main) : i64
+  (let
+    [items : (Array Pair 1) (array (Pair (Handle 1) (Handle 10)))]
+    (first-item items)
+    closed))
+end-file
+cwd {{dir}}
+step below-a-root
+exec "{{compiler}}" check own/program.tl --stdlib-root own
+exit 1
+stderr contains error[E0211]:
+stderr contains cleanup obligation of
+stderr contains own/program.tl:39:5
+exec "{{compiler}}" check own/program.tl --stdlib-root "{{dir}}/own" --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0211]:
+stderr contains cleanup obligation of
+stderr contains own/program.tl:39:5
+step no-root
+exec "{{compiler}}" check own/program.tl
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-state is private to the standard library
+
 # `typelisp test` of a package reads its own `stdlib/vector.tl`, also when a named
 # root supplies the module of that name.
 case private-steps-package-test
