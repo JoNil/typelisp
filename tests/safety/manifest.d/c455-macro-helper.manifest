@@ -4,6 +4,7 @@
 
 macro_helper_real_helpers|run-exit|tests/safety/macro_helper/real_helpers.tl|42|-
 macro_helper_quotes_and_macros|run-exit|tests/safety/macro_helper/quotes_and_macros.tl|42|-
+macro_helper_local_lambda|run-exit|tests/safety/macro_helper/local_lambda.tl|42|-
 macro_helper_string_reject|check-fail|tests/safety/macro_helper/string_reject.tl|tests/safety/macro_helper/string_reject.tl:5:28|error[E0506]: unsupported compile-time call string.append: it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of module user.string
 macro_helper_alias_reject|check-fail|tests/safety/macro_helper/alias_reject.tl|tests/safety/macro_helper/alias_reject.tl:5:28|error[E0506]: unsupported compile-time call text.append: it calls a declaration, not a compile-time helper
 macro_helper_wildcard_reject|check-fail|tests/safety/macro_helper/wildcard_reject.tl|tests/safety/macro_helper/wildcard_reject.tl:5:28|error[E0506]: unsupported compile-time call append: it calls a declaration, not a compile-time helper

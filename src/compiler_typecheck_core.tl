@@ -24336,7 +24336,11 @@
               name
               (&mut found))]
           (match found
-            [(Some _) true]
+            [(Some helper)
+              ;; A parameter or local of that name has its own type.
+              (match (tc-lookup-unsafe-id env name)
+                [(Ok bound _) (tc-type-eq bound helper)]
+                [(Err _) true])]
             [(No) false])))
         -1
         -2)]
@@ -102418,6 +102422,29 @@
             (set! (deref data).count (+ (deref data).count 1))
             id))))))
 
+;; The helper that call head FUNC calls, or -1, also when one of BOUND has its
+;; name.
+(define (tc-macro-abstract-call-id
+  [state : TcMacroState]
+  [expr-bases : i64]
+  [func : i64]
+  [bound : (& bound TcStringList)]) : i64
+  (let
+    [helper : i64
+      (ctfe_support.ctfe-macro-call-helper-id (tc-macro-ctfe-state state) func)]
+    (if (or
+      (< helper 0)
+      (tc-string-list-contains-ref
+        bound
+        (&
+          (tc-hygiene-name-text-id-for-session
+            (tc-macro-state-structural-session state)
+            (tc-expr-var-name-id
+              expr-bases
+              (& (ast.ast-expr-segment-bases-get expr-bases func)))))))
+      -1
+      helper)))
+
 (define (tc-macro-abstract-arg
   [expr-bases : i64]
   [args : (& args ast.AstExprList)]
@@ -102544,9 +102571,7 @@
       Ok
       (let
         [call-id : i64
-          (ctfe_support.ctfe-macro-call-helper-id
-            (tc-macro-ctfe-state state)
-            func)]
+          (tc-macro-abstract-call-id state expr-bases func (& bound))]
         (if (and
           (or
             (ctfe_support.ctfe-builtin-reflection-id? call-id)
@@ -102752,9 +102777,7 @@
       [(Call func args)
         (and
           (=
-            (ctfe_support.ctfe-macro-call-helper-id
-              (tc-macro-ctfe-state state)
-              func)
+            (tc-macro-abstract-call-id state expr-bases func bound)
             (cbi.compiler-builtin-ctfe "type-kind"))
           (= args.len 1)
           (tc-macro-abstract-param-var?
@@ -102857,9 +102880,7 @@
           [(Call func args)
             (let
               [helper : i64
-                (ctfe_support.ctfe-macro-call-helper-id
-                  (tc-macro-ctfe-state state)
-                  func)]
+                (tc-macro-abstract-call-id state expr-bases func bound)]
               (if (and
                 (= helper (cbi.compiler-builtin-ctfe "type-cleanup-owning?"))
                 (= args.len 1)

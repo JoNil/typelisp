@@ -23,6 +23,18 @@ file local.tl
 (define (main) : i64
   (size))
 end-file
+file pattern.tl
+(defmacro (size [n : Expr]) : i64
+  (match n
+    [(comptime.Expr.Int string-length) (expr-int (string-length "ab"))]
+    [_ `1]))
+
+(define (main) : i64
+  (size 5))
+end-file
+run check "{{dir}}/pattern.tl"
+exit 1
+stderr contains error[E0200]: typecheck: call target is not a function
 run check "{{dir}}/parameter.tl"
 exit 1
 stderr contains error[E0200]: typecheck: call target is not a function
