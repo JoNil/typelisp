@@ -8287,7 +8287,8 @@ under a scoped arena, even outside every arena (#12028, #12037). Not known is
 any function value: a parameter, a global, a field, an element, a result, or a
 local that `if` or `match` chooses. A local bound to a declared function or a
 lambda, directly or through other such locals, stays that function until it is
-assigned or mutably borrowed. A function parameter that the enclosing function
+assigned or mutably borrowed. The cleanup function of a `with` binding counts as
+not known when a local names it. A function parameter that the enclosing function
 passes on is checked at each call of that function instead. A function inside
 a struct, tuple, enum or array passed to a callee that is not known is checked
 only when the program calls a function of its type inside an arena scope.
@@ -8307,6 +8308,8 @@ called under the application's own arena (#12044). The compiler reports the
 result once it has checked the whole program. The exemption for a call inside
 `unsafe` covers that call only. A function parameter passed in
 `(unsafe (scoped g))` is still followed, as in `(unsafe (with-arena z (g)))`.
+Part of a parameter, as in `(unsafe (scoped h.f))`, is not checked at the
+callers: whoever writes the `unsafe` answers for it.
 Other calls outside every scoped arena are unaffected, so a helper that grows a
 caller's vector stays valid there.
 

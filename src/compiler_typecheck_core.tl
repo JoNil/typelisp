@@ -113283,7 +113283,8 @@
   [cx : TcContext]
   [w : (&mut w TcFnWalk)]
   [b : i64]
-  [ty : (& ast.AstType)]) : unit
+  [ty : (& ast.AstType)]
+  [lambda? : bool]) : unit
   (cond
     [(tc-ff-type-writable? cx ty) (effect_words.set-ref! (&mut w.muts) b 1)]
     [(match (tc-type-strip-region (tc-resolve-type-ref cx ty))
@@ -113291,8 +113292,8 @@
         [_ false])
       (effect_words.set-ref! (&mut w.known) b tc-ff-own)]
     ;; Callers of a lambda judge no part of a value.
-    [(= w.c.base 0) (effect_words.set-ref! (&mut w.known) b tc-ff-part)]
-    [else unit]))
+    [lambda? unit]
+    [else (effect_words.set-ref! (&mut w.known) b tc-ff-part)]))
 
 ;; The effects of the lambda whose `count` parameters start at binding `en`,
 ;; four bits each. One that got no slot may be used in any way.
@@ -113619,7 +113620,7 @@
                   (for [i (iterator.range 0 ps.len)]
                     (match (ast.ast-param-list-get ps i fb)
                       [(Param _ ty _)
-                        (tc-ff-own! cx w (+ en i) (& ty))
+                        (tc-ff-own! cx w (+ en i) (& ty) true)
                         (when
                           (tc-fnflow-value? cx ty)
                           (let
@@ -113908,30 +113909,19 @@
         (set! cur e.next)))))
 
 ;; Keep, by argument node and function `d`, how the calls just walked use their
-;; arguments. A loop is walked again with less known, so all of them count once
-;; one argument is left to the callers of `d`; without one, only calls of
-;; function values say more than their callee.
+;; arguments. A loop walks an argument again with less known, and then both count.
 (define (tc-ff-keep-arguments!
   [cx : TcContext]
   [f : (&mut f TcFnflow)]
   [w : (& w TcFnWalk)]
   [d : i64]) : unit
-  (let
-    [all : i64 (+ tc-ff-here tc-ff-local)]
-    (for [i (iterator.range 0 (/ w.arguments.len 2))]
-      (set!
-        all
-        (bit-and all (effect_words.get (& w.arguments) (+ (* 2 i) 1) 0))))
-    (for [i (iterator.range 0 (/ w.arguments.len 2))]
-      (let
-        [eff (effect_words.get (& w.arguments) (+ (* 2 i) 1) 0)]
-        (when
-          (or (= (bit-and all tc-ff-here) 0) (!= (bit-and eff tc-ff-local) 0))
-          (let
-            [id (effect_words.get (& w.arguments) (* 2 i) 0)]
-            [key : (Tuple i64 i64) (tuple (- -1 (tc-peel-wrapper-id cx id)) d)]
-            [old (arena_store_nodes.get-value-or (& f.facts) key 0)]
-            (arena_store_nodes.insert-ref! (&mut f.facts) key (bit-or old eff))))))))
+  (for [i (iterator.range 0 (/ w.arguments.len 2))]
+    (let
+      [id (effect_words.get (& w.arguments) (* 2 i) 0)]
+      [eff (effect_words.get (& w.arguments) (+ (* 2 i) 1) 0)]
+      [key : (Tuple i64 i64) (tuple (- -1 (tc-peel-wrapper-id cx id)) d)]
+      [old (arena_store_nodes.get-value-or (& f.facts) key 0)]
+      (arena_store_nodes.insert-ref! (&mut f.facts) key (bit-or old eff)))))
 
 ;; How kind 2 or 3 query `q` finds its argument used: what the callee does with
 ;; it, and `tc-ff-here` unless the callers of the function around the call may
@@ -114000,7 +113990,7 @@
               [fb (ast.ast-param-fallback)]
               (for [i (iterator.range 0 ps.len)]
                 (match (ast.ast-param-list-get ps i fb)
-                  [(Param _ ty _) (tc-ff-own! owner (&mut w) i (& ty))])))
+                  [(Param _ ty _) (tc-ff-own! owner (&mut w) i (& ty) false)])))
             (for [j (iterator.range 0 f.slots.len)]
               (let
                 [k (- j base)]
@@ -115870,7 +115860,12 @@
                   (set! here false))))
             (set! cursor edge.next)))
         (cond
-          [(and here (= q.head -2)) (effect_words.push-ref! deferred head)]
+          ;; The body of an interface's function asks nothing here.
+          [(and
+              here
+              (= q.head -2)
+              (or (>= q.callee count) (tc-fnflow-defer? ctx q.callee)))
+            (effect_words.push-ref! deferred head)]
           [here (effect_words.push-ref! asked head)]
           [(!= q.head -2) (effect_words.push-ref! passed q.function)]
           [else unit])))))
@@ -115928,7 +115923,9 @@
           (tc-kind-message
             (RegionEscape)
             (str_cat.str-cat
-              "typecheck: cannot pass `"
+              (if (and (> at 0) (< (effect_words.get path at 0) count))
+                "typecheck: cannot pass a function that may be or run `"
+                "typecheck: cannot pass `")
               (& name)
               why
               ", and `"
