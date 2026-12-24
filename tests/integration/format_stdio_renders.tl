@@ -1,8 +1,8 @@
 (import stdlib.io)
 (import stdlib.format)
 
-(define (reject-piece [formatter : (&mut format.Formatter)] [_text : (& str)]) : unit
-  (when (= formatter.status 0) (set! formatter.status 77)))
+(define (reject-piece [_context : i64] [_text : String]) : i64
+  77)
 
 (define (main) : i64
   (with-arena
@@ -19,13 +19,12 @@
           false
           (format.FormatOptions (cast 32 : char) 0 0 false false 0 true 3))
         3)
-        (match (format.format-dispatch-with-piece-writer
+        (match (format.format-write-callback-dispatch
           "{:x}"
           (operands 42)
           0
-          io.format-stdout-write-raw
-          0
-          reject-piece)
+          reject-piece
+          0)
           [(format.FormatErr status) status]
           [_ 1])
         2))))

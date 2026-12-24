@@ -1265,8 +1265,14 @@ place without moving it; for an rvalue it first evaluates the expression once
 into a hidden owner whose lifetime encloses the shared-reference binding.
 `expr-begin-unit`, `expr-not`, and `expr-while` provide the remaining generic
 statement-loop composition used by source macros. `syntax-name-fresh` gives
-computed text a reusable fresh syntax identity: builders that bind or refer to
-that returned value preserve the identity even if caller source uses the same
+computed text a fresh syntax identity, scoped to one macro expansion like a
+template symbol (section 3.7.2): the same text gives the same name throughout
+that expansion, also in helper macros its transformer runs. A local bound to it
+is never visible to caller source, a template symbol or another expansion with
+the same spelling. A macro call in the output is its own expansion; pass the
+name to it as an operand. Only locals are renamed per expansion. A generated
+declaration, and a name that its own expansion leaves unbound, can be shared
+with other fresh names of the same text, but never mean a source name of that
 spelling.
 `pattern-list-bindings(prefix, count)` builds a dense ascending list of binding
 patterns named `prefix0` through `prefix<count - 1>`; a negative count is a
@@ -3987,8 +3993,13 @@ Metadata appears outside the function head after the return type:
   The name is a plain library name without a path separator (`/`, and `\` for
   a Windows target); its directory goes in `:link-search`.
 - `(:link-search "dir")` adds a native library search directory for source
-  `build`/`run`.
-- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`.
+  `build`/`run`. A relative directory starts at the directory of the file that
+  declares the `extern`, never at the working directory, also when a dependency
+  declares it. An `extern` that a macro makes belongs to the module it expands
+  into, so it starts at that module's file. In a fetched package the resulting
+  directory follows the rule for its manifest's `search-paths` (§4.6).
+- `(:link-arg "arg")` adds a raw linker argument for source `build`/`run`. It is
+  passed as written, also when it is a path.
 
 For bare-name external data declarations, metadata appears before the `:`:
 
@@ -4271,7 +4282,9 @@ platform path separators and package-root spellings.
 The dotted identity is the canonical module identity for files without an
 explicit module declaration. An explicit `(module ident)` declaration overrides
 the inferred identity for following declarations until another module boundary
-appears.
+appears. A program that uses files of two packages with one module identity is
+rejected, whatever the import order. An import whose alias is never used does
+not count.
 
 Identity resolution maps a dotted identity to a source file:
 
@@ -9874,8 +9887,8 @@ transparent: they forward the same Debug mode and options and never print a
 checked-reference address. A raw-pointer referent is converted but never
 dereferenced. Retained Arguments replay their stored plan byte-for-byte under
 ordinary, alternate, lower-hex, or upper-hex Debug. Outer Debug options never
-rewrite or enter that plan, and writer/stdout/stderr replay remains direct
-without a final combined String.
+rewrite or enter that plan, and writer replay remains direct without a final
+combined String.
 
 A nominal struct or enum can provide Debug in its canonical owner module with
 `debug` or `debug-<NominalName>`. The hook has signature
@@ -10048,8 +10061,16 @@ borrow of that tuple and returns the updated Formatter state to the caller's
 exclusive reference. The raw formatter-cell and scalar renderer helpers are
 unsafe, as are the raw range helpers behind Debug quoting and padding
 (`format-debug-*`, `format-write-fill!`, `format-copy-rendered-range!`).
-Stdout and stderr
-use the same bounded callback contract without a writer cell. Direct sinks and
+`io.print`, `io.println`, `io.eprint` and `io.eprintln` render their whole
+output, newline included, before they write it with one host write call, which
+repeats only after a partial write or an interruption by a signal. A
+process-wide lock per stream, held around the writes, keeps the output of one
+call together between threads. Output to stdout never waits for stderr, or the
+reverse. `stdout-write`, `stderr-write`, `print-error` and `BufWriter` take no
+lock, so their bytes can land inside a line. No lock is held while hooks run, so
+what a hook prints comes out before the output of the call that runs it. No output stays buffered between
+calls. If a hook replaces the Formatter callback, the output rendered so far is
+written first and later pieces go to the new callback. Direct sinks and
 retained Arguments construction do not allocate the final combined String,
 although Arguments aggregate storage, scalar conversion, option rendering,
 TextBuf's
@@ -10388,7 +10409,8 @@ selects `default-capacity` (8192 bytes), and one above 2^30 is cut to 2^30.
   unterminated last line therefore has `eof` false, unlike the one from
   `stdin-read-line`. A line may exceed the buffer. After a read error, every
   later `read-line` and every later `read-bytes` with a positive count return
-  that first error. On Linux a read that a signal interrupts is issued again.
+  that first error. On Linux a read or write that a signal interrupts is issued
+  again.
 
 **Platform policy.** Linux and Windows support streaming reads and writes,
 including append and exclusive creation. Windows captures the failed host

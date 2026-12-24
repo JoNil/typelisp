@@ -1,18 +1,21 @@
 owner	risk	positive	adversarial
 function:stdlib.format/format-layout	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
 function:stdlib.format/format-layout	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
-function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
-function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
-function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
-function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
-function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
-function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
-macro:stdlib.format/format-stream-plan!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
-macro:stdlib.format/format-stream-plan!	lifetime-ownership	-	-
-macro:stdlib.format/format-stream-plan!	untrusted-input	-	-
-function:stdlib.format/format-write-layout!	abi-callback	-	-
-function:stdlib.format/format-write-layout!	lifetime-ownership	-	-
-macro:stdlib.io/print-to-fd-resolved	abi-callback	-	-
-macro:stdlib.io/print-to-fd-resolved	lifetime-ownership	-	-
-macro:stdlib.io/println-to-fd-resolved	abi-callback	-	-
-macro:stdlib.io/println-to-fd-resolved	lifetime-ownership	-	-
+macro:stdlib.format/format-print-plan!	lifetime-ownership	-	-
+macro:stdlib.format/format-print-plan!	untrusted-input	-	-
+macro:stdlib.format/format-print-stream!	abi-callback	-	-
+macro:stdlib.format/format-print-stream!	lifetime-ownership	-	-
+function:stdlib.format/formatter-write-home!	abi-callback	-	-
+function:stdlib.format/formatter-write-home!	lifetime-ownership	-	-
+function:stdlib.format/formatter-write-home!	memory-validity	-	-
+function:stdlib.io/write-print-text	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
+function:stdlib.io/write-print-text	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
+function:stdlib.io/write-print-parts	lifetime-ownership	-	-
+function:stdlib.io/write-print-parts	memory-validity	-	-
+function:stdlib.io/write-print-parts	resource-state	-	-
+function:stdlib.io/write-print-few	lifetime-ownership	-	-
+function:stdlib.io/write-print-few	memory-validity	-	-
+function:stdlib.io/write-print-few	resource-state	-	-
+function:stdlib.io/write-print-scalar	lifetime-ownership	-	-
+function:stdlib.io/write-print-scalar	memory-validity	-	-
+function:stdlib.io/write-print-scalar	resource-state	-	-

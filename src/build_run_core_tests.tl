@@ -19,6 +19,7 @@
 (import native_link_lower as native_lower)
 (import linker_pe_manifest as pe_manifest)
 (import compiler_load as load)
+(import sym_i64_env)
 (import package_policy_core as pkg_policy)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
@@ -456,6 +457,8 @@
     [lld : String "ld.lld: error: unable to find library -lm\n"]
     [msvc : String
       "LINK : fatal error LNK1181: cannot open input file 'm.lib'\n"]
+    [lld-link : String
+      "lld-link: error: could not open 'm.lib': No such file or directory\n"]
     [other : String "/usr/bin/ld: main.o: undefined reference to `f'\n"]
     [expected : String
       "\nnote: native library `m` is required by package `wa` (wa/typelisp.pkg) field `linux-libraries`\nnote: search paths: 'native dir' 'it'\\''s' and the linker's defaults"]
@@ -468,6 +471,9 @@
         (& expected))
       (string.eq
         (build_run.source-tool-link-failure-notes (& msvc) (& inputs))
+        (& expected))
+      (string.eq
+        (build_run.source-tool-link-failure-notes (& lld-link) (& inputs))
         (& expected))
       (string.eq
         (build_run.source-tool-link-failure-notes (& other) (& inputs))
@@ -1262,6 +1268,138 @@
             "\nnote: native library `m` is required by extern `first` (a.tl:3:3)\nnote: search paths: 'native' and the linker's defaults"
             "failure note"))]
       [_ (test.assert-true false "extern source")])))
+
+;; A relative `:link-search` starts at the file that declares it; an absolute
+;; one, a library name and a raw argument stay as written.
+(test
+  source-tool-link-extern-search-starts-at-its-file
+  (for [case (iterator.range 0 5)]
+    (let
+      [file : String
+        (match case
+          [0 "main.tl"]
+          [1 "src/main.tl"]
+          [2 "../app/src/main.tl"]
+          [3 "/co/app/src/main.tl"]
+          [_ "C:/co/app/src/main.tl"])]
+      [dir : String
+        (match case
+          [0 ""]
+          [1 "src/"]
+          [2 "../app/src/"]
+          [3 "/co/app/src/"]
+          [_ "C:/co/app/src/"])]
+      [up : String
+        (match case
+          [0 "../up"]
+          [1 "up"]
+          [2 "../app/up"]
+          [3 "/co/app/up"]
+          [_ "C:/co/app/up"])]
+      [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      (for [_ (iterator.range 0 2)]
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          (string.copy (& file))
+          0))
+      (match (parser.parse-ast-source
+        "(module dep.lib)
+(unsafe (extern (f) : i64 (:link-lib \"m\") (:link-search \"./native/lib\")
+  (:link-search \"../up\") (:link-search \"/abs/./x\") (:link-arg \"./x.o\")))")
+        [(Ok (Program decls))
+          (let
+            [inputs : build_run.SourceToolNativeLink
+              (build_run.source-tool-link-inputs-from-decls
+                (& (deref decls))
+                (& paths))]
+            [first (nlf.native-link-facts-ref (& inputs.facts) 0)]
+            [by : String (str_cat.str-cat " <- extern `f` (" (& file) ")\n")]
+            (test.assert-string-eq
+              (& (source-tool-link-test-rows (& inputs)))
+              (&
+                (str_cat.str-cat
+                  (str_cat.str-cat "library m" (& by))
+                  (str_cat.str-cat "search-path " (& dir) "native/lib" (& by))
+                  (str_cat.str-cat "search-path " (& up) (& by))
+                  (str_cat.str-cat "search-path /abs/./x" (& by))
+                  (str_cat.str-cat "arg ./x.o" (& by))))
+              "resolved rows")
+            (match (& first.origin)
+              [(Extern _ _ module _)
+                (test.assert-string-eq module "dep.lib" "module")]
+              [_ (test.assert-true false "extern origin")]))]
+        [_ (test.assert-true false "extern source")]))))
+
+;; The rows of a program start at their own files and carry their own modules,
+;; also the entry file's rows on both sides of its imports.
+(test
+  source-tool-link-extern-rows-of-a-program
+  (for [dir (array "target" "target/extern-rows" "target/extern-rows/lib")]
+    (source-tool-cleanup-test-ok (fs.try-mkdir-if-missing dir) dir))
+  (for [name (array "one" "two")]
+    (let
+      [path : String (str_cat.str-cat "target/extern-rows/lib/" (& name) ".tl")]
+      [text : String
+        (str_cat.str-cat
+          "(unsafe (extern (raw) : i64 (:symbol \""
+          (& name)
+          "\") (:link-search \"native\")))
+(define (get) : i64 (unsafe (raw)))")]
+      (source-tool-cleanup-test-ok
+        (io.try-write-file (& path) (byte_buf.str-as-bytes (& text)))
+        name)))
+  (for [module (array "" "app")]
+    (let
+      [entry : String "target/extern-rows/main.tl"]
+      [text : String
+        (str_cat.str-cat
+          (if (string.eq module "")
+            ""
+            "(module app)\n")
+          "(unsafe (extern (first) : i64 (:link-search \"native\")))
+(import lib.one as one)
+(import lib.two as two)
+(unsafe (extern (last) : i64 (:link-search \"../native\")))
+(define (main) : i64
+  (+ (+ (one.get) (two.get)) (unsafe (+ (first) (last)))))")]
+      (source-tool-cleanup-test-ok
+        (io.try-write-file (& entry) (byte_buf.str-as-bytes (& text)))
+        "entry")
+      (match (load.compiler-load-file-with-paths-and-roots
+        (& entry)
+        (sym_i64_env.sym-i64-empty)
+        (& (cli_svec.new)))
+        [(Ok decls paths _ _)
+          (let
+            [inputs : build_run.SourceToolNativeLink
+              (build_run.source-tool-link-inputs-from-decls (& decls) (& paths))]
+            [out : String ""]
+            (for [fact (& inputs.facts.rows)]
+              (match (& fact.origin)
+                [(Extern symbol path name _)
+                  (set!
+                    out
+                    (str_cat.str-cat
+                      (str_cat.str-cat out symbol " " (& fact.value))
+                      (str_cat.str-cat " " path " [" name "]\n")))]
+                [_ (test.assert-true false "extern origin")]))
+            (test.assert-string-eq
+              (& out)
+              (&
+                (str_cat.str-cat
+                  (str_cat.str-cat
+                    "first target/extern-rows/native target/extern-rows/main.tl ["
+                    (& module)
+                    "]\n")
+                  "one target/extern-rows/lib/native target/extern-rows/lib/one.tl [lib.one]
+two target/extern-rows/lib/native target/extern-rows/lib/two.tl [lib.two]
+"
+                  (str_cat.str-cat
+                    "last target/native target/extern-rows/main.tl ["
+                    (& module)
+                    "]\n")))
+              "rows"))]
+        [(Err _) (test.assert-true false "load")]))))
 
 ;; A hydrated archive links but is nobody's declaration.
 (test

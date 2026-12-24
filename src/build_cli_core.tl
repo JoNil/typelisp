@@ -1976,10 +1976,12 @@
         (Ok manifest.name)]
       [(Err failure) (Err failure)])))
 
+;; `member` is the declaring file below the checkout `root`.
 (define (build-package-fetched-extern-links
   [root : (& str)]
   [name : (& str)]
   [decl-path : (& str)]
+  [member : (& str)]
   [symbol : String]
   [items : (& ast.AstExternLinkInputList)])
   (:cold) : ResultBuildPackageString
@@ -2019,7 +2021,9 @@
           [paths : fs.FsStringVector (fs.string-vector-new)]
           (fs.string-vector-push!
             (&mut paths)
-            (string.copy (& (array-ref items.slots i).text)))
+            (build_run_core.source-tool-link-resolve-search-path
+              (& (load.compiler-load-dirname member))
+              (string.copy (& (array-ref items.slots i).text))))
           (let
             [_
               (try
@@ -2051,13 +2055,14 @@
                 (> items.len 0)
                 (let
                   [path : String (ast.ast-decl-path-list-get paths index "")]
+                  [canonical : String
+                    (source_overlay.compiler-source-canonical-path
+                      (& invocation.cwd)
+                      (& path))]
                   [checkout : i64
                     (load.compiler-load-fetched-source-index
                       invocation
-                      (&
-                        (source_overlay.compiler-source-canonical-path
-                          (& invocation.cwd)
-                          (& path))))]
+                      (& canonical))]
                   (when
                     (>= checkout 0)
                     (let
@@ -2076,12 +2081,17 @@
                                 checkout))
                             (&mut names)
                             checkout))]
+                      [start : i64 (+ (string.string-length (& root)) 1)]
                       [_
                         (try
                           (build-package-fetched-extern-links
                             (& root)
                             (& name)
                             (& path)
+                            (string.substring-view
+                              (& canonical)
+                              start
+                              (- (string.string-length (& canonical)) start))
                             (ast.ast-extern-metadata-symbol
                               (& (deref metadata)))
                             items))]
@@ -4247,6 +4257,57 @@
         (build-package-manifest-with-deps
           (load.clone-compiler-pkg-manifest manifest)
           (load.compiler-pkg-deps-from-list resolved.deps))))))
+
+;; Resolve again once the dependency worker is done: under its policy, and from
+;; the lock it wrote rather than the one MANIFEST was read with, so a branch or
+;; tag keeps the commit the worker built.
+(define (build-package-resolve-after-worker
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : ResultBuildManifest
+  (set!
+    paths.package-policy
+    (pkg_policy.package-policy-after-worker (& paths.package-policy)))
+  (set!
+    manifest.lock-input
+    (package_lock_core.package-edit-read-file
+      (build-package-lock-path
+        (load.compiler-load-dirname (string.copy (& manifest-path))))))
+  (build-package-resolve-manifest-deps
+    paths
+    manifest-path
+    (& manifest)
+    context
+    target))
+
+(define (build-package-fetched-deps
+  [paths : cli_option.CompilerInvocationPaths]
+  [manifest-path : String]
+  [manifest : load.CompilerPkgManifest]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg])
+  (:cold) : build_run_core.ResultSourceToolPackageDeps
+  (match (build-package-resolve-after-worker
+    (&mut paths)
+    (build-package-normalize-manifest-path manifest-path)
+    manifest
+    context
+    target)
+    [(Ok resolved) (Ok resolved.deps)]
+    [(Err failure)
+      (when
+        (events.machine?)
+        (build-package-print-failure failure)
+        (return
+          (Err (InvocationFailure "failed to build package dependencies"))))
+      (Err (Reported (build-package-render-failure failure)))]))
+
+(define (build-package-builder)
+  (:cold) : build_run_core.SourceToolPackageBuilder
+  (build_run_core.SourceToolPackageBuilder build-package-fetched-deps))
 
 (define (build-package-normalize-manifest-path [manifest-path : String])
   (:cold) : String

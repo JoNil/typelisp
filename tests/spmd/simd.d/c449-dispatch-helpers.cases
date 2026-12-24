@@ -1,0 +1,53 @@
+# #12808: a defdispatch variant's helpers and closures were compiled for the
+# build's SIMD mode, not the variant's.
+source tests/spmd/c449_dispatch_helpers.tl
+opt 0 1 2 s
+
+file values.tl
+(define (h [x : i64] [k : i64]) : i64 (+ (+ (+ (+ (+ (+ (+ x k) 1) 2) 3) 4) 5) (* x 2)))
+(define (fill! [out : (&mut (Slice i64))] [a : (& (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (h (array-ref a i) 7))))
+(defdispatch fill-auto! (scalar fill!) (avx2 fill!))
+(define (main) : i64
+  (let [out (make-array i64 23)] [a (make-array i64 23)] [i : i64 0]
+    (while (< i 23) (set! (array-ref a i) i) (set! i (+ i 1)))
+    (fill-auto! (&mut out) (& a) 19)
+    (set! i 0)
+    (while (< i 19)
+      (when (!= (array-ref out i) (+ 22 (* 3 i))) (return (+ 1 i)))
+      (set! i (+ i 1)))
+    42))
+end-file
+
+# The issue's program, dispatched to AVX2 at most. Every AVX2 machine runs that
+# variant, which gave wrong values in every build but an avx2 one.
+case c449-dispatch-helper-values
+target -
+mode scalar sse2 avx2 avx512
+source {{work}}/values.tl
+do link-run
+exit 42
+
+# Varying, mask and stack arguments, mask results, nested helpers and closures,
+# in AVX2 variants and in the best ones the machine has.
+case c449-dispatch-helpers-run
+target -
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# Neither route may use an instruction set the variant's CPU need not have; it
+# faults on such a machine only.
+case c449-dispatch-helpers-avx2-code
+mode scalar sse2 avx2
+do compile
+in fn _tl___tl_spmd_ret_varying___tl_lambda___tl_dispatch_variant_avx2_c449_dispatch_helpers_nests_avx2_bang__c449_dispatch_helpers_nests_bang_0
+match %ymm
+not-match %zmm|%k[0-7]
+
+case c449-dispatch-helpers-avx512-code
+mode scalar sse2 avx2
+do compile
+in fn _tl___tl_spmd_ret_varying___tl_lambda___tl_dispatch_variant_avx512_c449_dispatch_helpers_nests_best_bang__c449_dispatch_helpers_nests_bang_0
+match %zmm
+not-match \(%r10\)

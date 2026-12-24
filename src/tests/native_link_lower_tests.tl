@@ -238,22 +238,26 @@
       facts
       (nlf.NativeLinkKind.RawArg)
       "-first"
-      (nlf.NativeLinkOrigin.Extern "f" (string.copy (& main)) (span 3)))
+      (nlf.NativeLinkOrigin.Extern "f" (string.copy (& main)) "" (span 3)))
     (add!
       facts
       (nlf.NativeLinkKind.Library)
       "x"
-      (nlf.NativeLinkOrigin.Extern "f" (string.copy (& main)) (span 6)))
+      (nlf.NativeLinkOrigin.Extern "f" (string.copy (& main)) "" (span 6)))
     (add!
       facts
       (nlf.NativeLinkKind.SearchPath)
-      "native/lib"
-      (nlf.NativeLinkOrigin.Extern "g" (string.copy (& util)) (span 9)))
+      (str_cat.str-cat (string.copy root) "/app/src/net/native/lib")
+      (nlf.NativeLinkOrigin.Extern
+        "g"
+        (string.copy (& util))
+        "src.net"
+        (span 9)))
     (add!
       facts
       (nlf.NativeLinkKind.Library)
       "x"
-      (nlf.NativeLinkOrigin.Extern "g" util (span 12)))))
+      (nlf.NativeLinkOrigin.Extern "g" util "src.net" (span 12)))))
 
 (define (runtime-archive! [facts : (&mut nlf.NativeLinkFacts)]) : unit
   (add!
@@ -333,12 +337,12 @@
       (&mut facts)
       (nlf.NativeLinkKind.Library)
       "same"
-      (nlf.NativeLinkOrigin.Extern "f" "app/main.tl" (span 0)))
+      (nlf.NativeLinkOrigin.Extern "f" "app/main.tl" "" (span 0)))
     (add!
       (&mut facts)
       (nlf.NativeLinkKind.Library)
       "same"
-      (nlf.NativeLinkOrigin.Extern "f" "/lib/other/dep.tl" (span 0)))
+      (nlf.NativeLinkOrigin.Extern "f" "/lib/other/dep.tl" "" (span 0)))
     (expect-text
       (schedule-text (& (linked (& facts) "main.o")))
       "profile crt/crt1.o | crt 0
@@ -453,6 +457,7 @@ profile crt/crtn.o | crt 4
               (nlf.NativeLinkOrigin.Extern
                 "g"
                 "/home/a/app/src/main.tl"
+                ""
                 (span 0)))]
           [2
             (set!
@@ -460,6 +465,7 @@ profile crt/crtn.o | crt 4
               (nlf.NativeLinkOrigin.Extern
                 "f"
                 "/home/a/app/src/other.tl"
+                ""
                 (span 0)))]
           [3 (set! (array-ref changed.rows.slots 4).value "/home/a/app/win")]
           [4 (set! changed.root-package "renamed")]
@@ -699,7 +705,7 @@ profile crt/crtn.o | crt 4
       1)
     facts))
 
-(define (extern-facts [module : (& str)]) : nlf.NativeLinkFacts
+(define (extern-facts [path : (& str)]) : nlf.NativeLinkFacts
   (let
     [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
     (set! facts.root-path "/co/app/main.tl")
@@ -707,7 +713,33 @@ profile crt/crtn.o | crt 4
       (&mut facts)
       (nlf.NativeLinkKind.Library)
       "x"
-      (nlf.NativeLinkOrigin.Extern "f" (string.copy module) (span 0)))
+      (nlf.NativeLinkOrigin.Extern "f" (string.copy path) "" (span 0)))
+    facts))
+
+;; A library and a directory of `module`, in the file `path` of a build of
+;; `root`.
+(define (module-facts
+  [root : (& str)]
+  [path : (& str)]
+  [module : (& str)]
+  [dir : (& str)]) : nlf.NativeLinkFacts
+  (let
+    [facts : nlf.NativeLinkFacts (nlf.native-link-facts-empty)]
+    (set! facts.root-path (string.copy root))
+    (for [search? (iterator.range 0 2)]
+      (add!
+        (&mut facts)
+        (if (= search? 0)
+          (nlf.NativeLinkKind.Library)
+          (nlf.NativeLinkKind.SearchPath))
+        (if (= search? 0)
+          "x"
+          (string.copy dir))
+        (nlf.NativeLinkOrigin.Extern
+          "f"
+          (string.copy path)
+          (string.copy module)
+          (span 0))))
     facts))
 
 (define (same-link? [a : nlf.NativeLinkFacts] [b : nlf.NativeLinkFacts]) : bool
@@ -748,6 +780,63 @@ profile crt/crtn.o | crt 4
       "a.2"
       3)
     (test.assert-false (same-link? twice other) "a repeat is no directory")))
+
+;; A dependency's file is an absolute path even where the root manifest is not.
+(test
+  native-link-lower-names-modules-not-files
+  (for [vendored (iterator.range 0 2)]
+    (let
+      [dep : String
+        (if (= vendored 0)
+          "/co/dep/"
+          "/co/app/vendor/dep/")]
+      [file : String (str_cat.str-cat (& dep) "src/lib.tl")]
+      (for [dir (array "src/native" "native")]
+        (let
+          [path : String (str_cat.str-cat (& dep) dir)]
+          [local : nlf.NativeLinkFacts
+            (module-facts "app/typelisp.pkg" (& file) "dep.src.lib" (& path))]
+          [full : nlf.NativeLinkFacts
+            (module-facts
+              "/co/app/typelisp.pkg"
+              (& file)
+              "dep.src.lib"
+              (& path))]
+          (expect-text
+            (schedule-text (& (linked (& local) "main.o")))
+            (& (schedule-text (& (linked (& full) "main.o"))))
+            "relative and absolute manifest")
+          (test.assert-true
+            (string.contains
+              (& (schedule-text (& (linked (& local) "main.o"))))
+              (if (string.eq dir "native")
+                "dir module:dep.src.lib:..:native | extern module:dep.src.lib f"
+                "dir module:dep.src.lib:native | extern module:dep.src.lib f"))
+            (schedule-text (& (linked (& local) "main.o"))))
+          (test.assert-true
+            (same-link? local full)
+            "relative and absolute manifest bytes")))))
+  ;; The package's own files are absolute where its manifest is.
+  (for [module (array "" "src.side")]
+    (for [dir (array "app/src/native" "app/native" "native")]
+      (test.assert-true
+        (same-link?
+          (module-facts "app/typelisp.pkg" "app/src/side.tl" module dir)
+          (module-facts
+            "/co/app/typelisp.pkg"
+            "/co/app/src/side.tl"
+            module
+            (& (str_cat.str-cat "/co/" dir))))
+        "own file")))
+  (test.assert-false
+    (or
+      (same-link?
+        (module-facts "a.pkg" "/d/lib.tl" "d.lib" "/d/a")
+        (module-facts "a.pkg" "/d/lib.tl" "e.lib" "/d/a"))
+      (same-link?
+        (module-facts "a.pkg" "/d/lib.tl" "d.lib" "/d/a")
+        (module-facts "a.pkg" "/d/lib.tl" "d.lib" "/d/b")))
+    "another module or directory"))
 
 (define (one-library [kind : nlf.NativeLinkKind] [value : String]) : nlf.NativeLinkFacts
   (let
@@ -801,7 +890,7 @@ profile crt/crtn.o | crt 4
           (&mut row)
           (nlf.NativeLinkKind.Library)
           "sub/X"
-          (nlf.NativeLinkOrigin.Extern "f" "app/main.tl" (span line)))
+          (nlf.NativeLinkOrigin.Extern "f" "app/main.tl" "" (span line)))
         (test.assert-true
           (string.contains
             (& (lower.link-fault (& row) false))
@@ -1064,6 +1153,7 @@ profile crt/crtn.o | crt 4
         (nlf.NativeLinkOrigin.Extern
           "f"
           "main.tl"
+          ""
           (n.SourceSpan (- most (cast i : u64)) most most most))))
     facts))
 
@@ -1145,8 +1235,18 @@ profile crt/crtn.o | crt 4
           (nlf.NativeLinkKind.Library)
           "x"
           (match case
-            [0 (nlf.NativeLinkOrigin.Extern "" (string.copy (& half)) (span 0))]
-            [1 (nlf.NativeLinkOrigin.Extern (string.copy (& half)) "" (span 0))]
+            [0
+              (nlf.NativeLinkOrigin.Extern
+                ""
+                (string.copy (& half))
+                ""
+                (span 0))]
+            [1
+              (nlf.NativeLinkOrigin.Extern
+                (string.copy (& half))
+                ""
+                ""
+                (span 0))]
             [2
               (nlf.NativeLinkOrigin.Package
                 "p"

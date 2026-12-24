@@ -38,13 +38,12 @@
   (format.formatter-result formatter))
 
 (define (check-first-error) : bool
-  (match (format.format-dispatch-with-piece-writer
+  (match (format.format-write-callback-dispatch
     "prefix {}end {}"
     (operands (WriterChange 77) 23)
     0
     io.format-stdout-write-raw
-    1
-    io.format-stdout-write-piece!)
+    1)
     [(format.FormatErr status) (= status 77)]
     [_ false]))
 
