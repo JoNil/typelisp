@@ -4,6 +4,7 @@
 (import compiler_dirty_arena_test_support as dirty_support)
 (import compiler_allocation_profile as alloc_profile)
 (import compiler_optimize as optimize)
+(import compiler_opt_ipa_pack as opt_ipa_pack)
 (import compiler_backend_program_data as be_data)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
@@ -25879,3 +25880,100 @@ dirty.reach.done:
           named
           plain
           "a pass treats ElemPtr differently from u64")))))
+
+;; --- `ElemPtr` in packed arguments -------------------------------------------
+;; `ping` and `pong` call each other with every view unchanged, so both take them
+;; from one context. A `bytes` and a slice of `u8` change places between them: only
+;; the slice's data pointer is an `ElemPtr`. `ping` never reads `a`, but stores it
+;; for `pong`, which does.
+(define (elem-ptr-packed-source) : String
+  "(import stdlib.byte_buf)
+(define (ping [t : (& bytes)] [d : (& (Slice u8))] [a : (& (Slice i32))] [b : (& (Slice i64))] [lo : i64] [hi : i64]) : i64
+  (if (>= lo hi) 0
+    (let [m : i64 (/ (+ lo hi) 2)] [l : i64 (pong d t a b lo m)] [r : i64 (pong d t a b (+ m 1) hi)]
+      (bit-xor (+ (* l 3) (cast (byte_buf.bytes-get t m (cast 0 : u8)) : i64)) (+ (* r 5) (array-ref b m))))))
+(define (pong [d : (& (Slice u8))] [t : (& bytes)] [a : (& (Slice i32))] [b : (& (Slice i64))] [lo : i64] [hi : i64]) : i64
+  (if (>= lo hi) 1
+    (let [m : i64 (/ (+ lo hi) 2)] [l : i64 (ping t d a b lo m)] [r : i64 (ping t d a b (+ m 1) hi)]
+      (bit-xor (+ (* l 7) (cast (array-ref d m) : i64)) (+ (* r 11) (cast (array-ref a m) : i64))))))
+(define (main) : i64
+  (let [raw : (__tl_dyn-array u8) (__tl_make-array u8 2)] [d : (Array u8 2) (make-array u8 2)] [a : (Array i32 2) (make-array i32 2)] [b : (Array i64 2) (make-array i64 2)]
+    (set! (array-ref raw 1) (cast 9 : u8)) (set! (array-ref d 0) (cast 5 : u8)) (set! (array-ref a 1) (cast 3 : i32)) (set! (array-ref b 1) 4)
+    (let [buf : byte_buf.ByteBuf (byte_buf.from-array raw)]
+      (ping (byte_buf.as-bytes (& buf)) (& d) (& a) (& b) 0 2))))")
+
+;; How many `word`s, `store_ptr`s and `load`s of `functions` name an `ElemPtr` of
+;; `size`: a hundred per `word`, ten per `store_ptr`.
+(define (elem-ptr-count
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [size : i64]
+  [packed? : bool]) : i64
+  (let
+    [total : i64 0]
+    (for [f (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions f)
+        [(Function name _ _ _ (Array seq) _ _)
+          (let
+            [text : String (ir.compiler-ir-symbol-text name)]
+            (when
+              (and
+                (= (string.contains text "__ipa_pack") packed?)
+                (string.contains text "ong"))
+              (for [b (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block _ instrs)
+                    (for [i (iterator.range 0 instrs.len)]
+                      (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                        [(Word _ _ 0 (ElemPtr bytes))
+                          (when (= bytes size) (+= total 100))]
+                        [(StorePtr _ _ (ElemPtr bytes))
+                          (when (= bytes size) (+= total 10))]
+                        [(Load _ _ (ElemPtr bytes))
+                          (when (= bytes size) (+= total 1))]
+                        [_ unit]))]))))]))
+    total))
+
+(test
+  elem-ptr-in-packed-arguments
+  (match (elem-ptr-lowered (& (elem-ptr-packed-source)))
+    [(Ok program spans _)
+      (match (optimize.optimize-program-with-spans-and-level
+        (& program)
+        spans
+        2)
+        [(Program optimized _)
+          (match optimized
+            [(Program _ functions _ _)
+              ;; `pong` alone: the name holds "ong", and "ping" does not.
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) 1 false)
+                110
+                "the wrapper takes and stores the slice of u8, not the bytes")
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) 1 true)
+                1
+                "the packed body loads the slice of u8")
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) 4 true)
+                1
+                "and the slice of i32")
+              (test.assert-i64-eq
+                (elem-ptr-count (& functions) 8 false)
+                110
+                "a slice that only the other function reads")])])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
+(test
+  elem-ptr-packed-word-join
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join -1 24) 24 "first read")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 -1) 24 "no read here")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 24) 24 "one size")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 8) -2 "two sizes")
+  (test.assert-i64-eq (opt_ipa_pack.ipa-elem-size-join 24 -2) -2 "a raw read")
+  (test.assert-i64-eq
+    (opt_ipa_pack.ipa-elem-size-join -2 24)
+    -2
+    "raw stays raw"))

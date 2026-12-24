@@ -384,7 +384,8 @@
   [ctx-var : i64]
   [p : i64]
   [lane : i64]
-  [slot : i64]) : i64
+  [slot : i64]
+  [ty : ast.AstType]) : i64
   (let
     [idx : i64 (+ (* p 3) 1 lane)]
     [cached : i64 (array-ref blk-mat idx)]
@@ -392,10 +393,6 @@
       cached
       (let
         [v : i64 (ipa-next-var! nv)]
-        [ty : ast.AstType
-          (if (= lane 0)
-            (ast.AstType.U64)
-            (ast.AstType.I64))]
         (ipa-emit-load-slot! out nv ctx-var slot ty v)
         (set! (array-ref blk-mat idx) v)
         v))))
@@ -409,6 +406,7 @@
   [p : i64]
   [s0 : i64]
   [s1 : i64]
+  [word0-ty : ast.AstType]
   [pty : (& ast.AstType)]
   [dst : i64]) : unit
   (let
@@ -418,8 +416,10 @@
         (ipa-emit-load-slot! out nv ctx-var s0 (deref pty) dst)]
       [(and (= kind 2) (>= s0 0) (>= s1 0))
         (let
-          [v0 : i64 (ipa-emit-load-cached-lane! out nv blk-mat ctx-var p 0 s0)]
-          [v1 : i64 (ipa-emit-load-cached-lane! out nv blk-mat ctx-var p 1 s1)]
+          [v0 : i64
+            (ipa-emit-load-cached-lane! out nv blk-mat ctx-var p 0 s0 word0-ty)]
+          [v1 : i64
+            (ipa-emit-load-cached-lane! out nv blk-mat ctx-var p 1 s1 (I64))]
           (ir.compiler-ir-instr-builder-push!
             out
             (ir.CompilerIrInstr.Pack
@@ -449,15 +449,12 @@
   [ctx-addr : i64]
   [slot : i64]
   [arg : (& ir.CompilerIrValue)]
-  [lane : i64]) : unit
+  [lane : i64]
+  [ty : ast.AstType]) : unit
   (when
     (>= slot 0)
     (let
       [w : i64 (ipa-next-var! nv)]
-      [ty : ast.AstType
-        (if (= lane 0)
-          (ast.AstType.U64)
-          (ast.AstType.I64))]
       (ir.compiler-ir-instr-builder-push!
         out
         (ir.CompilerIrInstr.Word w (deref arg) lane (deref (& ty))))
@@ -578,6 +575,8 @@
   (param-slot0 (__tl_dyn-array i64))
   (param-slot1 (__tl_dyn-array i64))
   (param-word-only (__tl_dyn-array bool))
+  ;; What the callee's reads say of word 0: `ipa-elem-size-join`.
+  (param-elem-size (__tl_dyn-array i64))
   (packed-count i64))
 
 (define (ipa-plan-base [plan : (& IpaPackPlan)] [f : i64]) : i64
@@ -592,11 +591,38 @@
 (define (ipa-plan-word-only? [plan : (& IpaPackPlan)] [f : i64] [p : i64]) : bool
   (array-ref plan.param-word-only (+ (ipa-plan-base plan f) p)))
 
+;; What two reads of a parameter's word 0 say of it together: the element size that
+;; lowering put on an `ElemPtr`, `ipa-elem-size-none` before any read, or
+;; `ipa-elem-size-raw` where a read is `U64` or two sizes differ. The context holds
+;; the word once, so one raw read makes it raw for all.
+(define ipa-elem-size-none : i64
+  -1)
+(define ipa-elem-size-raw : i64
+  -2)
+
+(define (ipa-elem-size-join [a : i64] [b : i64]) : i64
+  (cond
+    [(or (= a b) (= b ipa-elem-size-none)) a]
+    [(= a ipa-elem-size-none) b]
+    [else ipa-elem-size-raw]))
+
+;; The type of word `lane` of packed parameter `p`: for the `word` that takes it from
+;; the argument, for its store in the context and for every load from there.
+(define (ipa-slot-type
+  [plan : (& IpaPackPlan)]
+  [f : i64]
+  [p : i64]
+  [lane : i64]) : ast.AstType
+  (let
+    [size : i64 (array-ref plan.param-elem-size (+ (ipa-plan-base plan f) p))]
+    (cond [(!= lane 0) (I64)] [(>= size 0) (ElemPtr size)] [else (U64)])))
+
 (defstruct IpaParamUses
   (use-any (__tl_dyn-array bool))
   (word0-used (__tl_dyn-array bool))
   (word1-used (__tl_dyn-array bool))
-  (non-word-used (__tl_dyn-array bool)))
+  (non-word-used (__tl_dyn-array bool))
+  (elem-size (__tl_dyn-array i64)))
 
 (define (ipa-scan-param-uses
   [params : (& params ir.CompilerIrParamSeq)]
@@ -612,6 +638,8 @@
     [word0-used : (__tl_dyn-array bool) (__tl_make-array bool np)]
     [word1-used : (__tl_dyn-array bool) (__tl_make-array bool np)]
     [non-word-used : (__tl_dyn-array bool) (__tl_make-array bool np)]
+    [elem-size : (__tl_dyn-array i64)
+      (ipa-make-filled-i64 np ipa-elem-size-none)]
     [var-to-p : (__tl_dyn-array i64) (ipa-make-filled-i64 (+ vars 1) -1)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [p (iterator.range 0 np)]
@@ -644,7 +672,7 @@
                   (unless
                     intra?
                     (match instr
-                      [(Word _ (Var src) lane _)
+                      [(Word _ (Var src) lane word-ty)
                         (when
                           (and (>= src 0) (< src vars))
                           (let
@@ -654,7 +682,14 @@
                               (set! (array-ref use-any p) true)
                               (cond
                                 [(= lane 0)
-                                  (set! (array-ref word0-used p) true)]
+                                  (set! (array-ref word0-used p) true)
+                                  (set!
+                                    (array-ref elem-size p)
+                                    (ipa-elem-size-join
+                                      (array-ref elem-size p)
+                                      (match word-ty
+                                        [(ElemPtr size) size]
+                                        [_ ipa-elem-size-raw])))]
                                 [(= lane 1)
                                   (set! (array-ref word1-used p) true)]
                                 [else (set! (array-ref non-word-used p) true)]))))]
@@ -673,7 +708,7 @@
                                 (>= p 0)
                                 (set! (array-ref use-any p) true)
                                 (set! (array-ref non-word-used p) true)))))]))))]))])
-    (IpaParamUses use-any word0-used word1-used non-word-used)))
+    (IpaParamUses use-any word0-used word1-used non-word-used elem-size)))
 
 ;; Shared slot-assignment helper for one packed parameter (kind 1 or 2).
 (define (ipa-assign-one-param-slots!
@@ -728,7 +763,10 @@
           [non-w? : bool (array-ref puses.non-word-used p)]
           (when
             (= kind 2)
-            (set! (array-ref plan.param-word-only (+ base p)) (not non-w?)))
+            (set! (array-ref plan.param-word-only (+ base p)) (not non-w?))
+            (set!
+              (array-ref plan.param-elem-size (+ base p))
+              (array-ref puses.elem-size p)))
           (set!
             slot
             (ipa-assign-one-param-slots!
@@ -1094,6 +1132,8 @@
               [member-non-word : (__tl_dyn-array bool)
                 (__tl_make-array bool (* mcount k))]
               [cand-slot0 : (__tl_dyn-array i64) (ipa-make-filled-i64 k -1)]
+              [cand-size : (__tl_dyn-array i64)
+                (ipa-make-filled-i64 k ipa-elem-size-none)]
               [cand-slot1 : (__tl_dyn-array i64) (ipa-make-filled-i64 k -1)]
               [slot : i64 0]
               (for [m (iterator.range 0 mcount)]
@@ -1122,6 +1162,13 @@
                             (when
                               (array-ref puses.word0-used fp)
                               (set! (array-ref any-w0 j) true))
+                            ;; Members share a slot between parameters of one type
+                            ;; only: `ipa-mutual-scc-scan-member!`.
+                            (set!
+                              (array-ref cand-size j)
+                              (ipa-elem-size-join
+                                (array-ref cand-size j)
+                                (array-ref puses.elem-size fp)))
                             (when
                               (array-ref puses.word1-used fp)
                               (set! (array-ref any-w1 j) true))
@@ -1167,6 +1214,9 @@
                         (set!
                           (array-ref plan.param-slot1 (+ base fp))
                           (array-ref cand-slot1 j))
+                        (set!
+                          (array-ref plan.param-elem-size (+ base fp))
+                          (array-ref cand-size j))
                         (set!
                           (array-ref plan.param-word-only (+ base fp))
                           (not (array-ref member-non-word (+ (* m k) j)))))))
@@ -2363,9 +2413,7 @@
                     nv
                     ctx-var
                     sl
-                    (if (= lane 0)
-                      (ast.AstType.U64)
-                      (ast.AstType.I64))
+                    (ipa-slot-type plan f p lane)
                     wv))))
             (when
               (= (array-ref cplan.place (* p 3)) b)
@@ -2380,6 +2428,7 @@
                     p
                     s0
                     s1
+                    (ipa-slot-type plan f p 0)
                     pty
                     (array-ref vmap old-pv))]))))))
     ;; 3. Remaining instructions with substitution and local rematerialization.
@@ -2451,7 +2500,7 @@
                                 nv
                                 ctx-var
                                 slot
-                                wty
+                                (ipa-slot-type plan f p lane)
                                 dst)
                               (set! (array-ref blk-mat lidx) dst))
                             (let
@@ -2463,7 +2512,8 @@
                                   ctx-var
                                   p
                                   lane
-                                  slot)]
+                                  slot
+                                  (ipa-slot-type plan f p lane))]
                               (ir.compiler-ir-instr-builder-push!
                                 (&mut out)
                                 (ir.CompilerIrInstr.Mov
@@ -2503,6 +2553,7 @@
                           p
                           (ipa-plan-slot0 plan f p)
                           (ipa-plan-slot1 plan f p)
+                          (ipa-slot-type plan f p 0)
                           pty
                           lv)
                         (set! (array-ref blk-mat (* p 3)) lv))])))))
@@ -2767,8 +2818,22 @@
                   [(and (= kind 1) (>= s0 0))
                     (ipa-emit-store-slot! out nv ctx-addr s0 arg pty)]
                   [(= kind 2)
-                    (ipa-emit-fat-word-store! out nv ctx-addr s0 (& arg) 0)
-                    (ipa-emit-fat-word-store! out nv ctx-addr s1 (& arg) 1)]
+                    (ipa-emit-fat-word-store!
+                      out
+                      nv
+                      ctx-addr
+                      s0
+                      (& arg)
+                      0
+                      (ipa-slot-type plan callee p 0))
+                    (ipa-emit-fat-word-store!
+                      out
+                      nv
+                      ctx-addr
+                      s1
+                      (& arg)
+                      1
+                      (ipa-slot-type plan callee p 1))]
                   [else unit]))]))))))
 
 (define (ipa-build-scc-wrapper
@@ -3338,6 +3403,7 @@
           (ipa-make-filled-i64 ptlen -1)
           (ipa-make-filled-i64 ptlen -1)
           (__tl_make-array bool ptlen)
+          (ipa-make-filled-i64 ptlen ipa-elem-size-none)
           0)]
       ;; 3. Phase 1: Tarjan SCC over eligible functions with O(ecount) bucketing.
       (let
