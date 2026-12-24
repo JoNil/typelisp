@@ -301,7 +301,19 @@ step caller-under-a-root
 exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src
 exit 1
 stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root src
+exit 1
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
 exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src
+exit 1
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
 exit 1
 stderr contains error[E0506]: typecheck: {{each}} is private to the standard library
 exec "{{compiler}}" expand --manifest-path typelisp.pkg --stdlib-root src --dependency-macros-from-source
@@ -310,12 +322,80 @@ stderr contains error[E0506]: typecheck: {{each}} is private to the standard lib
 step macro-under-a-root
 exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root ../dep/src
 exit 0
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root ../dep/src
+exit 0
 exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root ../dep/src
+exit 42
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
 exit 42
 exec "{{compiler}}" expand --manifest-path typelisp.pkg --stdlib-root ../dep/src --message-format json > "{{work}}/routes"
 sh jq -e -s '[.[] | select(.kind == "macro-invocations") | .invocations[] | select(.macro | startswith("dep.")) | .route] == ["native-tlci"]' "{{work}}/routes" >/dev/null
 exec "{{compiler}}" expand --manifest-path typelisp.pkg --stdlib-root ../dep/src --dependency-macros-from-source --message-format json > "{{work}}/routes"
 sh jq -e -s '[.[] | select(.kind == "macro-invocations") | .invocations[] | select(.macro | startswith("dep.")) | .route] == ["source-ctfe"]' "{{work}}/routes" >/dev/null
+
+# The same for a macro that makes a module, which a package build expands again
+# while it lowers: every command gives one verdict.
+case private-steps-module-macro-rights
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.comptime)
+(defmacro (last [T : type]) : Module
+  (let [src (comptime.expr-var "src")] [idx (comptime.expr-var "idx")] [x (comptime.expr-var "x")]
+    [body (comptime.expr-for-owned-step src idx x (comptime.expr-bool true) `(set! found x))]
+    `(begin
+      (module dep.generated.last)
+      (define (only [items : (Array ,T 1)]) : ,T
+        (let [found : ,T 0]
+          ,(comptime.expr-for-owned-state src idx `items body)
+          found)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin") (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(import (dep.last i64) as made)
+(define (main) : i64 (made.only (array 42)))
+end-file
+cwd {{dir}}/app
+step caller-under-a-root
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root src
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src --no-prebuilt-stdlib
+exit 1
+stderr contains error[E0506]: typecheck: expr-for-owned-step is private to the standard library
+step macro-under-a-root
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root ../dep/src
+exit 0
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root ../dep/src
+exit 0
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root ../dep/src
+exit 42
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
+exit 0
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root ../dep/src --no-prebuilt-stdlib
+exit 42
 
 # A library whose entry lies at a stdlib path, changed or an unmodified copy, is
 # user source, alone and as a dependency of a program that has loaded the stdlib
@@ -500,11 +580,23 @@ exec "{{compiler}}" check --manifest-path typelisp.pkg {{route}}
 exit 1
 stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
 step own-src-named
+exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src {{route}}
+exit 0
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root src {{route}}
+exit 0
 exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src {{route}}
 exit 42
 cwd {{dir}}/below
 step dependency-below-the-root
 exec "{{compiler}}" check --manifest-path typelisp.pkg --stdlib-root src {{route}}
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+stderr contains vendor/dep/src/lib.tl:2:15
+exec "{{compiler}}" build --manifest-path typelisp.pkg --stdlib-root src {{route}}
+exit 1
+stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
+stderr contains vendor/dep/src/lib.tl:2:15
+exec "{{compiler}}" run --manifest-path typelisp.pkg --stdlib-root src {{route}}
 exit 1
 stderr contains error[E0103]: parse: __tl_array-take! is private to the standard library
 stderr contains vendor/dep/src/lib.tl:2:15
