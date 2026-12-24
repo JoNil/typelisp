@@ -107347,6 +107347,9 @@
             (when
               (and
                 (>= init 0)
+                (match (tc-global-effect-known-type ctx collector init found)
+                  [(Some ty) (tc-arena-type? ctx (& ty))]
+                  [(No) true])
                 (tc-arena-store-other-arena? ctx collector init found))
               (for [sink (iterator.range 0 2)]
                 (tc-global-effect-graph-add-write!
