@@ -107299,6 +107299,32 @@
               (tc-arena-store-use-dag? (tc-global-call-effects-ensure! ctx)))]
           [(No) indirect])])))
 
+;; Whether handle `id`, read below binding `limit`, is known to be of an arena
+;; that no caller's scope ends: a global holds it, where no scope's handle can be
+;; stored (#11921), or unsafe code names it by its raw value.
+(define (tc-arena-store-other-arena?
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [id : i64]
+  [limit : i64]) : bool
+  (match (tc-context-expr-get ctx (tc-peel-wrapper-id ctx id))
+    [(Call func _)
+      (tc-sync-stdlib-function?
+        ctx
+        (tc-flow-function ctx collector (tc-context-semantic-id ctx func))
+        "stdlib.arena/from-raw-handle")]
+    [(Var name)
+      (let
+        [found : i64 (tc-global-effect-binding-index collector name limit)]
+        (if (>= found 0)
+          (match (tc-global-effect-binding collector found)
+            [(Binding _ _ init)
+              (and
+                (>= init 0)
+                (tc-arena-store-other-arena? ctx collector init found))])
+          (tc-global-effect-global-place? (& ctx) collector id true)))]
+    [_ (tc-global-effect-global-place? (& ctx) collector id true)]))
+
 ;; Whether value `id`, below binding `limit`, is allocated inside the current
 ;; explicit `in-arena` (or is a literal or scalar) and holds no value from
 ;; outside it.
@@ -107361,8 +107387,19 @@
             (tc-peel-wrapper-id (deref ctx) arg))
             [(Borrow mutable _ place)
               (or
-                (not mutable)
-                (tc-global-effect-global-place? ctx collector place true))]
+                (tc-global-effect-global-place? ctx collector place true)
+                (and
+                  (not mutable)
+                  (match (tc-global-effect-known-type
+                    (deref ctx)
+                    collector
+                    place
+                    collector.bindings.len)
+                    [(Some ty)
+                      (=
+                        (bit-and (tc-flow-parts (deref ctx) (& ty) false) 14)
+                        0)]
+                    [(No) false])))]
             [_
               (tc-arena-store-fresh?
                 (deref ctx)
@@ -107570,7 +107607,12 @@
     [(InArena target items)
       (if (and
         (> items.len 0)
-        (tc-arena-store-fact? (& collector.tagged) target 6))
+        (tc-arena-store-fact? (& collector.tagged) target 6)
+        (tc-arena-store-other-arena?
+          ctx
+          collector
+          target
+          collector.bindings.len))
         (let
           [outer : i64 collector.inarena]
           (set! collector.inarena collector.bindings.len)
@@ -108605,7 +108647,9 @@
             (let
               [entry : i64 collector.bindings.len]
               [discovery : bool collector.address-only]
+              [explicit : i64 collector.inarena]
               (set! collector.contributes true)
+              (set! collector.inarena -1)
               ;; The foreign node's walk reads a lambda body's values only.
               (set! collector.address-only (>= collector.foreign 0))
               (tc-global-effect-bind-params! collector params)
@@ -108661,6 +108705,7 @@
                   body
                   false))
               (tc-global-effect-unbind-to! collector entry)
+              (set! collector.inarena explicit)
               (set! collector.address-only discovery))])]
       [(Let payload)
         (match (& (deref payload))
@@ -108768,9 +108813,19 @@
         (tc-global-effect-scan! ctx collector node arena false)
         (let
           [outer : i64 collector.inarena]
-          (when
-            (tc-arena-store-fact? (& collector.tagged) arena 6)
-            (set! collector.inarena collector.bindings.len))
+          (set!
+            collector.inarena
+            (if (and
+              (tc-arena-store-fact? (& collector.tagged) arena 6)
+              (or
+                (> collector.flowing 0)
+                (tc-arena-store-other-arena?
+                  (deref ctx)
+                  collector
+                  arena
+                  collector.bindings.len)))
+              collector.bindings.len
+              -1))
           (+= collector.scoped 1)
           (let
             [selected : i64 collector.selected]
@@ -115109,7 +115164,17 @@
               (when
                 (and calls? (< passed -1) (!= (tc-flow-read! c passed 1) 0))
                 (tc-flow-add! c c.function tc-flow-aliased tc-flow-unknown))]
-            [else (tc-flow-unfollowed! c at held true)])))
+            [else
+              (tc-flow-unfollowed! c at held true)
+              ;; Nor is what it allocates in the arena selected here (#12789).
+              (when
+                (and
+                  calls?
+                  (tc-flow-value-keeps?
+                    ctx
+                    (tc-global-effect-known-type ctx c arg c.bindings.len)
+                    0))
+                (tc-flow-add! c at 0 (tc-flow-allocated c)))])))
       (unless (= kind 2) (tc-flow-add! c c.function tc-flow-locals held))
       (tc-flow-add! c c.function tc-flow-called own)
       (for [sink (iterator.range 0 2)]
@@ -155560,7 +155625,8 @@
                     current)
                   (set!
                     (array-ref out (+ (* 6 record) 5))
-                    (bit-or (array-ref out (+ (* 6 record) 5)) 16))))]
+                    ;; It is the handle of the arena selected there.
+                    (bit-or (array-ref out (+ (* 6 record) 5)) 17))))]
             [_ unit])))
       ;; What cleans up a `with` binding or a temporary may keep its content, or
       ;; store it through a `&mut` field.
