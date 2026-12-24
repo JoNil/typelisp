@@ -136971,8 +136971,8 @@
     env))
 
 ;; The compile-time helper (`ctfe-helper-id`) that implements value NAME of
-;; module MODULE-ID, -1 for another declaration (-3 - M for an ordinary function
-;; of module M), or -2 if there is none.
+;; module MODULE-ID; -4 - M for an ordinary function of module M, -1 for another
+;; value, -3 if the module binds no such name, or else -2.
 (define (tc-module-value-helper-id
   [ctx : TcContext]
   [module-id : i64]
@@ -136992,11 +136992,21 @@
             (tc-stdlib-provided? ctx (csym.compiler-symbol-handle-index handle))
             (= (tc-stdlib-hydrated-module-state ctx module-id) 1)))
         (ctfe_support.ctfe-helper-id module-id name)]
-      [(not found?) -2]
+      [(not found?)
+        (if (or
+          (ci.intern-dotted? name)
+          (>=
+            (macro-hygiene-binding-declaration-index
+              (tc-context-symbols ctx)
+              module-id
+              name)
+            0))
+          -2
+          -3)]
       [(< (tc-declared-handle-index handle) 0) -1]
       [else
         (-
-          -3
+          -4
           (macro-source-module-id
             (csym.compiler-symbols-owner-module-id-at-index-or
               (tc-context-symbols ctx)
@@ -137121,13 +137131,15 @@
             (ctfe_support.ctfe-call-target-record!
               targets
               func
-              (if (< helper 0)
-                (ctfe_support.ctfe-call-target-declaration)
-                (ctfe_support.ctfe-call-target-builtin))
+              (cond
+                [(>= helper 0) (ctfe_support.ctfe-call-target-builtin)]
+                [(= helper -3) (ctfe_support.ctfe-call-target-unbound)]
+                [else (ctfe_support.ctfe-call-target-declaration)])
               (cond
                 [(>= helper 0) helper]
                 [(= helper -1) 0]
-                [else (- -2 helper)]))))]
+                [(= helper -3) 1]
+                [else (- -3 helper)]))))]
       [(or (Quote _) (Quasiquote _))
         (when template? (return false))
         (set! template? true)]

@@ -3941,7 +3941,8 @@
 ;; A fact is (+ (* payload 4) tag): a builtin or supported stdlib helper by its
 ;; canonical name id, a declaration (function or constructor) that is no
 ;; compile-time helper (one more than the id of an ordinary function's module,
-;; where a macro body calls it), or a runtime local. A map the checker filled is marked,
+;; where a macro body calls it), a runtime local, or, with payload
+;; 1, a name its module does not bind. A map the checker filled is marked,
 ;; and in it a call without a fact is no helper either.
 (define (ctfe-call-target-builtin) : i64
   1)
@@ -3951,6 +3952,9 @@
 
 (define (ctfe-call-target-local) : i64
   3)
+
+(define (ctfe-call-target-unbound) : i64
+  0)
 
 (define (ctfe-call-target-key [occurrence : i64]) : i64
   (+ (shl 1 60) occurrence))
@@ -11344,6 +11348,16 @@
       (ctfe-env-structural-session env)]
     [tag : i64 (ctfe-call-target-tag fact)]
     [module-id : i64 (- (ctfe-call-target-payload fact) 1)]
+    (when
+      (and (= tag (ctfe-call-target-unbound)) (= module-id 0))
+      (return
+        (ctfe-eval-error
+          expr
+          (cdiag.compiler-diagnostic-typecheck-tagged
+            (UnboundName)
+            (str_cat.str-cat
+              "typecheck: unbound name "
+              (ctfe-name-text-for-session session name))))))
     (ctfe-eval-error
       expr
       (str_cat.str-cat
