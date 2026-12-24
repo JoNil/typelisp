@@ -2715,30 +2715,19 @@
         (ir.CompilerIrBlock.Block 0 (ir.clone-compiler-ir-instr-seq instrs))))))
 
 ;; Step production's load-CSE alias transfer (opt-load-alias-update-facts!)
-;; over `instrs` from empty facts, with no descriptor headers or pointer kinds,
+;; over `instrs` from empty facts, with no descriptor headers,
 ;; bumping the allocation epoch the way the load-CSE state does.
 (define (opt-alias-run [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
   (let
     [_taken : unit (opt-test-install-instr-taken! (& instrs))]
-    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
-    [kinds : opt.OptLoadPtrKinds (opt.opt-load-kinds-empty)]
-    [work : opt.OptLoadKindsDenseWork
-      (opt.opt-load-kinds-dense-work-with-size 0)]
     [facts : opt.OptAliasFacts (opt.opt-alias-empty)]
     [epoch : i64 0]
     (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
         (set! epoch (opt.opt-load-cse-epoch-step epoch instr))
-        (opt.opt-load-alias-update-facts!
-          bases
-          (& hs)
-          (&mut facts)
-          (& work)
-          (& kinds)
-          instr
-          epoch)))
+        (opt.opt-load-alias-update-facts! (& hs) (&mut facts) instr epoch)))
     facts))
 
 (test
@@ -113568,10 +113557,14 @@ return %3"]
               (+= seen 1)))]))
     seen))
 
-;; The cell loads the dominator walk leaves of `text`, whose vars are below 16.
-(define (opt-cell-loads-left [text : String]) : i64
+;; The dominator walk of `text`, whose vars are below `frame`.
+(define (opt-dom-cse-of
+  [params : (& ir.CompilerIrParamSeq)]
+  [text : String]
+  [frame : i64]) : ir.CompilerIrBlockList
   (let
     [blocks : ir.CompilerIrBlockList (irt.blocks text)]
+    [_taken : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
     [quiet : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
     ;; `lp_quiet` writes nothing.
@@ -113581,15 +113574,18 @@ return %3"]
         (profile_state.compiler-profile-state-new))
       (ast.ast-node-pool-reader-type-segment-bases)
       (&mut ctx)
-      (& (opt-cell-load-params))
+      params
       (& (opt.opt-sym-map-from-map (& quiet)))
       (& (opt-lp-test-cells (opt-lp-test-symbols)))
       true
-      16
+      frame
       blocks
       (& opt-test-representations))
-      [(opt.OptDomLoadCseResult.Result out _ _ _)
-        (opt-count-cell-loads (& out))])))
+      [(opt.OptDomLoadCseResult.Result out _ _ _) out])))
+
+;; The cell loads the walk leaves of `text`, whose vars are below 16.
+(define (opt-cell-loads-left [text : String]) : i64
+  (opt-count-cell-loads (& (opt-dom-cse-of (& (opt-cell-load-params)) text 16))))
 
 (test
   opt-dom-cse-cell-loads
@@ -113734,6 +113730,61 @@ return %3"]
          return %7")
     1
     "it writes no cell whose address no one has"))
+
+;; The loads the walk leaves of `text`, whose param %0 refers to an array header.
+(define (opt-header-loads-left [text : String]) : i64
+  (let
+    [params (irt.params "h=%0:(&mut a (__tl_dyn-array i64)), i=%1:i64")]
+    [out : ir.CompilerIrBlockList (opt-dom-cse-of (& params) text 16)]
+    (opt-count-load-blocks (ir.compiler-ir-block-list-view (& out)))))
+
+(test
+  opt-dom-cse-loaded-pointer-root
+  ;; The header points to %3, but the unknown callee hides that.
+  (test.assert-i64-eq
+    (opt-header-loads-left
+      "entry:
+         %3 = alloc i64
+         %4 = alloc i64
+         %11 = bitcast %4 : u64 to (__tl_dyn-array i64)
+         %5 = gep %11, 0 : u64
+         store_ptr %5, %3 : u64
+         %6 = call lp_callee() : i64
+         %7 = load %5 : u64
+         %8 = load %3 : i64
+         store_ptr %7, 9 : i64
+         %9 = load %3 : i64
+         %10 = add %8, %9 : i64
+         return %10")
+    3
+    "a pointer read from a new header may be any other pointer")
+  (test.assert-i64-eq
+    (opt-header-loads-left
+      "entry:
+         %3 = alloc i64
+         %5 = gep %0, 0 : u64
+         store_ptr %5, %3 : u64
+         %6 = call lp_callee() : i64
+         %7 = load %5 : u64
+         %8 = load %3 : i64
+         store_ptr %7, 9 : i64
+         %9 = load %3 : i64
+         %10 = add %8, %9 : i64
+         return %10")
+    3
+    "so may one read from a header behind a reference")
+  (test.assert-i64-eq
+    (opt-header-loads-left
+      "entry:
+         %3 = alloc i64
+         %4 = alloc i64
+         %8 = load %3 : i64
+         store_ptr %4, 9 : i64
+         %9 = load %3 : i64
+         %10 = add %8, %9 : i64
+         return %10")
+    1
+    "a store in one new allocation leaves another"))
 
 ;; A var with a second definition holds a copied value only between the two.
 (define (opt-named-uses [other-def : String]) : i64
