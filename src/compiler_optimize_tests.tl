@@ -78324,6 +78324,80 @@ return 0" true)
                   (!= count limit))
                 "without it a function that writes nothing may write"))])))))
 
+;; "Nothing writes it" is a fact about the word in a cell. A store of an element of an
+;; aggregate names no cell, so an aggregate never has the fact, written or not.
+(define (opt-never-written-program) : ir.CompilerIrProgram
+  (irt.program
+    "global @nw_word : i64 = 7
+     global @nw_stored : i64 = 7
+     global @nw_lent : i64 = 7
+     global @nw_late : i64 = runtime-init@nw_init
+     global @nw_array : (Array i64 2) = unit inline 16 8
+     global @nw_quiet : (Array i64 2) = unit inline 16 8
+     global @nw_dyn : (__tl_dyn-array i64) = unit inline 16 8
+     function @nw_init() -> i64 vars 1 {
+     entry:
+       return 5
+     }
+     function @nw_use(p=%0:(MutPtr i64)) -> i64 vars 12 {
+     entry:
+       %1 = load &@nw_word : i64
+       store @nw_stored, %1 : i64
+       %2 = gep &@nw_lent, 0 : i64
+       store_ptr %2, 9 : i64
+       %3 = load &@nw_late : i64
+       %4 = load &@nw_array : i64
+       %5 = gep &@nw_array, 1 : i64
+       store_ptr %5, 9 : i64
+       %6 = load &@nw_quiet : i64
+       %7 = load &@nw_dyn : u64
+       return %6
+     }"))
+
+(test
+  never-written-is-a-fact-of-word-cells
+  (match (opt-never-written-program)
+    [(Program globals functions _ _)
+      (let
+        [cells : opt.OptGlobalCellSummary
+          (opt-global-cell-summary-build
+            (ast.ast-node-pool-reader-type-segment-bases)
+            globals
+            functions)]
+        (for [name
+          (array
+            "nw_word"
+            "nw_stored"
+            "nw_lent"
+            "nw_late"
+            "nw_array"
+            "nw_quiet"
+            "nw_dyn")]
+          (let
+            [symbol (irt.ir-text-symbol (string.copy name))]
+            [never? (string.eq (string.copy name) "nw_word")]
+            (test.assert-true
+              (=
+                (opt.opt-global-cell-has?
+                  (& cells)
+                  (ir.compiler-ir-symbol-id symbol)
+                  8)
+                never?)
+              (string.copy name))
+            (test.assert-true
+              (=
+                (opt.opt-immutable-cell-load?
+                  (& cells)
+                  (& (ir.CompilerIrInstr.Load 0 (GlobalAddr symbol) (I64))))
+                never?)
+              (string.copy name))
+            (test.assert-true
+              (not
+                (opt.opt-immutable-cell-load?
+                  (& cells)
+                  (& (ir.CompilerIrInstr.Load 0 (Var 3) (I64)))))
+              "a load through a var names no cell"))))]))
+
 (test
   licm-global-header-hoist-chain-split
   (test.assert-i64-eq

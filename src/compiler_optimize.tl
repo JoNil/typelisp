@@ -26492,6 +26492,8 @@
   [name : i64]) : bool
   (not (opt-global-cell-has? facts.cells (ir.compiler-ir-symbol-id name) 1)))
 
+;; Whether nothing writes the word cell `name`, so that each load of it gives the same
+;; value. Never so for an aggregate in memory.
 (define (opt-licm-global-immutable?
   [facts : (& facts (OptLicmGlobalFacts cells))]
   [name : i64]) : bool
@@ -56387,7 +56389,7 @@
         [_ unit]))
     result))
 
-;; Whether `instr` loads a cell of this program that nothing writes.
+;; Whether `instr` loads a word cell of this program that nothing writes.
 (define (opt-immutable-cell-load?
   [cells : (& cells OptGlobalCellSummary)]
   [instr : (& ir.CompilerIrInstr)]) : bool
@@ -63115,8 +63117,11 @@
   (inline-size i64))
 
 ;; Row presence bits in `OptGlobalCellRow.flags`:
-;; 1=addr-taken 2=nonneg 4=len-eq-clean 8=immutable
+;; 1=addr-taken 2=nonneg 4=len-eq-clean 8=never-written
 ;; 16=type-index 32=len-eq 64=arg-global 128=call-memory.
+;; 1, 2 and 8 are facts about the contents of a word cell. An aggregate in memory
+;; never has 2 or 8, and has 1 only when another object can name it: what may write
+;; its words is the storage table's answer (obj-mod-ref).
 (defstruct OptGlobalCellRow
   (flags u8)
   (type-index i32)
@@ -126195,9 +126200,14 @@
                     word?
                     (not (opt_i64_i64_map.contains? (& facts.addr-taken) sym)))
                   (+= cell.word-cell 1))
+                ;; A store of one element of an aggregate names no cell, so `disq`
+                ;; does not hold the aggregate.
                 (when
                   (and
                     word?
+                    (match (& storage)
+                      [(Word) true]
+                      [_ false])
                     (match (& initial)
                       [(Runtime _) false]
                       [_ true])
