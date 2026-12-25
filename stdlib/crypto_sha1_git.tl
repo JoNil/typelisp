@@ -178,15 +178,13 @@
             (while (< index 16)
               (let
                 [raw : u32 (ptr-read (ptr-offset words index))]
-                [even : u32 (bit-and raw (cast 0x00ff00ff : u32))]
-                [odd : u32 (bit-xor raw even)]
+                [sw : u32
+                  (bit-or (shr raw (cast 16 : u64)) (shl raw (cast 16 : u64)))]
                 (ptr-write!
                   (ptr-offset w index)
                   (bit-or
-                    (shr odd (cast 24 : u64))
-                    (shl odd (cast 8 : u64))
-                    (shr even (cast 8 : u64))
-                    (shl even (cast 24 : u64)))))
+                    (shr (bit-and sw (cast 0xff00ff00 : u32)) (cast 8 : u64))
+                    (shl (bit-and sw (cast 0x00ff00ff : u32)) (cast 8 : u64)))))
               (+= index 1))
             (while (< index 80)
               (let
@@ -206,8 +204,7 @@
                   (+
                     (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
                     (bit-xor d (bit-and b (bit-xor c d)))
-                    e
-                    (cast 0x5a827999 : u32)
+                    (+ e (cast 0x5a827999 : u32))
                     (ptr-read (ptr-offset w round)))]
                 (set! e d)
                 (set! d c)
@@ -221,8 +218,7 @@
                   (+
                     (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
                     (bit-xor b c d)
-                    e
-                    (cast 0x6ed9eba1 : u32)
+                    (+ e (cast 0x6ed9eba1 : u32))
                     (ptr-read (ptr-offset w round)))]
                 (set! e d)
                 (set! d c)
@@ -236,8 +232,7 @@
                   (+
                     (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
                     (bit-or (bit-and b c) (bit-and d (bit-or b c)))
-                    e
-                    (cast 0x8f1bbcdc : u32)
+                    (+ e (cast 0x8f1bbcdc : u32))
                     (ptr-read (ptr-offset w round)))]
                 (set! e d)
                 (set! d c)
@@ -251,8 +246,7 @@
                   (+
                     (bit-or (shr a (cast 27 : u64)) (shl a (cast 5 : u64)))
                     (bit-xor b c d)
-                    e
-                    (cast 0xca62c1d6 : u32)
+                    (+ e (cast 0xca62c1d6 : u32))
                     (ptr-read (ptr-offset w round)))]
                 (set! e d)
                 (set! d c)
@@ -269,12 +263,17 @@
           (-= blocks 1))
         (wipe-schedule-pointer! w)))))
 
-;: Compress the single 64-byte block currently staged in `state.block`.
+;: Compress the staged 64-byte block in `state.block`, then volatile-wipe the copy.
 (define (compress-state-block! [state : (&mut state GitSha1State)]) : unit
-  (let
-    [block : (Array u8 64) state.block]
-    (unsafe
-      (compress! state (ptr-cast (ptr-addr-of block) : (Ptr u8)) 1))))
+  (unsafe
+    (let
+      [block : (Array u8 64) state.block]
+      [data : (MutPtr u64) (ptr-cast (ptr-addr-of block) : (MutPtr u64))]
+      [index : i64 0]
+      (compress! state (ptr-cast data : (Ptr u8)) 1)
+      (while (< index 8)
+        (volatile-store! (ptr-offset data index) (cast 0 : u64))
+        (+= index 1)))))
 
 ;: True when public bookkeeping fields describe a live streaming state.
 (define (state-valid? [state : (& state GitSha1State)]) : bool
@@ -306,37 +305,35 @@
         (match (length-add state.byte-length (cast input-length : u64))
           [(GitSha1LengthErr error) (GitSha1UpdateErr error)]
           [(GitSha1LengthOk length)
-            (let
-              [offset : i64 0]
-              (set! state.byte-length length)
-              (when
-                (> state.block-length 0)
-                (while (and (< state.block-length 64) (< offset input-length))
+            (unsafe
+              (let
+                [offset : i64 0]
+                (set! state.byte-length length)
+                (when
+                  (> state.block-length 0)
+                  (while (and (< state.block-length 64) (< offset input-length))
+                    (set!
+                      (array-ref state.block state.block-length)
+                      (ptr-read (ptr-offset input offset)))
+                    (+= state.block-length 1)
+                    (+= offset 1))
+                  (when
+                    (= state.block-length 64)
+                    (compress-state-block! state)
+                    (set! state.block-length 0)))
+                (let
+                  [blocks : i64 (/ (- input-length offset) 64)]
+                  (when
+                    (> blocks 0)
+                    (compress! state (ptr-offset input offset) blocks)
+                    (+= offset (* blocks 64))))
+                (while (< offset input-length)
                   (set!
                     (array-ref state.block state.block-length)
-                    (unsafe
-                      (ptr-read (ptr-offset input offset))))
+                    (ptr-read (ptr-offset input offset)))
                   (+= state.block-length 1)
                   (+= offset 1))
-                (when
-                  (= state.block-length 64)
-                  (compress-state-block! state)
-                  (set! state.block-length 0)))
-              (let
-                [blocks : i64 (/ (- input-length offset) 64)]
-                (when
-                  (> blocks 0)
-                  (unsafe
-                    (compress! state (ptr-offset input offset) blocks))
-                  (+= offset (* blocks 64))))
-              (while (< offset input-length)
-                (set!
-                  (array-ref state.block state.block-length)
-                  (unsafe
-                    (ptr-read (ptr-offset input offset))))
-                (set! state.block-length (+ state.block-length 1))
-                (set! offset (+ offset 1)))
-              (GitSha1UpdateOk))])])))
+                (GitSha1UpdateOk)))])])))
 
 ;: Extend `state` with every public compatibility byte in `input`.
 ;:
