@@ -119949,7 +119949,9 @@
 ;; indirect, or non-deref-only call). Imported `.tli` summaries mask to bits
 ;; 0..3, so external callees fail closed.
 (define (opt-direct-call-param-deref-only-bit [param-index : i64]) : i64
-  (shl 1 (+ 4 param-index)))
+  (if (or (< param-index 0) (>= param-index 16))
+    0
+    (shl 1 (+ 4 param-index))))
 
 (define (opt-deref-only-ptr-type? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -120078,14 +120080,11 @@
             [a : i64 (opt-fwd-arg args k)]
             (when
               (opt-mark-has? (& sc.marks) a)
+              (when (or (= k sr) (>= k 16)) (return false))
               (let
                 [bit : i64 (shl 1 (+ 4 k))]
                 (when
-                  (or
-                    (= k sr)
-                    (>= k 16)
-                    (not (opt-sv-h? sc b i a))
-                    (= (bit-and bits bit) 0))
+                  (or (not (opt-sv-h? sc b i a)) (= (bit-and bits bit) 0))
                   (return false))
                 (when (!= (bit-and cb bit) 0) (set! sc.sret-conf? true))))))
         true)]
@@ -120268,24 +120267,26 @@
                   [new-b : i64 old-b]
                   [inited? : bool false]
                   (for [pi (iterator.range 0 params.len)]
-                    (let
-                      [bit : i64 (shl 1 (+ 4 pi))]
-                      (when
-                        (and (< pi 16) (!= (bit-and new-b bit) 0))
-                        (match (ir.compiler-ir-param-seq-borrow params pi)
-                          [(Param _ _ pvar)
-                            (unless
-                              inited?
-                              (opt-deref-init! (&mut sc) (&mut uses) fn)
-                              (set! inited? true))
-                            (if (opt-deref-ok?
-                              (OptFwdCtx blocks (& uses) out mem false)
-                              (&mut sc)
-                              pvar)
-                              (when
-                                sc.sret-conf?
-                                (set! (array-ref done idx) false))
-                              (set! new-b (bit-xor new-b bit)))]))))
+                    (when
+                      (< pi 16)
+                      (let
+                        [bit : i64 (shl 1 (+ 4 pi))]
+                        (when
+                          (!= (bit-and new-b bit) 0)
+                          (match (ir.compiler-ir-param-seq-borrow params pi)
+                            [(Param _ _ pvar)
+                              (unless
+                                inited?
+                                (opt-deref-init! (&mut sc) (&mut uses) fn)
+                                (set! inited? true))
+                              (if (opt-deref-ok?
+                                (OptFwdCtx blocks (& uses) out mem false)
+                                (&mut sc)
+                                pvar)
+                                (when
+                                  sc.sret-conf?
+                                  (set! (array-ref done idx) false))
+                                (set! new-b (bit-xor new-b bit)))])))))
                   (when
                     (!= new-b old-b)
                     (opt-sym-map-insert! out nid new-b)
