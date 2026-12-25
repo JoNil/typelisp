@@ -10312,7 +10312,10 @@ binary APIs use explicit borrow/copy helpers.
 compiler/runtime surface, not a public growable-collection API. The former bare
 `(Array T)`, `make-array`, `array-push!`, and `array-data` aliases are rejected.
 Public growable collections route through `stdlib.vector`, take `&` / `&mut`
-receivers where possible, and mutate storage in place. Public fixed arrays use
+receivers where possible, and mutate storage in place. Repeated
+`__tl_array-push!` calls can copy the whole array on each push when another
+allocation intervenes; use `stdlib.vector` (`Vec`) or explicit capacity
+doubling instead. Public fixed arrays use
 the import-free `(make-array T N)`, `length` / `array-length`, `array-ref`, and
 `(set! (array-ref items index) value)` core forms. The private forms keep their
 runtime contracts:

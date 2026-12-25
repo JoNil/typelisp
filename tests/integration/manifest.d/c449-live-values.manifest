@@ -1,0 +1,9 @@
+# C449: operations between live values, float compares and compares with a
+# loaded operand, each against a reference in registers.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c449_live_values|all|0,1,2|tests/integration/c449_live_values.tl|0|0 differ\n|-|-|-
+c449_live_floats|all|0,1,2|tests/integration/c449_live_floats.tl|0|0 differ\n|-|-|-
+c449_memory_compares|all|0,1,2|tests/integration/c449_memory_compares.tl|0|0 differ\n|-|-|-
+c449_entry_params|all|0,1,2|tests/integration/c449_entry_params.tl|42|-|-|-|-
+c449_memory_params|all|0,1,2|tests/integration/c449_memory_params.tl|42|-|-|-|-

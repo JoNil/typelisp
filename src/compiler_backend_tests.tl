@@ -12,6 +12,7 @@
 (import compiler_object_layout as layout)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
+(import tests.backend_mir_text as mir_text)
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_print as mir_print)
 (import compiler_backend_calls as be_calls)
@@ -759,7 +760,7 @@
 
 (define (compiler-backend-stack-args-fixture-emit
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (backend.compiler-backend-emit-source-for-target
+  (mir_text.emit-source-for-target
     (compiler-backend-stack-args-fixture-source)
     target))
 
@@ -1072,11 +1073,11 @@
       1)))
 
 (define (compiler-backend-atomic-intrinsic-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-atomic-intrinsic-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok linux-asm)
-      (match (backend.compiler-backend-emit-source-for-target
+      (match (mir_text.emit-source-for-target
         (compiler-backend-atomic-intrinsic-source)
         (be_state.CompilerBackendTarget.Windows))
         [(Ok windows-asm)
@@ -1145,11 +1146,11 @@
     (asm-lacks? asm "    xchgq " "    xchgl ")))
 
 (define (compiler-backend-volatile-intrinsic-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-volatile-intrinsic-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok linux-asm)
-      (match (backend.compiler-backend-emit-source-for-target
+      (match (mir_text.emit-source-for-target
         (compiler-backend-volatile-intrinsic-source)
         (be_state.CompilerBackendTarget.Windows))
         [(Ok windows-asm)
@@ -1585,7 +1586,7 @@
 (define (compiler-backend-final-program-assembles?
   [program : ir.CompilerIrProgram]
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-program-for-target program target)
+  (match (mir_text.emit-program-for-target program target)
     [(Ok asm)
       (match (source_tests.assemble-for-target (& asm) target)
         [(Ok _) true]
@@ -1707,7 +1708,7 @@
     (if (invert (= (array-ref xs n) 0)) (wide n) (wide 42))))
 (define (main) : i64 (answer 0))"]
     (and
-      (match (backend.compiler-backend-emit-program-target-with-mode
+      (match (mir_text.emit-program-target-with-mode
         (irt.program "")
         (Linux)
         (Scalar)
@@ -1802,7 +1803,7 @@
             (if (= target-index 0)
               (Linux)
               (Windows))]
-          (match (backend.compiler-backend-emit-source-for-target
+          (match (mir_text.emit-source-for-target
             (string.copy (& (array-ref sources i)))
             target)
             [(Ok _) (io.panic "ill-typed direct call reached final emission")]
@@ -1905,8 +1906,7 @@
 ;; into its label -- or -1 when a jump to it does not follow a lone frame-slot
 ;; store.
 (define (compiler-backend-final-phi-edge-copy-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-object-phi-edge-copy-source))
+  (match (mir_text.emit-source (compiler-backend-object-phi-edge-copy-source))
     [(Ok text)
       (let
         [body (compiler-backend-asm-function-body text "_tl_chain")]
@@ -2253,7 +2253,7 @@
 ;; bytes on both targets.
 (define (compiler-backend-final-compare-target-bytes-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-object-compare-source)
     target)
     [(Ok text)
@@ -2378,7 +2378,7 @@
     ok))
 
 (define (compiler-backend-windows-object-unit-main-zero-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     "(define (main) : unit unit)"
     (be_state.CompilerBackendTarget.Windows))
     [(Ok text)
@@ -2514,7 +2514,7 @@
 
 (define (compiler-backend-string-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source (compiler-backend-string-source))
+    (mir_text.emit-source (compiler-backend-string-source))
     (has
       ".L_tl_str_data_l2_13861_13991:"
       "    .ascii \"hi\"\n"
@@ -2715,7 +2715,7 @@
     0))")
 
 (define (compiler-backend-windows-external-call-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-windows-external-call-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -2885,7 +2885,7 @@
 ;; register call site -- that neither buffer allocates, and that nothing is
 ;; rejected as unsupported.
 (define (compiler-backend-c-abi-sret-aggregate-windows-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-sret-aggregate-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -2923,7 +2923,7 @@
       1)))")
 
 (define (compiler-backend-c-abi-byref-aggregate-arg-windows-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-byref-aggregate-arg-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -2999,7 +2999,7 @@
             (+ (return-score made) (return-score made-via-ptr))))))))")
 
 (define (compiler-backend-c-abi-win64-enum-aggregate-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-win64-enum-aggregate-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -3049,7 +3049,7 @@
           (+ (vec2-use vec) (cast made.x : i64))))))")
 
 (define (compiler-backend-c-abi-sysv-register-aggregate-arg-linux-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-sysv-register-aggregate-arg-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
@@ -3291,7 +3291,7 @@
                    (cast floats.y : i64))))))))))")
 
 (define (compiler-backend-c-abi-sysv-two-register-return-linux-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-sysv-two-register-return-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
@@ -3419,7 +3419,7 @@
 
 (define (compiler-backend-c-abi-direct-bool-return-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (mir_text.emit-source-for-target
       (compiler-backend-c-abi-bool-return-source)
       (be_state.CompilerBackendTarget.Linux))
     (has
@@ -3445,7 +3445,7 @@
 
 (define (compiler-backend-extern-value-fnptr-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-extern-value-fnptr-source)
     target)
     [(Ok asm)
@@ -3472,7 +3472,7 @@
 
 (define (compiler-backend-mutable-global-function-value-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (lower_tests.compiler-lower-mutable-global-function-value-source)
     target)
     [(Ok asm)
@@ -3762,7 +3762,7 @@
     (fixture-strlen raw)))")
 
 (define (compiler-backend-program-argv-entry-capture-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (compiler-backend-program-argv-entry-capture-source))
     [(Ok asm)
       (and
@@ -3789,7 +3789,7 @@
 
 (define (compiler-backend-arg-runtime-abort-ok?) : bool
   (and
-    (match (backend.compiler-backend-emit-source-for-target
+    (match (mir_text.emit-source-for-target
       (compiler-backend-arg-runtime-source)
       (be_state.CompilerBackendTarget.Linux))
       [(Ok asm)
@@ -3806,7 +3806,7 @@
           (asm-has? asm ".L_tl_argv:\n")
           (asm-lacks? asm ".extern .L_tl_abort\n"))]
       [(Err _) false])
-    (match (backend.compiler-backend-emit-source-for-target
+    (match (mir_text.emit-source-for-target
       (compiler-backend-arg-runtime-source)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok asm)
@@ -4295,8 +4295,7 @@
   ;; assertions are obsolete; what remains representation-agnostic is that the
   ;; match lowers to comparison arms and neither variant is built via a runtime
   ;; constructor call (None is an immediate tag, Some is an CompilerIrInstr.Pack).
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-enum-match-source))
+  (match (mir_text.emit-source (compiler-backend-enum-match-source))
     [(Ok asm)
       (be_state.backend-and4
         (or (asm-has? asm "_tl_score") (asm-has? asm "_tl_f"))
@@ -4307,8 +4306,7 @@
 
 (define (compiler-backend-never-branch-register-group-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
-      (compiler-backend-never-branch-register-group-source))
+    (mir_text.emit-source (compiler-backend-never-branch-register-group-source))
     (has "main:\n")
     (lacks "register-group")))
 
@@ -9676,7 +9674,7 @@ entry:
           program-index
           ty))
       (asm-ok?
-        (backend.compiler-backend-emit-program-for-target
+        (mir_text.emit-program-for-target
           (ir.clone-compiler-ir-program (& program))
           target)
         (has "    call _tl_f1\n"))
@@ -10434,7 +10432,7 @@ entry:
 (define (fixture) : Pair (Pair \"object-walked\" 6.25))
 (define (main) : i64 (cast (fixture).b : i64))
 (define keep : (-> Pair) fixture)"]
-    (match (backend.compiler-backend-emit-source source)
+    (match (mir_text.emit-source source)
       [(Err _) false]
       [(Ok text)
         (and
@@ -11325,8 +11323,7 @@ entry:
 
 (define (compiler-backend-fallthrough-jump-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-linux
-      (compiler-backend-fallthrough-program))
+    (mir_text.emit-program-linux (compiler-backend-fallthrough-program))
     (has ".Lf0_done:\n")
     (lacks "    jmp .Lf0_done\n")))
 
@@ -11883,8 +11880,7 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-call-return-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
-    (compiler-backend-call-return-program))
+  (match (mir_text.emit-program-linux (compiler-backend-call-return-program))
     [(Ok asm)
       (and
         (or
@@ -13347,11 +13343,11 @@ entry:
     (compiler-backend-target-windows-runtime-ok?)))
 
 (define (compiler-backend-target-linux-matches-default? [src : String]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (string.copy (& src))
     (be_state.CompilerBackendTarget.Linux))
     [(Ok linux-asm)
-      (match (backend.compiler-backend-emit-source src)
+      (match (mir_text.emit-source src)
         [(Ok default-asm) (string.eq linux-asm default-asm)]
         [(Err _) false])]
     [(Err _) false]))
@@ -13388,7 +13384,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+          (match (mir_text.emit-program-with-state
             (be_state.compiler-backend-state-new
               (ci.intern-compat-state-capture-active))
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -14099,7 +14095,7 @@ entry:
     ok))
 
 (define (compiler-backend-target-windows-runtime-ok?) : bool
-  (match (backend.compiler-backend-emit-program-for-target
+  (match (mir_text.emit-program-for-target
     (backend.compiler-backend-runtime-helper-program)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -14172,7 +14168,7 @@ entry:
     (cast (tl_alloc (cast 0 : u64)) : i64)))")
 
 (define (compiler-backend-windows-runtime-guard-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-windows-runtime-guard-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -14229,8 +14225,7 @@ entry:
       2)))")
 
 (define (compiler-backend-syscall-source-linux-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-syscall-source))
+  (match (mir_text.emit-source (compiler-backend-syscall-source))
     [(Ok asm)
       (and
         (be_state.backend-and8
@@ -14250,7 +14245,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-syscall-source-windows-guard-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-syscall-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Err diag)
@@ -14265,15 +14260,15 @@ entry:
     (compiler-backend-syscall-source-windows-guard-ok?)))
 
 (define (compiler-backend-deterministic-ok? [src : String]) : bool
-  (match (backend.compiler-backend-emit-source (string.copy (& src)))
+  (match (mir_text.emit-source (string.copy (& src)))
     [(Ok first)
-      (match (backend.compiler-backend-emit-source src)
+      (match (mir_text.emit-source src)
         [(Ok second) (string.eq first second)]
         [(Err _) false])]
     [(Err _) false]))
 
 (define (compiler-backend-error-ok? [src : String] [want : String]) : bool
-  (match (backend.compiler-backend-emit-source src)
+  (match (mir_text.emit-source src)
     [(Err message)
       (string.eq
         (cdiag.compiler-diagnostic-message (__tl-box-place message))
@@ -15038,7 +15033,7 @@ entry:
     [final-a1 : be_state.ResultCompilerBackendBuffer
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (mir_text.emit-program-with-state
           state-a
           0
           (ir.clone-compiler-ir-program (& program-a))
@@ -15051,7 +15046,7 @@ entry:
     [final-b1 : be_state.ResultCompilerBackendBuffer
       (begin
         (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (mir_text.emit-program-with-state
           state-b
           0
           (ir.clone-compiler-ir-program (& program-b))
@@ -15064,7 +15059,7 @@ entry:
     [final-a2 : be_state.ResultCompilerBackendBuffer
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (mir_text.emit-program-with-state
           state-a
           0
           (ir.clone-compiler-ir-program (& program-a))
@@ -15077,7 +15072,7 @@ entry:
     [final-b2 : be_state.ResultCompilerBackendBuffer
       (begin
         (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (mir_text.emit-program-with-state
           state-b
           0
           (ir.clone-compiler-ir-program (& program-b))
@@ -15325,7 +15320,7 @@ entry:
     [failure-stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state failure-state)]
     [duplicate-result : be_state.ResultCompilerBackendBuffer
-      (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      (mir_text.emit-program-with-state
         failure-state
         0
         (compiler-backend-explicit-state-duplicate-function-program name-id)
@@ -15350,7 +15345,7 @@ entry:
             failure-stream)
           0))]
     [valid-result : be_state.ResultCompilerBackendBuffer
-      (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      (mir_text.emit-program-with-state
         failure-state
         0
         (compiler-backend-explicit-state-minimal-program name-id)
@@ -15413,7 +15408,7 @@ entry:
           (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
-    (match (backend.compiler-backend-emit-program-target-with-mode
+    (match (mir_text.emit-program-target-with-mode
       program
       (be_state.CompilerBackendTarget.Linux)
       (Scalar)
@@ -15774,7 +15769,7 @@ entry:
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     (be_state.compiler-backend-state-set-optimize-for-size! state true)
-    (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+    (match (mir_text.emit-program-with-pools
       state
       (ast.ast-node-pool-context-capture-active)
       program
@@ -15982,7 +15977,7 @@ entry:
     "-Os falls back to 4-byte switch tables when CopyBytes or switch+phi worst-case byte bound exceeds 16-bit headroom"))
 
 (define (compiler-backend-total-switch-object-image-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-total-switch-test-program))
     [(Ok text)
       (let
@@ -15997,7 +15992,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-spoofed-total-switch-stays-checked?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-spoofed-total-switch-test-program))
     [(Ok text)
       (and
@@ -16123,7 +16118,7 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-switch-shape-diagnostic-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-switch-bad-shape-program))
     [(Err diag)
       (string.eq
@@ -16271,7 +16266,7 @@ entry:
       (Windows))))
 
 (define (compiler-backend-switch-base-object-image-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-switch-base-test-program))
     [(Ok text)
       (and
@@ -16282,7 +16277,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-switch-object-shape-diagnostic-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-switch-bad-shape-program))
     [(Err diag)
       (string.eq
@@ -16621,7 +16616,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx2)
@@ -17403,7 +17398,7 @@ entry:
       (let
         [result : bool
           (asm-ok?
-            (backend.compiler-backend-emit-program-target-with-mode
+            (mir_text.emit-program-target-with-mode
               program
               (be_state.CompilerBackendTarget.Linux)
               backend-mode
@@ -17956,7 +17951,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -18849,7 +18844,7 @@ entry:
         (compiler-backend-test-span 61 6))]
     ;; Bounds keys remain unchanged while value keys follow coloring.
     [result : be_state.ResultCompilerBackend
-      (backend.compiler-backend-emit-program-target-with-mode
+      (mir_text.emit-program-target-with-mode
         (irt.program
           "typelisp-ir v1
 function @debug_caller() -> i64 vars 2 {
@@ -18997,7 +18992,7 @@ entry:
 
 (define (compiler-backend-avx512-select-false-home-asm-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-target-with-mode
+    (mir_text.emit-program-target-with-mode
       (compiler-backend-vector-home-program
         (reg_tests.compiler-reg-vector-select-false-home-function))
       (be_state.CompilerBackendTarget.Linux)
@@ -19523,7 +19518,7 @@ entry:
       (compiler-backend-avx512-mask-spill-assignment? assignments)]))
 
 (define (compiler-backend-avx512-mask-spill-compile-ok?) : bool
-  (match (backend.compiler-backend-emit-program-target-with-mode
+  (match (mir_text.emit-program-target-with-mode
     (compiler-backend-vector-home-program
       (compiler-backend-avx512-mask-spill-function))
     (be_state.CompilerBackendTarget.Linux)
@@ -19829,7 +19824,7 @@ entry:
             (string.int->string lanes)
             " : i64\n"))))
     (set! body (text_buf.append body "return %9\n}"))
-    (match (backend.compiler-backend-emit-program-target-with-mode
+    (match (mir_text.emit-program-target-with-mode
       (compiler-backend-vector-home-program (irt.func (text_buf.render body)))
       target
       (if (= lanes 4)
@@ -20969,7 +20964,7 @@ entry:
             spans
             (opt.compiler-optimize-default-level))
             [(Program optimized optimized-spans)
-              (match (backend.compiler-backend-emit-program-target-with-mode
+              (match (mir_text.emit-program-target-with-mode
                 optimized
                 (be_state.CompilerBackendTarget.Linux)
                 (Avx2)
@@ -21324,7 +21319,7 @@ entry:
       spans
       (opt.compiler-optimize-default-level))
       [(Program optimized optimized-spans)
-        (match (backend.compiler-backend-emit-program-target-with-mode
+        (match (mir_text.emit-program-target-with-mode
           optimized
           (be_state.CompilerBackendTarget.Linux)
           (Scalar)
@@ -27327,8 +27322,7 @@ entry:
 
 (define (compiler-backend-array-access-asm-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
-      (compiler-backend-array-access-source))
+    (mir_text.emit-source (compiler-backend-array-access-source))
     (has "call .L_tl_abort_tl_oob_abort_at")))
 
 ;; Fixed-size array set/ref emit-shape coverage. The source takes the
@@ -27408,8 +27402,7 @@ entry:
 (define (main) : i64 (make_u32 2))")
 
 (define (compiler-backend-make-array-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-make-array-source))
+  (match (mir_text.emit-source (compiler-backend-make-array-source))
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_make_u32")]
@@ -27434,7 +27427,7 @@ entry:
       (length s))))")
 
 (define (compiler-backend-region-ok?) : bool
-  (match (backend.compiler-backend-emit-source (compiler-backend-region-source))
+  (match (mir_text.emit-source (compiler-backend-region-source))
     [(Ok asm)
       (let
         [calls : bool
@@ -27509,11 +27502,9 @@ entry:
     (asm-lacks? asm "_tl_tl_process_start" "_tl_tl_process_wait")))
 
 (define (compiler-backend-process-fallback-absent-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-process-output-source))
+  (match (mir_text.emit-source (compiler-backend-process-output-source))
     [(Ok output-asm)
-      (match (backend.compiler-backend-emit-source
-        (compiler-backend-process-async-source))
+      (match (mir_text.emit-source (compiler-backend-process-async-source))
         [(Ok async-asm)
           (and
             (compiler-backend-process-output-fallback-absent-asm-ok? output-asm)
@@ -27522,11 +27513,11 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-windows-process-fallback-absent-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-process-output-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok output-asm)
-      (match (backend.compiler-backend-emit-source-for-target
+      (match (mir_text.emit-source-for-target
         (compiler-backend-process-async-source)
         (be_state.CompilerBackendTarget.Windows))
         [(Ok async-asm)
@@ -27550,8 +27541,7 @@ entry:
 ;; them as plain undefined externs, with no backend-emitted allocator or helper
 ;; definitions and no `getenv`/`strlen` shim calls.
 (define (compiler-backend-env-runtime-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-env-runtime-source))
+  (match (mir_text.emit-source (compiler-backend-env-runtime-source))
     [(Ok asm)
       (and
         (be_state.backend-and4
@@ -27568,9 +27558,10 @@ entry:
 
 (define (compiler-backend-windows-env-runtime-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (mir_text.emit-source-for-target
       (compiler-backend-env-runtime-source)
       (be_state.CompilerBackendTarget.Windows))
+    (has "_tl_start:\n")
     (lacks
       "\ntl_env_var_exists:\n"
       "\ntl_env_var_value:\n"
@@ -27622,7 +27613,7 @@ entry:
 
 (define (compiler-backend-append-file-status-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
+    (mir_text.emit-source
       "(extern (raw-append-file-status [arg0 : String] [arg1 : String]) : i64 (:symbol \"tl_append_file_status\"))
 (define (main) : i64 (raw-append-file-status \"out.txt\" \"x\"))")
     (lacks ".L_tl_append_file_status:\n")
@@ -27770,7 +27761,7 @@ entry:
 
 (define (compiler-backend-private-io-fs-runtime-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-private-io-fs-runtime-source)
     target)
     [(Ok asm)
@@ -27853,8 +27844,7 @@ entry:
             (rename-status from to)))))))")
 
 (define (compiler-backend-fs-runtime-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-fs-runtime-source))
+  (match (mir_text.emit-source (compiler-backend-fs-runtime-source))
     [(Ok asm)
       (and
         (compiler-backend-public-fs-externs? asm)
@@ -27862,7 +27852,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-windows-fs-runtime-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-fs-runtime-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -27904,7 +27894,7 @@ entry:
 
 (define (compiler-backend-fs-current-dir-extern-only-source-ok?
   [source : String]) : bool
-  (match (backend.compiler-backend-emit-source source)
+  (match (mir_text.emit-source source)
     [(Ok asm)
       (and
         (asm-has?
@@ -27930,7 +27920,7 @@ entry:
 
 (define (compiler-backend-windows-fs-current-dir-extern-only-source-ok?
   [source : String]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     source
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -27971,8 +27961,7 @@ entry:
 ;; function compiles and emits a `payload_ok` block (the in-bounds branch of the
 ;; payload comparison).
 (define (compiler-backend-literal-payload-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-literal-payload-source))
+  (match (mir_text.emit-source (compiler-backend-literal-payload-source))
     [(Ok asm)
       (and
         (or (asm-has? asm "_tl_classify") (asm-has? asm "_tl_f"))
@@ -28113,7 +28102,8 @@ entry:
         (string.contains
           (& obj)
           (final_tests.bytes-from-hex "00000080000000000000000000000000"))
-        (string.contains (& obj) (final_tests.bytes-from-hex "660f57")))]
+        ;; `xorps`: every bit as `xorpd` would, one byte shorter.
+        (string.contains (& obj) (final_tests.bytes-from-hex "0f57")))]
     [(Err _) false]))
 
 (define (compiler-backend-f32-neg-sign-mask-object-ok?) : bool
@@ -29217,8 +29207,7 @@ entry:
         true))))")
 
 (define (compiler-backend-negated-compare-branch-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-negated-compare-branch-source))
+  (match (mir_text.emit-source (compiler-backend-negated-compare-branch-source))
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_f")]
@@ -29235,8 +29224,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-not-branch-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-not-branch-source))
+  (match (mir_text.emit-source (compiler-backend-not-branch-source))
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_f")]
@@ -29959,8 +29947,7 @@ entry:
 ;; and counts its length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-scalar-div-mod-source))
+  (match (mir_text.emit-source (compiler-backend-scalar-div-mod-source))
     [(Ok asm)
       (test.assert-true
         (asm-has?
@@ -29977,7 +29964,7 @@ entry:
         (asm-lacks? asm "movdqu 4(%r10" "    .section .text\n.L_tl_abort_")
         "no ELF abort path header copy or shared .text jump remains")]
     [(Err _) (test.assert-true false "ELF abort-row source emits")])
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-scalar-div-mod-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -31290,7 +31277,7 @@ entry:
 
 (define (compiler-backend-register-f64-aggregate-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-register-f64-aggregate-source)
     target)
     [(Ok asm)
@@ -33306,8 +33293,7 @@ entry:
   (exported 41))")
 
 (define (compiler-backend-export-symbol-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-export-symbol-source))
+  (match (mir_text.emit-source (compiler-backend-export-symbol-source))
     [(Ok asm)
       (be_state.backend-and8
         (asm-has? asm ".globl tl_exported_value\n")
@@ -33331,8 +33317,7 @@ entry:
 
 (define (compiler-backend-export-symbol-fixed-fault-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
-      (compiler-backend-export-symbol-fixed-fault-source))
+    (mir_text.emit-source (compiler-backend-export-symbol-fixed-fault-source))
     (has ".globl tl_oob_abort\n" "tl_oob_abort:\n")
     (lacks ".extern tl_oob_abort\n")))
 
@@ -33344,8 +33329,7 @@ entry:
 
 (define (compiler-backend-export-symbol-abort-string-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
-      (compiler-backend-export-symbol-abort-string-source))
+    (mir_text.emit-source (compiler-backend-export-symbol-abort-string-source))
     (has ".globl tl_abort_string\n" "tl_abort_string:\n")
     (lacks ".extern tl_abort_string\n")))
 
@@ -33475,7 +33459,7 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-clean-module-symbol-collision-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-clean-module-symbol-collision-program))
     [(Err diag)
       (string.eq
@@ -33539,7 +33523,7 @@ entry:
 
 (define (compiler-backend-fast-alloc-next-load-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source (compiler-backend-box-source))
+    (mir_text.emit-source (compiler-backend-box-source))
     (has
       "    call .L_tl_alloc8\n"
       "    movq 16(%r9), %rax\n    leaq 8(%rax), %rcx\n")
@@ -33836,7 +33820,7 @@ entry:
 
 (define (compiler-backend-outlined-fast-alloc-multi-size-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-outlined-fast-alloc-multi-size-source)
     target)
     [(Ok asm)
@@ -34179,7 +34163,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-inline-struct-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (lower_tests.compiler-lower-inline-struct-source))
     [(Ok asm)
       (be_state.backend-and4
@@ -34193,8 +34177,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-inline-enum-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (lower_tests.compiler-lower-inline-enum-source))
+  (match (mir_text.emit-source (lower_tests.compiler-lower-inline-enum-source))
     [(Ok asm)
       (be_state.backend-and4
         (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
@@ -34207,7 +34190,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-inline-boxed-recursive-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (lower_tests.compiler-lower-inline-boxed-recursive-source))
     [(Ok asm)
       (be_state.backend-and4
@@ -34225,7 +34208,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-inline-hot-loop-struct-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (lower_tests.compiler-lower-inline-hot-loop-struct-source))
     [(Ok asm)
       ;; The loop's 16-byte `Pair` is now a register-resident group (built
@@ -34268,7 +34251,7 @@ entry:
 
 (define (compiler-backend-inline-aggregate-call-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-inline-aggregate-call-source)
     target)
     [(Ok asm)
@@ -35007,7 +34990,7 @@ entry:
 (define (main) : i64 (+ (first 1) (second 2)))")
 
 (define (compiler-backend-user-symbol-cache-scratch-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (compiler-backend-user-symbol-cache-scratch-source))
     [(Ok _) true]
     [(Err _) false]))
@@ -35214,7 +35197,7 @@ entry:
 
 (define (compiler-backend-profile-runtime-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-profile-runtime-source)
     target)
     [(Ok asm)
@@ -39633,7 +39616,7 @@ entry:
                   spans
                   (% mode 3))
                   [(Program optimized optimized-spans)
-                    (backend.compiler-backend-emit-program-target-with-mode
+                    (mir_text.emit-program-target-with-mode
                       optimized
                       target
                       (Scalar)
@@ -40454,7 +40437,7 @@ entry:
 (define (compiler-backend-emit-source-inline-aggregates-for-target
   [src : String]
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (backend.compiler-backend-emit-source-for-target src target))
+  (mir_text.emit-source-for-target src target))
 
 (define (compiler-backend-object-payload-owner-ok?
   [payload : String]
@@ -40495,14 +40478,13 @@ entry:
 
 (define (compiler-backend-owned-object-payloads-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     "(extern (sink [value : String]) : i64)
 (define (main) : i64 (sink \"lower-owned-object-payload\"))"
     target)
     [(Ok text)
       (let
-        [_next-job
-          (backend.compiler-backend-emit-source "(define (main) : i64 42)")]
+        [_next-job (mir_text.emit-source "(define (main) : i64 42)")]
         (match (source_tests.assemble-for-target (& text) target)
           [(Ok bytes) (string.contains (& bytes) "lower-owned-object-payload")]
           [(Err _) false]))]
@@ -40590,8 +40572,7 @@ entry:
       (asm-lacks? asm ".L_tl_fs_rename_status:\n"))))
 
 (define (compiler-backend-runtime-helper-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-runtime-helper-source))
+  (match (mir_text.emit-source (compiler-backend-runtime-helper-source))
     [(Ok asm)
       (and
         (be_state.backend-and8
@@ -40651,8 +40632,7 @@ entry:
     (view-length (& text))))")
 
 (define (compiler-backend-str-view-runtime-helper-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-str-view-helper-source))
+  (match (mir_text.emit-source (compiler-backend-str-view-helper-source))
     [(Ok asm)
       (and
         (asm-has? asm "    call tl_str_view\n")
@@ -40701,7 +40681,7 @@ entry:
 
 (define (compiler-backend-unused-str-view-extern-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-linux
+    (mir_text.emit-program-linux
       (compiler-backend-unused-str-view-extern-program))
     (has ".globl tl_str_view\n" "tl_str_view:\n")
     (lacks ".extern tl_str_view\n")))
@@ -40744,8 +40724,9 @@ entry:
 
 (define (compiler-backend-unused-foreign-link-extern-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-linux
+    (mir_text.emit-program-linux
       (compiler-backend-unused-foreign-link-extern-program))
+    (has "main:\n")
     (lacks ".extern unused_foreign_symbol\n")))
 
 (define (compiler-backend-source-referenced-foreign-link-extern-program) : ir.CompilerIrProgram
@@ -40796,13 +40777,13 @@ entry:
 
 (define (compiler-backend-source-referenced-foreign-link-extern-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-linux
+    (mir_text.emit-program-linux
       (compiler-backend-source-referenced-foreign-link-extern-program))
     (has ".extern required_foreign_symbol\n")))
 
 (define (compiler-backend-file-handle-open-close-runtime-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
+    (mir_text.emit-source
       "(extern (io.file-open-status [arg0 : String] [arg1 : i64]) : i64 (:symbol \"tl_file_open_status\"))
 (extern (io.file-close-status [arg0 : i64]) : i64 (:symbol \"tl_file_close_status\"))
 (define (main) : i64
@@ -40818,8 +40799,7 @@ entry:
 
 (define (compiler-backend-alloc-runtime-arena-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source
-      (compiler-backend-runtime-helper-source))
+    (mir_text.emit-source (compiler-backend-runtime-helper-source))
     ;; The freestanding entry stores the null arena itself, so its arena word
     ;; needs no `.tdata` initial value.
     (has
@@ -40849,8 +40829,7 @@ entry:
       ".L_tl_alloc_size_ready:\n")))
 
 (define (compiler-backend-alloc-runtime-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-runtime-helper-source))
+  (match (mir_text.emit-source (compiler-backend-runtime-helper-source))
     [(Ok asm)
       (and
         (be_state.backend-and8
@@ -40908,7 +40887,7 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-user-helper-name-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-user-helper-name-program))
     [(Ok asm)
       (and
@@ -40961,7 +40940,7 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-runtime-coexist-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-runtime-coexist-program))
     [(Ok asm)
       (and
@@ -41017,8 +40996,7 @@ entry:
 
 (define (compiler-backend-module-symbol-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-linux
-      (compiler-backend-module-symbol-program))
+    (mir_text.emit-program-linux (compiler-backend-module-symbol-program))
     (has ".globl _tl_lib_helper" "    call _tl_lib_helper")
     (lacks "_u2e" "_colon" "_slash")))
 
@@ -42439,7 +42417,7 @@ user_fn:
             (be_state.compiler-backend-state-set-shared-object-code-model!
               state
               true)
-            (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+            (mir_text.emit-program-with-pools
               state
               (ast.ast-node-pool-context-capture-active)
               program
@@ -43157,7 +43135,7 @@ entry:
       (be_state.compiler-backend-state-set-representations! state layouts))
     (let
       [diagnostic : String
-        (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+        (match (mir_text.emit-program-with-state
           state
           (ast.ast-node-pool-reader-type-segment-bases)
           program
@@ -44285,7 +44263,7 @@ entry:
 (define (entry [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tl_entry_address\") : i64 (+ a b c d e f))
 (define (main) : i64 (cast (unsafe (ptr->int (ptr-addr-of address))) : i64))"]
     (test.assert-true
-      (match (backend.compiler-backend-emit-source-for-target
+      (match (mir_text.emit-source-for-target
         (string.copy (& source))
         (Windows))
         [(Ok _) true]
@@ -44298,7 +44276,7 @@ entry:
           (final_tests.coff-defined-symbol-once? (& obj) "tl_entry_address")])
       "the C entry and its address alias resolve to one defined COFF symbol"))
   (test.assert-true
-    (match (backend.compiler-backend-emit-source-for-target
+    (match (mir_text.emit-source-for-target
       "(extern address (:symbol \"_tl_storage\") : u8)
 (define storage : i64 42)
 (define (main) : i64 (cast (unsafe (ptr->int (ptr-addr-of address))) : i64))"
@@ -44311,9 +44289,7 @@ entry:
       (str_cat.str-cat
         (compiler-backend-export-symbol-source)
         "\n(define (zero) (:export-symbol \"tl_zero\") : i64 0)")]
-    (match (backend.compiler-backend-emit-source-for-target
-      (string.copy (& source))
-      (Windows))
+    (match (mir_text.emit-source-for-target (string.copy (& source)) (Windows))
       [(Err _) (test.assert-true false "small C entries assembly")]
       [(Ok asm)
         (let
@@ -44421,7 +44397,7 @@ entry:
                 (ir.compiler-ir-function-seq-empty)))
             (ir.compiler-ir-extern-seq1 provided)
             (ir.CompilerIrReturnStorageAuthority.None))))]
-    (match (backend.compiler-backend-emit-program-target-with-mode
+    (match (mir_text.emit-program-target-with-mode
       (make-program)
       (be_state.CompilerBackendTarget.Windows)
       (Scalar)
@@ -44963,7 +44939,7 @@ entry:
 ;; their static path.
 (test
   backend-global-init-small-array-tuple-asm
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (compiler-backend-global-init-small-array-tuple-source))
     [(be_state.ResultCompilerBackend.Ok asm)
       (unless
@@ -46548,7 +46524,7 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [symbol : (& str)]
   [unused-symbol : (& str)]) : unit
-  (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+  (match (mir_text.emit-program-with-state
     state
     bases
     program
@@ -49086,7 +49062,7 @@ entry:
 
 (test
   backend-linux-exit-group-entry
-  (match (backend.compiler-backend-emit-source "(define (main) : i64 42)")
+  (match (mir_text.emit-source "(define (main) : i64 42)")
     [(Err _) (test.assert-true false "Linux main emission failed")]
     [(Ok asm)
       (test.assert-true
@@ -51091,14 +51067,14 @@ entry:
       "a wrapped export's link text names its C symbol and resolves to its body"))
   (test.assert-true
     (compiler-backend-test-native-symbol-error-contains?
-      (backend.compiler-backend-emit-program-for-target
+      (mir_text.emit-program-for-target
         (compiler-backend-test-override-archive-program)
         (be_state.CompilerBackendTarget.Linux))
       "backend: extern symbol collides with emitted symbol tl_oob_abort")
     "Linux rejects provided export colliding with hydrated TypeLisp-ABI archive extern")
   (test.assert-true
     (compiler-backend-test-native-symbol-error-contains?
-      (backend.compiler-backend-emit-program-for-target
+      (mir_text.emit-program-for-target
         (compiler-backend-test-override-archive-program)
         (be_state.CompilerBackendTarget.Windows))
       "backend: extern symbol collides with emitted symbol tl_oob_abort$typelisp")
@@ -51116,7 +51092,7 @@ entry:
           "_tl_pkg_b_exp$dup_pkg_sym$typelisp")]
       (test.assert-true
         (compiler-backend-test-native-symbol-error-contains?
-          (backend.compiler-backend-emit-program-for-target
+          (mir_text.emit-program-for-target
             (compiler-backend-test-dup-archive-program
               (string.copy (& first))
               (string.copy (& second)))
@@ -51125,7 +51101,7 @@ entry:
         "Linux rejects two archive exports of one C symbol")
       (test.assert-true
         (compiler-backend-test-native-symbol-error-contains?
-          (backend.compiler-backend-emit-program-for-target
+          (mir_text.emit-program-for-target
             (compiler-backend-test-dup-archive-program
               (string.copy (& first))
               (string.copy (& second)))
@@ -51133,56 +51109,56 @@ entry:
           "backend: duplicate extern symbol dup_pkg_sym$typelisp")
         "Windows rejects two archive exports of one C symbol")))
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-shared-non-export-archive-program)
       (be_state.CompilerBackendTarget.Linux))
       [(Ok _) true]
       [(Err _) false])
     "Linux allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-shared-non-export-archive-program)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok _) true]
       [(Err _) false])
     "Windows allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-same-archive-program)
       (be_state.CompilerBackendTarget.Linux))
       [(Ok _) true]
       [(Err _) false])
     "Linux allows repeated TypeLisp-ABI archive extern with identical name-id")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-same-archive-program)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok _) true]
       [(Err _) false])
     "Windows allows repeated TypeLisp-ABI archive extern with identical name-id")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-c-abi-extern-ok-program)
       (be_state.CompilerBackendTarget.Linux))
       [(Ok _) true]
       [(Err _) false])
     "Linux preserves C-ABI externs and data-extern C-export address takes")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-c-abi-extern-ok-program)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok _) true]
       [(Err _) false])
     "Windows preserves C-ABI externs and data-extern C-export address takes")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-c-abi-alias-ok-program)
       (be_state.CompilerBackendTarget.Linux))
       [(Ok _) true]
       [(Err _) false])
     "Linux preserves distinct C-ABI extern aliases sharing a link symbol")
   (test.assert-true
-    (match (backend.compiler-backend-emit-program-for-target
+    (match (mir_text.emit-program-for-target
       (compiler-backend-test-c-abi-alias-ok-program)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok _) true]
@@ -51475,7 +51451,7 @@ entry:
           (ir.compiler-ir-extern-seq-empty)
           (ir.CompilerIrReturnStorageAuthority.None))]
       (test.assert-true
-        (match (backend.compiler-backend-emit-program-for-target
+        (match (mir_text.emit-program-for-target
           bad-program
           (be_state.CompilerBackendTarget.Linux))
           [(Err diag)

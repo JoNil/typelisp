@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/tests/backend_mir_text.tl	stage2-native-integration-corpus,stage2-inline-typelisp-tests,stage2-backend-source-import-context	@compiler	Test support: backend tests and the source import oracle emit through it.
