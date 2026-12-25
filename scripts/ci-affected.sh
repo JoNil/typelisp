@@ -264,8 +264,7 @@ check_added_paths() {
             return (pat ~ /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+\/(\*|\*\.[A-Za-z0-9_-]+)$/)
         }
         function guarded_new_path(p) {
-            if (p ~ /^src\/[^/]+\.tl$/) return 1
-            if (p ~ /^src\/tests\/.*\.tl$/) return 1
+            if (p ~ /^src\/.*\.tl$/) return 1
             if (p ~ /^stdlib\/.*\.tl$/) return 1
             if (p ~ /^scripts\/[^/]+\.sh$/) return 1
             if (p ~ /^tools\/.*\.tl$/) return 1
@@ -276,7 +275,7 @@ check_added_paths() {
                 return p "\tstage2-inline-typelisp-tests\t@compiler\tUnit tests exercised by the inline test suite."
             if (p ~ /^src\/tests\/.*\.tl$/)
                 return p "\tstage2-native-integration-corpus,stage2-inline-typelisp-tests\t@compiler\tSmoke/integration test source owned by its verifier."
-            if (p ~ /^src\/[^/]+\.tl$/)
+            if (p ~ /^src\/.*\.tl$/)
                 return p "\tstage2-selfhost-compile-manifest\t@compiler\tReplace with the gates that verify this compiler module."
             if (p ~ /^stdlib\/.*\.tl$/)
                 return p "\tstage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier\t@stdlib\tReplace with the gates that verify this stdlib module."

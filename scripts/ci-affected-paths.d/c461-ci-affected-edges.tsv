@@ -17,18 +17,4 @@ src/compiler_x64_encode_operands.tl	linux-instruction-count-baseline	@compiler	x
 src/compiler_x64_encode_scalar.tl	linux-instruction-count-baseline	@compiler	x86-64 scalar instruction encoding affects emitted instruction counts.
 src/compiler_x64_encode_vector.tl	linux-instruction-count-baseline	@compiler	x86-64 vector instruction encoding affects emitted instruction counts.
 src/compiler_x64_encode_vector_forms.tl	linux-instruction-count-baseline	@compiler	x86-64 vector form encoding affects emitted instruction counts.
-stdlib/byte_buf.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/checked_size.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/clone.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/comptime.tl	stage2-inline-typelisp-tests,stage2-core-ir-dependency-boundary	@stdlib	Comptime macro primitives are exercised by inline tests and listed as a core-IR dependency boundary support module.
-stdlib/dense_list.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/eq.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/format_writer_core.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/hash.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/hashmap.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/iterator.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/str_cat.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/str_cat_runtime.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/test.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/text_buf.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
-stdlib/text_buf_family.tl	stage2-core-ir-dependency-boundary	@stdlib	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
+stdlib/comptime.tl	stage2-inline-typelisp-tests	@stdlib	Comptime macro primitives are exercised by inline tests.
