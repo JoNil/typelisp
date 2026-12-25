@@ -325,7 +325,7 @@
                     (string-from-bytes
                       (ptr-cast (__tl_array-data row) : (Ptr u8))
                       length)))))
-            (string_sort.sort! (&mut rows) sort.string-less?)
+            (string_sort.sort! (&mut rows))
             (set! out.len (array-ref starts first))
             (let
               [slots (strings.slots (& rows))]
@@ -1263,7 +1263,7 @@
       (tli-write-compact-body!
         (&mut ctx)
         (& (array-ref bundle.compact-bodies index).body)))
-    (string_sort.sort! (&mut ctx.pool) sort.string-less?)
+    (string_sort.sort! (&mut ctx.pool))
     ctx.pool))
 
 (define (tli-copy-digest!

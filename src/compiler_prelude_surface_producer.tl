@@ -21,9 +21,6 @@
         (+= index 1)))
     present))
 
-(define (prelude-surface-path-less? [left : String] [right : String]) : bool
-  (surface_identity.surface-identity-string-less? (& left) (& right)))
-
 (define (prelude-surface-module-set [paths : ast.AstDeclPathList]) : (__tl_dyn-array
     String)
   (let
@@ -35,7 +32,9 @@
         (unless
           (prelude-surface-path-present? (& items) path)
           (surface_svec.push-ref! (&mut items) (string.copy path)))))
-    (surface_sort.sort! (&mut items) prelude-surface-path-less?)
+    (surface_sort.sort-by!
+      (&mut items)
+      surface_identity.surface-identity-string-less?)
     (let
       [out (__tl_make-array String (surface_svec.len (& items)))]
       (for [index (iterator.range 0 (surface_svec.len (& items)))]

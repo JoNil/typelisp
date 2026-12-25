@@ -2,8 +2,10 @@
 ;#
 ;# This module follows the generated concrete collection model. `(vec T)`
 ;# emits a module that sorts the matching `(vector T)` module's `Vec` in place.
-;# Scalar element types with a built-in `<` get `sort!`; non-scalar element
-;# types get `sort!` with an explicit caller-supplied `less?` comparator.
+;# Scalars expose `(sort! (&mut v))`; `String` exposes `(sort! (&mut v))` for
+;# lexicographical byte order and `(sort-by! (&mut v) less?)` with a borrowed
+;# `(-> (& str) (& str) bool)` comparator for custom ordering; other types
+;# expose `(sort! (&mut v) less?)` with `(-> T T bool)`.
 ;#
 ;# Generated sorts use a stable bottom-up merge sort. Runs of at most 16
 ;# elements use insertion sort; larger inputs allocate one `len`-element
@@ -70,24 +72,19 @@
       less
       (< left-len right-len))))
 
-;: Owned-string wrapper for `string-less-borrowed?`.
-(define (string-less? [left : String] [right : String]) : bool
-  (stdlib.sort.string-less-borrowed? (& left) (& right)))
-
 ;: Emit a stable ascending merge-sort module for `(vector T)`.
 ;:
-;: Scalar element types expose `(sort! (&mut v))` and compare with the built-in
-;: `<`. Non-scalar element types expose `(sort! (&mut v) less?)`, where `less?`
-;: has type `(-> T T bool)` and returns true when the first value should sort
-;: before the second. Inputs of 16 elements or fewer use stable insertion sort
-;: without allocating. Larger inputs use stable bottom-up merging with O(n)
-;: active-arena scratch storage and O(n log n) worst-case comparisons.
+;: Scalars expose `(sort! (&mut v))` using `<`. `String` exposes zero-clone
+;: `(sort! (&mut v))` for lexicographical order (`string-less-borrowed?`) and
+;: `(sort-by! (&mut v) less?)` taking `(-> (& str) (& str) bool)` for custom
+;: ordering (use `sort-by!` instead of 2-arg `sort!` on `String`). Other types
+;: expose `(sort! (&mut v) less?)` taking `(-> T T bool)`. Runs <= 16 use
+;: insertion sort; larger inputs merge bottom-up in O(n log n) time.
 (defmacro (vec [T : type]) : Module
   (let
-    [type-key-name : String (type-key T)]
     [module-name : comptime.Expr
       (comptime.expr-var
-        (comptime.string-append "stdlib.vector.generated." type-key-name))]
+        (comptime.string-append "stdlib.vector.generated." (type-key T)))]
     [kind : String (type-kind T)]
     [scalar? : bool
       (match kind
@@ -102,131 +99,176 @@
         ["f64" true]
         ["f32" true]
         [_ false])]
-    [insertion-less : comptime.Expr
+    [string? : bool (string.eq kind "string")]
+    [default-order? : bool
       (if scalar?
-        `(< value (array-ref slots (- j 1)))
-        `(less?
-          (stdlib.clone.deep value)
-          (stdlib.clone.deep (array-ref slots (- j 1)))))]
-    [insertion-shift-value : comptime.Expr
-      (if scalar?
-        `(array-ref slots (- j 1))
-        `(stdlib.clone.deep (array-ref slots (- j 1))))]
-    [insertion-value : comptime.Expr
+        true
+        string?)]
+    [empty : comptime.Expr `""]
+    [take-i : comptime.Expr
       (if scalar?
         `(array-ref slots i)
-        `(stdlib.clone.deep (array-ref slots i)))]
-    [boundary-less : comptime.Expr
+        (if string?
+          (comptime.expr-replace `(array-ref slots i) empty)
+          `(stdlib.clone.deep (array-ref slots i))))]
+    [shift-prev : comptime.Expr
       (if scalar?
-        `(< (array-ref slots mid) (array-ref slots (- mid 1)))
-        `(less?
-          (stdlib.clone.deep (array-ref slots mid))
-          (stdlib.clone.deep (array-ref slots (- mid 1)))))]
-    [right-before-left : comptime.Expr
-      (if scalar?
-        `(< (array-ref slots right-index) (array-ref slots left-index))
-        `(less?
-          (stdlib.clone.deep (array-ref slots right-index))
-          (stdlib.clone.deep (array-ref slots left-index))))]
-    [left-merge-value : comptime.Expr
+        `(set! (array-ref slots j) (array-ref slots (- j 1)))
+        (if string?
+          `(let
+            [shifted : String
+              ,(comptime.expr-replace `(array-ref slots (- j 1)) empty)]
+            (set! (array-ref slots j) shifted))
+          `(set!
+            (array-ref slots j)
+            (stdlib.clone.deep (array-ref slots (- j 1))))))]
+    [take-left : comptime.Expr
       (if scalar?
         `(array-ref slots left-index)
-        `(stdlib.clone.deep (array-ref slots left-index)))]
-    [right-merge-value : comptime.Expr
+        (if string?
+          (comptime.expr-replace `(array-ref slots left-index) empty)
+          `(stdlib.clone.deep (array-ref slots left-index))))]
+    [take-right : comptime.Expr
       (if scalar?
         `(array-ref slots right-index)
-        `(stdlib.clone.deep (array-ref slots right-index)))]
-    [copy-back-value : comptime.Expr
+        (if string?
+          (comptime.expr-replace `(array-ref slots right-index) empty)
+          `(stdlib.clone.deep (array-ref slots right-index))))]
+    [take-scratch : comptime.Expr
       (if scalar?
         `(array-ref scratch out)
-        `(stdlib.clone.deep (array-ref scratch out)))]
-    [sort-body : comptime.Expr
-      `(let
-        [n : i64 (len-mut v)]
-        [slots (slots-mut v)]
-        [chunk-start : i64 0]
-        (while (< chunk-start n)
-          (let
-            [chunk-end : i64
-              (if (> 16 (- n chunk-start))
-                n
-                (+ chunk-start 16))]
-            [i : i64 (+ chunk-start 1)]
-            (while (< i chunk-end)
+        (if string?
+          (comptime.expr-replace `(array-ref scratch out) empty)
+          `(stdlib.clone.deep (array-ref scratch out))))]
+    [decls : comptime.ExprList (comptime.expr-list-empty)]
+    [pass : i64
+      (if string?
+        1
+        0)]
+    (while (>= pass 0)
+      (let
+        [cmp : comptime.Expr
+          (if (= pass 0)
+            `stdlib.sort.string-less-borrowed?
+            `less?)]
+        [insertion-less : comptime.Expr
+          (if scalar?
+            `(< value (array-ref slots (- j 1)))
+            (if string?
+              `(,cmp (& value) (& (array-ref slots (- j 1))))
+              `(less?
+                (stdlib.clone.deep value)
+                (stdlib.clone.deep (array-ref slots (- j 1))))))]
+        [boundary-less : comptime.Expr
+          (if scalar?
+            `(< (array-ref slots mid) (array-ref slots (- mid 1)))
+            (if string?
+              `(,cmp (& (array-ref slots mid)) (& (array-ref slots (- mid 1))))
+              `(less?
+                (stdlib.clone.deep (array-ref slots mid))
+                (stdlib.clone.deep (array-ref slots (- mid 1))))))]
+        [right-before-left : comptime.Expr
+          (if scalar?
+            `(< (array-ref slots right-index) (array-ref slots left-index))
+            (if string?
+              `(,cmp
+                (& (array-ref slots right-index))
+                (& (array-ref slots left-index)))
+              `(less?
+                (stdlib.clone.deep (array-ref slots right-index))
+                (stdlib.clone.deep (array-ref slots left-index)))))]
+        [sort-body : comptime.Expr
+          `(let
+            [n : i64 (len-mut v)]
+            [slots (slots-mut v)]
+            [chunk-start : i64 0]
+            (while (< chunk-start n)
               (let
-                [value : ,T ,insertion-value]
-                [j : i64 i]
-                (while (if (> j chunk-start)
-                  ,insertion-less
-                  false)
-                  (set! (array-ref slots j) ,insertion-shift-value)
-                  (set! j (- j 1)))
-                (set! (array-ref slots j) value)
-                (set! i (+ i 1))))
-            (set! chunk-start chunk-end)))
-        (if (> n 16)
-          (let
-            [scratch : (__tl_dyn-array ,T) (__tl_make-array ,T n)]
-            [width : i64 16]
-            (while (< width n)
-              (let
-                [left : i64 0]
-                (while (< left n)
-                  (let
-                    [mid : i64
-                      (if (> width (- n left))
-                        n
-                        (+ left width))]
-                    [right : i64
-                      (if (> width (- n mid))
-                        n
-                        (+ mid width))]
-                    (if (if (< mid right)
-                      ,boundary-less
-                      false)
-                      (let
-                        [left-index : i64 left]
-                        [right-index : i64 mid]
-                        [out : i64 left]
-                        (while (< out right)
-                          (let
-                            [take-left : bool
-                              (if (< left-index mid)
-                                (if (< right-index right)
-                                  (not ,right-before-left)
-                                  true)
-                                false)]
-                            (if take-left
-                              (begin
-                                (set! (array-ref scratch out) ,left-merge-value)
-                                (set! left-index (+ left-index 1)))
-                              (begin
-                                (set!
-                                  (array-ref scratch out)
-                                  ,right-merge-value)
-                                (set! right-index (+ right-index 1))))
-                            (set! out (+ out 1))))
-                        (set! out left)
-                        (while (< out right)
-                          (set! (array-ref slots out) ,copy-back-value)
-                          (set! out (+ out 1))))
-                      unit)
-                    (set! left right)))
-                (set!
-                  width
-                  (if (>= width (- n width))
+                [chunk-end : i64
+                  (if (> 16 (- n chunk-start))
                     n
-                    (* width 2))))))
-          unit))]
-    [sort-decl : comptime.Expr
-      (if scalar?
-        `(define (sort! [v : (&mut v Vec)]) : unit
-          ,sort-body)
-        `(define (sort! [v : (&mut v Vec)] [less? : (-> ,T ,T bool)]) : unit
-          ,sort-body))]
+                    (+ chunk-start 16))]
+                [i : i64 (+ chunk-start 1)]
+                (while (< i chunk-end)
+                  (let
+                    [value : ,T ,take-i]
+                    [j : i64 i]
+                    (while (if (> j chunk-start)
+                      ,insertion-less
+                      false)
+                      ,shift-prev
+                      (set! j (- j 1)))
+                    (set! (array-ref slots j) value)
+                    (set! i (+ i 1))))
+                (set! chunk-start chunk-end)))
+            (if (> n 16)
+              (let
+                [scratch : (__tl_dyn-array ,T) (__tl_make-array ,T n)]
+                [width : i64 16]
+                (while (< width n)
+                  (let
+                    [left : i64 0]
+                    (while (< left n)
+                      (let
+                        [mid : i64
+                          (if (> width (- n left))
+                            n
+                            (+ left width))]
+                        [right : i64
+                          (if (> width (- n mid))
+                            n
+                            (+ mid width))]
+                        (if (if (< mid right)
+                          ,boundary-less
+                          false)
+                          (let
+                            [left-index : i64 left]
+                            [right-index : i64 mid]
+                            [out : i64 left]
+                            (while (< out right)
+                              (let
+                                [take-left : bool
+                                  (if (< left-index mid)
+                                    (if (< right-index right)
+                                      (not ,right-before-left)
+                                      true)
+                                    false)]
+                                (if take-left
+                                  (begin
+                                    (set! (array-ref scratch out) ,take-left)
+                                    (set! left-index (+ left-index 1)))
+                                  (begin
+                                    (set! (array-ref scratch out) ,take-right)
+                                    (set! right-index (+ right-index 1))))
+                                (set! out (+ out 1))))
+                            (set! out left)
+                            (while (< out right)
+                              (set! (array-ref slots out) ,take-scratch)
+                              (set! out (+ out 1))))
+                          unit)
+                        (set! left right)))
+                    (set!
+                      width
+                      (if (>= width (- n width))
+                        n
+                        (* width 2))))))
+              unit))]
+        [decl : comptime.Expr
+          (if (= pass 1)
+            `(define (sort-by!
+              [v : (&mut v Vec)]
+              [less? : (-> (& str) (& str) bool)]) : unit
+              ,sort-body)
+            (if default-order?
+              `(define (sort! [v : (&mut v Vec)]) : unit
+                ,sort-body)
+              `(define (sort! [v : (&mut v Vec)] [less? : (-> ,T ,T bool)]) : unit
+                ,sort-body)))]
+        (set! decls (comptime.expr-list-cons decl decls))
+        (set! pass (- pass 1))))
     `(begin
       (module ,module-name)
-      ,sort-decl)))
+      ,@decls)))
 
 ;; Inline test coverage.
 (cfg
@@ -239,6 +281,7 @@
 
 (cfg test (stdlib.eq.gen SortTestItem))
 
+(cfg test (import stdlib.str_cat))
 (cfg test (import stdlib.test))
 (cfg test (import (stdlib.vector.vector i64) as i64v))
 (cfg test (import (stdlib.sort.vec i64) as i64sort))
@@ -250,10 +293,10 @@
 
 (cfg
   test
-  (define (sort-test-first-char-less? [left : String] [right : String]) : bool
-    (<
-      (stdlib.sort.char-code-at (& left) 0)
-      (stdlib.sort.char-code-at (& right) 0))))
+  (define (sort-test-first-char-less?
+    [left : (& left str)]
+    [right : (& right str)]) : bool
+    (< (stdlib.sort.char-code-at left 0) (stdlib.sort.char-code-at right 0))))
 
 (cfg
   test
@@ -262,9 +305,48 @@
 
 (cfg
   test
-  (define (sort-test-counting-string-less? [left : String] [right : String]) : bool
+  (define (sort-test-counting-string-less?
+    [left : (& left str)]
+    [right : (& right str)]) : bool
     (set! sort-test-comparison-count (+ sort-test-comparison-count 1))
-    (stdlib.sort.string-less? left right)))
+    (stdlib.sort.string-less-borrowed? left right)))
+
+(cfg
+  test
+  (define (sort-test-always-true-less?
+    [_left : (& _left str)]
+    [_right : (& _right str)]) : bool
+    true))
+
+(cfg
+  test
+  (define (sort-test-contradictory-less?
+    [left : (& left str)]
+    [right : (& right str)]) : bool
+    (not (stdlib.sort.string-less-borrowed? right left))))
+
+(cfg
+  test
+  (define (sort-test-reference-string-sort!
+    [v : (&mut v strv.Vec)]
+    [less? : (-> (& str) (& str) bool)]) : unit
+    (let
+      [n : i64 (strv.len-mut v)]
+      [slots (strv.slots-mut v)]
+      [i : i64 1]
+      (while (< i n)
+        (let
+          [value : String (replace! (array-ref slots i) "")]
+          [j : i64 i]
+          (while (if (> j 0)
+            (less? (& value) (& (array-ref slots (- j 1))))
+            false)
+            (let
+              [shifted : String (replace! (array-ref slots (- j 1)) "")]
+              (set! (array-ref slots j) shifted))
+            (set! j (- j 1)))
+          (set! (array-ref slots j) value)
+          (set! i (+ i 1)))))))
 
 (cfg
   test
@@ -433,41 +515,47 @@
 (cfg
   test
   (define (sort-test-assert-string-less-cases) : unit
-    (test.assert-true (string-less? "" "a") "empty string sorts first")
-    (test.assert-true (string-less? "a" "aa") "prefix sorts first")
-    (test.assert-true (string-less? "alpha" "beta") "alpha before beta")
-    (test.assert-false (string-less? "beta" "alpha") "beta after alpha")
-    (test.assert-false (string-less? "same" "same") "equal is not less")))
+    (test.assert-true (string-less-borrowed? "" "a") "empty string sorts first")
+    (test.assert-true (string-less-borrowed? "a" "aa") "prefix sorts first")
+    (test.assert-true
+      (string-less-borrowed? "alpha" "beta")
+      "alpha before beta")
+    (test.assert-false
+      (string-less-borrowed? "beta" "alpha")
+      "beta after alpha")
+    (test.assert-false
+      (string-less-borrowed? "same" "same")
+      "equal is not less")))
 
 (cfg
   test
   (define (sort-test-assert-string-sort-cases) : unit
     (let
       [empty : strv.Vec (strv.new)]
-      (strsort.sort! (&mut empty) string-less?)
+      (strsort.sort! (&mut empty))
       (test.assert-i64-eq (strv.len (& empty)) 0 "empty string sort len"))
     (let
       [single : strv.Vec (sort-test-make-string-vec1 "solo")]
-      (strsort.sort! (&mut single) string-less?)
+      (strsort.sort! (&mut single))
       (sort-test-assert-string-vec1 single "solo"))
     (let
       [sorted : strv.Vec
         (sort-test-make-string-vec4 "alpha" "bravo" "charlie" "delta")]
-      (strsort.sort! (&mut sorted) string-less?)
+      (strsort.sort! (&mut sorted))
       (sort-test-assert-string-vec4 sorted "alpha" "bravo" "charlie" "delta"))
     (let
       [mixed : strv.Vec
         (sort-test-make-string-vec4 "delta" "alpha" "charlie" "bravo")]
-      (strsort.sort! (&mut mixed) string-less?)
+      (strsort.sort! (&mut mixed))
       (sort-test-assert-string-vec4 mixed "alpha" "bravo" "charlie" "delta"))
     (let
       [prefixes : strv.Vec (sort-test-make-string-vec4 "b" "aa" "a" "")]
-      (strsort.sort! (&mut prefixes) string-less?)
+      (strsort.sort! (&mut prefixes))
       (sort-test-assert-string-vec4 prefixes "" "a" "aa" "b"))
     (let
       [dupes : strv.Vec
         (sort-test-make-string-vec4 "beta" "alpha" "beta" "alpha")]
-      (strsort.sort! (&mut dupes) string-less?)
+      (strsort.sort! (&mut dupes))
       (sort-test-assert-string-vec4 dupes "alpha" "alpha" "beta" "beta"))))
 
 (cfg
@@ -479,7 +567,7 @@
       (strv.push-ref! (&mut items) "a1")
       (strv.push-ref! (&mut items) "b2")
       (strv.push-ref! (&mut items) "a3")
-      (strsort.sort! (&mut items) sort-test-first-char-less?)
+      (strsort.sort-by! (&mut items) sort-test-first-char-less?)
       (sort-test-assert-string-vec4 items "a1" "a3" "b0" "b2"))))
 
 (cfg
@@ -519,7 +607,7 @@
       (strv.push-ref! (&mut items) "a29")
       (strv.push-ref! (&mut items) "b30")
       (strv.push-ref! (&mut items) "a31")
-      (strsort.sort! (&mut items) sort-test-first-char-less?)
+      (strsort.sort-by! (&mut items) sort-test-first-char-less?)
       (test.assert-i64-eq (strv.len (& items)) 32 "merge stability len")
       (test.assert-owned-string-eq
         (strv.get (& items) 0 "missing")
@@ -568,7 +656,7 @@
             "a"))
         (set! i (+ i 1)))
       (set! sort-test-comparison-count 0)
-      (strsort.sort! (&mut items) sort-test-counting-string-less?)
+      (strsort.sort-by! (&mut items) sort-test-counting-string-less?)
       (test.assert-true
         (< sort-test-comparison-count 8192)
         "large sort comparison count stays subquadratic")
@@ -580,6 +668,251 @@
         (strv.get (& items) 511 "missing")
         "b"
         "large comparator sort last"))))
+
+(cfg
+  test
+  (define (sort-test-make-string-pattern [n : i64]) : strv.Vec
+    (let
+      [items : strv.Vec (strv.new)]
+      [i : i64 0]
+      (while (< i n)
+        (let
+          [tag : i64 (% (+ (* i 7) 3) 5)]
+          [prefix : String
+            (match tag
+              [0 "d"]
+              [1 "a"]
+              [2 "c"]
+              [3 "b"]
+              [_ "a"])]
+          [item : String
+            (if (= (% i 3) 0)
+              prefix
+              (str_cat.str-cat prefix (string.int->string i)))]
+          (strv.push-ref! (&mut items) item))
+        (set! i (+ i 1)))
+      items)))
+
+(cfg
+  test
+  (define (sort-test-assert-string-matches-reference [n : i64]) : unit
+    (let
+      [actual : strv.Vec (sort-test-make-string-pattern n)]
+      [expected : strv.Vec (sort-test-make-string-pattern n)]
+      [actual-by : strv.Vec (sort-test-make-string-pattern n)]
+      [expected-by : strv.Vec (sort-test-make-string-pattern n)]
+      [i : i64 0]
+      (strsort.sort! (&mut actual))
+      (sort-test-reference-string-sort! (&mut expected) string-less-borrowed?)
+      (strsort.sort-by! (&mut actual-by) sort-test-first-char-less?)
+      (sort-test-reference-string-sort!
+        (&mut expected-by)
+        sort-test-first-char-less?)
+      (test.assert-i64-eq (strv.len (& actual)) n "ref sort len")
+      (test.assert-i64-eq (strv.len (& actual-by)) n "ref sort-by len")
+      (while (< i n)
+        (test.assert-owned-string-eq
+          (strv.get (& actual) i "missing")
+          (strv.get (& expected) i "missing")
+          "sort! matches reference")
+        (test.assert-owned-string-eq
+          (strv.get (& actual-by) i "missing")
+          (strv.get (& expected-by) i "missing")
+          "sort-by! matches stable reference")
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-assert-string-reference-lengths) : unit
+    (sort-test-assert-string-matches-reference 0)
+    (sort-test-assert-string-matches-reference 1)
+    (sort-test-assert-string-matches-reference 2)
+    (sort-test-assert-string-matches-reference 3)
+    (sort-test-assert-string-matches-reference 15)
+    (sort-test-assert-string-matches-reference 16)
+    (sort-test-assert-string-matches-reference 17)
+    (sort-test-assert-string-matches-reference 31)
+    (sort-test-assert-string-matches-reference 33)
+    (sort-test-assert-string-matches-reference 65)))
+
+(cfg
+  test
+  (define (sort-test-assert-pathological-comparators) : unit
+    (let
+      [always-true : strv.Vec (sort-test-make-string-pattern 35)]
+      [contradictory : strv.Vec (sort-test-make-string-pattern 35)]
+      [baseline : strv.Vec (sort-test-make-string-pattern 35)]
+      [i : i64 0]
+      (strsort.sort-by! (&mut always-true) sort-test-always-true-less?)
+      (strsort.sort-by! (&mut contradictory) sort-test-contradictory-less?)
+      (test.assert-i64-eq (strv.len (& always-true)) 35 "always-true len")
+      (test.assert-i64-eq (strv.len (& contradictory)) 35 "contradictory len")
+      (strsort.sort! (&mut baseline))
+      (strsort.sort! (&mut always-true))
+      (strsort.sort! (&mut contradictory))
+      (while (< i 35)
+        (let
+          [b : String (strv.get (& baseline) i "missing")]
+          (test.assert-owned-string-eq
+            (strv.get (& always-true) i "missing")
+            (string.copy (& b))
+            "always-true exact multiset")
+          (test.assert-owned-string-eq
+            (strv.get (& contradictory) i "missing")
+            b
+            "contradictory exact multiset"))
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-reentrant-less?
+    [left : (& left str)]
+    [right : (& right str)]) : bool
+    (let
+      [inner : strv.Vec (sort-test-make-string-pattern 18)]
+      [inner-by : strv.Vec (sort-test-make-string-vec4 "b0" "a1" "b2" "a3")]
+      (strsort.sort! (&mut inner))
+      (strsort.sort-by! (&mut inner-by) sort-test-first-char-less?)
+      (test.assert-i64-eq (strv.len (& inner)) 18 "reentrant inner len")
+      (test.assert-owned-string-eq
+        (strv.get (& inner-by) 0 "missing")
+        "a1"
+        "reentrant inner-by 0")
+      (stdlib.sort.string-less-borrowed? left right))))
+
+(cfg
+  test
+  (define (sort-test-assert-reentrant-comparator) : unit
+    (let
+      [actual : strv.Vec (sort-test-make-string-pattern 25)]
+      [expected : strv.Vec (sort-test-make-string-pattern 25)]
+      [i : i64 0]
+      (strsort.sort-by! (&mut actual) sort-test-reentrant-less?)
+      (sort-test-reference-string-sort! (&mut expected) string-less-borrowed?)
+      (test.assert-i64-eq (strv.len (& actual)) 25 "reentrant outer len")
+      (while (< i 25)
+        (test.assert-owned-string-eq
+          (strv.get (& actual) i "missing")
+          (strv.get (& expected) i "missing")
+          "reentrant comparator matches reference")
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-sort-by-first-char! [v : (&mut v strv.Vec)]) : unit
+    (strsort.sort-by! v sort-test-first-char-less?)))
+
+(cfg
+  test
+  (define (sort-test-assert-string-sort-arenas) : unit
+    (let
+      [expected : strv.Vec (sort-test-make-string-pattern 35)]
+      [expected-by : strv.Vec (sort-test-make-string-pattern 35)]
+      [scratch-sorted : strv.Vec
+        (with-scratch
+          (let
+            [v : strv.Vec (sort-test-make-string-pattern 35)]
+            (strsort.sort! (&mut v))
+            v))]
+      [scratch-sorted-by : strv.Vec
+        (with-scratch
+          (let
+            [v : strv.Vec (sort-test-make-string-pattern 35)]
+            (sort-test-sort-by-first-char! (&mut v))
+            v))]
+      [i : i64 0]
+      (sort-test-reference-string-sort! (&mut expected) string-less-borrowed?)
+      (sort-test-reference-string-sort!
+        (&mut expected-by)
+        sort-test-first-char-less?)
+      (while (< i 35)
+        (test.assert-owned-string-eq
+          (strv.get (& scratch-sorted) i "missing")
+          (strv.get (& expected) i "missing")
+          "with-scratch sort! matches reference")
+        (test.assert-owned-string-eq
+          (strv.get (& scratch-sorted-by) i "missing")
+          (strv.get (& expected-by) i "missing")
+          "with-scratch sort-by! matches reference")
+        (set! i (+ i 1)))
+      (let
+        [arena-matches : i64
+          (with-arena
+            scratch
+            (let
+              [a : strv.Vec (sort-test-make-string-pattern 35)]
+              [b : strv.Vec (sort-test-make-string-pattern 35)]
+              [matched : i64 0]
+              [k : i64 0]
+              (strsort.sort! (&mut a))
+              (sort-test-sort-by-first-char! (&mut b))
+              (while (< k 35)
+                (when
+                  (string.eq
+                    (& (strv.get (& a) k "x"))
+                    (& (strv.get (& expected) k "y")))
+                  (set! matched (+ matched 1)))
+                (when
+                  (string.eq
+                    (& (strv.get (& b) k "x"))
+                    (& (strv.get (& expected-by) k "y")))
+                  (set! matched (+ matched 1)))
+                (set! k (+ k 1)))
+              matched))]
+        (test.assert-i64-eq arena-matches 70 "with-arena sort! and sort-by!")))))
+
+(cfg
+  test
+  (define (sort-test-assert-string-with-capacity [cap : i64] [n : i64]) : unit
+    (let
+      [src : strv.Vec (sort-test-make-string-pattern n)]
+      [actual : strv.Vec (strv.with-capacity cap)]
+      [actual-by : strv.Vec (strv.with-capacity cap)]
+      [expected : strv.Vec (sort-test-make-string-pattern n)]
+      [expected-by : strv.Vec (sort-test-make-string-pattern n)]
+      [i : i64 0]
+      (while (< i n)
+        (strv.push-ref! (&mut actual) (strv.get (& src) i ""))
+        (strv.push-ref! (&mut actual-by) (strv.get (& src) i ""))
+        (set! i (+ i 1)))
+      (test.assert-true (>= (strv.capacity (& actual)) cap) "pre-sort cap")
+      (strsort.sort! (&mut actual))
+      (strsort.sort-by! (&mut actual-by) sort-test-first-char-less?)
+      (sort-test-reference-string-sort! (&mut expected) string-less-borrowed?)
+      (sort-test-reference-string-sort!
+        (&mut expected-by)
+        sort-test-first-char-less?)
+      (test.assert-i64-eq (strv.len (& actual)) n "cap sort! len")
+      (test.assert-i64-eq (strv.len (& actual-by)) n "cap sort-by! len")
+      (test.assert-true (>= (strv.capacity (& actual)) cap) "post-sort cap")
+      (test.assert-true
+        (>= (strv.capacity (& actual-by)) cap)
+        "post-sort-by cap")
+      (set! i 0)
+      (while (< i n)
+        (test.assert-owned-string-eq
+          (strv.get (& actual) i "missing")
+          (strv.get (& expected) i "missing")
+          "cap sort! prefix")
+        (test.assert-owned-string-eq
+          (strv.get (& actual-by) i "missing")
+          (strv.get (& expected-by) i "missing")
+          "cap sort-by! prefix")
+        (set! i (+ i 1)))
+      (strv.push-ref! (&mut actual) "zzz")
+      (test.assert-i64-eq (strv.len (& actual)) (+ n 1) "trailing slot push")
+      (test.assert-owned-string-eq
+        (strv.get (& actual) n "missing")
+        "zzz"
+        "trailing slot value"))))
+
+(cfg
+  test
+  (define (sort-test-assert-capacity-larger-than-len) : unit
+    (sort-test-assert-string-with-capacity 64 0)
+    (sort-test-assert-string-with-capacity 64 5)
+    (sort-test-assert-string-with-capacity 64 17)
+    (sort-test-assert-string-with-capacity 64 33)))
 
 (cfg
   test
@@ -616,4 +949,9 @@
     (sort-test-assert-string-sort-stable)
     (sort-test-assert-merge-sort-stable)
     (sort-test-assert-comparison-growth)
+    (sort-test-assert-string-reference-lengths)
+    (sort-test-assert-pathological-comparators)
+    (sort-test-assert-reentrant-comparator)
+    (sort-test-assert-string-sort-arenas)
+    (sort-test-assert-capacity-larger-than-len)
     (sort-test-assert-aggregate-merge-stable)))
