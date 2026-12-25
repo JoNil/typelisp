@@ -2,9 +2,9 @@
 ;#
 ;# `(soa.soa T)` takes a nominal Copy struct whose fields are all scalars and
 ;# emits a module whose `Soa` stores all columns in one contiguous `u64` backing
-;# buffer. Small tables (`<= 4096` raw bytes) and single-field records pack
-;# columns tightly at 8-byte offsets; larger multi-column tables 64-byte-align
-;# the base and stagger column offsets across distinct L1D cache sets.
+;# buffer. Small tables (`<= 4096` raw bytes) and narrow records (`< 8` fields)
+;# pack columns tightly at 8-byte offsets; larger wide tables (`>= 8` fields)
+;# 64-byte-align the base and stagger columns across distinct L1D cache sets.
 ;#
 ;# Each field `f` gets `f-view` and `f-view-mut`, returning borrowed `Slice`
 ;# views over the live prefix of that field. Views borrow the `Soa` owner, so
@@ -269,10 +269,67 @@
           (set! first-col soa-col)
           (set! index (- index 1))))
       (let
-        [multi-col-expr : Expr
-          (if (> count 1)
-            `true
-            `false)]
+        [wide? : bool (>= count 8)]
+        [used-sets-field : comptime.ExprList
+          (if wide?
+            (comptime.expr-list-cons
+              `(used-sets u64)
+              (comptime.expr-list-empty))
+            (comptime.expr-list-empty))]
+        [layout-state-init : Expr
+          (if wide?
+            `(LayoutState 0 (cast 0 : u64))
+            `(LayoutState 0))]
+        [stagger-defs : comptime.ExprList
+          (if wide?
+            (comptime.expr-list-cons
+              `(define (round-up-64 [n : i64]) : i64
+                (cast
+                  (bit-and
+                    (cast (checked_size.add n 63) : u64)
+                    (bit-not (cast 63 : u64)))
+                  : i64))
+              (comptime.expr-list-cons
+                `(define (place-staggered!
+                  [st : (&mut st LayoutState)]
+                  [col-bytes : i64]) : i64
+                  (let
+                    [off : i64 (round-up-64 st.off)]
+                    [used : u64 st.used-sets]
+                    [all-sets : u64 (bit-not (cast 0 : u64))]
+                    (when (= used all-sets) (set! used (cast 0 : u64)))
+                    (let
+                      [set-idx : u64
+                        (bit-and (shr (cast off : u64) 6) (cast 63 : u64))]
+                      (while (!=
+                        (bit-and used (shl (cast 1 : u64) set-idx))
+                        (cast 0 : u64))
+                        (set! off (checked_size.add off 64))
+                        (set!
+                          set-idx
+                          (bit-and (+ set-idx (cast 1 : u64)) (cast 63 : u64))))
+                      (set!
+                        st.used-sets
+                        (bit-or used (shl (cast 1 : u64) set-idx)))
+                      (set! st.off (checked_size.add off col-bytes))
+                      off)))
+                (comptime.expr-list-empty)))
+            (comptime.expr-list-empty))]
+        [stagger-init : Expr
+          (if wide?
+            `(> (checked-bytes cap (record-bytes)) 4096)
+            `(let
+              [_raw : i64 (checked-bytes cap (record-bytes))]
+              false))]
+        [place-body : Expr
+          (if wide?
+            `(if stagger?
+              (begin
+                ,@stagger-places)
+              (begin
+                ,@tight-places))
+            `(begin
+              ,@tight-places))]
         ;; Every field is a scalar, so zeroed storage is a valid record and
         ;; no constructor lookup is needed in the generated module.
         [record-expr : Expr
@@ -300,7 +357,7 @@
           (defstruct LayoutState
             (:opaque)
             (off i64)
-            (used-sets u64))
+            ,@used-sets-field)
           ;; Bytes one record occupies across every field column.
           (define (record-bytes) : i64
             ,record-bytes)
@@ -316,38 +373,12 @@
                 (cast (checked_size.add n 7) : u64)
                 (bit-not (cast 7 : u64)))
               : i64))
-          (define (round-up-64 [n : i64]) : i64
-            (cast
-              (bit-and
-                (cast (checked_size.add n 63) : u64)
-                (bit-not (cast 63 : u64)))
-              : i64))
           (define (place-tight! [st : (&mut st LayoutState)] [col-bytes : i64]) : i64
             (let
               [off : i64 (round-up-8 st.off)]
               (set! st.off (checked_size.add off col-bytes))
               off))
-          (define (place-staggered!
-            [st : (&mut st LayoutState)]
-            [col-bytes : i64]) : i64
-            (let
-              [off : i64 (round-up-64 st.off)]
-              [used : u64 st.used-sets]
-              [all-sets : u64 (bit-not (cast 0 : u64))]
-              (when (= used all-sets) (set! used (cast 0 : u64)))
-              (let
-                [set-idx : u64
-                  (bit-and (shr (cast off : u64) 6) (cast 63 : u64))]
-                (while (!=
-                  (bit-and used (shl (cast 1 : u64) set-idx))
-                  (cast 0 : u64))
-                  (set! off (checked_size.add off 64))
-                  (set!
-                    set-idx
-                    (bit-and (+ set-idx (cast 1 : u64)) (cast 63 : u64))))
-                (set! st.used-sets (bit-or used (shl (cast 1 : u64) set-idx)))
-                (set! st.off (checked_size.add off col-bytes))
-                off)))
+          ,@stagger-defs
           ;; The only unsafe helper in the generated module: forms each column
           ;; descriptor `(data = base + off_k, len = cap)` inside `backing` and
           ;; keeps `backing` owned directly on the returned `Soa`.
@@ -368,22 +399,14 @@
                 (Soa backing ,@col-descriptors 0))))
           (define (with-capacity [cap : i64]) : Soa
             (let
-              [total-raw : i64 (checked-bytes cap (record-bytes))]
+              [stagger? : bool ,stagger-init]
               (if (= cap 0)
                 (Soa (__tl_make-array) ,@empty-cols 0)
                 (let
-                  [stagger? : bool
-                    (if (> total-raw 4096)
-                      ,multi-col-expr
-                      false)]
-                  [st : LayoutState (LayoutState 0 (cast 0 : u64))]
+                  [st : LayoutState ,layout-state-init]
                   [offsets : LayoutOffsets
                     (array-ref (make-array LayoutOffsets 1) 0)]
-                  (if stagger?
-                    (begin
-                      ,@stagger-places)
-                    (begin
-                      ,@tight-places))
+                  ,place-body
                   (let
                     [backing-bytes : i64
                       (if stagger?
@@ -404,13 +427,17 @@
             (array-length ,first-col))
           (define (check-index [s : (& s Soa)] [index : i64]) : unit
             (when
-              (>= (cast index : u64) (cast s.len : u64))
+              (or (< index 0) (>= index s.len) (>= index (capacity s)))
               (stdlib.soa.tl_oob_abort)))
           ;; Grow safely into a fresh staggered allocation, doubling `0 -> 4`
           ;; and `cap -> cap * 2` (or `min-cap` when a bulk reserve needs more).
           (define (grow-to! [s : (&mut s Soa)] [min-cap : i64]) : unit
             (let
               [old-cap : i64 (array-length ,first-col)]
+              [live : i64 s.len]
+              (when
+                (> (cast live : u64) (cast old-cap : u64))
+                (stdlib.soa.tl_oob_abort))
               (when
                 (< old-cap min-cap)
                 (let
@@ -422,7 +449,6 @@
                     (if (< doubled min-cap)
                       min-cap
                       doubled)]
-                  [live : i64 s.len]
                   [next : Soa (with-capacity new-cap)]
                   [i : i64 0]
                   ,@copy-cols

@@ -1,8 +1,9 @@
 ;; Staggered single-backing SoA storage tests (#12940 Part 2):
-;; logical capacity, L1D set staggering across 16 columns (including growth
-;; from `new`), alignment for all 12 scalar types at small and large sizes,
-;; single-column and reserved-field-name structs, zero-init, arena reclamation,
-;; and differential parity against a plain AoS array.
+;; logical capacity, tight packing for narrow tables (`< 8` columns), L1D set
+;; staggering across 8- and 16-column wide tables (including growth from `new`),
+;; alignment for all 12 scalar types at small and large sizes, single-column
+;; and reserved-field-name structs, zero-init, arena reclamation, and
+;; differential parity against a plain AoS array.
 (import stdlib.arena)
 (import stdlib.profile)
 (import stdlib.soa)
@@ -12,6 +13,16 @@
   (b f32)
   (c f32)
   (d f32))
+
+(defstruct Vec8
+  (f0 f32)
+  (f1 f32)
+  (f2 f32)
+  (f3 f32)
+  (f4 f32)
+  (f5 f32)
+  (f6 f32)
+  (f7 f32))
 
 (defstruct Vec16
   (f0 f32)
@@ -55,10 +66,24 @@
   (col-0 u16))
 
 (import (soa.soa Vec4) as vec4_soa)
+(import (soa.soa Vec8) as vec8_soa)
 (import (soa.soa Vec16) as vec16_soa)
 (import (soa.soa AllScalars) as all_soa)
 (import (soa.soa Solo) as solo_soa)
 (import (soa.soa ClashNames) as clash_soa)
+
+(define (make-vec8 [i : i64]) : Vec8
+  (let
+    [b : f32 (cast i : f32)]
+    (Vec8
+      b
+      (+ b 1.0)
+      (+ b 2.0)
+      (+ b 3.0)
+      (+ b 4.0)
+      (+ b 5.0)
+      (+ b 6.0)
+      (+ b 7.0))))
 
 (define (make-vec16 [i : i64]) : Vec16
   (let
@@ -114,6 +139,143 @@
 (define (slice-f32-addr [s : (& s (Slice f32))]) : u64
   (unsafe
     (ptr-read (ptr-cast (ptr-addr-of s) : (Ptr u64)))))
+
+;; Verify all 8 column bases are 64-byte aligned and land on 8 distinct
+;; `addr mod 4096` L1D sets.
+(define (check-vec8-stagger [s : (& s vec8_soa.Soa)]) : bool
+  (let
+    [v : (vec8_soa.Views s) (vec8_soa.views s)]
+    [addrs : (Array u64 8)
+      (array
+        (slice-f32-addr v.f0)
+        (slice-f32-addr v.f1)
+        (slice-f32-addr v.f2)
+        (slice-f32-addr v.f3)
+        (slice-f32-addr v.f4)
+        (slice-f32-addr v.f5)
+        (slice-f32-addr v.f6)
+        (slice-f32-addr v.f7))]
+    [ok : bool true]
+    [i : i64 0]
+    (while (< i 8)
+      (let
+        [a : u64 (array-ref addrs i)]
+        [mod-a : u64 (bit-and a (cast 4095 : u64))]
+        [j : i64 (+ i 1)]
+        (when (!= (bit-and a (cast 63 : u64)) (cast 0 : u64)) (set! ok false))
+        (while (< j 8)
+          (let
+            [mod-b : u64 (bit-and (array-ref addrs j) (cast 4095 : u64))]
+            (when (= mod-a mod-b) (set! ok false)))
+          (set! j (+ j 1))))
+      (set! i (+ i 1)))
+    ok))
+
+;; Verify narrow tables (`< 8` columns) pack tightly at 8-byte offsets without
+;; stagger padding even above the 4096B raw threshold.
+(define (test-narrow-tight) : bool
+  (let
+    [k1 : vec4_soa.Soa (vec4_soa.with-capacity 1024)]
+    [k64 : vec4_soa.Soa (vec4_soa.with-capacity 65536)]
+    [grown : vec4_soa.Soa (vec4_soa.new)]
+    [ok : bool true]
+    (vec4_soa.push! k1 (Vec4 1.0 2.0 3.0 4.0))
+    (vec4_soa.push! k64 (Vec4 5.0 6.0 7.0 8.0))
+    (let
+      [i : i64 0]
+      (while (< i 513)
+        (vec4_soa.push! grown (Vec4 (cast i : f32) 1.0 2.0 3.0))
+        (set! i (+ i 1))))
+    (let
+      [v1 : (vec4_soa.Views k1) (vec4_soa.views (& k1))]
+      [a1 : u64 (slice-f32-addr v1.a)]
+      [b1 : u64 (slice-f32-addr v1.b)]
+      [c1 : u64 (slice-f32-addr v1.c)]
+      [d1 : u64 (slice-f32-addr v1.d)]
+      (unless
+        (and
+          (= (vec4_soa.capacity (& k1)) 1024)
+          (= (- b1 a1) (cast 4096 : u64))
+          (= (- c1 b1) (cast 4096 : u64))
+          (= (- d1 c1) (cast 4096 : u64)))
+        (set! ok false)))
+    (let
+      [v64 : (vec4_soa.Views k64) (vec4_soa.views (& k64))]
+      [a64 : u64 (slice-f32-addr v64.a)]
+      [b64 : u64 (slice-f32-addr v64.b)]
+      [c64 : u64 (slice-f32-addr v64.c)]
+      [d64 : u64 (slice-f32-addr v64.d)]
+      (unless
+        (and
+          (= (vec4_soa.capacity (& k64)) 65536)
+          (= (- b64 a64) (cast 262144 : u64))
+          (= (- c64 b64) (cast 262144 : u64))
+          (= (- d64 c64) (cast 262144 : u64)))
+        (set! ok false)))
+    (let
+      [vg : (vec4_soa.Views grown) (vec4_soa.views (& grown))]
+      [ag : u64 (slice-f32-addr vg.a)]
+      [bg : u64 (slice-f32-addr vg.b)]
+      [cg : u64 (slice-f32-addr vg.c)]
+      [dg : u64 (slice-f32-addr vg.d)]
+      (unless
+        (and
+          (= (vec4_soa.capacity (& grown)) 1024)
+          (= (- bg ag) (cast 4096 : u64))
+          (= (- cg bg) (cast 4096 : u64))
+          (= (- dg cg) (cast 4096 : u64)))
+        (set! ok false)))
+    ok))
+
+;; Verify 8-column tables pack tightly at `<= 4096` raw bytes and stagger
+;; across 8 distinct L1D sets at cap 1024, cap 65536, and grown from `new`.
+(define (test-vec8-stagger) : bool
+  (let
+    [small : vec8_soa.Soa (vec8_soa.with-capacity 128)]
+    [edge : vec8_soa.Soa (vec8_soa.with-capacity 129)]
+    [k1 : vec8_soa.Soa (vec8_soa.with-capacity 1024)]
+    [k64 : vec8_soa.Soa (vec8_soa.with-capacity 65536)]
+    [grown : vec8_soa.Soa (vec8_soa.new)]
+    [ok : bool true]
+    [i : i64 0]
+    (vec8_soa.push! small (make-vec8 1))
+    (vec8_soa.push! edge (make-vec8 2))
+    (vec8_soa.push! k1 (make-vec8 3))
+    (vec8_soa.push! k64 (make-vec8 4))
+    (let
+      [vs : (vec8_soa.Views small) (vec8_soa.views (& small))]
+      (unless
+        (= (- (slice-f32-addr vs.f1) (slice-f32-addr vs.f0)) (cast 512 : u64))
+        (set! ok false)))
+    (unless
+      (and
+        (= (vec8_soa.capacity (& edge)) 129)
+        (check-vec8-stagger (& edge))
+        (= (vec8_soa.capacity (& k1)) 1024)
+        (check-vec8-stagger (& k1))
+        (= (vec8_soa.capacity (& k64)) 65536)
+        (check-vec8-stagger (& k64)))
+      (set! ok false))
+    (while (< i 1024)
+      (vec8_soa.push! grown (make-vec8 i))
+      (set! i (+ i 1)))
+    (unless
+      (and
+        (= (vec8_soa.len (& grown)) 1024)
+        (= (vec8_soa.capacity (& grown)) 1024)
+        (check-vec8-stagger (& grown)))
+      (set! ok false))
+    (while (< i 60000)
+      (vec8_soa.push! grown (make-vec8 i))
+      (set! i (+ i 1)))
+    (unless
+      (and
+        (= (vec8_soa.len (& grown)) 60000)
+        (= (vec8_soa.capacity (& grown)) 65536)
+        (check-vec8-stagger (& grown))
+        (= (vec8_soa.get (& grown) 59999).f7 60006.0))
+      (set! ok false))
+    ok))
 
 ;; Verify all 16 column bases are 64-byte aligned and land on 16 distinct
 ;; `addr mod 4096` L1D sets.
@@ -452,4 +614,6 @@
   (unless (test-solo-and-clash) (return 8))
   (unless (test-arenas) (return 9))
   (unless (test-differential) (return 10))
+  (unless (test-narrow-tight) (return 11))
+  (unless (test-vec8-stagger) (return 12))
   42)
