@@ -6,7 +6,8 @@ set -eu
 # Batches the execution corpus at O0/O1/O2 in scalar, SSE2, AVX2 and AVX-512.
 # Every runnable row must match the O1 scalar exit status and leave stderr
 # empty. Check staged diagnostics individually since compile --batch stops
-# on the first failure. The assembly shapes and traps run in simd.d.
+# on the first failure. The assembly shapes and traps run separately in the
+# sharded stage2-spmd-simd-shapes-{1,2} gates (tests/spmd/simd.d).
 # The forced-SDE gate selects AVX-512 and reuses the ordinary O1 scalar
 # receipts. O1 retains the original receipt names for cross-mode differential.
 #
@@ -303,21 +304,6 @@ ci_timing_run native-runner build ci_gate_runner_build || fail "spmd-simd: canno
 if [ "$HOST_OS" = linux ]; then
     sh scripts/verify-ci-gate-runner-entry.sh "$CI_GATE_RUNNER" "$WORKDIR/entry-probe" spmd "$RUNNER_WATCHDOG"
 fi
-run_spmd_shapes() {
-    ci_timing_run native-runner shapes env TYPELISP_BIN="$COMPILER" \
-        TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 CODEGEN_CASES_WORKDIR="$WORKDIR/cases" \
-        sh "$ROOT/scripts/verify-codegen-cases.sh" tests/spmd/simd.d
-}
-
-# These assertions use their own workdir ($WORKDIR/cases) and producer cache.
-# Let the independent queues overlap on both Linux and Windows when the matrix
-# is configured for multiple workers.
-shape_pid=
-shape_status=0
-if [ "$SPMD_SIMD_WORKERS" -gt 1 ]; then
-    run_spmd_shapes > "$WORKDIR/shapes.log" 2>&1 &
-    shape_pid=$!
-fi
 pool_status=0
 ci_timing_run native-runner matrix env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER" spmd \
     "$BATCH_OUTPUT_ROOT/cells" "$BATCH_OUTPUT_ROOT/rows" "$RUNNER_COMPILER" "$TYPELISP_SYSROOT" \
@@ -327,19 +313,9 @@ ci_timing_run native-runner matrix env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER"
     "$RUNNER_COFF_PLANS" "$RUNNER_AWK" "$RUNNER_COFF_VALIDATOR" ||
     pool_status=$?
 
-if [ -n "$shape_pid" ]; then
-    wait "$shape_pid" || shape_status=$?
-    cat "$WORKDIR/shapes.log"
-else
-    run_spmd_shapes || shape_status=$?
-fi
-
 POOL_QUEUE="$WORKDIR/pool.queue"
 FAILURES="$WORKDIR/failures.txt"
 : > "$FAILURES"
-if [ "$shape_status" -ne 0 ]; then
-    echo "tests/spmd/simd.d" >> "$FAILURES"
-fi
 : > "$WORKDIR/counts.tsv"
 while IFS='|' read -r job unused; do
     job_dir="$WORKDIR/jobs/$job"

@@ -91,6 +91,11 @@ stack-entry markers or decrements requiring probe expansion. Keep
 variable-size frames on the function path.
 The output arena owns the appended bytes before emission scratch is released.
 
+`TYPELISP_IR_REPORT=<path>` writes the optimized IR of a `build` or `compile` in
+the text of `--dump-ir`, after the checks of `--verify-ir` for `build`. Together
+with the route report, one compiler run then gives the program, its IR and its
+routes.
+
 The embedded TLCI catalog decodes only the prelude surface or requested
 native macro images, sharing one immutable Huffman model. Multi-entry batches
 retain the surface in the driver arena under the

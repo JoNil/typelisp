@@ -109,8 +109,7 @@ exit 42
 in stderr
 empty
 
-# A gather loads one element at a time (C449). The functions that index with the
-# bits of a float still use the gather instructions.
+# A gather loads one element at a time (C449).
 case c278-8405-computed-gather-opcodes
 source tests/spmd/c278_8405_computed_gather.tl
 mode avx2 avx512
@@ -125,10 +124,10 @@ contains foreach_avx2_body
 match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 in fn _tl_c278_8405_computed_gather_map_ref_f64_bits
 contains foreach_avx2_body
-contains vgatherqpd
+match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 in fn _tl_c278_8405_computed_gather_map_ref_f32_bits
 contains foreach_avx2_body
-contains vgatherqps
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 in fn _tl_c278_8405_computed_gather_map_cast_i32_index
 contains foreach_avx2_body
 match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
@@ -141,11 +140,11 @@ match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 not-match call .*helper_affine_i64
 in fn _tl_c278_8405_computed_gather_map_helper_f64
 contains foreach_avx2_body
-contains vgatherqpd
+match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 not-match call .*helper_bits_f64
 in fn _tl_c278_8405_computed_gather_map_helper_f32
 contains foreach_avx2_body
-contains vgatherqps
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
 not-match call .*helper_bits_f32_slice
 in fn _tl_c278_8405_computed_gather_map_helper_slice_u32
 contains foreach_avx2_body
@@ -170,8 +169,8 @@ contains foreach_avx2_body
 match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 in fn _tl_c278_8405_computed_gather_check_local_u32_and_short_f64
 contains foreach_avx2_body
-contains vpgatherqd
-contains vgatherqpd
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
+match ^[[:space:]]+vpbroadcastq [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %ymm
 
 case c278-8405-computed-gather-oob
 source tests/spmd/c278_8405_computed_gather_oob.tl

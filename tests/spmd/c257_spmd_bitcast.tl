@@ -4,6 +4,7 @@
 ;; mixed float/integer binops sharing operands). Compares bit for bit against
 ;; scalar reference across special IEEE-754 values and empty/sub-gang/exact/
 ;; multi-gang+tail lengths.
+(import stdlib.iterator)
 (import stdlib.math)
 
 (define (abs64-map
@@ -124,6 +125,64 @@
             (math.f64-to-bits (array-ref xs i))
             (math.f64-to-bits (array-ref ys i))))))))
 
+;; A `u64`/`u32` load read as a float on the left of `+` and `*`, whose right operand
+;; is already loaded: with two NaNs the left one's payload propagates.
+(define (nan-order64-map
+  [xs : (& xs (__tl_dyn-array f64))]
+  [bs : (& bs (__tl_dyn-array u64))]
+  [out : (&mut out (__tl_dyn-array u64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (bit-xor
+        (math.f64-to-bits (- (array-ref xs i) (ann 1.0 : f64)))
+        (math.f64-to-bits
+          (+ (math.f64-from-bits (array-ref bs i)) (array-ref xs i)))))))
+
+(define (nan-order-mul64-map
+  [xs : (& xs (__tl_dyn-array f64))]
+  [bs : (& bs (__tl_dyn-array u64))]
+  [out : (&mut out (__tl_dyn-array u64))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (bit-xor
+        (math.f64-to-bits (- (array-ref xs i) (ann 1.0 : f64)))
+        (math.f64-to-bits
+          (* (math.f64-from-bits (array-ref bs i)) (array-ref xs i)))))))
+
+(define (nan-order32-map
+  [xs : (& xs (__tl_dyn-array f32))]
+  [bs : (& bs (__tl_dyn-array u32))]
+  [out : (&mut out (__tl_dyn-array u32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (bit-xor
+        (math.f32-to-bits (- (array-ref xs i) (ann 1.0 : f32)))
+        (math.f32-to-bits
+          (+ (math.f32-from-bits (array-ref bs i)) (array-ref xs i)))))))
+
+(define (nan-order-mul32-map
+  [xs : (& xs (__tl_dyn-array f32))]
+  [bs : (& bs (__tl_dyn-array u32))]
+  [out : (&mut out (__tl_dyn-array u32))]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (bit-xor
+        (math.f32-to-bits (- (array-ref xs i) (ann 1.0 : f32)))
+        (math.f32-to-bits
+          (* (math.f32-from-bits (array-ref bs i)) (array-ref xs i)))))))
+
 (define (special64 [i : i64]) : f64
   (match (% i 16)
     [0 0.0]
@@ -161,6 +220,51 @@
     [13 (math.f32-from-bits (cast 0x80800000 : u32))]
     [14 (ann -0.3 : f32)]
     [_ (cast (- i 17) : f32)]))
+
+;; Every lane has two NaNs, payload 2 on the right and 1 on the left.
+(define (nan-order-ok? [n : i64]) : bool
+  (let
+    [xs64 : (__tl_dyn-array f64) (__tl_make-array f64 37)]
+    [bs64 : (__tl_dyn-array u64) (__tl_make-array u64 37)]
+    [out64 : (__tl_dyn-array u64) (__tl_make-array u64 37)]
+    [xs32 : (__tl_dyn-array f32) (__tl_make-array f32 37)]
+    [bs32 : (__tl_dyn-array u32) (__tl_make-array u32 37)]
+    [out32 : (__tl_dyn-array u32) (__tl_make-array u32 37)]
+    [ok : bool true]
+    (for [i (iterator.range 0 37)]
+      (set!
+        (array-ref xs64 i)
+        (math.f64-from-bits (cast 0x7ff8000000000002 : u64)))
+      (set! (array-ref bs64 i) (cast 0x7ff8000000000001 : u64))
+      (set! (array-ref xs32 i) (math.f32-from-bits (cast 0x7fc00002 : u32)))
+      (set! (array-ref bs32 i) (cast 0x7fc00001 : u32)))
+    (for [mul (iterator.range 0 2)]
+      (if (= mul 0)
+        (begin
+          (nan-order64-map (& xs64) (& bs64) (&mut out64) n)
+          (nan-order32-map (& xs32) (& bs32) (&mut out32) n))
+        (begin
+          (nan-order-mul64-map (& xs64) (& bs64) (&mut out64) n)
+          (nan-order-mul32-map (& xs32) (& bs32) (&mut out32) n)))
+      ;; 2 ^ 1, and 0 past the range.
+      (for [i (iterator.range 0 37)]
+        (when
+          (!=
+            (array-ref out64 i)
+            (if (< i n)
+              (cast 3 : u64)
+              (cast 0 : u64)))
+          (set! ok false))
+        (when
+          (!=
+            (array-ref out32 i)
+            (if (< i n)
+              (cast 3 : u32)
+              (cast 0 : u32)))
+          (set! ok false))
+        (set! (array-ref out64 i) (cast 0 : u64))
+        (set! (array-ref out32 i) (cast 0 : u32))))
+    ok))
 
 (define (main) : i64
   (let
@@ -394,6 +498,7 @@
                 (math.f64-to-bits (array-ref out64 i))
                 (math.f64-to-bits want))
               (return 12)))
-          (+= i 1)))
+          (+= i 1))
+        (unless (nan-order-ok? n) (return 13)))
       (+= si 1))
     42))

@@ -188,7 +188,7 @@
         (walk-region-tag?
           (walk-push (tc.tc-type-without-regions (ast.ty-node-get with-region))))))))
 
-;; Every family's visit and serial word (families 0..10).
+;; Every family's visit and serial word (families 0..12).
 (define (walk-words-idle?) : bool
   (=
     0
@@ -234,7 +234,15 @@
                                             tc.tc-walk-serial-9
                                             (bit-or
                                               tc.tc-walk-visits-10
-                                              tc.tc-walk-serial-10)))))))))))))))))))))))
+                                              (bit-or
+                                                tc.tc-walk-serial-10
+                                                (bit-or
+                                                  tc.tc-walk-visits-11
+                                                  (bit-or
+                                                    tc.tc-walk-serial-11
+                                                    (bit-or
+                                                      tc.tc-walk-visits-12
+                                                      tc.tc-walk-serial-12)))))))))))))))))))))))))))
 
 (define (walk-job-table [job : tc.TcJobState]) : i64
   (tc.tc-macro-state-slot-address
@@ -284,6 +292,126 @@
       (not
         (tc.tc-selected-arena-tagged? ctx (& none) (ast.ty-node-get erased-id))))
     issued))
+
+;; Binary ref-tuple DAG of `depth` levels: x_i = (Tuple (Ref r_i x_{i-1})
+;; (Ref r_i x_{i-1})) with distinct Ref node IDs sharing the inner tuple ID.
+(define (walk-ref-dag [depth : i64] [ref-life : i64] [leaf : i64]) : i64
+  (let
+    [node : i64 leaf]
+    (for [_level (iterator.range 0 depth)]
+      (let
+        [r1 : i64 (walk-push (ast.AstType.Ref ref-life node))]
+        [r2 : i64 (walk-push (ast.AstType.Ref ref-life node))]
+        [items : ast.AstTypeList (ast.ast-type-list-with-capacity 2)]
+        (ast.ast-type-list-push (&mut items) r1)
+        (ast.ast-type-list-push (&mut items) r2)
+        (set! node (walk-tuple items))))
+    node))
+
+;; Walk the exact same depth-40 ref-tuple DAG under different `tc-type-pred-any?`
+;; (mode, arg) pairs and different `tc-selected-arena-tagged?` region sets in one
+;; function. Each root walk opens a fresh serial, so a false answer under one
+;; mode/region set must never leak into a later true answer on the same type ID.
+(define (walk-multi-mode-and-region-test [job : tc.TcJobState] [depth : i64]) : unit
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [ctx : tc.TcContext
+      (tc.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        "walk-multi"
+        (ci.intern "walk-multi")
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [r-outer : i64 (ci.intern "walk-ref-outer")]
+    [r-leaf : i64 (ci.intern "walk-ref-leaf")]
+    [r-missing : i64 (ci.intern "walk-ref-missing")]
+    [plain : i64 (walk-push ast.AstType.I64)]
+    [leaf-reg : i64 (walk-push (ast.AstType.Region r-leaf plain))]
+    [plain-ref-dag : i64 (walk-ref-dag depth r-outer plain)]
+    ;; Put the plain depth-40 ref-DAG first so >64 visits open a serial before
+    ;; reaching `leaf-reg`, stamping `leaf-reg` under the first walk's serial.
+    [ref-dag : i64
+      (walk-wrap
+        (let
+          [items : ast.AstTypeList (ast.ast-type-list-with-capacity 2)]
+          (ast.ast-type-list-push
+            (&mut items)
+            (walk-push (ast.AstType.Ref r-outer plain-ref-dag)))
+          (ast.ast-type-list-push
+            (&mut items)
+            (walk-push (ast.AstType.Ref r-outer leaf-reg)))
+          (walk-tuple items)))]
+    [before-pred : i64 (walk-table-serial)]
+    ;; Family 11: walk the same type ID under different (mode, arg) pairs.
+    (walk-expect
+      "pred-any mode 0 missing region is false"
+      (not (tc.tc-type-pred-any? (& (ast.ty-node-get ref-dag)) 0 r-missing)))
+    (walk-expect
+      "pred-any mode 0 opened a serial"
+      (> (walk-table-serial) before-pred))
+    (walk-expect
+      "pred-any mode 0 present leaf region is true"
+      (tc.tc-type-pred-any? (& (ast.ty-node-get ref-dag)) 0 r-leaf))
+    (walk-expect
+      "pred-any mode 3 (mut ref) on shared-ref DAG is false"
+      (not (tc.tc-type-pred-any? (& (ast.ty-node-get ref-dag)) 3 0)))
+    (walk-expect
+      "pred-any mode 2 (any ref) on shared-ref DAG is true"
+      (tc.tc-type-pred-any? (& (ast.ty-node-get ref-dag)) 2 0))
+    ;; Family 4: walk the same type ID under different region sets.
+    (let
+      [none : (__tl_dyn-array i64) (tc.tc-selected-no-i64s)]
+      [with-leaf : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [with-other : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      [before-arena : i64 (walk-table-serial)]
+      (set! (array-ref with-leaf 0) r-leaf)
+      (set! (array-ref with-other 0) r-missing)
+      (walk-expect
+        "arena-tagged empty region set is false"
+        (not
+          (tc.tc-selected-arena-tagged? ctx (& none) (ast.ty-node-get ref-dag))))
+      (walk-expect
+        "arena-tagged empty set opened a serial"
+        (> (walk-table-serial) before-arena))
+      (walk-expect
+        "arena-tagged matching region set is true"
+        (tc.tc-selected-arena-tagged?
+          ctx
+          (& with-leaf)
+          (ast.ty-node-get ref-dag)))
+      (walk-expect
+        "arena-tagged disjoint region set is false"
+        (not
+          (tc.tc-selected-arena-tagged?
+            ctx
+            (& with-other)
+            (ast.ty-node-get ref-dag)))))
+    ;; Families 0, 3, 10, 12 on the depth-40 ref-tuple DAG.
+    (walk-expect
+      "ref-dag plain has no view"
+      (not (tc.tc-selected-type-contains-view? (ast.ty-node-get plain-ref-dag))))
+    (walk-expect
+      "ref-dag plain has no region tag"
+      (not (tc.tc-type-contains-region-tag? (ast.ty-node-get plain-ref-dag))))
+    (let
+      [regions : tc.TcNameIdList
+        (tc.tc-type-collect-regions (& (ast.ty-node-get ref-dag)))]
+      (walk-expect
+        "ref-dag collects outer and leaf regions"
+        (and
+          (tc.tc-name-id-list-contains regions r-outer)
+          (tc.tc-name-id-list-contains regions r-leaf))))
+    (let
+      [canon : ast.AstType
+        (tc.tc-canonicalize-resolved-nominal-type
+          ctx
+          (ast.ty-node-get plain-ref-dag))]
+      (walk-expect
+        "ref-dag canonicalize preserves shape"
+        (not (tc.tc-type-contains-region-tag? canon))))))
 
 ;; Source text of a binary tuple DAG of `depth` levels over leaf `kind`
 ;; (0 i64, 1 a small S-bearing tuple).
@@ -553,6 +681,7 @@
       (walk-boundary-test 1)
       (walk-dag-test 40)
       (walk-expect "erasure stamps" (>= (walk-erase-run job 40) 1))
+      (walk-multi-mode-and-region-test job 40)
       (walk-expect "words idle after walks" (walk-words-idle?))
       ;; Forced serial wrap and exhaustion: limit 4 wraps whenever no serial
       ;; is open and nested walks past it run unstamped; limit 1 never

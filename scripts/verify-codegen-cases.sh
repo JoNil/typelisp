@@ -4,7 +4,7 @@ set -eu
 # verify-codegen-cases.sh - table-driven compile / run / assembly-shape and CLI
 # transcript runner.
 #
-# usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE_OR_DIR...
+# usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] [--shard K/N] [--exec-only] FILE_OR_DIR...
 #        scripts/verify-codegen-cases.sh --print-runner-bin
 #
 # Execution is performed by the native zero-dependency TypeLisp runner under
@@ -21,7 +21,7 @@ cd "$ROOT"
 set -f
 
 usage() {
-    echo "usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE_OR_DIR..." >&2
+    echo "usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] [--shard K/N] [--exec-only] FILE_OR_DIR..." >&2
     echo "       scripts/verify-codegen-cases.sh --print-runner-bin" >&2
     exit 2
 }
@@ -30,23 +30,52 @@ CC_LIST=0
 CC_FIXTURES=0
 CC_PRINT_RUNNER_BIN=0
 CC_ONLY='*'
+CC_SHARD=
+CC_SHARD_INDEX=1
+CC_SHARD_TOTAL=1
+CC_EXEC_ONLY=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --list) CC_LIST=1; shift ;;
         --list-fixtures) CC_LIST=1; CC_FIXTURES=1; shift ;;
         --print-runner-bin) CC_PRINT_RUNNER_BIN=1; shift ;;
         --only) [ "$#" -ge 2 ] || usage; CC_ONLY=$2; shift 2 ;;
+        --shard) [ "$#" -ge 2 ] || usage; CC_SHARD=$2; shift 2 ;;
+        --exec-only) CC_EXEC_ONLY=1; shift ;;
         --) shift; break ;;
         -*) usage ;;
         *) break ;;
     esac
 done
+if [ -n "$CC_SHARD" ]; then
+    case "$CC_SHARD" in
+        */*/*) echo "codegen-cases: invalid --shard value (expected K/N with 1 <= K <= N): $CC_SHARD" >&2; exit 2 ;;
+        */*)
+            CC_SHARD_INDEX=${CC_SHARD%%/*}
+            CC_SHARD_TOTAL=${CC_SHARD#*/}
+            ;;
+        *) echo "codegen-cases: invalid --shard value (expected K/N with 1 <= K <= N): $CC_SHARD" >&2; exit 2 ;;
+    esac
+    case "$CC_SHARD_INDEX" in
+        '' | 0* | *[!0-9]*) echo "codegen-cases: invalid --shard value (expected K/N with 1 <= K <= N): $CC_SHARD" >&2; exit 2 ;;
+    esac
+    case "$CC_SHARD_TOTAL" in
+        '' | 0* | *[!0-9]*) echo "codegen-cases: invalid --shard value (expected K/N with 1 <= K <= N): $CC_SHARD" >&2; exit 2 ;;
+    esac
+    if [ "$CC_SHARD_INDEX" -lt 1 ] || [ "$CC_SHARD_TOTAL" -lt 1 ] || [ "$CC_SHARD_INDEX" -gt "$CC_SHARD_TOTAL" ]; then
+        echo "codegen-cases: invalid --shard value (expected K/N with 1 <= K <= N): $CC_SHARD" >&2
+        exit 2
+    fi
+fi
 if [ "$CC_PRINT_RUNNER_BIN" -eq 1 ]; then
-    if [ "$CC_LIST" -ne 0 ] || [ "$CC_ONLY" != '*' ] || [ "$#" -ne 0 ]; then
+    if [ "$CC_LIST" -ne 0 ] || [ "$CC_ONLY" != '*' ] || [ -n "$CC_SHARD" ] || [ "$CC_EXEC_ONLY" -ne 0 ] || [ "$#" -ne 0 ]; then
         usage
     fi
 else
     [ "$#" -gt 0 ] || usage
+    if [ "$CC_FIXTURES" -eq 1 ] && { [ -n "$CC_SHARD" ] || [ "$CC_EXEC_ONLY" -ne 0 ]; }; then
+        usage
+    fi
 fi
 
 . "$ROOT/scripts/lib-linux-entry.sh"
@@ -392,9 +421,19 @@ EOF
 }
 
 CC_WORK_ROOT=${CODEGEN_CASES_WORKDIR:-$ROOT/target/codegen-cases}
+case "$CC_WORK_ROOT" in
+    /* | [A-Za-z]:[/\\]*) ;;
+    *) CC_WORK_ROOT="$ROOT/$CC_WORK_ROOT" ;;
+esac
 CC_WORK_SUFFIX=
 if [ "$CC_ONLY" != '*' ]; then
     CC_WORK_SUFFIX=.only-$(printf '%s' "$CC_ONLY" | tr -c 'A-Za-z0-9._-' '_')
+fi
+if [ "$CC_SHARD_TOTAL" -gt 1 ]; then
+    CC_WORK_SUFFIX=$CC_WORK_SUFFIX.shard-${CC_SHARD_INDEX}-of-${CC_SHARD_TOTAL}
+fi
+if [ "$CC_EXEC_ONLY" -eq 1 ]; then
+    CC_WORK_SUFFIX=$CC_WORK_SUFFIX.exec-only
 fi
 
 if [ "$CC_LIST" -eq 1 ]; then
@@ -464,9 +503,44 @@ if [ "$CC_LIST" -eq 1 ]; then
             exit 2
         fi
         awk '/^cc_case / { id = $3; gsub(/\047/, "", id); print id }' "$CC_WORK/plan.sh" >> "$CC_SEEN_IDS"
-        awk -v file="$CC_FILE" '
-            /^cc_case / { id = $3; gsub(/\047/, "", id); next }
-            /^cc_variant / { v = $3 " " $4 " " $5 ($6 == "\047-\047" ? "" : " " $6); gsub(/\047/, "", v); printf "%s %s [%s]\n", file, id, v }
+        LC_ALL=C awk -v file="$CC_FILE" -v shard_index="$CC_SHARD_INDEX" -v shard_total="$CC_SHARD_TOTAL" '
+            BEGIN {
+                for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+            }
+            function fnv1a64_mod(s, mod,   n, i, k, b, h0, h1, h2, h3, lo, x, bit, a, c, t0, t1, t2, t3, c0, c1, c2, n0, n1, n2, n3, r) {
+                if (mod <= 1) return 0
+                h0 = 8997; h1 = 33826; h2 = 40164; h3 = 52210
+                n = length(s)
+                for (i = 1; i <= n; i++) {
+                    b = ord[substr(s, i, 1)]
+                    lo = h0 % 256
+                    x = 0; bit = 1; a = lo; c = b
+                    for (k = 0; k < 8; k++) {
+                        if ((a % 2) != (c % 2)) x += bit
+                        a = int(a / 2); c = int(c / 2); bit *= 2
+                    }
+                    h0 = h0 - lo + x
+                    t0 = h0 * 435; c0 = int(t0 / 65536); n0 = t0 % 65536
+                    t1 = h1 * 435 + c0; c1 = int(t1 / 65536); n1 = t1 % 65536
+                    t2 = h2 * 435 + h0 * 256 + c1; c2 = int(t2 / 65536); n2 = t2 % 65536
+                    t3 = h3 * 435 + h1 * 256 + c2; n3 = t3 % 65536
+                    h0 = n0; h1 = n1; h2 = n2; h3 = n3
+                }
+                r = (((((h3 % mod) * 65536 + h2) % mod) * 65536 + h1) % mod) * 65536 + h0
+                return r % mod
+            }
+            /^cc_case / {
+                id = $3
+                gsub(/\047/, "", id)
+                keep = (shard_total <= 1 || fnv1a64_mod(id, shard_total) == (shard_index - 1))
+                next
+            }
+            /^cc_variant / {
+                if (!keep) next
+                v = $3 " " $4 " " $5 ($6 == "\047-\047" ? "" : " " $6)
+                gsub(/\047/, "", v)
+                printf "%s %s [%s]\n", file, id, v
+            }
         ' "$CC_WORK/plan.sh" >> "$CC_LIST_OUT"
     done < "$CC_EXPANDED"
     cat "$CC_LIST_OUT"
@@ -693,7 +767,14 @@ export TYPELISP_CODEGEN_CASES_ROOT TYPELISP_CODEGEN_CASES_NATIVE_ROOT \
     TYPELISP_CODEGEN_CASES_MSYS_TMP TYPELISP_CODEGEN_CASES_MSYS_ROOT \
     CODEGEN_CASES_WORKDIR TYPELISP_SDE_BIN TYPELISP_CI_TIMING_FILE
 
-if [ "$CC_ONLY" != '*' ]; then
-    exec "$RUNNER_BIN" --only "$CC_ONLY" -- "$@"
+set -- -- "$@"
+if [ "$CC_EXEC_ONLY" -eq 1 ]; then
+    set -- --exec-only "$@"
 fi
-exec "$RUNNER_BIN" -- "$@"
+if [ -n "$CC_SHARD" ]; then
+    set -- --shard "$CC_SHARD" "$@"
+fi
+if [ "$CC_ONLY" != '*' ]; then
+    set -- --only "$CC_ONLY" "$@"
+fi
+exec "$RUNNER_BIN" "$@"

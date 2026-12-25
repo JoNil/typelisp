@@ -1,4 +1,4 @@
-# Name, phase (negative replaces the call with a 64-byte window), expected exit.
+# Name, phase (negative=64B window, cN=aligned caller-frame key word, uN=unaligned caller-frame key word), expected exit.
 positive	0	42
 remove-aes128-setup	1	1
 remove-aes128-block	2	1
@@ -30,8 +30,27 @@ shrink-p256-peer	-12	1
 shrink-p256-invalid-peer	-13	1
 shrink-p256-faulted-generator	-14	1
 shrink-p256-faulted-peer	-15	1
+caller-aes128-setup	c1	1
+caller-aes128-block	c2	1
+caller-aes256-setup	c3	1
+caller-aes256-block	c4	1
+caller-gcm-key	c5	1
+caller-gcm-key-unaligned	u5	1
+caller-gcm-seal	c6	1
+caller-gcm-open	c7	1
+caller-gcm-open-unaligned	u7	1
+caller-gcm-auth-failure	c8	1
+caller-p256-invalid-scalar	c9	1
+caller-p256-construct	c10	1
+caller-p256-generator	c11	1
+caller-p256-peer	c12	1
+caller-p256-invalid-peer	c13	1
+caller-p256-faulted-generator	c14	1
+caller-p256-faulted-peer	c15	1
 positive-injected	0	42
 remove-p256-ecdh-reject	16	1
 remove-p256-ecdh-random-failure	17	1
 shrink-p256-ecdh-reject	-16	1
 shrink-p256-ecdh-random-failure	-17	1
+caller-p256-ecdh-reject	c16	1
+caller-p256-ecdh-random-failure	c17	1

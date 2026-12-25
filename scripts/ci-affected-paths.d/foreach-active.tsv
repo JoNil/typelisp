@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/integration/foreach_active_effects.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Direct fixture input in verify-spmd-simd.sh.
+tests/integration/foreach_active_effects.tl	stage2-spmd-simd-comparison,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	Direct fixture input in SPMD comparison and simd.d shapes.

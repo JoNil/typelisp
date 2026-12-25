@@ -208,11 +208,11 @@ reaches-operation	function:stdlib.fs_rooted/check-reader	surface:-
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:<
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:=
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted/check-reader	surface:__tl_make-array
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:begin
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:cast
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:if
+reaches-operation	function:stdlib.fs_rooted/check-reader	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:not
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/check-reader	surface:ptr-cast
@@ -279,6 +279,7 @@ reaches-operation	function:stdlib.fs_rooted/create-directory	surface:begin
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:cast
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted/create-directory	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:not
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:ptr-addr-of
@@ -311,6 +312,7 @@ reaches-operation	function:stdlib.fs_rooted/create-file	surface:begin
 reaches-operation	function:stdlib.fs_rooted/create-file	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/create-file	surface:cast
 reaches-operation	function:stdlib.fs_rooted/create-file	surface:if
+reaches-operation	function:stdlib.fs_rooted/create-file	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/create-file	surface:not
 reaches-operation	function:stdlib.fs_rooted/create-file	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/create-file	surface:ptr-addr-of
@@ -343,6 +345,7 @@ reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:
 reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:cast
 reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:not
 reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/create-population-directory	surface:ptr-addr-of
@@ -375,6 +378,7 @@ reaches-operation	function:stdlib.fs_rooted/directory-at	surface:begin
 reaches-operation	function:stdlib.fs_rooted/directory-at	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/directory-at	surface:cast
 reaches-operation	function:stdlib.fs_rooted/directory-at	surface:if
+reaches-operation	function:stdlib.fs_rooted/directory-at	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/directory-at	surface:not
 reaches-operation	function:stdlib.fs_rooted/directory-at	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/directory-at	surface:ptr-addr-of
@@ -435,6 +439,7 @@ reaches-operation	function:stdlib.fs_rooted/file-at	surface:begin
 reaches-operation	function:stdlib.fs_rooted/file-at	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/file-at	surface:cast
 reaches-operation	function:stdlib.fs_rooted/file-at	surface:if
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/file-at	surface:not
 reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-addr-of
@@ -489,6 +494,7 @@ reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:begin
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:cast
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:if
+reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:not
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:ptr-cast
@@ -546,6 +552,7 @@ reaches-operation	function:stdlib.fs_rooted/list-directory	surface:bit-or
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:break
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:cast
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted/list-directory	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:not
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:ptr-addr-of
@@ -580,6 +587,7 @@ reaches-operation	function:stdlib.fs_rooted/open-reader	surface:begin
 reaches-operation	function:stdlib.fs_rooted/open-reader	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/open-reader	surface:cast
 reaches-operation	function:stdlib.fs_rooted/open-reader	surface:if
+reaches-operation	function:stdlib.fs_rooted/open-reader	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/open-reader	surface:not
 reaches-operation	function:stdlib.fs_rooted/open-reader	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/open-reader	surface:ptr-addr-of
@@ -610,6 +618,7 @@ reaches-operation	function:stdlib.fs_rooted/open-root	surface:begin
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:cast
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:if
+reaches-operation	function:stdlib.fs_rooted/open-root	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:not
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:ptr-cast
@@ -637,6 +646,7 @@ reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:begin
 reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:cast
 reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:if
+reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:not
 reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/publish-directory!	surface:ptr-addr-of
@@ -719,6 +729,7 @@ reaches-operation	function:stdlib.fs_rooted/record-file!	surface:begin
 reaches-operation	function:stdlib.fs_rooted/record-file!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/record-file!	surface:cast
 reaches-operation	function:stdlib.fs_rooted/record-file!	surface:if
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/record-file!	surface:not
 reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-addr-of
@@ -756,6 +767,7 @@ reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-or
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:cast
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:not
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-addr-of
@@ -794,6 +806,7 @@ reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:bit-or
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:cast
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:if
+reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:not
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:ptr-addr-of
@@ -829,6 +842,7 @@ reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:begin
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:cast
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:make-array
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:not
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:ptr-addr-of

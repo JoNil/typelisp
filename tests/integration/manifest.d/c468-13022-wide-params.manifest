@@ -1,0 +1,5 @@
+# Native integration cases: #13022 61+ parameter shift bounds at -O2.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+call_flow_invalidate_wide_ok|all|0,2|tests/safety/call_flow_invalidate_wide_ok.tl|4|-|-|stdlib/arena.tl stdlib/string.tl|-
+wide_params_deref_only_ok|all|0,2|tests/integration/wide_params_deref_only_ok.tl|92|-|-|stdlib/string.tl|-

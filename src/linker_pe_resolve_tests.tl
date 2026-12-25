@@ -1185,3 +1185,139 @@ ret
       (test.assert-true
         (string.contains (& status) "is cyclic or deeper than")
         status))))
+
+;; Planted hash collision: four 10-byte symbols (`coll_10084`, `coll_10778`,
+;; `coll_10867`, `coll_11185`) share the exact same 12-bit bucket (699) in
+;; `HintTable`. Resolution must preserve exact member choice, first-wins
+;; duplicate-symbol order, and undefined-symbol order across colliding buckets,
+;; multi-archive rehashes, and empty/absent lookups.
+(test
+  pe-hint-table-planted-hash-collision
+  (let
+    [k "coll_10084"]
+    [h "coll_10778"]
+    [u-first "coll_10867"]
+    [u-second "coll_11185"]
+    [hk (resolve.hint-hash (& k) 0 (string.string-length (& k)))]
+    [hh (resolve.hint-hash (& h) 0 (string.string-length (& h)))]
+    [hu1 (resolve.hint-hash (& u-first) 0 (string.string-length (& u-first)))]
+    [hu2 (resolve.hint-hash (& u-second) 0 (string.string-length (& u-second)))]
+    [c0-asm ".text\n.globl coll_10084\ncoll_10084: movl $1, %eax\nret\n"]
+    [c1-asm
+      ".text\n.globl coll_10778\ncoll_10778: movl $10, %eax\nret\n.globl coll_10084\ncoll_10084: movl $2, %eax\nret\n"]
+    [primary
+      ".text\n.globl _tl_start\n_tl_start: call coll_10084\ncall coll_10778\nret\n"]
+    [u0-first
+      (run-two-libs
+        (& primary)
+        "u0.lib"
+        (make-lib "u0.obj" (& c0-asm))
+        "u1.lib"
+        (make-lib "u1.obj" (& c1-asm)))]
+    [u1-first
+      (run-two-libs
+        (& primary)
+        "u1.lib"
+        (make-lib "u1.obj" (& c1-asm))
+        "u0.lib"
+        (make-lib "u0.obj" (& c0-asm)))]
+    [undef-ab
+      (run-two-libs
+        ".text\n.globl _tl_start\n_tl_start: call coll_10084\ncall coll_10867\ncall coll_11185\nret\n"
+        "u0.lib"
+        (make-lib "u0.obj" (& c0-asm))
+        "u1.lib"
+        (make-lib "u1.obj" (& c1-asm)))]
+    [undef-ba
+      (run-two-libs
+        ".text\n.globl _tl_start\n_tl_start: call coll_10084\ncall coll_11185\ncall coll_10867\nret\n"
+        "u0.lib"
+        (make-lib "u0.obj" (& c0-asm))
+        "u1.lib"
+        (make-lib "u1.obj" (& c1-asm)))]
+    ;; Confirm all four symbols genuinely collide on the same bucket.
+    (test.assert-i64-eq (bit-and hk 4095) (bit-and hh 4095) "k and h collide")
+    (test.assert-i64-eq
+      (bit-and hk 4095)
+      (bit-and hu1 4095)
+      "k and u-first collide")
+    (test.assert-i64-eq
+      (bit-and hk 4095)
+      (bit-and hu2 4095)
+      "k and u-second collide")
+    ;; Exact #12742 member choice and duplicate-symbol order under collision.
+    (test.assert-true u0-first.duplicate "colliding u0 u1 rejects duplicate k")
+    (test.assert-true
+      (string.contains (& u0-first.status) "duplicate symbol: coll_10084")
+      (string.copy (& u0-first.status)))
+    (test.assert-true
+      (string.contains (& u0-first.status) "u0.lib")
+      (string.copy (& u0-first.status)))
+    (test.assert-true
+      (string.contains (& u0-first.status) "u1.lib")
+      (string.copy (& u0-first.status)))
+    (test.assert-string-eq (& u1-first.status) "ok" "colliding u1 u0 links")
+    (test.assert-i64-eq
+      u1-first.loaded-files
+      1
+      "colliding u1 u0 loads only u1.lib")
+    ;; Exact undefined-symbol order under bucket collision (pending edges are
+    ;; prepended in reverse relocation order, so the later call resolves first).
+    (test.assert-true
+      (string.contains (& undef-ab.status) "coll_11185")
+      (string.copy (& undef-ab.status)))
+    (test.assert-true
+      (string.contains (& undef-ba.status) "coll_10867")
+      (string.copy (& undef-ba.status)))
+    ;; Empty name lookup, empty table lookup, and multi-archive rehash load <= 0.5.
+    (let
+      [libs (resolve.new)]
+      [bulk0
+        ".text\n.globl coll_10084\ncoll_10084: ret\n.globl s1\ns1: ret\n.globl s2\ns2: ret\n.globl s3\ns3: ret\n.globl s4\ns4: ret\n.globl s5\ns5: ret\n"]
+      [bulk1
+        ".text\n.globl coll_10778\ncoll_10778: ret\n.globl s6\ns6: ret\n.globl s7\ns7: ret\n.globl s8\ns8: ret\n.globl s9\ns9: ret\n.globl coll_10084\ncoll_10084: ret\n"]
+      (test.assert-i64-eq
+        (resolve.find-hint (& libs) "").member
+        -1
+        "empty table")
+      (test.assert-i64-eq
+        (resolve.hint-hash "" 0 0)
+        (resolve.hint-hash "" 0 0)
+        "empty hash safe")
+      (test.assert-string-eq
+        (&
+          (status-text
+            (resolve.add-archive!
+              (&mut libs)
+              "b0.lib"
+              (make-lib "b0.obj" (& bulk0)))))
+        "ok"
+        "bulk0 indexed")
+      (test.assert-string-eq
+        (&
+          (status-text
+            (resolve.add-archive!
+              (&mut libs)
+              "b1.lib"
+              (make-lib "b1.obj" (& bulk1)))))
+        "ok"
+        "bulk1 indexed")
+      (test.assert-true
+        (<= (* libs.index.entries.len 2) (array-length libs.index.heads))
+        "load factor <= 0.5 after rehash")
+      (test.assert-i64-eq
+        (resolve.find-hint (& libs) "").member
+        -1
+        "empty miss")
+      (test.assert-i64-eq
+        (resolve.find-hint (& libs) (& u-first)).member
+        -1
+        "colliding absent miss")
+      (test.assert-i64-eq
+        (array-ref libs.members.slots (resolve.find-hint (& libs) (& k)).member).file
+        0
+        "first archive wins colliding k after rehash")
+      (test.assert-i64-eq
+        (array-ref libs.members.slots (resolve.find-hint (& libs) (& h)).member).file
+        1
+        "second archive resolves colliding h after rehash"))))

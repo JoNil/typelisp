@@ -1,9 +1,8 @@
 ;; Stage one opaque, fully preflighted checkout through portable rooted owners.
 (import git_checkout_plan_core as plan)
 (import git_object_core as git)
+(import git_pack_core as pack)
 (import stdlib.byte_buf as bytes)
-(import stdlib.crypto_sha1_git as sha1)
-(import stdlib.crypto_sha256 as sha256)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.arena)
 (import stdlib.vector)
@@ -20,7 +19,6 @@
 (cfg
   (not windows)
   (import (vector.vector rooted.FileIdentity core) as file_pins))
-(import stdlib.iterator)
 (import stdlib.string)
 
 ;; One live object per staged name prevents reuse of an unlinked file ID.
@@ -223,25 +221,7 @@
 ;; A native digest callback suitable for commit resolution and planning.
 (define (native-digest [format : git.GitObjectFormat]) : (-> String String)
   (lambda ([input : String]) : String
-    (let
-      [data (bytes.str-as-bytes (& input))]
-      [width (git.git-object-id-bytes format)]
-      [out : bytes.ByteBuf (bytes.from-array (__tl_make-array u8 width))]
-      [view (bytes.as-mut-bytes (&mut out))]
-      (match format
-        [(Sha1)
-          (match (sha1.git-digest data)
-            [(GitSha1FinalizeOk digest)
-              (for [i (iterator.range 0 width)]
-                (bytes.bytes-set! view i (sha1.digest-byte (& digest) i)))]
-            [_ (return "")])]
-        [(Sha256)
-          (match (sha256.digest data)
-            [(Sha256FinalizeOk digest)
-              (for [i (iterator.range 0 width)]
-                (bytes.bytes-set! view i (sha256.digest-byte (& digest) i)))]
-            [_ (return "")])])
-      (bytes.bytes-to-string (bytes.as-bytes (& out))))))
+    (pack.object-digest format input)))
 
 ;; The caller's `lookup` and `cancel` run inside the writer's scratch scopes.
 ;; Each entry scope calls them by name outside `unsafe`, and `materialize`

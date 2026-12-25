@@ -382,6 +382,51 @@
       (set! j (+ j 1)))
     true))
 
+;; The other way around: the lanes of the unread `i32` payload do not fill a
+;; vector with `i64` lanes.
+(defenum LaneNarrow
+  (NoneNarrow)
+  (OneNarrow i32)
+  (TwoNarrow i32 i64))
+
+(define (match-narrow
+  [e : (& (Slice LaneNarrow))]
+  [out : (&mut (Slice i64))]
+  [u : i64]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (match (array-ref e i)
+        [NoneNarrow u]
+        [(OneNarrow x) 9]
+        [(TwoNarrow x y) y]))))
+
+(define (suite-narrow) : bool
+  (let
+    [e : (Array LaneNarrow 131) (make-array LaneNarrow 131)]
+    [out : (Array i64 131) (make-array i64 131)]
+    [j : i64 0]
+    (while (< j slots)
+      (set!
+        (array-ref e j)
+        (cond
+          [(= (% j 3) 0) NoneNarrow]
+          [(= (% j 3) 1) (OneNarrow (cast (* j 5) : i32))]
+          [else (TwoNarrow (cast j : i32) (mix j))]))
+      (set! j (+ j 1)))
+    (match-narrow (& e) (&mut out) 7 slots)
+    (set! j 0)
+    (while (< j slots)
+      (unless
+        (=
+          (array-ref out j)
+          (cond [(= (% j 3) 0) 7] [(= (% j 3) 1) 9] [else (mix j)]))
+        (return false))
+      (set! j (+ j 1)))
+    true))
+
 (define (main) : i64
   (cond
     [(not (suite-i8)) 1]
@@ -396,4 +441,5 @@
     [(not (suite-f64)) 10]
     [(not (suite-bool)) 11]
     [(not (suite-unread)) 12]
+    [(not (suite-narrow)) 13]
     [else 42]))

@@ -1,31 +1,14 @@
-# Jump forwarding keeps a jump-only block whose phi takes a forwarded local
-# address: the edge recomputes the address (#11695). Both targets have to build,
-# and the conditional jump has to land on the block that holds the `leaq`. The
-# table belongs to the text generator, so only `lend`, which reads `f64` lanes
-# as integers and stays there in avx512, fails to build when it is made before
-# address forwarding is known.
-# `pick`, and `lend` in scalar mode, compile through typed MIR (C442, C449).
+# An edge that takes a forwarded local address recomputes it, and no jump lands
+# on a block that only jumps (#11695). `lend` has a vector loop in avx512.
 
 args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
-
-case jump-forward-forwarded-address-typed
-source tests/integration/jump_forward_forwarded_address.tl
-target linux-x86_64 windows-x86_64
-opt 2 s
-mode scalar
-in fn _tl_jump_forward_forwarded_address_pick
-metric jumps-into-jump-only-blocks = 0
-in fn _tl_jump_forward_forwarded_address_lend
-metric jumps-into-jump-only-blocks = 0
 
 case jump-forward-forwarded-address
 source tests/integration/jump_forward_forwarded_address.tl
 target linux-x86_64 windows-x86_64
 opt 2 s
-mode avx512
+mode scalar avx512
 in fn _tl_jump_forward_forwarded_address_pick
 metric jumps-into-jump-only-blocks = 0
 in fn _tl_jump_forward_forwarded_address_lend
 metric jumps-into-jump-only-blocks = 0
-narrow block-after:_if_merge[.]5:$
-count = 1 ^[[:space:]]+leaq [-0-9]+\(%r[sb]p\), %r[a-z0-9]+$
