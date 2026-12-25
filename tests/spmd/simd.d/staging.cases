@@ -87,8 +87,8 @@ not-match vpbroadcastb .*%rsp
 contains vpternlogd $255,
 contains vpabsb
 
-# A shuffle's selector abort, three calls below main, while its staging
-# region is live: the fatal backtrace names every caller on both hosts.
+# A shuffle's selector abort, three calls below main: the fatal backtrace names
+# every caller on both hosts.
 case shuffle-abort-nested-backtrace
 source tests/integration/spmd_shuffle_abort_nested.tl
 do build-run

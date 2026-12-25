@@ -64,7 +64,6 @@ gate_require_compiler
 
 SEEDED_SOURCE="tests/codegen/mir-regression/seeded_corpus.tl"
 GROWTH_SOURCE="tests/codegen/mir-regression/growth_shapes.tl"
-FALLBACK_SOURCE="tests/codegen/mir-regression/fallback_control.tl"
 
 WORK_ROOT="$ROOT/target/backend-mir-regression"
 OBS_ROOT="$WORK_ROOT/observations"
@@ -336,34 +335,7 @@ run_negative_controls() {
     rm -rf "$_nc_dir"
     mkdir -p "$_nc_dir"
 
-    # 1a. Real-compiler forced MIR fallback at -O2 (lower:scan-fail).
-    run_mir_report_compile "$HOST_TARGET" 2 "$FALLBACK_SOURCE" \
-        "$_nc_dir/fallback-o2.s" \
-        "$_nc_dir/fallback-o2.tsv" ||
-        fail "fallback_control.tl -O2 compile+report failed"
-    expect_failure_with \
-        "forced-fallback-o2-bits" \
-        "$_nc_dir/nc-fb-o2.log" \
-        "unexpected MIR fallback: _tl_fallback_control_bits_control" \
-        "(lower:scan-fail)" \
-        check_report_tsv "$_nc_dir/fallback-o2.tsv" "neg-fb-o2" 1 336 4096 16384 0 - -
-
-    # 1b. -O0 routes framed functions through MIR as well: the calling
-    # function lowers via MIR and the same bit cast falls back.
-    run_mir_report_compile "$HOST_TARGET" 0 "$FALLBACK_SOURCE" \
-        "$_nc_dir/fallback-o0.s" \
-        "$_nc_dir/fallback-o0.tsv" ||
-        fail "fallback_control.tl -O0 compile+report failed"
-    expect_failure_with \
-        "forced-fallback-o0-bits" \
-        "$_nc_dir/nc-fb-o0.log" \
-        "unexpected MIR fallback: _tl_fallback_control_bits_control" \
-        "(lower:scan-fail)" \
-        check_report_tsv "$_nc_dir/fallback-o0.tsv" "neg-fb-o0" 1 336 4096 16384 0 - -
-    grep -q "^fn	_tl_fallback_control_call_fallback_control	mir	" "$_nc_dir/fallback-o0.tsv" ||
-        fail "fallback_control.tl -O0: call-fallback-control did not lower via MIR"
-
-    # 1c. Synthetic TSV oracle check for forced fallback + reason reporting.
+    # 1. Synthetic TSV oracle check for forced fallback + reason reporting.
     cat > "$_nc_dir/synth-fallback.tsv" <<'EOF'
 summary	eligible_fns	mir_fns	fallback_fns	cold_fns	total_code_bytes	legacy_asm_bytes
 summary	2	1	1	0	64	128
@@ -473,7 +445,7 @@ EOF
         "" \
         diff_observations "neg-trap-code" 134 "$_nc_dir/ref-trap" "$_nc_dir/cand-wrong-trap"
 
-    echo "[mir-regression] all 12 negative controls passed"
+    echo "[mir-regression] all 10 negative controls passed"
 }
 
 if [ "$SELF_TEST" -eq 1 ]; then

@@ -1,3 +1,3 @@
 path	required	advisory	reason
-tests/spmd/c114_spmd_sqrt.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Packed foreach sqrt bit-identical to scalar sqrt over special values and tails.
-tests/spmd/c114_spmd_sqrt_shadow.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	A local shadowing a sqrt helper stays an ordinary call inside foreach.
+tests/spmd/c114_spmd_sqrt.tl	stage2-spmd-simd-comparison,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	Packed foreach sqrt bit-identical to scalar sqrt over special values and tails.
+tests/spmd/c114_spmd_sqrt_shadow.tl	stage2-spmd-simd-comparison,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	A local shadowing a sqrt helper stays an ordinary call inside foreach.

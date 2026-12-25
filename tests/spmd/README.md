@@ -16,7 +16,12 @@ directly. Public-surface coverage uses native `Slice`/`Vec` values
   in scalar, SSE2, AVX2 and AVX-512 on Linux and Windows. Each executable must
   exit like the same program's O1 scalar reference and leave stderr empty.
   Expected compiler diagnostics are checked individually at every applicable
-  level. The gate also runs `simd.d` for assembly shapes, ISA guards and traps.
+  level.
+- `simd.d/*.cases` (assembly shapes, ISA guards, and traps) runs in two
+  deterministic hash-sharded gates (`stage2-spmd-simd-shapes-1` and
+  `stage2-spmd-simd-shapes-2`) via `scripts/verify-codegen-cases.sh --shard K/2
+  tests/spmd/simd.d`, with forced-SDE AVX-512 partners
+  (`stage2-sde-fallback-spmd-simd-shapes-{1,2}`) using `--exec-only`.
 - `gang-width.cases` (run by `scripts/verify-codegen-cases.sh`) pins the
   programs whose result intentionally observes the gang width:
   `broadcast_lane*` (`spmd-broadcast`) and `lane_identity_*`
@@ -42,7 +47,9 @@ ABI), `multi_output_*`, `store_alias_i64` and `uniform_zip_i64` (map shapes),
 
 ```sh
 scripts/ci-verify.sh --gates stage2-spmd-simd-comparison
+scripts/ci-verify.sh --gates stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2
 TYPELISP_BIN=./target/stage0/typelisp scripts/verify-spmd-simd.sh
+TYPELISP_BIN=./target/stage0/typelisp scripts/verify-codegen-cases.sh tests/spmd/simd.d
 TYPELISP_BIN=./target/stage0/typelisp scripts/verify-codegen-cases.sh tests/spmd/gang-width.cases
 TYPELISP_BIN=./target/stage0/typelisp scripts/verify-spmd-runtime-dispatch.sh
 ```

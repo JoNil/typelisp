@@ -16,9 +16,6 @@
 (define (bases) : i64
   (ast.ast-node-pool-reader-type-segment-bases))
 
-(define (reset!) : unit
-  (opt.opt-function-addr-taken-install! 0 (& (irt.blocks "empty:\nreturn"))))
-
 (define (valid! [func : (& ir.CompilerIrFunction)] [what : String]) : unit
   (match (opt.opt-verify-function func)
     [(Ok) unit]
@@ -117,7 +114,6 @@
 (test
   lent-value-unroll
   (for [lent (iterator.range 0 3)]
-    (reset!)
     (let
       [func (unroll-function lent)]
       [_valid (valid! (& func) "input")]
@@ -161,7 +157,6 @@
 (test
   lent-value-counted-version
   (for [lent (iterator.range 0 4)]
-    (reset!)
     (let
       [func (counted-function lent)]
       [_valid (valid! (& func) "input")]
@@ -203,7 +198,6 @@
 
 (test
   lent-value-rotate
-  (reset!)
   (let
     [func (rotate-function)]
     [_valid (valid! (& func) "input")]
@@ -250,7 +244,6 @@
 (test
   lent-value-lftr
   (for [lent (iterator.range 0 3)]
-    (reset!)
     (let
       [func (lftr-function lent)]
       [_valid (valid! (& func) "input")]
@@ -303,7 +296,6 @@
   lent-value-induction-and-gep-offset
   (for [shape (iterator.range 0 3)]
     (for [lent (iterator.range 0 3)]
-      (reset!)
       (let
         [scaled : i64 (bit-and shape 1)]
         [func (offset-function lent (= scaled 1) (< shape 2))]
@@ -365,7 +357,6 @@
 (test
   lent-value-gep-outside-the-loop
   (for [lent (iterator.range 0 3)]
-    (reset!)
     (let
       [func (outside-gep-function lent)]
       [_valid (valid! (& func) "input")]
@@ -419,7 +410,6 @@
 (test
   lent-value-bounds-narrow
   (for [lent (iterator.range 0 2)]
-    (reset!)
     (let
       [func (ubound-function (= lent 1))]
       [_valid (valid! (& func) "input")]
@@ -453,8 +443,6 @@
   (match func
     [(Function name params ret frame blocks abi cold?)
       (let
-        [_addr-taken : unit
-          (opt.opt-function-addr-taken-install! frame (& blocks))]
         [marked : ir.CompilerIrBlockList
           (opt.opt-divide-proofs-blocks
             (bases)
@@ -512,14 +500,12 @@
 (test
   lent-value-facts
   (for [lent (iterator.range 0 2)]
-    (reset!)
     (let
       [func (div-function (= lent 1))]
       [_valid (valid! (& func) "input")]
       [out (div-run func)]
       (finished! (& out) "a division")
       (test.assert-i64-eq (count (& out) 1) 1 "the divisor is known nonzero"))
-    (reset!)
     (let
       [func (mul-function (= lent 1))]
       [_valid (valid! (& func) "input")]
@@ -530,7 +516,6 @@
           func)]
       (valid! (& out) "a multiplication")
       (test.assert-i64-eq (count (& out) 2) 1 "the multiply becomes a shift"))
-    (reset!)
     (let
       [func (call-function (= lent 1) false)]
       [_valid (valid! (& func) "input")]
@@ -569,16 +554,11 @@
 (test
   lent-value-operands-and-results
   (for [at (iterator.range 0 8)]
-    (reset!)
     (let
       [vars : (Array i64 8) (array -1 0 3 4 5 6 7 12)]
       [lent (array-ref vars at)]
       [func (mixed-function lent)]
       [_valid (valid! (& func) "input")]
-      [_installed
-        (opt.opt-function-addr-taken-install!
-          (opt.opt-function-frame (& func))
-          (opt.opt-function-blocks (& func)))]
       [mul
         (opt.opt-const-global-mul-shift-final
           (&
@@ -596,7 +576,6 @@
 ;; value while the address of the copy lives.
 (test
   lent-value-copy-keeps-its-operand
-  (reset!)
   (let
     [instrs
       (irt.instrs
@@ -653,7 +632,6 @@
 (test
   lent-value-licm
   (for [inside (iterator.range 0 2)]
-    (reset!)
     (let
       [func (licm-function (= inside 1))]
       [_valid (valid! (& func) "input")]
@@ -709,7 +687,6 @@
 (test
   lent-value-jump-threading
   (for [lent (iterator.range 0 2)]
-    (reset!)
     (let
       [func (thread-function (= lent 1))]
       [_valid (valid! (& func) "input")]
@@ -768,7 +745,6 @@
 
 (test
   lent-value-is-not-replaced-by-an-equal-one
-  (reset!)
   (names-own-vars!
     (opt.opt-sccp-blocks (bases) (& (irt.params "x=%0:i64")) (equal-values))
     "sccp")

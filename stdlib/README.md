@@ -109,11 +109,13 @@ so this section only maps the modules by area. Import a module with
 - Collections: `vector`, `dense_list`, `hashmap`, `set`, `queue`, `sort`,
   `byte_buf`, `byte_buf_core`, `checked_size` (checked storage-size
   arithmetic), `soa` (`(soa.soa T)` generates structure-of-arrays storage for
-  a Copy record of scalar fields: one contiguous backing allocation with
-  64-byte-aligned L1D-set-staggered column offsets for large wide tables
-  (`>= 8` fields and `> 4096` raw bytes), logical `capacity`, record
-  `get`/`set!`/`push!`, AoS bulk conversion, and per-field borrowed Slice
-  views that `foreach` iterates like any hand-written Slice).
+  a Copy record of scalars, nested Copy structs, and fixed arrays (`1..=16`
+  per dimension, up to 64 flattened leaf columns joined with `-`): one
+  contiguous backing allocation with 64-byte-aligned L1D-set-staggered column
+  offsets for large wide tables (`>= 8` columns and `> 4096` raw bytes),
+  logical `capacity`, record `get`/`set!`/`push!`, AoS bulk conversion, and
+  per-column borrowed Slice views that `foreach` iterates like any
+  hand-written Slice).
 - Binary encoding: `byte_le` (little-endian integer fields), `byte_reader`
   (bounded cursor with a sticky error and a work limit), `leb128` (LEB128
   variable-length integers), `base64` (strict bounded RFC 4648 standard-alphabet

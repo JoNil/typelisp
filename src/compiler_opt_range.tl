@@ -81,7 +81,7 @@
 ;; Compact per-var definition metadata collected in one pre-scan over the
 ;; function's blocks (allocated in the per-function scratch arena).
 ;; `def-kind`:
-;;   0 = none / unsupported / multi-def / addr-taken
+;;   0 = none / unsupported / multi-def
 ;;   1 = Mov (arg0 = src var, or -1)
 ;;   2 = BinOp (block = block-id, pos = instr-pos)
 ;;   3 = UnOp (block = block-id, pos = instr-pos)
@@ -91,7 +91,7 @@
 ;;   7 = Select (block = block-id, pos = instr-pos)
 ;;   8 = Load (block = block-id, pos = instr-pos)
 ;;   9 = Gep (block = block-id, pos = instr-pos)
-;; `var-flags` bits: 1=desc-handle 2=len-slot-ptr 4=shift-count-var 8=loop-header-phi 16=addr-taken 32=signed-int 64=unsigned-int
+;; `var-flags` bits: 1=desc-handle 2=len-slot-ptr 4=shift-count-var 8=loop-header-phi 32=signed-int 64=unsigned-int
 (defstruct OptRangeVarMeta
   ;; bits 0..6: flags, 8..11: def-kind, 12..19: width, 20..21: sat def-count
   (packed u32)
@@ -468,15 +468,8 @@
     [_ false]))
 
 ;; --- Scoped state & undo trail -----------------------------------------------
-(define (opt-range-addr-taken? [st : (& OptRangeState)] [var : i64]) : bool
-  (or (< var 0) (>= var st.frame) (opt-range-flag? st var 16)))
-
 (define (opt-range-var-trackable? [st : (& OptRangeState)] [var : i64]) : bool
-  (and
-    (>= var 0)
-    (< var st.frame)
-    (not (opt-range-addr-taken? st var))
-    (<= (opt-rm-bits st var 20 3) 1)))
+  (and (>= var 0) (< var st.frame) (<= (opt-rm-bits st var 20 3) 1)))
 
 (define (opt-range-var-get [st : (& OptRangeState)] [var : i64]) : OptRangeVal
   (if (not (opt-range-var-trackable? st var))
@@ -1053,13 +1046,6 @@
               (= root (opt-range-resolve-copy st b))
               (opt-range-var-trackable? st root)))]
         [_ false])]
-    [_ false]))
-
-(define (opt-range-value-addr-taken?
-  [st : (& st OptRangeState)]
-  [val : (& ir.CompilerIrValue)]) : bool
-  (match val
-    [(Var v) (opt-range-addr-taken? st v)]
     [_ false]))
 
 ;; A `x != K` a dominating edge established (relational kind 3, recorded on
@@ -2299,9 +2285,6 @@
                     [(BinOp _ (Mod) lhs rhs ty)
                       (and
                         (= len-r.kind opt-range-kind-known)
-                        (not (opt-range-value-addr-taken? st idx))
-                        (not (opt-range-value-addr-taken? st len))
-                        (not (opt-range-value-addr-taken? st rhs))
                         (opt-range-val-same? st rhs len)
                         (let
                           [b-r (opt-range-value-get st rhs)]
@@ -2312,7 +2295,6 @@
                             (let
                               [a-r (opt-range-value-get st lhs)]
                               (and
-                                (not (opt-range-value-addr-taken? st lhs))
                                 (= a-r.kind opt-range-kind-known)
                                 (>= a-r.lo 0)))]
                           [else false]))]
@@ -2421,13 +2403,7 @@
   [plo : i64]) : i64
   (let
     [v : i64 (opt-range-resolve-copy st raw)]
-    (when
-      (or
-        (< v 0)
-        (>= v st.frame)
-        (opt-range-flag? st v 16)
-        (!= (opt-rm-kind st v) 2))
-      (return -1))
+    (when (or (< v 0) (>= v st.frame) (!= (opt-rm-kind st v) 2)) (return -1))
     (match (& (array-ref bd (opt-rm-blk st v)))
       [(Block _ is)
         (match (ir.compiler-ir-instr-seq-borrow is (opt-rm-pos st v))
@@ -3601,18 +3577,14 @@
                       (set! changed? true)]
                     [(ir.compiler-ir-binop-compare? (& op))
                       (when
-                        (and
-                          (not (opt-range-addr-taken? st dst))
-                          (opt-range-is-const? (& r)))
+                        (opt-range-is-const? (& r))
                         (set!
                           (array-ref actions pos)
                           (if (!= r.lo 0)
                             2
                             3))
                         (set! changed? true))]
-                    [(and
-                        (not (opt-range-addr-taken? st dst))
-                        (opt-range-divmod-op? (& op)))
+                    [(opt-range-divmod-op? (& op))
                       (let
                         [lr : OptRangeVal (opt-range-value-get st (& lhs))]
                         [retype? : bool
@@ -3631,9 +3603,6 @@
                               (ir.compiler-ir-literal-divisor-safe?
                                 (& rhs)
                                 raw-ty))
-                            ;; A storage-backed operand is no value fact.
-                            (not (opt-range-value-addr-taken? st (& lhs)))
-                            (not (opt-range-value-addr-taken? st (& rhs)))
                             (opt-range-divmod-safe?
                               st
                               (& lr)
@@ -3649,7 +3618,6 @@
                               11))
                           (set! changed? true)))]
                     [(and
-                        (not (opt-range-addr-taken? st dst))
                         (not (opt-range-flag? st dst 4))
                         (match (& op)
                           [(or (BitAnd) (BitOr) (BitXor)) true]
@@ -3695,9 +3663,7 @@
                       (ir.compiler-ir-instr-seq-borrow instrs pos))]
                   (opt-range-var-set! st payload.dst (& r))
                   (when
-                    (and
-                      (= payload.lanes 0)
-                      (not (opt-range-addr-taken? st payload.dst)))
+                    (= payload.lanes 0)
                     (let
                       [mr : OptRangeVal
                         (opt-range-value-get st (& payload.mask))]
@@ -3796,7 +3762,6 @@
             (opt-range-type-int-width
               (& (ir.compiler-ir-binop-shift-count-type op)))
             0)
-          (not (opt-range-value-addr-taken? st rhs))
           (not (opt-range-count-literal-masked? st cfg.block-dense v))
           (let
             [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
@@ -4079,10 +4044,10 @@
                     [(CallIndirect payload)
                       (opt-range-prescan-def-ty! st dst 0 (& payload.ty) true)]
                     [_ unit])))))])))
-  ;; Invalidate metadata for any multi-def or addr-taken variable.
+  ;; Invalidate metadata for any multi-def variable.
   (for [v (iterator.range 0 st.frame)]
     (when
-      (or (> (opt-rm-bits st v 20 3) 1) (opt-range-addr-taken? st v))
+      (> (opt-rm-bits st v 20 3) 1)
       (let
         [p : i64 (cast (array-ref st.meta v).packed : i64)]
         (set!
@@ -4159,7 +4124,6 @@
   [dom-child-ids : (__tl_dyn-array i32)]
   [pred-off : (& c (__tl_dyn-array i32))]
   [pred-edges : (& c (__tl_dyn-array i32))]
-  [addr-taken-marks : (& (__tl_dyn-array bool))]
   [nonneg-globals : (OptRangeNonneg g)]
   [scratch-handle : i64]
   [divides-only? : bool]
@@ -4193,7 +4157,6 @@
           dom-child-ids
           pred-off
           pred-edges
-          addr-taken-marks
           nonneg-globals
           (arena.raw-handle scratch)
           divides-only?
@@ -4240,12 +4203,7 @@
           [top-v : OptRangeVal (opt-range-top)]
           [_init-vars : unit
             (for [v (iterator.range 0 frame)]
-              (set! (array-ref vals-arr v) (opt-range-val-copy (& top-v)))
-              (when
-                (and
-                  (< v (array-length addr-taken-marks))
-                  (array-ref addr-taken-marks v))
-                (set! (array-ref meta-arr v).packed (cast 16 : u32))))]
+              (set! (array-ref vals-arr v) (opt-range-val-copy (& top-v))))]
           [st : OptRangeState
             (OptRangeState
               outer

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/safety/call_flow_invalidate_wide_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Wide-parameter call-flow fixture (#13022) also runs in the native opt0/2 matrix.

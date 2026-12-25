@@ -83,9 +83,6 @@
 
 (test
   divide-motion-bounds-pair
-  (opt.opt-function-addr-taken-install!
-    16
-    (& (ir.compiler-ir-block-list-empty)))
   (test.assert-true
     (opt-motion-rule-holds?
       (lambda ([instr : (& ir.CompilerIrInstr)]) : bool
@@ -294,7 +291,6 @@
   (test.assert-true (opt-motion-final-slot-ok? "mod") "mod"))
 
 (define (opt-motion-final-text [blocks : ir.CompilerIrBlockList]) : String
-  (opt.opt-function-addr-taken-install! 8 (& blocks))
   (irt.blocks-text
     (opt.opt-divide-proofs-blocks
       (ast.ast-node-pool-reader-type-segment-bases)

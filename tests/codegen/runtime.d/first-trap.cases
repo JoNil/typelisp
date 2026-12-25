@@ -726,8 +726,8 @@ exit nonzero
 stdout contains start
 stderr contains main.tl:119:16: array index out of bounds: index=8 length=8
 
-# The same rule in functions with vector code. Typed MIR emits `plain`; the text emitter still
-# has `bits`, which reads `f64` lanes as integers, and `lanes` where the mode has no lane identity (#12578).
+# The same rule in functions with vector code: `bits` reads `f64` lanes as integers, and `lanes`
+# uses the lane identity (#12578).
 case first-trap-vector
 file vector.tl
 (import stdlib.io)

@@ -900,10 +900,11 @@
   [item : i64]) : unit
   (__tl_array-push! items item))
 
-(define (normalize-push-source!
-  [items : (&mut items (__tl_dyn-array own.OwnershipSource))]
-  [item : own.OwnershipSource]) : unit
-  (__tl_array-push! items item))
+(defmacro (normalize-push-src! [items : Expr] [peer : Expr] [item : Expr]) : Expr
+  `(let
+    [at : i64 (- (array-length ,peer) 1)]
+    (normalize-reserve-room! ,items at 0 own.OwnershipSource)
+    (set! (array-ref ,items at) ,item)))
 
 (define (normalize-i64s) : NormalizeI64s
   (NormalizeI64s (__tl_make-array i64 0) 0))
@@ -4178,7 +4179,7 @@
     [moved : own.OwnershipSource (try (normalize-source-copy! state source))]
     (normalize-push! state.obligation-values dest)
     (normalize-push! state.obligation-names name)
-    (normalize-push-source! (&mut state.obligation-sources) moved))
+    (normalize-push-src! state.obligation-sources state.obligation-values moved))
   (Ok unit))
 
 ;; `place` is consumed here: a value carrying a `let` owner's obligation is
@@ -6237,7 +6238,7 @@
       (normalize-push! state.reserved-loans loan)
       (normalize-push! state.reserved-places place)
       (normalize-push! state.reserved-results result)
-      (normalize-push-source! (&mut state.reserved-sources) source)
+      (normalize-push-src! state.reserved-sources state.reserved-loans source)
       (normalize-push! state.reserved-children child)
       (normalize-push! state.reserved-parents parent)))
   (set! state.reserved-count (+ state.reserved-count 1)))
@@ -9958,13 +9959,13 @@
         (normalize-push! state.probe-targets place)
         (normalize-push! state.probe-callees callee)
         (normalize-push! state.probe-globals global)
-        (normalize-push-source! (&mut state.probe-sources) copy))
+        (normalize-push-src! state.probe-sources state.probe-places copy))
       (begin
         (if (>= global state.global-writes.read-base)
           (normalize-emit-op! Read state block place source)
           (normalize-emit-op! Assign state block place source))
         (normalize-push! state.effect-places place)
-        (normalize-push-source! (&mut state.effect-sources) copy)
+        (normalize-push-src! state.effect-sources state.effect-places copy)
         (normalize-push! state.effect-callees callee)
         (normalize-push! state.effect-globals global)))
     (Ok unit)))
@@ -10253,12 +10254,14 @@
                     (normalize-binder-name
                       state
                       (array-ref state.probe-targets index)))
-                  (normalize-push-source!
-                    (&mut out.calls)
+                  (normalize-push-src!
+                    out.calls
+                    out.callees
                     (own.ownership-source-copy
                       (& (array-ref state.probe-sources index))))
-                  (normalize-push-source!
-                    (&mut out.borrows)
+                  (normalize-push-src!
+                    out.borrows
+                    out.callees
                     (own.ownership-source-copy
                       (& (array-ref state.body.loan-sources found)))))))
             (set! index (+ index 1)))
