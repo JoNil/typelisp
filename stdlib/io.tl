@@ -876,13 +876,24 @@
           (io-windows-open path (cast flags : i32) (cast mode : i32)))
         (linux-syscall-open path flags mode)))))
 
+;: Cap a Windows I/O count at 1 GiB so i32 counts and results never wrap.
+(define (windows-io-chunk-count [count : i64]) : i32
+  (cond
+    [(<= count 0) (cast 0 : i32)]
+    [(> count 1073741824) (cast 1073741824 : i32)]
+    [else (cast count : i32)]))
+
 ;: Dispatch a platform `read` call and return its byte count or negative status.
 (unsafe
   (define (platform-read [fd : i64] [buf : (MutPtr u8)] [count : i64]) : i64
     (unsafe
       (cfg
         windows
-        (cast (io-windows-read (cast fd : i32) buf (cast count : i32)) : i64)
+        (begin
+          (when (< count 0) (set-error-code 22) (return -1))
+          (cast
+            (io-windows-read (cast fd : i32) buf (windows-io-chunk-count count))
+            : i64))
         (linux-syscall-read fd buf count)))))
 
 ;: Dispatch a platform `write` call and return its byte count or negative status.
@@ -891,7 +902,14 @@
     (unsafe
       (cfg
         windows
-        (cast (io-windows-write (cast fd : i32) buf (cast count : i32)) : i64)
+        (begin
+          (when (< count 0) (set-error-code 22) (return -1))
+          (cast
+            (io-windows-write
+              (cast fd : i32)
+              buf
+              (windows-io-chunk-count count))
+            : i64))
         (linux-syscall-write fd buf count)))))
 
 ;: Dispatch a platform `close` call and return zero or negative status.
