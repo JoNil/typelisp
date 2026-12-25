@@ -30,6 +30,8 @@ file gen.tl
   `(define (kept) : i64 ((lambda ([v : ,name]) : i64 v.x) (,name 8))))
 (defmacro (passed-let) : Decls `(begin (declare-held) (let-of Held)))
 (defmacro (passed-lambda) : Decls `(begin (declare-held) (lambda-of Held)))
+(defmacro (payloads) : Decls
+  `(defenum W (Wa i64) (Wb i64 (Array i64 3)) (Wc)))
 (defmacro (scope) : Module
   `(begin
     (module generated.scope)
@@ -215,6 +217,23 @@ while IFS='|' read -r query type expected; do
 done < layouts
 exit $failed
 end-file
+file payloads
+# Comptime answers for the payloads of a generated enum, however much memory the
+# program needs after the enum was expanded.
+awk 'BEGIN { for (i = 0; i < 1500; i++) printf "(define (f%d [a : i64] [b : (Array i64 %d)]) : i64 (let [q : (Tuple i64 i64 i64) (tuple a %d (array-ref b 0))] (+ (tuple-ref q 0) (+ (tuple-ref q 1) (tuple-ref q 2)))))\n", i, i % 20 + 1, i }' > fill.tl
+{
+    echo '(import gen)'
+    echo '(gen.payloads)'
+    cat fill.tl
+    echo '(define (want [a : (Array i64 24)]) : i64 8)'
+    echo '(define (main) : i64'
+    echo '  (want (make-array i64 (comptime (size-of (enum-variant-payload-type (type W) 1 1))))))'
+} > asked.tl
+"$TYPELISP_UNDER_TEST" check asked.tl < /dev/null > out.txt 2>&1 || {
+    head -3 out.txt >&2
+    exit 1
+}
+end-file
 file cycle.tl
 (import stdlib.comptime)
 (defmacro (late-and) : Decls
@@ -312,6 +331,8 @@ step names
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh names
 step nesting
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh nesting
+step payloads
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh payloads
 step cycles
 sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh cycles
 step late-prelude-name
