@@ -35968,96 +35968,43 @@
   [result-ty : (& ast.AstType)]) : LowerExpr
   (lower-emit-pack state (ir.compiler-ir-value-seq2 ptr len-value) result-ty))
 
-(defstruct LowerSliceViewBranches
-  (fail-label i64)
-  (copy-label i64))
-
-(define (lower-slice-view-finish-after-len-check
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [len-ok-var : i64]
-  [branches : LowerSliceViewBranches]
-  [elem-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
+(define (lower-slice-view-nonneg-lit [ctx : tc_core.TcContext] [id : i64]) : i64
   (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit
-          state
-          (Branch (Var len-ok-var) branches.copy-label branches.fail-label))
-        branches.fail-label)]
-    [s1
-      (lower-state-record-latest-bounds-check-at-id
-        (& ctx)
-        (lower-emit-bounds-check fail-start start-value src-len)
-        origin)]
-    [checked-start : LowerState
-      (match (lower-emit-binop-borrowed
-        s1
-        Sub
-        src-len
-        (& start-value)
-        (& (I64)))
-        [(Expr s2 rem _)
-          (lower-state-finish-block
-            (lower-oob-abort
-              (lower-state-record-latest-bounds-check-at-id
-                (& ctx)
-                (lower-emit-bounds-check s2 len-value rem)
-                origin))
-            branches.copy-label)])]
-    (if (= (lower-type-size ctx elem-ty) 0)
-      (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
-      (match (lower-emit-elem-addr-gep
-        ctx
-        checked-start
-        src-ptr
-        start-value
-        elem-ty)
-        [(Expr ptr-state ptr _)
-          (Ok (lower-slice-view-pack ptr-state ptr len-value result-ty))]))))
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) id)
+      [(Literal (Int n tid))
+        (let
+          [v : i64 (ast.ast-lit-int-value n tid)]
+          (if (>= v 0)
+            v
+            -1))]
+      [_ -1])))
 
-(define (lower-slice-view-check-len
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
+(define (lower-slice-view-fail
+  [ctx : (& tc_core.TcContext)]
+  [s : LowerState]
   [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [branches : LowerSliceViewBranches]
-  [elem-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  ;; Once start <= source length holds, subtract in signed space and compare
-  ;; the requested length as unsigned.  This avoids overflow from `start+len`
-  ;; while still rejecting negative inputs through the unsigned comparisons.
-  (match (lower-emit-binop-borrowed state Sub src-len (& start-value) (& (I64)))
-    [(Expr rem-state remaining _)
-      (match (lower-cast-value rem-state remaining (& (I64)) (U64))
-        [(Expr rem-u-state remaining-u _)
-          (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
-            [(Expr len-u-state len-u _)
-              (match (lower-state-alloc-var len-u-state)
-                [(Alloc len-ok-alloc len-ok-var)
-                  (lower-slice-view-finish-after-len-check
-                    ctx
-                    (lower-state-emit
-                      len-ok-alloc
-                      (ir.ir-binop len-ok-var Le len-u remaining-u (U64)))
-                    src-ptr
-                    src-len
-                    start-value
-                    len-value
-                    len-ok-var
-                    branches
-                    elem-ty
-                    result-ty
-                    origin)])])])]))
+  [start : ir.CompilerIrValue]
+  [len : ir.CompilerIrValue]
+  [start-zero? : bool]
+  [copy-label : i64]
+  [origin : i64]) : LowerState
+  (let
+    [fc : LowerState
+      (if start-zero?
+        (lower-emit-bounds-check s len src-len)
+        (let
+          [s1
+            (lower-state-record-latest-bounds-check-at-id
+              ctx
+              (lower-emit-bounds-check s start src-len)
+              origin)]
+          (match (lower-emit-binop-borrowed s1 Sub src-len (& start) (& (I64)))
+            [(Expr s2 rem _) (lower-emit-bounds-check s2 len rem)])))]
+    (lower-state-finish-block
+      (lower-oob-abort
+        (lower-state-record-latest-bounds-check-at-id ctx fc origin))
+      copy-label)))
 
 ;; The first half of a view's range check: branch to PREFIX_bounds_fail unless
 ;; start <= source length, as unsigned. Checked carries the state in the
@@ -36113,26 +36060,79 @@
   [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
+  [start-lit : i64]
+  [len-lit : i64]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-range-start-checked
-    state
-    (& src-len)
-    (& start-value)
-    "slice_view")
-    [(Checked rem-start fail-label copy-label)
-      (lower-slice-view-check-len
+  (let
+    [src-lit : i64
+      (match (& src-len)
+        [(I64 n) n]
+        [_ -1])]
+    [start-zero? : bool (= start-lit 0)]
+    [checked-start : LowerState
+      (if (and
+        (>= src-lit 0)
+        (>= start-lit 0)
+        (>= len-lit 0)
+        (<= start-lit src-lit)
+        (<= len-lit (- src-lit start-lit)))
+        state
+        (match (if start-zero?
+          (let
+            [fl : i64 (lower-fresh-label-id state "slice_view_bounds_fail")]
+            [cl : i64 (lower-fresh-label-id state "slice_view_ok")]
+            (Checked state fl cl))
+          (lower-range-start-checked
+            state
+            (& src-len)
+            (& start-value)
+            "slice_view"))
+          [(Checked rem-start fail-label copy-label)
+            (match (if start-zero?
+              (Expr rem-start src-len (I64))
+              (lower-emit-binop-borrowed
+                rem-start
+                Sub
+                src-len
+                (& start-value)
+                (& (I64))))
+              [(Expr rs rem _)
+                (match (lower-cast-value rs rem (& (I64)) (U64))
+                  [(Expr ru rem-u _)
+                    (match (lower-cast-value ru (& len-value) (& (I64)) (U64))
+                      [(Expr lu len-u _)
+                        (match (lower-state-alloc-var lu)
+                          [(Alloc la lv)
+                            (let
+                              [fs : LowerState
+                                (lower-state-finish-block
+                                  (lower-state-emit
+                                    (lower-state-emit
+                                      la
+                                      (ir.ir-binop lv Le len-u rem-u (U64)))
+                                    (Branch (Var lv) copy-label fail-label))
+                                  fail-label)]
+                              (lower-slice-view-fail
+                                (& ctx)
+                                fs
+                                src-len
+                                start-value
+                                len-value
+                                start-zero?
+                                copy-label
+                                origin))])])])])]))]
+    (if (or start-zero? (= (lower-type-size ctx elem-ty) 0))
+      (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
+      (match (lower-emit-elem-addr-gep
         ctx
-        rem-start
+        checked-start
         src-ptr
-        src-len
         start-value
-        len-value
-        (LowerSliceViewBranches fail-label copy-label)
-        elem-ty
-        result-ty
-        origin)]))
+        elem-ty)
+        [(Expr ptr-state ptr _)
+          (Ok (lower-slice-view-pack ptr-state ptr len-value result-ty))]))))
 
 (define (lower-slice-view-call
   [scope : LowerExprScope]
@@ -36181,6 +36181,8 @@
                             src-len
                             start-value
                             len-value
+                            (lower-slice-view-nonneg-lit scope.ctx start-id)
+                            (lower-slice-view-nonneg-lit scope.ctx len-id)
                             elem-ty
                             result-ty
                             origin)])])])])]))
