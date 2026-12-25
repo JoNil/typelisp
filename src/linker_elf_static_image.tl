@@ -409,12 +409,14 @@
   (let
     [entry : i64 (graph.global g entry-name)]
     (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
-    (let
-      [section : i64 (array-ref g.symbols.slots entry).section]
-      (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
-      (graph.root! g section (gc.Entry))
-      (plan.retain-bounded! g)
-      (try (graph.mark! g)))
+    (unless
+      g.gc.finished
+      (let
+        [section : i64 (array-ref g.symbols.slots entry).section]
+        (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
+        (graph.root! g section (gc.Entry))
+        (plan.retain-bounded! g)
+        (try (graph.mark! g))))
     (let
       [p : plan.Plan (try (plan-selected! g entry compact?))]
       [metadata : tables.Tables (try (tables.build g (& p)))]

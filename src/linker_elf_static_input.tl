@@ -16,6 +16,8 @@
 (import stdlib.byte_le as le)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
@@ -1054,6 +1056,38 @@
     (set! h (* h -4658895280553007687))
     (bit-and (bit-xor h (shr h 49)) q.mask)))
 
+(define (schedule-name!
+  [q : (&mut Requests)]
+  [lib : (& lib (ar.ArArchive input))]
+  [bytes : (& input str)]
+  [name : (& str)]
+  [cursor : i64]) : unit
+  (let
+    [count : i64 (array-length q.next)]
+    [b : i64 (bucket q name 0 (string.string-length name))]
+    [prior : i64 0]
+    [link : i64 (array-ref q.heads b)]
+    (while (> link 0)
+      (let
+        [i : i64 (- link 1)]
+        [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
+        [after : i64 (array-ref q.next i)]
+        (if (string.eq
+          (string.substring-view bytes hint.name-offset hint.name-size)
+          name)
+          (let
+            [pass : i64
+              (if (< cursor 0)
+                0
+                (/ cursor count))]
+            (when (and (>= cursor 0) (<= i (% cursor count))) (+= pass 1))
+            (push! q (+ (* pass count) i))
+            (if (= prior 0)
+              (set! (array-ref q.heads b) after)
+              (set! (array-ref q.next (- prior 1)) after)))
+          (set! prior link))
+        (set! link after)))))
+
 (define (schedule!
   [q : (&mut Requests)]
   [g : (& g graph.Graph)]
@@ -1061,43 +1095,216 @@
   [bytes : (& input str)]
   [start : i64]
   [cursor : i64]) : unit
+  (for [j (iterator.range start g.symbols.len)]
+    (let
+      [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots j))]
+      (when
+        (and
+          s.global
+          ;; A strong non-common definition cannot leave a demand.
+          (or (= s.section graph.undefined) s.common s.weak)
+          (demand? g (graph.winner g j)))
+        (schedule-name! q lib bytes (& s.name) cursor)))))
+
+;; Whether `name` is a C identifier, which gives its output section GNU's
+;; `__start_<name>` and `__stop_<name>`.
+(define (c-identifier? [name : (& str)]) : bool
   (let
-    [count : i64 (array-length q.next)]
-    (for [j (iterator.range start g.symbols.len)]
+    [n : i64 (string.string-length name)]
+    (and
+      (> n 0)
+      (all? [k (iterator.range 0 n)]
+        (let
+          [c : i64 (cast (string.char-at name k) : i64)]
+          (or
+            (= c 95)
+            (and (>= c 65) (<= c 90))
+            (and (>= c 97) (<= c 122))
+            (and (> k 0) (>= c 48) (<= c 57))))))))
+
+;; The output classes whose C-identifier sections get start/stop symbols.
+(define (bounded-class? [class : i64]) : bool
+  (or (= class code) (= class rodata) (= class data) (= class bss)))
+
+;; C-identifier section name for a GNU `__start_X`/`__stop_X` symbol, or "".
+(define (bound-section-name [sym : (& str)]) : String
+  (let
+    [p : i64
+      (cond
+        [(string.is-string-prefix-at sym "__start_" 0) 8]
+        [(string.is-string-prefix-at sym "__stop_" 0) 7]
+        [else 0])]
+    (when (= p 0) (return ""))
+    (let
+      [name (string.substring sym p (- (string.string-length sym) p))]
+      (if (c-identifier? (& name))
+        name
+        ""))))
+
+(defstruct LiveDemand
+  (bound names.Map)
+  (watched names.Map)
+  (common ints.Vec)
+  (sections-seen i64)
+  (symbols-seen i64)
+  (entry-rooted bool))
+
+(define (watch! [m : (&mut names.Map)] [name : (& str)] [at : i64]) : unit
+  (unless
+    (names.contains-borrowed? m name)
+    (names.insert-ref! m (string.copy name) at)))
+
+(define (follow-sec! [g : (&mut graph.Graph)] [src : i64] [sec : i64]) : graph.Status
+  (cond
+    [(< sec 0) (Ok)]
+    [(< src 0)
+      (graph.root! g sec (gc.Entry))
+      (Ok)]
+    [else
+      (graph.gc-status
+        (gc.follow! (&mut g.gc) src (graph.node g sec) (gc.Relocation)))]))
+
+(define (retain-bounded-range!
+  [g : (&mut graph.Graph)]
+  [bound : (& names.Map)]
+  [start : i64]) : unit
+  (unless
+    (names.is-empty? bound)
+    (for [i (iterator.range start g.sections.len)]
+      (when
+        (and
+          (bounded-class? (array-ref g.sections.slots i).class)
+          (names.contains-borrowed?
+            bound
+            (& (array-ref g.sections.slots i).name)))
+        (graph.root! g i (gc.Retain))))))
+
+(define (expand-live!
+  [g : (&mut g graph.Graph)]
+  [q : (&mut Requests)]
+  [lib : (& lib (ar.ArArchive input))]
+  [bytes : (& input str)]
+  [live : (&mut LiveDemand)]
+  [cursor : i64]) : graph.Status
+  (when
+    (< live.sections-seen g.sections.len)
+    ;; Schedule C460 `.rodata.tl_pkg_ref` guards without rooting them.
+    (for [i (iterator.range live.sections-seen g.sections.len)]
       (let
-        [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots j))]
+        [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
         (when
-          (and
-            s.global
-            ;; A strong non-common definition cannot leave a demand.
-            (or (= s.section graph.undefined) s.common s.weak)
-            (demand? g (graph.winner g j)))
+          (and (> s.class 0) (string.eq (& s.name) ".rodata.tl_pkg_ref"))
           (let
-            [b : i64 (bucket q (& s.name) 0 (string.string-length (& s.name)))]
-            [prior : i64 0]
-            [link : i64 (array-ref q.heads b)]
-            (while (> link 0)
+            [e : i64 s.first-edge]
+            (while (>= e 0)
               (let
-                [i : i64 (- link 1)]
-                [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
-                [after : i64 (array-ref q.next i)]
-                (if (string.eq
-                  (string.substring-view bytes hint.name-offset hint.name-size)
-                  (& s.name))
-                  (let
-                    [pass : i64
-                      (if (< cursor 0)
-                        0
-                        (/ cursor count))]
-                    (when
-                      (and (>= cursor 0) (<= i (% cursor count)))
-                      (+= pass 1))
-                    (push! q (+ (* pass count) i))
-                    (if (= prior 0)
-                      (set! (array-ref q.heads b) after)
-                      (set! (array-ref q.next (- prior 1)) after)))
-                  (set! prior link))
-                (set! link after)))))))))
+                [id : i64 (array-ref g.edges.slots e).symbol]
+                [sym : (& g graph.LinkSymbol)
+                  (& (array-ref g.symbols.slots id))]
+                (when
+                  (and sym.global (demand? g (graph.winner g id)))
+                  (schedule-name! q lib bytes (& sym.name) cursor)))
+              (set! e (array-ref g.edges.slots e).next))))))
+    (retain-bounded-range! g (& live.bound) live.sections-seen)
+    (set! live.sections-seen g.sections.len))
+  (when
+    (< live.symbols-seen g.symbols.len)
+    (unless
+      (names.is-empty? (& live.watched))
+      (for [i (iterator.range live.symbols-seen g.symbols.len)]
+        (when
+          (and (array-ref g.symbols.slots i).global (= i (graph.winner g i)))
+          (let
+            [src
+              (names.lookup-value-or
+                (names.get-borrowed
+                  (& live.watched)
+                  (& (array-ref g.symbols.slots i).name))
+                -2)]
+            (when
+              (>= src -1)
+              (try (follow-sec! g src (array-ref g.symbols.slots i).section)))))))
+    (set! live.symbols-seen g.symbols.len))
+  (unless
+    live.entry-rooted
+    (when (> q.len 0) (return (Ok)))
+    (let
+      [entry : i64 (graph.global g "_tl_start")]
+      (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
+      (let
+        [sec : i64 (array-ref g.symbols.slots entry).section]
+        (unless (>= sec 0) (return (Err "invalid ELF entry symbol")))
+        (graph.root! g sec (gc.Entry))
+        (when
+          (array-ref g.symbols.slots entry).weak
+          (names.insert-ref! (&mut live.watched) "_tl_start" -1))
+        (set! live.entry-rooted true))))
+  (when
+    (and (= q.len 0) (> live.common.len 0))
+    (for [k (iterator.range 0 (/ live.common.len 2))]
+      (let
+        [w (graph.winner g (array-ref live.common.slots (+ (* k 2) 1)))]
+        (when
+          (and (>= w 0) (array-ref g.symbols.slots w).common)
+          (try
+            (follow-sec!
+              g
+              (array-ref live.common.slots (* k 2))
+              (array-ref g.symbols.slots w).section)))))
+    (set! live.common.len 0))
+  (try (graph.flush-roots! g))
+  (let
+    [at (gc.next! (&mut g.gc))]
+    (while (>= at 0)
+      (try (graph.gc-status (gc.expand! (&mut g.gc) at)))
+      (when
+        (= (gc.kind (& g.gc) at) gc.section)
+        (let
+          [e (array-ref g.sections.slots (gc.subject (& g.gc) at)).first-edge]
+          (while (>= e 0)
+            (let
+              [id (array-ref g.edges.slots e).symbol]
+              [w (graph.winner g id)]
+              [glob (array-ref g.symbols.slots id).global]
+              (when
+                (and glob (< w 0))
+                (let
+                  [nm
+                    (bound-section-name (& (array-ref g.symbols.slots id).name))]
+                  (when
+                    (and
+                      (> (string.string-length (& nm)) 0)
+                      (names.insert-if-absent-ref! (&mut live.bound) nm 1))
+                    (retain-bounded-range! g (& live.bound) 0)
+                    (try (graph.flush-roots! g)))))
+              (when
+                (and
+                  glob
+                  (or
+                    (< w 0)
+                    (array-ref g.symbols.slots w).weak
+                    (array-ref g.symbols.slots w).common))
+                (watch!
+                  (&mut live.watched)
+                  (& (array-ref g.symbols.slots id).name)
+                  at)
+                (when
+                  (and (>= w 0) (array-ref g.symbols.slots w).common)
+                  (ints.push-ref! (&mut live.common) at)
+                  (ints.push-ref! (&mut live.common) id)))
+              (if (and glob (demand? g w))
+                (schedule-name!
+                  q
+                  lib
+                  bytes
+                  (& (array-ref g.symbols.slots id).name)
+                  cursor)
+                (when
+                  (>= w 0)
+                  (try (follow-sec! g at (array-ref g.symbols.slots w).section)))))
+            (set! e (array-ref g.edges.slots e).next))))
+      (set! at (gc.next! (&mut g.gc)))))
+  (Ok))
 
 (defstruct MemberState
   (loaded bool)
@@ -1174,12 +1381,16 @@
     (names.lookup-value-or (names.get-borrowed (& state.definitions) name) 0)
     1))
 
+;; Validate the archive and extract demanded members in GNU index order.
+;; `live-only?` drives extraction from GC-reached sections (for the verified
+;; prebuilt stdlib archive); `false` extracts from all non-metadata sections.
 (define (extract!
   [g : (&mut graph.Graph)]
   [signatures : (&mut names.Map)]
   [path : (& str)]
   [bytes : (& input str)]
-  [strip-debug : bool]) : graph.Status
+  [strip-debug : bool]
+  [live-only? : bool]) : graph.Status
   (match (ar.read
     bytes
     (archive.ArchiveIdentity (cast 1 : u64) (cast 0 : u64))
@@ -1223,6 +1434,9 @@
             (__tl_make-array i64 count)
             (__tl_make-array i64 count)
             0)]
+        [live : LiveDemand
+          (LiveDemand (names.new) (names.new) (ints.new) 0 g.symbols.len false)]
+        [cursor : i64 -1]
         (when
           (< lib.index-member 0)
           (return
@@ -1235,10 +1449,19 @@
             [head : (&mut q i64) (&mut (array-ref q.heads b))]
             (set! (array-ref q.next i) (deref head))
             (set! (deref head) (+ i 1))))
-        (schedule! (&mut q) g (& lib) bytes 0 -1)
+        (if live-only?
+          (when
+            (= (graph.global g "_tl_start") graph.undefined)
+            (schedule-name! (&mut q) (& lib) bytes "_tl_start" -1))
+          (schedule! (&mut q) g (& lib) bytes 0 -1))
         (with
           ([scratch (arena.make) arena.destroy-safe!])
-          (while (> q.len 0)
+          (while true
+            (when
+              (= q.len 0)
+              (unless live-only? (break))
+              (try (expand-live! g (&mut q) (& lib) bytes (&mut live) cursor))
+              (when (= q.len 0) (break)))
             (let
               [key : i64 (pop! (&mut q))]
               [hint : (& lib ar.ArSymbolHint)
@@ -1250,6 +1473,7 @@
               [name (& owned)]
               [prior : i64 (graph.global g name)]
               [ordinal : i64 hint.target.ordinal]
+              (set! cursor key)
               (cond
                 [state.loaded
                   (explain.note!
@@ -1362,7 +1586,16 @@
                               name
                               file
                               ordinal)
-                            (schedule! (&mut q) g (& lib) bytes start key))
+                            (if live-only?
+                              (try
+                                (expand-live!
+                                  g
+                                  (&mut q)
+                                  (& lib)
+                                  bytes
+                                  (&mut live)
+                                  key))
+                              (schedule! (&mut q) g (& lib) bytes start key)))
                           (explain.note!
                             (&mut g.explain)
                             explain.member-not-defined
@@ -1370,6 +1603,10 @@
                             file
                             ordinal))])
                     (arena.rewind-safe! phase))]))))
+        (when
+          live-only?
+          (try (graph.gc-status (gc.validate! (&mut g.gc))))
+          (try (graph.gc-status (gc.finish! (&mut g.gc)))))
         (Ok))]))
 
 (cfg test (import stdlib.test))

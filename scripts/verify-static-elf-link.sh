@@ -1153,6 +1153,112 @@ if test -n "$ctor_cc"; then
 else
     echo 'Constructor-array oracle: SKIP, neither gcc nor clang is installed.'
 fi
+# Non-stdlib archives keep legacy section-eager extraction: a member reached
+# only from dead code still runs its .init_array constructor, archive member
+# order selects the first provider, and a dead-path duplicate still fails.
+cat > "$RUN/dead-ctor-main.s" <<'ASM'
+.data
+.globl dead_ctor_ran
+dead_ctor_ran: .long 0
+.section .text.dead,"ax",@progbits
+dead_caller:
+  call dead_ctor_anchor
+  ret
+.text
+.globl _tl_start
+_tl_start:
+  lea __init_array_start(%rip), %rbx
+  lea __init_array_end(%rip), %r12
+1:
+  cmp %r12, %rbx
+  jae 2f
+  call *(%rbx)
+  add $8, %rbx
+  jmp 1b
+2:
+  mov dead_ctor_ran(%rip), %edi
+  mov $60, %eax
+  syscall
+ASM
+cat > "$RUN/dead-ctor-member.s" <<'ASM'
+.text
+.globl dead_ctor_anchor
+dead_ctor_anchor: ret
+dead_ctor_init:
+  movl $55, dead_ctor_ran(%rip)
+  ret
+.section .init_array,"aw",@init_array
+.balign 8
+.quad dead_ctor_init
+ASM
+as -mx86-used-note=no "$RUN/dead-ctor-main.s" -o "$RUN/dead-ctor-main.o"
+as -mx86-used-note=no "$RUN/dead-ctor-member.s" -o "$RUN/dead-ctor-member.o"
+ar crs "$RUN/dead-ctor.a" "$RUN/dead-ctor-member.o"
+ld -static -e _tl_start --gc-sections "$RUN/dead-ctor-main.o" "$RUN/dead-ctor.a" -o "$RUN/dead-ctor.gnu"
+"$RUN/driver" "$RUN/dead-ctor-main.o" "$RUN/dead-ctor.a" "$RUN/dead-ctor.internal"
+capture "$RUN/dead-ctor-gnu" "$RUN/dead-ctor.gnu"
+capture "$RUN/dead-ctor-int" "$RUN/dead-ctor.internal"
+test "$(cat "$RUN/dead-ctor-int.status")" = 55
+cmp "$RUN/dead-ctor-gnu.status" "$RUN/dead-ctor-int.status"
+
+printf '.text\n.globl _tl_start\n_tl_start: call pick\nmov %%eax, %%edi\nmov $60, %%eax\nsyscall\n' |
+    as -mx86-used-note=no -o "$RUN/ord-main.o"
+printf '.text\n.globl pick\npick: mov $11, %%eax\nret\n' | as -mx86-used-note=no -o "$RUN/ord1.o"
+printf '.text\n.globl pick\npick: mov $22, %%eax\nret\n' | as -mx86-used-note=no -o "$RUN/ord2.o"
+ar crs "$RUN/ord.a" "$RUN/ord1.o" "$RUN/ord2.o"
+ld -static -e _tl_start --gc-sections "$RUN/ord-main.o" "$RUN/ord.a" -o "$RUN/ord.gnu"
+"$RUN/driver" "$RUN/ord-main.o" "$RUN/ord.a" "$RUN/ord.internal"
+capture "$RUN/ord-gnu" "$RUN/ord.gnu"
+capture "$RUN/ord-int" "$RUN/ord.internal"
+test "$(cat "$RUN/ord-int.status")" = 11
+cmp "$RUN/ord-gnu.status" "$RUN/ord-int.status"
+
+printf '.text\n.globl _tl_start,dup_sym\n_tl_start: mov $0, %%edi\nmov $60, %%eax\nsyscall\ndup_sym: ret\n.section .text.dead,"ax",@progbits\n.Ldead: call pull_dup\nret\n' |
+    as -mx86-used-note=no -o "$RUN/dead-dup-main.o"
+printf '.text\n.globl pull_dup,dup_sym\npull_dup: ret\ndup_sym: ret\n' |
+    as -mx86-used-note=no -o "$RUN/dead-dup-member.o"
+ar crs "$RUN/dead-dup.a" "$RUN/dead-dup-member.o"
+capture "$RUN/dead-dup-gnu" ld -static -e _tl_start --gc-sections "$RUN/dead-dup-main.o" "$RUN/dead-dup.a" -o "$RUN/dead-dup.gnu"
+capture "$RUN/dead-dup-int" "$RUN/driver" "$RUN/dead-dup-main.o" "$RUN/dead-dup.a" "$RUN/dead-dup.internal"
+test "$(cat "$RUN/dead-dup-gnu.status")" != 0
+test "$(cat "$RUN/dead-dup-int.status")" = 1
+grep -Fq 'duplicate symbol: dup_sym' "$RUN/dead-dup-int.err"
+test ! -e "$RUN/dead-dup.internal"
+
+# C460 `.rodata.tl_pkg_ref` guards stay loud in both eager and live-only modes.
+cat > "$RUN/c460-main.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start:
+  mov $0, %edi
+  mov $60, %eax
+  syscall
+.section .rodata.tl_pkg_id,"a",@progbits
+.globl __tl_pkg_id_demo
+__tl_pkg_id_demo: .byte 0
+.section .rodata.tl_pkg_ref,"a",@progbits
+.balign 4
+.long __tl_pkg_build_demo_deadbeef-.
+ASM
+cat > "$RUN/c460-guard.s" <<'ASM'
+.section .rodata.tl_pkg_id,"a",@progbits
+.globl __tl_pkg_id_demo,__tl_pkg_build_demo_deadbeef
+__tl_pkg_id_demo: .byte 0
+__tl_pkg_build_demo_deadbeef: .byte 0
+ASM
+as -mx86-used-note=no "$RUN/c460-main.s" -o "$RUN/c460-main.o"
+as -mx86-used-note=no "$RUN/c460-guard.s" -o "$RUN/c460-guard.o"
+ar crs "$RUN/c460.a" "$RUN/c460-guard.o"
+capture "$RUN/c460-gnu" ld -static -e _tl_start --gc-sections "$RUN/c460-main.o" "$RUN/c460.a" -o "$RUN/c460.gnu"
+capture "$RUN/c460-eager" "$RUN/driver" "$RUN/c460-main.o" "$RUN/c460.a" "$RUN/c460-eager.internal"
+capture "$RUN/c460-live" "$RUN/driver" "$RUN/c460-main.o" "$RUN/c460.a" "$RUN/c460-live.internal" live
+test "$(cat "$RUN/c460-gnu.status")" != 0
+test "$(cat "$RUN/c460-eager.status")" = 1
+test "$(cat "$RUN/c460-live.status")" = 1
+grep -Fq 'duplicate symbol: __tl_pkg_id_demo' "$RUN/c460-eager.err"
+grep -Fq 'duplicate symbol: __tl_pkg_id_demo' "$RUN/c460-live.err"
+test ! -e "$RUN/c460-eager.internal"
+test ! -e "$RUN/c460-live.internal"
 # Referenced boundaries of empty arrays are equal; unreferenced ones are
 # absent. Legacy .ctors/.dtors are diagnosed rather than linked as data.
 printf '.text\n.globl _tl_start\n_tl_start: mov $__init_array_end, %%edi\nsub $__init_array_start, %%edi\nadd $7, %%edi\nmov $60, %%eax\nsyscall\n' |
