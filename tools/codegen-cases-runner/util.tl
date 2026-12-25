@@ -1292,7 +1292,7 @@
                         [m : i64 (svec.len (& names))]
                         [j : i64 0]
                         [dir-count : i64 0]
-                        (string_sort.sort! (&mut names) sort.string-less?)
+                        (string_sort.sort! (&mut names))
                         (while (and ok (< j m))
                           (let
                             [name : String (svec.get (& names) j "")]

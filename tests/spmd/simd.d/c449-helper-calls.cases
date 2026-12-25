@@ -150,3 +150,30 @@ do none
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
 exit 0
 sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
+
+# Helpers with lanes of every integer width, f32 and bool, on typed MIR on both
+# sides of the call.
+case c449-helper-lane-types-run
+source tests/spmd/c449_helper_lane_types.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c449-helper-lane-types-typed
+source tests/spmd/c449_helper_lane_types.tl
+opt 0 2
+mode avx2 avx512
+args --debug
+in fn _tl_c449_helper_lane_types_kernel_i8
+contains call _tl___tl_spmd_ret_varying_
+contains call _tl___tl_spmd_ret_mask_
+contains .Lmir_fn_end
+in fn _tl_c449_helper_lane_types_kernel_u16
+contains call _tl___tl_spmd_ret_varying_
+contains call _tl___tl_spmd_ret_mask_
+contains .Lmir_fn_end
+in fn _tl_c449_helper_lane_types_kernel_i32
+contains .Lmir_fn_end
+in fn _tl_c449_helper_lane_types_kernel_u64
+contains .Lmir_fn_end

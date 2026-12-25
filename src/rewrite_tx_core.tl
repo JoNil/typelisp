@@ -310,7 +310,7 @@
             (when
               (< (dir-index (& dirs) (& coordinator)) 0)
               (string_vec.push-ref! (&mut dirs) (string.copy (& coordinator))))
-            (string_sort.sort! (&mut dirs) sort.string-less?)
+            (string_sort.sort! (&mut dirs))
             (Ok (Plan unique (dir-index (& dirs) (& coordinator)) dirs)))]))))
 
 (import (sort.vec String) as string_sort)

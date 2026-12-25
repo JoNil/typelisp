@@ -60,15 +60,17 @@ run_with_timeout() {
 # Assemble and link one `compile --verify-ir` artifact the way
 # scripts/lib-native-link.sh links a Linux program: resolve the entry symbol
 # and, when the assembly references prebuilt stdlib symbols, link the sysroot
-# libstdlib.a next to the compiler. Without the archive every seed fails on
-# the undefined stdlib symbols the runtime shims no longer emit.
+# archive (libstdlib-s.a at -Os, libstdlib.a otherwise) next to the compiler.
+# Without the archive every seed fails on the undefined stdlib symbols the
+# runtime shims no longer emit.
 assemble_and_link_verify_asm() {
     _alv_asm=$1
     _alv_obj=$2
     _alv_bin=$3
     _alv_err=$4
+    _alv_opt=${5:-}
     _alv_entry=$(linux_entry_symbol_for_asm "$_alv_asm") || return $?
-    _alv_archive=$(linux_stdlib_archive_for_asm "$_alv_asm" "$COMPILER")
+    _alv_archive=$(linux_stdlib_archive_for_asm "$_alv_asm" "$COMPILER" "$_alv_opt") || return $?
     as "$_alv_asm" -o "$_alv_obj" 2>"$_alv_err" || return $?
     if [ -n "$_alv_archive" ]; then
         ld -static -e "$_alv_entry" -z noexecstack --gc-sections -z start-stop-gc "$_alv_obj" \
@@ -217,7 +219,7 @@ if [ "${1:-}" = "--_worker" ]; then
             require_unflagged_same "v$opt" --opt-level "$opt" --backend-mode scalar
             lrc=0
             assemble_and_link_verify_asm "$WORK/v${opt}.s" "$WORK/v${opt}.o" \
-                "$WORK/bin${opt}" "$WORK/link${opt}.err" || lrc=$?
+                "$WORK/bin${opt}" "$WORK/link${opt}.err" "$opt" || lrc=$?
             if [ "$lrc" -ne 0 ]; then
                 save_failure "build-opt${opt}-fail" "link-rc=$lrc"
             fi

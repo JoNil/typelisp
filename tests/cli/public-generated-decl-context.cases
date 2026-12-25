@@ -21,6 +21,15 @@ file gen.tl
   `(begin
     (import payload.three! as triple!)
     (define (value) : i64 (triple! 5))))
+;; A name that a second macro puts into a node with its own storage, settled when
+;; the output is complete.
+(defmacro (declare-held) : Decls `(defstruct Held (x i64)))
+(defmacro (let-of [name : Expr]) : Decls
+  `(define (kept) : i64 (let [v : ,name (,name 8)] v.x)))
+(defmacro (lambda-of [name : Expr]) : Decls
+  `(define (kept) : i64 ((lambda ([v : ,name]) : i64 v.x) (,name 8))))
+(defmacro (passed-let) : Decls `(begin (declare-held) (let-of Held)))
+(defmacro (passed-lambda) : Decls `(begin (declare-held) (lambda-of Held)))
 (defmacro (scope) : Module
   `(begin
     (module generated.scope)
@@ -124,6 +133,8 @@ scope|12|(import (gen.scope) as s)|(s.value)
 wildcard|2|(import stdlib.option)(import model.*)(import (option.option Late) as late)|(reflect.nfields Late)
 wildcard-value|5|(import model.*)|(late-fn)
 alias|8|(import model as mm)|(+ (reflect.nfields mm.Late) (+ (reflect.nmodule mm.Late) (- (mm.late-fn) 4)))
+passed-let|8|(gen.passed-let)|(kept)
+passed-lambda|8|(gen.passed-lambda)|(kept)
 generated-alias|2|(import model)(gen.aliased)|(reflect.nfields mm.Late)
 selected|7|(import cyclic)(import reader)|(reader.read)
 end-file

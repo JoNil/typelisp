@@ -371,7 +371,7 @@
   (when
     (or current.overflow (not (valid-package? package)))
     (return (Err "baseline-limit-or-package")))
-  (ordered.sort! (&mut current.rows) sort.string-less?)
+  (ordered.sort! (&mut current.rows))
   (let
     [out (text_buf.append (text_buf.empty) (header package))]
     [bytes (string-length (header package))]

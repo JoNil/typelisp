@@ -197,7 +197,7 @@
         (when
           (> (string.string-length name) 0)
           (names.push-ref! (&mut table) (string.copy name)))))
-    (name_sort.sort! (&mut table) sort.string-less?)
+    (name_sort.sort! (&mut table))
     (let
       [ranks (name_ranks.with-capacity table.len)]
       (for [i (iterator.range 0 table.len)]

@@ -592,7 +592,7 @@ verify_host_plans() {
     done < "$work/$host-script-replay.tsv"
     # Constructed script inputs and the reported independent source guards.
     for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' 'src/main.tl cli-help-surface' 'src/compile_cli_core.tl cli-help-surface' \
-        'src/compiler_typecheck_core.tl stage2-public-tool-cli-transcripts-4' 'src/compiler_typecheck_core.tl linux-compiler-scaling-budgets' 'src/compiler_backend.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_x64_mir_object.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_tli_extract.tl stage2-inline-typelisp-tests' 'src/compiler_optimize_tests.tl stage2-inline-typelisp-tests' 'src/compiler_liveness.tl stage2-native-integration-corpus' 'src/compiler_semantic_lint_facts.tl stage2-public-tool-cli-transcripts-3' 'src/build_run_core.tl stage2-linux-stack-protection' 'src/compiler_driver_core.tl package-native-tlci-dependency-macros' 'src/compiler_opt_range.tl stage2-spmd-simd-comparison' 'tests/codegen/runtime.d/dropped-length.cases ci-affected-selector-self-test' 'tests/codegen/asm-shape.d/icf-exports.cases ci-affected-selector-self-test'; do
+        'src/compiler_typecheck_core.tl stage2-public-tool-cli-transcripts-4' 'src/compiler_typecheck_core.tl linux-compiler-scaling-budgets' 'src/compiler_typecheck_core.tl stage2-inline-typelisp-tests' 'src/compiler_backend.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_backend.tl linux-instruction-count-baseline' 'src/compiler_backend_tests.tl stage2-inline-typelisp-tests' 'src/compiler_lower.tl linux-instruction-count-baseline' 'src/compiler_ast_types.tl stage2-core-ir-dependency-boundary' 'stdlib/arena.tl stage2-core-ir-dependency-boundary' 'stdlib/core_macros.tl stage2-core-ir-dependency-boundary' 'stdlib/format.tl stage2-core-ir-dependency-boundary' 'stdlib/runtime.tl stage2-core-ir-dependency-boundary' 'stdlib/string.tl stage2-core-ir-dependency-boundary' 'src/compiler_driver_core.tl stage2-opt1-opt2-build-invariance' 'src/compiler_tli_codec.tl tlci-mutation-bootstrap-fixpoint' 'src/compiler_x64_mir_object.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_tli_extract.tl stage2-inline-typelisp-tests' 'src/compiler_optimize_tests.tl stage2-inline-typelisp-tests' 'src/compiler_liveness.tl stage2-native-integration-corpus' 'src/compiler_semantic_lint_facts.tl stage2-public-tool-cli-transcripts-3' 'src/build_run_core.tl stage2-linux-stack-protection' 'src/compiler_driver_core.tl package-native-tlci-dependency-macros' 'src/compiler_opt_range.tl stage2-spmd-simd-comparison' 'tests/codegen/runtime.d/dropped-length.cases ci-affected-selector-self-test' 'tests/codegen/asm-shape.d/icf-exports.cases ci-affected-selector-self-test'; do
         path=${row% *}
         gate=${row##* }
         if ! grep -Fx "$gate" "$work/$host.full" >/dev/null; then continue; fi
@@ -717,11 +717,13 @@ verify_host_plans() {
     "$selector" --host "$host" --paths "$work/$host-paths" --tier advisory > "$work/$host-single-advisory.ids"
     cmp "$work/$host-batch-advisory.ids" "$work/$host-single-advisory.ids" || fail 'batched advisory record differs from its replay'
     sub_idx=0
+    always_gates="bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,typelisp-source-formatting,typelisp-source-lint,stage2-repository-doctests"
+    [ "$host" != linux ] || always_gates="$always_gates,ci-affected-selector-self-test"
     for row in 'scripts/codegen-target-dispatch.d/compiler_backend.tsv stage2-codegen-target-parity' 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
         sub_idx=$((sub_idx + 1))
         path=${row% *}
         gate=${row##* }
-        "$ROOT/scripts/ci-verify.sh" --list-gates "$host" --gates "bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,typelisp-source-formatting,typelisp-source-lint,stage2-repository-doctests,$gate" > "$work/$host-subset-$sub_idx.table"
+        "$ROOT/scripts/ci-verify.sh" --list-gates "$host" --gates "$always_gates,$gate" > "$work/$host-subset-$sub_idx.table"
         sed '1d' "$work/$host-subset-$sub_idx.table" | cut -f 1 > "$work/$host-subset-$sub_idx.expected"
         cmp "$work/$host-subset-$sub_idx.ids" "$work/$host-subset-$sub_idx.expected" || fail "wrong dependency closure: $path"
     done
@@ -813,6 +815,7 @@ fixture_selector="$repo/scripts/ci-affected.sh"
 has_gate "$work/empty.ids" shared-view-count-ratchet
 has_gate "$work/empty.ids" typelisp-source-formatting
 has_gate "$work/empty.ids" typelisp-source-lint
+case "$(uname -s)" in Linux*) has_gate "$work/empty.ids" ci-affected-selector-self-test ;; esac
 printf 'unstaged\n' >> "$repo/tests/safety/manifest.d/sample.manifest"
 "$fixture_selector" --base "$base" > "$work/unstaged.ids" 2> "$work/unstaged.log"
 has_gate "$work/unstaged.ids" stage2-safety-corpus
@@ -902,7 +905,7 @@ printf 'case|all|-|tests/integration/scoped_one.tl|0|-|-|-|-\n' > "$repo/tests/i
 local_run env TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES=stale.tl "$fixture_selector" --base "$int_base" --run --jobs 1 > /dev/null 2>&1
 expect_call_line 8 integration_changed=unset 'manifest.d edit unsets integration changed files'
 rm -f "$repo/tests/integration/manifest.d/scoped.manifest"
-printf '(define (compiler) : i64 0)\n' > "$repo/src/scoped_edit.tl"
+printf '(define (compiler) : i64 0)\n' > "$repo/src/compiler_lower.tl"
 local_run env TYPELISP_INTEGRATION_LOCAL_CHANGED_FILES=stale.tl "$fixture_selector" --base "$int_base" --run --jobs 1 > /dev/null 2>&1
 expect_call_line 8 integration_changed=unset 'src/ edit unsets integration changed files'
 rm -rf "$repo/tests/integration" "$repo/src"
@@ -913,7 +916,7 @@ cache_fixture() {
     mkdir -p "$1/src" "$1/stdlib" "$1/tools/build-stdlib-sysroot" "$1/target/stage0" "$1/target/build-stage0" \
         "$1/target/embedded-stdlib-tlci/tools" "$1/target/bootstrap-fixpoint/lib/triple"
     printf '(define (main) : i64 0)\n' > "$1/src/main.tl"
-    printf '(define (helper) : i64 1)\n' > "$1/stdlib/core.tl"
+    printf '(define (helper) : i64 1)\n' > "$1/stdlib/string.tl"
     printf '(define (main) : i64 0)\n' > "$1/tools/build-stdlib-sysroot/main.tl"
     printf '#!/bin/sh\n' > "$1/target/stage0/typelisp"
     chmod +x "$1/target/stage0/typelisp"
@@ -957,7 +960,7 @@ cmp -s "$repo/target/bootstrap-fixpoint/stage2.s" "$repo/target/bootstrap-fixpoi
 cmp "$repo/target/bootstrap-fixpoint/lib/triple/stdlib.tli" "$cache_entry/bootstrap-fixpoint/lib/triple/stdlib.tli" || fail 'restore lost the sysroot'
 [ "$(cat "$repo/target/build-stage0/git-hash.txt")" = commit ] || fail 'restore lost the build identity'
 [ -f "$repo/target/embedded-stdlib-tlci/stdlib.tlci" ] || fail 'restore lost the embedded image'
-for change in src/main.tl stdlib/core.tl target/stage0/typelisp scripts/lib-ci-local.sh \
+for change in src/main.tl stdlib/string.tl target/stage0/typelisp scripts/lib-ci-local.sh \
     scripts/lib-linux-entry.sh scripts/lib-gate.sh tools/build-stdlib-sysroot/main.tl; do
     cp "$repo/$change" "$work/held-change"
     printf '\n' >> "$repo/$change"
@@ -1245,6 +1248,60 @@ cp "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" "$repo/scripts/ci-affecte
 printf '@@\tlinux\trequired\n' > "$work/malformed.batch"
 expect_rejected malformed-batch "$fixture_selector" --batch "$work/malformed.batch"
 
+# Newly added files in guarded source/script trees without a dedicated owning
+# path row fail locally before running, printing the exact TSV row template to
+# add, instead of silently falling through to catch-all umbrella globs
+# (src/*.tl, src/**.tl, src/compiler_*, stdlib/*.tl).
+new_base=$(git -C "$repo" rev-parse HEAD)
+mkdir -p "$repo/src/tests" "$repo/src/subdir" "$repo/stdlib/tests" "$repo/tools/brand-new-tool" \
+    "$repo/tools/stdlib-safety-audit" "$repo/tests/safety" "$repo/perf/insn-exec-declarations" \
+    "$repo/scripts/codegen-target-dispatch.d"
+for case_row in \
+    "src/new_unmapped_pass.tl|src/new_unmapped_pass.tl${TAB}stage2-selfhost-compile-manifest${TAB}@compiler${TAB}" \
+    "src/compiler_new_unmapped.tl|src/compiler_new_unmapped.tl${TAB}stage2-selfhost-compile-manifest${TAB}@compiler${TAB}" \
+    "src/subdir/new.tl|src/subdir/new.tl${TAB}stage2-selfhost-compile-manifest${TAB}@compiler${TAB}" \
+    "src/tests/new_unmapped_smoke.tl|src/tests/new_unmapped_smoke.tl${TAB}stage2-native-integration-corpus,stage2-inline-typelisp-tests${TAB}@compiler${TAB}" \
+    "stdlib/new_unmapped_mod.tl|stdlib/new_unmapped_mod.tl${TAB}stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier${TAB}@stdlib${TAB}" \
+    "scripts/verify-new-unmapped.sh|scripts/verify-new-unmapped.sh${TAB}<owning-gate-id>${TAB}-${TAB}" \
+    "tools/new_unmapped_tool.tl|tools/new_unmapped_tool.tl${TAB}<owning-gate-id>${TAB}@corpus${TAB}" \
+    "tools/brand-new-tool/main.tl|tools/brand-new-tool/*${TAB}<owning-gate-id>${TAB}@corpus${TAB}"; do
+    new_path=${case_row%%|*}
+    expected_prefix=${case_row#*|}
+    case_label=$(printf '%s' "$new_path" | tr '/.' '--')
+    printf 'placeholder\n' > "$repo/$new_path"
+    expect_rejected "unmapped-new-$case_label" "$fixture_selector" --base "$new_base" --run
+    grep -F 'newly added source/script path(s) have no dedicated owning row' "$work/unmapped-new-$case_label.err" >/dev/null ||
+        fail "unmapped new file $new_path lost its diagnostic header"
+    grep -F "path${TAB}required${TAB}advisory${TAB}reason" "$work/unmapped-new-$case_label.err" >/dev/null ||
+        fail "unmapped new file $new_path omitted the TSV header template"
+    grep -F "$expected_prefix" "$work/unmapped-new-$case_label.err" >/dev/null ||
+        fail "unmapped new file $new_path omitted the suggested TSV row: $expected_prefix"
+    rm -f "$repo/$new_path"
+done
+# Adding the suggested exact row in a new fragment unblocks the new file.
+printf '(define (new-pass) : i64 0)\n' > "$repo/src/new_unmapped_pass.tl"
+printf 'path\trequired\tadvisory\treason\nsrc/new_unmapped_pass.tl\tstage2-selfhost-compile-manifest\t@compiler\tNew compiler module test.\n' \
+    > "$repo/scripts/ci-affected-paths.d/zz-new-owner.tsv"
+"$fixture_selector" --base "$new_base" > "$work/new-mapped.ids" 2> "$work/new-mapped.log" ||
+    fail 'newly added src/*.tl with an exact path row was rejected'
+has_gate "$work/new-mapped.ids" stage2-selfhost-compile-manifest
+rm -f "$repo/src/new_unmapped_pass.tl" "$repo/scripts/ci-affected-paths.d/zz-new-owner.tsv"
+
+# Newly added files inside intentionally directory-owned globs still pass.
+printf '(define (main) : i64 0)\n' > "$repo/tests/safety/new_dir_owned_fixture.tl"
+printf '(define (main) : i64 0)\n' > "$repo/stdlib/tests/new_dir_owned_test.tl"
+printf '(define (main) : i64 0)\n' > "$repo/tools/stdlib-safety-audit/new_dir_owned_helper.tl"
+printf 'benchmark/typelisp/foo\t+1\ttest\n' > "$repo/perf/insn-exec-declarations/pr-99999.tsv"
+printf 'module\ttarget\n' > "$repo/scripts/codegen-target-dispatch.d/zz-dir-owned.tsv"
+"$fixture_selector" --base "$new_base" > "$work/dir-owned-new.ids" 2> "$work/dir-owned-new.log" ||
+    fail 'newly added files in intentionally directory-owned globs were rejected'
+has_gate "$work/dir-owned-new.ids" stage2-safety-corpus
+has_gate "$work/dir-owned-new.ids" stage2-stdlib-modules-and-fixtures
+has_gate "$work/dir-owned-new.ids" stdlib-proof-ledger
+has_gate "$work/dir-owned-new.ids" stage2-codegen-target-parity
+rm -rf "$repo/src" "$repo/stdlib" "$repo/tools" "$repo/perf" \
+    "$repo/tests/safety/new_dir_owned_fixture.tl" "$repo/scripts/codegen-target-dispatch.d"
+
 # Fail-closed fragment-directory checks for ci-gates.d/ and ci-affected-paths.d/:
 # filename stem != id, duplicate gate row/ID, dependency cycle, stray non-.tsv,
 # symlink, nested entry, and deterministic Kahn (priority desc, id asc) order.
@@ -1287,6 +1344,82 @@ printf 'id\tpriority\thosts\tlabel\tneeds\tcompiler\tmemory\tlocks\tcommand\tlin
 ci_gates_load "$work/kahn-gates" | cut -f 1 > "$work/kahn.actual" || fail 'kahn fixture load failed'
 printf 'gate-a\ngate-b\ngate-high\ngate-low\n' > "$work/kahn.expected"
 cmp "$work/kahn.actual" "$work/kahn.expected" || fail 'Kahn topological (priority desc, id asc) order mismatch'
+
+# Temp-directory leftover reporting in --run: a cleaned temp dir is silent,
+# a leaked temp dir is reported to stderr without deleting it, pre-existing
+# entries are ignored, and the gate exit code is preserved on failure.
+cp "$repo/scripts/ci-verify.sh" "$work/orig-ci-verify.sh"
+mkdir -p "$work/tmp-probe/preexisting-dir"
+cat > "$repo/scripts/ci-verify.sh" <<'TMPSTUB'
+#!/usr/bin/env sh
+set -eu
+if [ "${1:-}" = --list-gates ]; then exec "$CI_AFFECTED_TEST_VERIFY" "$@"; fi
+if [ -n "${CI_AFFECTED_TEST_CREATE_CLEAN:-}" ]; then
+    mkdir -p "$TMPDIR/$CI_AFFECTED_TEST_CREATE_CLEAN"
+    printf 'temp\n' > "$TMPDIR/$CI_AFFECTED_TEST_CREATE_CLEAN/file"
+    rm -rf -- "$TMPDIR/$CI_AFFECTED_TEST_CREATE_CLEAN"
+fi
+if [ -n "${CI_AFFECTED_TEST_CREATE_LEAK:-}" ]; then
+    mkdir -p "$TMPDIR/$CI_AFFECTED_TEST_CREATE_LEAK"
+    printf 'leak\n' > "$TMPDIR/$CI_AFFECTED_TEST_CREATE_LEAK/file"
+fi
+exit "${CI_AFFECTED_TEST_EXIT:-0}"
+TMPSTUB
+chmod +x "$repo/scripts/ci-verify.sh"
+local_run env TMPDIR="$work/tmp-probe" CI_AFFECTED_TEST_CREATE_CLEAN=cleaned-dir \
+    "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-clean.out" 2> "$work/tmp-clean.err" ||
+    fail 'temp leftover clean probe failed'
+if grep -F 'leftover temp entries' "$work/tmp-clean.err" >/dev/null; then
+    fail 'cleaned temp dir was falsely reported as a leftover'
+fi
+local_run env TMPDIR="$work/tmp-probe" CI_AFFECTED_TEST_CREATE_LEAK=leaked-dir \
+    "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-leak.out" 2> "$work/tmp-leak.err" ||
+    fail 'temp leftover leak probe exited nonzero'
+grep -F 'leftover temp entries' "$work/tmp-leak.err" >/dev/null ||
+    fail 'leaked temp dir was not reported to stderr'
+grep -F 'leaked-dir' "$work/tmp-leak.err" >/dev/null ||
+    fail 'leaked temp dir name missing from stderr report'
+if grep -F 'preexisting-dir' "$work/tmp-leak.err" >/dev/null; then
+    fail 'pre-existing temp dir was falsely reported as a leftover'
+fi
+[ -f "$work/tmp-probe/leaked-dir/file" ] ||
+    fail 'ci-affected.sh deleted a leftover temp entry instead of reporting it'
+tmp_fail_status=0
+local_run env TMPDIR="$work/tmp-probe" CI_AFFECTED_TEST_CREATE_LEAK=leaked-on-fail CI_AFFECTED_TEST_EXIT=17 \
+    "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-fail.out" 2> "$work/tmp-fail.err" ||
+    tmp_fail_status=$?
+[ "$tmp_fail_status" -eq 17 ] || fail "temp leftover probe altered gate exit code: $tmp_fail_status"
+grep -F 'leaked-on-fail' "$work/tmp-fail.err" >/dev/null ||
+    fail 'leaked temp dir on failing gate was not reported to stderr'
+mkdir -p "$work/tmp-locale/A" "$work/tmp-locale/b"
+tmp_utf8_locale=$(locale -a 2>/dev/null | grep -iE '^en_US\.utf-?8$' | head -n 1 || :)
+if [ -n "$tmp_utf8_locale" ]; then
+    local_run env LC_ALL="$tmp_utf8_locale" TMPDIR="$work/tmp-locale" CI_AFFECTED_TEST_CREATE_LEAK=Z \
+        "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-locale.out" 2> "$work/tmp-locale.err" ||
+        fail 'temp leftover mixed-case locale probe failed'
+else
+    local_run env TMPDIR="$work/tmp-locale" CI_AFFECTED_TEST_CREATE_LEAK=Z \
+        "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-locale.out" 2> "$work/tmp-locale.err" ||
+        fail 'temp leftover mixed-case probe failed'
+fi
+grep -F "$work/tmp-locale/Z" "$work/tmp-locale.err" >/dev/null ||
+    fail 'mixed-case leaked temp dir Z was not reported to stderr'
+if grep -F "$work/tmp-locale/A" "$work/tmp-locale.err" >/dev/null ||
+    grep -F "$work/tmp-locale/b" "$work/tmp-locale.err" >/dev/null; then
+    fail 'mixed-case pre-existing temp dir was falsely reported as a leftover'
+fi
+if ln -s "$work/tmp-probe" "$work/tmp-link" 2>/dev/null; then
+    local_run env TMPDIR="$work/tmp-link" CI_AFFECTED_TEST_CREATE_LEAK=leaked-via-link \
+        "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-link.out" 2> "$work/tmp-link.err" ||
+        fail 'temp leftover symlinked TMPDIR probe failed'
+    grep -F 'leaked-via-link' "$work/tmp-link.err" >/dev/null ||
+        fail 'leaked temp dir under symlinked TMPDIR was not reported to stderr'
+    if grep -F 'preexisting-dir' "$work/tmp-link.err" >/dev/null; then
+        fail 'pre-existing temp dir under symlinked TMPDIR was falsely reported as a leftover'
+    fi
+fi
+cp "$work/orig-ci-verify.sh" "$repo/scripts/ci-verify.sh"
+chmod +x "$repo/scripts/ci-verify.sh"
 
 # The fixture repository's .git must not block clean --experiments after
 # success. Every failure exits above and retains its evidence.

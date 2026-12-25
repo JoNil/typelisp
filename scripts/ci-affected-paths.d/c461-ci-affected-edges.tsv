@@ -1,0 +1,20 @@
+path	required	advisory	reason
+src/*_tests.tl	stage2-inline-typelisp-tests	@compiler	Inline test modules under src/ are executed by verify-inline-tests.sh.
+src/compiler_tli_hydrate.tl	stage2-selfhost-compile-manifest,tlci-mutation-bootstrap-fixpoint	@compiler	TLI interface hydration participates in TLCI mutation bootstrap fixpoint.
+src/compiler_builtin_ids.tl	stage2-core-ir-dependency-boundary	@compiler	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
+src/compiler_intern_state.tl	stage2-core-ir-dependency-boundary	@compiler	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
+src/compiler_profile_counters.tl	stage2-core-ir-dependency-boundary	@compiler	Core-IR dependency boundary support module listed in tools/compiler-dependency-boundary/policy.json.
+src/compiler_backend_calls.tl	linux-instruction-count-baseline	@compiler	Backend call lowering directly affects emitted instruction counts.
+src/compiler_backend_div_magic.tl	linux-instruction-count-baseline	@compiler	Division magic lowering directly affects emitted instruction counts.
+src/compiler_backend_program_facts.tl	linux-instruction-count-baseline	@compiler	Backend program facts steer lowering and register allocation instruction counts.
+src/compiler_backend_simd.tl	stage2-inline-typelisp-tests,linux-instruction-count-baseline	@compiler	Backend SIMD lowering is covered by inline backend tests and affects instruction counts.
+src/compiler_opt_level.tl	linux-instruction-count-baseline	@compiler	Optimization-level pass selection directly affects emitted instruction counts.
+src/compiler_regalloc_dense_seq.tl	linux-instruction-count-baseline	@compiler	Register allocator sequence layout directly affects emitted instruction counts.
+src/compiler_regalloc_interval_sort.tl	linux-instruction-count-baseline	@compiler	Register allocator interval sorting directly affects emitted instruction counts.
+src/compiler_x64_encode.tl	linux-instruction-count-baseline	@compiler	x86-64 instruction encoding affects emitted instruction counts.
+src/compiler_x64_encode_bytes.tl	linux-instruction-count-baseline	@compiler	x86-64 byte encoding affects emitted instruction counts.
+src/compiler_x64_encode_operands.tl	linux-instruction-count-baseline	@compiler	x86-64 operand encoding affects emitted instruction counts.
+src/compiler_x64_encode_scalar.tl	linux-instruction-count-baseline	@compiler	x86-64 scalar instruction encoding affects emitted instruction counts.
+src/compiler_x64_encode_vector.tl	linux-instruction-count-baseline	@compiler	x86-64 vector instruction encoding affects emitted instruction counts.
+src/compiler_x64_encode_vector_forms.tl	linux-instruction-count-baseline	@compiler	x86-64 vector form encoding affects emitted instruction counts.
+stdlib/comptime.tl	stage2-inline-typelisp-tests	@stdlib	Comptime macro primitives are exercised by inline tests.

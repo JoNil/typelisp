@@ -780,6 +780,36 @@
         out)]
     [(ErrIoStringVector error) (io.panic (& (io.error-message error)))]))
 
+(define (remove-temp-tree [path : (& str)]) : unit
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind error)
+      (if (io.error-not-found? error)
+        unit
+        (expect-io (fs.try-remove-dir-if-exists path)))]
+    [(OkFsFileKind kind)
+      (match kind
+        [(FsFileDirectory)
+          (match (fs.try-read-dir path)
+            [(OkIoStringVector entries)
+              (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
+                (let
+                  [name : String (fs.string-vector-get (& entries) index "")]
+                  (unless
+                    (or
+                      (string.eq (& name) "")
+                      (string.eq (& name) ".")
+                      (string.eq (& name) ".."))
+                    (let
+                      [child : String (fs.path-join path (& name))]
+                      (remove-temp-tree (& child))))))]
+            [(ErrIoStringVector error) (io.panic (& (io.error-message error)))])
+          (expect-io (fs.try-remove-dir-if-exists path))]
+        [(FsFileOther)
+          (match (fs.try-remove-file-if-exists path)
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _) (expect-io (fs.try-remove-dir-if-exists path))])]
+        [(FsFileRegular) (expect-io (fs.try-remove-file-if-exists path))])]))
+
 (define (fixture-suite) : i64
   (let
     [root : String
@@ -920,6 +950,7 @@
         interrupt-and-fail-close
         "checkout identity close: close failed"))
     (fixture-policy-suite (& root))
+    (remove-temp-tree (& root))
     42))
 
 (define (main) : i64

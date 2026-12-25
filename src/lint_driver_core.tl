@@ -4924,7 +4924,7 @@
               (&mut seen)
               entry-sources
               invocation))]
-        (lint_ssort.sort! (&mut graph-sources) sort.string-less?)
+        (lint_ssort.sort! (&mut graph-sources))
         (Ok
           (SelfhostLintDeadSourceSet
             graph-sources
@@ -5406,7 +5406,7 @@
       [(Ok sources)
         (let
           [sorted : lint_svec.Vec sources]
-          (lint_ssort.sort! (&mut sorted) sort.string-less?)
+          (lint_ssort.sort! (&mut sorted))
           sorted)]
       [(Err _)
         (let

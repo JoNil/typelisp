@@ -4,6 +4,7 @@
 ;; used to call such a block empty, and the build stopped with "jump-forward
 ;; drift on a jump-only block" at -O2 and -Os (#11695).
 (import stdlib.iterator)
+(import stdlib.math)
 (import stdlib.string)
 
 (defstruct P
@@ -60,8 +61,8 @@
 
 ;; `s` is only lent to shared borrows, so it stays a value and the edge that
 ;; chooses it recomputes the address of its storage. Only the text generator has
-;; a jump-forwarding table: `i32` lanes keep `lend` there in avx512, off the typed
-;; MIR path that `pick` takes.
+;; a jump-forwarding table: `f64` lanes read as integer bits keep `lend` there in
+;; avx512, off the typed MIR path that `pick` takes.
 (defstruct Titles
   (a i64)
   (name String)
@@ -74,12 +75,13 @@
 
 (define (lend
   [s : String]
-  [xs : (&mut (__tl_dyn-array i32))]
+  [xs : (& (__tl_dyn-array f64))]
+  [out : (&mut (__tl_dyn-array u64))]
   [seed : i64]
   [t : i64]) : i64
   (let
     [n : Titles (make-titles 1)]
-    [add : i32 (cast (+ (* seed 10) (* t 100)) : i32)]
+    [add : u64 (cast (+ (* seed 10) (* t 100)) : u64)]
     [r
       (if (< seed t)
         (& n.title)
@@ -88,23 +90,25 @@
           (& s)))]
     (foreach
       ([i : i64 0 (array-length xs)])
-      (set! (array-ref xs i) (+ add (array-ref xs i))))
+      (set! (array-ref out i) (+ add (math.f64-to-bits (array-ref xs i)))))
     (string.string-length r)))
 
-(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : i32]) : bool
+(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : u64]) : bool
   (let
-    [xs : (__tl_dyn-array i32) (__tl_make-array i32 9)]
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 9)]
+    [out : (__tl_dyn-array u64) (__tl_make-array u64 9)]
     [got : i64
       (lend
         (if (> n 5)
           "eleven chars"
           "one")
-        (&mut xs)
+        (& xs)
+        (&mut out)
         seed
         5)]
     [ok : bool (= got want)]
     (for [i (iterator.range 0 9)]
-      (when (!= (array-ref xs i) cell) (set! ok false)))
+      (when (!= (array-ref out i) cell) (set! ok false)))
     ok))
 
 (define (main) : i64

@@ -935,6 +935,7 @@ coverage	function:stdlib.msvc/test-assert-i64-eq	unreviewed
 coverage	function:stdlib.msvc/test-assert-ok-unit	unreviewed
 coverage	function:stdlib.msvc/test-expect-ok-string	unreviewed
 coverage	function:stdlib.msvc/test-fail	unreviewed
+coverage	function:stdlib.msvc/test-remove-tree	unreviewed
 coverage	function:stdlib.msvc/version-next-index	unreviewed
 coverage	function:stdlib.net.http_head_codec/bounded-length-add	unreviewed
 coverage	function:stdlib.net.http_head_codec/checked-length-add	unreviewed

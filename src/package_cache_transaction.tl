@@ -512,7 +512,11 @@
       (match (admit
         (& stage.path)
         key
-        (stage-checkout stage cancel ValidateStage))
+        (inventory.Checkout
+          (& stage.directory)
+          (inventory.Staged)
+          (lambda ([_step : fs.RootedReadStep]) : bool
+            (cancel ValidateStage))))
         [(Admitted proof) proof]
         [(or (Invalid reason) (Unavailable reason))
           (return

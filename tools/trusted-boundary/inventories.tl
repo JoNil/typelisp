@@ -203,7 +203,7 @@
     (when
       (> (strings.len (& index)) 0)
       (collect-ledger-shards! ledger-shards-path (& headers) (&mut rows))
-      (strings-sort.sort! (&mut rows) sort.string-less?))
+      (strings-sort.sort! (&mut rows)))
     (let
       [next : i64 0]
       (for [i (iterator.range 0 (strings.len (& index)))]

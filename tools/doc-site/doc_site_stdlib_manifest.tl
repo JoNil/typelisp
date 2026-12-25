@@ -61,7 +61,7 @@
               (+= i 1)))
           ;; Host directory order is not stable. Sorting the stems keeps the
           ;; sidebar, index, expansion pass, and generated files reproducible.
-          (doc_site_manifest_sort.sort! (&mut names) sort.string-less?)
+          (doc_site_manifest_sort.sort! (&mut names))
           names)]
       [(ErrIoStringVector _)
         (io.panic
@@ -88,7 +88,7 @@
       (let
         [previous : String (doc-site-stdlib-module-name names (- i 1))]
         [current : String (doc-site-stdlib-module-name names i)]
-        (if (sort.string-less? previous current)
+        (if (sort.string-less-borrowed? (& previous) (& current))
           unit
           (set! sorted false))
         (+= i 1)))

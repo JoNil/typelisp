@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+c460-os-stdlib-archive	14	all	-Os stdlib archive helper selection	bootstrap-compiler	stage2	1024	-	scripts/verify-os-stdlib-archive-helpers.sh	linux-1	windows-1	compiler,stdlib,corpus	Verifies that shell archive helpers and codegen-cases-runner select libstdlib-s.a for -Os/s, keep cache keys separated, and fail loudly when the required archive is missing.

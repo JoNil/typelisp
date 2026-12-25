@@ -339,7 +339,7 @@
         (&mut out)
         (string.copy (& (array-ref names.slots i))))
       (+= i 1))
-    (ffi_name_sort.sort! (&mut out) sort.string-less?)
+    (ffi_name_sort.sort! (&mut out))
     out))
 
 ;; Structs in by-value dependency order; among the structs ready at a step,
@@ -927,10 +927,9 @@
                         (and
                           (> opaques.len 0)
                           (not
-                            (sort.string-less?
-                              (string.copy
-                                (& (array-ref opaques.slots (- opaques.len 1))))
-                              (string.copy (& name)))))
+                            (sort.string-less-borrowed?
+                              (& (array-ref opaques.slots (- opaques.len 1)))
+                              (& name))))
                         (return
                           (Err
                             "ffi abi: opaque records are out of order or duplicated")))
@@ -1085,11 +1084,10 @@
                         (and
                           (> exports.len 0)
                           (not
-                            (sort.string-less?
-                              (string.copy
-                                (&
-                                  (array-ref exports.slots (- exports.len 1)).name))
-                              (string.copy (& name)))))
+                            (sort.string-less-borrowed?
+                              (&
+                                (array-ref exports.slots (- exports.len 1)).name)
+                              (& name))))
                         (return
                           (Err
                             "ffi abi: export records are out of order or duplicated")))

@@ -1017,17 +1017,34 @@ echo "audit-cost production_tool_allocated_bytes=$total_allocated" >&2
 # a shard keeps sections in index order and rows sorted.
 write_ledger_snapshot() (
     awk -F '\t' -v OFS='\t' -v root="$tool/roots.tl" -v rows="$w/ledger-rows" '
-        FILENAME == ARGV[1] { owner[$2] = $4; next }
+        BEGIN {
+            root_stem = root
+            sub(/^.*\//, "", root_stem)
+            sub(/[.]tl$/, "", root_stem)
+        }
+        FILENAME == ARGV[1] {
+            if ($4 == root) {
+                if ($8 ~ /^stdlib\./) {
+                    mod = $8
+                    sub(/\/.*$/, "", mod)
+                    next_shard = root_stem ".d/" mod ".tsv"
+                } else {
+                    next_shard = root_stem ".d/" root_stem ".tsv"
+                }
+            } else if (substr($4, 1, 7) == "stdlib/") next_shard = substr($4, 8) ".tsv"
+            else next_shard = ""
+            if (($2 in shard) && shard[$2] != next_shard) {
+                printf "proof-ledger: conflicting shard owner for %s: %s vs %s\n", $2, shard[$2], next_shard > "/dev/stderr"
+                exit 1
+            }
+            shard[$2] = next_shard
+            next
+        }
         $1 == "shared" || $1 == "profile" { section = $0; print; next }
         $1 == "proofs" { section = "" }
         section != "" {
-            path = owner[$2]
-            if (path == root) {
-                name = root
-                sub(/^.*\//, "", name)
-                sub(/[.]tl$/, ".tsv", name)
-            } else if (substr(path, 1, 7) == "stdlib/") name = substr(path, 8) ".tsv"
-            else {
+            name = shard[$2]
+            if (name == "") {
                 printf "proof-ledger: graph row without a declaring source: %s\n", $0 > "/dev/stderr"
                 exit 1
             }

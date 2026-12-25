@@ -48,7 +48,7 @@ contains vpmovmskb
 contains sete
 else
 contains kortestq
-contains setc
+match ^[[:space:]]+set[bc] %
 end-if
 in fn _tl_spmd_reduce_scalar_reduce_any_bool
 contains spmd_reduce_avx2_body
@@ -219,7 +219,7 @@ source tests/spmd/foreach_2d_native.tl
 mode avx2 avx512
 in fn _tl_foreach_2d_native_map_i32
 narrow labeled-block:foreach_avx2_body
-match ^[[:space:]]+vmovdqu(32)? %[yz]mm[0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,4\)$
+match ^[[:space:]]+vmovdqu(64)? %[yz]mm[0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,4\)$
 
 # Row-range safety (#7191): a destination or source first too short on a later
 # row, a row origin before the array, and an origin whose index wraps past i64
@@ -315,7 +315,7 @@ if-mode avx2
 count-fixed = 1 vpor
 contains %ymm
 else
-count-fixed = 1 vpord
+count-fixed = 1 vporq
 contains %zmm
 end-if
 in fn _tl_byte_mul_value_types_fill_u8
@@ -328,7 +328,7 @@ if-mode avx2
 count-fixed = 1 vpor
 contains %ymm
 else
-count-fixed = 1 vpord
+count-fixed = 1 vporq
 contains %zmm
 end-if
 in fn _tl_byte_mul_value_types_fill_masked
