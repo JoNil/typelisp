@@ -285,7 +285,9 @@
         mag)]))
 
 ;; ---- operands ---------------------------------------------------------------
-;; Lane `j` of the arrays `a` and `b` holds pair `j` modulo the pair count.
+;; Lane `j` of the arrays `a` and `b` holds pair `j` modulo the pair count. Both
+;; operands change from lane to lane, and equal pairs fall on even and odd lanes:
+;; a mix-up of neighbouring lanes gives a wrong result.
 (define (operand-count [t : i64] [second : bool]) : i64
   (cond
     [(= t type-bool) 2]
@@ -293,6 +295,7 @@
       (if second
         9
         float-operands)]
+    [(= (type-bits t) 64) 12]
     [else 11]))
 
 (define (pair-count [t : i64]) : i64
@@ -300,7 +303,8 @@
 
 ;; Integer operands: 0, 1, 2, -1, -2, the least signed value (the unsigned
 ;; sign-bit boundary), its neighbours and three plain patterns. Later variants
-;; replace the plain ones.
+;; replace the plain ones. SSE2 compares and multiplies 64-bit lanes by halves:
+;; two more operands differ from a small one only in bit 31, or also in bit 32.
 (define (int-operand [bits : i64] [k : i64] [variant : i64]) : i64
   (low-bits
     (cond
@@ -310,6 +314,8 @@
       [(= k 5) (min-bits bits)]
       [(= k 6) (+ (min-bits bits) 1)]
       [(= k 7) (- (min-bits bits) 1)]
+      [(and (= k 10) (= bits 64)) 0x80000001]
+      [(= k 11) 0x180000001]
       [(> variant 0)
         (random.draw-value
           (random.next
@@ -346,7 +352,7 @@
     [p : i64 (% j (pair-count t))]
     (if second
       (% p n)
-      (/ p n))))
+      (% (+ (/ p n) (* 3 (% p n))) (operand-count t false)))))
 
 ;; ---- items ------------------------------------------------------------------
 (define op-copy : i64

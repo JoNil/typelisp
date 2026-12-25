@@ -134,7 +134,9 @@ What does not reach typed MIR as vector code is listed in
 `vector.d/<family>.tsv`, one row `item modes targets levels reason`. The
 reason is the one of the route report, `no-vector-ir` for a kernel without the
 vector operations, or the error code (`backend` without one) if the mode
-rejects the item; then the levels are `-`. The list is exact in both
+rejects the item; then the levels are `-`. The `E0711` rows are valid programs
+that the compiler rejects today: a vector mode has no lowering for that form,
+and the row has to go when it gets one. The list is exact in both
 directions: a new row, a stale row and a changed reason all fail. A wrong
 result is never listed.
 
