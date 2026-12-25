@@ -103,20 +103,20 @@ DOSHeader {
   AddressOfNewExeHeader: 64
 }
 Import {
-  Name: example.dll
+  Name: kernel32.dll
   ImportLookupTableRVA: 0x5040
   ImportAddressTableRVA: 0x5080
+  Symbol: GetTickCount (0)
+  Symbol: ExitProcess (0)
+}
+Import {
+  Name: example.dll
+  ImportLookupTableRVA: 0x5058
+  ImportAddressTableRVA: 0x5098
   Symbol: ConstVar (0)
   Symbol:  (7)
   Symbol: ByName (0)
   Symbol: DataVar (0)
-}
-Import {
-  Name: kernel32.dll
-  ImportLookupTableRVA: 0x5068
-  ImportAddressTableRVA: 0x50A8
-  Symbol: ExitProcess (0)
-  Symbol: GetTickCount (0)
 }
 BaseReloc [
   Entry {
