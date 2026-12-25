@@ -2679,6 +2679,16 @@
       (build-package-cache-problem alias path (cache_tx.cancel-message phase)))
     (Ok unit)))
 
+(unsafe
+  (define (build-package-poll-due? [addr : u64] [force : bool]) : bool
+    (unsafe
+      (let
+        [cell : (MutPtr i64) (int->ptr addr : (MutPtr i64))]
+        [n (ptr-read cell)]
+        (when (or force (= (bit-and n 63) 0)) (ptr-write! cell 1) (return true))
+        (ptr-write! cell (+ n 1))
+        false))))
+
 (define (build-package-cache-fetch-pin
   [dns : (& git_refs.SystemDns)]
   [alias : (& label str)]
@@ -2695,6 +2705,10 @@
     [label-at
       (unsafe
         (ptr-cast (ptr-addr-of alias) : (Ptr u8)))]
+    [os-polls : i64 0]
+    [p
+      (unsafe
+        (ptr->int (ptr-addr-of os-polls)))]
     [pin : acquire.RefKind
       (match (& attempt.pin)
         [(ExactId) (ExactId)]
@@ -2707,8 +2721,11 @@
       pin
       (& dep.pin-value)
       stage
-      (lambda ([_at : git_checkout.Poll]) : bool
-        (cancel cache_tx.Checkout))
+      (lambda ([at : git_checkout.Poll]) : bool
+        (and
+          (unsafe
+            (build-package-poll-due? p (= at (Advanced))))
+          (cancel cache_tx.Checkout)))
       (&mut attempt.report)
       (lambda ([event : acquire.Event]) : unit
         (unsafe
@@ -3669,7 +3686,7 @@
   (let
     [injected source.cancel]
     [os-polls : i64 0]
-    [p : u64
+    [p
       (unsafe
         (ptr->int (ptr-addr-of os-polls)))]
     [cancel
@@ -3677,15 +3694,10 @@
         (or
           (injected phase)
           (and
-            (match phase
-              [(or (Checkout) (ValidateInventory) (ValidateStage))
-                (unsafe
-                  (let
-                    [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
-                    [n (ptr-read cell)]
-                    (ptr-write! cell (+ n 1))
-                    (= (bit-and n 63) 0)))]
-              [_ true])
+            (unsafe
+              (build-package-poll-due?
+                p
+                (and (!= phase (ValidateInventory)) (!= phase (ValidateStage)))))
             (build-package-publication-cancelled? mask))))]
     [fetch
       (BuildPackageCacheFetch

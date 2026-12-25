@@ -317,6 +317,7 @@
 ;; (including Advance) or an unchanged total never changes the deadline.
 (defenum Checkpoint
   (Poll)
+  (TightPoll)
   (Progress)
   (Wire i64))
 
@@ -334,7 +335,7 @@
           [(or (< now 0) (>= now (deref budget).deadline))
             (set! (deref budget).control (HttpExchangeTimeout))]
           [(match at
-              [(Poll) false]
+              [(or (Poll) (TightPoll)) false]
               [(Progress) true]
               [(Wire bytes)
                 (let
@@ -543,14 +544,8 @@
         (lambda ([_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
           (check (Wire wire)).control)
         (lambda () : bool
-          (not (stop?))))]
-    (acquire_http.fetch
-      link
-      request
-      report
-      (lambda ([event : acquire.Event]) : unit
-        (check (Progress))
-        (observe event)))))
+          (= (check (TightPoll)).control (HttpExchangeContinue))))]
+    (acquire_http.fetch link request report observe)))
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
@@ -587,7 +582,7 @@
         [(HttpUrlErr _) (return (Err (InvalidUrl)))]
         [(HttpUrlOk repository) repository])]
     [clock : (Array i64 2) (array 0 0)]
-    [p : u64
+    [p
       (unsafe
         (ptr->int (__tl_array-data clock)))]
     (checkout-pin!
@@ -605,10 +600,11 @@
             (let
               [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
               [n (ptr-read cell)]
-              (ptr-write! cell (+ n 1))
               (when
-                (= (bit-and n 15) 0)
+                (or (= at (Advanced)) (= (bit-and n 15) 0))
+                (set! n 0)
                 (ptr-write! (ptr-offset cell 1) (sockets.now-ms 0)))
+              (ptr-write! cell (+ n 1))
               (ptr-read (ptr-offset cell 1))))))
       ;; Linux keeps only its descriptor table and Windows uses the Winsock
       ;; table. Both dispatch synchronously and neither saves NetRequest.
@@ -650,13 +646,21 @@
     [check
       (lambda ([at : Checkpoint]) : CheckoutBudget
         (let
-          [sample (poll materialize.Polled)]
+          [sample
+            (poll
+              (match at
+                [(TightPoll) materialize.Polled]
+                [_ materialize.Advanced]))]
           (unsafe
             (checkout-control!
               cell
               (tuple-ref sample 1)
               (tuple-ref sample 0)
               at))))]
+    [emit
+      (lambda ([event : acquire.Event]) : unit
+        (check (Progress))
+        (observe event))]
     [fetched
       (fetch-through
         (&mut dns)
@@ -668,7 +672,7 @@
         (& network)
         check
         report
-        observe)]
+        emit)]
     (match (acquire.fetch-checkout!
       fetched
       (deref report)
@@ -676,21 +680,13 @@
       (materialize.Options false)
       stage
       (lambda ([at : materialize.Poll]) : bool
-        (let
-          [sample (poll at)]
-          [point : Checkpoint
+        (!=
+          (check
             (if (= at (Advanced))
               (Progress)
-              (Poll))]
-          (!=
-            (unsafe
-              (checkout-control!
-                cell
-                (tuple-ref sample 1)
-                (tuple-ref sample 0)
-                point).control)
-            (HttpExchangeContinue))))
-      observe)
+              (TightPoll))).control
+          (HttpExchangeContinue)))
+      emit)
       [(Err failure)
         (set! (deref report) failure.report)
         (Err
