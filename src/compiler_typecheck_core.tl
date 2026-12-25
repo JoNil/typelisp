@@ -148650,28 +148650,33 @@
   [ctx : TcContext]
   [s : (& s (MacroDeclOutputScope k))]
   [variants : ast.AstVariantDefList]) : ast.AstVariantDefList
-  (let
-    [changed : bool false]
-    [slots : (__tl_dyn-array ast.AstVariantDef)
-      (__tl_make-array ast.AstVariantDef variants.len)]
-    (for [index (iterator.range 0 variants.len)]
-      (set!
-        (array-ref slots index)
-        (match (ast.ast-variant-def-list-get
-          (& variants)
-          index
-          (ast.ast-variant-def-fallback))
-          [(Def variant-name types cleanups)
-            (ast.AstVariantDef.Def
-              variant-name
-              (ast.ast-type-id-list-map
-                types
-                macro-decl-output-settle-type-id
-                ctx
-                s
-                (&mut changed))
-              cleanups)])))
-    (ast.AstVariantDefList slots variants.len)))
+  ;; Comptime reflection keeps the payload lists past the pass scratch.
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle
+        (tc-macro-state-owner-arena (tc-context-macro-state ctx))))
+    (let
+      [changed : bool false]
+      [slots : (__tl_dyn-array ast.AstVariantDef)
+        (__tl_make-array ast.AstVariantDef variants.len)]
+      (for [index (iterator.range 0 variants.len)]
+        (set!
+          (array-ref slots index)
+          (match (ast.ast-variant-def-list-get
+            (& variants)
+            index
+            (ast.ast-variant-def-fallback))
+            [(Def variant-name types cleanups)
+              (ast.AstVariantDef.Def
+                variant-name
+                (ast.ast-type-id-list-map
+                  types
+                  macro-decl-output-settle-type-id
+                  ctx
+                  s
+                  (&mut changed))
+                cleanups)])))
+      (ast.AstVariantDefList slots variants.len))))
 
 ;; A splice into a complete scope -- one with no import or nested output left
 ;; to publish -- settles its declarations before the walk publishes their
