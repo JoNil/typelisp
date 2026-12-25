@@ -14251,20 +14251,11 @@
 ;; `mov` or `phi` is `u64` whatever it carries, since a pass can replace what it
 ;; reads without looking at it. So where paths meet nothing is known: raw wins.
 ;; The rule `instr` breaks, or "". `length` marks the addresses of array lengths,
-;; `empty` those in an array whose elements have no bytes, `safe` the values that an
-;; `ElemPtr` read gave.
+;; `safe` the values that an `ElemPtr` read gave.
 (define (opt-elem-ptr-misplaced
-  [bases : i64]
   [length : (& (__tl_dyn-array bool))]
-  [empty : (& (__tl_dyn-array bool))]
   [safe : (& (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : String
-  (match instr
-    [(or (Load _ (Var address) ty) (StorePtr (Var address) _ ty))
-      (when
-        (and (array-ref empty address) (> (opt-load-loc-type-size bases ty) 0))
-        (return "an array of empty elements has no bytes to access"))]
-    [_ unit])
   (match instr
     [(StorePtr _ (Var value) (U64))
       (when
@@ -14305,7 +14296,6 @@
   [bases : i64]
   [header : (&mut (__tl_dyn-array bool))]
   [length : (&mut (__tl_dyn-array bool))]
-  [empty : (&mut (__tl_dyn-array bool))]
   [safe : (&mut (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
@@ -14313,14 +14303,6 @@
       (set! (array-ref safe dst) true)]
     [(Mov dst (Var from) _)
       (when (array-ref safe from) (set! (array-ref safe dst) true))]
-    [_ unit])
-  (match instr
-    [(or (Load dst _ (ElemPtr 0)) (Word dst _ _ (ElemPtr 0)))
-      (set! (array-ref empty dst) true)]
-    ;; An empty element can hold an array of longer ones: its accesses are dead, the
-    ;; check of the inner index always fails, but they are there.
-    [(or (Mov dst (Var base) _) (Gep dst (Var base) (I64 0) _))
-      (when (array-ref empty base) (set! (array-ref empty dst) true))]
     [_ unit])
   (match (ir.compiler-ir-instr-dst-type-borrowed instr)
     [(Some ty)
@@ -14344,7 +14326,6 @@
       (let
         [header : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         [length : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-        [empty : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         [safe : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         (for [at (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params at)
@@ -14367,17 +14348,11 @@
                         bases
                         (&mut header)
                         (&mut length)
-                        (&mut empty)
                         (&mut safe)
                         instr)
                       (let
                         [reason : String
-                          (opt-elem-ptr-misplaced
-                            bases
-                            (& length)
-                            (& empty)
-                            (& safe)
-                            instr)]
+                          (opt-elem-ptr-misplaced (& length) (& safe) instr)]
                         (when
                           (> (string.string-length reason) 0)
                           (return

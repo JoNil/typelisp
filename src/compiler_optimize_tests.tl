@@ -33270,7 +33270,7 @@ tailcall pos_other() : i64"))]
     "where paths meet the word is u64")
   (test.assert-string-eq
     (opt-verify-elem-ptr-test
-      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 0 : u8\n%12 = gep %11, %2 : i64\n%13 = load %12 : i64\nreturn %13\n")
+      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 0 : u8\n%12 = load %11 : i64\nreturn %12\n")
     ""
     "a dead access to an empty array inside an empty element"))
 
@@ -33310,16 +33310,6 @@ tailcall pos_other() : i64"))]
       "%10 = load %0 : (ElemPtr 8)\n%11 = lend %10 : (ElemPtr 8)\nreturn 0\n")
     "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
     "a lend")
-  (test.assert-string-eq
-    (opt-verify-elem-ptr-test
-      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 0 : u8\n%12 = load %11 : i64\nreturn %12\n")
-    "block entry instruction 2: optimizer verify: misplaced ElemPtr: an array of empty elements has no bytes to access"
-    "a load of an empty element: its size was not known")
-  (test.assert-string-eq
-    (opt-verify-elem-ptr-test
-      "%10 = word %1, 0 : (ElemPtr 0)\nstore_ptr %10, %2 : i64\nreturn 0\n")
-    "block entry instruction 1: optimizer verify: misplaced ElemPtr: an array of empty elements has no bytes to access"
-    "a store in an empty element")
   (test.assert-string-eq
     (opt-verify-elem-ptr-test
       "%10 = load %0 : (ElemPtr 8)\n%11 = mov %10 : u64\nstore_ptr %4, %11 : u64\nreturn 0\n")

@@ -1,6 +1,6 @@
 # An array whose elements have no bytes can hold arrays of longer ones: `(Array i64 0)`
-# has an `i64` access behind an index check that always fails. The verifier's rule for
-# `(ElemPtr 0)` must accept that dead access.
+# has an `i64` access behind an index check that always fails. The verifier must accept
+# that dead access through an `(ElemPtr 0)`, also when the index is a constant.
 target -
 opt 0 1 2 s
 args --verify-ir
@@ -31,6 +31,22 @@ file empty_fields.tl
     (io.println "{} {}" (array-length (array-ref g.g 1)) (array-length g.ps)) (if (> g.n 4) (rd (& g) 1 0) 0)))
 end-file
 
+file empty_lit.tl
+(define (first [xs : (& (__tl_dyn-array (Array i64 0)))] [i : i64]) (:cold) : i64
+  (array-ref (array-ref (deref xs) i) 0))
+(define (main) : i64
+  (let [xs : (__tl_dyn-array (Array i64 0)) (__tl_make-array (Array i64 0) 3)]
+    (if (> (array-length xs) 5) (first (& xs) 1) 7)))
+end-file
+
+file empty_const.tl
+(define (first [xs : (& (__tl_dyn-array (Array i64 0)))] [i : i64]) (:cold) : i64
+  (let [j : i64 0] (array-ref (array-ref (deref xs) i) j)))
+(define (main) : i64
+  (let [xs : (__tl_dyn-array (Array i64 0)) (__tl_make-array (Array i64 0) 3)]
+    (if (> (array-length xs) 5) (first (& xs) 1) 7)))
+end-file
+
 case elem-ptr-empty-inner-array
 source {{work}}/empty_inner.tl
 do link-run
@@ -41,3 +57,13 @@ source {{work}}/empty_fields.tl
 do link-run
 exit 0
 stdout match ^5 3$
+
+case elem-ptr-empty-inner-literal-index
+source {{work}}/empty_lit.tl
+do link-run
+exit 7
+
+case elem-ptr-empty-inner-constant-index
+source {{work}}/empty_const.tl
+do link-run
+exit 7
