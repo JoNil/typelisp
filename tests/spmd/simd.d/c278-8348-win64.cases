@@ -22,16 +22,15 @@ in fn _tl_spmd_math_sign_sqrt32
 not-match %[xyz]mm1[45]
 not-match vmovdqu64 %zmm([6-9]|1[0-5]), -?[0-9]+\(%r[sb]p\)
 
-# C449: the shift of byte lanes collects them in %xmm14 or %xmm15, which its
-# function saves and restores; the two above need neither.
+# C449: the shift of byte lanes collects them in %xmm15, which its function
+# saves and restores; the two above need neither.
 case c278-8348-win64-shift-scratch-saved
 source tests/spmd/byte_shift_value_types.tl
 target windows-x86_64
 mode avx2 avx512
 opt 2
 in fn _tl_byte_shift_value_types_run_direct_i8
-match , %[yz]mm1[45]$
-match mov(dqu|ups) %xmm14, -?[0-9]+\(%r[sb]p\)
-match mov(dqu|ups) %xmm15, -?[0-9]+\(%r[sb]p\)
-match mov(dqu|ups) -?[0-9]+\(%r[sb]p\), %xmm14
-match mov(dqu|ups) -?[0-9]+\(%r[sb]p\), %xmm15
+match , %[yz]mm15$
+not-match %[xyz]mm14
+match mov(dqu|ups) %xmm15, -?[0-9]*\(%r[sb]p\)
+match mov(dqu|ups) -?[0-9]*\(%r[sb]p\), %xmm15

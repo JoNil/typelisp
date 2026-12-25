@@ -197,10 +197,9 @@
   (set! state.work (+ 721 limits.window-bytes))
   (set! state.history-position 0)
   (set! state.preset 0)
-  (set! state.lengths (make-array i64 318))
-  (set! state.offsets (make-array i64 16))
-  (set! state.tree-counts (make-array i64 48))
-  (set! state.tree-symbols (make-array i64 339))
+  (set! (array-ref state.tree-counts 0) 0)
+  (set! (array-ref state.tree-counts 16) 0)
+  (set! (array-ref state.tree-counts 32) 0)
   (set! state.failure (DeflateError (InvalidState) 0 0)))
 
 ;: Construct fixed workspace after validating limits and its initial work cost.
@@ -352,39 +351,30 @@
   [state : (&mut state Decoder)]
   [input : (& input bytes)]
   [cursor : (&mut cursor DeflateCursor)]) : i64
-  (when
-    (or
-      (< cursor.input 0)
-      (> cursor.input (byte_buf.bytes-length input))
-      (< state.bit-count 0)
-      (> state.bit-count 8)
-      (< state.bits 0)
-      (>= state.bits (shl 1 state.bit-count))
-      (< state.total-input 0)
-      (> state.total-input state.limits.max-input))
-    (deflate-fail! state (InvalidState))
-    (return -1))
-  (when
-    (= state.bit-count 0)
-    (when (= cursor.input (byte_buf.bytes-length input)) (return -1))
-    (when
-      (= state.total-input 9223372036854775807)
-      (deflate-fail! state (Overflow))
-      (return -1))
-    (when
-      (= state.total-input state.limits.max-input)
-      (deflate-fail! state (InputLimit))
-      (return -1))
-    (unless (deflate-charge! state 1) (return -1))
-    (set! state.bits (cast (byte_buf.bytes-ref input cursor.input) : i64))
-    (set! state.bit-count 8)
-    (set! cursor.input (+ cursor.input 1))
-    (set! state.total-input (+ state.total-input 1)))
-  (unless (deflate-charge! state 1) (return -1))
+  (if (and (> state.bit-count 0) (< state.work state.limits.max-work))
+    (+= state.work 1)
+    (begin
+      (when
+        (= state.bit-count 0)
+        (when (= cursor.input (byte_buf.bytes-length input)) (return -1))
+        (when
+          (= state.total-input 9223372036854775807)
+          (deflate-fail! state (Overflow))
+          (return -1))
+        (when
+          (= state.total-input state.limits.max-input)
+          (deflate-fail! state (InputLimit))
+          (return -1))
+        (unless (deflate-charge! state 1) (return -1))
+        (set! state.bits (cast (byte_buf.bytes-ref input cursor.input) : i64))
+        (set! state.bit-count 8)
+        (+= cursor.input 1)
+        (+= state.total-input 1))
+      (unless (deflate-charge! state 1) (return -1))))
   (let
     [bit : i64 (bit-and state.bits 1)]
     (set! state.bits (shr state.bits 1))
-    (set! state.bit-count (- state.bit-count 1))
+    (-= state.bit-count 1)
     bit))
 
 ;: Resume a little-endian scalar field of at most 16 bits.
@@ -394,13 +384,18 @@
   [cursor : (&mut cursor DeflateCursor)]
   [width : i64]) : i64
   (when
-    (or
-      (< width 0)
-      (> width 16)
-      (< state.field-read 0)
-      (> state.field-read width)
-      (< state.field-value 0)
-      (>= state.field-value (shl 1 state.field-read)))
+    (and
+      (= state.field-read 0)
+      (<= width state.bit-count)
+      (<= width (- state.limits.max-work state.work)))
+    (let
+      [value : i64 (bit-and state.bits (- (shl 1 width) 1))]
+      (set! state.bits (shr state.bits width))
+      (-= state.bit-count width)
+      (+= state.work width)
+      (return value)))
+  (when
+    (> state.field-read width)
     (deflate-fail! state (InvalidState))
     (return -1))
   (while (< state.field-read width)
@@ -410,7 +405,7 @@
       (set!
         state.field-value
         (bit-or state.field-value (shl bit state.field-read)))
-      (set! state.field-read (+ state.field-read 1))))
+      (+= state.field-read 1)))
   (let
     [value : i64 state.field-value]
     (set! state.field-read 0)
@@ -514,83 +509,115 @@
     (return -1))
   (let
     [fixed : bool (and state.fixed (< alphabet 2))]
+    [count-base : i64 (* alphabet 16)]
     [maximum : i64
       (if fixed
         (if (= alphabet 0)
           9
           5)
-        (array-ref state.tree-counts (* alphabet 16)))]
+        (array-ref state.tree-counts count-base))]
     (when
       (or (< maximum 0) (> maximum 15))
       (deflate-fail! state (InvalidState))
       (return -1))
     (when (= maximum 0) (deflate-fail! state (InvalidCode)) (return -1))
-    (while (<= state.symbol-length maximum)
-      (when
-        (or
-          (< state.symbol-length 1)
-          (< state.symbol-code 0)
-          (> state.symbol-code 32767)
-          (< state.symbol-first 0)
-          (> state.symbol-first 32768)
-          (< state.symbol-index 0)
-          (> state.symbol-index 288))
-        (deflate-fail! state (InvalidState))
-        (return -1))
-      (let
-        [bit : i64 (deflate-bit! state input cursor)]
-        (when (< bit 0) (return -1))
-        (set! state.symbol-code (bit-or (shl state.symbol-code 1) bit)))
-      (let
-        [length : i64 state.symbol-length]
-        [count : i64
-          (if fixed
-            (if (= alphabet 1)
-              (if (= length 5)
-                32
-                0)
-              (cond
-                [(= length 7) 24]
-                [(= length 8) 152]
-                [(= length 9) 112]
-                [else 0]))
-            (array-ref state.tree-counts (+ (* alphabet 16) length)))]
-        [offset : i64 (- state.symbol-code state.symbol-first)]
+    (let
+      [code : i64 state.symbol-code]
+      [length : i64 state.symbol-length]
+      [first : i64 state.symbol-first]
+      [sym-index : i64 state.symbol-index]
+      [bits : i64 state.bits]
+      [bit-count : i64 state.bit-count]
+      [work : i64 state.work]
+      [max-work : i64 state.limits.max-work]
+      [err : DeflateErrorKind (InvalidCode)]
+      (while (<= length maximum)
         (when
-          (or (< count 0) (> count 288))
-          (deflate-fail! state (InvalidState))
-          (return -1))
+          (or (> code 32767) (> first 32768) (> sym-index 288))
+          (set! err (InvalidState))
+          (break))
         (when
-          (and (>= offset 0) (< offset count))
-          (let
-            [index : i64 (+ state.symbol-index offset)]
-            [capacity : i64
-              (cond [(= alphabet 0) 288] [(= alphabet 1) 32] [else 19])]
-            [base : i64
-              (cond [(= alphabet 0) 0] [(= alphabet 1) 288] [else 320])]
-            [symbol : i64
-              (if (and (>= index 0) (< index capacity))
-                (if fixed
-                  (if (= alphabet 1)
-                    index
-                    (cond
-                      [(< index 24) (+ index 256)]
-                      [(< index 168) (- index 24)]
-                      [(< index 176) (+ index 112)]
-                      [else (- index 32)]))
-                  (array-ref state.tree-symbols (+ base index)))
-                -1)]
-            (when
-              (or (< symbol 0) (>= symbol capacity))
-              (deflate-fail! state (InvalidState))
-              (return -1))
-            (deflate-symbol-reset! state)
-            (return symbol)))
-        (set! state.symbol-index (+ state.symbol-index count))
-        (set! state.symbol-first (* (+ state.symbol-first count) 2))
-        (set! state.symbol-length (+ state.symbol-length 1))))
-    (deflate-fail! state (InvalidCode))
-    -1))
+          (and
+            (= bit-count 0)
+            (< cursor.input (byte_buf.bytes-length input))
+            (< state.total-input state.limits.max-input)
+            (<= 2 (- max-work work)))
+          (set! bits (cast (byte_buf.bytes-ref input cursor.input) : i64))
+          (set! bit-count 8)
+          (+= cursor.input 1)
+          (+= state.total-input 1)
+          (+= work 1))
+        (if (and (> bit-count 0) (< work max-work))
+          (begin
+            (+= work 1)
+            (set! code (bit-or (shl code 1) (bit-and bits 1)))
+            (set! bits (shr bits 1))
+            (-= bit-count 1))
+          (begin
+            (set! state.symbol-code code)
+            (set! state.symbol-length length)
+            (set! state.symbol-first first)
+            (set! state.symbol-index sym-index)
+            (set! state.bits bits)
+            (set! state.bit-count bit-count)
+            (set! state.work work)
+            (deflate-bit! state input cursor)
+            (return -1)))
+        (let
+          [count : i64
+            (if fixed
+              (if (= alphabet 1)
+                (if (= length 5)
+                  32
+                  0)
+                (cond
+                  [(= length 7) 24]
+                  [(= length 8) 152]
+                  [(= length 9) 112]
+                  [else 0]))
+              (array-ref state.tree-counts (+ count-base length)))]
+          [offset : i64 (- code first)]
+          (when
+            (or (< count 0) (> count 288))
+            (set! err (InvalidState))
+            (break))
+          (when
+            (and (>= offset 0) (< offset count))
+            (let
+              [index : i64 (+ sym-index offset)]
+              [capacity : i64
+                (cond [(= alphabet 0) 288] [(= alphabet 1) 32] [else 19])]
+              [base : i64
+                (cond [(= alphabet 0) 0] [(= alphabet 1) 288] [else 320])]
+              [symbol : i64
+                (if (and (>= index 0) (< index capacity))
+                  (if fixed
+                    (if (= alphabet 1)
+                      index
+                      (cond
+                        [(< index 24) (+ index 256)]
+                        [(< index 168) (- index 24)]
+                        [(< index 176) (+ index 112)]
+                        [else (- index 32)]))
+                    (array-ref state.tree-symbols (+ base index)))
+                  -1)]
+              (set! state.bits bits)
+              (set! state.bit-count bit-count)
+              (set! state.work work)
+              (when
+                (or (< symbol 0) (>= symbol capacity))
+                (deflate-fail! state (InvalidState))
+                (return -1))
+              (deflate-symbol-reset! state)
+              (return symbol)))
+          (+= sym-index count)
+          (set! first (* (+ first count) 2))
+          (+= length 1)))
+      (set! state.bits bits)
+      (set! state.bit-count bit-count)
+      (set! state.work work)
+      (deflate-fail! state err)
+      -1)))
 
 ;: Check a cumulative output count against the ratio without multiplication.
 (define (deflate-ratio-allows?
@@ -949,22 +976,25 @@
   [cursor : (&mut cursor DeflateCursor)]
   [count : i64]) : unit
   (let
+    [window : i64 state.limits.window-bytes]
     [source : i64 (- state.history-position state.pending-distance)]
     [destination : i64 state.history-position]
     [position : i64 cursor.output]
+    [end : i64 (+ position count)]
     (set! state.work (+ state.work count))
-    (when (< source 0) (set! source (+ source state.limits.window-bytes)))
-    (for [index (iterator.range 0 count)]
+    (when (< source 0) (set! source (+ source window)))
+    (while (< position end)
       (let
         [value : u8 (array-ref state.history.slots source)]
-        (byte_buf.bytes-set! output (+ position index) value)
+        (byte_buf.bytes-set! output position value)
         (set! (array-ref state.history.slots destination) value))
-      (set! source (+ source 1))
-      (set! destination (+ destination 1))
-      (when (= source state.limits.window-bytes) (set! source 0))
-      (when (= destination state.limits.window-bytes) (set! destination 0)))
+      (+= source 1)
+      (+= destination 1)
+      (when (= source window) (set! source 0))
+      (when (= destination window) (set! destination 0))
+      (+= position 1))
     (set! state.history-position destination)
-    (set! cursor.output (+ position count))
+    (set! cursor.output end)
     (set! state.total-output (+ state.total-output count))))
 
 ;: Whole stored bytes pay the original 1 input + 8 bit + 1 output units.

@@ -62,6 +62,7 @@
         [(string.eq (& flags) "xr") 4]
         [(or (string.eq (& flags) "dw") (string.eq (& flags) "bw")) 1]
         [(string.eq (& flags) "dr") 0]
+        [(string.eq (& flags) "yn") 8]
         [(string.eq (& flags) "")
           (if (string.eq name ".rdata")
             0

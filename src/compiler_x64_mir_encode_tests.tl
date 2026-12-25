@@ -723,6 +723,7 @@
         "kmovq %k1, 448(%r13,%r14,8)"
         "c481f8918cf5c0010000")
       (NamedRow forms.kmovq-gk 64 "kmovq %r10, %k1" "c4c1fb92ca")
+      (NamedRow forms.kmovq-kg 64 "kmovq %k2, %r9" "c461fb93ca")
       (NamedRow forms.kmovw-gk 64 "kmovw %r10d, %k1" "c4c17892ca")
       (NamedRow forms.knotb 64 "knotb %k2, %k1" "c5f944ca")
       (NamedRow forms.knotd 64 "knotd %k2, %k1" "c4e1f944ca")
@@ -733,6 +734,8 @@
       (NamedRow forms.kortestd 64 "kortestd %k2, %k1" "c4e1f998ca")
       (NamedRow forms.kortestq 64 "kortestq %k2, %k1" "c4e1f898ca")
       (NamedRow forms.kortestw 64 "kortestw %k2, %k1" "c5f898ca")
+      (NamedRow forms.kshiftlw 64 "kshiftlw $156, %k2, %k1" "c4e3f932ca9c")
+      (NamedRow forms.kxnorw 64 "kxnorw %k3, %k2, %k1" "c5ec46cb")
       (NamedRow forms.kxorq 64 "kxorq %k3, %k2, %k1" "c4e1ec47cb")
       (NamedRow forms.mulpd 16 "mulpd %xmm10, %xmm9" "66450f59ca")
       (NamedRow forms.mulps 16 "mulps %xmm10, %xmm9" "450f59ca")
@@ -779,6 +782,11 @@
       (NamedRow forms.vaddpd-z 64 "vaddpd %zmm3, %zmm10, %zmm9" "6271ad4858cb")
       (NamedRow forms.vaddps 32 "vaddps %ymm3, %ymm10, %ymm9" "c52c58cb")
       (NamedRow forms.vaddps-z 64 "vaddps %zmm3, %zmm10, %zmm9" "62712c4858cb")
+      (NamedRow
+        forms.valignd-z
+        64
+        "valignd $156, %zmm3, %zmm10, %zmm9"
+        "62732d4803cb9c")
       (NamedRow
         forms.valignq-z
         64
@@ -1043,6 +1051,28 @@
         32
         "vpmaskmovq %ymm9, %ymm10, 448(%r13,%r14,8)"
         "c402ad8e8cf5c0010000")
+      (NamedRow forms.vpmaxsd 32 "vpmaxsd %ymm3, %ymm10, %ymm9" "c4622d3dcb")
+      (NamedRow
+        forms.vpmaxsd-z
+        64
+        "vpmaxsd %zmm3, %zmm10, %zmm9"
+        "62722d483dcb")
+      (NamedRow
+        forms.vpmaxsq-z
+        64
+        "vpmaxsq %zmm3, %zmm10, %zmm9"
+        "6272ad483dcb")
+      (NamedRow forms.vpminsd 32 "vpminsd %ymm3, %ymm10, %ymm9" "c4622d39cb")
+      (NamedRow
+        forms.vpminsd-z
+        64
+        "vpminsd %zmm3, %zmm10, %zmm9"
+        "62722d4839cb")
+      (NamedRow
+        forms.vpminsq-z
+        64
+        "vpminsq %zmm3, %zmm10, %zmm9"
+        "6272ad4839cb")
       (NamedRow forms.vpmovmskb 32 "vpmovmskb %ymm10, %r9d" "c4417dd7ca")
       (NamedRow forms.vpmovqd-z 64 "vpmovqd %zmm10, %ymm9" "62527e4835d1")
       (NamedRow forms.vpmulld 32 "vpmulld %ymm3, %ymm10, %ymm9" "c4622d40cb")
@@ -1167,11 +1197,6 @@
         64
         "vpternlogd $156, %zmm3, %zmm10, %zmm9"
         "62732d4825cb9c")
-      (NamedRow
-        forms.vpunpckhqdq
-        32
-        "vpunpckhqdq %ymm3, %ymm10, %ymm9"
-        "c52d6dcb")
       (NamedRow forms.vpxor 32 "vpxor %ymm3, %ymm10, %ymm9" "c52defcb")
       (NamedRow forms.vpxord-z 64 "vpxord %zmm3, %zmm10, %zmm9" "62712d48efcb")
       (NamedRow forms.vpxorq-z 64 "vpxorq %zmm3, %zmm10, %zmm9" "6271ad48efcb")
@@ -1196,7 +1221,7 @@
       [k? : bool (string.is-string-prefix-at (& named.text) "k" 0)]
       [k-dst? : bool
         (or
-          k?
+          (and k? (!= named.row forms.kmovq-kg))
           (string.is-string-prefix-at
             (& named.text)
             "%k1"

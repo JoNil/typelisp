@@ -194,7 +194,7 @@
         (set! start (+ end 1))))
     (tuple ok last)))
 
-(define (dest-less? [left : Dest] [right : Dest]) : bool
+(define (dest-less? [left : (& left Dest)] [right : (& right Dest)]) : bool
   (if (string.eq (& left.parent) (& right.parent))
     (sort.string-less-borrowed? (& left.name) (& right.name))
     (sort.string-less-borrowed? (& left.parent) (& right.parent))))

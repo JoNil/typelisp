@@ -252,7 +252,7 @@
         0
         (array-ref (make-array zlib.Decoder 1) 0)
         (builder.byte-buf-builder-with-capacity 1)
-        (bytes.from-array (__tl_make-array u8 4096))
+        (bytes.from-array (__tl_make-array u8 32768))
         (InvalidHeader)))))
 
 (define (fail! [reader : (&mut reader PackReaderState)] [error : GitPackError]) : unit
@@ -362,9 +362,12 @@
           [(ZlibResetOk) unit]
           [(ZlibResetErr error) (return (fail! reader (Inflater error)))]))
       (set! reader.member-setup (zlib.work-total (& reader.member)))
-      ;; Geometric growth only for bytes emitted, with capacity reused
-      ;; across members. Completion copies each live body once.
       (set! reader.body.len 0)
+      (builder.byte-buf-builder-grow-to
+        (&mut reader.body)
+        (if (> reader.size 1048576)
+          1048576
+          reader.size))
       (set! reader.phase (Body)))))
 
 (define (finish-size! [reader : (&mut reader PackReaderState)]) : unit
@@ -507,7 +510,12 @@
           (return (GitPackStep cursor (Error (error-copy (& reader.failure)))))]
         [(Ready) (return (GitPackStep cursor (PackEnd)))]
         [_ unit])
-      (unless (checkpoint) (fail! reader (Cancelled)) (continue))
+      (unless
+        (match (& reader.phase)
+          [(or (Body) (Entry)) (checkpoint)]
+          [_ (or (> cursor 0) (checkpoint))])
+        (fail! reader (Cancelled))
+        (continue))
       (when (= cursor available) (return (GitPackStep cursor (NeedInput))))
       (when
         (= reader.raw reader.limits.max-pack-bytes)
@@ -517,8 +525,8 @@
         [(Body)
           (let
             [span
-              (if (> (- available cursor) 4096)
-                4096
+              (if (> (- available cursor) 32768)
+                32768
                 (- available cursor))]
             [chunk : (& input bytes) (bytes.bytes-slice-view input cursor span)]
             [step
@@ -606,25 +614,44 @@
   (Ok git.GitObjectId)
   (Err GitPackError))
 
+(define (hash-object-header!
+  [state : (&mut PackHash)]
+  [kind : git.GitObjectKind]
+  [len : i64]) : bool
+  (when (> len (- 9223372036854775807 28)) (return false))
+  (let
+    [hdr (builder.byte-buf-builder-with-capacity 28)]
+    (builder.byte-buf-builder-append-string
+      (&mut hdr)
+      (git.git-object-kind-name kind))
+    (builder.byte-buf-builder-push (&mut hdr) (cast 32 : u8))
+    (builder.byte-buf-builder-append-string (&mut hdr) (string.int->string len))
+    (builder.byte-buf-builder-push (&mut hdr) (cast 0 : u8))
+    (let
+      [head (bytes.from-array-prefix hdr.slots hdr.len)]
+      (hash-update! state (bytes.as-bytes (& head))))))
+
 (define (identity-binary
   [format : git.GitObjectFormat]
   [kind : git.GitObjectKind]
   [body : (& str)]) : String
-  (match (git.git-object-identity
-    format
-    kind
-    body
-    (lambda ([input : String])
-      (object-digest format input)))
-    [(Ok id) id.binary]
-    [(Err _) ""]))
+  (let
+    [state : PackHash (hash-new format)]
+    [out : bytes.ByteBuf
+      (bytes.from-array (__tl_make-array u8 (git.git-object-id-bytes format)))]
+    (if (and
+      (hash-object-header! (&mut state) kind (string.string-length body))
+      (hash-update! (&mut state) (bytes.str-as-bytes body))
+      (hash-finish! (&mut state) (&mut out)))
+      (bytes.bytes-to-string (bytes.as-bytes (& out)))
+      "")))
 
 (define (identity
   [format : git.GitObjectFormat]
   [kind : git.GitObjectKind]
   [body : (& str)]) : IdentityResult
   (let
-    [binary (with-scratch (identity-binary format kind body))]
+    [binary (identity-binary format kind body)]
     (match (git.git-object-id-from-binary format (& binary))
       [(Ok id) (Ok id)]
       [(Err _) (Err (ObjectIdentity))])))
@@ -1261,6 +1288,12 @@
       (Missing)
       (Found (& (array-ref store.entries index).object)))))
 
+(define (probe-index [store : (& store GitPackStore)] [binary : (& str)]) : i64
+  (let
+    [probe
+      (id-probe (& store.entries) (& store.ids) binary (array-length store.ids))]
+    (- (array-ref store.ids (tuple-ref probe 0)) 1)))
+
 (define (lookup-id
   [store : (& store GitPackStore)]
   [id : (& id git.GitObjectId)]) : (GitPackLookup store)
@@ -1270,13 +1303,42 @@
       (not (git.git-object-id-valid? (format-copy (& store.format)) id)))
     (return (Missing)))
   (let
-    [probe
-      (id-probe
-        (& store.entries)
-        (& store.ids)
-        (& id.binary)
-        (array-length store.ids))]
-    [index (- (array-ref store.ids (tuple-ref probe 0)) 1)]
+    [index (probe-index store (& id.binary))]
     (if (< index 0)
       (Missing)
       (Found (& (array-ref store.entries index).object)))))
+
+;; Opaque verified object minted only from a finished GitPackStore.
+(defstruct VerifiedObject
+  (record git.GitObjectRecord (:opaque)))
+
+(define (verified-record [obj : VerifiedObject]) : git.GitObjectRecord
+  obj.record)
+
+(defenum VerifiedLookup
+  (:must-use)
+  (Verified VerifiedObject)
+  (Missing)
+  (OverLimit))
+
+(define (lookup-verified
+  [store : (& store GitPackStore)]
+  [hex : (& str)]
+  [ceiling : i64]) : VerifiedLookup
+  (when (= (object-count store) 0) (return (Missing)))
+  (match (git.git-object-id-from-hex (format-copy (& store.format)) hex)
+    [(Err _) (Missing)]
+    [(Ok id)
+      (let
+        [index (probe-index store (& id.binary))]
+        (when (< index 0) (return (Missing)))
+        (let
+          [row (& (array-ref store.entries index).object)]
+          (if (> (string.string-length (& row.content)) ceiling)
+            (OverLimit)
+            (Verified
+              (VerifiedObject
+                (git.GitObjectRecord
+                  id
+                  (entry-kind (kind-code (& row.kind)))
+                  (string.copy (& row.content))))))))]))

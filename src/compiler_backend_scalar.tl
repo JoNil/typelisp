@@ -4485,10 +4485,9 @@
       (compiler-backend-abort-site-return-label backend-state label symbol)
       (be_operand.compiler-backend-emit-call-space-add call-space))))
 
-;; Shift source-located aborts carry a fourth boolean argument indicating
-;; whether the count is unsigned.  Keep this setup separate from the legacy
-;; three-argument helper so all existing bounds/division/panic ABIs remain
-;; byte-for-byte stable.
+;; Division and shift source-located aborts carry a fourth boolean argument
+;; selecting unsigned decimal rendering.  Keep this setup separate from the
+;; legacy three-argument helper so bounds/panic ABIs remain byte-for-byte stable.
 (define (compiler-backend-abort-call-shift-asm
   [symbol : String]
   [suffix : String]
@@ -6922,14 +6921,15 @@
   [suffix : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (if (compiler-backend-abort-site-active? backend-state)
-    (compiler-backend-abort-call-three-asm
+    (compiler-backend-abort-call-shift-asm
       "tl_div_abort_at"
       suffix
+      (compiler-backend-abort-normalized-push-asm type-segment-bases ty "%rax")
       (compiler-backend-abort-normalized-push-asm
         type-segment-bases
         ty
         divisor-reg)
-      (compiler-backend-abort-normalized-push-asm type-segment-bases ty "%rax")
+      (not (be_facts.compiler-backend-type-signed? type-segment-bases ty))
       0
       backend-state)
     (be_facts.compiler-backend-plain-abort-call backend-state "tl_div_abort")))

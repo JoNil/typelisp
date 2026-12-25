@@ -195,9 +195,14 @@ Everything the call allocated is then freed when it returns. The limits:
   ([#12599](https://github.com/JoNil/typelisp/issues/12599)): the link fails
   on an undefined `tl_` or `__tl_` symbol. One that needs none of it links and
   works.
-- Libraries linked into one C program need distinct package names: symbols are
-  named by package and module, so two packages with one name can silently
-  share code and initializers.
+- Libraries linked into one C program need distinct package names: each static
+  archive embeds a package identity guard symbol (`__tl_pkg_id_<package>`, and
+  `__tl_stdlib_id_<module>` for `--no-prebuilt-stdlib` providers), so linking
+  two different builds of the same package name fails with a duplicate
+  `__tl_pkg_id_<package>` definition instead of silently sharing code and
+  initializers. To link both into one C program, rename one package in its
+  `typelisp.pkg` and rebuild (or keep both libraries on the same package build
+  or prebuilt stdlib).
 
 ### Build settings
 

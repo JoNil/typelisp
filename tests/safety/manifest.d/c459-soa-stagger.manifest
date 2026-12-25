@@ -1,0 +1,4 @@
+# Safety corpus cases for staggered single-backing SoA storage (#12940 Part 2).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c459_soa_forged_len_trap|run-trap|tests/safety/c459_soa_forged_len_trap.tl|134|array index out of bounds

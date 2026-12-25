@@ -37151,8 +37151,11 @@
 (define (tc-type-env-scoped-stack-reserve-slots!
   [stack : (&mut stack TcTypeEnvScopedStack)]
   [min-capacity : i64]) : unit
-  (while (< (array-length stack.slots) min-capacity)
-    (__tl_array-push! stack.slots (TcTypeEnvScopedSlot 0 (Unit) 0 0 0 0)))
+  (ci.intern-dyn-array-grow!
+    stack.slots
+    TcTypeEnvScopedSlot
+    (array-length stack.slots)
+    min-capacity)
   unit)
 
 (define (tc-type-env-scoped-stack-push-slot!
@@ -148650,28 +148653,33 @@
   [ctx : TcContext]
   [s : (& s (MacroDeclOutputScope k))]
   [variants : ast.AstVariantDefList]) : ast.AstVariantDefList
-  (let
-    [changed : bool false]
-    [slots : (__tl_dyn-array ast.AstVariantDef)
-      (__tl_make-array ast.AstVariantDef variants.len)]
-    (for [index (iterator.range 0 variants.len)]
-      (set!
-        (array-ref slots index)
-        (match (ast.ast-variant-def-list-get
-          (& variants)
-          index
-          (ast.ast-variant-def-fallback))
-          [(Def variant-name types cleanups)
-            (ast.AstVariantDef.Def
-              variant-name
-              (ast.ast-type-id-list-map
-                types
-                macro-decl-output-settle-type-id
-                ctx
-                s
-                (&mut changed))
-              cleanups)])))
-    (ast.AstVariantDefList slots variants.len)))
+  ;; Comptime reflection keeps the payload lists past the pass scratch.
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle
+        (tc-macro-state-owner-arena (tc-context-macro-state ctx))))
+    (let
+      [changed : bool false]
+      [slots : (__tl_dyn-array ast.AstVariantDef)
+        (__tl_make-array ast.AstVariantDef variants.len)]
+      (for [index (iterator.range 0 variants.len)]
+        (set!
+          (array-ref slots index)
+          (match (ast.ast-variant-def-list-get
+            (& variants)
+            index
+            (ast.ast-variant-def-fallback))
+            [(Def variant-name types cleanups)
+              (ast.AstVariantDef.Def
+                variant-name
+                (ast.ast-type-id-list-map
+                  types
+                  macro-decl-output-settle-type-id
+                  ctx
+                  s
+                  (&mut changed))
+                cleanups)])))
+      (ast.AstVariantDefList slots variants.len))))
 
 ;; A splice into a complete scope -- one with no import or nested output left
 ;; to publish -- settles its declarations before the walk publishes their
@@ -158113,9 +158121,12 @@
         [e (TcNormTileEntry 0 (- qkind 1) 0 0 0 0 rid qret store)]
         (unsafe
           (arena.tl_arena_set tile.enc)
-          (if (< tile.len (array-length tile.entries))
-            (set! (array-ref tile.entries tile.len) e)
-            (__tl_array-push! tile.entries e))
+          (ci.intern-dyn-array-grow!
+            tile.entries
+            TcNormTileEntry
+            tile.len
+            (+ tile.len 1))
+          (set! (array-ref tile.entries tile.len) e)
           (+= tile.len 1)
           (set! tile.result qkind)
           (arena.tl_arena_set ca))))

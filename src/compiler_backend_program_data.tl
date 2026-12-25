@@ -102,8 +102,8 @@
 ;; owner. A suffix of any earlier value is also a suffix of the current owner:
 ;; reverse-lexicographic prefixes are contiguous, with longer values first.
 (define (compiler-backend-literal-suffix-before?
-  [left-key : CompilerBackendLiteralKey]
-  [right-key : CompilerBackendLiteralKey]) : bool
+  [left-key : (& left-key CompilerBackendLiteralKey)]
+  [right-key : (& right-key CompilerBackendLiteralKey)]) : bool
   (let
     [left : String
       (unsafe
@@ -133,8 +133,8 @@
     (ptr-read (int->ptr address : (Ptr String)))))
 
 (define (compiler-backend-literal-position-before?
-  [left : CompilerBackendLiteralKey]
-  [right : CompilerBackendLiteralKey]) : bool
+  [left : (& left CompilerBackendLiteralKey)]
+  [right : (& right CompilerBackendLiteralKey)]) : bool
   (if (= left.owner right.owner)
     (< left.offset right.offset)
     (< left.owner right.owner)))

@@ -505,7 +505,7 @@ global reads are materialized before an effectful right operand. Short-circuit
 operators consume their condition before entering the right branch. Array
 assignment captures its receiver before index and value effects and its index
 before value effects. A descriptor snapshot retains its array type so the
-existing memory summary can distinguish element writes from header writes.
+existing memory summary can distinguish safe element writes from header writes.
 The value runs before checking and addressing the logical element in the
 selected array's current buffer, so RHS growth does not strand the store in
 an old buffer. Direct constructors retain a deferred destination until their
@@ -529,8 +529,8 @@ and a branch arm publishing its place. An element step whose receiver still
 owes a check, and a merge of such places, are internal errors rather than
 dropped checks. A dynamic place's base is its descriptor's address, and
 its length and buffer reads are the typed descriptor words that
-`lower-array-element-addr` uses, so the optimizer keeps distinguishing element
-stores from header loads. Dynamic and pending places evaluate the value first;
+`lower-array-element-addr` uses, so the optimizer keeps distinguishing safe
+element stores from header loads. Dynamic and pending places evaluate the value first;
 a direct constructor builds into them through a deferred
 `LowerStoreDestination.Place`.
 
@@ -2269,7 +2269,9 @@ any word, also an array header that someone placed in the buffer (#12934).
   - the load table's key holds the type, so the two never match;
   - aggregate splitting keeps an object in memory when a word of it is stored as
     `(ElemPtr SIZE)` and also loaded or stored as `u64` or stored with another SIZE
-    (`opt-split-mark-word!`), and writes such a word out under its own type;
+    (`opt-split-mark-word!`), and writes such a word out under its own type. It
+    loads a word from outside as `(ElemPtr SIZE)` only if every access of the word
+    names that type and no other split object shares it by a copy (`word-elem`);
   - loop promotion takes no `ElemPtr` lane;
   - `--verify-ir` rejects a `u64` store of a value that an `ElemPtr` read gave, since
     a later `u64` load would take it from the load table. It follows `mov` only, not

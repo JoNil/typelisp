@@ -2519,7 +2519,8 @@
 ;; Rows of `vector-forms` that MIR vector instructions name. A row added to the
 ;; table moves the ones after it; `x64-mir-vector-row-numbers` pins each number
 ;; to its mnemonic and signatures. `-z` is the 512-bit EVEX form, `-i` a shift
-;; or permutation by an immediate, `-gk` and `-g` a GP source.
+;; or permutation by an immediate, `-gk` and `-g` a GP source, `-kg` a
+;; GP result.
 (define addpd : i64
   0)
 (define addps : i64
@@ -2540,6 +2541,8 @@
   50)
 (define kmovq-gk : i64
   51)
+(define kmovq-kg : i64
+  52)
 (define kmovw-gk : i64
   55)
 (define knotb : i64
@@ -2560,6 +2563,10 @@
   66)
 (define kortestw : i64
   67)
+(define kshiftlw : i64
+  72)
+(define kxnorw : i64
+  84)
 (define kxorq : i64
   87)
 (define mulpd : i64
@@ -2652,6 +2659,8 @@
   202)
 (define vaddps-z : i64
   203)
+(define valignd-z : i64
+  208)
 (define valignq-z : i64
   209)
 (define vblendvpd : i64
@@ -2812,6 +2821,18 @@
   367)
 (define vpmaskmovq-store : i64
   368)
+(define vpmaxsd : i64
+  369)
+(define vpmaxsd-z : i64
+  370)
+(define vpmaxsq-z : i64
+  371)
+(define vpminsd : i64
+  374)
+(define vpminsd-z : i64
+  375)
+(define vpminsq-z : i64
+  376)
 (define vpmovmskb : i64
   383)
 (define vpmovqd-z : i64
@@ -2908,8 +2929,6 @@
   470)
 (define vpternlogd-z : i64
   471)
-(define vpunpckhqdq : i64
-  472)
 (define vpxor : i64
   474)
 (define vpxord-z : i64

@@ -1,0 +1,11 @@
+path	required	advisory	reason
+tests/cli/c466-fixed-package-regressions.cases	stage2-c466-fixed-package-regressions	@corpus	Batched C466 regression cases for already-fixed package, module, enum, and stdlib issues (#9030, #9419, #9746, #11391, #11765, #12890).
+tests/integration/manifest.d/c466-fixed-regressions.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	C466 integration regression entries (#8290, #10932).
+tests/safety/manifest.d/c466-fixed-regressions.manifest	stage2-safety-corpus	@corpus	C466 safety negative control for #8290.
+tests/safety/manifest.d/c466-12244-arena-if-copies.manifest	stage2-safety-corpus	@corpus	C466 branded-arena if-join regression for #12244.
+tests/spmd/simd.d/c466-8568-f32-cast-lit.cases	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	C466 masked f32 cast-literal SPMD regressions (#8568).
+tests/spmd/simd.d/c466-10617-f32-inplace.cases	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	C466 in-place f32 SPMD regressions (#10617).
+tests/codegen/runtime.d/c466-8457-arena-verify-ir.cases	stage2-global-initializers	@corpus	C466 branded-arena --verify-ir regressions (#8457).
+tests/integration/arena_branded_in_arena.tl	stage2-global-initializers	@corpus	Primary fixture referenced by tests/codegen/runtime.d/c466-8457-arena-verify-ir.cases (#8457).
+tests/integration/arena_branded_place_destroy.tl	stage2-global-initializers	@corpus	Primary fixture referenced by tests/codegen/runtime.d/c466-8457-arena-verify-ir.cases (#8457).
+tests/codegen/asm-shape.d/c466-9785-global-hoist.cases	stage2-regalloc-backend-asm-shape-gates	@corpus	C466 -O2 global load hoist regression (#9785).

@@ -2,7 +2,7 @@
 ;; name. Each form runs in a loop of its own, on the caller's storage or, with `own`, on
 ;; storage of the helper. Exits 42, or with the number of the first form whose effect
 ;; differs from the 16 of the scalar loop. The `copy-` forms set a local copy, so they
-;; have none and keep their gangs.
+;; have none, but read what they copy.
 (defstruct Pt
   (x i64)
   (y i64))

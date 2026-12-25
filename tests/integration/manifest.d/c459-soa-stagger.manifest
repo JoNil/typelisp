@@ -1,0 +1,4 @@
+# Native integration cases for staggered single-backing SoA storage (#12940 Part 2).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c459_soa_stagger|all|0,1,2|tests/integration/c459_soa_stagger.tl|42|-|-|-|-

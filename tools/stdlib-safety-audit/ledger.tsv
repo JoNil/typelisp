@@ -780,6 +780,7 @@ coverage	function:stdlib.io/stdin-fill-locked!	unreviewed
 coverage	function:stdlib.io/stdin-read-buffer	unreviewed
 coverage	function:stdlib.io/stdin-read-eof?	unreviewed
 coverage	function:stdlib.io/stdin-read-locked!	unreviewed
+coverage	function:stdlib.io/stdin-read-until-status	unreviewed
 coverage	function:stdlib.io/stdin-take-locked!	unreviewed
 coverage	function:stdlib.io/stdout-flush	unreviewed
 coverage	function:stdlib.io/windows-create-file	unreviewed
@@ -788,6 +789,7 @@ coverage	function:stdlib.io/windows-extended-path	unreviewed
 coverage	function:stdlib.io/windows-extended-path-error	unreviewed
 coverage	function:stdlib.io/windows-extended-wide-path	unreviewed
 coverage	function:stdlib.io/windows-file-api-codepage	unreviewed
+coverage	function:stdlib.io/windows-io-chunk-count	unreviewed
 coverage	function:stdlib.io_caller_result/read-file-or-result-borrowed?	unreviewed
 coverage	function:stdlib.io_caller_result/read-file-or-result-owned?	unreviewed
 coverage	function:stdlib.io_caller_result/test-fail	unreviewed

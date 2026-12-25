@@ -316,7 +316,9 @@
 ;; (including Advance) or an unchanged total never changes the deadline.
 (defenum Checkpoint
   (Poll)
+  (TightPoll)
   (Progress)
+  (WriterAdvanced)
   (Wire i64))
 
 (unsafe
@@ -333,8 +335,8 @@
           [(or (< now 0) (>= now (deref budget).deadline))
             (set! (deref budget).control (HttpExchangeTimeout))]
           [(match at
-              [(Poll) false]
-              [(Progress) true]
+              [(or (Poll) (TightPoll)) false]
+              [(or (Progress) (WriterAdvanced)) true]
               [(Wire bytes)
                 (let
                   [previous (deref budget).wire]
@@ -542,14 +544,8 @@
         (lambda ([_interest : exchange.HttpExchangeInterest] [wire : i64]) : exchange.HttpExchangeControl
           (check (Wire wire)).control)
         (lambda () : bool
-          (not (stop?))))]
-    (acquire_http.fetch
-      link
-      request
-      report
-      (lambda ([event : acquire.Event]) : unit
-        (check (Progress))
-        (observe event)))))
+          (= (check (TightPoll)).control (HttpExchangeContinue))))]
+    (acquire_http.fetch link request report observe)))
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
@@ -632,16 +628,41 @@
     [cell
       (unsafe
         (ptr-addr-of budget))]
+    [polls : (Array i64 2) (array 0 0)]
+    [p
+      (unsafe
+        (ptr->int (__tl_array-data polls)))]
     [check
       (lambda ([at : Checkpoint]) : CheckoutBudget
-        (let
-          [sample (poll materialize.Polled)]
-          (unsafe
+        (unsafe
+          (let
+            [slot : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+            [n (ptr-read slot)]
+            [sample : (Tuple bool i64)
+              (if (match at
+                [(TightPoll) (!= (bit-and n 63) 0)]
+                [_ false])
+                (begin
+                  (ptr-write! slot (+ n 1))
+                  (tuple false (ptr-read (ptr-offset slot 1))))
+                (let
+                  [got
+                    (poll
+                      (match at
+                        [(WriterAdvanced) materialize.Advanced]
+                        [_ materialize.Polled]))]
+                  (ptr-write! slot 1)
+                  (ptr-write! (ptr-offset slot 1) (tuple-ref got 1))
+                  got))]
             (checkout-control!
               cell
               (tuple-ref sample 1)
               (tuple-ref sample 0)
               at))))]
+    [emit
+      (lambda ([event : acquire.Event]) : unit
+        (check (Progress))
+        (observe event))]
     [fetched
       (fetch-through
         (&mut dns)
@@ -653,7 +674,7 @@
         (& network)
         check
         report
-        observe)]
+        emit)]
     (match (acquire.fetch-checkout!
       fetched
       (deref report)
@@ -661,21 +682,13 @@
       (materialize.Options false)
       stage
       (lambda ([at : materialize.Poll]) : bool
-        (let
-          [sample (poll at)]
-          [point : Checkpoint
+        (!=
+          (check
             (if (= at (Advanced))
-              (Progress)
-              (Poll))]
-          (!=
-            (unsafe
-              (checkout-control!
-                cell
-                (tuple-ref sample 1)
-                (tuple-ref sample 0)
-                point).control)
-            (HttpExchangeContinue))))
-      observe)
+              (WriterAdvanced)
+              (TightPoll))).control
+          (HttpExchangeContinue)))
+      emit)
       [(Err failure)
         (set! (deref report) failure.report)
         (Err
