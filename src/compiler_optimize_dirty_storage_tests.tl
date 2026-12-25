@@ -714,7 +714,10 @@
       false
       frame
       (__tl_make-array i32 0)
-      0)))
+      0
+      (__tl_make-array i64 0)
+      0
+      (__tl_make-array i32 0))))
 
 (define (opt-dirty-range-text [st : (& opt_range.OptRangeState)]) : String
   (let
