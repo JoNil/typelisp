@@ -608,7 +608,7 @@
               "\n"))))
       (test.assert-string-eq
         (& out)
-        "example.dll  7 0\nexample.dll Data 0 1\nexample.dll Func 0 0\n"
+        "example.dll Func 0 0\nexample.dll Data 0 1\nexample.dll  7 0\n"
         "GNU import rows")
       (let
         [explained

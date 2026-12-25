@@ -5347,8 +5347,7 @@ Example:
     group; the internal Windows linker always starts at the first archive. A
     member is loaded only for a symbol that nothing loaded so far defines, so
     the other archive's member stays out, unless it is needed for another
-    symbol: then the link fails with `duplicate symbol`, but the internal
-    Windows linker can take the later definition instead (#12742). An object
+    symbol: then the link fails with `duplicate symbol`. An object
     file is always part of the program, wherever it is named.
   - On Linux, any non-empty link input switches the package link from the
     freestanding `ld` path to the `cc` path so the program links against the C
