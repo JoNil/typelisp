@@ -2269,7 +2269,9 @@ any word, also an array header that someone placed in the buffer (#12934).
   - the load table's key holds the type, so the two never match;
   - aggregate splitting keeps an object in memory when a word of it is stored as
     `(ElemPtr SIZE)` and also loaded or stored as `u64` or stored with another SIZE
-    (`opt-split-mark-word!`), and writes such a word out under its own type;
+    (`opt-split-mark-word!`), and writes such a word out under its own type. It
+    loads a word from outside as `(ElemPtr SIZE)` only if every access of the word
+    names that type and no other split object shares it by a copy (`word-elem`);
   - loop promotion takes no `ElemPtr` lane;
   - `--verify-ir` rejects a `u64` store of a value that an `ElemPtr` read gave, since
     a later `u64` load would take it from the load table. It follows `mov` only, not

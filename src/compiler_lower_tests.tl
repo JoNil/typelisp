@@ -26083,6 +26083,86 @@ dirty.reach.done:
         false
         (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
 
+;; --- The header of an array passed by value ----------------------------------
+;; `cursor` is passed by value, so its header is copied and then split into words. The
+;; stores through it stay checked ones: the loop reads the header of `targets` once and
+;; has a version without bounds checks (#12934).
+(define (elem-ptr-by-value-source) : String
+  "(import stdlib.iterator)
+(define (fill-pred!
+  [count : i64]
+  [succ-offsets : (& succ-offsets (__tl_dyn-array i64))]
+  [succ-targets : (& succ-targets (__tl_dyn-array i64))]
+  [pred-offsets : (&mut pred-offsets (__tl_dyn-array i64))]
+  [pred-sources : (&mut pred-sources (__tl_dyn-array i64))]
+  [cursor : (__tl_dyn-array i64)]) : unit
+  (let
+    [total : i64 0]
+    (for [edge (iterator.range 0 (array-ref succ-offsets count))]
+      (let
+        [target : i64 (array-ref succ-targets edge)]
+        (if (>= target 0)
+          (set! (array-ref cursor target) (+ (array-ref cursor target) 1))
+          unit)))
+    (for [block (iterator.range 0 count)]
+      (set! (array-ref pred-offsets block) total)
+      (+= total (array-ref cursor block))
+      (set! (array-ref cursor block) (array-ref pred-offsets block)))
+    (set! (array-ref pred-offsets count) total)
+    (for [block (iterator.range 0 count)]
+      (for [edge
+        (iterator.range
+          (array-ref succ-offsets block)
+          (array-ref succ-offsets (+ block 1)))]
+        (let
+          [target : i64 (array-ref succ-targets edge)]
+          (when
+            (>= target 0)
+            (set! (array-ref pred-sources (array-ref cursor target)) block)
+            (set! (array-ref cursor target) (+ (array-ref cursor target) 1))))))))
+(define (main) : i64
+  (let [a (__tl_make-array i64 9)] [b (__tl_make-array i64 9)] [c (__tl_make-array i64 9)] [d (__tl_make-array i64 9)] [e (__tl_make-array i64 9)]
+    (fill-pred! 8 (& a) (& b) (&mut c) (&mut d) e)
+    (array-ref c 3)))")
+
+(test
+  elem-ptr-by-value-header
+  (match (elem-ptr-lowered (& (elem-ptr-by-value-source)))
+    [(Ok program spans _)
+      (match (optimize.optimize-program-with-spans-and-level
+        (& program)
+        spans
+        2)
+        [(Program (Program _ functions _ _) _)
+          (let
+            [fast? : bool false]
+            (test.assert-i64-eq
+              (elem-ptr-raw-loads (& functions) "fill-pred!")
+              0
+              "no header is read raw")
+            (for [f (iterator.range 0 functions.len)]
+              (match (ir.compiler-ir-function-seq-borrow functions f)
+                [(Function name _ _ _ (Array seq) _ _)
+                  (when
+                    (string.contains
+                      (& (ir.compiler-ir-symbol-text name))
+                      "fill-pred!")
+                    (for [b (iterator.range 0 seq.len)]
+                      (match (ir.compiler-ir-block-seq-borrow seq b)
+                        [(Block label _)
+                          (when
+                            (string.contains
+                              (& (ir.compiler-ir-label-text label))
+                              "while_body.2__bce_fast")
+                            (set! fast? true))])))]))
+            (test.assert-true
+              fast?
+              "the loop that stores has a version without bounds checks"))])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
 ;; --- A raw read of a view's data word ----------------------------------------
 ;; Aggregate splitting must not give `d` the value that `r` got from `q`, nor the
 ;; load table the word that safe code read or a split object wrote: a store through

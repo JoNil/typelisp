@@ -6669,6 +6669,69 @@
         (opt-agsplit-load 3 2)
         (ir.CompilerIrInstr.Return (Some (Var 3)))))))
 
+;; Object %1 is copied from outside at %50 and %2 is the address of its first word. The
+;; SIZE that the load of that word names after `body`, or -1 if it names none.
+(define (opt-agsplit-outside-size [body : String]) : i64
+  (let
+    [split
+      (opt-agsplit-split
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%11 = alloc (__tl_dyn-array i64)\n%1 = addr_of %11 storage 2\ncopy_bytes %1, %50, 16\n%2 = gep %1, 0 : u8\n"
+            body
+            "\nreturn 0\n"))
+        64)]
+    [size : i64 0]
+    (match split
+      [(Function _ _ _ _ (Array blocks) _ _)
+        (match (ir.compiler-ir-block-seq-borrow blocks 0)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Load _ (Var 50) (ElemPtr found)) (set! size found)]
+                [(Load _ (Var 50) _) (set! size -1)]
+                [_ unit]))])])
+    size))
+
+(test
+  aggregate-split-outside-load-type
+  (test.assert-i64-eq
+    (opt-agsplit-outside-size
+      "%9 = load %2 : (ElemPtr 8)\n%8 = load %2 : (ElemPtr 8)")
+    8
+    "every access names the SIZE")
+  ;; Object %5 stays memory because a call gets its address: no word is shared with it.
+  (test.assert-i64-eq
+    (opt-agsplit-outside-size
+      "%21 = alloc (__tl_dyn-array i64)\n%5 = addr_of %21 storage 2\n%22 = call observe(%5) : i64\ncopy_bytes %1, %5, 16\n%9 = load %2 : (ElemPtr 8)")
+    8
+    "a copy from an object that is not split")
+  ;; A raw read would lead back to the load. An enum's payload can hold an array in one
+  ;; variant and an `i64` in another.
+  (for [other
+    (array
+      "%7 = load %2 : u64"
+      "%7 = load %2 : i64"
+      "%7 = load %2 : (ElemPtr 4)"
+      "%7 = load %2 : (MutPtr i64)"
+      "%7 = load %2 : i32"
+      "store_ptr %2, %51 : u64")]
+    (test.assert-i64-eq
+      (opt-agsplit-outside-size
+        (str_cat.str-cat "%9 = load %2 : (ElemPtr 8)\n" (string.copy other)))
+      -1
+      (string.copy other)))
+  ;; Object %5 is copied from %1 or to it, and its reads can be raw.
+  (for [copy (array "copy_bytes %5, %1, 16" "copy_bytes %1, %5, 16")]
+    (test.assert-i64-eq
+      (opt-agsplit-outside-size
+        (str_cat.str-cat
+          "%21 = alloc (__tl_dyn-array i64)\n%5 = addr_of %21 storage 2\n%9 = load %2 : (ElemPtr 8)\n"
+          (string.copy copy)
+          "\n%6 = gep %5, 0 : u8\n%7 = load %6 : u64"))
+      -1
+      (string.copy copy))))
+
 (define (compiler-optimize-aggregate-split-self-test) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
   (let

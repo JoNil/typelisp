@@ -6282,6 +6282,9 @@
   ;; What `opt-split-mark-word!` knows of a word. 1: loaded as `U64`, 2: stored as
   ;; `U64`, and 4 * (SIZE + 1) for stores as `(ElemPtr SIZE)`.
   (word-marks (__tl_dyn-array i64))
+  ;; 0: no access of the word yet, SIZE + 1: all name `(ElemPtr SIZE)`, -1: anything
+  ;; else, also a copy between two split objects, whose reads this does not follow.
+  (word-elem (__tl_dyn-array i64))
   (word-var (__tl_dyn-array i64))
   (ptr (__tl_dyn-array i64))
   (slot-owner (__tl_dyn-array i64))
@@ -6298,6 +6301,7 @@
         (__tl_make-array i64 (* count 9))
         (__tl_make-array ast.AstType count)
         (__tl_make-array ast.AstType wlim)
+        (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
@@ -6428,6 +6432,18 @@
         (opt-split-refuse! (&mut plan.cand) ex 22)
         (opt-split-refuse! (&mut plan.cand) idx 22)])))
 
+(define (opt-split-note-elem!
+  [plan : (&mut plan OptSplitPlan)]
+  [slot : i64]
+  [said : i64]) : unit
+  (let
+    [old : i64 (array-ref plan.word-elem slot)]
+    (set!
+      (array-ref plan.word-elem slot)
+      (if (or (= old 0) (= old said))
+        said
+        -1))))
+
 (define (opt-split-check-access!
   [plan : (&mut plan OptSplitPlan)]
   [idx : i64]
@@ -6501,8 +6517,9 @@
       (opt-split-refuse! (&mut plan.cand) c 33)
       (set! (array-ref plan.word-marks slot) both))))
 
-;; A copy brings the marks of its source along. A copy from memory outside loads its
-;; words as `U64`; one that named an `ElemPtr` would have to mark a store here too.
+;; A copy brings the marks of its source along. A copy from memory outside loads a word
+;; as `(ElemPtr SIZE)` only if `word-elem` says so: no raw read can then lead back to
+;; that load.
 (define (opt-split-mark-copies!
   [plan : (&mut plan OptSplitPlan)]
   [flat : (& flat (OptSplitFlat blocks))]) : unit
@@ -6582,6 +6599,12 @@
                 ty)
               (unless
                 (opt-split-refused? plan.cand c)
+                (opt-split-note-elem!
+                  plan
+                  (opt-split-widx c (/ (opt-split-ptr-offset plan.ptr v) 8))
+                  (match ty
+                    [(ElemPtr size) (+ size 1)]
+                    [_ -1]))
                 (opt-split-mark-word!
                   plan
                   c
@@ -6602,14 +6625,17 @@
               (>= di 0)
               (>= si 0)
               (not (opt-split-refused? plan.cand di))
-              (not (opt-split-refused? plan.cand si))
-              (not
-                (opt-type-eq
-                  tsb
-                  (array-ref plan.cand-ty di)
-                  (& (array-ref plan.cand-ty si)))))
-            (opt-split-refuse! (&mut plan.cand) di 31)
-            (opt-split-refuse! (&mut plan.cand) si 31)))]
+              (not (opt-split-refused? plan.cand si)))
+            (for [w (iterator.range 0 (opt-aggregate-split-word-limit))]
+              (opt-split-note-elem! plan (opt-split-widx di w) -1)
+              (opt-split-note-elem! plan (opt-split-widx si w) -1))
+            (unless
+              (opt-type-eq
+                tsb
+                (array-ref plan.cand-ty di)
+                (& (array-ref plan.cand-ty si)))
+              (opt-split-refuse! (&mut plan.cand) di 31)
+              (opt-split-refuse! (&mut plan.cand) si 31))))]
       [(Call _ _ args _)
         (for [k (iterator.range 0 (opt-fwd-argc args))]
           (opt-split-refuse!
@@ -6679,7 +6705,11 @@
               (ir.ir-gep fv (deref base) (I64 (* w 8)) (U8)))
             (Var fv)))]
       [wv : i64 (opt-split-word-var plan idx w)]
-      [wt : ast.AstType (opt-split-word-ty plan idx w)]
+      [elem : i64 (array-ref plan.word-elem (opt-split-widx idx w))]
+      [wt : ast.AstType
+        (if (> elem 0)
+          (ElemPtr (- elem 1))
+          (opt-split-word-ty plan idx w))]
       [mark : i64 (array-ref plan.word-marks (opt-split-widx idx w))]
       (ir.compiler-ir-instr-builder-push!
         bldr
@@ -17483,6 +17513,8 @@
   (match facts
     [(Facts flags total-defs oor? types)
       (let
+        ;; A var that is `u64` in one definition and `ElemPtr` in another has one type.
+        [plain : ast.AstType (ir.ir-type-erase-elem-ptr (deref ty))]
         [ok? : bool
           (opt-ssa-register-value-type-with-representations?
             type-segment-bases
@@ -17494,11 +17526,11 @@
           (Facts flags total-defs next-oor? types)
           (match (opt-ssa-var-types-lookup types var)
             [(No)
-              (opt-ssa-var-types-set! (&mut types) var (deref ty))
+              (opt-ssa-var-types-set! (&mut types) var plain)
               (Facts flags (+ total-defs 1) next-oor? types)]
             [(Some old)
               (unless
-                (opt-type-eq type-segment-bases old ty)
+                (opt-type-eq type-segment-bases old (& plain))
                 (let
                   [_ : bool (opt-ssa-flags-set! (&mut flags) var false true)]
                   unit))
