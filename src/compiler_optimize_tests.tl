@@ -6669,6 +6669,69 @@
         (opt-agsplit-load 3 2)
         (ir.CompilerIrInstr.Return (Some (Var 3)))))))
 
+;; Object %1 is copied from outside at %50 and %2 is the address of its first word. The
+;; SIZE that the load of that word names after `body`, or -1 if it names none.
+(define (opt-agsplit-outside-size [body : String]) : i64
+  (let
+    [split
+      (opt-agsplit-split
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n%11 = alloc (__tl_dyn-array i64)\n%1 = addr_of %11 storage 2\ncopy_bytes %1, %50, 16\n%2 = gep %1, 0 : u8\n"
+            body
+            "\nreturn 0\n"))
+        64)]
+    [size : i64 0]
+    (match split
+      [(Function _ _ _ _ (Array blocks) _ _)
+        (match (ir.compiler-ir-block-seq-borrow blocks 0)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                [(Load _ (Var 50) (ElemPtr found)) (set! size found)]
+                [(Load _ (Var 50) _) (set! size -1)]
+                [_ unit]))])])
+    size))
+
+(test
+  aggregate-split-outside-load-type
+  (test.assert-i64-eq
+    (opt-agsplit-outside-size
+      "%9 = load %2 : (ElemPtr 8)\n%8 = load %2 : (ElemPtr 8)")
+    8
+    "every access names the SIZE")
+  ;; Object %5 stays memory because a call gets its address: no word is shared with it.
+  (test.assert-i64-eq
+    (opt-agsplit-outside-size
+      "%21 = alloc (__tl_dyn-array i64)\n%5 = addr_of %21 storage 2\n%22 = call observe(%5) : i64\ncopy_bytes %1, %5, 16\n%9 = load %2 : (ElemPtr 8)")
+    8
+    "a copy from an object that is not split")
+  ;; A raw read would lead back to the load. An enum's payload can hold an array in one
+  ;; variant and an `i64` in another.
+  (for [other
+    (array
+      "%7 = load %2 : u64"
+      "%7 = load %2 : i64"
+      "%7 = load %2 : (ElemPtr 4)"
+      "%7 = load %2 : (MutPtr i64)"
+      "%7 = load %2 : i32"
+      "store_ptr %2, %51 : u64")]
+    (test.assert-i64-eq
+      (opt-agsplit-outside-size
+        (str_cat.str-cat "%9 = load %2 : (ElemPtr 8)\n" (string.copy other)))
+      -1
+      (string.copy other)))
+  ;; Object %5 is copied from %1 or to it, and its reads can be raw.
+  (for [copy (array "copy_bytes %5, %1, 16" "copy_bytes %1, %5, 16")]
+    (test.assert-i64-eq
+      (opt-agsplit-outside-size
+        (str_cat.str-cat
+          "%21 = alloc (__tl_dyn-array i64)\n%5 = addr_of %21 storage 2\n%9 = load %2 : (ElemPtr 8)\n"
+          (string.copy copy)
+          "\n%6 = gep %5, 0 : u8\n%7 = load %6 : u64"))
+      -1
+      (string.copy copy))))
+
 (define (compiler-optimize-aggregate-split-self-test) : i64
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
@@ -12692,7 +12755,7 @@
           "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), n=%2:i64")
         24
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 4)
            %4 = gep %1, 8 : u8
            jump loop
          loop:
@@ -12719,7 +12782,7 @@
           "s=%0:(&mut a (Slice u16)), c=%1:(&mut b C179Counts), idx=%2:i64")
         16
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 2)
            %4 = load %1 : f64
            %5 = gep %3, %2 : u16
            store_ptr %5, 7 : u16
@@ -12739,7 +12802,7 @@
           "s=%0:(&mut a (Slice u8)), c=%1:(&mut b C179Counts), idx=%2:i64")
         16
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 1)
            %4 = gep %1, 8 : u8
            %5 = load %4 : i64
            %6 = gep %3, %2 : u8
@@ -12759,8 +12822,8 @@
           "a=%0:(&mut r (Slice i32)), b=%1:(&mut s (Slice i32)), i=%2:i64, j=%3:i64")
         16
         "entry:
-           %4 = word %0, 0 : u64
-           %5 = word %1, 0 : u64
+           %4 = word %0, 0 : (ElemPtr 4)
+           %5 = word %1, 0 : (ElemPtr 4)
            %6 = gep %5, %3 : i32
            %7 = load %6 : i32
            %8 = gep %4, %2 : i32
@@ -12782,7 +12845,7 @@
           "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), src=%2:(MutPtr u8)")
         16
         "entry:
-           %3 = word %0, 0 : u64
+           %3 = word %0, 0 : (ElemPtr 4)
            %4 = gep %1, 8 : u8
            %5 = load %4 : i64
            copy_bytes %3, %2, 8
@@ -13393,7 +13456,7 @@
 
 (define (opt-bounds-dom-slice-mid-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
-    "%5 = word %0, 0 : u64
+    "%5 = word %0, 0 : (ElemPtr 8)
      %6 = gep %5, %2 : i64
      store_ptr %6, 9 : i64
      %7 = word %0, 1 : i64
@@ -36198,7 +36261,7 @@ tailcall pos_other() : i64"))]
 (define (opt-gvn-element-field-blocks [mode : i64]) : ir.CompilerIrBlockList
   (irt.blocks
     (str_cat.str-cat
-      "entry:\n%1 = word %0, 0 : u64\n%2 = mul %20, 16 : i64\n%3 = gep %1, %2 : u8\nstore_ptr %3, 7 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 9 : i64\njump use\nuse:\n%5 = word %0, 0 : u64\n%6 = gep %5, %2 : u8\n"
+      "entry:\n%1 = word %0, 0 : (ElemPtr 16)\n%2 = mul %20, 16 : i64\n%3 = gep %1, %2 : u8\nstore_ptr %3, 7 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 9 : i64\njump use\nuse:\n%5 = word %0, 0 : (ElemPtr 16)\n%6 = gep %5, %2 : u8\n"
       (str_cat.str-cat
         (cond
           [(= mode 1) "%11 = gep %5, %21 : u8\nstore_ptr %11, 5 : i64\n"]
@@ -41691,7 +41754,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
       (irt.instr "%9 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 9) (ElemPtr 8))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "store_ptr %11, 100 : i64"))
     8))
@@ -41706,7 +41769,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
       (irt.instr "%9 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 9) (ElemPtr 8))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "%12 = gep %11, 8 : u8")
       (irt.instr "store_ptr %12, 100 : i64"))
@@ -41721,7 +41784,7 @@ tailcall pos_other() : i64"))]
       (opt-licm-loop-finish-instrs)
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
-      (ir.CompilerIrInstr.Load 10 (Var 1) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 1) (ElemPtr 8))
       (if (= mode 1)
         (ir.ir-instr-predicated-store
           (Var 10)
@@ -41784,7 +41847,7 @@ tailcall pos_other() : i64"))]
       (irt.instr "%7 = gep %1, 1 : i64")
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64))
       (irt.instr "%9 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
+      (ir.CompilerIrInstr.Load 10 (Var 9) (ElemPtr 8))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "store_ptr %11, 100 : i64")
       (ir.ir-call 12 symbols.touch (Nil) (I64)))
@@ -41800,7 +41863,7 @@ tailcall pos_other() : i64"))]
   (opt-licm-loop-blocks-with-body
     (opt-test-instrs-with-tail
       (opt-licm-loop-finish-instrs)
-      (ir.CompilerIrInstr.Load 8 (Var 1) (U64))
+      (ir.CompilerIrInstr.Load 8 (Var 1) (ElemPtr 8))
       (irt.instr "%9 = gep %8, %4 : i64")
       (irt.instr "store_ptr %9, 100 : i64")
       (ir.ir-call 12 symbols.touch (Nil) (I64)))
@@ -41832,7 +41895,7 @@ tailcall pos_other() : i64"))]
     (opt-test-instrs-with-tail
       (opt-licm-loop-finish-instrs)
       (irt.instr "%7 = gep %1, 0 : u8")
-      (ir.CompilerIrInstr.Load 8 (Var 7) (U64))
+      (ir.CompilerIrInstr.Load 8 (Var 7) (ElemPtr 8))
       (irt.instr "%9 = gep %8, %4 : i64")
       (ir.CompilerIrInstr.Load 10 (Var 9) (I64))
       (irt.instr "store_ptr %9, 100 : i64"))
@@ -42033,7 +42096,7 @@ tailcall pos_other() : i64"))]
           (irt.instr "%8 = gep %12, 1 : i64")
           (irt.instr "%9 = load %8 : i64")
           (irt.instr "%10 = gep %12, 0 : u8")
-          (irt.instr "%11 = load %10 : u64")
+          (irt.instr "%11 = load %10 : (ElemPtr 8)")
           (irt.instr "%13 = gep %11, %6 : i64")
           (irt.instr "store_ptr %13, 9 : i64"))))))
 
@@ -43680,7 +43743,7 @@ tailcall pos_other() : i64"))]
   (opt-test-instr-seq-prepend
     (opt-licm-ls-gep 9 1 0 (U8))
     (opt-test-instr-seq-prepend
-      (opt-licm-ls-load 10 9 (U64))
+      (opt-licm-ls-load 10 9 (ElemPtr 8))
       (opt-test-instr-seq-prepend
         (irt.instr "%11 = gep %10, %4 : i64")
         (opt-test-instr-seq-prepend (irt.instr "store_ptr %11, 100 : i64") rest)))))
@@ -43772,7 +43835,7 @@ tailcall pos_other() : i64"))]
   (opt-test-instr-seq-prepend
     (opt-licm-ls-gep 9 1 0 (U8))
     (opt-test-instr-seq-prepend
-      (opt-licm-ls-load 10 9 (U64))
+      (opt-licm-ls-load 10 9 (ElemPtr 8))
       (opt-test-instr-seq-prepend
         (opt-licm-ls-gep 14 10 0 (I64))
         (opt-test-instr-seq-prepend
@@ -55514,7 +55577,7 @@ exit:
             0))
         (I64 0)
         (I64))
-      (ir.CompilerIrInstr.Load 9 (Var 8) (I64))
+      (ir.CompilerIrInstr.Load 9 (Var 8) (ElemPtr 8))
       (irt.instr "%12 = gep %9, %3 : i64")
       (ir.CompilerIrInstr.Load 13 (Var 12) (I64))
       (irt.instr "%14 = eq %13, %1 : bool")
@@ -56276,7 +56339,7 @@ exit:
 ;;           %7  = load %6 : <load-ty>          THE CANDIDATE
 ;;           %12 = load %11 : (__tl_dyn-array i64)
 ;;           %8  = gep %12, 0 : i64             the descriptor's data slot
-;;           %9  = load %8 : u64                the element buffer
+;;           %9  = load %8 : (ElemPtr 8)        the element buffer
 ;;           %10 = gep %9, %4 : i64             one element of it
 ;;           <write>
 ;;           %5  = add %4, 1 ; branch %0, body, exit
@@ -56313,7 +56376,7 @@ exit:
           (ir.CompilerIrInstr.Load 7 (Var 6) load-ty)
           (ir.CompilerIrInstr.Load 12 (Var 11) (opt-ec-descriptor-handle-type))
           (irt.instr "%8 = gep %12, 0 : i64")
-          (irt.instr "%9 = load %8 : u64")
+          (irt.instr "%9 = load %8 : (ElemPtr 8)")
           (irt.instr "%10 = gep %9, %4 : i64")
           pre
           write)
@@ -63295,7 +63358,7 @@ done:
     "%2 = gep %0, 1 : i64
      %3 = load %2 : i64
      %4 = gep %0, 0 : i64
-     %5 = load %4 : i64
+     %5 = load %4 : (ElemPtr 8)
      %6 = gep %5, 2 : i64
      store_ptr %6, 7 : i64
      %7 = gep %0, 1 : i64
@@ -63305,7 +63368,7 @@ done:
 (define (opt-load-cse-element-invalidate-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %0, 0 : i64
-     %3 = load %2 : i64
+     %3 = load %2 : (ElemPtr 8)
      %4 = gep %3, 1 : i64
      %5 = load %4 : i64
      %6 = gep %3, 2 : i64
@@ -63425,7 +63488,7 @@ done:
 (define (opt-load-cse-descriptor-data-root-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %0, 0 : u64
-     %3 = load %2 : u64
+     %3 = load %2 : (ElemPtr 8)
      %4 = gep %3, 0 : i64
      %5 = load %4 : i64
      %6 = gep %1, 0 : i64
@@ -63462,11 +63525,11 @@ done:
 ;; cannot hide an incorrect alias verdict.
 (define (opt-load-cse-slice-same-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
-    "%2 = word %0, 0 : u64
+    "%2 = word %0, 0 : (ElemPtr 8)
      %3 = gep %2, %20 : i64
      %4 = load %3 : i64
      copy_bytes %3, %99, 8
-     %5 = word %0, 0 : u64
+     %5 = word %0, 0 : (ElemPtr 8)
      %6 = gep %5, %20 : i64
      %7 = load %6 : i64"))
 
@@ -63513,7 +63576,7 @@ done:
     "%2 = gep %0, 1 : i64
      %3 = load %2 : i64
      %4 = gep %0, 0 : u64
-     %5 = load %4 : u64
+     %5 = load %4 : (ElemPtr 1)
      %6 = gep %5, %3 : u8
      %7 = gep %6, 8 : u8
      store_ptr %7, 9 : i64
@@ -63638,7 +63701,7 @@ done:
     (ir.ir-gep 2 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
     (irt.instr "%4 = gep %0, 0 : i64")
-    (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
+    (ir.CompilerIrInstr.Load 5 (Var 4) (ElemPtr 8))
     (irt.instr "%6 = gep %5, 2 : i64")
     (irt.instr "store_ptr %6, 7 : i64")
     (ir.ir-gep 7 (GlobalAddr global) (I64 1) (I64))
@@ -63916,7 +63979,7 @@ done:
            %2 = gep %10, 1 : i64
            %3 = load %2 : i64
            %4 = gep %0, 0 : i64
-           %5 = load %4 : u64
+           %5 = load %4 : (ElemPtr 8)
            %6 = gep %5, 2 : i64
            store_ptr %6, 7 : i64
            %7 = gep %10, 1 : i64
@@ -64000,7 +64063,7 @@ done:
              %3 = load %2 : "
             word
             "
-             %4 = word %0, 0 : u64
+             %4 = word %0, 0 : (ElemPtr 8)
              %5 = gep %4, %1 : i64
              store_ptr %5, 7 : i64
              %6 = gep &@gvn_array, 1 : i64
@@ -64040,7 +64103,7 @@ done:
         (irt.instrs
           "%2 = gep &@gvn_array, 1 : i64
            %3 = load %2 : i64
-           %4 = word %0, 0 : u64
+           %4 = word %0, 0 : (ElemPtr 8)
            %5 = gep %4, %1 : i64
            store_ptr %5, 7 : i64
            %6 = gep &@gvn_array, 1 : i64
@@ -64201,7 +64264,7 @@ done:
 (define (opt-load-cse-element-call-instrs [name : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%2 = gep %0, 0 : i64")
-    (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
+    (ir.CompilerIrInstr.Load 3 (Var 2) (ElemPtr 8))
     (irt.instr "%4 = gep %3, 2 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
     (ir.ir-call 6 name (One (Var 1)) (Unit))
@@ -64633,7 +64696,7 @@ done:
         (opt-call-memory-cycle-tail callee)
         (ir.CompilerIrInstr.Store cell (I64 9) (I64)))
       (opt-call-memory-cycle-tail callee))
-    (ir.CompilerIrInstr.Load 2 (Var 0) (U64))
+    (ir.CompilerIrInstr.Load 2 (Var 0) (ElemPtr 8))
     (irt.instr "%3 = gep %2, 4 : u64")
     (irt.instr "store_ptr %3, 7 : u64")))
 
@@ -64865,7 +64928,7 @@ done:
         (if (= rung writer)
           (opt-test-instrs-with-tail
             (opt-call-memory-ladder-calls rung rungs)
-            (ir.CompilerIrInstr.Load 2 (Var 0) (U64))
+            (ir.CompilerIrInstr.Load 2 (Var 0) (ElemPtr 8))
             (irt.instr "%3 = gep %2, 4 : u64")
             (irt.instr "store_ptr %3, 7 : u64"))
           (opt-call-memory-ladder-calls rung rungs)))
@@ -64994,7 +65057,7 @@ done:
       (ir.compiler-ir-param-seq-empty)
       (opt-test-instrs
         (ir.ir-gep 0 (GlobalAddr array) (I64 0) (U64))
-        (ir.CompilerIrInstr.Load 1 (Var 0) (U64))
+        (ir.CompilerIrInstr.Load 1 (Var 0) (ElemPtr 8))
         (irt.instr "%2 = gep %1, 4 : u64")
         (irt.instr "store_ptr %2, 7 : u64")
         (ir.CompilerIrInstr.Return (No))))
@@ -76112,7 +76175,7 @@ return 0" true)
           (opt-test-instr-seq-prepend
             (irt.instr "%10 = gep %7, 0 : u8")
             (opt-test-instr-seq-prepend
-              (irt.instr "%11 = load %10 : u64")
+              (irt.instr "%11 = load %10 : (ElemPtr 8)")
               (opt-test-instr-seq-prepend
                 (irt.instr "%12 = gep %11, %4 : i64")
                 tail))))))))
@@ -77195,7 +77258,7 @@ return 0" true)
 (define (opt-cm-elem-element-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%4 = gep %3, 0 : i64
-     %5 = load %4 : i64
+     %5 = load %4 : (ElemPtr 8)
      %6 = gep %5, 1 : i64
      store_ptr %6, 5 : i64"))
 
@@ -82874,7 +82937,7 @@ return 0" true)
     (irt.instr "%2 = gep %0, 0 : (Box i64)")
     (irt.instr "%3 = load %2 : (Box i64)")
     (irt.instr "%4 = gep %3, 0 : i64")
-    (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
+    (irt.instr "%5 = load %4 : (ElemPtr 8)")
     (ir.ir-gep 6 (Var 5) (I64 2) (deref (& store-ty)))
     (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty)
     (irt.instr "%8 = gep %0, 0 : (Box i64)")
@@ -82912,7 +82975,7 @@ return 0" true)
     "%2 = gep %1, 8 : u8
      %3 = load %2 : i64
      %4 = gep %0, 0 : u64
-     %5 = load %4 : u64
+     %5 = load %4 : (ElemPtr 16)
      %7 = gep %5, 0 : u8
      copy_bytes %7, %1, 16
      %8 = gep %1, 8 : u8
@@ -82975,6 +83038,165 @@ return 0" true)
     (compiler-optimize-load-cse-typed-store-self-test)
     42
     "element, field, byte, CopyBytes and same-object stores drop a cached handle word, whatever type they write"))
+
+;; `opt-licm-store-summary-at` rests on this: no pass turns the reference stored in a
+;; slot into the raw pointer that is read from it. One check for each pass that can
+;; replace a load by a stored value.
+(define (opt-reference-slot-function
+  [store-ty : (& str)]
+  [read-ty : (& str)]
+  [loop? : bool]) : ir.CompilerIrFunction
+  (irt.func
+    (if loop?
+      (str_cat.str-cat
+        "function @f(h=%0:"
+        store-ty
+        ", n=%1:i64) -> i64 vars 9 {
+entry:
+%2 = alloc u64
+%3 = addr_of %2 storage 1
+store_ptr %3, %0 : "
+        store-ty
+        "
+jump pre
+pre:
+jump head
+head:
+%4 = phi [0, pre], [%7, body] : i64
+%5 = lt %4, %1 : i64
+branch %5, body, exit
+body:
+%6 = load %3 : "
+        read-ty
+        "
+store_ptr %3, %0 : "
+        store-ty
+        "
+%7 = add %4, 1 : i64
+jump head
+exit:
+%8 = load %3 : "
+        read-ty
+        "
+return %4
+}")
+      (str_cat.str-cat
+        "function @f(h=%0:"
+        store-ty
+        ") -> i64 vars 6 {
+entry:
+%2 = alloc u64
+%3 = addr_of %2 storage 1
+store_ptr %3, %0 : "
+        store-ty
+        "
+%4 = load %3 : "
+        read-ty
+        "
+%5 = load %4 : i64
+return %5
+}"))))
+
+(define (opt-reference-slot-loads [func : ir.CompilerIrFunction]) : i64
+  (opt-promote-count (& func) (opt-agsplit-kind-load)))
+
+(define (opt-reference-slot-split [store-ty : (& str)] [read-ty : (& str)]) : i64
+  (opt-reference-slot-loads
+    (opt.opt-aggregate-split-function
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (&mut (opt.opt-use-cache-new))
+      (opt-reference-slot-function store-ty read-ty false))))
+
+(define (opt-reference-slot-load-cse [store-ty : (& str)] [read-ty : (& str)]) : i64
+  (let
+    [out : ir.CompilerIrInstrSeq
+      (opt-load-cse-run-with-params
+        (opt-load-cse-shared-ref-params)
+        (irt.instrs
+          (str_cat.str-cat
+            "%2 = alloc u64
+%3 = addr_of %2 storage 1
+%6 = gep %3, 0 : u8
+store_ptr %6, %0 : "
+            store-ty
+            "
+%7 = gep %3, 0 : u8
+%4 = load %7 : "
+            read-ty
+            "
+%5 = load %4 : i64")))]
+    (opt-count-load-instr-seq out)))
+
+;; A promoted slot gets variables of its own.
+(define (opt-reference-slot-promoted? [store-ty : (& str)] [read-ty : (& str)]) : bool
+  (>
+    (opt.opt-function-frame
+      (&
+        (opt.opt-loop-promote-function
+          (&mut (opt.opt-use-cache-new))
+          false
+          (opt-reference-slot-function store-ty read-ty true))))
+    9))
+
+(test
+  no-pass-reads-a-stored-reference-as-a-raw-pointer
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-i64-eq
+    (opt-reference-slot-split "i64" "i64")
+    1
+    "aggregate_split takes a slot of raw words apart")
+  (test.assert-true
+    (opt-reference-slot-promoted? "i64" "i64")
+    "loop promotion takes a slot of raw words")
+  (test.assert-i64-eq
+    (opt-reference-slot-load-cse "(& r i64)" "(& r i64)")
+    1
+    "the load table gives a stored reference to a load of its type")
+  (for [ty (array "(MutPtr i64)" "(Ptr i64)" "i64" "u64")]
+    (test.assert-i64-eq
+      (opt-reference-slot-split "(& r i64)" (& ty))
+      2
+      "aggregate_split leaves the slot of a reference in memory")
+    (test.assert-false
+      (opt-reference-slot-promoted? "(& r i64)" (& ty))
+      "loop promotion leaves the slot of a reference in memory")
+    (test.assert-i64-eq
+      (opt-reference-slot-load-cse "(& r i64)" (& ty))
+      2
+      "the load table keeps a raw load of the slot")))
+
+;; The length of the array behind parameter `xs-ty`, before and after a raw store into its
+;; buffer: how many loads the load table leaves.
+(define (opt-raw-store-length-loads [xs-ty : ast.AstType]) : i64
+  (let
+    [out : ir.CompilerIrInstrSeq
+      (opt-load-cse-run-with-params
+        (ir.compiler-ir-param-seq-prepend
+          (Param "xs" xs-ty 0)
+          (ir.compiler-ir-param-seq-empty))
+        (irt.instrs
+          "%2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = gep %0, 0 : i64
+           %5 = load %4 : u64
+           %6 = gep %5, 2 : i64
+           store_ptr %6, 7 : i64
+           %7 = gep %0, 1 : i64
+           %8 = load %7 : i64"))]
+    (opt-count-load-instr-seq out)))
+
+(test
+  a-raw-store-keeps-a-header-read-under-a-shared-reference
+  (test.assert-i64-eq
+    (opt-raw-store-length-loads
+      (ast.ast-ty-ref 0 (& (ast.ast-ty-dyn-array (& (I64))))))
+    2
+    "the second read uses the reference, so the length is the same")
+  (test.assert-i64-eq
+    (opt-raw-store-length-loads
+      (ast.ast-ty-mut-ref 0 (& (ast.ast-ty-dyn-array (& (I64))))))
+    3
+    "a `(&mut T)` gives no such promise to the load table"))
 
 ;; --- register words and object-relative scaled stores ------------------------
 ;;
@@ -83099,7 +83321,7 @@ return 0" true)
 (define (opt-load-cse-scaled-store-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = gep %0, 0 : i64
-     %3 = load %2 : u64
+     %3 = load %2 : (ElemPtr 8)
      %4 = gep %3, %9 : i64
      store_ptr %4, 7 : i64
      %6 = gep %3, %9 : u8
@@ -86225,7 +86447,7 @@ exit:
   (opt-cm-elem-accessor-instrs
     (opt-test-instrs
       (irt.instr "%4 = gep %3, 0 : i64")
-      (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
+      (ir.CompilerIrInstr.Load 5 (Var 4) (ElemPtr 8))
       (ir.ir-gep 6 (Var 5) (I64 1) (deref (& store-ty)))
       (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty))))
 
@@ -90826,7 +91048,7 @@ exit:
   opt-licm-pointer-home-is-not-its-pointee
   (test.assert-i64-eq
     (opt-licm-home-loop-loads
-      "%4 = load %3 : (MutPtr i64)
+      "%4 = load %3 : (ElemPtr 8)
        %7 = gep %4, 1 : i64
        store_ptr %7, %6 : i64")
     2
@@ -90834,7 +91056,7 @@ exit:
   (test.assert-i64-eq
     (opt-licm-home-loop-loads
       "%16 = gep %0, 0 : u8
-       %4 = load %16 : (MutPtr i64)
+       %4 = load %16 : (ElemPtr 8)
        %7 = gep %4, 1 : i64
        store_ptr %7, %6 : i64")
     0
@@ -105245,7 +105467,7 @@ i0.cont:
             0
             (opt-test-instrs
               (ir.ir-gep 1 (GlobalAddr arr) (I64 0) (I64))
-              (Load 2 (Var 1) (I64))
+              (Load 2 (Var 1) (ElemPtr 8))
               (ir.ir-gep 3 (Var 2) (I64 8) (U64))
               (StorePtr (Var 3) (I64 7) (U64))
               (ir.ir-call 4 caller (Nil) (Unit))
@@ -114128,7 +114350,7 @@ return %3"]
     (opt-cell-loads-left
       "entry:
          %3 = load &@lp_foreign : i64
-         %4 = word %0, 0 : u64
+         %4 = word %0, 0 : (ElemPtr 8)
          %5 = gep %4, %1 : i64
          store_ptr %5, 7 : i64
          %6 = load &@lp_foreign : i64
@@ -114140,7 +114362,7 @@ return %3"]
     (opt-cell-loads-left
       "entry:
          %3 = load &@lp_g1 : i64
-         %4 = word %0, 0 : u64
+         %4 = word %0, 0 : (ElemPtr 8)
          %5 = gep %4, %1 : i64
          store_ptr %5, 7 : i64
          %6 = load &@lp_g1 : i64
@@ -114168,7 +114390,7 @@ return %3"]
          %5 = gep %11, 0 : u64
          store_ptr %5, %3 : u64
          %6 = call lp_callee() : i64
-         %7 = load %5 : u64
+         %7 = load %5 : (ElemPtr 8)
          %8 = load %3 : i64
          store_ptr %7, 9 : i64
          %9 = load %3 : i64
@@ -114183,7 +114405,7 @@ return %3"]
          %5 = gep %0, 0 : u64
          store_ptr %5, %3 : u64
          %6 = call lp_callee() : i64
-         %7 = load %5 : u64
+         %7 = load %5 : (ElemPtr 8)
          %8 = load %3 : i64
          store_ptr %7, 9 : i64
          %9 = load %3 : i64
@@ -115053,8 +115275,8 @@ entry:
           ", a=%1:(&mut a (__tl_dyn-array i64)), n=%2:i64, p=%3:(&mut p (__tl_dyn-array (MutPtr i64))), c=%4:bool) -> i64 vars 24 {
              entry:
                %5 = mov 0 : i64
-               %6 = load %0 : (MutPtr i64)
-               %7 = load %3 : (MutPtr i64)
+               %6 = load %0 : (ElemPtr 8)
+               %7 = load %3 : (ElemPtr 8)
                branch %4, left, right
              left:
                jump pre
@@ -115131,10 +115353,17 @@ entry:
     (opt-licm-element-loop-loads
       "(&mut q (__tl_dyn-array i64))"
       "%17 = gep %3, 0 : u8
-       %18 = load %17 : (MutPtr i64)
+       %18 = load %17 : (ElemPtr 8)
        %9 = gep %18, 1 : i64")
     0
-    "also when the pointer is read through the address of its word"))
+    "also when the pointer is read through the address of its word")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads
+      "(&mut q (__tl_dyn-array i64))"
+      "%17 = load %0 : u64
+       %9 = gep %17, 1 : i64")
+    1
+    "a raw store can write an array header that someone put in the buffer"))
 
 ;; The same for elements that are structs, and for an array first in a struct.
 (test
@@ -115172,7 +115401,7 @@ entry:
 (test
   opt-licm-global-element-store-may-write-an-array-header
   (let
-    [store "%17 = load &@elem_global : (MutPtr i64)\n%9 = gep %17, 1 : i64"]
+    [store "%17 = load &@elem_global : (ElemPtr 8)\n%9 = gep %17, 1 : i64"]
     [plain : ast.AstType (ast.ast-ty-dyn-array (& (I64)))]
     [nested : ast.AstType (ast.ast-ty-dyn-array (& plain))]
     (opt-test-declare-global! (opt-test-symbol "elem_global") nested false)

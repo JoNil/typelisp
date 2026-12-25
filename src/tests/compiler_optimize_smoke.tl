@@ -1667,7 +1667,7 @@
         (Var 0)
         (ir.compiler-ir-label "bounds_ok.1")
         (ir.compiler-ir-instr-seq-empty))
-      (irt.instr "%98 = load %1 : (* i64)")
+      (irt.instr "%98 = load %1 : (ElemPtr 8)")
       (irt.instr "%99 = gep %98, %0 : i64")
       (ir.CompilerIrInstr.StorePtr store-ptr (I64 7) (I64)))))
 
