@@ -454,7 +454,8 @@
                         (&mut groups)
                         path
                         (& text)
-                        cfg.strip-debug)))]
+                        cfg.strip-debug
+                        false)))]
                 [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                   (record-input! (&mut events) i false)
                   (try
@@ -619,7 +620,8 @@
                             (&mut groups)
                             path
                             (& text)
-                            cfg.strip-debug)))
+                            cfg.strip-debug
+                            false)))
                       (+= ns-extract-archives (- (profile.now-ticks) t2)))]
                   [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                     (+= ns-io-read-objs (- t1 t0))

@@ -2160,6 +2160,14 @@
               (if (= (nlf.native-link-facts-len (& archives)) 1)
                 (string.copy (& (array-ref archives.rows.slots 0).value))
                 "")]
+            [live-stdlib? : bool
+              (and
+                (= (nlf.native-link-facts-len (& archives)) 1)
+                (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+                (string.eq
+                  (& archive)
+                  (&
+                    (compiler_driver_core.compiler-driver-last-hydrated-archive-path))))]
             (match (with-scratch
               (source-tool-explained-elf
                 (& link-inputs)
@@ -2172,7 +2180,8 @@
                     (static_elf.RequireDwarf)
                     (static_elf.Preserve))
                   (opt_level.opt-level-size? opt-level)
-                  (source-tool-explaining? (& link-inputs)))))
+                  (source-tool-explaining? (& link-inputs))
+                  live-stdlib?)))
               [(Linked)
                 (source-tool-native-event! target "typelisp-static-elf-v1" 0)
                 (return (Ok))]
