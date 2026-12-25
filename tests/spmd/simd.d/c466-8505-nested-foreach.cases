@@ -101,3 +101,55 @@ step scan-ok-source
 run build --manifest-path "{{dir}}/pkg_scan_ok/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
 exec "{{dir}}/pkg_scan_ok/target/dev/scan_helper_ok{{exe}}"
 exit 42
+
+case c466-8505-multimodule-bare-name-vis-collision
+file pkg_vis_collision/typelisp.pkg
+(package (name "vis_collision") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg_vis_collision/src/a.tl
+(module a)
+
+(define (inner [out : (&mut (Slice i64))]) : unit
+  unit)
+
+(define (run-a [out : (&mut (Slice i64))]) : unit
+  (inner out))
+end-file
+file pkg_vis_collision/src/b.tl
+(module b)
+
+(define (inner [out : (&mut (Slice i64))]) : unit
+  (foreach ([j : i64 0 4]) (set! (array-ref out j) j)))
+
+(define (run-b [out : (&mut (Slice i64))]) : unit
+  (inner out))
+end-file
+file pkg_vis_collision/src/main.tl
+(import a)
+(import b)
+
+(define (inner [out : (&mut (Slice i64))]) : unit
+  unit)
+
+(define (both [out : (&mut (Slice i64))]) : unit
+  (a.run-a out)
+  (b.run-b out))
+
+(define (main) : i64
+  (let
+    [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([i : i64 0 4]) (both (&mut out)))
+    0))
+end-file
+step collision-prebuilt
+run build --manifest-path "{{dir}}/pkg_vis_collision/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains b.tl:4:
+stderr contains in SPMD helper `b/run-b` called here
+step collision-source
+run build --manifest-path "{{dir}}/pkg_vis_collision/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains b.tl:4:
+stderr contains in SPMD helper `b/run-b` called here

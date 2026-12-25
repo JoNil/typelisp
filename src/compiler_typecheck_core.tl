@@ -81173,8 +81173,7 @@
     (Spmd)
     "typecheck: nested foreach inside foreach is not supported; use a rank-2 foreach instead"))
 
-;; Run an SPMD helper check (0 = expr, 1 = masked-if, 2 = no-foreach) under its
-;; helper stack frame and source provenance.
+;; Run an SPMD helper check (0 = expr, 1 = masked-if, 2 = no-foreach).
 (define (tc-spmd-helper-run
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -81194,12 +81193,18 @@
       (tc-context-set-provenance-id!
         ctx
         (tc-spmd-helper-source-path-id ctx name-id))]
+    [h (tc-callee-symbol-handle ctx name-id)]
     [res : ResultTcSpmdExprInfo
       (if (= mode 0)
         (tc-spmd-expr ctx b env spmd-env body)
         (match (if (= mode 1)
           (tc-spmd-masked-if-expr ctx b env spmd-env body)
-          (if (tc_i64_i64_map.insert-if-absent-ref! vis name-id 1)
+          (if (tc_i64_i64_map.insert-if-absent-ref!
+            vis
+            (if (>= h 0)
+              h
+              (- -1 name-id))
+            1)
             (tc-spmd-no-foreach ctx env (& body) vis)
             ResultTcUnit.Ok))
           [(Ok) (tc-spmd-finish (Unit) Uniform spmd-env)]
@@ -81325,10 +81330,6 @@
               (tc-spmd-finish expr-ty Uniform caller-next)
               (let
                 [vis (tc-empty-index-map)]
-                [mode : i64
-                  (if (tc-spmd-varying? args-class)
-                    0
-                    2)]
                 [body-env
                   (if (tc-spmd-env-in-scan-body? spmd-env)
                     (tc-spmd-env-push-sentinel helper-spmd-env ScanBody)
@@ -81341,7 +81342,9 @@
                     name-id
                     func-box
                     body
-                    mode
+                    (if (tc-spmd-varying? args-class)
+                      0
+                      2)
                     (&mut vis)))
                   [(TcSpmdExprInfo _ body-class _)
                     (tc-spmd-finish expr-ty body-class caller-next)])))])]
@@ -84454,9 +84457,9 @@
             (match (try
               (tc-spmd-uniform-bounds ctx expr-bases env spmd-env bs 0))
               [(TcSpmdExprInfo _ _ b-env)
-                (match fe-box
-                  [(Foreach idx ty _ _ body)
-                    (try
+                (try
+                  (match fe-box
+                    [(Foreach idx ty _ _ body)
                       (tc-spmd-check-foreach-body-with-env
                         ctx
                         expr-bases
@@ -84464,9 +84467,8 @@
                         b-env
                         idx
                         (tc-resolve-type ctx ty)
-                        (ast.ast-expr-segment-bases-get expr-bases body)))]
-                  [(Foreach2 outer _ _ _ inner _ c d body)
-                    (try
+                        (ast.ast-expr-segment-bases-get expr-bases body))]
+                    [(Foreach2 outer _ _ _ inner _ c d body)
                       (tc-spmd-check-foreach2-body-with-env
                         ctx
                         expr-bases
@@ -84476,7 +84478,7 @@
                         inner
                         c
                         d
-                        body))])
+                        body)]))
                 (tc-spmd-finish expr-ty Uniform b-env)]))])]
     [(SpmdReduce _)
       (tc-spmd-unsupported-in-foreach
