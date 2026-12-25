@@ -455,55 +455,126 @@
     [explicit? (Error (str_cat.str-cat "sysroot: " path ": " message "\n"))]
     [else Inactive]))
 
-;; Verify an existing archive's first `/` symbol matches `stdlib.tli` (#12585).
-(define (tli-verify-archive-identity
-  [b : (& str)]
-  [a : (& str)]
-  [d : (& (Array u8 32))]) : String
-  (unless (tli-sysroot-file-exists? a) (return ""))
+;; Stdlib archives start with the standard Unix ar header and `/` symbol index:
+;;   0..8:           "!<arch>\n" magic
+;;   8..68:          60-byte `/` member header ("/ " name, ending in "`\n")
+;;   68..72:         4-byte big-endian symbol count
+;;   72..72+4*count: 4-byte big-endian member-offset table
+;;   72+4*count..:   NUL-terminated symbol names; the first must be
+;;                   "__tl_stdlib_build_<32hex>\0" (50 chars + NUL = 51 bytes).
+(define tli-archive-header-prefix-len : i64
+  72)
+(define tli-archive-header-end-offset : i64
+  66)
+(define tli-archive-symbol-count-offset : i64
+  68)
+(define tli-archive-symbol-count-end : i64
+  72)
+
+;; Cap symbol count at 262144 (1 MiB offset table) against corrupt headers.
+(define tli-archive-max-symbol-count : i64
+  262144)
+(define tli-archive-id-symbol-len : i64
+  50)
+(define tli-archive-id-entry-len : i64
+  51)
+
+;; `stdlib.tli` pairs with default (opt level 2) and `-Os` (opt level 3) archives.
+(define tli-sysroot-default-opt-level : i64
+  2)
+(define tli-sysroot-size-opt-level : i64
+  3)
+
+;; Check that an open archive's first `/` symbol matches `expected-symbol` + NUL.
+(define (tli-archive-has-build-id?
+  [handle : (& io.FileHandle)]
+  [expected-symbol : (& str)]) : bool
   (let
-    [ok false]
-    [e (str_cat.str-cat "sysroot: " b ": " a)]
-    [m ": stdlib archive build identity mismatch or missing\n"]
-    [h
-      (match (io.file-open a (io.OpenMode.OpenRead))
-        [(OkIoFile f) f]
-        [_ (return (str_cat.str-cat e m))])]
-    [x
-      (match (io.file-read-chunk (& h) 72)
-        [(OkIoRead r) r.bytes]
-        [_ (byte_buf.new)])]
-    [s (byte_buf.bytes-to-string (byte_buf.as-bytes (& x)))]
-    [n : i64 0]
-    [hx (sha256.to-hex (& (sha256.Sha256Digest (deref d))))]
-    [ex (str_cat.str-cat "__tl_stdlib_build_" (string.substring (& hx) 0 32))]
-    (for [i (iterator.range 68 72)]
-      (set! n (+ (shl n 8) (cast (byte_buf.get (& x) i (cast 0 : u8)) : i64))))
-    (when
-      (and
-        (>= x.len 72)
-        (> n 0)
-        (<= n 262144)
-        (string.is-string-prefix-at (& s) "!<arch>\n/ " 0)
-        (string.is-string-prefix-at (& s) "`\n" 66)
-        (io.result-unit-ok?
-          (unsafe
-            (io.file-seek (& h) (+ 72 (* n 4))))))
-      (match (io.file-read-chunk (& h) 51)
-        [(OkIoRead r)
-          (set!
-            ok
-            (and
-              (= r.bytes.len 51)
-              (= (byte_buf.get (& r.bytes) 50 (cast 1 : u8)) (cast 0 : u8))
-              (string.is-string-prefix-at
-                (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& r.bytes))))
-                (& ex)
-                0)))]
-        [_ unit]))
-    (io.file-close h)
-    (when ok (return ""))
-    (str_cat.str-cat e m)))
+    [header : byte_buf.ByteBuf
+      (match (io.file-read-chunk handle tli-archive-header-prefix-len)
+        [(OkIoRead read) read.bytes]
+        [_ (return false)])]
+    (when (< header.len tli-archive-header-prefix-len) (return false))
+    (let
+      [header-text : String
+        (byte_buf.bytes-to-string (byte_buf.as-bytes (& header)))]
+      (unless
+        (and
+          (string.is-string-prefix-at (& header-text) "!<arch>\n/ " 0)
+          (string.is-string-prefix-at
+            (& header-text)
+            "`\n"
+            tli-archive-header-end-offset))
+        (return false)))
+    (let
+      [symbol-count : i64 0]
+      (for [byte-index
+        (iterator.range
+          tli-archive-symbol-count-offset
+          tli-archive-symbol-count-end)]
+        (let
+          [next-byte : i64
+            (cast (byte_buf.get (& header) byte-index (cast 0 : u8)) : i64)]
+          (set! symbol-count (+ (shl symbol-count 8) next-byte))))
+      (when
+        (or (<= symbol-count 0) (> symbol-count tli-archive-max-symbol-count))
+        (return false))
+      (let
+        [symbol-table-offset : i64
+          (+ tli-archive-header-prefix-len (* symbol-count 4))]
+        (unless
+          (io.result-unit-ok?
+            (unsafe
+              (io.file-seek handle symbol-table-offset)))
+          (return false)))
+      (match (io.file-read-chunk handle tli-archive-id-entry-len)
+        [(OkIoRead read)
+          (let
+            [symbol-bytes : byte_buf.ByteBuf read.bytes]
+            (when (< symbol-bytes.len tli-archive-id-entry-len) (return false))
+            (let
+              [terminator : u8
+                (byte_buf.get
+                  (& symbol-bytes)
+                  tli-archive-id-symbol-len
+                  (cast 1 : u8))]
+              (unless (= terminator (cast 0 : u8)) (return false)))
+            (let
+              [symbol-text : String
+                (byte_buf.bytes-to-string (byte_buf.as-bytes (& symbol-bytes)))]
+              (string.is-string-prefix-at (& symbol-text) expected-symbol 0)))]
+        [_ false]))))
+
+;; Verify an existing archive's first `/` symbol matches `stdlib.tli` (#12585).
+;; Returns "" when missing or matching, or a formatted error message otherwise.
+(define (tli-verify-archive-identity
+  [bundle-path : (& str)]
+  [archive-path : (& str)]
+  [content-sha256 : (& (Array u8 32))]) : String
+  (unless (tli-sysroot-file-exists? archive-path) (return ""))
+  (let
+    [error-message : String
+      (str_cat.str-cat
+        "sysroot: "
+        bundle-path
+        ": "
+        archive-path
+        ": stdlib archive build identity mismatch or missing\n")]
+    [handle : io.FileHandle
+      (match (io.file-open archive-path (io.OpenMode.OpenRead))
+        [(OkIoFile file) file]
+        [_ (return error-message)])]
+    [digest-hex : String
+      (sha256.to-hex (& (sha256.Sha256Digest (deref content-sha256))))]
+    [expected-symbol : String
+      (str_cat.str-cat
+        "__tl_stdlib_build_"
+        (string.substring (& digest-hex) 0 32))]
+    [matches? : bool (tli-archive-has-build-id? (& handle) (& expected-symbol))]
+    (io.file-close handle)
+    (if matches?
+      ""
+      error-message)))
 
 ;; Open a job-scoped TliCatalog in the caller's current arena using a
 ;; precomputed stdlib-scoped cfg digest.
@@ -572,12 +643,14 @@
             (when
               require-archive
               (let
-                [e
+                [error-message : String
                   (tli-verify-archive-identity
                     (& bundle-path)
                     (& archive-path)
                     (& directory.content-sha256))]
-                (when (not (string.eq (& e) "")) (return (Error e)))))
+                (when
+                  (not (string.eq (& error-message) ""))
+                  (return (Error error-message)))))
             (when
               (= (bit-and directory.flags tli.tli-has-tlci-companion) 0)
               (return Inactive))
@@ -2162,16 +2235,23 @@
           1]
         [(Ok directory)
           (let
-            [dir (fs.dirname (& path))]
-            (for [level (iterator.range 2 4)]
+            [sysroot-dir : String (fs.dirname (& path))]
+            (for [opt-level
+              (iterator.range
+                tli-sysroot-default-opt-level
+                (+ tli-sysroot-size-opt-level 1))]
               (let
-                [arch (tli-sysroot-archive-path (& dir) level)]
-                [e
+                [archive-path : String
+                  (tli-sysroot-archive-path (& sysroot-dir) opt-level)]
+                [error-message : String
                   (tli-verify-archive-identity
                     (& path)
-                    (& arch)
+                    (& archive-path)
                     (& directory.content-sha256))]
-                (when (not (string.eq (& e) "")) (io.print-error e) (return 1))))
+                (when
+                  (not (string.eq (& error-message) ""))
+                  (io.print-error error-message)
+                  (return 1))))
             (tli-inspect-render-directory (& directory)))])]))
 
 (define (tli-inspect-sysroot [idx : i64] [count : i64]) : i64

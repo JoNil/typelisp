@@ -93,3 +93,66 @@ run inspect sysroot --sysroot empty
 exit 1
 stderr contains stdlib.tli
 stderr contains libstdlib.a
+
+case c460-readonly-and-truncated-archives
+cwd .
+file setup.sh
+set -eu
+mkdir -p ro-ok ro-bad trunc10 trunc72 truncsym
+cp -r "$(dirname "$1")/lib" ro-ok/lib
+cp -r "$(dirname "$1")/lib" ro-bad/lib
+cp -r "$(dirname "$1")/lib" trunc10/lib
+cp -r "$(dirname "$1")/lib" trunc72/lib
+cp -r "$(dirname "$1")/lib" truncsym/lib
+for f in ro-ok/lib/*/libstdlib.a; do
+    chmod 0444 "$f"
+done
+for f in ro-bad/lib/*/libstdlib.a; do
+    printf '!<arch>\n/               0           0     0     644     60        `\n\0\0\0\1\0\0\0\0__tl_stdlib_build_00000000000000000000000000000000\0\0' > "$f"
+    chmod 0444 "$f"
+done
+for f in trunc10/lib/*/libstdlib.a; do
+    printf '!<arch>\n/ ' > "$f"
+done
+for f in trunc72/lib/*/libstdlib.a; do
+    printf '!<arch>\n/               0           0     0     644     60        `\n\0\0\0\1' > "$f"
+done
+for f in truncsym/lib/*/libstdlib.a; do
+    printf '!<arch>\n/               0           0     0     644     60        `\n\0\0\0\1\0\0\0\0__tl_stdlib_build_0123' > "$f"
+done
+end-file
+file cleanup.sh
+set -eu
+chmod 0644 ro-ok/lib/*/libstdlib.a ro-bad/lib/*/libstdlib.a
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+step ro-ok-inspect
+run inspect sysroot --sysroot ro-ok
+exit 0
+step ro-bad-inspect
+run inspect sysroot --sysroot ro-bad
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+step trunc10-inspect
+run inspect sysroot --sysroot trunc10
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+step trunc72-inspect
+run inspect sysroot --sysroot trunc72
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+step truncsym-inspect
+run inspect sysroot --sysroot truncsym
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+stderr contains identity
+step restore-perms
+exec sh cleanup.sh
