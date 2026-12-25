@@ -1805,30 +1805,30 @@ f2:
     (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
     (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
 
-;; A shuffle in a `foreach` still goes through legacy text: one object describes
-;; both.
+;; The bits of `f64` lanes still go through legacy text: one object describes both.
 (test
   mir-debug-o0-unit-mixes-mir-and-text
   (let
     [src
-      "(define (scale
-  [xs : (& a (__tl_dyn-array i64))]
-  [out : (&mut out (__tl_dyn-array i64))]
+      "(import stdlib.math)
+(define (scale
+  [xs : (& a (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array u64))]
   [n : i64]
-  [k : i64]) : unit
+  [k : u64]) : unit
   (foreach
     ([i : i64 0 n])
     (set!
       (array-ref out i)
-      (+ (spmd-shuffle (array-ref xs i) (- 3 (program-index))) k))))
+      (+ (math.f64-to-bits (array-ref xs i)) k))))
 (define (plain [a : i64] [b : i64]) : i64
   (+ (* a 3) b))
 (define (main) : i64
   (let
-    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
-    [ys : (__tl_dyn-array i64) (__tl_make-array i64 9)]
-    (scale (& xs) (&mut ys) 9 2)
-    (plain (array-ref ys 8) 5)))
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 9)]
+    [ys : (__tl_dyn-array u64) (__tl_make-array u64 9)]
+    (scale (& xs) (&mut ys) 9 (cast 2 : u64))
+    (plain (cast (array-ref ys 8) : i64) 5)))
 "]
     [fallbacks : names.Vec (names.new)]
     [mir
@@ -1854,11 +1854,11 @@ f2:
     (test.assert-true
       (string.contains (& (names.get (& fallbacks) 0 "")) "scale")
       "the kernel falls back")
-    (assert-formals! (& mir) (& legacy-sse2) "plain" "vv")
+    (assert-formals! (& mir) (& legacy-sse2) "debug_homes.tl::plain" "vv")
     (test.assert-true
       (string.eq
-        (& (dwarf-fn-text (& mir) "scale"))
-        (& (dwarf-fn-text (& legacy) "scale")))
+        (& (dwarf-fn-text (& mir) "debug_homes.tl::scale"))
+        (& (dwarf-fn-text (& legacy) "debug_homes.tl::scale")))
       "the fallback keeps its legacy subprogram")
     (test.assert-i64-eq
       (count-text (& mir) ".tl_dwarf_function ")

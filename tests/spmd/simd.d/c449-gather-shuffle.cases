@@ -1,0 +1,231 @@
+# C449: gathers and shuffles in typed MIR. Gathers load one element at a time in
+# both modes; a shuffle tests the selectors of all lanes and permutes once. SSE2
+# has no vector form of either.
+file bad.tl
+;; A gang whose lane `lane` reads or selects `v`; every other lane is in range.
+(define (gather [out : (&mut (Slice i32))] [a : (& (Slice i32))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref a (array-ref ix i)))))
+(define (shuffle [out : (&mut (Slice i32))] [a : (& (Slice i32))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref a i) (array-ref ix i)))))
+(define (gather-64 [out : (&mut (Slice f64))] [a : (& (Slice f64))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref a (array-ref ix i)))))
+(define (shuffle-64 [out : (&mut (Slice f64))] [a : (& (Slice f64))] [ix : (& (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref a i) (array-ref ix i)))))
+(define (run [kind : i64] [lane : i64] [v : i64]) : i64
+  (let [ix (make-array i64 16)] [a (make-array i32 16)] [out (make-array i32 16)]
+    [d (make-array f64 16)] [e (make-array f64 16)]
+    (set! (array-ref ix lane) v)
+    (match kind
+      [0 (gather (&mut out) (& a) (& ix) 16)]
+      [1 (shuffle (&mut out) (& a) (& ix) 16)]
+      [2 (gather-64 (&mut e) (& d) (& ix) 16)]
+      [_ (shuffle-64 (&mut e) (& d) (& ix) 16)])
+    42))
+end-file
+file gather_0.tl
+(import bad)
+(define (main) : i64 (bad.run 0 0 -1))
+end-file
+file gather_3.tl
+(import bad)
+(define (main) : i64 (bad.run 0 3 -1))
+end-file
+file gather_4.tl
+(import bad)
+(define (main) : i64 (bad.run 0 4 16))
+end-file
+file gather_7.tl
+(import bad)
+(define (main) : i64 (bad.run 0 7 16))
+end-file
+file gather_8.tl
+(import bad)
+(define (main) : i64 (bad.run 0 8 (cast 0x8000000000000000 : i64)))
+end-file
+file gather_15.tl
+(import bad)
+(define (main) : i64 (bad.run 0 15 -1))
+end-file
+file shuffle_0.tl
+(import bad)
+(define (main) : i64 (bad.run 1 0 16))
+end-file
+file shuffle_3.tl
+(import bad)
+(define (main) : i64 (bad.run 1 3 16))
+end-file
+file shuffle_4.tl
+(import bad)
+(define (main) : i64 (bad.run 1 4 (cast 0x8000000000000000 : i64)))
+end-file
+file shuffle_7.tl
+(import bad)
+(define (main) : i64 (bad.run 1 7 (cast 0x8000000000000000 : i64)))
+end-file
+file shuffle_8.tl
+(import bad)
+(define (main) : i64 (bad.run 1 8 -1))
+end-file
+file shuffle_15.tl
+(import bad)
+(define (main) : i64 (bad.run 1 15 16))
+end-file
+file gather64_0.tl
+(import bad)
+(define (main) : i64 (bad.run 2 0 (cast 0x8000000000000000 : i64)))
+end-file
+file gather64_1.tl
+(import bad)
+(define (main) : i64 (bad.run 2 1 -1))
+end-file
+file gather64_3.tl
+(import bad)
+(define (main) : i64 (bad.run 2 3 (cast 0x8000000000000000 : i64)))
+end-file
+file gather64_7.tl
+(import bad)
+(define (main) : i64 (bad.run 2 7 -1))
+end-file
+file shuffle64_0.tl
+(import bad)
+(define (main) : i64 (bad.run 3 0 -1))
+end-file
+file shuffle64_1.tl
+(import bad)
+(define (main) : i64 (bad.run 3 1 16))
+end-file
+file shuffle64_3.tl
+(import bad)
+(define (main) : i64 (bad.run 3 3 -1))
+end-file
+file shuffle64_7.tl
+(import bad)
+(define (main) : i64 (bad.run 3 7 16))
+end-file
+file in_range.tl
+(import bad)
+(define (main) : i64 (begin (bad.run 0 15 15) (bad.run 1 15 0) (bad.run 2 7 15) (bad.run 3 7 0)))
+end-file
+
+case c449-gather-shuffle-run
+source tests/spmd/c449_gather_shuffle.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+# `.Lmir_fn_end` is only in typed MIR.
+case c449-gather-shuffle-typed
+source tests/spmd/c449_gather_shuffle.tl
+opt 0 1 2 s
+mode avx2 avx512
+args --debug
+in fn _tl_c449_gather_shuffle_replaced
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_gather_i32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_gather_u32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_gather_i64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_gather_u64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_gather_f32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_gather_f64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_offsets_i32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_offsets_u32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_offsets_i64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_offsets_u64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_offsets_f32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_offsets_f64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_shuffle_i32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_shuffle_u32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_shuffle_i64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_shuffle_u64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_shuffle_f32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_shuffle_f64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_crowded_i32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_crowded_u32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_crowded_i64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_crowded_u64
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_crowded_f32
+contains .Lmir_fn_end
+not-match vp?gather
+in fn _tl_c449_gather_shuffle_crowded_f64
+contains .Lmir_fn_end
+not-match vp?gather
+
+# The crowded kernels take every vector register; Win64 keeps xmm6 to xmm15.
+case c449-gather-shuffle-win64-xmm
+source tests/spmd/c449_gather_shuffle.tl
+target windows-x86_64
+opt 0 1 2 s
+mode avx2 avx512
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+in fn _tl_c449_gather_shuffle_crowded_f64
+match ^[[:space:]]+mov[a-z]+ %xmm13, [0-9]+\(%rsp\)
+
+# One lane out of range, below the array, at its length and at the least `i64`.
+case c449-gather-shuffle-lane-traps
+source {{work}}/{{each}}.tl
+each gather_0 gather_3 gather_4 gather_7 gather_8 gather_15 shuffle_0 shuffle_3 shuffle_4 shuffle_7 shuffle_8 shuffle_15 gather64_0 gather64_1 gather64_3 gather64_7 shuffle64_0 shuffle64_1 shuffle64_3 shuffle64_7
+target -
+opt 0 2
+mode avx2 avx512
+do link-run
+exit 134
+in stderr
+contains array index out of bounds
+
+case c449-gather-shuffle-in-range
+source {{work}}/in_range.tl
+target -
+opt 0 2
+mode avx2 avx512
+do link-run
+exit 42

@@ -9,7 +9,7 @@ opt -
 # Byte and word shifts need none (C449).
 #
 # #7497: the staged SIMD sequences address one per-function frame region
-# instead of moving %rsp: gather reassembly, shuffle staging, and AVX2 predicated and tail-mask lane staging. The only
+# instead of moving %rsp: AVX2 predicated and tail-mask lane staging. The only
 # `subq` of %rsp in these kernels is the prologue's, on both targets. The
 # rsp/FPO rebase rewrites the region with the rest of the frame.
 case simd-staging-byte-shift
@@ -30,31 +30,21 @@ in fn _tl_word_shift_value_types_run_direct_i16
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
 not-match ^[[:space:]]+vpmov[sz]xwd [0-9]+\(%rsp\)
 
-case simd-staging-gather
-source tests/integration/spmd_gather_read.tl
-target linux-x86_64 windows-x86_64
-mode avx2 avx512
-in fn _tl_spmd_gather_read_case_i32_gather
-count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
-after ^[[:space:]]+vpgatherqd .*%[xy]mm[0-9]+(\{%k7\})?$
-next-line ^[[:space:]]+vmovdqu(32)? %[xy]mm[0-9]+, [0-9]+\(%rsp\)$
-
-# The selector abort calls out while the region is live, from the ordinary
-# frame: no call-site stack motion beyond the target's own call-space plan.
-case simd-staging-shuffle
+# A shuffle stages nothing (C449), and its selector abort calls out from the
+# ordinary frame: no stack motion at the call site.
+case simd-shuffle-abort-frame
 source tests/integration/spmd_shuffle_abort_nested.tl
 target linux-x86_64 windows-x86_64
 mode avx2 avx512
 in fn _tl_spmd_shuffle_abort_nested_permute_kernel
-count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
+count <= 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
 not-contains pushq %rbp
-after _abort:$
-next-line ^[[:space:]]+call tl_oob_abort$
-match ^[[:space:]]+vperm[dq] [0-9]+\(%rsp\), %[yz]mm0, %[yz]mm[0-9]+$
+contains call tl_oob_abort
+match ^[[:space:]]+vperm[dq] %[yz]mm[0-9]+, %[yz]mm[0-9]+, %[yz]mm[0-9]+$
 
-# A SysV --backtrace frame keeps its %rbp chain; the region is ordinary
-# frame state inside it.
-case simd-staging-rbp-frame
+# A SysV --backtrace frame keeps its %rbp chain in a function with a
+# shuffle.
+case simd-shuffle-rbp-frame
 source tests/integration/spmd_shuffle_abort_nested.tl
 target linux-x86_64
 mode avx2 avx512
@@ -63,7 +53,7 @@ args --backtrace
 in fn _tl_spmd_shuffle_abort_nested_permute_kernel
 contains movq %rsp, %rbp
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
-match ^[[:space:]]+vperm[dq] [0-9]+\(%rsp\), %[yz]mm0, %[yz]mm[0-9]+$
+match ^[[:space:]]+vperm[dq][ ]
 
 # A call-free leaf keeps its staged lanes in the SysV red zone, below the
 # entry %rsp, with no stack adjustment at all. Windows has no red zone.
