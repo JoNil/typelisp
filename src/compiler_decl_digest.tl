@@ -28,20 +28,46 @@
 (import stdlib.byte_le as le)
 (import compiler_abort as abort)
 (import compiler_ast_types as ast)
+(import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_ownership_normalize as normalize)
+(import compiler_symbols as csym)
 (import stdlib.vector)
 (import (vector.vector i64) as ids)
 
+;; Which types a bare name can be: those of the program, and of the declarations
+;; that go to the module together.
+(defenum Types
+  (:lifetimes a)
+  (Unknown)
+  (Known (& a csym.CompilerSymbols) (& a ast.AstDeclList)))
+
+;; What the names of a declaration stand for where it is installed.
+(defstruct Names
+  (:lifetimes a)
+  ;; The module that takes the declaration, or -1.
+  (module i64)
+  ;; The entry file's module name, qualified by its package: the one a program
+  ;; that imports the package sees. -1 leaves the entry file's names as they are,
+  ;; which is enough within one program.
+  (entry i64)
+  (types (Types a)))
+
 (defstruct Out
+  (:lifetimes a)
   (out buf.ByteBufBuilder)
   (pools ast.AstNodePoolContext)
   (session i64)
   (type-bases i64)
-  ;; The ordinals of the fresh locals met so far. The process counts them, the
-  ;; writer numbers them by first use.
-  (fresh ids.Vec))
+  ;; The ordinals of the fresh locals met so far, which the process counts, and
+  ;; `-1 - id` of the macros whose locals were met. The writer numbers them by
+  ;; first use.
+  (fresh ids.Vec)
+  (names (Names a))
+  ;; In a macro call that waits: the module of the macro that wrote it, when the
+  ;; output goes there too, else -1.
+  (waiting i64))
 
 ;: The parts in order: `(num! 1)` is `(num! w 1)`, and `(each count hook xs)` is
 ;: COUNT, then `(hook w xs index)` for every index below it.
@@ -71,7 +97,7 @@
     (ptr-read (int->ptr (ast.ast-place-address ,place) : (Ptr i64)))))
 
 ;: Seven bits a byte, the last one below 128; the lowest bit is the sign.
-(define (num! [w : (&mut Out)] [v : i64]) : unit
+(define (num! [w : (&mut (Out a))] [v : i64]) : unit
   (let
     [rest : u64
       (if (< v 0)
@@ -84,14 +110,14 @@
       (set! rest (shr rest 7)))
     (buf.byte-buf-builder-push (&mut w.out) (cast rest : u8))))
 
-(define (flag! [w : (&mut Out)] [b : bool]) : unit
+(define (flag! [w : (&mut (Out a))] [b : bool]) : unit
   (num!
     w
     (if b
       1
       0)))
 
-(define (text! [w : (&mut Out)] [s : (& str)]) : unit
+(define (text! [w : (&mut (Out a))] [s : (& str)]) : unit
   (let
     [len : i64 (string.string-length s)]
     (num! w len)
@@ -110,8 +136,51 @@
   (abort.compiler-abort
     "tl: compiler_decl_digest: a declaration holds a name of an unknown kind\n"))
 
-(define (name! [w : (&mut Out)] [id : i64]) : unit
-  (when (< id 0) (num! w -1) (return unit))
+;: A module: the entry file's is empty in every program.
+(define (owner! [w : (&mut (Out a))] [id : i64]) : unit
+  (name!
+    w
+    (if (and (= id cbi.compiler-builtin-id-fix-empty) (>= w.names.entry 0))
+      w.names.entry
+      id)))
+
+;: A name without a record says no owner. A bare type that the output's module
+;: does not declare is the entry file's.
+(define (type-name! [w : (&mut (Out a))] [id : i64]) : unit
+  (when
+    (entry-type? w id)
+    (num! w (ci.intern-structural-kind-pair))
+    (owner! w cbi.compiler-builtin-id-fix-empty))
+  (name! w id))
+
+(define (entry-type? [w : (& (Out a))] [id : i64]) : bool
+  (match w.names.types
+    [(Unknown) false]
+    [(Known symbols together)
+      (and
+        (ci.intern-renderable-id? id)
+        (declares-type? symbols cbi.compiler-builtin-id-fix-empty id)
+        (not (declares-type? symbols w.names.module id))
+        (not
+          (any? [i (iterator.range 0 (ast.ast-decl-list-len together))]
+            (match (ast.ast-decl-unwrapped-ref
+              (ast.ast-decl-list-ref-borrowed together i))
+              [(or (DefEnum _ own _ _) (DefEnumLifetimes _ own _ _ _)
+                   (DefStruct _ own _ _ _) (DefStructLifetimes _ own _ _ _ _))
+                (= own id)]
+              [_ false]))))]))
+
+(define (declares-type?
+  [symbols : (& csym.CompilerSymbols)]
+  [module : i64]
+  [id : i64]) : bool
+  (>=
+    (csym.compiler-symbols-lookup-type-in-module-id-or symbols module id -1)
+    0))
+
+;: A negative id is no name, or a tuple place's index as the parser keeps it.
+(define (name! [w : (&mut (Out a))] [id : i64]) : unit
+  (when (< id 0) (put! w (num! -1) (num! id)) (return unit))
   (match (cis.intern-structural-session-record-for-raw
     (cis.InternStructuralSessionHandle w.session)
     id)
@@ -119,21 +188,35 @@
       (unless (ci.intern-renderable-id? id) (unknown-name))
       (put! w (num! 0) (text! (& (ci.intern-str id))))]
     [(Some r)
+      ;; Hygiene gives a name its owner once that is declared: where the bare
+      ;; name is the same one, it is written bare.
+      (when
+        (and
+          (= r.kind (ci.intern-structural-kind-macro-global))
+          (= r.left-id (cis.intern-macro-global-role-code Context))
+          (= r.middle-id w.waiting))
+        (name! w r.right-id)
+        (return unit))
       (num! w r.kind)
       (cond
         [(or
             (= r.kind (ci.intern-structural-kind-pair))
             (= r.kind (ci.intern-structural-kind-macro-definition)))
-          (put! w (name! r.left-id) (name! r.right-id))]
+          (put! w (owner! r.left-id) (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-triple))
           (put! w (name! r.left-id) (name! r.middle-id) (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-template-source))
           (name! w r.right-id)]
         [(= r.kind (ci.intern-structural-kind-macro-global))
           ;; A role code, a constant of `intern-macro-global-role-code`.
-          (put! w (num! r.left-id) (name! r.middle-id) (name! r.right-id))]
+          (put! w (num! r.left-id) (owner! r.middle-id) (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-macro-local))
-          (put! w (name! r.left-id) (scope! r.middle-id) (name! r.right-id))]
+          ;; The macro that wrote it: of two locals only whether it is the same.
+          (put!
+            w
+            (ordinal! (- -1 r.left-id))
+            (scope! r.middle-id)
+            (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-expression-name))
           ;; 0 is no origin.
           (name!
@@ -143,40 +226,37 @@
               r.left-id))
           (put! w (name! r.middle-id) (name! r.right-id))]
         [(= r.kind (ci.intern-structural-kind-fresh-local))
-          (let
-            [at : i64 0]
-            (while (and
-              (< at w.fresh.len)
-              (!= (array-ref w.fresh.slots at) r.left-id))
-              (+= at 1))
-            (when (= at w.fresh.len) (ids.push-ref! (&mut w.fresh) r.left-id))
-            (put! w (num! at) (name! r.right-id)))]
+          (put! w (ordinal! r.left-id) (name! r.right-id))]
         [else (unknown-name)])]))
+
+;: What tells two locals of one spelling apart, by its first use.
+(define (ordinal! [w : (&mut (Out a))] [key : i64]) : unit
+  (let
+    [at : i64 0]
+    (while (and (< at w.fresh.len) (!= (array-ref w.fresh.slots at) key))
+      (+= at 1))
+    (when (= at w.fresh.len) (ids.push-ref! (&mut w.fresh) key))
+    (num! w at)))
 
 ;: What tells a macro's locals of one spelling apart: the expansion depth, or a
 ;: pair of the depth and the name a computed binder came from.
-(define (scope! [w : (&mut Out)] [scope : i64]) : unit
+(define (scope! [w : (&mut (Out a))] [scope : i64]) : unit
   (match (cis.intern-structural-session-record-for-raw
     (cis.InternStructuralSessionHandle w.session)
     scope)
     [(No) (put! w (num! 0) (num! scope))]
     [(Some r) (put! w (num! 1) (num! r.left-id) (name! r.right-id))]))
 
-(define (link-name! [w : (&mut Out)] [id : ci.InternId]) : unit
+(define (link-name! [w : (&mut (Out a))] [id : ci.InternId]) : unit
   (text! w (& (ci.intern-id-str id))))
 
-(define (maybe-name! [w : (&mut Out)] [id : (& ast.AstMaybeModuleName)]) : unit
-  (match id
-    [(No) (num! w 0)]
-    [(Some id) (put! w (num! 1) (name! id))]))
-
-(define (stored-name! [w : (&mut Out)] [list : i64] [i : i64]) : unit
+(define (stored-name! [w : (&mut (Out a))] [list : i64] [i : i64]) : unit
   (name! w (ast.ast-type-list-store-get w.type-bases list i)))
 
-(define (type-id! [w : (&mut Out)] [id : i64]) : unit
+(define (type-id! [w : (&mut (Out a))] [id : i64]) : unit
   (type! w (ast.ast-type-segment-bases-get w.type-bases id)))
 
-(define (type! [w : (&mut Out)] [ty : ast.AstType]) : unit
+(define (type! [w : (&mut (Out a))] [ty : ast.AstType]) : unit
   (num! w (ast.ast-type-tag (& ty)))
   (match (& ty)
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
@@ -186,14 +266,13 @@
     [(or (Func items _) (Tuple items))
       (num! w (ast.ast-type-list-store-len w.type-bases items))]
     [(or (Array _ number) (ElemPtr number)) (num! w number)]
-    [(or (Region id _) (Ref id _) (MutRef id _) (Invalidate id _) (Enum id)
-         (Struct id) (Var id))
-      (name! w id)]
+    [(or (Region id _) (Ref id _) (MutRef id _) (Invalidate id _)) (name! w id)]
+    [(or (Enum id) (Struct id) (Var id)) (type-name! w id)]
     [(or (EnumArgs id lifetimes) (StructArgs id lifetimes)
          (VarArgs id lifetimes))
       (put!
         w
-        (name! id)
+        (type-name! id)
         (each
           (ast.ast-type-list-store-len w.type-bases lifetimes)
           stored-name!
@@ -201,12 +280,12 @@
     [(CFunc _ mode) (num! w (ast.ast-c-function-mode-key mode))])
   (ast.ast-type-for-each-child ty w.type-bases type-id! w))
 
-(define (maybe-type! [w : (&mut Out)] [ty : (& ast.AstMaybeType)]) : unit
+(define (maybe-type! [w : (&mut (Out a))] [ty : (& ast.AstMaybeType)]) : unit
   (match ty
     [(No) (num! w 0)]
     [(Some ty) (put! w (num! 1) (type! ty))]))
 
-(define (literal! [w : (&mut Out)] [value : (& ast.AstLiteral)]) : unit
+(define (literal! [w : (&mut (Out a))] [value : (& ast.AstLiteral)]) : unit
   (num! w (tag (deref value)))
   (match value
     [(Int payload spelling)
@@ -222,16 +301,19 @@
     [(Char c) (num! w (cast c : i64))]
     [(Unit) unit]))
 
-(define (patterns! [w : (&mut Out)] [xs : (& ast.AstPatternList)]) : unit
+(define (patterns! [w : (&mut (Out a))] [xs : (& ast.AstPatternList)]) : unit
   (put! w (each xs.len pattern-at! xs)))
 
-(define (pattern-at! [w : (&mut Out)] [xs : (& ast.AstPatternList)] [i : i64]) : unit
+(define (pattern-at!
+  [w : (&mut (Out a))]
+  [xs : (& ast.AstPatternList)]
+  [i : i64]) : unit
   (pattern-ref! w (& (array-ref xs.slots i))))
 
-(define (pattern! [w : (&mut Out)] [value : ast.AstPattern]) : unit
+(define (pattern! [w : (&mut (Out a))] [value : ast.AstPattern]) : unit
   (pattern-ref! w (& value)))
 
-(define (pattern-ref! [w : (&mut Out)] [value : (& ast.AstPattern)]) : unit
+(define (pattern-ref! [w : (&mut (Out a))] [value : (& ast.AstPattern)]) : unit
   (num! w (tag (deref value)))
   (match value
     [(Var id ty) (put! w (name! id) (maybe-type! ty))]
@@ -244,28 +326,34 @@
     [(or (Variant id items) (Field id items))
       (put! w (name! id) (patterns! items))]))
 
-(define (param! [w : (&mut Out)] [xs : (& ast.AstParamList)] [i : i64]) : unit
+(define (param! [w : (&mut (Out a))] [xs : (& ast.AstParamList)] [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(Param id ty comptime?) (put! w (name! id) (type! ty) (flag! comptime?))]))
 
-(define (binding! [w : (&mut Out)] [xs : (& ast.AstLetBindingList)] [i : i64]) : unit
+(define (binding!
+  [w : (&mut (Out a))]
+  [xs : (& ast.AstLetBindingList)]
+  [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(Binding id ty _) (put! w (name! id) (maybe-type! ty))]))
 
 (define (resource!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstResourceBindingList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(Binding id _ _ move-aware?) (put! w (name! id) (flag! move-aware?))]))
 
 ;; The fold over the children passes an absent slot by.
-(define (slot-present! [w : (&mut Out)] [xs : (& ast.AstExprList)] [i : i64]) : unit
+(define (slot-present!
+  [w : (&mut (Out a))]
+  [xs : (& ast.AstExprList)]
+  [i : i64]) : unit
   (flag! w (>= (ast.ast-expr-list-get xs i 0) 0)))
 
 ;; What a node holds besides its children, their number if its kind leaves it
 ;; open.
-(define (own-parts! [w : (&mut Out)] [e : (& ast.AstExpr)]) : unit
+(define (own-parts! [w : (&mut (Out a))] [e : (& ast.AstExpr)]) : unit
   (match e
     [(or (Spanned _ _) (MacroExpansion _ _ _) (If _ _ _) (FixedMakeArray _ _)
          (MakeArray _ _) (MakeArrayUninit _ _) (ArrayRef _ _) (ArraySet _ _ _)
@@ -288,8 +376,9 @@
     [(or (ForOwnedState items) (ForOwnedStep items))
       (put! w (each items.len slot-present! items))]
     [(Literal value) (literal! w value)]
-    [(or (Var id) (Set id _) (StructGet _ id) (StructSet _ id _)
-         (ForeachActive id _))
+    ;; A type among the arguments of an import's macro is a `Var` too.
+    [(Var id) (type-name! w id)]
+    [(or (Set id _) (StructGet _ id) (StructSet _ id _) (ForeachActive id _))
       (name! w id)]
     [(Binary op _ _) (num! w (tag op))]
     [(Unary op _) (num! w (tag op))]
@@ -328,7 +417,7 @@
         [(Compact id _ _ _ slot _ _ _ _) (put! w (name! id) (name! slot))])]))
 
 ;; An unspanned node is neither `Spanned` nor `MacroExpansion`.
-(define (expr! [w : (&mut Out)] [id : i64]) : unit
+(define (expr! [w : (&mut (Out a))] [id : i64]) : unit
   (let
     [e : ast.AstExpr
       (ast.ast-node-pool-context-expr-get-unspanned (& w.pools) id)]
@@ -344,20 +433,20 @@
       pattern!
       w)))
 
-(define (cleanup-name! [w : (&mut Out)] [id : ci.InternSyntaxId]) : unit
+(define (cleanup-name! [w : (&mut (Out a))] [id : ci.InternSyntaxId]) : unit
   (put! w (num! 1) (name! (ci.intern-syntax-id-value id))))
 
-(define (struct-cleanup! [w : (&mut Out)] [hook : (& ast.AstStructCleanup)]) : unit
+(define (struct-cleanup! [w : (&mut (Out a))] [hook : (& ast.AstStructCleanup)]) : unit
   (match hook
     [(No) (num! w 0)]
     [(Fn id) (cleanup-name! w id)]))
 
-(define (enum-cleanup! [w : (&mut Out)] [hook : (& ast.AstEnumCleanup)]) : unit
+(define (enum-cleanup! [w : (&mut (Out a))] [hook : (& ast.AstEnumCleanup)]) : unit
   (match hook
     [(No) (num! w 0)]
     [(Fn id) (cleanup-name! w id)]))
 
-(define (field! [w : (&mut Out)] [xs : (& ast.AstFieldDefList)] [i : i64]) : unit
+(define (field! [w : (&mut (Out a))] [xs : (& ast.AstFieldDefList)] [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(Def id ty hook opaque?)
       (put! w (name! (ci.intern-syntax-id-value id)) (type! ty))
@@ -367,11 +456,11 @@
         [(Owned) (num! w 2)])
       (flag! w opaque?)]))
 
-(define (payload! [w : (&mut Out)] [xs : (& ast.AstTypeList)] [i : i64]) : unit
+(define (payload! [w : (&mut (Out a))] [xs : (& ast.AstTypeList)] [i : i64]) : unit
   (type-id! w (array-ref xs.slots i)))
 
 (define (payload-cleanup!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstVariantPayloadCleanupList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
@@ -379,7 +468,10 @@
     [(Fn id) (cleanup-name! w id)]
     [(Owned) (num! w 2)]))
 
-(define (variant! [w : (&mut Out)] [xs : (& ast.AstVariantDefList)] [i : i64]) : unit
+(define (variant!
+  [w : (&mut (Out a))]
+  [xs : (& ast.AstVariantDefList)]
+  [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(Def id payloads hooks)
       (put!
@@ -388,13 +480,19 @@
         (each payloads.len payload! payloads)
         (each hooks.len payload-cleanup! hooks))]))
 
-(define (lifetime! [w : (&mut Out)] [xs : (& ast.AstLifetimeList)] [i : i64]) : unit
+(define (lifetime!
+  [w : (&mut (Out a))]
+  [xs : (& ast.AstLifetimeList)]
+  [i : i64]) : unit
   (name! w (array-ref xs.slots i)))
 
-(define (field-align! [w : (&mut Out)] [xs : (& ast.AstFieldAligns)] [i : i64]) : unit
+(define (field-align!
+  [w : (&mut (Out a))]
+  [xs : (& ast.AstFieldAligns)]
+  [i : i64]) : unit
   (num! w (ast.ast-field-aligns-ref xs i)))
 
-(define (repr! [w : (&mut Out)] [value : (& ast.AstStructRepr)]) : unit
+(define (repr! [w : (&mut (Out a))] [value : (& ast.AstStructRepr)]) : unit
   (match (ast.ast-struct-repr-value-ref value)
     [(Default) (num! w 0)]
     [(C align aligns)
@@ -405,13 +503,13 @@
         (each (ast.ast-field-aligns-len aligns) field-align! aligns))]))
 
 (define (spmd-class!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstSpmdParamClassList)]
   [i : i64]) : unit
   (num! w (tag (array-ref xs.slots i))))
 
 (define (specialization!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstSpmdSpecializationList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
@@ -423,7 +521,7 @@
         (num! (tag result))
         (num! index-param))]))
 
-(define (fn-metadata! [w : (&mut Out)] [value : (& ast.AstFnMetadata)]) : unit
+(define (fn-metadata! [w : (&mut (Out a))] [value : (& ast.AstFnMetadata)]) : unit
   (match value
     [(No) (num! w 0)]
     [(Export symbol) (put! w (num! 1) (link-name! symbol))]
@@ -432,14 +530,16 @@
       (put! w (num! 3) (each items.len specialization! items))]))
 
 (define (link-input!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstExternLinkInputList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(ast.AstExternLinkInput kind input _)
       (put! w (num! (tag kind)) (text! input))]))
 
-(define (extern-metadata! [w : (&mut Out)] [value : (& ast.AstExternMetadata)]) : unit
+(define (extern-metadata!
+  [w : (&mut (Out a))]
+  [value : (& ast.AstExternMetadata)]) : unit
   (match value
     [(Metadata abi symbol inputs _ _)
       (match abi
@@ -449,12 +549,18 @@
         [(CVarargsTyped ty) (put! w (num! 3) (type! ty))])
       (put! w (link-name! symbol) (each inputs.len link-input! inputs))]))
 
-(define (macro-import! [w : (&mut Out)] [value : (& ast.AstMacroImport)]) : unit
+(define (macro-import! [w : (&mut (Out a))] [value : (& ast.AstMacroImport)]) : unit
   (match value
     [(ast.AstMacroImport call context)
-      (put! w (expr! call) (maybe-name! context))]))
+      (match context
+        [(No) (num! w 0)]
+        [(Some id)
+          (put! w (num! 1) (owner! id))
+          (when (= id w.names.module) (set! w.waiting id))])
+      (expr! w call)
+      (set! w.waiting -1)]))
 
-(define (import-spec! [w : (&mut Out)] [value : (& ast.AstImportSpec)]) : unit
+(define (import-spec! [w : (&mut (Out a))] [value : (& ast.AstImportSpec)]) : unit
   (match value
     [(Spec kind path module alias _)
       (num! w (tag (deref kind)))
@@ -470,7 +576,7 @@
         [(No) (num! w 0)]
         [(Some id) (put! w (num! 1) (name! id))])]))
 
-(define (test-metadata! [w : (&mut Out)] [value : (& ast.AstTestMetadata)]) : unit
+(define (test-metadata! [w : (&mut (Out a))] [value : (& ast.AstTestMetadata)]) : unit
   (match value
     [(ast.AstTestMetadata row)
       (match row
@@ -483,13 +589,13 @@
           (put! w (flag! slow?) (num! timeout) (text! should-fail))])]))
 
 (define (type-kind!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstMacroTypeKindList)]
   [i : i64]) : unit
   (num! w (array-ref xs.slots i)))
 
 (define (macro-param!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstMacroParamList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
@@ -502,16 +608,16 @@
         (each kinds.len type-kind! kinds))]))
 
 (define (dispatch-variant!
-  [w : (&mut Out)]
+  [w : (&mut (Out a))]
   [xs : (& ast.AstDispatchVariantList)]
   [i : i64]) : unit
   (match (& (array-ref xs.slots i))
     [(Variant isa target) (put! w (num! (tag isa)) (name! target))]))
 
-(define (decl-at! [w : (&mut Out)] [xs : (& ast.AstDeclList)] [i : i64]) : unit
+(define (decl-at! [w : (&mut (Out a))] [xs : (& ast.AstDeclList)] [i : i64]) : unit
   (write-decl! w (ast.ast-decl-list-ref-borrowed xs i)))
 
-(define (write-decl! [w : (&mut Out)] [d : (& ast.AstDecl)]) : unit
+(define (write-decl! [w : (&mut (Out a))] [d : (& ast.AstDecl)]) : unit
   (num! w (tag (deref d)))
   (match d
     [(Module id) (name! w id)]
@@ -586,7 +692,7 @@
       (put! w (name! id) (expr! body) (test-metadata! metadata))]
     [(Unsafe inner) (write-decl! w inner)]))
 
-(define (marks! [w : (&mut Out)] [meta : (& ast.AstDeclMeta)]) : unit
+(define (marks! [w : (&mut (Out a))] [meta : (& ast.AstDeclMeta)]) : unit
   (num!
     w
     (match meta
@@ -595,7 +701,7 @@
         (match value
           [(or (Runtime markers) (Comptime _ markers)) markers])])))
 
-(define (writer) : Out
+(define (writer [names : (Names a)]) : (Out a)
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     (Out
@@ -604,12 +710,14 @@
       (cis.intern-structural-session-handle-from-source-names
         (ci.intern-source-name-session-capture-active-handle)).address
       (ast.ast-node-pool-context-type-segment-bases (& pools))
-      (ids.with-capacity 0))))
+      (ids.with-capacity 0)
+      names
+      -1)))
 
 ;: Eight bytes a step. `mix64` is a bijection and so is an odd factor: a step
 ;: is one in the word for each state and in the state for each word, and swapping
 ;: the two gives another sum. The length goes first, for the zeros at the end.
-(define (finish [w : (&mut w Out)]) : i64
+(define (finish [w : (&mut (Out a))]) : i64
   (let
     [h : u64 (normalize.mix64 (cast w.out.len : u64))]
     (while (!= (bit-and w.out.len 7) 0)
@@ -625,15 +733,15 @@
 
 ;: The digest of `d`, whose nodes and names belong to the installed pools and
 ;: intern session.
-(define (decl-digest [d : (& ast.AstDecl)]) : i64
+(define (decl-digest [d : (& ast.AstDecl)] [names : (Names a)]) : i64
   (let
-    [w : Out (writer)]
+    [w (writer names)]
     (write-decl! (&mut w) d)
     (finish (&mut w))))
 
 ;: The digest of `items` in order.
-(define (decls-digest [xs : (& ast.AstDeclList)]) : i64
+(define (decls-digest [xs : (& ast.AstDeclList)] [names : (Names a)]) : i64
   (let
-    [w : Out (writer)]
+    [w (writer names)]
     (put! (&mut w) (each (ast.ast-decl-list-len xs) decl-at! xs))
     (finish (&mut w))))

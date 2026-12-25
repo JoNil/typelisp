@@ -1544,10 +1544,13 @@ compiler reuses the existing declaration and does not create a second
 namespace item. Repeating the same identity with a different declaration
 kind, signature, field/variant shape, aggregate markers such as `:must-use`,
 body, or namespace effects is an
-incompatible-duplicate diagnostic. The same holds between packages: a
-module that a library generated is shared with a program that generates it with
-the same content, and different content is the diagnostic, which names both
-places. Different generated identities that bind
+incompatible-duplicate diagnostic. A module that a `: Module` macro made is one
+only with an expansion that gives the same declarations in the same order, each
+of its names standing for the same declaration; anything else, also an addition,
+is the diagnostic, which names both places. The same holds between packages, and
+the entry files of two packages are two modules. Additions remain possible to a
+`vector.vector` module by `sort.vec`, and to a module that no `: Module` macro
+made. Different generated identities that bind
 the same visible value/type/constructor/variant name are ordinary duplicate
 namespace errors, with the generated keys included in the diagnostic.
 

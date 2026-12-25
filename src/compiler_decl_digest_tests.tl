@@ -54,7 +54,8 @@
           (ast.ast-expr-let-with-pools
             (ast.ast-node-pool-context-capture-active)
             bindings
-            (ast.ast-node-push (Var result))))))))
+            (ast.ast-node-push (Var result)))))
+      (digest.Names -1 -1 (Unknown)))))
 
 (test
   a-digest-numbers-fresh-locals-by-first-use
@@ -92,7 +93,7 @@
       [session : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-capture-active-handle))]
-      [w : digest.Out (digest.writer)]
+      [w (digest.writer (digest.Names -1 -1 (Unknown)))]
       (for [i (iterator.range 0 before)]
         (cis.intern-structural-session-composite-pair-key session i module))
       (let
@@ -215,7 +216,7 @@
     (for [a (iterator.range -1 256)]
       (for [b (iterator.range -1 256)]
         (let
-          [w : digest.Out (digest.writer)]
+          [w (digest.writer (digest.Names -1 -1 (Unknown)))]
           (digest.num! (&mut w) a)
           (digest.num! (&mut w) b)
           (seen-add!
@@ -314,7 +315,7 @@
         (match parsed
           [(Ok (Program decls))
             (let
-              [w : digest.Out (digest.writer)]
+              [w (digest.writer (digest.Names -1 -1 (Unknown)))]
               (test.assert-i64-eq
                 (ast.ast-decl-list-len (& (__tl-box-place decls)))
                 1

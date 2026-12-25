@@ -81,13 +81,13 @@ step other
 run check "{{dir}}/clash.tl"
 exit 1
 stderr contains error[E0503]: typecheck: Module macro output for generated identity g:g/mk(i64:2) has incompatible payload
-stderr contains note: the content of `get` in module `made` differs from the one generated at
+stderr contains note: the content of module `made` differs from the one generated at
 stderr contains o.tl:2
 
 # A library and an application. Row: what both generate from, the library's
 # call, the application's, the exit code or E0503. The application expands
-# `before` first, so its process has counted more shared locals. `extra-ab` and
-# `extra-ba` add to a module that the prebuilt stdlib owns.
+# `before` first, so its process has counted more shared locals. `extra` adds to
+# a module that a macro of the stdlib made.
 case generated-digest-package
 file gen.tl
 (import stdlib.comptime)
@@ -100,6 +100,8 @@ file gen.tl
   `(begin (module made) (define (get) : i64 ,v)))
 (defmacro (more [v : Expr]) : Module
   `(begin (module made) (define (extra) : i64 1) (define (get) : i64 ,v)))
+(defmacro (more-reordered [v : Expr]) : Module
+  `(begin (module made) (define (get) : i64 ,v) (define (extra) : i64 1)))
 (defmacro (constant [v : Expr]) : Module
   `(begin (module made) (define k : i64 ,v) (define (get) : i64 k)))
 (defmacro (layout [t : type]) : Module
@@ -155,28 +157,17 @@ file gen.tl
       ,(comptime.expr-shared-let-scope "one" `(+ (ann 1 : i64) 1) `(deref one)))))
 (defmacro (byhand [v : Expr]) : Module
   `(begin (module src.hand) (define (get) : i64 ,v)))
-(defmacro (extra-ab [v : Expr]) : Module
-  `(begin
-    (module stdlib.eq.generated.i64)
-    (defstruct Spot (a i64) (b i64))
-    (define (get) : i64 ,v)
-    (define (spot) : Spot (Spot 1 0))
-    (define (first [s : (& Spot)]) : i64 s.a)))
-(defmacro (extra-ba [v : Expr]) : Module
-  `(begin
-    (module stdlib.eq.generated.i64)
-    (defstruct Spot (b i64) (a i64))
-    (define (get) : i64 ,v)
-    (define (spot) : Spot (Spot 1 0))
-    (define (first [s : (& Spot)]) : i64 s.a)))
+(defmacro (extra [v : Expr]) : Module
+  `(begin (module stdlib.eq.generated.i64) (define (get) : i64 ,v)))
 end-file
 file table
 same|(g.value 1)|(g.value 1)|11
 other-value|(g.value 1)|(g.value 2)|E0503
 same-spelled-otherwise|(g.value 0x1)|(g.value 1)|11
 other-spelling|(g.value 1)|(g.value (+ 1 0))|E0503
-added|(g.value 1)|(g.more 1)|11
-added-first|(g.more 1)|(g.value 1)|11
+added|(g.value 1)|(g.more 1)|E0503
+added-first|(g.more 1)|(g.value 1)|E0503
+reordered|(g.more 1)|(g.more-reordered 1)|E0503
 added-other|(g.value 1)|(g.more 2)|E0503
 constant|(g.constant 1)|(g.constant 2)|E0503
 layout|(g.layout i64)|(g.layout u8)|E0503
@@ -195,8 +186,7 @@ shared-locals-other|(g.shared 1)|(g.shared 2)|E0503
 wildcards|(g.wild 1)|(g.wild 1)|11
 wildcards-other|(g.wild 1)|(g.wild-other 1)|E0503
 written-by-hand|src.hand|(g.byhand 2)|E0503
-stdlib-owned|(g.extra-ab 1)|(g.extra-ab 1)|11
-stdlib-owned-other|(g.extra-ab 1)|(g.extra-ba 1)|E0503
+stdlib-owned|(g.extra 1)|(g.extra 1)|E0503
 end-file
 file table.sh
 compiler=$1; dir=$2; bad=0
@@ -229,8 +219,143 @@ run check --manifest-path "{{dir}}/other-value/app/typelisp.pkg"
 exit 1
 stderr contains error[E0503]: typecheck: Module macro output for generated identity src.gen:src.gen/value(i64:2) has incompatible payload
 stderr contains app/src/main.tl:
-stderr contains note: the content of `get` in module `made` differs from the one in the interface of
+stderr contains note: the content of module `made` differs from the one in the interface of
 stderr contains dep/src/lib.tl
+
+# Where the parts are equal and a name means something else, and what a module
+# takes besides (#13037). Each program is one file and its answer.
+case generated-digest-meaning
+file g.tl
+(defmacro (x [v : Expr]) : Module
+  `(begin (module made) (define (p) : i64 1) (define (get) : i64 ,v)))
+(defmacro (y) : Module
+  `(begin
+    (module made)
+    (define (array-length [a : (& (Array i32 2))]) : i64 9)
+    (define (p) : i64 1)
+    (define (q) : i64 1)))
+(defmacro (one [m : Expr]) : Module `(begin (module ,m) (define (a) : i64 1)))
+(defmacro (two [m : Expr]) : Module
+  `(begin (module ,m) (define (a) : i64 1) (define (b) : i64 2)))
+(defmacro (helper [n : Expr]) : Decls `(define (h) : i64 ,n))
+(defmacro (gen [v : Expr]) : Decls
+  (match v [(Expr.Int _) `(begin (helper 1))] [_ `(begin (helper 2))]))
+end-file
+file lib.tl
+(import g)
+(import (g.x (let [t (array 1 2)] (array-length (& t)))) as m)
+(define (go) : i64 (m.get))
+end-file
+file lib-first.tl
+(import g)
+(import lib)
+(import (g.y) as m)
+(define (main) : i64 (+ (* 10 (lib.go)) (m.q)))
+end-file
+file lib-second.tl
+(import g)
+(import (g.y) as m)
+(import lib)
+(define (main) : i64 (+ (* 10 (lib.go)) (m.q)))
+end-file
+# Only the vector's own modules take additions.
+file vector-like.tl
+(import g)
+(import (g.one stdlib.vectors.generated.i64) as m)
+(import (g.two stdlib.vectors.generated.i64) as n)
+(define (main) : i64 (+ (m.a) (n.b)))
+end-file
+file vector-inside.tl
+(import g)
+(import (g.one app.stdlib.vector.generated.i64) as m)
+(import (g.two app.stdlib.vector.generated.i64) as n)
+(define (main) : i64 (+ (m.a) (n.b)))
+end-file
+# The calls that wait in a Decls macro's output are part of it.
+file waiting-call.tl
+(import g)
+(g.gen 2)
+(g.gen (+ 1 1))
+(define (main) : i64 (h))
+end-file
+file waiting-call-turned.tl
+(import g)
+(g.gen (+ 1 1))
+(g.gen 2)
+(define (main) : i64 (h))
+end-file
+file waiting-call-same.tl
+(import g)
+(g.gen 2)
+(g.gen 2)
+(define (main) : i64 (h))
+end-file
+step lib-first
+run check "{{dir}}/lib-first.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains has incompatible payload
+step lib-second
+run check "{{dir}}/lib-second.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains has incompatible payload
+step vector-like
+run check "{{dir}}/vector-like.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains has incompatible payload
+step vector-inside
+run check "{{dir}}/vector-inside.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains has incompatible payload
+step waiting-call
+run check "{{dir}}/waiting-call.tl"
+exit 1
+stderr contains error[E0703]: generated-decl: duplicate generated key
+step waiting-call-turned
+run check "{{dir}}/waiting-call-turned.tl"
+exit 1
+stderr contains error[E0703]: generated-decl: duplicate generated key
+step same
+run run "{{dir}}/waiting-call-same.tl" --target {{host-target}}
+exit 1
+
+# The entry file has no module name of its own, and two packages each have one.
+# Row: what both packages generate from, what each entry file declares, what
+# both import, the exit code or E0503.
+case generated-digest-entry-file
+file table
+function|(define z : i64 0)|(define (helper) : i64 1) (defmacro (gen) : Module `(begin (module made) (define (get) : i64 (helper))))|(define (helper) : i64 2) (defmacro (gen) : Module `(begin (module made) (define (get) : i64 (helper))))|(gen)|E0503
+struct|(defmacro (mk [t : type]) : Module `(begin (module made) (defstruct W (a ,t)) (define (get) : i64 1)))|(defstruct P (a i64))|(defstruct P (a i64) (b i64))|(g.mk P)|E0503
+struct-in-array|(defmacro (mk [t : type]) : Module `(begin (module made) (defstruct W (a ,t)) (define (get) : i64 1)))|(defstruct P (a i64))|(defstruct P (a i64) (b i64))|(g.mk (Array P 1))|E0503
+struct-in-import|(import stdlib.vector) (defmacro (mk [t : type]) : Module `(begin (module made) (import (vector.vector ,t core) as v) (define (get) : i64 1)))|(defstruct P (a i64))|(defstruct P (a i64) (b i64))|(g.mk P)|E0503
+no-entry-name|(defmacro (mk [t : type]) : Module `(begin (module made) (defstruct P (a ,t)) (defstruct W (a P)) (define (get) : i64 1)))|(defstruct P (a i64))|(define z : i64 0)|(g.mk i64)|11
+one-entry-macro|(define z : i64 0)|(define (helper) : i64 1) (defmacro (gen) : Module `(begin (module made) (define (get) : i64 (helper))))|(define z : i64 0)|(gen) (d.gen)|11
+end-file
+file table.sh
+compiler=$1; dir=$2; bad=0
+while IFS='|' read -r row gen library application call want; do
+    p=$dir/$row; mkdir -p "$p/dep/src" "$p/app/src"; ours=$call theirs=$call
+    case $call in *') ('*) ours=${call%% (d*} theirs=${call#*) } ;; esac
+    echo '(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))' > "$p/dep/typelisp.pkg"
+    echo '(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (dep "../dep")))' > "$p/app/typelisp.pkg"
+    echo "$gen" > "$p/dep/src/gen.tl"
+    printf '%s\n' '(import src.gen as g)' "$library" "(import $ours as m)" '(define (go) : i64 (m.get))' > "$p/dep/src/lib.tl"
+    for turn in library application; do
+        one='(import dep.src.lib as d)'; two="$application (import $theirs as m)"
+        # `d.gen` needs its import first.
+        [ $turn = application ] && [ "$ours" = "$theirs" ] && { two=$one; one="$application (import $theirs as m)"; }
+        printf '%s\n' '(import dep.src.gen as g)' "$one" "$two" '(define (main) : i64 (+ (* 10 (d.go)) (m.get)))' > "$p/app/src/main.tl"
+        "$compiler" run --manifest-path "$p/app/typelisp.pkg" > "$p/out" 2>&1; got=$?
+        grep -q 'error\[E0503\].*has incompatible payload' "$p/out" && got=E0503
+        [ "$got" = "$want" ] || { echo "$row, $turn first: $got, want $want: $(grep -m1 error "$p/out")"; bad=1; }
+    done
+done < "$dir/table"
+exit $bad
+end-file
+sh sh "{{dir}}/table.sh" "{{compiler}}" "{{dir}}"
 
 # An interface that the last compiler with schema 27 wrote is refused, not read
 # without its digests.

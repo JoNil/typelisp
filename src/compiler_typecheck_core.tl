@@ -119091,6 +119091,8 @@
   (macro-expand-program-structurally-changed bool)
   (macro-active-decl-owner-id i64)
   (macro-active-decl-provenance-id i64)
+  ;; What a program that imports the entry file calls it.
+  (macro-entry-module-id i64)
   (macro-dependency-catalog-handle cload.CompilerLoadDependencyCatalogHandle)
   ;; Source-name provenance IDs repeat across every use of a dependency macro.
   ;; Cache their catalog slot in this compile-job-owned walk state so the hot
@@ -119271,6 +119273,7 @@
     false
     false
     false
+    cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     cbi.compiler-builtin-id-fix-empty
     (cload.compiler-load-session-state-dependency-catalog-handle
@@ -124738,12 +124741,13 @@
 ;; program, self-clears on intern-generation change. Admission is scoped by
 ;; the owning module and output segment as well as the expansion identity.
 ;;
-;; The same table keeps one row per named declaration and import of every
-;; module a Module macro generated here: `owner` is the module, `name` the
-;; interned row name (`macro-generated-row-name`), `generation` -1. A second
-;; expansion into the module, here or in a program that reads this one's
-;; `.tli`, compares with the row: by then the declaration's own body has
-;; expanded further.
+;; The same table keeps what Module macros generated here: `owner` is the
+;; module, `generation` -1 and `name` the interned row name: one row for a module
+;; that one made (`macro-whole-module-name`) and one per named declaration and
+;; import added to a module that was there (`macro-generated-row-name`). A second
+;; expansion into the module, here or in a program that reads this one's `.tli`,
+;; compares with the row: by then the declarations' own bodies have expanded
+;; further.
 (defstruct TcMacroGeneratedRow
   (owner i64)
   (name i64)
@@ -124966,13 +124970,16 @@
   [pools : (& pools ast.AstNodePoolContext)]
   [job : TcJobState]
   [state : TcMacroState]
-  [scope : i64]
+  [module-id : i64]
+  [segment : i64]
   [identity : (& str)]
   [wrapped : (& wrapped ast.AstDeclList)]
   [call-id : i64]) : MacroDeclsSpliceAdmission
   (let
     [name-id : i64 (tc-macro-identity-intern-for-state state identity)]
-    [digest : i64 (digest.decls-digest wrapped)]
+    [scope : i64 (macro-decls-segment-scope state module-id segment)]
+    [digest : i64
+      (digest.decls-digest wrapped (digest.Names module-id -1 (Unknown)))]
     [slot : i64 (macro-generated-row-slot state scope name-id)]
     (cond
       [(< slot 0)
@@ -125069,7 +125076,8 @@
           pools
           job
           state
-          (macro-decls-segment-scope state group.owner group.segment)
+          group.owner
+          group.segment
           (& identity)
           (& group.decls)
           call-id)
@@ -125135,7 +125143,8 @@
     pools
     job
     (tc-job-state-macro-state job)
-    (macro-decls-segment-scope (tc-job-state-macro-state job) module-id 0)
+    module-id
+    0
     (& identity)
     (& wrapped)
     call-id)
@@ -144631,15 +144640,33 @@
             identity
             " has incompatible payload"))
         (str_cat.str-cat
-          "the content of `"
-          (ci.intern-str name-id)
-          "` in module `"
+          "the content of "
+          (if (>= name-id 0)
+            (str_cat.str-cat "`" (ci.intern-str name-id) "` in module `")
+            (str_cat.str-cat "module `"))
           module
           "` differs from "
           place)))))
 
-;: Expand GENERATED-BODY into TARGET-MODULE-ID, which exists: a declaration it
-;: has already must have the same content (SPEC 3.7.1), the others are added.
+(define (macro-generated-place [place-id : i64] [line : i64]) : String
+  (if (< line 0)
+    (str_cat.str-cat "the one in the interface of " (ci.intern-str place-id))
+    (str_cat.str-cat
+      "the one generated at "
+      (ci.intern-str place-id)
+      ":"
+      (string.int->string line))))
+
+;: The row of a whole module: what a Module macro generated, in order. No
+;: declaration has a space in its name.
+(define (macro-whole-module-name) : i64
+  (ci.intern "whole module"))
+
+;: Expand GENERATED-BODY into TARGET-MODULE-ID, which exists. A module that a
+;: Module macro made takes the same content again and nothing else (SPEC 3.7.1),
+;: for a name there could mean something else after an addition. A vector's, to
+;: which only `sort.vec` adds (E0221), and one that no Module macro made take
+;: more: a declaration they have already must have the same content.
 (define (macro-module-join
   [ctx : TcContext]
   [target-module-id : i64]
@@ -144652,6 +144679,7 @@
   ;; Row by row: `output` as the macro wrote it, `generated-body` with imports
   ;; of modules that exist already resolved, which depends on the load order.
   [output : (& ast.AstDeclList)]
+  [names : (digest.Names a)]
   [generated-body : (& ast.AstDeclList)]
   [existing-body : (& ast.AstDeclList)]
   [hydrated? : bool]) : ResultMacroDeclExpansion
@@ -144659,16 +144687,36 @@
     [module : String (tc-env-key-name-text target-module-id)]
     [marker-decls : ast.AstDeclList
       (macro-module-import-marker-decls target-module-id alias span)]
+    [_whole
+      (match (macro-generated-known
+        ctx
+        target-module-id
+        (macro-whole-module-name))
+        [(Known content place-id line)
+          (cond
+            [(= content (digest.decls-digest output names))
+              (return (macro-expand-module-ok ctx marker-decls))]
+            [(tc-string-prefix? (& module) "stdlib.vector.generated.") unit]
+            [else
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  -1
+                  (& (macro-generated-place place-id line))))])]
+        [(Unknown) unit])]
     [imports : ast.AstDeclList (ast.ast-decl-list-new)]
     [visible : ast.AstDeclList (ast.ast-decl-list-new)]
     [shared? : bool false]
+    [added? : bool false]
     [new-flat-import : i64 -1]
     (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
       (let
         [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
         [written (ast.ast-decl-list-ref-borrowed output index)]
         [import? : bool (macro-decl-import? decl)]
-        [digest : i64 (digest.decl-digest written)]
+        [digest : i64 (digest.decl-digest written names)]
         [name-id : i64 (macro-generated-row-name written digest)]
         [known : TcGeneratedKnown
           (if (< name-id 0)
@@ -144689,15 +144737,16 @@
                   identity
                   (& module)
                   name-id
-                  (if (< line 0)
-                    (str_cat.str-cat
-                      "the one in the interface of "
-                      (ci.intern-str place-id))
-                    (str_cat.str-cat
-                      "the one generated at "
-                      (ci.intern-str place-id)
-                      ":"
-                      (string.int->string line))))))]
+                  (& (macro-generated-place place-id line)))))
+            (when
+              (and added? present? (not hydrated?))
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  name-id
+                  "the one there, which was checked without the additions")))]
           [(Unknown)
             (when
               (and hydrated? present?)
@@ -144731,6 +144780,7 @@
                 [(Unknown) false]))
             (set! shared? true)]
           [else
+            (set! added? true)
             (ast.ast-decl-list-push-from
               (&mut visible)
               (& generated-body.slots)
@@ -144821,6 +144871,12 @@
       (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (tc-tli-hydrated-module-provenance-id ctx target-module-id)
         -1)]
+    [symbols : csym.CompilerSymbols (tc-context-symbols-view ctx)]
+    [names
+      (digest.Names
+        target-module-id
+        (tc-macro-walk-field (tc-context-macro-state ctx) macro-entry-module-id)
+        (Known (& symbols) (& generated-body-raw)))]
     [result : ResultMacroDeclExpansion
       (match (if (macro-segmented-program-active? (tc-context-job-state ctx))
         (macro-segmented-module-body-scan
@@ -144842,26 +144898,18 @@
             identity
             (& call-expr)
             (& generated-body-raw)
+            names
             (& generated-body)
             (& existing-body)
             (>= hydrated-prov 0))]
         [(No)
-          (for [index
-            (iterator.range 0 (ast.ast-decl-list-len (& generated-body)))]
-            (let
-              [decl
-                (ast.ast-decl-list-ref-borrowed (& generated-body-raw) index)]
-              [digest : i64 (digest.decl-digest decl)]
-              [name-id : i64 (macro-generated-row-name decl digest)]
-              (when
-                (>= name-id 0)
-                (macro-generated-row-note!
-                  ctx
-                  target-module-id
-                  name-id
-                  digest
-                  (ci.intern-borrowed decl-path)
-                  span))))
+          (macro-generated-row-note!
+            ctx
+            target-module-id
+            (macro-whole-module-name)
+            (digest.decls-digest (& generated-body-raw) names)
+            (ci.intern-borrowed decl-path)
+            span)
           (macro-expand-module-ok
             ctx
             (macro-decl-list-append
@@ -149117,6 +149165,13 @@
     [_resolution-inputs : unit (tc-top-env-resolution-inputs-changed!)]
     [walk-state : TcJobState (tc-context-job-state ctx)]
     [macro-state : TcMacroState (tc-job-state-macro-state walk-state)]
+    [_entry : unit
+      (tc-macro-walk-set!
+        macro-state
+        macro-entry-module-id
+        (ci.intern
+          (cload.compiler-load-canonical-module-id-from-path
+            (& (tc-decl-path-list-last paths "")))))]
     [cur-module : String module]
     [cur-module-id : i64 module-id]
     [prev-provider : i64 (tc-context-provider-id ctx)]

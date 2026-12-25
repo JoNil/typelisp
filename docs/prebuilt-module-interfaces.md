@@ -404,15 +404,16 @@ g) `dispatches` (`TliDispatchDecl`): `s:name`, `s:module`, `s:link_symbol`,
    body: `HAS_INLINE_IR`, `SPMD_INLINEABLE`, `SPMD_SCALAR` and `SPMD_LANE_SAFE` are rejected,
    `call_memory` is `-1`, and the inline-IR slice and digest are zero. O2
    external summaries cover a dispatch's archive symbol like a function's.
-h) `generated` (`TliGeneratedRow`): the content of every named declaration and
-   import that a `: Module` macro of the producer generated, as
-   `src/compiler_decl_digest.tl` computes it when the macro returns, before the
-   bodies expand further. `row` is the declaration's name, `import` and the
-   alias, or for an import without one `import` and the digest. A consumer that
-   generates the same module compares its own digests with these: equal content
-   is shared, different content is E0503 (SPEC 3.7.1). `module` is the record's
-   own, or one that another interface owns, such as the stdlib's: what a
-   library generates into that module goes to the records that import it.
+h) `generated` (`TliGeneratedRow`): the content of what a `: Module` macro of
+   the producer generated, as `src/compiler_decl_digest.tl` computes it when the
+   macro returns, before the bodies expand further. A module that the macro made
+   is one row, `whole module`. What a macro adds to a module that was there has a
+   row for every named declaration and import: its name, `import` and the alias,
+   or for an import without one `import` and the digest. A consumer that generates the same module compares its own digests
+   with these: equal content is shared, different content is E0503 (SPEC 3.7.1).
+   `module` is the record's own, or one that another interface owns, such as the
+   stdlib's: what a library generates into that module goes to the records that
+   import it.
 
 ### `TliType` tags
 

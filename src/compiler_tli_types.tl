@@ -420,7 +420,7 @@
   (signature TliType)
   (summary TliFnSummary))
 
-;; The content of a declaration or import that a Module macro generated, as
+;; The content of a module, a declaration or an import a Module macro generated, as
 ;; `compiler_decl_digest` computes it: a program that generates the same module
 ;; compares its own with it. `module-name` is the module generated into, which
 ;; another interface may own: a library's additions to it stay with the library.
