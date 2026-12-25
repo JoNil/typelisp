@@ -23,6 +23,8 @@
 ;;           macro (macro expansions within one module).
 ;;   wrap    one cold function with an early exit and three arms, each <size>
 ;;           call-free branches before a call (prologue placement, `build`).
+;;   globals <size> unannotated function globals, each calling the one declared
+;;           after it (typing inferred globals in dependency order).
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat)
@@ -209,9 +211,28 @@
       "(define (main) : i64\n  (let\n    [r1 : i64 (wrap 1 17 3)]\n    [r2 : i64 (wrap 2 17 3)]\n    [r3 : i64 (wrap 3 17 3)]\n    [r0 : i64 (wrap -1 5 6)]\n    (if (= (+ (+ r1 r2) (+ r3 r0)) {}) 42 1)))\n"
       expected)))
 
+;; globals: h<i>(x) adds i mod 11 + 1 and calls h<i + 1>, declared after it.
+(define (emit-globals [size : i64]) : unit
+  (let
+    [index : i64 0]
+    [expected : i64 1]
+    (while (< index size)
+      (io.print-format
+        "(define h{} (lambda ([x : i64]) (h{} (bit-and (+ x {}) {}))))\n"
+        index
+        (+ index 1)
+        (+ (% index 11) 1)
+        scaling-mask)
+      (set! expected (bit-and (+ expected (+ (% index 11) 1)) scaling-mask))
+      (set! index (+ index 1)))
+    (io.print-format "(define h{} (lambda ([x : i64]) x))\n" size)
+    (io.print-format
+      "(define (main) : i64\n  (if (= (h0 1) {}) 42 1))\n"
+      expected)))
+
 (define (scaling-usage) : i64
   (io.print-error
-    "usage: compiler-scaling <decls|cfg|fields|expansions|wrap> <size>\n  size is a decimal integer from 1 to 1000000\n")
+    "usage: compiler-scaling <decls|cfg|fields|expansions|wrap|globals> <size>\n  size is a decimal integer from 1 to 1000000\n")
   2)
 
 ;; A size is digits only: `string.>int` alone would read "12x" as 12.
@@ -254,5 +275,8 @@
                 0]
               [(string.eq (& dimension) "wrap")
                 (emit-wrap size)
+                0]
+              [(string.eq (& dimension) "globals")
+                (emit-globals size)
                 0]
               [else (scaling-usage)])))))))

@@ -1,0 +1,5 @@
+# Native integration cases: globals without an annotation that a macro declares
+# (#12280).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c447_macro_made_globals|all|0,2|tests/integration/c447_macro_made_globals/main.tl|42|-|-|dep.tl makers.tl other.tl|-

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-inferred-globals.cases	stage2-public-tool-cli-transcripts-4	@corpus	Un-annotated globals agree on every command, the language server and package interfaces.
