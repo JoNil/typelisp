@@ -770,7 +770,9 @@ done
 # describe this checkout's compiler, not the published stage0.
 if [ "$CAMPAIGN" = vector ]; then
     : "${COMPILER:=$ROOT/target/bootstrap-fixpoint/stage3}"
-    : "${SEEDS:=$VECTOR_FAMILIES}" "${SEED_START:=0}"
+    : "${SEED_START:=0}"
+    # Without --seeds: every family from --seed-start on.
+    : "${SEEDS:=$((SEED_START < VECTOR_FAMILIES ? VECTOR_FAMILIES - SEED_START : 1))}"
 else
     : "${COMPILER:=$ROOT/target/stage0/typelisp}"
     : "${SEEDS:=500}" "${SEED_START:=1}"

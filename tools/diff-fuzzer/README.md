@@ -103,7 +103,8 @@ itself is wrong and fails its seed.
 
 ### Vector campaign
 
-`--campaign vector` (CI gate `generated-vector-sweep`) generates one program
+`--campaign vector` (CI gates `generated-vector-sweep`, the first six families,
+and `generated-vector-sweep-gangs`, all later ones) generates one program
 per form family (`vector_sweep.tl`): `memory`, `arith`, `bits`, `compare`,
 `select`, `mask`, `call` (private SPMD helpers), `lane` (index and lane
 identity), `maskreduce` (is any lane active), `fold` (`spmd-reduce` and

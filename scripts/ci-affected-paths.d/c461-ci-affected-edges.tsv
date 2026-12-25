@@ -7,7 +7,7 @@ src/compiler_profile_counters.tl	stage2-core-ir-dependency-boundary	@compiler	Co
 src/compiler_backend_calls.tl	linux-instruction-count-baseline	@compiler	Backend call lowering directly affects emitted instruction counts.
 src/compiler_backend_div_magic.tl	linux-instruction-count-baseline	@compiler	Division magic lowering directly affects emitted instruction counts.
 src/compiler_backend_program_facts.tl	linux-instruction-count-baseline	@compiler	Backend program facts steer lowering and register allocation instruction counts.
-src/compiler_backend_simd.tl	generated-vector-sweep,stage2-inline-typelisp-tests,linux-instruction-count-baseline	@compiler	Backend SIMD lowering is covered by inline backend tests and affects instruction counts.
+src/compiler_backend_simd.tl	generated-vector-sweep,generated-vector-sweep-gangs,stage2-inline-typelisp-tests,linux-instruction-count-baseline	@compiler	Backend SIMD lowering is covered by inline backend tests and affects instruction counts.
 src/compiler_opt_level.tl	linux-instruction-count-baseline	@compiler	Optimization-level pass selection directly affects emitted instruction counts.
 src/compiler_regalloc_dense_seq.tl	linux-instruction-count-baseline	@compiler	Register allocator sequence layout directly affects emitted instruction counts.
 src/compiler_regalloc_interval_sort.tl	linux-instruction-count-baseline	@compiler	Register allocator interval sorting directly affects emitted instruction counts.
