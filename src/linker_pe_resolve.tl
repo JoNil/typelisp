@@ -22,6 +22,7 @@
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
+(import (vector.vector i64 core) as ints)
 
 (defstruct Object
   (origin input.ObjectOrigin)
@@ -332,6 +333,21 @@
     [(Ok) (Ok)]
     [(Err _) (Err "reference to discarded COFF section")]))
 
+;; Archive hint `define!` would extract for `name`, or member -1.
+(define (lookup-hint [libs : (& Libraries)] [name : (& str)] [alias : i64]) : SymbolHint
+  (unless (rc.searchable? (& libs.policy) name) (return (SymbolHint -1 0 0)))
+  (let
+    [h
+      (hints.lookup-value-or
+        (hints.get-borrowed (& libs.index) name)
+        (SymbolHint -1 0 0))]
+    (if (and
+      (>= h.member 0)
+      (>= alias 0)
+      (array-ref libs.members.slots h.member).loaded)
+      (SymbolHint -1 0 0)
+      h)))
+
 ;; Define `name`, which a live reference from GC node `node` (or -1) needs:
 ;; extract the archive member that defines it unless a weak external hid the
 ;; name from archive search first, else bind its weak or /ALTERNATENAME
@@ -355,22 +371,9 @@
           " is cyclic or deeper than "
           (string.int->string rc.max-alias-depth)))))
   (let
-    [hint
-      (if (rc.searchable? (& libs.policy) name)
-        (hints.lookup-value-or
-          (hints.get-borrowed (& libs.index) name)
-          (SymbolHint -1 0 0))
-        (SymbolHint -1 0 0))]
     [alias (rc.alias-of (& libs.policy) name)]
+    [hint (lookup-hint libs name alias)]
     [first g.symbols.len]
-    ;; A loaded member that the index names only for a weak external.
-    [_
-      (when
-        (and
-          (>= hint.member 0)
-          (>= alias 0)
-          (array-ref libs.members.slots hint.member).loaded)
-        (set! hint.member -1))]
     (cond
       [(>= hint.member 0)
         (let
@@ -616,29 +619,70 @@
   (try (include! g libs s inspect))
   (mark! g libs s inspect))
 
-;; Walk every pending root.
+(define (hint-file [libs : (& Libraries)] [name : (& str)]) : i64
+  (let
+    [h (lookup-hint libs name (rc.alias-of (& libs.policy) name))]
+    (if (< h.member 0)
+      libs.files.len
+      (array-ref libs.members.slots h.member).file)))
+
+;; Walk every pending root, draining defined edges first and extracting
+;; unresolved ones in archive command-line order.
 (define (mark!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
   [s : (&mut imp.State)]
   [inspect : (&mut Inspection)]) : graph.Status
   (let
-    [node (gc.next! (&mut g.gc))]
-    (while (>= node 0)
-      (try (coff-status (gc.expand! (&mut g.gc) node)))
+    [pending (ints.new)]
+    (while true
       (let
-        [e (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
-        (while (>= e 0)
+        [node (gc.next! (&mut g.gc))]
+        (while (>= node 0)
+          (try (coff-status (gc.expand! (&mut g.gc) node)))
           (let
-            [ref (array-ref g.edges.slots e).symbol]
-            [id (graph.winner g ref)]
-            (when
-              (< id 0)
+            [e
+              (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
+            (while (>= e 0)
               (let
-                [name (string.copy (& (array-ref g.symbols.slots ref).name))]
-                (try (define! g libs s inspect node (& name) 0))
-                (set! id (graph.winner g ref))))
-            (try (select-symbol! g s (&mut libs.policy.replaceable) id node))
-            (set! e (array-ref g.edges.slots e).next))))
-      (set! node (gc.next! (&mut g.gc))))
-    (Ok)))
+                [ref (array-ref g.edges.slots e).symbol]
+                [id (graph.winner g ref)]
+                (if (< id 0)
+                  (begin
+                    (ints.push-ref! (&mut pending) node)
+                    (ints.push-ref! (&mut pending) ref))
+                  (try
+                    (select-symbol! g s (&mut libs.policy.replaceable) id node)))
+                (set! e (array-ref g.edges.slots e).next))))
+          (set! node (gc.next! (&mut g.gc)))))
+      (let
+        [kept : i64 0]
+        [best : i64 -1]
+        [best-file (+ libs.files.len 1)]
+        [i : i64 0]
+        (while (< i pending.len)
+          (let
+            [node (array-ref pending.slots i)]
+            [ref (array-ref pending.slots (+ i 1))]
+            [id (graph.winner g ref)]
+            (if (>= id 0)
+              (try (select-symbol! g s (&mut libs.policy.replaceable) id node))
+              (begin
+                (set! (array-ref pending.slots kept) node)
+                (set! (array-ref pending.slots (+ kept 1)) ref)
+                (when
+                  (and (= kept i) (> best-file 0))
+                  (let
+                    [f
+                      (hint-file libs (& (array-ref g.symbols.slots ref).name))]
+                    (when (< f best-file) (set! best-file f) (set! best kept))))
+                (+= kept 2))))
+          (+= i 2))
+        (when (< kept pending.len) (set! pending.len kept) (continue))
+        (when (< best 0) (return (Ok)))
+        (let
+          [ref (array-ref pending.slots (+ best 1))]
+          [name (string.copy (& (array-ref g.symbols.slots ref).name))]
+          (try
+            (define! g libs s inspect (array-ref pending.slots best) (& name) 0))))))
+  (Ok))
