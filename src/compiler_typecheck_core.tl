@@ -30823,9 +30823,6 @@
   (ForeachCoordinate i64 i64 i64 i64)
   (CompactIndex)
   (CompactSlot)
-  (HelperIndex)
-  (HelperCompactIndex)
-  (HelperCompactSlot)
   ;; A sentinel above an ordered scan body's bindings (and a helper's, when
   ;; the scan body calls it): iterations run in scalar order, so a varying
   ;; write there needs no disjoint destination.
@@ -60172,7 +60169,7 @@
             old-binding.ty
             class
             old-binding.scope
-            Value))
+            old-binding.role))
         (tc-spmd-env-new new-bindings old-len)))))
 
 (define (tc-spmd-env-mark-outer [env : TcSpmdEnv]) : TcSpmdEnv
@@ -60203,20 +60200,20 @@
     (for [index (iterator.range 0 left-len)]
       (let
         [binding : TcSpmdBinding (tc-spmd-binding-at left.bindings index)]
-        [rb : TcSpmdBinding
-          (if (< index (tc-spmd-env-len right))
-            (tc-spmd-binding-at right.bindings index)
-            binding)]
+        [class : TcSpmdClass
+          (if (>= index (tc-spmd-env-len right))
+            binding.class
+            (tc-spmd-merge-class
+              binding.class
+              (tc-spmd-binding-at right.bindings index).class))]
         (set!
           (array-ref merged index)
           (tc-spmd-binding
             binding.name
             binding.ty
-            (tc-spmd-merge-class binding.class rb.class)
+            class
             binding.scope
-            (match rb.role
-              [(Value) Value]
-              [_ binding.role])))))
+            binding.role))))
     (tc-spmd-env-new merged left-len)))
 
 ;; --- foreach-active scopes (#8306) ---
@@ -80598,11 +80595,11 @@
         (ast.ast-expr-segment-bases-get expr-bases inner-box))]
     [(Var name)
       (match (tc-spmd-env-lookup-id spmd-env name)
-        [(Found _ _ _ (or (ForeachIndex) (HelperIndex))) HelperIndex]
-        [(Found _ _ _ (or (CompactIndex) (HelperCompactIndex)))
-          HelperCompactIndex]
-        [(Found _ _ _ (or (CompactSlot) (HelperCompactSlot))) HelperCompactSlot]
-        [_ Value])]
+        ;; A helper never proves a rank-2 row-major write, and ActiveLane is a
+        ;; plain value copy in helpers.
+        [(Found _ _ _ (or (ForeachCoordinate _ _ _ _) (ActiveLane))) Value]
+        [(Found _ _ _ role) role]
+        [(Missing) Value])]
     [_ Value]))
 
 (define (tc-spmd-inline-helper-bind-args-at
@@ -80616,6 +80613,7 @@
   [helper-spmd-env : TcSpmdEnv]
   [params : (& params ast.AstParamList)]
   [args : (& args ast.AstExprList)]
+  [body : (& ast.AstExpr)]
   [index : i64]
   [seen-class : TcSpmdClass]) : ResultTcSpmdInlineCallState
   (cond
@@ -80680,12 +80678,20 @@
                         bound-ty
                         arg-class
                         Local
-                        (tc-spmd-inline-helper-arg-role
+                        (if (tc-expr-uses-free-names?
                           expr-bases
-                          caller-spmd-env
-                          arg))
+                          body
+                          (One (tc-env-key-name-text param-name))
+                          Nil
+                          true)
+                          Value
+                          (tc-spmd-inline-helper-arg-role
+                            expr-bases
+                            caller-spmd-env
+                            arg)))
                       params
                       args
+                      body
                       (+ index 1)
                       (tc-spmd-merge-class seen-class arg-class))))])]))]))
 
@@ -81071,7 +81077,8 @@
   [func : ast.AstExpr]
   [module-id : i64]
   [params : (& params ast.AstParamList)]
-  [args : (& args ast.AstExprList)]) : ResultTcSpmdInlineBind
+  [args : (& args ast.AstExprList)]
+  [body : (& ast.AstExpr)]) : ResultTcSpmdInlineBind
   (let
     [module : String (tc-spmd-inline-helper-module module-id)]
     [helper-ctx : TcContext (tc-context-with-module-id ctx module module-id)]
@@ -81091,6 +81098,7 @@
           base-spmd-env
           params
           args
+          body
           0
           Uniform))]
     (Ok helper-ctx call-state)))
@@ -81117,7 +81125,8 @@
           func
           module-id
           (& params)
-          args)
+          args
+          (& body))
           [(Err message) (Err message)]
           [(Ok
               helper-ctx
@@ -81219,7 +81228,8 @@
           func
           module-id
           (& params)
-          args)
+          args
+          (& body))
           [(Err message) (Err message)]
           [(Ok
               helper-ctx
@@ -81347,12 +81357,10 @@
 
 (define (tc-spmd-masked-if-index-var? [spmd-env : TcSpmdEnv] [name-id : i64]) : bool
   (match (tc-spmd-env-lookup-id spmd-env name-id)
-    [(Found _ (Varying) (Local) r)
-      (match r
-        [(or (ForeachIndex) (CompactIndex) (CompactSlot) (HelperIndex)
-             (HelperCompactIndex) (HelperCompactSlot))
-          true]
-        [_ false])]
+    [(or (Found _ (Varying) (Local) (ForeachIndex))
+         (Found _ (Varying) (Local) (CompactIndex))
+         (Found _ (Varying) (Local) (CompactSlot)))
+      true]
     [_ false]))
 
 (define (tc-spmd-env-has-compact-slot-at? [bindings : u64] [index : i64]) : bool
@@ -81361,7 +81369,7 @@
     (match (tc-spmd-binding-at bindings index)
       [(TcSpmdBinding _ _ _ _ role)
         (match role
-          [(or (CompactSlot) (HelperCompactSlot)) true]
+          [(CompactSlot) true]
           [_ (tc-spmd-env-has-compact-slot-at? bindings (- index 1))])])))
 
 (define (tc-spmd-env-has-compact-slot? [env : TcSpmdEnv]) : bool
@@ -81403,11 +81411,15 @@
             (ast.ast-expr-segment-bases-get expr-bases inner-box)]
           (tc-spmd-foreach-direct-index expr-bases spmd-env inner))]
       [(Var name)
-        (match (tc-spmd-env-lookup-id spmd-env name)
-          [(Found _ (Varying) (Local) (or (ForeachIndex) (CompactSlot))) Ok]
-          [(Found _ (Varying) (Local) (or (HelperIndex) (HelperCompactSlot)))
-            Ok]
-          [_ (tc-spmd-foreach-index-unsupported spmd-env)])]
+        (if (let
+          [name-id : i64 name]
+          (match (tc-spmd-env-lookup-id spmd-env name-id)
+            [(or (Found _ (Varying) (Local) (ForeachIndex))
+                 (Found _ (Varying) (Local) (CompactSlot)))
+              true]
+            [_ false]))
+          Ok
+          (tc-spmd-foreach-index-unsupported spmd-env))]
       [_ (tc-spmd-foreach-index-unsupported spmd-env)])))
 
 (define (tc-spmd-index-rank1
@@ -84487,17 +84499,11 @@
     [(Syscall args)
       (tc-spmd-uniform-args-call ctx expr-bases env spmd-env expr-ty args)]
     [_
+      (match expr
+        [(or (Borrow true _ p) (PtrAddrOf p))
+          (try (tc-spmd-readonly-ok spmd-env (tc-spmd-place-id expr-bases p)))]
+        [_ unit])
       (let
-        [spmd-env : TcSpmdEnv
-          (match expr
-            [(or (Borrow true _ p) (PtrAddrOf p))
-              (let
-                [id : i64 (tc-spmd-place-id expr-bases p)]
-                (try (tc-spmd-readonly-ok spmd-env id))
-                (if (tc-spmd-masked-if-index-var? spmd-env id)
-                  (tc-spmd-env-set-local-class-id spmd-env id Varying)
-                  spmd-env))]
-            [_ spmd-env])]
         [info : TcSpmdExprListInfo
           (try
             (tc-spmd-expr-list
@@ -85141,7 +85147,7 @@
           bound
           value-box
           child-ids))]
-    [(Replace place-box replacement-box)
+    [(or (Replace place-box _) (Borrow true _ place-box) (PtrAddrOf place-box))
       (or
         (match query
           [(Names _ sets-only?)
@@ -85154,18 +85160,7 @@
                   (tc-free-var-exact-matches? query bound root-id)]
                 [(No) false]))]
           [_ false])
-        (tc-expr-id-uses-free-var-with?
-          expr-bases
-          query
-          bound
-          place-box
-          child-ids)
-        (tc-expr-id-uses-free-var-with?
-          expr-bases
-          query
-          bound
-          replacement-box
-          child-ids))]
+        (tc-expr-children-use-free-var? expr-bases expr query bound child-ids))]
     [(Match match-box)
       (match match-box
         [(Match scrutinee-box arms)
