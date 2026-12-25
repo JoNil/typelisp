@@ -33267,7 +33267,12 @@ tailcall pos_other() : i64"))]
     (opt-verify-elem-ptr-test
       "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : u64\n%13 = mov %12 : u64\nreturn 0\n")
     ""
-    "where paths meet the word is u64"))
+    "where paths meet the word is u64")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 8 : u8\nreturn 0\n")
+    ""
+    "the pointer of an array of empty elements"))
 
 (test
   opt-verify-elem-ptr-refuses
@@ -33305,6 +33310,16 @@ tailcall pos_other() : i64"))]
       "%10 = load %0 : (ElemPtr 8)\n%11 = lend %10 : (ElemPtr 8)\nreturn 0\n")
     "block entry instruction 1: optimizer verify: misplaced ElemPtr: only a load, word 0 or a store may name it"
     "a lend")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, %2 : i64\n%12 = load %11 : i64\nreturn %12\n")
+    "block entry instruction 2: optimizer verify: misplaced ElemPtr: an array of empty elements has no bytes to access"
+    "a load of an empty element: its size was not known")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = word %1, 0 : (ElemPtr 0)\nstore_ptr %10, %2 : i64\nreturn 0\n")
+    "block entry instruction 1: optimizer verify: misplaced ElemPtr: an array of empty elements has no bytes to access"
+    "a store in an empty element")
   (test.assert-string-eq
     (opt-verify-elem-ptr-test
       "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : (ElemPtr 8)\nreturn 0\n")

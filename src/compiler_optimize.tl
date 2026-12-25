@@ -14177,10 +14177,19 @@
 ;; argument, or word 0 of a slice. The store that writes that word names it too. A
 ;; `mov` or `phi` is `u64` whatever it carries, since a pass can replace what it
 ;; reads without looking at it. So where paths meet nothing is known: raw wins.
-;; The rule `instr` breaks, or "". `length` marks the addresses of array lengths.
+;; The rule `instr` breaks, or "". `length` marks the addresses of array lengths,
+;; `empty` those in an array whose elements have no bytes.
 (define (opt-elem-ptr-misplaced
+  [bases : i64]
   [length : (& (__tl_dyn-array bool))]
+  [empty : (& (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : String
+  (match instr
+    [(or (Load _ (Var address) ty) (StorePtr (Var address) _ ty))
+      (when
+        (and (array-ref empty address) (> (opt-load-loc-type-size bases ty) 0))
+        (return "an array of empty elements has no bytes to access"))]
+    [_ unit])
   (match instr
     [(Word _ _ index (ElemPtr _))
       (if (= index 0)
@@ -14215,7 +14224,14 @@
   [bases : i64]
   [header : (&mut (__tl_dyn-array bool))]
   [length : (&mut (__tl_dyn-array bool))]
+  [empty : (&mut (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(or (Load dst _ (ElemPtr 0)) (Word dst _ _ (ElemPtr 0)))
+      (set! (array-ref empty dst) true)]
+    [(or (Gep dst (Var base) _ _) (Mov dst (Var base) _))
+      (when (array-ref empty base) (set! (array-ref empty dst) true))]
+    [_ unit])
   (match (ir.compiler-ir-instr-dst-type-borrowed instr)
     [(Some ty)
       (when
@@ -14238,6 +14254,7 @@
       (let
         [header : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         [length : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        [empty : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         (for [at (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params at)
             [(Param _ (ElemPtr _) _)
@@ -14259,10 +14276,15 @@
                         bases
                         (&mut header)
                         (&mut length)
+                        (&mut empty)
                         instr)
                       (let
                         [reason : String
-                          (opt-elem-ptr-misplaced (& length) instr)]
+                          (opt-elem-ptr-misplaced
+                            bases
+                            (& length)
+                            (& empty)
+                            instr)]
                         (when
                           (> (string.string-length reason) 0)
                           (return

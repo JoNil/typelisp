@@ -17683,6 +17683,12 @@
   [elem-ty : (& ast.AstType)]) : ast.AstType
   (ElemPtr (lower-type-size ctx elem-ty)))
 
+;; The same for elements of `size` bytes, or for -1 where the size is not known.
+(define (lower-elem-ptr-of-size [size : i64]) : ast.AstType
+  (if (< size 0)
+    (U64)
+    (ElemPtr size)))
+
 (define (lower-type-size [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
   (lower-type-layout-measure ctx ty false))
 
@@ -44191,7 +44197,7 @@
   ;; store resolves it first.
   (holder LowerDescriptorHolder)
   ;; Size of the dynamic buffer's elements; a field projection changes `ty`, not
-  ;; this. 0 without a buffer, and after branches that disagree.
+  ;; this. -1 without a buffer, and after branches that disagree.
   (elem-size i64))
 
 (defenum LowerDescriptorHolder
@@ -44216,7 +44222,7 @@
       false
       (LowerPendingBounds.None)
       (LowerDescriptorHolder.None)
-      0)))
+      -1)))
 
 (define (lower-store-place-fixed-direct
   [state : LowerState]
@@ -44234,7 +44240,7 @@
       false
       (LowerPendingBounds.None)
       (LowerDescriptorHolder.None)
-      0)))
+      -1)))
 
 (define (lower-store-place-fixed
   [state : LowerState]
@@ -44363,7 +44369,7 @@
           (match (lower-emit-load
             buffer-addressed
             buffer-ptr
-            (& (ast.AstType.ElemPtr place.elem-size)))
+            (& (lower-elem-ptr-of-size place.elem-size)))
             [(LowerExpr.Expr resolved buffer _)
               (match (if place.element?
                 (lower-emit-elem-addr-gep
@@ -44679,7 +44685,7 @@
         true
         (LowerPendingBounds.None)
         (LowerDescriptorHolder.None)
-        0)]
+        -1)]
     (if (and
       (not place.element?)
       (not place.dynamic?)
@@ -45132,7 +45138,7 @@
                           false
                           (LowerPendingBounds.None)
                           (LowerDescriptorHolder.None)
-                          0)
+                          -1)
                         idx
                         idx-ty
                         length
@@ -45206,9 +45212,14 @@
                       false
                       (LowerPendingBounds.None)
                       (LowerDescriptorHolder.None)
-                      (if (= left.elem-size right.elem-size)
-                        left.elem-size
-                        0)))])])])]))
+                      ;; A side without a buffer is not read through one.
+                      (cond
+                        [(not right.dynamic?) left.elem-size]
+                        [(or
+                            (not left.dynamic?)
+                            (= left.elem-size right.elem-size))
+                          right.elem-size]
+                        [else -1])))])])])]))
 
 (define (lower-capture-store-if-branches
   [scope : LowerExprScope]
@@ -45473,7 +45484,7 @@
                             false
                             (LowerPendingBounds.None)
                             (LowerDescriptorHolder.None)
-                            0)))])])])])]))
+                            -1)))])])])])]))
 
 ;; Value-producing receivers (literal/call/escape/try) own the storage returned
 ;; by their evaluation. Unlike a projection of a live descriptor, that home
@@ -46581,7 +46592,7 @@
                 false
                 (LowerPendingBounds.None)
                 (LowerDescriptorHolder.None)
-                0)
+                -1)
               origin)])]
       [_
         (ResultLowerStorePlace.Err
@@ -54881,7 +54892,7 @@
             (lower-spmd-array-view-base-name
               ctx
               (lower-context-expr-get ctx arr-box))]
-          [elem-size : i64 0]
+          [elem-size : i64 -1]
           [lanes : i64
             (match (lower-contiguous-sequence-var
               ctx
@@ -56746,7 +56757,7 @@
         (lower-array-var-set-empty)
         array-var
         0
-        (lower-vector-map-scalar-lane-bytes elem-ty))]
+        (lower-vector-map-elem-size elem-ty))]
     ;; The gang reads the i64 indexes, not the source.
     [(Gather _ index-var)
       (lower-array-var-set-add (lower-array-var-set-empty) index-var 0 8)]
@@ -56809,7 +56820,7 @@
               arrays
               dst-array
               0
-              (lower-vector-map-scalar-lane-bytes elem-ty)))
+              (lower-vector-map-elem-size elem-ty)))
           unit]))
     arrays))
 
@@ -57217,7 +57228,7 @@
   ;; Dynamic-array fat header slot 0 is the element data pointer. Emit it as a
   ;; normal load keyed by the array header value so redundant-load CSE can see
   ;; repeated SIMD accesses to the same base.
-  (lower-emit-load state arr-value (& (ElemPtr elem-size))))
+  (lower-emit-load state arr-value (& (lower-elem-ptr-of-size elem-size))))
 
 (define (lower-sequence-len-value [state : LowerState] [sequence-var : i64]) : LowerExpr
   (if (lower-sequence-var-slice? sequence-var)
@@ -57233,14 +57244,14 @@
   [sequence-var : i64]
   [elem-size : i64]) : LowerExpr
   (match (lower-masked-preheader-array-data-get state sequence-var)
-    [(Some data-ptr) (Expr state data-ptr (ElemPtr elem-size))]
+    [(Some data-ptr) (Expr state data-ptr (lower-elem-ptr-of-size elem-size))]
     [(No)
       (if (lower-sequence-var-slice? sequence-var)
         (lower-emit-word
           state
           (& (lower-sequence-ir-value sequence-var))
           0
-          (& (ElemPtr elem-size)))
+          (& (lower-elem-ptr-of-size elem-size)))
         (lower-array-data-pointer-value
           state
           (lower-sequence-ir-value sequence-var)
@@ -57309,7 +57320,7 @@
   (match (lower-sequence-data-pointer-value
     state
     sequence-var
-    (lower-vector-map-scalar-lane-bytes elem-ty))
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (match active-mask
         [(No)
@@ -57429,7 +57440,7 @@
   (match (lower-sequence-data-pointer-value
     state
     sequence-var
-    (lower-vector-map-scalar-lane-bytes elem-ty))
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (lower-emit-vector-store-data
         data-state
@@ -58469,10 +58480,10 @@
                 (lower-array-var-set-empty)
                 input-var
                 0
-                (lower-vector-map-scalar-lane-bytes (& elem-ty)))
+                (lower-vector-map-elem-size (& elem-ty)))
               output-var
               0
-              (lower-vector-map-scalar-lane-bytes (& elem-ty)))]
+              (lower-vector-map-elem-size (& elem-ty)))]
           [vector-limit : ir.CompilerIrValue Unit]
           [vector-start-ok : ir.CompilerIrValue Unit]
           [next-index : ir.CompilerIrValue Unit]
@@ -58536,14 +58547,14 @@
               (lower-sequence-data-pointer-value
                 s
                 input-var
-                (lower-vector-map-scalar-lane-bytes (& elem-ty))))
+                (lower-vector-map-elem-size (& elem-ty))))
             (lower-spmd-bind-value!
               s
               output-data
               (lower-sequence-data-pointer-value
                 s
                 output-var
-                (lower-vector-map-scalar-lane-bytes (& elem-ty))))
+                (lower-vector-map-elem-size (& elem-ty))))
             (lower-spmd-bind-value!
               s
               next-index
@@ -59090,7 +59101,7 @@
             (lower-array-var-set-empty)
             array-var
             0
-            (lower-vector-map-scalar-lane-bytes (& elem-ty)))]
+            (lower-vector-map-elem-size (& elem-ty)))]
         [(Value value-plan)
           (lower-vector-map-value-array-vars value-plan (& elem-ty))])]
     [vector-limit : ir.CompilerIrValue Unit]
@@ -59121,7 +59132,7 @@
           (lower-sequence-data-pointer-value
             s
             array-var
-            (lower-vector-map-scalar-lane-bytes (& elem-ty))))]
+            (lower-vector-map-elem-size (& elem-ty))))]
       [(Value value-plan)
         (match (lower-vector-map-preheader-cache-plan
           s
@@ -59416,7 +59427,7 @@
   (match (lower-sequence-data-pointer-value
     state
     sequence-var
-    (lower-vector-map-scalar-lane-bytes elem-ty))
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (lower-emit-predicated-store-data
         data-state
@@ -59609,6 +59620,17 @@
 ;; literals and already-bound scalar vars for `Uniform`; safe SPMD rejects
 ;; mutation of bindings declared outside the body, so these materializations
 ;; dominate both the full vector loop and its masked AVX-512 tail.
+;; The size of an element in memory, or -1 for a type that no gang reads.
+(define (lower-vector-map-elem-size [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(or (Bool) (Char)) 1]
+    [_
+      (let
+        [bytes : i64 (lower-vector-map-scalar-lane-bytes ty)]
+        (if (= bytes 0)
+          -1
+          bytes))]))
+
 (define (lower-vector-map-scalar-lane-bytes [ty : (& ast.AstType)]) : i64
   (match ty
     [(or (I8) (U8)) 1]
@@ -60048,7 +60070,7 @@
   (match (lower-sequence-data-pointer-value
     state
     array-var
-    (lower-vector-map-scalar-lane-bytes elem-ty))
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (lower-emit-vector-array-data-for-mode
         data-state
@@ -60161,7 +60183,7 @@
           (lower-sequence-data-pointer-value
             s
             source-var
-            (lower-vector-map-scalar-lane-bytes elem-ty)))
+            (lower-vector-map-elem-size elem-ty)))
         (when
           lane-offset?
           (let
@@ -60761,7 +60783,7 @@
                         (lower-sequence-data-pointer-value
                           s
                           source-var
-                          (lower-vector-map-scalar-lane-bytes elem-ty)))
+                          (lower-vector-map-elem-size elem-ty)))
                       (match (lower-state-alloc-var s)
                         [(Alloc alloc-s var)
                           (set!
@@ -61334,7 +61356,7 @@
                 (lower-sequence-data-pointer-value
                   s
                   dst-array
-                  (lower-vector-map-scalar-lane-bytes elem-ty)))
+                  (lower-vector-map-elem-size elem-ty)))
               (lower-spmd-bind-value!
                 s
                 ptr
