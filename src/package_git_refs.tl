@@ -319,6 +319,7 @@
   (Poll)
   (TightPoll)
   (Progress)
+  (WriterAdvanced)
   (Wire i64))
 
 (unsafe
@@ -336,7 +337,7 @@
             (set! (deref budget).control (HttpExchangeTimeout))]
           [(match at
               [(or (Poll) (TightPoll)) false]
-              [(Progress) true]
+              [(or (Progress) (WriterAdvanced)) true]
               [(Wire bytes)
                 (let
                   [previous (deref budget).wire]
@@ -581,10 +582,6 @@
       (match (url.parse-http-url (& target) (url.default-url-limits))
         [(HttpUrlErr _) (return (Err (InvalidUrl)))]
         [(HttpUrlOk repository) repository])]
-    [clock : (Array i64 2) (array 0 0)]
-    [p
-      (unsafe
-        (ptr->int (__tl_array-data clock)))]
     (checkout-pin!
       snapshot
       repository
@@ -594,18 +591,7 @@
       ;; The prebuilt interface then checks only checkout polls in the
       ;; writer's scratch scopes, without pulling in unrelated clocks.
       (lambda ([at : materialize.Poll]) : (Tuple bool i64)
-        (tuple
-          (poll at)
-          (unsafe
-            (let
-              [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
-              [n (ptr-read cell)]
-              (when
-                (or (= at (Advanced)) (= (bit-and n 15) 0))
-                (set! n 0)
-                (ptr-write! (ptr-offset cell 1) (sockets.now-ms 0)))
-              (ptr-write! cell (+ n 1))
-              (ptr-read (ptr-offset cell 1))))))
+        (tuple (poll at) (sockets.now-ms 0)))
       ;; Linux keeps only its descriptor table and Windows uses the Winsock
       ;; table. Both dispatch synchronously and neither saves NetRequest.
       (lambda () : CheckoutSockets
@@ -643,15 +629,32 @@
     [cell
       (unsafe
         (ptr-addr-of budget))]
+    [polls : (Array i64 2) (array 0 0)]
+    [p
+      (unsafe
+        (ptr->int (__tl_array-data polls)))]
     [check
       (lambda ([at : Checkpoint]) : CheckoutBudget
-        (let
-          [sample
-            (poll
-              (match at
-                [(TightPoll) materialize.Polled]
-                [_ materialize.Advanced]))]
-          (unsafe
+        (unsafe
+          (let
+            [slot : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+            [n (ptr-read slot)]
+            [sample : (Tuple bool i64)
+              (if (match at
+                [(TightPoll) (!= (bit-and n 63) 0)]
+                [_ false])
+                (begin
+                  (ptr-write! slot (+ n 1))
+                  (tuple false (ptr-read (ptr-offset slot 1))))
+                (let
+                  [got
+                    (poll
+                      (match at
+                        [(WriterAdvanced) materialize.Advanced]
+                        [_ materialize.Polled]))]
+                  (ptr-write! slot 1)
+                  (ptr-write! (ptr-offset slot 1) (tuple-ref got 1))
+                  got))]
             (checkout-control!
               cell
               (tuple-ref sample 1)
@@ -683,7 +686,7 @@
         (!=
           (check
             (if (= at (Advanced))
-              (Progress)
+              (WriterAdvanced)
               (TightPoll))).control
           (HttpExchangeContinue)))
       emit)
