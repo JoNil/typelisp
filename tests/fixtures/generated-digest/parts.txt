@@ -100,3 +100,6 @@ kind-operator-not|(define (f [a : bool]) : bool (= a false))|(define (f [a : boo
 kind-borrow|(define (g [r : (& i64)]) : unit unit) (define (f) : unit (let [x : i64 1] (g (& x))))|(define (g [r : (&mut i64)]) : unit unit) (define (f) : unit (let [x : i64 1] (g (&mut x))))
 kind-negative|(define (f) : u64 18446744073709551615)|(define (f) : u64 1)
 kind-names|(define (f [a : i64] [b : i64]) : i64 a)|(define (f [b : i64] [a : i64]) : i64 a)
+tuple-write|(define (f) : i64 (let [t : (Tuple i64 i64) (tuple 1 1)] (set! (tuple-ref t 0) 5) (tuple-ref t 0)))|(define (f) : i64 (let [t : (Tuple i64 i64) (tuple 1 1)] (set! (tuple-ref t 1) 5) (tuple-ref t 0)))
+tuple-update|(define (f) : i64 (let [t : (Tuple i64 i64) (tuple 1 1)] (+= (tuple-ref t 0) 5) (tuple-ref t 0)))|(define (f) : i64 (let [t : (Tuple i64 i64) (tuple 1 1)] (+= (tuple-ref t 1) 5) (tuple-ref t 0)))
+tuple-write-through|(define (f [t : (&mut (Tuple i64 i64))]) : unit (set! (tuple-ref (deref t) 0) 5))|(define (f [t : (&mut (Tuple i64 i64))]) : unit (set! (tuple-ref (deref t) 1) 5))
