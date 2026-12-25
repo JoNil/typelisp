@@ -12894,8 +12894,12 @@
             (return false))
           (when
             (= kind 2)
-            (extend! b r1 r1 (shr tr.aux 8))
-            (extend! b r2 r2 (shr tr.aux 8)))
+            (let
+              [dt : i64 (shr tr.aux 8)]
+              [r3 : i64 (abi.compiler-abi-gp-arg-register-id fa (Platform) 3)]
+              (extend! b r1 r1 dt)
+              (extend! b r2 r2 dt)
+              (mov! b mo.mir-op-mov-ri 8 r3 0 0 (pick (= (ty-s dt) 0) 1 0))))
           (when rerun? (emit-earlier-checks! b ctx tramps tr earlier r1 r2)))
         (emit-abort-call-entry! b ctx pi site kind (& call-override))
         true)]))

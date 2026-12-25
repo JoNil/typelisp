@@ -1,0 +1,6 @@
+# #12894: div-abort-at renders unsigned operands as unsigned decimal and preserves signed formatting.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra
+u64_div_zero_abort_unsigned|all|0,2|tests/integration/u64_div_abort_unsigned.tl|135|-|0|stdlib/io.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:5:6: integer division or remainder error: dividend=18446744073709551615 divisor=0\n
+u64_rem_zero_abort_unsigned|all|0,2|tests/integration/u64_div_abort_unsigned.tl|135|-|1|stdlib/io.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:8:6: integer division or remainder error: dividend=18446744073709551615 divisor=0\n
+i64_div_zero_abort_signed|all|0,2|tests/integration/u64_div_abort_unsigned.tl|135|-|2|stdlib/io.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:11:6: integer division or remainder error: dividend=-1 divisor=0\n
+i64_min_div_neg1_abort_signed|all|0,2|tests/integration/u64_div_abort_unsigned.tl|135|-|3|stdlib/io.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:11:6: integer division or remainder error: dividend=-9223372036854775808 divisor=-1\n

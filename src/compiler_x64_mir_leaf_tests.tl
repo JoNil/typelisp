@@ -2273,7 +2273,7 @@
     (:export-symbol \"tl_oob_abort_at\") : never
     (stub-exit (+ 100 (+ (* i 2) n)))))
 (unsafe
-  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64])
+  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64] [u? : bool])
     (:export-symbol \"tl_div_abort_at\") : never
     (stub-exit (bit-and (+ 50 (+ a d)) 127))))
 (defstruct Rec (a i64) (b i64) (c i64) (d u8) (e u16))
@@ -2489,7 +2489,7 @@
   (cfg windows unit (unsafe (syscall 231 code)))
   (stub-exit code))
 (unsafe
-  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64])
+  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64] [u? : bool])
     (:export-symbol \"tl_div_abort_at\") : never
     (stub-exit 77)))
 (define (side [x : i64]) (:cold) : i64 (* x 3))
@@ -2757,7 +2757,7 @@
   (cfg windows unit (unsafe (syscall 231 code)))
   (stub-exit code))
 (unsafe
-  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64])
+  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64] [u? : bool])
     (:export-symbol \"tl_div_abort_at\") : never
     (stub-exit 77)))
 (define (hb [u : u64] [mode : i64]) (:cold) : u64
