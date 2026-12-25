@@ -3705,12 +3705,8 @@
                               instrs
                               i)]
                           (when
-                            (match instr
-                              [(or (Load _ _ (ElemPtr _))
-                                   (Word _ _ _ (ElemPtr _))
-                                   (StorePtr _ _ (ElemPtr _)))
-                                true]
-                              [_ false])
+                            (compiler_ir_types.compiler-ir-instr-elem-ptr?
+                              instr)
                             (compiler_ir_types.compiler-ir-id-list-push
                               elem-ptrs
                               f)

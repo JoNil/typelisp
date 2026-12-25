@@ -132738,29 +132738,30 @@
           ;; A copy of a whole struct writes a data pointer as `u64`, and an
           ;; `ElemPtr` load may take that word. A `u64` load must not take an
           ;; `ElemPtr` word: a raw pointer would pass for a safe one.
-          [known : ir.CompilerIrMaybeValue
-            (match earlier
-              [(Some value) (Some value)]
-              [(No)
-                (if (and
-                  eligible?
-                  (match ty
-                    [(ElemPtr _) true]
-                    [_ false]))
-                  (opt-load-table-lookup
-                    load.type-segment-bases
-                    (& state.table)
-                    (&
-                      (opt-load-key-for-address
-                        load.cells
-                        canon
-                        (& run.work)
-                        (& state.kinds)
-                        (& state.bases)
-                        src
-                        plain)))
-                  (No))])]
-          (match known
+          (when
+            (and
+              eligible?
+              (match ty
+                [(ElemPtr _) true]
+                [_ false])
+              (match earlier
+                [(No) true]
+                [_ false]))
+            (set!
+              earlier
+              (opt-load-table-lookup
+                load.type-segment-bases
+                (& state.table)
+                (&
+                  (opt-load-key-for-address
+                    load.cells
+                    canon
+                    (& run.work)
+                    (& state.kinds)
+                    (& state.bases)
+                    src
+                    plain)))))
+          (match earlier
             [(Some value)
               (set! hit-dst dst)
               (set! hit-value (Some value))

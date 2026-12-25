@@ -2529,42 +2529,28 @@
 (define (compiler-backend-erase-elem-ptrs!
   [functions : (&mut compiler_ir_types.CompilerIrFunctionSeq)]
   [sites : (& compiler_ir_types.CompilerIrIdList)]) : unit
-  (let
-    [at : i64 0]
-    (while (< at sites.len)
-      (let
-        [f : i64 (array-ref sites.slots at)]
-        (match (compiler_ir_types.compiler-ir-function-seq-take! functions f)
-          [(Function name params ret vars blocks function-abi cold?)
-            (let
-              [seq (compiler_ir_types.compiler-ir-block-list-seq blocks)]
-              (while (and (< at sites.len) (= (array-ref sites.slots at) f))
-                (let
-                  [b : i64 (array-ref sites.slots (+ at 1))]
-                  (match (compiler_ir_types.compiler-ir-block-seq-take!
-                    (&mut seq)
-                    b)
-                    [(Block label instrs)
-                      (while (and
-                        (< at sites.len)
-                        (= (array-ref sites.slots at) f)
-                        (= (array-ref sites.slots (+ at 1)) b))
-                        (let
-                          [i : i64 (array-ref sites.slots (+ at 2))]
-                          [named : compiler_ir_types.CompilerIrInstr
-                            (compiler_ir_types.compiler-ir-instr-seq-take!
-                              (&mut instrs)
-                              i)]
-                          (compiler_ir_types.compiler-ir-instr-seq-set!
-                            (&mut instrs)
-                            i
-                            (compiler_ir_types.compiler-ir-instr-erase-elem-ptr
-                              named)))
-                        (+= at 3))
-                      (set! (array-ref seq.slots b) (Block label instrs))])))
-              (set!
-                (array-ref functions.slots f)
-                (Function name params ret vars (Array seq) function-abi cold?)))])))))
+  (for [at (iterator.range 0 (/ sites.len 3))]
+    (let
+      [f : i64 (array-ref sites.slots (* at 3))]
+      [b : i64 (array-ref sites.slots (+ (* at 3) 1))]
+      [i : i64 (array-ref sites.slots (+ (* at 3) 2))]
+      (match (compiler_ir_types.compiler-ir-function-seq-take! functions f)
+        [(Function name params ret vars (Array seq) function-abi cold?)
+          (match (compiler_ir_types.compiler-ir-block-seq-take! (&mut seq) b)
+            [(Block label instrs)
+              (let
+                [named : compiler_ir_types.CompilerIrInstr
+                  (compiler_ir_types.compiler-ir-instr-seq-take!
+                    (&mut instrs)
+                    i)]
+                (compiler_ir_types.compiler-ir-instr-seq-set!
+                  (&mut instrs)
+                  i
+                  (compiler_ir_types.compiler-ir-instr-erase-elem-ptr named)))
+              (set! (array-ref seq.slots b) (Block label instrs))])
+          (set!
+            (array-ref functions.slots f)
+            (Function name params ret vars (Array seq) function-abi cold?))]))))
 
 ;; Single fused pre-emission whole-program IR sweep. Collects runtime-index
 ;; (defines + calls), program collections (literals, symbol refs, SIMD/float
