@@ -37151,8 +37151,11 @@
 (define (tc-type-env-scoped-stack-reserve-slots!
   [stack : (&mut stack TcTypeEnvScopedStack)]
   [min-capacity : i64]) : unit
-  (while (< (array-length stack.slots) min-capacity)
-    (__tl_array-push! stack.slots (TcTypeEnvScopedSlot 0 (Unit) 0 0 0 0)))
+  (ci.intern-dyn-array-grow!
+    stack.slots
+    TcTypeEnvScopedSlot
+    (array-length stack.slots)
+    min-capacity)
   unit)
 
 (define (tc-type-env-scoped-stack-push-slot!
@@ -158118,9 +158121,12 @@
         [e (TcNormTileEntry 0 (- qkind 1) 0 0 0 0 rid qret store)]
         (unsafe
           (arena.tl_arena_set tile.enc)
-          (if (< tile.len (array-length tile.entries))
-            (set! (array-ref tile.entries tile.len) e)
-            (__tl_array-push! tile.entries e))
+          (ci.intern-dyn-array-grow!
+            tile.entries
+            TcNormTileEntry
+            tile.len
+            (+ tile.len 1))
+          (set! (array-ref tile.entries tile.len) e)
           (+= tile.len 1)
           (set! tile.result qkind)
           (arena.tl_arena_set ca))))
