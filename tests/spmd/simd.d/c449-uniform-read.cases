@@ -60,6 +60,25 @@ file numbers.tl
     (set! (array-ref xs 5) -1.0) (run (&mut o) (& xs) 13) (if (and (= (array-ref o 5) -3.0) (= (array-ref o 12) 3.0)) 42 1)))
 end-file
 
+# A `sqrt` of a number and a bit cast read no storage either, but a helper that calls one may.
+file root.tl
+(import stdlib.math)
+(define g : (Array f64 32) (make-array f64 32))
+(define (root-of [k : i64]) (:cold) : f64 (math.f64-sqrt (array-ref g k)))
+(define (scale [o : (&mut (__tl_dyn-array f64))] [x : (& (__tl_dyn-array f64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (* (array-ref x i) (math.f64-sqrt 2.0)))))
+(define (cast-bits [o : (&mut (__tl_dyn-array f64))] [x : (& (__tl_dyn-array f64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref o i) (* (array-ref x i) (math.f64-from-bits 0x4000000000000000)))))
+(define (store-roots [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v (root-of 4)] (if (> i 0) (set! (array-ref g i) (+ v 1.0)) (set! (array-ref g i) 0.0)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array f64) (__tl_make-array f64 16)] [x : (__tl_dyn-array f64) (__tl_make-array f64 16)]
+    (set! (array-ref x 5) 3.0) (scale (&mut o) (& x) 13) (when (!= (array-ref o 5) (* 3.0 (math.f64-sqrt 2.0))) (return 1))
+    (cast-bits (&mut o) (& x) 13) (when (!= (array-ref o 5) 6.0) (return 2))
+    (set! (array-ref g 4) 9.0) (store-roots 16)
+    (if (and (= (array-ref g 4) 4.0) (= (array-ref g 5) 3.0)) 42 3)))
+end-file
+
 case c449-read-{{each}}
 each direct deep global no-argument nested sum varying
 source {{work}}/read.tl
@@ -101,3 +120,21 @@ exit 1
 in stderr
 contains error[E0711]
 contains which has an effect or may read what the loop stores
+
+case c449-read-root
+source {{work}}/root.tl
+do link-run
+exit 42
+
+case c449-read-root-gangs
+source {{work}}/root.tl
+mode avx2
+opt 2
+do compile
+in fn _tl_root_scale
+contains vsqrtpd %ymm
+contains vmulpd %ymm
+in fn _tl_root_cast_bits
+contains vmulpd %ymm
+in fn _tl_root_store_roots
+not-contains %ymm

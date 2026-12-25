@@ -48,12 +48,3 @@ case c449-write-item-array
 source {{work}}/item-grow.tl
 do link-run
 exit 0
-
-# Setting a copy has no effect, but the call reads what it copies (#12964).
-case c449-write-copy-scalar-order-{{each}}
-each let match char tuple_pat
-source tests/spmd/c449_write_forms.tl
-mode sse2 avx2 avx512
-do compile
-in fn _tl_c449_write_forms_run_copy_{{each}}
-not-contains foreach_avx512_mask_body

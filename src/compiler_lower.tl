@@ -55190,11 +55190,14 @@
           (& (lower-id-set-empty))
           (& (lower-context-expr-get ctx func)))
         (Err ""))]
+    ;; An intrinsic, or a bit cast of `stdlib.math`.
     [intrinsic? : bool
       (match (& name)
         [(Ok text _)
-          (cbi.compiler-builtin-private-intrinsic-id?
-            (ci.intern (string.copy text)))]
+          (or
+            (cbi.compiler-builtin-private-intrinsic-id?
+              (ci.intern (string.copy text)))
+            (lower-float-bitcast-public-target? ctx text))]
         [(Err _) false])]
     ;; An intrinsic, or an import whose metadata proves that it only computes.
     [safe? : bool
@@ -55268,7 +55271,16 @@
                 (lower-spmd-helper-body-id ctx handle)
                 log))))
         (compiler-lower-function-state-inline-helper-stack-set! fn-state stack)]
-      [(Ok (Scalar)) unit]
+      ;; Any other one may read a global array.
+      [(Ok (Scalar))
+        (when
+          (or
+            intrinsic?
+            (lower-spmd-float-sqrt-callee?
+              ctx
+              (lower-spmd-scope-type-env s)
+              (& (lower-context-expr-get ctx func))))
+          (set! marks 18))]
       [(Ok (Imported _ _ _ _ _))
         (if (and (< call 0) (>= reads lower-spmd-any))
           (set! log.imported true)
@@ -65077,7 +65089,10 @@
             (& helper-m.index)
             body-id).effect
           0)
-          (lower-avx512-masked-unsupported ctx body-id "a call with an effect")
+          (lower-avx512-masked-unsupported
+            ctx
+            body-id
+            "a call that has an effect or may read what a loop stores")
           (lower-avx512-masked-expr-expected
             (& helper-m)
             state

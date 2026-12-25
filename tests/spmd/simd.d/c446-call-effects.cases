@@ -236,4 +236,4 @@ do none
 run build --manifest-path "{{dir}}/provider/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
 exit 1
 in stderr
-contains does not support a call with an effect
+contains does not support a call that has an effect or may read what a loop stores

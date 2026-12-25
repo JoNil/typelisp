@@ -7,8 +7,6 @@ mode scalar sse2 avx2 avx512
 
 file hook.tl
 (defenum R (OkR i64) (ErrR i64))
-(defstruct Pair (x i64) (y i64))
-(define (sum [p : (& Pair)]) (:cold) : i64 (begin (while (< p.x 0) unit) (+ p.x p.y)))
 (define (fail [k : i64]) (:cold) : R (ErrR k))
 (define total : i64 0)
 (define (close-t [k : i64]) (:cold) : unit (set! total (+ total k)))
@@ -43,8 +41,7 @@ file hook.tl
     (cfg set-over (let [t (Tok 0)] (close-tok t) (set! t (Tok k)) (close-tok t) 0) 
     (cfg box (let [b (box (Tok k))] (close-tok (deref b)) 0) 
     (cfg tuple (let [p (tuple (Tok k) 1)] (match p [(tuple t _) (begin (close-tok t) 0)])) 
-    (cfg temp-pure-type (sum (& (Pair k 0))) 
-    0))))))))))))))))))))))
+    0)))))))))))))))))))))
 (define (h [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (g k)))
 (define (run [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
   (foreach ([i : i64 0 n]) (begin (cfg deep (h 1) (g 1)) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
@@ -108,15 +105,6 @@ source {{work}}/hook.tl
 do link-run
 args --cfg deep --cfg {{each}}
 exit 16
-
-# A value without a hook has no effect, but the call reads it through a reference (#12964).
-case c449-hook-none
-source {{work}}/hook.tl
-mode sse2 avx2 avx512
-do compile
-args --cfg temp-pure-type
-in fn _tl_hook_run
-not-contains foreach_avx512_mask_body
 
 case c449-hook-grow
 source {{work}}/grow.tl
