@@ -250,11 +250,23 @@
   (test
     crypto-sha1-git-padding-boundaries
     (let
+      [a0 : byte_buf.ByteBuf (test-repeated-bytes 0 (cast 'a' : u8))]
+      [a1 : byte_buf.ByteBuf (test-repeated-bytes 1 (cast 'a' : u8))]
       [a55 : byte_buf.ByteBuf (test-repeated-bytes 55 (cast 'a' : u8))]
       [a56 : byte_buf.ByteBuf (test-repeated-bytes 56 (cast 'a' : u8))]
       [a63 : byte_buf.ByteBuf (test-repeated-bytes 63 (cast 'a' : u8))]
       [a64 : byte_buf.ByteBuf (test-repeated-bytes 64 (cast 'a' : u8))]
       [a65 : byte_buf.ByteBuf (test-repeated-bytes 65 (cast 'a' : u8))]
+      [a128 : byte_buf.ByteBuf (test-repeated-bytes 128 (cast 'a' : u8))]
+      [a129 : byte_buf.ByteBuf (test-repeated-bytes 129 (cast 'a' : u8))]
+      (test-assert-vector
+        (byte_buf.as-bytes (& a0))
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        "Git SHA-1 0-byte boundary")
+      (test-assert-vector
+        (byte_buf.as-bytes (& a1))
+        "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8"
+        "Git SHA-1 1-byte boundary")
       (test-assert-vector
         (byte_buf.as-bytes (& a55))
         "c1c8bbdc22796e28c0e15163d20899b65621d65a"
@@ -275,11 +287,47 @@
         (byte_buf.as-bytes (& a65))
         "11655326c708d70319be2610e8a57d9a5b959d3b"
         "Git SHA-1 65-byte boundary")
+      (test-streaming-splits (byte_buf.as-bytes (& a0)))
+      (test-streaming-splits (byte_buf.as-bytes (& a1)))
       (test-streaming-splits (byte_buf.as-bytes (& a55)))
       (test-streaming-splits (byte_buf.as-bytes (& a56)))
       (test-streaming-splits (byte_buf.as-bytes (& a63)))
       (test-streaming-splits (byte_buf.as-bytes (& a64)))
-      (test-streaming-splits (byte_buf.as-bytes (& a65))))))
+      (test-streaming-splits (byte_buf.as-bytes (& a65)))
+      (test-streaming-splits (byte_buf.as-bytes (& a128)))
+      (test-streaming-splits (byte_buf.as-bytes (& a129)))
+      ; Exercise multi-block unaligned bulk paths across 1089 bytes.
+      (let
+        [bulk : byte_buf.ByteBuf
+          (byte_buf.from-array (__tl_make-array u8 1089))]
+        [index : i64 0]
+        (while (< index 1089)
+          (set!
+            bulk
+            (byte_buf.set! bulk index (cast (% (+ (* index 37) 13) 256) : u8)))
+          (set! index (+ index 1)))
+        (let
+          [view : (& bulk bytes) (byte_buf.as-bytes (& bulk))]
+          [expected : sha.GitSha1Digest (test-digest view)]
+          [prefix : i64 0]
+          (while (< prefix 67)
+            (let
+              [state : sha.GitSha1State (sha.new)]
+              (test-require-update
+                (sha.update!
+                  (&mut state)
+                  (byte_buf.bytes-slice-view view 0 prefix)))
+              (test-require-update
+                (sha.update!
+                  (&mut state)
+                  (byte_buf.bytes-slice-view view prefix (- 1089 prefix))))
+              (let
+                [actual : sha.GitSha1Digest
+                  (test-require-finalize (sha.finalize! (&mut state)))]
+                (test.assert-true
+                  (sha.digest-eq? (& actual) (& expected))
+                  "Git SHA-1 unaligned multi-block split")))
+            (set! prefix (+ prefix 1))))))))
 
 (cfg
   test
