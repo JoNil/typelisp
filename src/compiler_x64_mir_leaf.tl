@@ -2678,6 +2678,37 @@
         fb-precheck-sym-runtime
         fb-ok)]))
 
+;; A jump to a C function: it needs no shadow space, leaves nothing in %rax to
+;; extend, and takes no aggregate.
+(define (c-tail-ok?
+  [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [ptypes : (& ast.AstTypeList)]
+  [ac : i64]) : bool
+  (and
+    (= (abi.compiler-abi-outgoing-shadow-space fa (Platform)) 0)
+    (match (bf.compiler-backend-index-signature pi name)
+      [(Some _ (Bool)) false]
+      [(Some _ _) true]
+      [(No) false])
+    (all? [i (it.range 0 ac)]
+      (and
+        (= (private-mem-arg-size bases true true ptypes i) 0)
+        (or
+          (>= i ptypes.len)
+          (not
+            (grp?
+              (ty-of
+                bases
+                pi
+                (&
+                  (ast.ast-type-segment-bases-get
+                    bases
+                    (array-ref ptypes.slots i)))
+                false))))))))
+
 (define (direct-tail-ok?
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
@@ -2698,8 +2729,12 @@
       (bc.compiler-backend-call-param-types-index name pi)]
     (and
       (not frame?)
-      (abi.compiler-abi-internal? conv)
-      (bo.compiler-backend-index-function-defines? pi name)
+      ;; A C export of this program has C facts too, but its body is ours.
+      (or
+        (and
+          (abi.compiler-abi-internal? conv)
+          (bo.compiler-backend-index-function-defines? pi name))
+        (and c-abi? (c-tail-ok? bases fa pi name (& ptypes) ac)))
       (<= tstack in-stack-args)
       (not (and has-mem-param? (> tstack 0)))
       (not (private-memory-args? bases fa conv c-abi? (& ptypes) ac)))))
@@ -12045,6 +12080,7 @@
             (emit-call-args! b ctx fa pi name args ty in-base true)
             (return false))
           (emit-epilogue! b ctx)
+          (emit-varargs-pre! b ctx fa pi name args)
           (br! b mo.mir-op-jmp-sym 0 sid)
           (return true)))
       (let
@@ -18043,6 +18079,88 @@
                 [else (set! (array-ref regs v) reg-spill)])))
           used)))))
 
+;; A function that is only a jump to another, or a call and a return where C
+;; allows no jump, keeps its parameters where the caller put them: the argument
+;; moves are then its only moves.
+;; Returns the new mask of used registers, or `used` when nothing changes.
+(define (keep-incoming-params!
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [params : (& ir.CompilerIrParamSeq)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [scan : (& ScanInfo)]
+  [used : i64]
+  [regs : (&mut (__tl_dyn-array i64))]
+  [regs1 : (&mut (__tl_dyn-array i64))]
+  [used-xmm : (&mut i64)]) : i64
+  (when (!= seq.len 1) (return used))
+  (let
+    [ins (blk-instrs seq 0)]
+    (when (!= ins.len 1) (return used))
+    (match (& (array-ref ins.slots 0))
+      [(TailCall name _ _)
+        (when
+          (and
+            scan.has-calls?
+            (not
+              (bo.compiler-backend-extern-call-info-c-abi?
+                (bo.compiler-backend-index-extern-call-info pi name))))
+          (return used))]
+      [_ (return used)]))
+  (for [p (it.range 0 params.len)]
+    (match (& (array-ref params.slots p))
+      [(Param _ _ pid)
+        (let
+          [c0 : i64 (array-ref scan.ppos (* p 2))]
+          [c1 : i64 (array-ref scan.ppos (+ (* p 2) 1))]
+          ;; An aggregate in memory, a vector and a group half in a register
+          ;; and half on the stack have homes of their own.
+          (when
+            (or
+              (pos-is-mem? c0)
+              (pos-is-cell? c0)
+              (and
+                (grp? (array-ref scan.var-tys pid))
+                (!= (pos-is-stk? c0) (pos-is-stk? c1))))
+            (return used)))]))
+  (let
+    [gp : i64 0]
+    (set! (deref used-xmm) 0)
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid)
+          (let
+            [c0 : i64 (array-ref scan.ppos (* p 2))]
+            [c1 : i64 (array-ref scan.ppos (+ (* p 2) 1))]
+            [g? : bool (grp? (array-ref scan.var-tys pid))]
+            (unless (array-ref scan.var-refs pid) (continue))
+            (set! (array-ref regs pid) reg-spill)
+            (when
+              (and (pos-is-xmm? c0) (not g?))
+              (let
+                [r : i64
+                  (abi.compiler-abi-float-arg-register-id
+                    fa
+                    (Internal)
+                    (pos-xmm-idx c0))]
+                (set! (array-ref regs pid) r)
+                (set!
+                  (deref used-xmm)
+                  (bit-or (deref used-xmm) (shl 1 (xmm-idx r))))))
+            (when
+              (and (pos-is-gp? c0) (or (not g?) (pos-is-gp? c1)))
+              (set!
+                (array-ref regs pid)
+                (abi.compiler-abi-gp-arg-register-id fa (Internal) c0))
+              (set! gp (bit-or gp (shl 1 (array-ref regs pid))))
+              (when
+                g?
+                (set!
+                  (array-ref regs1 pid)
+                  (abi.compiler-abi-gp-arg-register-id fa (Internal) c1))
+                (set! gp (bit-or gp (shl 1 (array-ref regs1 pid)))))))]))
+    gp))
+
 ;; Added to the slot of a two-word group's first word.
 (define color-pair : i64
   0x40000000)
@@ -23603,6 +23721,24 @@
               (when
                 (< used 0)
                 (return (refuse! bases st sym use-blocks fb-lower-regalloc)))
+              (unless
+                (or
+                  crypto?
+                  c-export?
+                  main?
+                  (bs.compiler-backend-state-debug-info? st))
+                (set!
+                  used
+                  (keep-incoming-params!
+                    tp.abi
+                    pi
+                    params
+                    seq
+                    (& scan)
+                    used
+                    (&mut regs)
+                    (&mut regs1)
+                    (&mut used-xmm))))
               (when
                 (!= (bit-and used-xmm 0xc000) 0)
                 (home-adjacent-vectors! seq (& scan) (&mut regs)))
