@@ -63310,25 +63310,20 @@
             expr-id
             "lower: unsupported SIMD varying enum match pattern"))])))
 
-;; A payload too wide for one register at this lane count may be bound as long
-;; as the arm does not read it. Such a payload is not loaded: no vector could
-;; hold it.
+;; A payload the arm does not read is not loaded: at this lane count its lanes may
+;; be too wide for one register, or too narrow to fill it.
 (define (lower-avx2-enum-field-skipped?
   [ctx : tc_core.TcContext]
   [body-id : i64]
-  [name-id : i64]
-  [bytes : i64]
-  [vector-bytes : i64]) : bool
+  [name-id : i64]) : bool
   (let
     [expr-bases : i64 (tc_core.tc-context-expr-bases ctx)]
-    (and
-      (> bytes vector-bytes)
-      (not
-        (tc_core.tc-expr-uses-free-name?
-          expr-bases
-          (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
-          (tc_core.tc-env-key-name-text name-id)
-          Nil)))))
+    (not
+      (tc_core.tc-expr-uses-free-name?
+        expr-bases
+        (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
+        (tc_core.tc-env-key-name-text name-id)
+        Nil))))
 
 (define (lower-avx2-enum-bind-pattern
   [m : (& LowerMaskedEmitCtx)]
@@ -63440,11 +63435,7 @@
                             (lower-avx2-enum-field-skipped?
                               ctx
                               body-id
-                              bind-name
-                              (*
-                                (lower-type-size ctx (& field-ty))
-                                m.site.lanes)
-                              (lower-simd-vector-bytes (lower-state-mode s)))
+                              bind-name)
                             (match (lower-avx2-enum-field-vector
                               s
                               base

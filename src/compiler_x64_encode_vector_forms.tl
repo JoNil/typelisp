@@ -2685,6 +2685,14 @@
   226)
 (define vextracti64x4-z : i64
   230)
+(define vfmadd213sd : i64
+  235)
+(define vfmadd213ss : i64
+  237)
+(define vfmadd231sd : i64
+  239)
+(define vfmadd231ss : i64
+  241)
 (define vinserti64x4-z-i : i64
   247)
 (define vmaskmovps-load : i64
