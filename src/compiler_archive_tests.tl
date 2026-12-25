@@ -373,6 +373,157 @@
         (test.assert-true (string.eq (& message) (& expected)) message)]
       [_ (test.assert-true false "invalid ordinary second index accepted")])))
 
+(define (assert-second-index-error
+  [data : (& str)]
+  [entry : i64]
+  [offset : i64]
+  [target-err? : bool]) : unit
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [expected
+      (ar.diagnostic
+        "deps/sample.lib"
+        1
+        entry
+        offset
+        (if target-err?
+          "archive index offset does not name a member header"
+          "invalid archive index size or mapping"))]
+    (match (archive.decode
+      data
+      format
+      (core.ArchiveIdentity 37 91)
+      (archive.default-limits))
+      [(DecodeFailed error)
+        (test.assert-true
+          (match error.kind
+            [(Container (InvalidIndexTarget)) target-err?]
+            [(IndexSize) (not target-err?)]
+            [_ false])
+          "strict second index error kind")
+        (test.assert-i64-eq error.member 1 "second linker member")
+        (test.assert-i64-eq error.entry entry "second index entry")
+        (test.assert-i64-eq error.offset offset "strict second index byte")]
+      [_ (test.assert-true false "invalid owned second index accepted")])
+    (match (pe.index! (&mut (pe.new)) "deps/sample.lib" data)
+      [(Err message)
+        (test.assert-true (string.eq (& message) (& expected)) message)]
+      [_ (test.assert-true false "invalid ordinary second index accepted")])))
+
+(define (patch-bytes [data : (& str)] [at : i64] [text : (& str)]) : String
+  (let
+    [b (buf.from-bytes (buf.str-as-bytes data))]
+    (for [i (iterator.range 0 (string.string-length text))]
+      (set! b (buf.set! b (+ at i) (cast (string.string-ref text i) : u8))))
+    (buf.to-string b)))
+
+(define (patch-u16-le [data : (& str)] [at : i64] [value : i64]) : String
+  (let
+    [b (buf.from-bytes (buf.str-as-bytes data))]
+    (set! b (buf.set! b at (cast (bit-and value 255) : u8)))
+    (set! b (buf.set! b (+ at 1) (cast (bit-and (shr value 8) 255) : u8)))
+    (buf.to-string b)))
+
+(define (patch-u32-le [data : (& str)] [at : i64] [value : i64]) : String
+  (let
+    [b (buf.from-bytes (buf.str-as-bytes data))]
+    (for [i (iterator.range 0 4)]
+      (set!
+        b
+        (buf.set! b (+ at i) (cast (bit-and (shr value (* 8 i)) 255) : u8))))
+    (buf.to-string b)))
+
+(test
+  coff-second-index-malformed-cases
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    ;; Two members (`a.obj` -> "alpha", `b.obj` -> "bravo"):
+    ;; 1st index payload: 68..92 (size 24).
+    ;; 2nd index header: 92..152 (size field at 140), payload: 152..184 (size 32).
+    ;;   offsets: 156 (184), 160 (244); count: 164 (2);
+    ;;   indices: 168 (1), 170 (2); names: 172 ("alpha\0"), 178 ("bravo\0").
+    [two
+      (encode
+        (__tl_make-array
+          (make-member format "a.obj" "" "alpha" "")
+          (make-member format "b.obj" "" "bravo" ""))
+        format)]
+    ;; One member (`a.obj` -> "alpha", "bravo"):
+    ;; 2nd index payload: 152..180 (size 28); indices: 164 (1), 166 (1);
+    ;; names: 168 ("alpha\0"), 174 ("bravo\0").
+    [one
+      (encode
+        (__tl_make-array (make-member format "a.obj" "" "alpha" "bravo"))
+        format)]
+    ;; 1. Truncated second index (before string table, and mid-second-symbol).
+    (for [i (iterator.range 0 2)]
+      (let
+        [cut : i64
+          (if (= i 0)
+            170
+            180)]
+        [size (- cut 152)]
+        [short
+          (cat.str-cat
+            (string.substring (& two) 0 140)
+            (string.int->string size)
+            (string.substring (& two) 142 (- cut 142))
+            (string.substring (& two) 184 120))]
+        [b (buf.from-string short)]
+        (set! b (buf.set! b 75 (cast cut : u8)))
+        (set! b (buf.set! b 79 (cast (+ cut 60) : u8)))
+        (set! b (buf.set! b 156 (cast cut : u8)))
+        (set! b (buf.set! b 160 (cast (+ cut 60) : u8)))
+        (assert-second-index-error
+          (& (buf.to-string b))
+          (if (= i 0)
+            -1
+            1)
+          (if (= i 0)
+            164
+            180)
+          false)))
+    ;; 2. Unsorted second index (swapped across members, and within one member).
+    (let
+      [swapped
+        (patch-bytes
+          (&
+            (patch-bytes
+              (& (patch-u16-le (& (patch-u16-le (& two) 168 2)) 170 1))
+              172
+              "bravo"))
+          178
+          "alpha")]
+      (assert-second-index-error (& swapped) 0 168 false))
+    (let
+      [same-swapped
+        (patch-bytes (& (patch-bytes (& one) 168 "bravo")) 174 "alpha")]
+      (assert-second-index-error (& same-swapped) 0 168 false))
+    ;; 3. Duplicated entry in second index (extra/missing multiplicity).
+    (let
+      [dup-alpha (patch-bytes (& (patch-u16-le (& two) 170 1)) 178 "alpha")]
+      [dup-bravo (patch-bytes (& (patch-u16-le (& two) 168 2)) 172 "bravo")]
+      [dup-same (patch-bytes (& one) 174 "alpha")]
+      (assert-second-index-error (& dup-alpha) 1 170 false)
+      (assert-second-index-error (& dup-bravo) 0 168 false)
+      (assert-second-index-error (& dup-same) 1 174 false))
+    ;; 4. Out-of-range member ordinal (0, > ordinary, and after earlier mismatch)
+    ;;    plus out-of-range member offset in second index.
+    (assert-second-index-error (& (patch-u16-le (& two) 168 0)) 0 168 false)
+    (assert-second-index-error (& (patch-u16-le (& two) 170 3)) 1 170 false)
+    (let
+      [late-oor
+        (patch-bytes
+          (&
+            (patch-bytes
+              (& (patch-u16-le (& (patch-u16-le (& two) 168 2)) 170 3))
+              172
+              "bravo"))
+          178
+          "alpha")]
+      (assert-second-index-error (& late-oor) 0 168 false))
+    (assert-second-index-error (& (patch-u32-le (& two) 160 999)) 1 160 true)))
+
 (test
   coff-second-index-symbol-byte-diagnostics
   (let
