@@ -1,0 +1,4 @@
+group	linux-templates	387568a384a53b0e6b7d8dcc7c108e5fbc7f6f462b65e75526f0542fab77dcd7	f805551afa2e4630879724dbcfbb82bae346ba8c068a7e200f61877ce2468796
+group	windows-templates	387568a384a53b0e6b7d8dcc7c108e5fbc7f6f462b65e75526f0542fab77dcd7	f805551afa2e4630879724dbcfbb82bae346ba8c068a7e200f61877ce2468796
+specialization	linux	stdlib.eq/eq	stdlib.eq:stdlib.eq/eq(type_i64)
+specialization	windows	stdlib.eq/eq	stdlib.eq:stdlib.eq/eq(type_i64)
