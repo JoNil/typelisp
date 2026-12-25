@@ -3,6 +3,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_backend_state as state)
 (import compiler_backend_source_tests as source_tests)
+(import tests.backend_mir_text as mir_text)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as builtins)
 (import compiler_intern as intern)
@@ -199,17 +200,34 @@
           [backend-state
             (state.compiler-backend-state-new
               (intern.intern-compat-state-capture-active))]
+          ;; No Windows link enters through a C runtime, so typed MIR refuses that
+          ;; `main`; its text goes with the old generator.
           [result
-            (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-              backend-state
-              (ast.ast-node-pool-context-capture-active)
-              program
-              target
-              (Scalar)
-              spans
-              emit-entry
+            (if (and
               crt-entry
-              (profile.compiler-profile-state-new))]
+              (match target
+                [(Windows) true]
+                [(Linux) false]))
+              (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                backend-state
+                (ast.ast-node-pool-context-capture-active)
+                program
+                target
+                (Scalar)
+                spans
+                emit-entry
+                crt-entry
+                (profile.compiler-profile-state-new))
+              (mir_text.emit-program-with-pools
+                backend-state
+                (ast.ast-node-pool-context-capture-active)
+                program
+                target
+                (Scalar)
+                spans
+                emit-entry
+                crt-entry
+                (profile.compiler-profile-state-new)))]
           (backend.compiler-backend-state-release-final-arenas! backend-state)
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas owner))
