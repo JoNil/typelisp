@@ -41,6 +41,7 @@
 (defenum CheckoutPolicy
   (:lifetimes owner)
   (Created (& owner writer.Identities))
+  (Staged)
   (Cached))
 
 ;; Acquisition and close belong to the transaction (or a standalone cache
@@ -278,23 +279,35 @@
   [entry : (& inv.GitInventoryEntry)]
   [chunk : (&mut bytes.ByteBuf)]
   [cancel : (-> fs.RootedReadStep bool)])
-  (:cold) : (Tuple BlobVerification rooted.Outcome)
+  (:cold) : ResultPackageInventoryWalk
   (with
     ([file (rooted.open-reader parent name cancel) rooted.drop-reader])
     (let
       [opened (rooted.reader-status (& file))]
-      (unless
-        (rooted.ok? opened.operation)
-        (return (tuple (blob-failure opened.operation) opened.close)))
-      (let
-        [result
+      [ok (rooted.ok? opened.operation)]
+      [verdict
+        (if ok
           (package-blob-hash-matches?
             (&mut file)
             (= (inv.git-inventory-format-tag format) 1)
             entry
             chunk
-            cancel)]
-        (tuple result (rooted.close-reader! (&mut file)))))))
+            cancel)
+          (blob-failure opened.operation))]
+      [path (& entry.path)]
+      (closed-walk
+        (match verdict
+          [(BlobMatches) (Ok 0)]
+          [(BlobMismatch)
+            (Err (package-inventory-mismatch "changed file" path false))]
+          [(BlobUnavailable)
+            (Err (package-inventory-mismatch "cannot read file" path true))]
+          [(BlobCancelled)
+            (Err (package-inventory-mismatch "cancelled" path true))])
+        (if ok
+          (rooted.close-reader! (&mut file))
+          opened.close)
+        path))))
 
 (defstruct VerificationError
   (reason String)
@@ -496,8 +509,8 @@
     [cancel checkout.cancel]
     [cached
       (match checkout.policy
-        [(Created _) false]
-        [(Cached) true])]
+        [(Cached) true]
+        [_ false])]
     [root : bool (= depth 0)]
     [display : String (package-inventory-directory-kind relative root)]
     [listing
@@ -576,51 +589,28 @@
                 (Err
                   (package-inventory-mismatch "cancelled" (& entry.path) true))))
             (if directory
-              (let
-                [next
-                  (try
-                    (package-inventory-child
-                      inventory
-                      dir
-                      name
-                      entry
-                      cursor
-                      (+ depth 1)
-                      checkout
-                      (or derived target)
-                      walk))]
-                (set! cursor next))
-              (let
-                [checked
+              (set!
+                cursor
+                (try
+                  (package-inventory-child
+                    inventory
+                    dir
+                    name
+                    entry
+                    cursor
+                    (+ depth 1)
+                    checkout
+                    (or derived target)
+                    walk)))
+              (begin
+                (try
                   (package-inventory-check-blob
                     (& inventory.format)
                     dir
                     name
                     entry
                     (&mut walk.chunk)
-                    cancel)]
-                [result : ResultPackageInventoryWalk
-                  (match (tuple-ref checked 0)
-                    [(BlobMatches) (Ok cursor)]
-                    [(BlobMismatch)
-                      (Err
-                        (package-inventory-mismatch
-                          "changed file"
-                          (& entry.path)
-                          false))]
-                    [(BlobUnavailable)
-                      (Err
-                        (package-inventory-mismatch
-                          "cannot read file"
-                          (& entry.path)
-                          true))]
-                    [(BlobCancelled)
-                      (Err
-                        (package-inventory-mismatch
-                          "cancelled"
-                          (& entry.path)
-                          true))])]
-                (try (closed-walk result (tuple-ref checked 1) (& entry.path)))
+                    cancel))
                 unit))
             (buffer.byte-buf-builder-append-string
               (&mut raw)
@@ -671,7 +661,7 @@
   (let
     [count (array-length records.entries)]
     (match checkout.policy
-      [(Cached) (Ok count)]
+      [(or (Cached) (Staged)) (Ok count)]
       [(Created pins)
         (unless
           (= count (writer.identity-count pins))
@@ -705,7 +695,8 @@
   [checkout : (& (Checkout dir))]
   [commit : (& str)]
   [raw : (& str)]
-  [inventory : (& inv.GitCheckoutInventory)])
+  [inventory : (& inv.GitCheckoutInventory)]
+  [full-tree : bool])
   (:cold) : ResultPackageInventoryWalk
   (let
     [decoded
@@ -729,6 +720,27 @@
         (Err
           (invalid
             "checkout inventory does not match the locked commit and tree"))))
+    (unless
+      full-tree
+      (for [i (iterator.range 0 (array-length inventory.entries))]
+        (when
+          (and
+            (string.eq (& (array-ref inventory.entries i).path) "typelisp.pkg")
+            (!=
+              (inv.git-inventory-kind-tag
+                (& (array-ref inventory.entries i).kind))
+              1))
+          (let
+            [chunk (bytes.from-array (__tl_make-array u8 4096))]
+            (return
+              (package-inventory-check-blob
+                (& inventory.format)
+                checkout.directory
+                "typelisp.pkg"
+                (& (array-ref inventory.entries i))
+                (&mut chunk)
+                checkout.cancel)))))
+      (return (Ok 0)))
     (let
       ;; Share the owned-tree cleanup work limit across every directory,
       ;; including excluded names and additional cached output.

@@ -6,7 +6,6 @@
 ;; closed error escape it.
 (import git_acquire_core as acquire)
 (import git_acquire_http_core as acquire_http)
-(import git_checkout_inventory_core as inv)
 (import git_checkout_materialize_core as materialize)
 (import git_checkout_plan_core as plan)
 (import git_http_transport_core as gh)
@@ -685,10 +684,7 @@
             failed))]
       [(Ok acquired)
         (set! (deref report) acquired.report)
-        (match (inv.git-inventory-encode (& acquired.inventory))
-          [(Ok encoded)
-            (Ok (string.copy (& acquired.commit.hex)) acquired.raw encoded)]
-          [(Err _) (Err (Inventory))])])))
+        (Ok (string.copy (& acquired.commit.hex)) acquired.raw acquired.encoded)])))
 
 (cfg
   test

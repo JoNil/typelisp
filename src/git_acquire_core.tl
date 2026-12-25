@@ -800,6 +800,7 @@
   ;; The verified commit object's content, which binds the inventory root.
   (raw String)
   (inventory inv.GitCheckoutInventory)
+  (encoded String)
   (negotiated Negotiated)
   (report Report))
 
@@ -814,7 +815,7 @@
 
 (defenum ResultInventory
   (:must-use)
-  (Ok inv.GitCheckoutInventory)
+  (Ok inv.GitCheckoutInventory String)
   (Err Error))
 
 (define (source-lookup
@@ -905,7 +906,7 @@
             (observe (CheckoutStaged report.entries report.inventory-bytes))
             (when (cancel checkout.Polled) (return (Err (Cancelled))))
             (match (inv.git-inventory-decode encoded)
-              [(Ok inventory) (Ok inventory)]
+              [(Ok inventory) (Ok inventory (string.copy encoded))]
               [(Err _) (Err (Inventory))])])])))
 
 ;; One coordinated acquisition. A transport driver runs one session from
@@ -931,22 +932,22 @@
       (match fetched
         [(Ok source) source]
         [(Err error) (return (Err (Failure error counted)))])]
-    [inventory : inv.GitCheckoutInventory
-      (match (materialize!
-        (& source)
-        stage
-        plan-limits
-        options
-        cancel
-        (&mut counted)
-        observe)
-        [(Ok inventory) inventory]
-        [(Err error) (return (Err (Failure error counted)))])]
-    [id (git.git-verified-commit-id (& source.commit))]
-    [commit (git.git-object-id-copy (plan.object-format id) id)]
-    [raw : String
-      (match (pack.lookup-id (& source.store) id)
-        [(Found row) (string.copy (& row.content))]
-        [(Missing) (return (Err (Failure (ObjectVerification) counted)))])]
-    (set! counted.phase (Done))
-    (Ok (Acquired commit raw inventory source.negotiated counted))))
+    (match (materialize!
+      (& source)
+      stage
+      plan-limits
+      options
+      cancel
+      (&mut counted)
+      observe)
+      [(Err error) (Err (Failure error counted))]
+      [(Ok inventory encoded)
+        (let
+          [id (git.git-verified-commit-id (& source.commit))]
+          [commit (git.git-object-id-copy (plan.object-format id) id)]
+          [raw : String
+            (match (pack.lookup-id (& source.store) id)
+              [(Found row) (string.copy (& row.content))]
+              [(Missing) (return (Err (Failure (ObjectVerification) counted)))])]
+          (set! counted.phase (Done))
+          (Ok (Acquired commit raw inventory encoded source.negotiated counted)))])))

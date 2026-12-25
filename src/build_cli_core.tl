@@ -2803,7 +2803,8 @@
       (& (cache_tx.stage-checkout attempt cancel cache_tx.ValidateInventory))
       (& key.commit)
       (& checkout.raw)
-      inventory)
+      inventory
+      false)
       [(Err failure)
         (return
           (Err
@@ -3118,6 +3119,9 @@
               published.outcome)
             (Ok commit)]
           [(Err message)
+            (when
+              (string.contains (& message) "validate cache stage: ")
+              (set! attempt.step (Admission)))
             (Err (build-package-cache-problem alias (& entry) message))])))))
 
 ;; The loader normalizes the checkout while rooted I/O retains the
