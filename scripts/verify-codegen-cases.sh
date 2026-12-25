@@ -421,6 +421,10 @@ EOF
 }
 
 CC_WORK_ROOT=${CODEGEN_CASES_WORKDIR:-$ROOT/target/codegen-cases}
+case "$CC_WORK_ROOT" in
+    /* | [A-Za-z]:[/\\]*) ;;
+    *) CC_WORK_ROOT="$ROOT/$CC_WORK_ROOT" ;;
+esac
 CC_WORK_SUFFIX=
 if [ "$CC_ONLY" != '*' ]; then
     CC_WORK_SUFFIX=.only-$(printf '%s' "$CC_ONLY" | tr -c 'A-Za-z0-9._-' '_')

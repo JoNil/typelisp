@@ -875,8 +875,13 @@
         (string.eq (& cdef.do-action) "build")
         (string.eq (& cdef.do-action) "build-run"))
       (let
-        [bin : String (str_cat.str-cat (string.copy (& st.dir)) "/program")]
-        [bin-exe : String (str_cat.str-cat (string.copy (& bin)) ".exe")]
+        [bin : String
+          (str_cat.str-cat
+            (string.copy (& st.dir))
+            "/program"
+            (string.copy (& cfg.exe-ext)))]
+        [bin-exe : String
+          (str_cat.str-cat (string.copy (& st.dir)) "/program.exe")]
         [argv : svec.Vec (source-argv "build" st (& st.flags))]
         (log-err!
           st
