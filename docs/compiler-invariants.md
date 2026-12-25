@@ -2260,8 +2260,23 @@ is raw.
 - To learn where an address comes from, follow it back to the read. If the trail ends
   before that, at a `phi`, cast, parameter or call, the access counts as raw. Losing
   the trail costs speed, never correctness, and raw wins where paths meet.
-- A load may take the word a `u64` store left, a `u64` load never takes one an
-  `ElemPtr` load or store left: a raw pointer would pass for a safe one.
+- A `u64` load of a view's data word is a raw read: an access through it is not
+  checked. No pass may give it the value of an `ElemPtr` read, or the raw access
+  would lead back to a checked one. An `ElemPtr` load may take a word that a `u64`
+  store left; raw wins. So a raw read of a
+  header that safe code just read loads the word again. What keeps this:
+  - the load table's key holds the type, so the two never match;
+  - aggregate splitting keeps an object in memory when one word of it has a `u64`
+    load and an `ElemPtr` store (`opt-split-keep-raw-reads!`), and loop promotion
+    gives the two types two codes, so such a lane is refused;
+  - a register group never holds such a word: a struct with a view or an array
+    header lives in memory, so no fold of `word` over a `pack` meets a raw read;
+  - a promoted global cell holds an array's handle, not its data word;
+  - constructor, slot and copy forwarding move the memory and leave each load its
+    type; `ipa-slot-type` makes a slot raw for all when one read of it is raw.
+- SIZE 0 means elements without bytes, never "not known": there lowering writes `u64`
+  (`lower-elem-ptr-of-size`). `--verify-ir` rejects an access through an
+  `(ElemPtr 0)`.
 - A pass that asks one of those three for `U64` asks `ir-type-ref-u64?` or a predicate
   built on `ir-type-ref-tag`. One that lists `U64` alone silently stops
   seeing array data pointers: slower code, never wrong code. The test

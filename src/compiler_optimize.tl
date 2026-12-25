@@ -6278,6 +6278,8 @@
   (word-ty (__tl_dyn-array ast.AstType))
   (word-set (__tl_dyn-array i64))
   (word-lanes (__tl_dyn-array i64))
+  ;; 1: loaded as `U64`, 2: stored as `ElemPtr` (`opt-split-keep-raw-reads!`)
+  (word-marks (__tl_dyn-array i64))
   (word-var (__tl_dyn-array i64))
   (ptr (__tl_dyn-array i64))
   (slot-owner (__tl_dyn-array i64))
@@ -6294,6 +6296,7 @@
         (__tl_make-array i64 (* count 9))
         (__tl_make-array ast.AstType count)
         (__tl_make-array ast.AstType wlim)
+        (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
@@ -6480,6 +6483,49 @@
             (opt-split-set! (&mut plan.cand) idx 8 (/ sz 8)))
           (opt-split-mark! (&mut plan.cand) idx 1))))))
 
+;; A `U64` load of a word that an `ElemPtr` store wrote is a raw read of a safe
+;; array's data pointer. As a value it would lead back to the `ElemPtr`, and an
+;; access through it would pass for a checked one, so the object stays in memory.
+;; The word can come from another object, by a copy.
+(define (opt-split-keep-raw-reads!
+  [plan : (&mut plan OptSplitPlan)]
+  [flat : (& flat (OptSplitFlat blocks))]) : unit
+  (let
+    [marks : i64 0]
+    [limit : i64 (opt-aggregate-split-word-limit)]
+    [again? : bool false]
+    (for [mark (& plan.word-marks)]
+      (set! marks (bit-or marks (deref mark))))
+    (set! again? (= marks 3))
+    (while again?
+      (set! again? false)
+      (for [at (iterator.range 0 flat.count)]
+        (match (opt-aggregate-split-at flat at)
+          [(CopyBytes dst src _)
+            (let
+              [to : i64 (opt-split-value-cand plan.ptr dst)]
+              [from : i64 (opt-split-value-cand plan.ptr src)]
+              (when
+                (and (>= to 0) (>= from 0))
+                (for [w (iterator.range 0 limit)]
+                  (let
+                    [mark : i64 (array-ref plan.word-marks (+ (* to limit) w))]
+                    (when
+                      (and
+                        (< mark 2)
+                        (>= (array-ref plan.word-marks (+ (* from limit) w)) 2))
+                      (set!
+                        (array-ref plan.word-marks (+ (* to limit) w))
+                        (+ mark 2))
+                      (set! again? true))))))]
+          [_ unit])))
+    (when
+      (= marks 3)
+      (for [slot (iterator.range 0 (array-length plan.word-marks))]
+        (when
+          (= (array-ref plan.word-marks slot) 3)
+          (opt-split-refuse! (&mut plan.cand) (/ slot limit) 33))))))
+
 (define (opt-split-classify!
   [tsb : i64]
   [plan : (&mut OptSplitPlan)]
@@ -6524,7 +6570,20 @@
                 plan
                 c
                 (opt-split-ptr-offset plan.ptr v)
-                ty))))]
+                ty)
+              (let
+                [slot : i64
+                  (opt-split-widx c (/ (opt-split-ptr-offset plan.ptr v) 8))]
+                [mark : i64
+                  (match (opt-aggregate-split-at flat idx)
+                    [(Load _ _ (U64)) 1]
+                    [(StorePtr _ _ (ElemPtr _)) 2]
+                    [_ 0])]
+                (when
+                  (and (> mark 0) (not (opt-split-refused? plan.cand c)))
+                  (set!
+                    (array-ref plan.word-marks slot)
+                    (bit-or (array-ref plan.word-marks slot) mark)))))))]
       [(CopyBytes dst src sz)
         (let
           [di : i64 (opt-split-value-cand plan.ptr dst)]
@@ -7018,6 +7077,7 @@
             (match (ir.compiler-ir-param-seq-borrow (& params) i)
               [(Param _ _ v) (opt-split-inc! (&mut plan.def-count) v)]))
           (opt-split-classify! tsb (&mut plan) flat)
+          (opt-split-keep-raw-reads! (&mut plan) flat)
           (for [i (iterator.range 0 plan.count)]
             (unless
               (opt-split-refused? plan.cand i)
@@ -16259,7 +16319,7 @@
           (ir.CompilerIrInstr.Mov
             dst
             (Var (+ (array-ref plan.words group) index))
-            ty))
+            (ir.ir-type-erase-elem-ptr ty)))
         (opt-group-split-rewrite-reads! rw plan builder remap cursor instr))]
     [_ (opt-group-split-rewrite-reads! rw plan builder remap cursor instr)]))
 
@@ -21935,7 +21995,10 @@
     [(I32) 65]
     [(U32) 66]
     [(I64) 129]
-    [(or (U64) (ElemPtr _)) 130]
+    [(U64) 130]
+    ;; Not `U64`: a lane that is read raw and written as an array's data pointer has
+    ;; two codes, and stays in memory.
+    [(ElemPtr _) 131]
     [_ 0]))
 
 (define (opt-loop-promote-type-size [code : i64]) : i64

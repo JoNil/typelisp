@@ -25765,9 +25765,13 @@ dirty.reach.done:
     (/ sites.len 3)))
 
 (define (elem-ptr-lowered [source : (& str)]) : lower.ResultCompilerLower
+  (elem-ptr-lowered-in source (lower.CompilerLowerMode.Scalar)))
+
+(define (elem-ptr-lowered-in
+  [source : (& str)]
+  [mode : lower.CompilerLowerMode]) : lower.ResultCompilerLower
   (let
-    [request : lower.CompilerLowerRequest
-      (lower.compiler-lower-request (lower.CompilerLowerMode.Scalar))]
+    [request : lower.CompilerLowerRequest (lower.compiler-lower-request mode)]
     (svec.push-ref! (&mut request.stdlib-roots) "stdlib")
     (lower.lower-compiler-source-with-request
       "elem_ptr_twin.tl"
@@ -25902,10 +25906,11 @@ dirty.reach.done:
     (let [buf : byte_buf.ByteBuf (byte_buf.from-array raw)]
       (ping (byte_buf.as-bytes (& buf)) (& d) (& a) (& b) 0 2))))")
 
-;; How many `word`s, `store_ptr`s and `load`s of `functions` name an `ElemPtr` of
-;; `size`: a hundred per `word`, ten per `store_ptr`.
+;; How many `word`s, `store_ptr`s and `load`s name an `ElemPtr` of `size` in the
+;; functions with `name-part` in their name: a hundred per `word`, ten per `store_ptr`.
 (define (elem-ptr-count
   [functions : (& ir.CompilerIrFunctionSeq)]
+  [name-part : (& str)]
   [size : i64]
   [packed? : bool]) : i64
   (let
@@ -25918,7 +25923,7 @@ dirty.reach.done:
             (when
               (and
                 (= (string.contains text "__ipa_pack") packed?)
-                (string.contains text "ong"))
+                (string.contains text name-part))
               (for [b (iterator.range 0 seq.len)]
                 (match (ir.compiler-ir-block-seq-borrow seq b)
                   [(Block _ instrs)
@@ -25931,6 +25936,45 @@ dirty.reach.done:
                         [(Load _ _ (ElemPtr bytes))
                           (when (= bytes size) (+= total 1))]
                         [_ unit]))]))))]))
+    total))
+
+;; The size that the first read straight from parameter `param` names, or -1.
+(define (elem-ptr-param-size
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [name-part : (& str)]
+  [param : i64]) : i64
+  (for [f (iterator.range 0 functions.len)]
+    (match (ir.compiler-ir-function-seq-borrow functions f)
+      [(Function name _ _ _ (Array seq) _ _)
+        (when
+          (string.contains (& (ir.compiler-ir-symbol-text name)) name-part)
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [i (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                    [(Load _ (Var from) (ElemPtr size))
+                      (when (= from param) (return size))]
+                    [_ unit]))])))]))
+  -1)
+
+(define (elem-ptr-raw-loads
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [name-part : (& str)]) : i64
+  (let
+    [total : i64 0]
+    (for [f (iterator.range 0 functions.len)]
+      (match (ir.compiler-ir-function-seq-borrow functions f)
+        [(Function name _ _ _ (Array seq) _ _)
+          (when
+            (string.contains (& (ir.compiler-ir-symbol-text name)) name-part)
+            (for [b (iterator.range 0 seq.len)]
+              (match (ir.compiler-ir-block-seq-borrow seq b)
+                [(Block _ instrs)
+                  (for [i (iterator.range 0 instrs.len)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                      [(Load _ _ (U64)) (+= total 1)]
+                      [_ unit]))])))]))
     total))
 
 (test
@@ -25946,19 +25990,19 @@ dirty.reach.done:
             [(Program _ functions _ _)
               ;; `pong` alone: the name holds "ong", and "ping" does not.
               (test.assert-i64-eq
-                (elem-ptr-count (& functions) 1 false)
+                (elem-ptr-count (& functions) "ong" 1 false)
                 110
                 "the wrapper takes and stores the slice of u8, not the bytes")
               (test.assert-i64-eq
-                (elem-ptr-count (& functions) 1 true)
+                (elem-ptr-count (& functions) "ong" 1 true)
                 1
                 "the packed body loads the slice of u8")
               (test.assert-i64-eq
-                (elem-ptr-count (& functions) 4 true)
+                (elem-ptr-count (& functions) "ong" 4 true)
                 1
                 "and the slice of i32")
               (test.assert-i64-eq
-                (elem-ptr-count (& functions) 8 false)
+                (elem-ptr-count (& functions) "ong" 8 false)
                 110
                 "a slice that only the other function reads")])])]
     [(Err diagnostic)
@@ -25977,3 +26021,103 @@ dirty.reach.done:
     (opt_ipa_pack.ipa-elem-size-join -2 24)
     -2
     "raw stays raw"))
+
+;; --- The size of an `ElemPtr` ------------------------------------------------
+;; `pick!` stores through a buffer or into a field, `pair!` through one of two
+;; buffers whose elements differ in size, `any?` reads an array of `bool` in gangs,
+;; and `pull!` gathers by an index that it casts from narrower elements.
+(define (elem-ptr-sizes-source) : String
+  "(defstruct H (n i64) (f (Array i64 4)))
+(define (pick! [c : bool] [ys : (&mut (__tl_dyn-array (Array i64 4)))] [h : (&mut H)] [v : i64]) (:cold) : unit
+  (set! (array-ref (if c (array-ref ys 1) h.f) 2) v))
+(define (pair! [c : bool] [ys : (&mut (__tl_dyn-array (Array i64 4)))] [zs : (&mut (__tl_dyn-array H))] [v : i64]) (:cold) : unit
+  (set! (array-ref (if c (array-ref ys 1) (array-ref zs 1).f) 2) v))
+(define (any? [xs : (& (__tl_dyn-array bool))] [n : i64]) (:cold) : bool
+  (spmd-reduce any ([i : i64 0 n]) false (array-ref xs i)))
+(define (pull! [out : (&mut (__tl_dyn-array i64))] [src : (& (__tl_dyn-array i64))] [at : (& (__tl_dyn-array i32))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (array-ref src (cast (array-ref at i) : i64)))))
+(define (main) : i64
+  (let [ws : (__tl_dyn-array i64) (__tl_make-array i64 9)] [ns : (__tl_dyn-array i32) (__tl_make-array i32 9)] [ys : (__tl_dyn-array (Array i64 4)) (__tl_make-array (Array i64 4) 3)] [h : H (H 1 (array 0 0 0 0))] [zs : (__tl_dyn-array H) (__tl_make-array H 3)] [xs : (__tl_dyn-array bool) (__tl_make-array bool 9)]
+    (pick! true (&mut ys) (&mut h) 7) (pair! false (&mut ys) (&mut zs) 5) (let [vs : (__tl_dyn-array i64) (__tl_make-array i64 9)] (pull! (&mut ws) (& vs) (& ns) 9))
+    (if (any? (& xs) 9) 1 0)))")
+
+(test
+  elem-ptr-size-is-never-a-guess
+  (match (elem-ptr-lowered-in
+    (& (elem-ptr-sizes-source))
+    (lower.CompilerLowerMode.Avx2))
+    [(Ok program _ _)
+      (match program
+        [(Program _ functions _ _)
+          (test.assert-i64-eq
+            (elem-ptr-count (& functions) "" 0 false)
+            0
+            "no element of this program is empty")
+          (test.assert-true
+            (> (elem-ptr-count (& functions) "pick" 32 false) 0)
+            "the one buffer of a merged place gives its element size")
+          (test.assert-i64-eq
+            (elem-ptr-count (& functions) "pair" 32 false)
+            0
+            "two element sizes: the merged buffer is u64")
+          (test.assert-true
+            (> (elem-ptr-count (& functions) "any" 1 false) 0)
+            "a bool takes a byte")
+          (test.assert-i64-eq
+            (elem-ptr-raw-loads (& functions) "any")
+            0
+            "the gang knows it too")
+          (test.assert-i64-eq
+            (elem-ptr-param-size (& functions) "pull" 1)
+            8
+            "the array that is gathered from")
+          (test.assert-i64-eq
+            (elem-ptr-param-size (& functions) "pull" 2)
+            4
+            "the source of a cast has its own element size")])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
+;; --- A raw read of a view's data word ----------------------------------------
+;; Aggregate splitting must not give `d` the value that `r` got from `q`, nor the
+;; load table the word that safe code read: a store through `d` would then lead back
+;; to the `ElemPtr` and pass for a checked one.
+(define (elem-ptr-raw-read-source) : String
+  "(define (raw-word [q : (& (Slice f64))] [v : i64]) (:cold) : unit
+  (let [r q] [d : u64 (unsafe (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr u64))))]
+    (unsafe (ptr-write! (ptr-offset (int->ptr d : (MutPtr i64)) 1) v))))
+(defstruct O (a (__tl_dyn-array f64)) (n i64))
+(define (touch [o : (& O)]) (:cold) : i64 o.n)
+(define (raw-head [v : i64]) (:cold) : f64
+  (let [o : O (O (__tl_make-array f64 6) 1)] [n : i64 (touch (& o))] [z : f64 (array-ref o.a 2)]
+    (unsafe (ptr-write! (ptr-offset (int->ptr (ptr-read (ptr-cast (ptr-addr-of o.a) : (Ptr u64))) : (MutPtr i64)) n) v))
+    (+ z (array-ref o.a 3))))
+(define (main) : i64
+  (let [q : (__tl_dyn-array f64) (__tl_make-array f64 4)] (raw-word (slice-view q 0 4) 7) (cast (raw-head 7) : i64)))")
+
+(test
+  elem-ptr-raw-read-stays-raw
+  (for [level (iterator.range 0 4)]
+    (match (elem-ptr-lowered (& (elem-ptr-raw-read-source)))
+      [(Ok program spans _)
+        (match (optimize.optimize-program-with-spans-and-level
+          (& program)
+          spans
+          level)
+          [(Program optimized _)
+            (match optimized
+              [(Program _ functions _ _)
+                (test.assert-i64-eq
+                  (elem-ptr-raw-loads (& functions) "raw-word")
+                  1
+                  "the raw word is still loaded as u64")
+                (test.assert-i64-eq
+                  (elem-ptr-raw-loads (& functions) "raw-head")
+                  1
+                  "right after safe code read the header too")])])]
+      [(Err diagnostic)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-render (& (deref diagnostic))))])))

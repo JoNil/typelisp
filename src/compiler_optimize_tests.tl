@@ -33392,9 +33392,9 @@ tailcall pos_other() : i64"))]
       (opt.opt-int-width (& elem))
       (opt.opt-int-width (& word)))
     (width
-      "opt-loop-promote-type-code"
-      (opt.opt-loop-promote-type-code (& elem))
-      (opt.opt-loop-promote-type-code (& word)))
+      "opt-loop-promote-type-size"
+      (opt.opt-loop-promote-type-size (opt.opt-loop-promote-type-code (& elem)))
+      (opt.opt-loop-promote-type-size (opt.opt-loop-promote-type-code (& word))))
     (width
       "opt-ctor-fwd-store-byte-size"
       (opt.opt-ctor-fwd-store-byte-size (& elem))
