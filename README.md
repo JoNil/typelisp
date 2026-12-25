@@ -27,8 +27,7 @@ implemented subset.
   See [SPEC.md](SPEC.md) section 1 and the [memory model](docs/memory-model.md).
 - **`clang -O2`-class generated-code performance with fast compilation.**
   CI gates TypeLisp instruction counts and compares outputs with paired C
-  programs, while compile time stays an independently guarded target. See
-  [benchmarks](benchmarks/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+  programs, while compile time stays an independently guarded target.
 - **Lisp simplicity and minimal magic.** A small core of explicit, inspectable
   mechanisms; no hidden heap identity and no implicit language magic. See the
   [language guide](docs/language-guide.md).
@@ -40,11 +39,10 @@ implemented subset.
   [SPEC.md](SPEC.md) section 8.2.
 - **Full self-hosting and zero package dependencies.** Compiler, stdlib,
   tooling, and tests are TypeLisp; host OS interfaces and the documented
-  assembler/linker toolchain are not package dependencies. See [the bootstrap
-  guide](docs/testing-and-bootstrap.md).
+  assembler/linker toolchain are not package dependencies.
 - **Deterministic, native Linux/Windows tooling.** Reproducible identities,
   diagnostics, and specified artifacts, with equivalent supported behavior on
-  both native targets. See [compiler invariants](docs/compiler-invariants.md).
+  both native targets.
 - **Zero is initialization.** The all-zero state of every ZII storage type is
   valid, safely overwritable, and safely discardable without hidden
   construction or cleanup. See [SPEC.md](SPEC.md) section 5.12.1.
@@ -229,10 +227,6 @@ for active work and design decisions.
 - [Concurrency and SIMD](docs/concurrency-and-simd.md)
 - [Packages](docs/packages.md)
 - [Debugging Linux executables](docs/debugging.md)
-- [Testing, documentation, and bootstrap](docs/testing-and-bootstrap.md)
-- [Compiler architecture](docs/compiler-architecture.md)
-- [Compiler invariants and CLI](docs/compiler-invariants.md)
-- [Standard library reference](stdlib/README.md)
 - [VS Code extension](tools/vs-code-extension/README.md)
 - [Generated documentation site](https://jonil.github.io/typelisp/)
 
@@ -259,23 +253,9 @@ overriding disk snapshots, and lazily caches owned semantic snapshots for
 unopened sources behind a completeness-reporting query boundary. See the extension
 [README](tools/vs-code-extension/README.md) for installation.
 
-## Contributing
+## Verification
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before changing the compiler or language.
-The important project rules are:
-
-- The implementation, tooling, and tests stay self-hosted in TypeLisp.
-- The project has no third-party package dependencies.
-- Syntax migrations remove the old spelling instead of adding aliases.
-- New code must follow the current naming and module conventions.
-- Compiler and performance changes must include the appropriate tests and
-  deterministic measurements.
-
-Run `scripts/ci-verify.sh` to execute the full local verification gate. Its
-host prerequisites are listed under Development Setup in
-[CONTRIBUTING.md](CONTRIBUTING.md), and it checks them before the first gate
-starts. The repository's [scripts README](scripts/README.md) explains which
-gates run in CI.
+Run `scripts/ci-verify.sh` to execute the local verification suite.
 
 ## License
 
