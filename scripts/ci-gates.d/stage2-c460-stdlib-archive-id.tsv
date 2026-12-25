@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c460-stdlib-archive-id	4	all	stage2 stdlib archive identity check	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c460-stdlib-archive-id.cases	linux-1	windows-1	compiler,stdlib,corpus	Checks that libstdlib.a and libstdlib-s.a carry stdlib.tli's build identity symbol and that mismatched, missing-identity, or empty archives are rejected on explicit --sysroot, TYPELISP_SYSROOT, and inspect sysroot.

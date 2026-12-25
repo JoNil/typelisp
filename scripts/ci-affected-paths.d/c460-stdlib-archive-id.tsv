@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c460-stdlib-archive-id.cases	stage2-c460-stdlib-archive-id	@corpus	Stdlib archive build identity verification and mismatch rejection.
