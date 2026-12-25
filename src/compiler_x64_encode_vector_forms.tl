@@ -2524,6 +2524,8 @@
   30)
 (define kandw : i64
   40)
+(define kmovq-store : i64
+  50)
 (define kmovw-kk : i64
   53)
 (define kmovw-store : i64

@@ -10303,8 +10303,12 @@
       (compiler-backend-spmd-call-class-count args 0 false)
       (compiler-backend-spmd-call-class-count args 0 true))))
 
+;; The register prefix of the `bytes`-byte vectors of a private SPMD call.
+(define (compiler-backend-spmd-vector-width [bytes : i64]) : String
+  (cond [(= bytes 16) "xmm"] [(= bytes 32) "ymm"] [else "zmm"]))
+
 (define (compiler-backend-spmd-avx2-save-value
-  [sse2? : bool]
+  [bytes : i64]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
@@ -10314,39 +10318,37 @@
   [offset : i64]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (if sse2?
-    (if mask?
-      (be_operand.compiler-backend-sse2-mask-shape-ok? lanes)
-      (be_operand.compiler-backend-sse2-shape-ok? elem-ty lanes))
-    (if mask?
-      (be_operand.compiler-backend-avx2-mask-shape-ok? lanes)
-      (be_operand.compiler-backend-avx2-shape-ok? elem-ty lanes)))
+  (when
+    (and mask? (= bytes 64))
+    (return
+      (compiler-backend-spmd-private-save-mask-value
+        assignments
+        value
+        lanes
+        offset
+        instr-diag
+        backend-state)))
+  (if (cond
+    [(= bytes 64) (be_operand.compiler-backend-avx512-shape-ok? elem-ty lanes)]
+    [(= bytes 16)
+      (if mask?
+        (be_operand.compiler-backend-sse2-mask-shape-ok? lanes)
+        (be_operand.compiler-backend-sse2-shape-ok? elem-ty lanes))]
+    [mask? (be_operand.compiler-backend-avx2-mask-shape-ok? lanes)]
+    [else (be_operand.compiler-backend-avx2-shape-ok? elem-ty lanes)])
     (let
       [storage-ty : compiler_ast_types.AstType
         (if mask?
           (I8)
           elem-ty)]
-      [width : String
-        (if sse2?
-          "xmm"
-          "ymm")]
-      [scratch : String
-        (if sse2?
-          "%xmm14"
-          "%ymm14")]
-      [move-op : String
-        (if sse2?
-          "    movdqu "
-          "    vmovdqu ")]
+      [width : String (compiler-backend-spmd-vector-width bytes)]
       (match (be_operand.compiler-backend-vector-register-use
         assignments
         value
-        (if sse2?
-          "private SSE2 SPMD call argument"
-          "private AVX2 SPMD call argument")
+        "private SPMD call argument"
         width
         storage-ty
-        scratch
+        (be_operand.compiler-backend-vector-spill-scratch width 0)
         backend-state)
         [(Ok use)
           (match use
@@ -10354,7 +10356,11 @@
               (Ok
                 (str_cat.str-cat
                   load-asm
-                  move-op
+                  "    "
+                  (be_operand.compiler-backend-vector-move-for-width
+                    width
+                    (& (compiler_ast_types.AstType.I64)))
+                  " "
                   src
                   ", "
                   (string.int->string offset)
@@ -10362,13 +10368,19 @@
         [(Err message)
           (be_scalar.compiler-backend-error-at-instruction instr-diag message)]))
     (cond
-      [(and sse2? mask?)
+      [(= bytes 64)
+        (be_operand.compiler-backend-avx512-shape-diagnostic
+          type-segment-bases
+          instr-diag
+          (& elem-ty)
+          lanes)]
+      [(and (= bytes 16) mask?)
         (be_operand.compiler-backend-sse2-shape-diagnostic
           type-segment-bases
           instr-diag
           (& (compiler_ast_types.AstType.Bool))
           lanes)]
-      [sse2?
+      [(= bytes 16)
         (be_operand.compiler-backend-sse2-shape-diagnostic
           type-segment-bases
           instr-diag
@@ -10388,7 +10400,7 @@
           lanes)])))
 
 (define (compiler-backend-spmd-avx2-save-args
-  [sse2? : bool]
+  [bytes : i64]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
@@ -10404,7 +10416,7 @@
       [(Arg class value ty)
         (if (compiler-backend-spmd-class-uniform? class)
           (compiler-backend-spmd-avx2-save-args
-            sse2?
+            bytes
             type-segment-bases
             assignments
             args
@@ -10416,27 +10428,23 @@
             backend-state)
           (let
             [mask? : bool (compiler-backend-spmd-class-mask? class)]
-            [stride : i64
-              (if sse2?
-                16
-                32)]
             [head
               (try
                 (compiler-backend-spmd-avx2-save-value
-                  sse2?
+                  bytes
                   type-segment-bases
                   assignments
                   value
                   ty
                   mask?
                   lanes
-                  (+ base-offset (* stride special-index))
+                  (+ base-offset (* bytes special-index))
                   instr-diag
                   backend-state))]
             [tail
               (try
                 (compiler-backend-spmd-avx2-save-args
-                  sse2?
+                  bytes
                   type-segment-bases
                   assignments
                   args
@@ -10449,7 +10457,7 @@
             (Ok (str_cat.str-cat head tail))))])))
 
 (define (compiler-backend-spmd-avx2-result-store
-  [sse2? : bool]
+  [bytes : i64]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [result : compiler_ir_types.CompilerIrSpmdCallResult]
@@ -10473,37 +10481,54 @@
             (if (compiler-backend-spmd-class-mask? class)
               (I8)
               ty)]
-          [width : String
-            (if sse2?
-              "xmm"
-              "ymm")]
-          [ret-reg : String
-            (if sse2?
-              "%xmm0"
-              "%ymm0")]
-          [scratch : String
-            (if sse2?
-              "%xmm14"
-              "%ymm14")]
-          [move-op : String
-            (if sse2?
-              "    movdqu "
-              "    vmovdqu ")]
+          [width : String (compiler-backend-spmd-vector-width bytes)]
+          [ret-reg : String (str_cat.str-cat "%" width "0")]
+          (when
+            (and (= bytes 64) (compiler-backend-spmd-class-mask? class))
+            (match (be_simd.compiler-backend-avx512-mask-dst-reg
+              assignments
+              dst
+              "private SPMD call mask result"
+              "%k7"
+              backend-state)
+              [(Ok home)
+                (return
+                  (Ok
+                    (str_cat.str-cat
+                      (if (string.eq home "%k1")
+                        ""
+                        (str_cat.str-cat "    kmovq %k1, " home "\n"))
+                      (be_simd.compiler-backend-avx512-mask-store-dst
+                        assignments
+                        dst
+                        64
+                        home
+                        backend-state))))]
+              [(Err message)
+                (return
+                  (be_state.compiler-backend-instr-error instr-diag message))]))
           (match (be_simd.compiler-backend-vector-dst-reg
             assignments
             dst
-            (if sse2?
-              "private SSE2 SPMD call result"
-              "private AVX2 SPMD call result")
-            (string.copy (& width))
-            scratch
+            "private SPMD call result"
+            width
+            (be_operand.compiler-backend-vector-spill-scratch width 0)
             backend-state)
             [(Ok home)
               (Ok
                 (str_cat.str-cat
                   (if (string.eq home ret-reg)
                     ""
-                    (str_cat.str-cat move-op ret-reg ", " home "\n"))
+                    (str_cat.str-cat
+                      "    "
+                      (be_operand.compiler-backend-vector-move-for-width
+                        width
+                        (& (compiler_ast_types.AstType.I64)))
+                      " "
+                      ret-reg
+                      ", "
+                      home
+                      "\n"))
                   (be_simd.compiler-backend-vector-store-dst
                     assignments
                     dst
@@ -10513,82 +10538,6 @@
                     backend-state)))]
             [(Err message)
               (be_state.compiler-backend-instr-error instr-diag message)])))]))
-
-(define (compiler-backend-spmd-private-vector-args-asm
-  [type-segment-bases : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
-  [index : i64]
-  [vector-index : i64]
-  [lanes : i64]
-  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (>= index (compiler_ir_types.compiler-ir-spmd-call-arg-seq-count args))
-    (Ok "")
-    (match (compiler-backend-spmd-call-arg-at args index)
-      [(Arg class value ty)
-        (if (compiler-backend-spmd-class-varying? class)
-          (let
-            [dst : String
-              (compiler-backend-spmd-private-vector-arg-reg vector-index)]
-            (if (= (string.string-length dst) 0)
-              (be_state.compiler-backend-private-argument-error
-                instr-diag
-                "backend: private AVX-512 SPMD call supports at most 8 varying value arguments")
-              (if (not (be_operand.compiler-backend-avx512-shape-ok? ty lanes))
-                (be_operand.compiler-backend-avx512-shape-diagnostic
-                  type-segment-bases
-                  instr-diag
-                  ty
-                  lanes)
-                (match (be_operand.compiler-backend-vector-register-use
-                  assignments
-                  value
-                  "private SPMD call argument"
-                  "zmm"
-                  ty
-                  dst
-                  backend-state)
-                  [(Ok use)
-                    (match use
-                      [(Use load-asm src)
-                        (let
-                          [tail
-                            (try
-                              (compiler-backend-spmd-private-vector-args-asm
-                                type-segment-bases
-                                assignments
-                                args
-                                (+ index 1)
-                                (+ vector-index 1)
-                                lanes
-                                instr-diag
-                                backend-state))]
-                          (Ok
-                            (str_cat.str-cat
-                              load-asm
-                              (if (string.eq src dst)
-                                ""
-                                (be_scalar.asm2-op
-                                  (&
-                                    (be_operand.compiler-backend-avx512-vector-move
-                                      ty))
-                                  src
-                                  dst))
-                              tail)))])]
-                  [(Err message)
-                    (be_scalar.compiler-backend-error-at-instruction
-                      instr-diag
-                      message)]))))
-          (compiler-backend-spmd-private-vector-args-asm
-            type-segment-bases
-            assignments
-            args
-            (+ index 1)
-            vector-index
-            lanes
-            instr-diag
-            backend-state))])))
 
 (define (compiler-backend-spmd-private-save-mask-value
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -10615,143 +10564,6 @@
               "(%rsp)\n"))])]
     [(Err message)
       (be_scalar.compiler-backend-error-at-instruction instr-diag message)]))
-
-(define (compiler-backend-spmd-private-save-mask-args
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : (& compiler_ir_types.CompilerIrSpmdCallArgSeq)]
-  [index : i64]
-  [mask-index : i64]
-  [lanes : i64]
-  [base-offset : i64]
-  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (>= index (compiler_ir_types.compiler-ir-spmd-call-arg-seq-count args))
-    (Ok "")
-    (match (compiler-backend-spmd-call-arg-at args index)
-      [(Arg class value _)
-        (if (compiler-backend-spmd-class-mask? class)
-          (if (>= mask-index 5)
-            (be_state.compiler-backend-private-argument-error
-              instr-diag
-              "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")
-            (let
-              [head
-                (try
-                  (compiler-backend-spmd-private-save-mask-value
-                    assignments
-                    value
-                    lanes
-                    (+ base-offset (* 8 (+ mask-index 1)))
-                    instr-diag
-                    backend-state))]
-              [tail
-                (try
-                  (compiler-backend-spmd-private-save-mask-args
-                    assignments
-                    args
-                    (+ index 1)
-                    (+ mask-index 1)
-                    lanes
-                    base-offset
-                    instr-diag
-                    backend-state))]
-              (Ok (str_cat.str-cat head tail))))
-          (compiler-backend-spmd-private-save-mask-args
-            assignments
-            args
-            (+ index 1)
-            mask-index
-            lanes
-            base-offset
-            instr-diag
-            backend-state))])))
-
-(define (compiler-backend-spmd-private-load-mask-args
-  [mask-count : i64]
-  [mask-index : i64]
-  [base-offset : i64]) : String
-  (if (>= mask-index mask-count)
-    ""
-    (str_cat.str-cat
-      "    kmovq "
-      (string.int->string (+ base-offset (* 8 (+ mask-index 1))))
-      "(%rsp), "
-      (compiler-backend-spmd-private-mask-arg-reg mask-index)
-      "\n"
-      (compiler-backend-spmd-private-load-mask-args
-        mask-count
-        (+ mask-index 1)
-        base-offset))))
-
-(define (compiler-backend-spmd-private-result-store
-  [type-segment-bases : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [result : compiler_ir_types.CompilerIrSpmdCallResult]
-  [vars : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (match result
-    [(Unit) (Ok "")]
-    [(Value dst class ty)
-      (match class
-        [(Uniform)
-          (compiler-backend-emit-call-result-store
-            type-segment-bases
-            assignments
-            dst
-            ty
-            vars
-            program-index)]
-        [(Varying)
-          (match (be_simd.compiler-backend-vector-dst-reg
-            assignments
-            dst
-            "private SPMD call result"
-            "zmm"
-            "%zmm14"
-            backend-state)
-            [(Ok home)
-              (Ok
-                (str_cat.str-cat
-                  (if (string.eq home "%zmm16")
-                    ""
-                    (str_cat.str-cat
-                      "    "
-                      (be_operand.compiler-backend-avx512-vector-move ty)
-                      " %zmm16, "
-                      home
-                      "\n"))
-                  (be_simd.compiler-backend-vector-store-dst
-                    assignments
-                    dst
-                    "zmm"
-                    ty
-                    home
-                    backend-state)))]
-            [(Err message)
-              (be_state.compiler-backend-instr-error instr-diag message)])]
-        [(Mask)
-          (match (be_simd.compiler-backend-avx512-mask-dst-reg
-            assignments
-            dst
-            "private SPMD call mask result"
-            "%k7"
-            backend-state)
-            [(Ok home)
-              (Ok
-                (str_cat.str-cat
-                  (if (string.eq home "%k1")
-                    ""
-                    (str_cat.str-cat "    kmovq %k1, " home "\n"))
-                  (be_simd.compiler-backend-avx512-mask-store-dst
-                    assignments
-                    dst
-                    64
-                    home
-                    backend-state)))]
-            [(Err message)
-              (be_state.compiler-backend-instr-error instr-diag message)])])]))
 
 (define (compiler-backend-emit-spmd-call-scalar
   [type-segment-bases : i64]
@@ -10853,28 +10665,13 @@
         uniform-types
         false
         program-index)]
-    [avx512? : bool
+    [bytes : i64
       (match backend
-        [(Avx512) true]
-        [_ false])]
-    [sse2? : bool
-      (match backend
-        [(Sse2) true]
-        [_ false])]
-    [mask-count : i64
-      (if avx512?
-        (compiler-backend-spmd-call-class-count args 0 true)
-        0)]
+        [(Avx512) 64]
+        [(Sse2) 16]
+        [_ 32])]
     [total-space : i64
-      (+
-        call-space
-        (if avx512?
-          (* 16 (/ (+ (* 8 (+ mask-count 1)) 15) 16))
-          (*
-            (if sse2?
-              16
-              32)
-            (compiler-backend-spmd-avx2-special-count args))))]
+      (+ call-space (* bytes (compiler-backend-spmd-avx2-special-count args)))]
     ;; This call lowers %rsp by its own area, below the function's.
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
@@ -10907,134 +10704,63 @@
       function-state
       be_state.compiler-backend-scratch-i64-outgoing-reserve
       frame-reserve)
-    (if avx512?
-      (let
-        [vector-asm
-          (try
-            (compiler-backend-spmd-private-vector-args-asm
-              type-segment-bases
-              assignments
-              args
-              0
-              0
-              lanes
-              instr-diag
-              backend-state))]
-        [active-save
-          (try
-            (compiler-backend-spmd-private-save-mask-value
-              assignments
-              active-mask
-              lanes
-              call-space
-              instr-diag
-              backend-state))]
-        [mask-saves
-          (try
-            (compiler-backend-spmd-private-save-mask-args
-              assignments
-              args
-              0
-              0
-              lanes
-              call-space
-              instr-diag
-              backend-state))]
-        [result-asm
-          (try
-            (compiler-backend-spmd-private-result-store
-              type-segment-bases
-              assignments
-              result
-              vars
-              program-index
-              instr-diag
-              backend-state))]
-        (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
-          backend-state
-          total-space)
-        (Ok
-          (str_cat.str-cat
-            (be_operand.compiler-backend-emit-call-space-sub total-space)
-            active-save
-            mask-saves
-            "    kmovq "
-            (string.int->string call-space)
-            "(%rsp), %k1\n"
-            (compiler-backend-spmd-private-load-mask-args
-              mask-count
-              0
-              call-space)
-            ;; No value is homed in the vector argument registers, so these
-            ;; moves cannot lose a uniform, while the uniform moves can
-            ;; overwrite the home of a varying argument.
-            vector-asm
-            uniform-asm
-            "    call "
-            (be_operand.compiler-backend-call-symbol-index
-              name
-              plan
-              program-index)
-            "\n"
-            (be_operand.compiler-backend-emit-call-space-add total-space)
-            result-asm)))
-      (let
-        [active-save
-          (try
-            (compiler-backend-spmd-avx2-save-value
-              sse2?
-              type-segment-bases
-              assignments
-              active-mask
-              (I8)
-              true
-              lanes
-              call-space
-              instr-diag
-              backend-state))]
-        [arg-saves
-          (try
-            (compiler-backend-spmd-avx2-save-args
-              sse2?
-              type-segment-bases
-              assignments
-              args
-              0
-              1
-              lanes
-              call-space
-              instr-diag
-              backend-state))]
-        [result-asm
-          (try
-            (compiler-backend-spmd-avx2-result-store
-              sse2?
-              type-segment-bases
-              assignments
-              result
-              vars
-              program-index
-              instr-diag
-              backend-state))]
-        (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
-          backend-state
-          total-space)
-        (Ok
-          (str_cat.str-cat
-            (be_operand.compiler-backend-emit-call-space-sub total-space)
-            active-save
-            arg-saves
-            uniform-asm
-            "    leaq "
-            (string.int->string call-space)
-            "(%rsp), %r10\n    call "
-            (be_operand.compiler-backend-call-symbol-index
-              name
-              plan
-              program-index)
-            "\n"
-            (be_operand.compiler-backend-emit-call-space-add total-space)
-            result-asm))))))
+    (let
+      [active-save
+        (try
+          (compiler-backend-spmd-avx2-save-value
+            bytes
+            type-segment-bases
+            assignments
+            active-mask
+            (I8)
+            true
+            lanes
+            call-space
+            instr-diag
+            backend-state))]
+      [arg-saves
+        (try
+          (compiler-backend-spmd-avx2-save-args
+            bytes
+            type-segment-bases
+            assignments
+            args
+            0
+            1
+            lanes
+            call-space
+            instr-diag
+            backend-state))]
+      [result-asm
+        (try
+          (compiler-backend-spmd-avx2-result-store
+            bytes
+            type-segment-bases
+            assignments
+            result
+            vars
+            program-index
+            instr-diag
+            backend-state))]
+      (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
+        backend-state
+        total-space)
+      (Ok
+        (str_cat.str-cat
+          (be_operand.compiler-backend-emit-call-space-sub total-space)
+          active-save
+          arg-saves
+          uniform-asm
+          "    leaq "
+          (string.int->string call-space)
+          "(%rsp), %r10\n    call "
+          (be_operand.compiler-backend-call-symbol-index
+            name
+            plan
+            program-index)
+          "\n"
+          (be_operand.compiler-backend-emit-call-space-add total-space)
+          result-asm)))))
 
 (define (compiler-backend-emit-spmd-call
   [type-segment-bases : i64]
@@ -12408,16 +12134,6 @@
         (be_facts.compiler-backend-type-list-count declared-param-types)))
       declared-param-types
       (compiler-backend-call-actual-param-types types args))))
-
-(define (compiler-backend-spmd-private-vector-arg-reg [index : i64]) : String
-  (if (and (>= index 0) (< index 8))
-    (str_cat.str-cat "%zmm" (string.int->string (+ 17 index)))
-    ""))
-
-(define (compiler-backend-spmd-private-mask-arg-reg [index : i64]) : String
-  (if (and (>= index 0) (< index 5))
-    (str_cat.str-cat "%k" (string.int->string (+ 2 index)))
-    ""))
 
 (define (az-size-eq?
   [a : (& compiler_ir_types.CompilerIrValue)]

@@ -15696,6 +15696,80 @@ entry:
     ;; main wrappers: a=9, b=8, c=9 (26) + d=9, e=8, f=9 (26) = 52; 144+52 = 196.
     (assert-runs-like-legacy (& src) "196|")))
 
+;; A vector SPMD helper's entry loads vectors from the block at %r10. Neither a
+;; parameter homed in %r10 nor a stack-to-stack move that needs a scratch register
+;; may take %r10 before the last of those loads.
+(test
+  mir-entry-moves-keep-the-block-address
+  (let
+    [r10 : i64 abi.compiler-reg-id-r10]
+    ;; Cells of an XMM, a YMM and a ZMM vector.
+    [types
+      (array
+        mir_leaf.ty-vi
+        (bit-or mir_leaf.ty-vi mir_leaf.ty-vy)
+        (bit-or mir_leaf.ty-vf mir_leaf.ty-vz))]
+    (for [k (iterator.range 0 3)]
+      (for [in-r10 (iterator.range 0 2)]
+        (let
+          [t : i64 (array-ref types k)]
+          [cell : i64 (+ mir_leaf.loc-cell (* t 8))]
+          ;; Two loads around the other move: `%rdi` to %r10, or the stack word
+          ;; at 16 to the one at 8.
+          [loc : (__tl_dyn-array i64)
+            (if (= in-r10 1)
+              (__tl_make-array
+                0
+                r10
+                0
+                abi.compiler-reg-id-rdi
+                2
+                2
+                cell
+                64
+                2
+                3
+                cell
+                128)
+              (__tl_make-array 1 8 1 16 2 2 cell 64 2 3 cell 128))]
+          [b (mir_obj.mir-fn-builder-new)]
+          [free : i64 (shl 1 r10)]
+          [loads : i64 0]
+          ;; Whether %r10 holds the block's address, and whether the frame does.
+          [address? : bool true]
+          [saved? : bool false]
+          (test.assert-true
+            (mir_leaf.emit-par-loc-moves-emerg! (&mut b) 3 (&mut loc) free 400)
+            "the entry moves resolve")
+          (for [i (iterator.range 0 b.instrs.len)]
+            (let
+              [ins : mir_obj.MirInstr (array-ref b.instrs.slots i)]
+              [op : i64 (cast ins.op : i64)]
+              (cond
+                [(= op mir_obj.mir-op-fp)
+                  (test.assert-i64-eq
+                    (cast ins.src1 : i64)
+                    r10
+                    "a cell load reads the block")
+                  (test.assert-true
+                    address?
+                    "%r10 holds the block's address at a cell load")
+                  (+= loads 1)]
+                [(and
+                    (= op mir_obj.mir-op-store-r)
+                    (= (cast ins.src2 : i64) r10)
+                    (= ins.imm 400))
+                  (set! saved? address?)]
+                [(= (cast ins.dst : i64) r10)
+                  (set!
+                    address?
+                    (and saved? (= op mir_obj.mir-op-load) (= ins.imm 400)))]
+                [else unit])))
+          (test.assert-i64-eq loads 2 "both cells are loaded")
+          (test.assert-true
+            (= address? (= in-r10 0))
+            "%r10 ends as its own parameter or unchanged"))))))
+
 ;; S1e: emergency scratch borrow under zero free GP scratches across
 ;; load/store/divmod/arith/shift/gep and stack<->stack parallel move cycles,
 ;; preserving Win64 SEH (zero mid-body push/pop) and Linux execution parity.

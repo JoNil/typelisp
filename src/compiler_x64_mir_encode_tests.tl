@@ -716,6 +716,11 @@
       (NamedRow forms.divpd 16 "divpd %xmm10, %xmm9" "66450f5eca")
       (NamedRow forms.divps 16 "divps %xmm10, %xmm9" "450f5eca")
       (NamedRow forms.kandw 64 "kandw %k3, %k2, %k1" "c5ec41cb")
+      (NamedRow
+        forms.kmovq-store
+        64
+        "kmovq %k1, 448(%r13,%r14,8)"
+        "c481f8918cf5c0010000")
       (NamedRow forms.kmovw-kk 64 "kmovw %k2, %k1" "c5f890ca")
       (NamedRow
         forms.kmovw-store

@@ -40,8 +40,8 @@ Exclusions:
   `CompilerBackendMaybeGepRmwEmission`, `CompilerBackendMaybeDivmodPolish`,
   `CompilerBackendMaybeGepLoadPairAluDivmodStore`,
   `CompilerBackendMaybeBitTest`, `CompilerBackendMaybeFlagsBranch`,
-  `CompilerBackendMaybeSpmdMaskEntryMove`, `CompilerBackendMaybeVarImm`,
-  `CompilerBackendMaybePlacement`, `CompilerBackendMaybeArgMove`,
+  `CompilerBackendMaybeVarImm`, `CompilerBackendMaybePlacement`,
+  `CompilerBackendMaybeArgMove`,
   `CompilerBackendMaybePhiCopy`, `CompilerBackendMaybeImmediate`,
   `CompilerBackendMaybeAsm`, `CompilerBackendMaybeStackOperand`,
   `CompilerBackendMaybeLabel`, `CompilerBackendMaybeSignature`.

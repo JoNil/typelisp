@@ -1,5 +1,5 @@
-;; #9302: private varying helper with eight varying arguments (the AVX-512 limit)
-;; and stack-passed uniform floats i and j that live in frame slots. Their entry
+;; #9302: private varying helper with eight varying arguments and stack-passed
+;; uniform floats i and j that live in frame slots. Their entry
 ;; copies must run before the varying values reach their homes. The length 11
 ;; leaves a three-lane tail on AVX2 and on AVX-512.
 (define (heavy

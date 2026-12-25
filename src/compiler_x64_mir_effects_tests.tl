@@ -804,7 +804,8 @@
       (array 66 forms.vpbroadcastq-z 8)
       ;; An opmask, which has 64 bits at most.
       (array 64 forms.kmovw-kk 8)
-      (array 64 forms.kmovw-store 8))]
+      (array 64 forms.kmovw-store 8)
+      (array 64 forms.kmovq-store 8))]
     (test.assert-i64-eq
       (fx.mir-instr-mem-bytes
         (&
@@ -1130,6 +1131,7 @@
     (spot (vec 64 reg forms.kmovw-kk 3 2 0 0 0) "kmovw %k2, %k3 >")
     (spot (vec 64 mem forms.kmovw-kk 3 4 no-reg 0 8) "kmovw 8(%rsp), %k3 >")
     (spot (vec 64 mem forms.kmovw-store 3 4 no-reg 0 8) "kmovw %k3, 8(%rsp) >")
+    (spot (vec 64 mem forms.kmovq-store 3 4 no-reg 0 8) "kmovq %k3, 8(%rsp) >")
     (spot (vec 64 reg forms.knotb 3 2 0 0 0) "knotb %k2, %k3 >")
     (spot (vec 64 reg forms.knotw 3 2 0 0 0) "knotw %k2, %k3 >")
     (spot (vec 32 reg forms.vpxor 3 2 0 0 0) "vpxor %ymm0, %ymm2, %ymm3 > xmm3")

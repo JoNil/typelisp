@@ -19356,14 +19356,14 @@
               (Ok
                 (str_cat.str-cat
                   load-asm
-                  (if (string.eq reg "%zmm16")
+                  (if (string.eq reg "%zmm0")
                     ""
                     (str_cat.str-cat
                       "    "
                       (be_operand.compiler-backend-avx512-vector-move ret-ty)
                       " "
                       reg
-                      ", %zmm16\n"))))])]
+                      ", %zmm0\n"))))])]
         [(Err message) (backend-err message)]))))
 
 (define (compiler-backend-emit-return-with-return-count

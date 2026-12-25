@@ -2,9 +2,7 @@
 ;; frame slots. Eight leading uniforms fill System V's float argument registers
 ;; and nine varying arguments fill the low vector homes, so on AVX2 the last
 ;; varying value is homed in %ymm2. The helper's entry used to copy i and j
-;; through %xmm2 after loading that value, overwriting it. AVX-512 admits at
-;; most eight varying arguments; private_helper_uniform_stack_f64.tl is the
-;; AVX-512-legal sibling.
+;; through %xmm2 after loading that value, overwriting it.
 (define (heavy
   [a : f64]
   [b : f64]

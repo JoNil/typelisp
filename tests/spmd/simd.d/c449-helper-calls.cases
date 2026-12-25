@@ -28,11 +28,20 @@ mode scalar sse2 avx2 avx512
 do link-run
 exit 42
 
+# More varying values and bools than AVX-512 has argument registers for: it once
+# took at most eight values and five bools.
+case c449-helper-many-args-run
+source tests/spmd/c449_helper_many_args.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
 # A mask result and its caller: 4 f32 lanes are one SSE2 register.
 case c449-helper-float-lanes-typed
 source tests/spmd/c449_helper_float_lanes.tl
 opt 0 2
-mode sse2 avx2
+mode sse2 avx2 avx512
 args --debug
 in fn _tl___tl_spmd_ret_varying___tl_lambda_c449_helper_float_lanes_fill_f32_0
 contains call _tl___tl_spmd_ret_mask_
@@ -45,10 +54,10 @@ contains .Lmir_fn_end
 case c449-vector-helper-typed
 source tests/spmd/c449_helper_calls.tl
 opt 0 1 2 s
-mode sse2 avx2
+mode sse2 avx2 avx512
 args --debug
 in fn _tl___tl_spmd_ret_varying___tl_lambda_c449_helper_calls_fill_0
-match (movdqu|movups|vmovdqu|vmovups) 16\(%r10\), %xmm|vmovdqu 32\(%r10\), %ymm
+match (movdqu|movups|vmovdqu|vmovups) 16\(%r10\), %xmm|vmovdqu 32\(%r10\), %ymm|vmovdqu64 64\(%r10\), %zmm
 not-contains vzeroupper
 contains .Lmir_fn_end
 
@@ -56,7 +65,7 @@ contains .Lmir_fn_end
 case c449-vector-helper-call-typed
 source tests/spmd/c449_helper_live_values.tl
 opt 0 1 2 s
-mode sse2 avx2
+mode sse2 avx2 avx512
 args --debug
 in fn _tl_c449_helper_live_values_step
 match leaq [0-9]*\(%rsp\), %r10
@@ -89,3 +98,55 @@ contains .Lmir_fn_end
 in fn _tl___tl_dispatch_variant_avx512_dispatch_shared_only_fill_auto_bang__dispatch_shared_only_fill_bang
 contains %zmm
 contains .Lmir_fn_end
+
+# Nine varying values and six varying bools to another package's helper.
+case c449-package-many-args
+opt 0 2
+mode scalar sse2 avx512
+
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (weigh
+    [m0 : bool] [x0 : i64] [m1 : bool] [x1 : i64] [m2 : bool] [x2 : i64]
+    [u : i64] [m3 : bool] [x3 : i64] [m4 : bool] [x4 : i64] [m5 : bool]
+    [x5 : i64] [x6 : i64] [x7 : i64] [x8 : i64])
+  (:spmd-callable
+    (specialization (lanes 8)
+      (args varying varying varying varying varying varying uniform varying
+        varying varying varying varying varying varying varying varying)
+      (result varying) (index-param 15))) : i64
+  (+ (+ (+ (if m0 x0 1) (* 3 (if m1 x1 2))) (+ (* 5 (if m2 x2 3)) (* 7 (if m3 x3 4))))
+    (+ (+ (* 11 (if m4 x4 5)) (* 13 (if m5 x5 6)))
+      (+ (+ (* 17 x6) (* 19 x7)) (+ (* 23 x8) u)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as lib)
+(define (main) : i64
+  (let
+    [z (make-array i64 32)] [k : i64 0]
+    (foreach ([i : i64 0 29])
+      (set! (array-ref z i)
+        (lib.weigh (= (bit-and i 1) 0) (+ i 1) (= (bit-and i 2) 0) (+ i 2)
+          (= (bit-and i 4) 0) (+ i 3) 100 (= (bit-and i 8) 0) (+ i 4)
+          (= (bit-and i 3) 0) (+ i 5) (= (bit-and i 5) 0) (+ i 6) (* i 2) (* i 3) i)))
+    (while (< k 29)
+      (when
+        (!= (array-ref z k)
+          (lib.weigh (= (bit-and k 1) 0) (+ k 1) (= (bit-and k 2) 0) (+ k 2)
+            (= (bit-and k 4) 0) (+ k 3) 100 (= (bit-and k 8) 0) (+ k 4)
+            (= (bit-and k 3) 0) (+ k 5) (= (bit-and k 5) 0) (+ k 6) (* k 2) (* k 3) k))
+        (return 1))
+      (set! k (+ k 1)))
+    (if (= (array-ref z 29) 0) 42 2)))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
