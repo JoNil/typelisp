@@ -145507,6 +145507,10 @@
                                             decl-path
                                             def-path-id
                                             span)]
+                                        [_own-types : unit
+                                          (macro-decl-output-settle-own-types!
+                                            call-ctx
+                                            (&mut wrapped))]
                                         (if replaying
                                           (Ok
                                             wrapped
@@ -148813,6 +148817,45 @@
                 cleanups)])))
       (ast.AstVariantDefList slots variants.len))))
 
+(define (macro-decl-output-settle-decls!
+  [ctx : TcContext]
+  [s : (& s (MacroDeclOutputScope k))]
+  [decls : (&mut decls ast.AstDeclList)]) : unit
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (when
+      (macro-decl-output-settled-kind?
+        (ast.ast-decl-list-ref-borrowed decls index))
+      (set!
+        (array-ref decls.slots (+ decls.offset index))
+        (macro-decl-output-settle-decl
+          ctx
+          s
+          (ast.ast-decl-list-get decls index (ast.ast-decl-fallback)))))))
+
+;; An output's own types settle before it is compared with an earlier output of
+;; the same call, which shares its nodes. They bind like selected imports.
+(define (macro-decl-output-settle-own-types!
+  [ctx : TcContext]
+  [decls : (&mut decls ast.AstDeclList)]) : unit
+  (let
+    [keys : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 1)]
+    [own : effect_words.Vec (effect_words.new)]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-unwrapped-ref
+        (ast.ast-decl-list-ref-borrowed decls index))
+        [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
+             (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+          (effect_words.push-ref! (&mut own) 2)
+          (effect_words.push-ref! (&mut own) name)
+          (effect_words.push-ref! (&mut own) -1)]
+        [_ unit]))
+    (when
+      (> (effect_words.len (& own)) 0)
+      (let
+        [scope : (MacroDeclOutputScope keys)
+          (MacroDeclOutputScope (& keys) own -2 -2 -2)]
+        (macro-decl-output-settle-decls! ctx (& scope) decls)))))
+
 ;; A splice into a complete scope -- one with no import or nested output left
 ;; to publish -- settles its declarations before the walk publishes their
 ;; symbols. A splice into an incomplete scope settles at the end of the walk
@@ -148842,26 +148885,7 @@
             keys
             (macro-decl-output-scope-imports emitted true scopes scope)
             scope)]
-        ;; The splice's own types, not published yet, bind as selected imports.
-        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-          (match (ast.ast-decl-unwrapped-ref
-            (ast.ast-decl-list-ref-borrowed decls index))
-            [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
-                 (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
-              (effect_words.push-ref! (&mut output-scope.imports) 2)
-              (effect_words.push-ref! (&mut output-scope.imports) name)
-              (effect_words.push-ref! (&mut output-scope.imports) -1)]
-            [_ unit]))
-        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-          (when
-            (macro-decl-output-settled-kind?
-              (ast.ast-decl-list-ref-borrowed decls index))
-            (set!
-              (array-ref decls.slots (+ decls.offset index))
-              (macro-decl-output-settle-decl
-                ctx
-                (& output-scope)
-                (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))))))))))
+        (macro-decl-output-settle-decls! ctx (& output-scope) decls)))))
 
 ;; A declaration that a splice into an incomplete scope generated waits for the
 ;; end of the walk, when every scope is complete: it is recorded as (position,
