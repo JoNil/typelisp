@@ -2519,7 +2519,8 @@
 ;; Rows of `vector-forms` that MIR vector instructions name. A row added to the
 ;; table moves the ones after it; `x64-mir-vector-row-numbers` pins each number
 ;; to its mnemonic and signatures. `-z` is the 512-bit EVEX form, `-i` a shift
-;; or permutation by an immediate, `-gk` and `-g` a GP source.
+;; or permutation by an immediate, `-gk` and `-g` a GP source, `-kg` a
+;; GP result.
 (define addpd : i64
   0)
 (define addps : i64
@@ -2540,6 +2541,8 @@
   50)
 (define kmovq-gk : i64
   51)
+(define kmovq-kg : i64
+  52)
 (define kmovw-gk : i64
   55)
 (define knotb : i64
@@ -2560,12 +2563,8 @@
   66)
 (define kortestw : i64
   67)
-(define kshiftlq : i64
-  71)
 (define kshiftlw : i64
   72)
-(define kshiftrq : i64
-  75)
 (define kxnorw : i64
   84)
 (define kxorq : i64

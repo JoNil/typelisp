@@ -45,3 +45,24 @@ count = 1 ^[[:space:]]+movq [$]-1, %r[a-z0-9]+$
 count = 2 kmovq
 count = 1 [.]L_tl_tail_mask_bytes
 count = 3 vpcmpub
+
+# A scan adds the carry last, so a vector waits for one addition of the one
+# before it, not for all its steps.
+case c449-scan-carry-last
+source tests/spmd/native_slice_surface_i64.tl
+opt 2
+mode avx512
+in fn _tl_native_slice_surface_i64_scan_slice_case
+narrow ranges:spmd_scan_avx512_body~spmd_scan_tail
+count = 1 vpbroadcastq
+count = 4 valignq [$][467],
+count = 4 vpaddq
+
+# `vpermq` would spread the last lane of the carry more slowly on Zen 3.
+case c449-scan-last-lane
+source tests/spmd/c449_lane_types.tl
+opt 2
+mode avx2
+in fn _tl_c449_lane_types_folds_i32
+match vperm2i128 [$]17,
+not-match vpermq

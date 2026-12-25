@@ -723,6 +723,7 @@
         "kmovq %k1, 448(%r13,%r14,8)"
         "c481f8918cf5c0010000")
       (NamedRow forms.kmovq-gk 64 "kmovq %r10, %k1" "c4c1fb92ca")
+      (NamedRow forms.kmovq-kg 64 "kmovq %k2, %r9" "c461fb93ca")
       (NamedRow forms.kmovw-gk 64 "kmovw %r10d, %k1" "c4c17892ca")
       (NamedRow forms.knotb 64 "knotb %k2, %k1" "c5f944ca")
       (NamedRow forms.knotd 64 "knotd %k2, %k1" "c4e1f944ca")
@@ -733,9 +734,7 @@
       (NamedRow forms.kortestd 64 "kortestd %k2, %k1" "c4e1f998ca")
       (NamedRow forms.kortestq 64 "kortestq %k2, %k1" "c4e1f898ca")
       (NamedRow forms.kortestw 64 "kortestw %k2, %k1" "c5f898ca")
-      (NamedRow forms.kshiftlq 64 "kshiftlq $156, %k2, %k1" "c4e3f933ca9c")
       (NamedRow forms.kshiftlw 64 "kshiftlw $156, %k2, %k1" "c4e3f932ca9c")
-      (NamedRow forms.kshiftrq 64 "kshiftrq $156, %k2, %k1" "c4e3f931ca9c")
       (NamedRow forms.kxnorw 64 "kxnorw %k3, %k2, %k1" "c5ec46cb")
       (NamedRow forms.kxorq 64 "kxorq %k3, %k2, %k1" "c4e1ec47cb")
       (NamedRow forms.mulpd 16 "mulpd %xmm10, %xmm9" "66450f59ca")
@@ -1222,7 +1221,7 @@
       [k? : bool (string.is-string-prefix-at (& named.text) "k" 0)]
       [k-dst? : bool
         (or
-          k?
+          (and k? (!= named.row forms.kmovq-kg))
           (string.is-string-prefix-at
             (& named.text)
             "%k1"

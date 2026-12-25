@@ -1783,8 +1783,6 @@
             (or
               (= (elem-of (& (ir-ty ty))) el-i32)
               (= (elem-of (& (ir-ty ty))) el-i64))]))]
-    ;; AVX2 i64x4 carry-free lane prefix sums and last-lane splats; AVX-512
-    ;; i64x8 ones, sums with a carry vector too.
     ;; Prefixes in AVX2 and AVX-512; only a sum may do without a carry.
     [(VectorPrefix p)
       (let
@@ -14896,8 +14894,9 @@
       [else (return false)])
     true))
 
-;; Whether `seq` has a `vec-shift!` or a scan with a carry that wants XMM14 or
-;; XMM15, or an AVX2 `vec-reduce!` that wants XMM15.
+;; Whether `seq` has a `vec-shift!`, a scan with a carry or an AVX2 `vec-reduce!`
+;; that wants XMM15. It takes XMM14 instead just for an operand or result in
+;; XMM15, and a function with a spilled vector reserves both.
 (define (vec-third-temp? [seq : (& ir.CompilerIrBlockSeq)]) : bool
   (any? [bi (it.range 0 seq.len)]
     (match (& (array-ref seq.slots bi))
@@ -15966,8 +15965,8 @@
       (vop3! b t vop-gt e m a c)
       (vec-ins! b 32 vf.vpblendvb d (pick min? a c) (pick min? c a) m))))
 
-;; The last `e` lane of `s` in lane 0 of `d`, and zeros after it. In AVX-512
-;; %zmm1 becomes zero.
+;; The last `e` lane of `s` in lane 0 of `d`, and zeros after it, but not in
+;; AVX-512.
 (define (vec-last!
   [b : (&mut mo.MirFnBuilder)]
   [t : i64]
@@ -15978,8 +15977,7 @@
     [sz : i64 (elem-bytes e)]
     (cond
       [(ty-vz? t)
-        (zop! b vf.vpxord-z 1 1 1)
-        (zalign! b d 1 s 7)
+        (zalign! b d s s 7)
         (when (< sz 8) (vec-ins! b 16 vf.vpsrldq-i d d 0 (- 8 sz)))]
       [(ty-vy? t)
         (yimm! b vf.vextracti128 d s 1)
@@ -16107,12 +16105,13 @@
       (vec-ins! b 64 (vec-op-row t vop-splat e) d 0 0 0)]
     [(= (elem-bytes e) 8) (yimm! b vf.vpermq-i d s 255)]
     [else
-      (yimm! b vf.vpshufd-i d s 255)
-      (yimm! b vf.vpermq-i d d 255)]))
+      ;; Not `vpermq`, which takes longer on Zen 3; a scan waits for this.
+      (vec-ins! b 32 vf.vperm2i128 d s s 17)
+      (yimm! b vf.vpshufd-i d d 255)]))
 
-;; Lower the `VectorPrefix` `ins` into vector `d`, or opmask `kd`. A carry's last
-;; lane goes into lane 0 first, and then each step combines every lane with the
-;; one 1, 2, 4... before it.
+;; Lower the `VectorPrefix` `ins` into vector `d`, or opmask `kd`. Each step
+;; combines every lane with the one 1, 2, 4... before it; a carry's last lane goes
+;; into every lane at the end.
 (define (vec-prefix!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16163,10 +16162,16 @@
             carry?
             (when (= sx acc) (vmove! b t 1 sx))
             (vec-splat-last! b t e acc cx))
-          (vmove! b t d (pick (and carry? (= sx acc)) 1 sx))
-          (when (ty-vz? t) (zop! b vf.vpxord-z 1 1 1))
+          ;; An addition reads `src` where it is; the others change some lanes of
+          ;; `d` only.
           (let
             [n : i64 sz]
+            [from : i64 (pick (= op vop-add) sx d)]
+            (when
+              (or (!= op vop-add) (and carry? (= sx acc)))
+              (vmove! b t d (pick (and carry? (= sx acc)) 1 sx))
+              (set! from d))
+            (when (ty-vz? t) (zop! b vf.vpxord-z 1 1 1))
             (while (< n (vty-bytes t))
               ;; Each lane's neighbour `n` bytes before it, or 0.
               (cond
@@ -16176,16 +16181,18 @@
                     64
                     (vec-op-row t vop-align e)
                     0
-                    d
+                    from
                     1
                     (/ (- 64 n) sz))]
-                [(< n 16) (yimm! b vf.vpslldq-i 0 d n)]
+                [(< n 16) (yimm! b vf.vpslldq-i 0 from n)]
                 [else
                   ;; The low half's last lane, in every upper one.
-                  (yimm! b vf.vpshufd-i 0 d (pick (= sz 4) 255 238))
+                  (yimm! b vf.vpshufd-i 0 from (pick (= sz 4) 255 238))
                   (vec-ins! b 32 vf.vperm2i128 0 0 0 8)])
               (cond
-                [(= op vop-add) (vop3! b t op e d d 0)]
+                [(= op vop-add)
+                  (vop3! b t op e d from 0)
+                  (set! from d)]
                 ;; Only the lanes that have one.
                 [(ty-vz? t)
                   (zop! b vf.kxnorw 7 7 7)
@@ -16238,7 +16245,9 @@
     (when all? (vec-not! b t d d))
     true))
 
-;; As `mask-prefix-y!`, of the 64 lanes of an opmask, in %k0 and %k7.
+;; As `mask-prefix-y!`, of the 64 lanes of an opmask, in the scratch registers,
+;; where a shift takes one cycle and not four. The carry comes in last, so the next
+;; vector waits for that only.
 (define (mask-prefix-z!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16250,19 +16259,21 @@
   (let
     [ks : i64 (kin! b ctx ins src)]
     [kc : i64 (kin! b ctx ins carry)]
-    (when (or (< kd 0) (< ks 0) (< kc 0)) (return false))
-    (when all? (zop! b vf.knotq 0 kc 0) (set! kc 0))
-    (vec-ins! b 64 vf.kshiftrq 0 kc 0 63)
-    (cond
-      [all?
-        (zop! b vf.knotq 7 ks 0)
-        (set! ks 7)]
-      [else unit])
-    (zop! b vf.korq 7 ks 0)
+    [r : i64 ctx.s1]
+    [tmp : i64 ctx.s2]
+    (when (or (< kd 0) (< ks 0) (< kc 0) (< r 0) (< tmp 0)) (return false))
+    (vec-ins! b 64 vf.kmovq-kg r ks 0 0)
+    (when all? (alu! b mo.mir-op-not 8 0 r 0 0))
     (for [n (array (cast 1 : i64) 2 4 8 16 32)]
-      (vec-ins! b 64 vf.kshiftlq 0 7 0 n)
-      (zop! b vf.korq 7 7 0))
-    (zop! b (pick all? vf.knotq vf.kmovq-kk) kd 7 0)
+      (rr! b tmp r)
+      (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl tmp 0 n)
+      (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-or r tmp 0))
+    (when all? (alu! b mo.mir-op-not 8 0 r 0 0))
+    ;; The last lane of the carry, in every one.
+    (vec-ins! b 64 vf.kmovq-kg tmp kc 0 0)
+    (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar tmp 0 63)
+    (alu! b mo.mir-op-alu-rr 8 (pick all? mo.mir-alu-and mo.mir-alu-or) r tmp 0)
+    (vec-ins! b 64 vf.kmovq-gk kd r 0 0)
     true))
 
 ;; The sign-bit plan code of mask var `v` (`vec-sign-bits`), or 0.
@@ -22152,8 +22163,8 @@
          (StorePtr _ _ _) (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (CopyBytes _ _ _) (BoundsCheck _ _ _) (VectorLoad _ _ _ _ _)
          (VectorStore _) (Splat _ _ _ _) (TailMask _ _ _ _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _) (VectorReduce _ _ _ _ _) (GatherLoad _)
-         (VectorShuffle _))
+         (MaskReduce _ _ _ _) (VectorReduce _ _ _ _ _) (VectorPrefix _)
+         (GatherLoad _) (VectorShuffle _))
       true]
     ;; Not while its lane buffer is the emergency bytes.
     [(or (PredicatedLoad _) (PredicatedStore _))
@@ -23471,7 +23482,7 @@
                 (home-adjacent-vectors! seq (& scan) (&mut regs)))
               (when
                 (and (> vw 16) (vec-third-temp? seq))
-                (set! used-xmm (bit-or used-xmm 0xc000)))
+                (set! used-xmm (bit-or used-xmm 0x8000)))
               (when
                 (and crypto? (not o2?) (> (array-length color) 0))
                 (mark-crypto-o1-slot-nonfuse!
