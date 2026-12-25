@@ -31,7 +31,7 @@ bytes_view_no_alloc|all|0,2|tests/integration/bytes_view_no_alloc.tl|42|-|-|stdl
 bytes_view_trap_negative_start|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|1|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:115:23: array index out of bounds: index=-1 length=5\n
 bytes_view_trap_negative_length|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|2|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:116:23: array index out of bounds: index=-1 length=5\n
 bytes_view_trap_overflow|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|3|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:117:23: array index out of bounds: index=9223372036854775807 length=4\n
-bytes_view_trap_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|4|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:118:23: array index out of bounds: index=5 length=5\n
+bytes_view_trap_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|4|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: $SRC:118:23: array index out of bounds: index=1 length=0\n
 bytes_view_trap_subview_past_end|all|0,2|tests/integration/bytes_view_no_alloc.tl|134|-|5|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_buf.tl;4;  (__tl_bytes-view view start count))}: array index out of bounds: index=6 length=5\n
 hello|all|-|tests/integration/hello.tl|42|-|-|-|-
 print|all|-|tests/integration/print.tl|0|42\nfalse\n|-|-|-

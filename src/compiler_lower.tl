@@ -35968,43 +35968,20 @@
   [result-ty : (& ast.AstType)]) : LowerExpr
   (lower-emit-pack state (ir.compiler-ir-value-seq2 ptr len-value) result-ty))
 
-(define (lower-slice-view-nonneg-lit [ctx : tc_core.TcContext] [id : i64]) : i64
-  (let
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-    (match (ast.ast-node-pool-context-expr-get-unspanned (& pools) id)
-      [(Literal (Int n tid))
-        (let
-          [v : i64 (ast.ast-lit-int-value n tid)]
-          (if (>= v 0)
-            v
-            -1))]
-      [_ -1])))
-
-(define (lower-slice-view-fail
+(define (lower-slice-view-fail-located
   [ctx : (& tc_core.TcContext)]
   [s : LowerState]
-  [src-len : ir.CompilerIrValue]
-  [start : ir.CompilerIrValue]
-  [len : ir.CompilerIrValue]
-  [start-zero? : bool]
-  [copy-label : i64]
+  [idx : ir.CompilerIrValue]
+  [lim : ir.CompilerIrValue]
+  [next : i64]
   [origin : i64]) : LowerState
-  (let
-    [fc : LowerState
-      (if start-zero?
-        (lower-emit-bounds-check s len src-len)
-        (let
-          [s1
-            (lower-state-record-latest-bounds-check-at-id
-              ctx
-              (lower-emit-bounds-check s start src-len)
-              origin)]
-          (match (lower-emit-binop-borrowed s1 Sub src-len (& start) (& (I64)))
-            [(Expr s2 rem _) (lower-emit-bounds-check s2 len rem)])))]
-    (lower-state-finish-block
-      (lower-oob-abort
-        (lower-state-record-latest-bounds-check-at-id ctx fc origin))
-      copy-label)))
+  (lower-state-finish-block
+    (lower-oob-abort
+      (lower-state-record-latest-bounds-check-at-id
+        ctx
+        (lower-emit-bounds-check s idx lim)
+        origin))
+    next))
 
 ;; The first half of a view's range check: branch to PREFIX_bounds_fail unless
 ;; start <= source length, as unsigned. Checked carries the state in the
@@ -36060,70 +36037,65 @@
   [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
-  [start-lit : i64]
-  [len-lit : i64]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
   (let
-    [src-lit : i64
-      (match (& src-len)
-        [(I64 n) n]
-        [_ -1])]
-    [start-zero? : bool (= start-lit 0)]
+    [located? : bool
+      (or
+        (not (lower-state-current-decl-generated? state))
+        (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info))]
     [checked-start : LowerState
-      (if (and
-        (>= src-lit 0)
-        (>= start-lit 0)
-        (>= len-lit 0)
-        (<= start-lit src-lit)
-        (<= len-lit (- src-lit start-lit)))
+      (match (lower-range-start-checked
         state
-        (match (if start-zero?
-          (let
-            [fl : i64 (lower-fresh-label-id state "slice_view_bounds_fail")]
-            [cl : i64 (lower-fresh-label-id state "slice_view_ok")]
-            (Checked state fl cl))
-          (lower-range-start-checked
-            state
-            (& src-len)
+        (& src-len)
+        (& start-value)
+        "slice_view")
+        [(Checked rem-start fail-label copy-label)
+          (match (lower-emit-binop-borrowed
+            rem-start
+            Sub
+            src-len
             (& start-value)
-            "slice_view"))
-          [(Checked rem-start fail-label copy-label)
-            (match (if start-zero?
-              (Expr rem-start src-len (I64))
-              (lower-emit-binop-borrowed
-                rem-start
-                Sub
-                src-len
-                (& start-value)
-                (& (I64))))
-              [(Expr rs rem _)
-                (match (lower-cast-value rs rem (& (I64)) (U64))
-                  [(Expr ru rem-u _)
-                    (match (lower-cast-value ru (& len-value) (& (I64)) (U64))
-                      [(Expr lu len-u _)
-                        (match (lower-state-alloc-var lu)
-                          [(Alloc la lv)
-                            (let
-                              [fs : LowerState
-                                (lower-state-finish-block
+            (& (I64)))
+            [(Expr rs rem _)
+              (match (lower-cast-value rs rem (& (I64)) (U64))
+                [(Expr ru rem-u _)
+                  (match (lower-cast-value ru (& len-value) (& (I64)) (U64))
+                    [(Expr lu len-u _)
+                      (match (lower-state-alloc-var lu)
+                        [(Alloc la lv)
+                          (let
+                            [fail-len : i64
+                              (if located?
+                                (lower-fresh-label-id la "slice_view_len_fail")
+                                fail-label)]
+                            [fs : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
                                   (lower-state-emit
-                                    (lower-state-emit
-                                      la
-                                      (ir.ir-binop lv Le len-u rem-u (U64)))
-                                    (Branch (Var lv) copy-label fail-label))
-                                  fail-label)]
-                              (lower-slice-view-fail
+                                    la
+                                    (ir.ir-binop lv Le len-u rem-u (U64)))
+                                  (Branch (Var lv) copy-label fail-len))
+                                fail-label)]
+                            (if located?
+                              (lower-slice-view-fail-located
                                 (& ctx)
-                                fs
-                                src-len
-                                start-value
+                                (lower-slice-view-fail-located
+                                  (& ctx)
+                                  fs
+                                  start-value
+                                  src-len
+                                  fail-len
+                                  origin)
                                 len-value
-                                start-zero?
+                                rem
                                 copy-label
-                                origin))])])])])]))]
-    (if (or start-zero? (= (lower-type-size ctx elem-ty) 0))
+                                origin)
+                              (lower-state-finish-block
+                                (lower-oob-abort fs)
+                                copy-label)))])])])])])]
+    (if (= (lower-type-size ctx elem-ty) 0)
       (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
       (match (lower-emit-elem-addr-gep
         ctx
@@ -36181,8 +36153,6 @@
                             src-len
                             start-value
                             len-value
-                            (lower-slice-view-nonneg-lit scope.ctx start-id)
-                            (lower-slice-view-nonneg-lit scope.ctx len-id)
                             elem-ty
                             result-ty
                             origin)])])])])]))

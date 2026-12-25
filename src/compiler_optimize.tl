@@ -105400,9 +105400,31 @@
       [_ unit]))
   false)
 
+;; Cold abort blocks (ending in a Never-typed trap call, e.g. slice-view's
+;; located fail blocks) do not count as hot-path bounds checks for caller
+;; cascade gating.
 (define (opt-inline-blocks-have-bounds-check?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (opt-blocks-any-borrowed? blocks opt-inline-instr-bounds-check?))
+  (match blocks
+    [(Array seq)
+      (for [i (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq i)
+          [(Block _ instrs)
+            (let
+              [abort? : bool
+                (and
+                  (> instrs.len 0)
+                  (match (ir.compiler-ir-instr-seq-borrow
+                    instrs
+                    (- instrs.len 1))
+                    [(Call _ _ _ ty) (= ty.bits 33)]
+                    [_ false]))]
+              (when
+                (and
+                  (not abort?)
+                  (opt-inline-instr-seq-has-bounds-check? instrs))
+                (return true)))]))
+      false]))
 
 ;; Static admission bands use call-freedom as a pricing condition. A cloned
 ;; call can add caller-saved clobbers and increase the cost of duplicate
