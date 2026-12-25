@@ -1,0 +1,224 @@
+# Zero-size unit tuple DAGs (#10614) and reference tuple DAGs (#10597):
+# depth-40 unit tuples (under a depth-8 u8 tuple or borrowed) and depth-40
+# shared-reference tuples must check and compile linearly at -O0/-O1/-O2.
+
+args --stdlib-root {{root}}/stdlib
+
+file tuple_dag_unit_40_u8_8.tl
+(define (main) : i64
+  (let
+    [u0 : unit unit]
+    [u1 (tuple u0 u0)]
+    [u2 (tuple u1 u1)]
+    [u3 (tuple u2 u2)]
+    [u4 (tuple u3 u3)]
+    [u5 (tuple u4 u4)]
+    [u6 (tuple u5 u5)]
+    [u7 (tuple u6 u6)]
+    [u8 (tuple u7 u7)]
+    [u9 (tuple u8 u8)]
+    [u10 (tuple u9 u9)]
+    [u11 (tuple u10 u10)]
+    [u12 (tuple u11 u11)]
+    [u13 (tuple u12 u12)]
+    [u14 (tuple u13 u13)]
+    [u15 (tuple u14 u14)]
+    [u16 (tuple u15 u15)]
+    [u17 (tuple u16 u16)]
+    [u18 (tuple u17 u17)]
+    [u19 (tuple u18 u18)]
+    [u20 (tuple u19 u19)]
+    [u21 (tuple u20 u20)]
+    [u22 (tuple u21 u21)]
+    [u23 (tuple u22 u22)]
+    [u24 (tuple u23 u23)]
+    [u25 (tuple u24 u24)]
+    [u26 (tuple u25 u25)]
+    [u27 (tuple u26 u26)]
+    [u28 (tuple u27 u27)]
+    [u29 (tuple u28 u28)]
+    [u30 (tuple u29 u29)]
+    [u31 (tuple u30 u30)]
+    [u32 (tuple u31 u31)]
+    [u33 (tuple u32 u32)]
+    [u34 (tuple u33 u33)]
+    [u35 (tuple u34 u34)]
+    [u36 (tuple u35 u35)]
+    [u37 (tuple u36 u36)]
+    [u38 (tuple u37 u37)]
+    [u39 (tuple u38 u38)]
+    [u40 (tuple u39 u39)]
+    [b0 (tuple (cast 1 : u8) u40)]
+    [b1 (tuple b0 b0)]
+    [b2 (tuple b1 b1)]
+    [b3 (tuple b2 b2)]
+    [b4 (tuple b3 b3)]
+    [b5 (tuple b4 b4)]
+    [b6 (tuple b5 b5)]
+    [b7 (tuple b6 b6)]
+    [b8 (tuple b7 b7)]
+    (cast (tuple-ref (tuple-ref (tuple-ref (tuple-ref (tuple-ref (tuple-ref (tuple-ref (tuple-ref (tuple-ref b8 0) 0) 0) 0) 0) 0) 0) 0) 0) : i64)))
+end-file
+
+file tuple_dag_unit_40_borrow.tl
+(define (main) : i64
+  (let
+    [u0 : unit unit]
+    [u1 (tuple u0 u0)]
+    [u2 (tuple u1 u1)]
+    [u3 (tuple u2 u2)]
+    [u4 (tuple u3 u3)]
+    [u5 (tuple u4 u4)]
+    [u6 (tuple u5 u5)]
+    [u7 (tuple u6 u6)]
+    [u8 (tuple u7 u7)]
+    [u9 (tuple u8 u8)]
+    [u10 (tuple u9 u9)]
+    [u11 (tuple u10 u10)]
+    [u12 (tuple u11 u11)]
+    [u13 (tuple u12 u12)]
+    [u14 (tuple u13 u13)]
+    [u15 (tuple u14 u14)]
+    [u16 (tuple u15 u15)]
+    [u17 (tuple u16 u16)]
+    [u18 (tuple u17 u17)]
+    [u19 (tuple u18 u18)]
+    [u20 (tuple u19 u19)]
+    [u21 (tuple u20 u20)]
+    [u22 (tuple u21 u21)]
+    [u23 (tuple u22 u22)]
+    [u24 (tuple u23 u23)]
+    [u25 (tuple u24 u24)]
+    [u26 (tuple u25 u25)]
+    [u27 (tuple u26 u26)]
+    [u28 (tuple u27 u27)]
+    [u29 (tuple u28 u28)]
+    [u30 (tuple u29 u29)]
+    [u31 (tuple u30 u30)]
+    [u32 (tuple u31 u31)]
+    [u33 (tuple u32 u32)]
+    [u34 (tuple u33 u33)]
+    [u35 (tuple u34 u34)]
+    [u36 (tuple u35 u35)]
+    [u37 (tuple u36 u36)]
+    [u38 (tuple u37 u37)]
+    [u39 (tuple u38 u38)]
+    [u40 (tuple u39 u39)]
+    [p (& u40)]
+    (let [_ p] 0)))
+end-file
+
+file tuple_dag_ref_40.tl
+(define (main) : i64
+  (let
+    [x0 : i64 0]
+    [x1 (tuple (& x0) (& x0))]
+    [x2 (tuple (& x1) (& x1))]
+    [x3 (tuple (& x2) (& x2))]
+    [x4 (tuple (& x3) (& x3))]
+    [x5 (tuple (& x4) (& x4))]
+    [x6 (tuple (& x5) (& x5))]
+    [x7 (tuple (& x6) (& x6))]
+    [x8 (tuple (& x7) (& x7))]
+    [x9 (tuple (& x8) (& x8))]
+    [x10 (tuple (& x9) (& x9))]
+    [x11 (tuple (& x10) (& x10))]
+    [x12 (tuple (& x11) (& x11))]
+    [x13 (tuple (& x12) (& x12))]
+    [x14 (tuple (& x13) (& x13))]
+    [x15 (tuple (& x14) (& x14))]
+    [x16 (tuple (& x15) (& x15))]
+    [x17 (tuple (& x16) (& x16))]
+    [x18 (tuple (& x17) (& x17))]
+    [x19 (tuple (& x18) (& x18))]
+    [x20 (tuple (& x19) (& x19))]
+    [x21 (tuple (& x20) (& x20))]
+    [x22 (tuple (& x21) (& x21))]
+    [x23 (tuple (& x22) (& x22))]
+    [x24 (tuple (& x23) (& x23))]
+    [x25 (tuple (& x24) (& x24))]
+    [x26 (tuple (& x25) (& x25))]
+    [x27 (tuple (& x26) (& x26))]
+    [x28 (tuple (& x27) (& x27))]
+    [x29 (tuple (& x28) (& x28))]
+    [x30 (tuple (& x29) (& x29))]
+    [x31 (tuple (& x30) (& x30))]
+    [x32 (tuple (& x31) (& x31))]
+    [x33 (tuple (& x32) (& x32))]
+    [x34 (tuple (& x33) (& x33))]
+    [x35 (tuple (& x34) (& x34))]
+    [x36 (tuple (& x35) (& x35))]
+    [x37 (tuple (& x36) (& x36))]
+    [x38 (tuple (& x37) (& x37))]
+    [x39 (tuple (& x38) (& x38))]
+    [x40 (tuple (& x39) (& x39))]
+    (let [_ (tuple-ref x40 0)] 0)))
+end-file
+
+file tuple_dag_ref_40_capture.tl
+(define (main) : i64
+  (let
+    [x0 : i64 0]
+    [x1 (tuple (& x0) (& x0))]
+    [x2 (tuple (& x1) (& x1))]
+    [x3 (tuple (& x2) (& x2))]
+    [x4 (tuple (& x3) (& x3))]
+    [x5 (tuple (& x4) (& x4))]
+    [x6 (tuple (& x5) (& x5))]
+    [x7 (tuple (& x6) (& x6))]
+    [x8 (tuple (& x7) (& x7))]
+    [x9 (tuple (& x8) (& x8))]
+    [x10 (tuple (& x9) (& x9))]
+    [x11 (tuple (& x10) (& x10))]
+    [x12 (tuple (& x11) (& x11))]
+    [x13 (tuple (& x12) (& x12))]
+    [x14 (tuple (& x13) (& x13))]
+    [x15 (tuple (& x14) (& x14))]
+    [x16 (tuple (& x15) (& x15))]
+    [x17 (tuple (& x16) (& x16))]
+    [x18 (tuple (& x17) (& x17))]
+    [x19 (tuple (& x18) (& x18))]
+    [x20 (tuple (& x19) (& x19))]
+    [x21 (tuple (& x20) (& x20))]
+    [x22 (tuple (& x21) (& x21))]
+    [x23 (tuple (& x22) (& x22))]
+    [x24 (tuple (& x23) (& x23))]
+    [x25 (tuple (& x24) (& x24))]
+    [x26 (tuple (& x25) (& x25))]
+    [x27 (tuple (& x26) (& x26))]
+    [x28 (tuple (& x27) (& x27))]
+    [x29 (tuple (& x28) (& x28))]
+    [x30 (tuple (& x29) (& x29))]
+    [x31 (tuple (& x30) (& x30))]
+    [x32 (tuple (& x31) (& x31))]
+    [x33 (tuple (& x32) (& x32))]
+    [x34 (tuple (& x33) (& x33))]
+    [x35 (tuple (& x34) (& x34))]
+    [x36 (tuple (& x35) (& x35))]
+    [x37 (tuple (& x36) (& x36))]
+    [x38 (tuple (& x37) (& x37))]
+    [x39 (tuple (& x38) (& x38))]
+    [x40 (tuple (& x39) (& x39))]
+    [f (lambda () : i64 (let [_ x40] 0))]
+    (f)))
+end-file
+
+case tuple-dag-unit-40-u8-8
+source {{work}}/tuple_dag_unit_40_u8_8.tl
+target linux-x86_64
+opt 0 1 2
+
+case tuple-dag-unit-40-borrow
+source {{work}}/tuple_dag_unit_40_borrow.tl
+target linux-x86_64
+opt 0 2
+
+case tuple-dag-ref-40
+source {{work}}/tuple_dag_ref_40.tl
+target linux-x86_64
+opt 0 1 2
+
+case tuple-dag-ref-40-capture
+source {{work}}/tuple_dag_ref_40_capture.tl
+target linux-x86_64
+opt 0 2

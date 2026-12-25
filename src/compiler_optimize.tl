@@ -8457,25 +8457,39 @@
             (opt-value-hash a)
             (hash.combine (opt-value-hash b) (opt-value-hash c)))))]))
 
-(define (opt-type-list-hash-at
-  [type-segment-bases : i64]
+(define (opt-ty-id-hash
+  [bases : i64]
+  [id : i64]
+  [memo : (&mut opt_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : i64
+  (if (< (deref visits) 64)
+    (set! (deref visits) (+ (deref visits) 1))
+    (match (opt_i64_i64_map.get memo id)
+      [(LookupFound h) (return h)]
+      [(LookupMissing) unit]))
+  (let
+    [ty : ast.AstType (ast.ast-type-segment-bases-get bases id)]
+    [h : i64 (opt-ty-hash bases (& ty) memo visits)]
+    (when (>= (deref visits) 64) (opt_i64_i64_map.insert-ref! memo id h))
+    h))
+
+(define (opt-ty-list-hash
+  [bases : i64]
   [types : i64]
-  [index : i64]) : i64
-  (if (>= index (ast.ast-type-list-store-len type-segment-bases types))
+  [index : i64]
+  [memo : (&mut opt_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : i64
+  (if (>= index (ast.ast-type-list-store-len bases types))
     (hash.i64 0)
     (hash.combine
       1
       (hash.combine
-        (opt-type-hash
-          type-segment-bases
-          (&
-            (ast.ast-type-segment-bases-get
-              type-segment-bases
-              (ast.ast-type-list-store-get type-segment-bases types index))))
-        (opt-type-list-hash-at type-segment-bases types (+ index 1))))))
-
-(define (opt-type-list-hash [type-segment-bases : i64] [types : i64]) : i64
-  (opt-type-list-hash-at type-segment-bases types 0))
+        (opt-ty-id-hash
+          bases
+          (ast.ast-type-list-store-get bases types index)
+          memo
+          visits)
+        (opt-ty-list-hash bases types (+ index 1) memo visits)))))
 
 (define (opt-lifetime-list-hash-at
   [type-segment-bases : i64]
@@ -8507,6 +8521,20 @@
       [else (opt-type-hash type-segment-bases (& (ir-ty ty)))])))
 
 (define (opt-type-hash [type-segment-bases : i64] [ty : (& ast.AstType)]) : i64
+  (let
+    [memo : opt_i64_i64_map.Map
+      (opt_i64_i64_map.Map
+        (__tl_make-array opt_i64_i64_map.GeneratedHashmapSlot 0)
+        0
+        0)]
+    [visits : i64 0]
+    (opt-ty-hash type-segment-bases ty (&mut memo) (&mut visits))))
+
+(define (opt-ty-hash
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]
+  [memo : (&mut opt_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : i64
   (match ty
     [(I64) (hash.i64 1)]
     [(I32) (hash.i64 2)]
@@ -8531,7 +8559,7 @@
       (hash.combine
         19
         (hash.combine
-          (opt-type-list-hash type-segment-bases params)
+          (opt-ty-list-hash type-segment-bases params 0 memo visits)
           (opt-type-hash
             type-segment-bases
             (& (ast.ast-type-segment-bases-get type-segment-bases ret)))))]
@@ -8544,7 +8572,9 @@
             type-segment-bases
             (& (ast.ast-type-segment-bases-get type-segment-bases signature)))))]
     [(Tuple items)
-      (hash.combine 20 (opt-type-list-hash type-segment-bases items))]
+      (hash.combine
+        20
+        (opt-ty-list-hash type-segment-bases items 0 memo visits))]
     [(Array item len)
       (hash.combine
         21
@@ -8589,9 +8619,7 @@
         26
         (hash.combine
           (hash.i64 region)
-          (opt-type-hash
-            type-segment-bases
-            (& (ast.ast-type-segment-bases-get type-segment-bases inner)))))]
+          (opt-ty-id-hash type-segment-bases inner memo visits)))]
     [(MutRef region inner)
       (hash.combine
         27

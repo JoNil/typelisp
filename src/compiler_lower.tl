@@ -20542,9 +20542,54 @@
         exprs.len))
     (lower-string-concat-exprs-batched scope state (& exprs) 0 (No))))
 
+;; Memoize value (`ref? = 0`, key `2*id`) and referent (`ref? = 1`, key
+;; `2*id + 1`) walks only when `stack.len = 0`: non-empty stacks bypass `memo`.
+(define (lower-ref-id-memo?
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [ref? : i64]
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
+  (let
+    [empty? : bool (= stack.len 0)]
+    [key : i64 (+ (* id 2) ref?)]
+    (when
+      empty?
+      (if (< (deref visits) 64)
+        (set! (deref visits) (+ (deref visits) 1))
+        (match (lower_i64_i64_map.get memo key)
+          [(LookupFound v) (return (= v 1))]
+          [(LookupMissing) unit])))
+    (let
+      [ty : ast.AstType (tc_core.tc-context-type-get ctx id)]
+      [ans : bool
+        (if (= ref? 1)
+          (lower-ref-referent-memo? ctx ty memo visits)
+          (lower-ref-type-memo? ctx ty stack memo visits))]
+      (when
+        (and empty? (>= (deref visits) 64))
+        (lower_i64_i64_map.insert-ref!
+          memo
+          key
+          (if ans
+            1
+            0)))
+      ans)))
+
 (define (lower-supported-reference-referent-type?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
+  (let
+    [memo : lower_i64_i64_map.Map (lower-id-set-empty-fallback)]
+    [visits : i64 0]
+    (lower-ref-referent-memo? ctx ty (&mut memo) (&mut visits))))
+
+(define (lower-ref-referent-memo?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   (match (& ty)
     [(or (Ptr _) (MutPtr _)) (return true)]
     [_ unit])
@@ -20566,10 +20611,7 @@
         (& (lower-id-set-empty)))]
     [(CFunc _ _) true]
     [(Tuple elems)
-      (lower-supported-reference-type-list-with-stack?
-        ctx
-        elems
-        (& (lower-id-set-empty)))]
+      (lower-ref-list-memo? ctx elems (& (lower-id-set-empty)) memo visits)]
     ;; A fixed array stores its elements inline, so it is borrowable whenever
     ;; one element is a lowerable value: reference-bearing elements (shared
     ;; `str`/scalar views, lifetime-parameterized records) keep the layout they
@@ -20630,26 +20672,16 @@
           true]
         [_ false]))))
 
-(define (lower-supported-reference-type-list-with-stack?
+(define (lower-ref-list-memo?
   [ctx : tc_core.TcContext]
   [types : i64]
-  [stack : (& LowerIdSet)]) : bool
-  (lower-supported-reference-type-list-with-stack-at? ctx types stack))
-
-(define (lower-supported-reference-type-list-with-stack-at?
-  [ctx : tc_core.TcContext]
-  [types : i64]
-  [stack : (& LowerIdSet)]) : bool
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   (for [index (iterator.range 0 (tc_core.tc-context-type-list-len ctx types))]
-    (unless
-      (lower-supported-reference-type-with-stack?
-        ctx
-        (tc_core.tc-context-type-get
-          ctx
-          (tc_core.tc-context-type-list-get ctx types index))
-        stack)
-      (return false))
-    unit)
+    (let
+      [id : i64 (tc_core.tc-context-type-list-get ctx types index)]
+      (unless (lower-ref-id-memo? ctx id 0 stack memo visits) (return false))))
   true)
 
 (define (lower-supported-reference-type-list-subst-with-stack?
@@ -20792,6 +20824,17 @@
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]
   [stack : (& LowerIdSet)]) : bool
+  (let
+    [memo : lower_i64_i64_map.Map (lower-id-set-empty-fallback)]
+    [visits : i64 0]
+    (lower-ref-type-memo? ctx ty stack (&mut memo) (&mut visits))))
+
+(define (lower-ref-type-memo?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   ;; A primitive leaf resolves to itself and holds no reference.
   (when (> (lower-leaf-type-tag (& ty)) 0) (return true))
   (let
@@ -20806,11 +20849,14 @@
           true
           (match (tc_core.tc-canonicalize-inferred-type ctx resolved)
             [(or (Ref _ inner) (MutRef _ inner))
-              (lower-supported-reference-referent-type?
+              (lower-ref-id-memo?
                 ctx
-                (tc_core.tc-context-type-get ctx inner))]
-            [(Tuple elems)
-              (lower-supported-reference-type-list-with-stack? ctx elems stack)]
+                inner
+                1
+                (& (lower-id-set-empty))
+                memo
+                visits)]
+            [(Tuple elems) (lower-ref-list-memo? ctx elems stack memo visits)]
             [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem))
               (lower-supported-reference-type-with-stack?
                 ctx
@@ -20818,10 +20864,7 @@
                 stack)]
             [(Func params ret)
               (and
-                (lower-supported-reference-type-list-with-stack?
-                  ctx
-                  params
-                  stack)
+                (lower-ref-list-memo? ctx params stack memo visits)
                 (lower-supported-reference-type-with-stack?
                   ctx
                   (tc_core.tc-context-type-get ctx ret)
@@ -82659,6 +82702,8 @@
   (let
     [prev-provider : i64 (tc_core.tc-context-provider-id ctx)]
     [prev-prov-id : i64 (tc_core.tc-context-provider-provenance-id ctx)]
+    [walk-binding : tc_core.TcTypeWalkBinding
+      (tc_core.tc-type-walk-bind! (tc_core.tc-context-job-state ctx))]
     ;; Lowering re-reads code typecheck admitted (#8733).
     (tc_core.tc-context-with-admitted-provider! ctx)
     ;; Checked typechecking can probe aggregate layout with helper contexts
@@ -82740,6 +82785,7 @@
                       (& proof-request)
                       "pointer proof: requested lowering did not complete"))
                   (Err message)]))])]
+      (tc_core.tc-type-walk-restore! walk-binding)
       (tc_core.tc-context-restore-provider! ctx prev-provider prev-prov-id)
       result)))
 
