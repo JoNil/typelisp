@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tools/diff-fuzzer/*	generated-vector-sweep	@corpus	The program generators; the vector campaign and its lists are the CI part.
+scripts/run-diff-fuzzer.sh	generated-vector-sweep	@corpus	The differential fuzzer driver.

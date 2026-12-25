@@ -1,0 +1,2 @@
+# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
+# scripts/run-diff-fuzzer.sh --campaign vector --write-expected

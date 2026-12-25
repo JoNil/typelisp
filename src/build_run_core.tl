@@ -34,6 +34,7 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
 (import compiler_opt_level as opt_level)
+(import compiler_optimize as opt)
 (import linker_pe_static as static_pe)
 (import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
@@ -821,6 +822,24 @@
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
       (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
     [_strict : unit (set! scope.state.sysroot-strict strict)]
+    [ir-report? : bool
+      (>
+        (string.string-length
+          (& (compiler_driver_core.compiler-driver-ir-report-path)))
+        0)]
+    [_verify : unit
+      (when
+        ir-report?
+        (compiler_driver_core.compiler-driver-state-set-verify-ir!
+          (& scope.state)
+          true))]
+    [previous-debug : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter!
+        (compiler_driver_core.compiler-driver-state-entry-structural-session
+          (& scope.state))
+        false
+        ""
+        ir-report?)]
     [result : mir_obj.ResultMirObjectEmit
       (compiler_driver_core.compiler-driver-profile-total
         (compiler_driver_core.compiler-driver-state-profile (& scope.state))
@@ -834,6 +853,12 @@
           (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
           lint
           link-inputs))]
+    (opt.compiler-opt-debug-leave! previous-debug)
+    (when
+      ir-report?
+      (compiler_driver_core.compiler-driver-state-set-verify-ir!
+        (& scope.state)
+        false))
     (compiler_driver_core.compiler-driver-package-runtime-scope-release!
       (&mut scope))
     result))
