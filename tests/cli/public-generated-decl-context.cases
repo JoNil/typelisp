@@ -342,6 +342,28 @@ sh cd "{{dir}}" && "{{compiler}}" check early.tl 2>&1 | tr -d '\r' | head -1 | d
 step candidates
 sh cd "{{dir}}" && "{{compiler}}" check ambiguous.tl 2>&1 | tr -d '\r' | head -1 | diff ambiguous.expected - >&2
 
+# In a library the wrong payload size was silent: 1 instead of 24 (#12995).
+case generated-enum-payload-package
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(defmacro (d) : Decls `(defenum W (Wa i64) (Wb i64 (Array i64 3))))
+(d)
+(define (size) : i64
+  (cast (comptime (size-of (enum-variant-payload-type (type W) 1 1))) : i64))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as lib)
+(define (main) : i64 (lib.size))
+end-file
+step run
+sh cd "{{dir}}" && "{{compiler}}" build --manifest-path app/typelisp.pkg && { app/target/dev/app; [ $? = 24 ]; }
+
 # An enum belongs to the module its file declares, also when a macro output
 # imports the file again after a macro of a generated module has used it
 # (#12759).
