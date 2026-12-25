@@ -1,1 +1,0 @@
-self_compile/compile_cli_opt1	+5374.037	Compile the structured CLI diagnostic serializer with source-resolved byte ranges, secondary spans, and edits.
