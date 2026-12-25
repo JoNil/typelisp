@@ -29,3 +29,15 @@ in fn _tl_c449_lane_types_bools
 contains .Lmir_fn_end
 in fn _tl_c449_lane_types_lanes
 contains .Lmir_fn_end
+
+# The mask of a full gang has constant bounds, so the loop takes it from an
+# immediate; only the tail reads the mask table.
+case c449-constant-tail-mask
+source tests/spmd/bool_lanes.tl
+opt 2
+mode avx512
+in fn _tl_bool_lanes_fill_bool_copy_foreach
+count = 1 ^[[:space:]]+movq [$]-1, %r[a-z0-9]+$
+count = 2 kmovq
+count = 1 [.]L_tl_tail_mask_bytes
+count = 3 vpcmpub
