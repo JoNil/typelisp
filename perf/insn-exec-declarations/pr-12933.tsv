@@ -1,1 +1,0 @@
-benchmark/typelisp/regalloc_greedy	+3900000	the storage table no longer takes every global for escaped because of scalar values: licm hoists about 30 more array headers in rg-worklist-run!, most of which spill. Measured +3886233 (+0.67%), rounded up; gvn_table falls by 6408778 for the same reason

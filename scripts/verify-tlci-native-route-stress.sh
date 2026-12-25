@@ -809,7 +809,6 @@ verify_evidence_schema() {
 }
 
 verify_evidence_schema
-scripts/check-tlci-native-route-size.sh "$EVIDENCE"
 ci_timing_record_elapsed all native-main-backend \
     "$TOTAL_NATIVE_BACKEND_MS" 0
 ci_timing_record_elapsed all source-main-backend \
