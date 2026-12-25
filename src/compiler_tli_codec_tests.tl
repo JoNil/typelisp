@@ -2285,3 +2285,42 @@
             [(codec.TliFnRowResult.Err error)
               (tli-test-error! (& error) (tli.TliDecodeError.Flags))]
             [_ (test.assert-true false "demand accepted a damaged row")])]))))
+
+(test
+  tli-scratch-encode-order-independent
+  (let
+    [plain : tli.TliBundle (tli-test-bundle false)]
+    [compact : tli.TliBundle (tli-test-compact-bundle)]
+    [pool-a1 (codec.tli-collect-pool (& plain))]
+    [bytes-a1 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& plain))]
+    [pool-b1 (codec.tli-collect-pool (& compact))]
+    [bytes-b1 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& compact))]
+    [pool-b2 (codec.tli-collect-pool (& compact))]
+    [bytes-b2 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& compact))]
+    [pool-a2 (codec.tli-collect-pool (& plain))]
+    [bytes-a2 : (__tl_dyn-array u8) (codec.tli-encode-bundle (& plain))]
+    (test.assert-i64-eq
+      pool-a1.len
+      pool-a2.len
+      "plain pool count independent of encode order")
+    (test.assert-i64-eq
+      pool-b1.len
+      pool-b2.len
+      "compact pool count independent of encode order")
+    (test.assert-true
+      (binary.compiler-incremental-binary-bytes-eq? (& bytes-a1) (& bytes-a2))
+      "plain bundle bytes identical across A-then-B and B-then-A")
+    (test.assert-true
+      (binary.compiler-incremental-binary-bytes-eq? (& bytes-b1) (& bytes-b2))
+      "compact bundle bytes identical across A-then-B and B-then-A")
+    (let
+      [decoded-a : tli.TliBundle (tli-test-round-trip (& bytes-a2))]
+      [decoded-b : tli.TliBundle (tli-test-round-trip (& bytes-b2))]
+      (test.assert-i64-eq
+        (array-length decoded-a.compact-bodies)
+        0
+        "plain decoded compact body count")
+      (test.assert-i64-eq
+        (array-length decoded-b.compact-bodies)
+        3
+        "compact decoded compact body count"))))
