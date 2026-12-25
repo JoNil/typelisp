@@ -2222,7 +2222,8 @@
 
 (define (build-package-validate-fetched-checkout
   [provenance : (& BuildPackageSourceProvenance)]
-  [manifest : (& load.CompilerPkgManifest)])
+  [manifest : (& load.CompilerPkgManifest)]
+  [audit : bool])
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
@@ -2237,14 +2238,12 @@
                 "entry"
                 (string.copy (& manifest.entry))
                 (string.copy (& checkout-root)))))]
-        (let
-          [_
-            (try
-              (build-package-checkout-result
-                (& checkout-root)
-                (package_source_core.package-source-fetched-checkout-audit
-                  (string.copy (& manifest.name))
-                  (string.copy (& checkout-root)))))]
+        (if audit
+          (build-package-checkout-result
+            checkout-root
+            (package_source_core.package-source-fetched-checkout-audit
+              (string.copy (& manifest.name))
+              (string.copy checkout-root)))
           (Ok "")))]))
 
 (define (build-package-validate-graph-node-checkout
@@ -2252,7 +2251,8 @@
   (:cold) : ResultBuildPackageString
   (build-package-validate-fetched-checkout
     (& node.provenance)
-    (& node.manifest)))
+    (& node.manifest)
+    true))
 
 (defmacro (build-git-dep-error [alias : Expr] [message : Expr]) : Expr
   `(str_cat.str-cat
@@ -4561,7 +4561,8 @@
       (try
         (build-package-validate-fetched-checkout
           (& provenance)
-          (& dep-manifest)))]
+          (& dep-manifest)
+          false))]
     (when
       (load.compiler-pkg-settings-stdlib-root? (& dep-manifest.settings))
       (return
