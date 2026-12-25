@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/codegen/frame_bytes/*	stage2-global-initializers	@corpus	The runtime.d frame-bytes cases build and run these at every level.
