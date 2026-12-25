@@ -455,6 +455,56 @@
     [explicit? (Error (str_cat.str-cat "sysroot: " path ": " message "\n"))]
     [else Inactive]))
 
+;; Verify an existing archive's first `/` symbol matches `stdlib.tli` (#12585).
+(define (tli-verify-archive-identity
+  [b : (& str)]
+  [a : (& str)]
+  [d : (& (Array u8 32))]) : String
+  (unless (tli-sysroot-file-exists? a) (return ""))
+  (let
+    [ok false]
+    [e (str_cat.str-cat "sysroot: " b ": " a)]
+    [m ": stdlib archive build identity mismatch or missing\n"]
+    [h
+      (match (io.file-open a (io.OpenMode.OpenRead))
+        [(OkIoFile f) f]
+        [_ (return (str_cat.str-cat e m))])]
+    [x
+      (match (io.file-read-chunk (& h) 72)
+        [(OkIoRead r) r.bytes]
+        [_ (byte_buf.new)])]
+    [s (byte_buf.bytes-to-string (byte_buf.as-bytes (& x)))]
+    [n : i64 0]
+    [hx (sha256.to-hex (& (sha256.Sha256Digest (deref d))))]
+    [ex (str_cat.str-cat "__tl_stdlib_build_" (string.substring (& hx) 0 32))]
+    (for [i (iterator.range 68 72)]
+      (set! n (+ (shl n 8) (cast (byte_buf.get (& x) i (cast 0 : u8)) : i64))))
+    (when
+      (and
+        (>= x.len 72)
+        (> n 0)
+        (<= n 262144)
+        (string.is-string-prefix-at (& s) "!<arch>\n/ " 0)
+        (string.is-string-prefix-at (& s) "`\n" 66)
+        (io.result-unit-ok?
+          (unsafe
+            (io.file-seek (& h) (+ 72 (* n 4))))))
+      (match (io.file-read-chunk (& h) 51)
+        [(OkIoRead r)
+          (set!
+            ok
+            (and
+              (= r.bytes.len 51)
+              (= (byte_buf.get (& r.bytes) 50 (cast 1 : u8)) (cast 0 : u8))
+              (string.is-string-prefix-at
+                (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& r.bytes))))
+                (& ex)
+                0)))]
+        [_ unit]))
+    (io.file-close h)
+    (when ok (return ""))
+    (str_cat.str-cat e m)))
+
 ;; Open a job-scoped TliCatalog in the caller's current arena using a
 ;; precomputed stdlib-scoped cfg digest.
 (define (tli-sysroot-open-catalog-with-digest
@@ -519,6 +569,15 @@
               (& bundle-path)
               (& message))]
           [(Ok directory)
+            (when
+              require-archive
+              (let
+                [e
+                  (tli-verify-archive-identity
+                    (& bundle-path)
+                    (& archive-path)
+                    (& directory.content-sha256))]
+                (when (not (string.eq (& e) "")) (return (Error e)))))
             (when
               (= (bit-and directory.flags tli.tli-has-tlci-companion) 0)
               (return Inactive))
@@ -2101,7 +2160,19 @@
         [(Err error)
           (io.print-error (str_cat.str-cat "inspect: " path ": " error "\n"))
           1]
-        [(Ok directory) (tli-inspect-render-directory (& directory))])]))
+        [(Ok directory)
+          (let
+            [dir (fs.dirname (& path))]
+            (for [level (iterator.range 2 4)]
+              (let
+                [arch (tli-sysroot-archive-path (& dir) level)]
+                [e
+                  (tli-verify-archive-identity
+                    (& path)
+                    (& arch)
+                    (& directory.content-sha256))]
+                (when (not (string.eq (& e) "")) (io.print-error e) (return 1))))
+            (tli-inspect-render-directory (& directory)))])]))
 
 (define (tli-inspect-sysroot [idx : i64] [count : i64]) : i64
   (with-arena tli-job (tli-inspect-sysroot-in-job idx count)))

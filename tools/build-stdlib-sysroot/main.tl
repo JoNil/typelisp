@@ -124,6 +124,82 @@
       (& (variant-path manifest-out pass))
       (byte_buf.str-as-bytes "tl_runtime.s\n"))))
 
+;; Emit `tl_stdlib_id.s` defining `__tl_stdlib_build_<32hex>` from the first
+;; 16 bytes of `stdlib.tli`'s `content_sha256` at [80..112], and prepend it to
+;; both manifests so it is the first symbol in `/` (#12585).
+(define (hex-digit [n : i64]) : u8
+  (cast
+    (if (< n 10)
+      (+ 48 n)
+      (+ 87 n))
+    : u8))
+
+(define (id-member!
+  [tli-path : (& str)]
+  [asm-dir : (& str)]
+  [manifest-out : (& str)]
+  [windows? : bool]) : unit
+  (let
+    [sym : String
+      (match (io.file-open tli-path (io.OpenMode.OpenRead))
+        [(ErrIoFile _)
+          (io.panic "build-stdlib-sysroot: cannot open stdlib.tli")]
+        [(OkIoFile handle)
+          (let
+            [res : io.ResultIoRead
+              (io.file-read-chunk (& handle) tli.tli-index-digest-offset)]
+            (io.file-close handle)
+            (match res
+              [(ErrIoRead _)
+                (io.panic "build-stdlib-sysroot: cannot read stdlib.tli header")]
+              [(OkIoRead read)
+                (let
+                  [hdr : byte_buf.ByteBuf (io.file-read-bytes read)]
+                  (when
+                    (< hdr.len tli.tli-index-digest-offset)
+                    (io.panic
+                      "build-stdlib-sysroot: truncated stdlib.tli header"))
+                  (let
+                    [out : byte_buf.ByteBuf (byte_buf.with-capacity 50)]
+                    (set!
+                      out
+                      (byte_buf.append-bytes
+                        out
+                        (byte_buf.str-as-bytes "__tl_stdlib_build_")))
+                    (for [i (iterator.range 0 16)]
+                      (let
+                        [byte : i64
+                          (cast
+                            (array-ref
+                              hdr.slots
+                              (+ tli.tli-content-digest-offset i))
+                            : i64)]
+                        (set! out (byte_buf.push out (hex-digit (/ byte 16))))
+                        (set! out (byte_buf.push out (hex-digit (% byte 16))))))
+                    (byte_buf.to-string out)))]))])]
+    [section : String
+      (if windows?
+        "    .section .rdata,\"dr\"\n"
+        "    .section .rodata\n")]
+    [text : String
+      (str_cat.str-cat
+        section
+        "    .globl "
+        (string.copy (& sym))
+        "\n"
+        (string.copy (& sym))
+        ":\n    .byte 0\n")]
+    (for [pass (iterator.range 0 2)]
+      (let
+        [asm-path : String
+          (fs.path-join (& (variant-path asm-dir pass)) "tl_stdlib_id.s")]
+        [manifest-path : String (variant-path manifest-out pass)]
+        [existing : String
+          (byte_buf.to-string (io.read-file (string.copy (& manifest-path))))]
+        [updated : String (str_cat.str-cat "tl_stdlib_id.s\n" existing)]
+        (io.write-file (& asm-path) (byte_buf.str-as-bytes (& text)))
+        (io.write-file (& manifest-path) (byte_buf.str-as-bytes (& updated)))))))
+
 (define (build-sysroot!
   [tli-out : (& str)]
   [asm-dir : (& str)]
@@ -347,6 +423,7 @@
           (cfg
             embedded-stdlib-tlci
             (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
+    (id-member! tli-out asm-dir manifest-out windows?)
     (unless
       windows?
       (for [pass (iterator.range 0 2)]
@@ -564,9 +641,34 @@
     [size (decode-staged-archive target size-path (& size-bytes))]
     [count (array-length speed.members)]
     [shared : i64 0]
+    [expected-id-member : String
+      (match target
+        [(Linux) "tl_stdlib_id.o"]
+        [(Windows) "tl_stdlib_id.obj"])]
     (unless
       (= count (array-length size.members))
       (archive-failure "staged archives differ in their modules"))
+    (unless
+      (and
+        (string.eq
+          (& expected-id-member)
+          (archive.member-name (& speed) (& (array-ref speed.members 0))))
+        (string.eq
+          (& expected-id-member)
+          (archive.member-name (& size) (& (array-ref size.members 0))))
+        (> (array-length speed.first) 0)
+        (> (array-length size.first) 0))
+      (archive-failure "staged archives missing tl_stdlib_id first member"))
+    (let
+      [speed-id (archive.export-name (& speed) (& (array-ref speed.first 0)))]
+      [size-id (archive.export-name (& size) (& (array-ref size.first 0)))]
+      (unless
+        (and
+          (= (string.string-length speed-id) 50)
+          (string.is-string-prefix-at speed-id "__tl_stdlib_build_" 0)
+          (string.eq speed-id size-id))
+        (archive-failure
+          "staged archives carry invalid or mismatched id symbol")))
     (for [i (iterator.range 0 count)]
       (let
         [a (& (array-ref speed.members i))]

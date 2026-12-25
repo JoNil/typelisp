@@ -1,0 +1,95 @@
+# Stdlib archives carry stdlib.tli's build identity as the first symbol in `/`.
+# Any mismatched, missing-identity, or empty archive is rejected on both
+# explicit `--sysroot` and automatic/environment discovery (never silent fallback).
+do none
+target -
+opt -
+
+case c460-mismatched-archive
+opt 2 s
+cwd .
+file setup.sh
+set -eu
+archive=$2
+mkdir -p bad
+cp -r "$(dirname "$1")/lib" bad/lib
+for f in bad/lib/*/"$archive"; do
+    printf '!<arch>\n/               0           0     0     644     60        `\n\0\0\0\1\0\0\0\0__tl_stdlib_build_00000000000000000000000000000000\0\0' > "$f"
+done
+end-file
+step setup
+sh if [ "{{opt}}" = s ]; then CCV_archive=libstdlib-s.a; else CCV_archive=libstdlib.a; fi
+exec sh setup.sh "{{compiler}}" {{archive}}
+sh cp "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" "{{dir}}/main.tl"
+step explicit-build
+run build main.tl --sysroot bad --opt-level {{opt}} -o out{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains {{archive}}
+stderr contains identity
+test ! -e "{{dir}}/out{{exe}}"
+step env-build
+exec env TYPELISP_SYSROOT=bad "{{compiler}}" build main.tl --opt-level {{opt}} -o env{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains {{archive}}
+stderr contains identity
+test ! -e "{{dir}}/env{{exe}}"
+step inspect
+run inspect sysroot --sysroot bad
+exit 1
+stderr contains stdlib.tli
+stderr contains {{archive}}
+stderr contains identity
+
+case c460-missing-id-and-empty-archive
+cwd .
+file setup.sh
+set -eu
+mkdir -p noid empty
+cp -r "$(dirname "$1")/lib" noid/lib
+cp -r "$(dirname "$1")/lib" empty/lib
+for f in noid/lib/*/libstdlib.a; do
+    printf '!<arch>\n/               0           0     0     644     16        `\n\0\0\0\1\0\0\0\0other\0\0\0' > "$f"
+done
+for f in empty/lib/*/libstdlib.a; do
+    : > "$f"
+done
+end-file
+step setup
+exec sh setup.sh "{{compiler}}"
+sh cp "{{root}}/tests/integration/prebuilt_stdlib_hello_io.tl" "{{dir}}/main.tl"
+step noid-explicit
+run build main.tl --sysroot noid --opt-level 2 -o noid-out{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+test ! -e "{{dir}}/noid-out{{exe}}"
+step noid-env
+exec env TYPELISP_SYSROOT=noid "{{compiler}}" build main.tl --opt-level 2 -o noid-env{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+test ! -e "{{dir}}/noid-env{{exe}}"
+step noid-inspect
+run inspect sysroot --sysroot noid
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+step empty-explicit
+run build main.tl --sysroot empty --opt-level 2 -o empty-out{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+test ! -e "{{dir}}/empty-out{{exe}}"
+step empty-env
+exec env TYPELISP_SYSROOT=empty "{{compiler}}" build main.tl --opt-level 2 -o empty-env{{exe}}
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
+test ! -e "{{dir}}/empty-env{{exe}}"
+step empty-inspect
+run inspect sysroot --sysroot empty
+exit 1
+stderr contains stdlib.tli
+stderr contains libstdlib.a
