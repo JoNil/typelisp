@@ -27410,15 +27410,35 @@
             (opt-licm-root-env-remove! env dst)]))]
     [_ unit]))
 
+;; What lies at the address that a value of type `ty` is. An array is passed as the
+;; address of its header, and one reference to an array is that address too. A
+;; reference to a reference is the address of a slot that holds one, and an ordinary
+;; store can change that slot (#13036). Callers pass `true` for `reference?`.
+(define (opt-licm-addressed-type
+  [type-segment-bases : i64]
+  [ty : ast.AstType]
+  [reference? : bool]) : ast.AstType
+  (match (& ty)
+    [(Region _ inner)
+      (opt-licm-addressed-type
+        type-segment-bases
+        (ast.ast-type-segment-bases-get type-segment-bases inner)
+        reference?)]
+    [(or (Ref _ inner) (MutRef _ inner))
+      (if reference?
+        (opt-licm-addressed-type
+          type-segment-bases
+          (ast.ast-type-segment-bases-get type-segment-bases inner)
+          false)
+        ty)]
+    [_ ty]))
+
+;; Is a value of this type the address of an array header?
 (define (opt-licm-array-header-type?
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]) : bool
-  (match ty
+  (match (opt-licm-addressed-type type-segment-bases (deref ty) true)
     [(or (DynArray _) (Str)) true]
-    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
-      (opt-licm-array-header-type?
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
     [_ false]))
 
 ;; Whether the storage of a global of type `ty` is one pointer to its referent. A
@@ -27550,7 +27570,7 @@
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
-  (match ty
+  (match (opt-licm-addressed-type type-segment-bases (deref ty) true)
     [(DynArray elem)
       (opt-licm-type-header-free?
         type-segment-bases
@@ -27558,11 +27578,6 @@
         8
         representations)]
     [(or (Str) (String) (Bytes)) true]
-    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
-      (opt-licm-array-header-free-type?
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner))
-        representations)]
     [_ false]))
 
 (define (opt-licm-global-header-free-type?
@@ -27582,42 +27597,30 @@
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
-  (match ty
-    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
-      (match (ast.ast-aggregate-type-key type-segment-bases ty)
-        [(Some key)
-          (ir.compiler-ir-representation-index-header-mask representations key)]
-        [(None) 0])]
-    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
-      (opt-licm-nominal-header-mask
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner))
-        representations)]
-    [_ 0]))
+  (match (ast.ast-aggregate-type-key
+    type-segment-bases
+    (& (opt-licm-addressed-type type-segment-bases (deref ty) true)))
+    [(Some key)
+      (ir.compiler-ir-representation-index-header-mask representations key)]
+    [(None) 0]))
 
 (define (opt-licm-nominal-header-free-mask
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
-  (match ty
-    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
-      (match (ast.ast-aggregate-type-key type-segment-bases ty)
-        [(Some key)
-          (let
-            [mask : i64
-              (ir.compiler-ir-representation-index-header-free-mask
-                representations
-                key)]
-            (if (> mask 0)
-              mask
-              0))]
-        [(None) 0])]
-    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
-      (opt-licm-nominal-header-free-mask
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner))
-        representations)]
-    [_ 0]))
+  (match (ast.ast-aggregate-type-key
+    type-segment-bases
+    (& (opt-licm-addressed-type type-segment-bases (deref ty) true)))
+    [(Some key)
+      (let
+        [mask : i64
+          (ir.compiler-ir-representation-index-header-free-mask
+            representations
+            key)]
+        (if (> mask 0)
+          mask
+          0))]
+    [(None) 0]))
 
 (define (opt-licm-gep-byte-offset
   [_type-segment-bases : i64]
@@ -123945,6 +123948,19 @@
         [(No) (opt-sym-map-insert! bad id 1)])]
     [_ (opt-sym-map-insert! bad id 1)]))
 
+;; Can a value of this type lead to an array or a string, through any number of
+;; references?
+(define (opt-len-eq-leads-to-array?
+  [type-segment-bases : i64]
+  [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (DynArray _) (Str)) true]
+    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
+      (opt-len-eq-leads-to-array?
+        type-segment-bases
+        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
+    [_ false]))
+
 (define (opt-len-eq-scan-instr!
   [ctx : (&mut ctx (OptLenEqCtx calls))]
   [taint : (&mut taint OptLenEqTaint)]
@@ -123969,7 +123985,7 @@
       (opt-len-eq-propagate! ctx taint tables bad dst (& src) false)]
     [(Load dst src load-ty)
       (when
-        (opt-licm-array-header-type? ctx.type-segment-bases (& load-ty))
+        (opt-len-eq-leads-to-array? ctx.type-segment-bases (& load-ty))
         (opt-len-eq-propagate! ctx taint tables bad dst (& src) true))]
     [(CopyBytes (GlobalAddr name) value size)
       (opt-len-eq-refuse-value! ctx taint bad (& value))
@@ -128443,24 +128459,24 @@
                       6]
                     [else 1]))]
               [_ 1])]
-          [(opt-licm-array-header-type? type-segment-bases (& referent))
+          [(opt-licm-array-header-type? type-segment-bases ty)
             (cond
               [(opt-licm-array-header-free-type?
                   type-segment-bases
-                  (& referent)
+                  ty
                   representations)
                 6]
               [else 1])]
           [(opt-licm-mask-has-byte-offset?
               (opt-licm-nominal-header-mask
                 type-segment-bases
-                (& referent)
+                ty
                 representations)
               0)
             (if (opt-licm-mask-has-byte-offset?
               (opt-licm-nominal-header-free-mask
                 type-segment-bases
-                (& referent)
+                ty
                 representations)
               0)
               6
@@ -128827,6 +128843,7 @@
                       [(Alloc dst ty)
                         (opt-load-header-defs-add-def! (&mut defs) dst)
                         (opt-load-header-set-mark-code! (&mut work) dst 2)
+                        ;; Never the slot of a reference: lowering makes that a `u64`.
                         (if (opt-licm-array-header-type?
                           type-segment-bases
                           (& ty))
