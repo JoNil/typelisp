@@ -154,18 +154,24 @@ verify_caller_frame_rejections() {
     input=$1
     opt_level=$2
     # 1. Static caller-frame contract rejections (must fail check-crypto-stack-scrub.sh directly).
-    for mutation in dynamic-caller-rsp missing-cipher-wipe unproved-cipher-wipe shrink-cipher-wipe missing-watch-table; do
+    static_mutations="dynamic-caller-rsp missing-cipher-wipe unproved-cipher-wipe shrink-cipher-wipe missing-watch-table sib-dst-cipher-wipe imul3-dst-cipher-wipe multiwrite-cipher-wipe internal-rsi-cipher-wipe seh-savexmm-prologue post-subq-pushq caller-leave non-epilogue-popq non-adjacent-chkstk"
+    if [ "$opt_level" = 2 ]; then
+        static_mutations="$static_mutations csr-redef-after-wipe"
+    fi
+    for mutation in $static_mutations; do
         output="$work/opt$opt_level-cf-static-$mutation"
         mkdir -p "$output"
         expected_err=""
         case "$mutation" in
-            dynamic-caller-rsp) expected_err="unproved scrub caller frame geometry:" ;;
+            dynamic-caller-rsp|seh-savexmm-prologue|post-subq-pushq|caller-leave|non-epilogue-popq|non-adjacent-chkstk)
+                expected_err="unproved scrub caller frame geometry:" ;;
             missing-cipher-wipe) expected_err="missing local wipe_words_bang in cipher_bang" ;;
-            unproved-cipher-wipe) expected_err="unproved local wipe_words_bang in scrub caller:" ;;
+            unproved-cipher-wipe|sib-dst-cipher-wipe|imul3-dst-cipher-wipe|multiwrite-cipher-wipe|internal-rsi-cipher-wipe|csr-redef-after-wipe)
+                expected_err="unproved local wipe_words_bang in scrub caller:" ;;
             shrink-cipher-wipe) expected_err="incomplete local wipe_words_bang in cipher_bang:" ;;
             missing-watch-table) expected_err="missing or ambiguous public probe watch table" ;;
         esac
-        awk -v mutation="$mutation" '
+        awk -v mutation="$mutation" -v target="$NL_BOOTSTRAP_TARGET" '
             /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:$/ { in_gcm=1 }
             /^_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:$/ { in_cipher=1 }
             /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { in_gcm=0; in_cipher=0 }
@@ -173,12 +179,64 @@ verify_caller_frame_rejections() {
             in_gcm && mutation=="dynamic-caller-rsp" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
                 print "    subq %r10, %rsp"; mutated=1
             }
+            in_gcm && mutation=="seh-savexmm-prologue" && /^    subq \$[0-9]+, %rsp$/ {
+                print
+                print "    movdqu %xmm6, 16(%rsp)"
+                print "    .seh_savexmm %xmm6, 16"
+                print "    .seh_endprologue"
+                mutated=1; next
+            }
+            in_gcm && mutation=="post-subq-pushq" && /^    subq \$[0-9]+, %rsp$/ {
+                print
+                print "    pushq %rax"
+                mutated=1; next
+            }
+            in_gcm && mutation=="caller-leave" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    leave"; mutated=1
+            }
+            in_gcm && mutation=="non-epilogue-popq" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+                print "    popq %r10"; mutated=1
+            }
+            in_gcm && mutation=="non-adjacent-chkstk" && /^    subq \$[0-9]+, %rsp$/ {
+                sz=$2; sub(/^\$/,"",sz); sub(/,$/,"",sz)
+                print "    movl $" sz ", %eax"
+                print "    call __chkstk"
+                print "    nop"
+                print "    subq %rax, %rsp"
+                mutated=1; next
+            }
             in_cipher && mutation=="missing-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
                 print "    nop"; mutated=1; next
             }
             in_cipher && mutation=="unproved-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
                 print "    movq %r10, %rsi"
                 print "    movq %r10, %rdx"
+                mutated=1
+            }
+            in_cipher && mutation=="sib-dst-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                ptr=(target ~ /windows/ ? "%rcx" : "%rdi")
+                print "    movq (%rax,%r10,8), " ptr
+                mutated=1
+            }
+            in_cipher && mutation=="imul3-dst-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                cnt=(target ~ /windows/ ? "%rdx" : "%rsi")
+                print "    imulq $3, %r10, " cnt
+                mutated=1
+            }
+            in_cipher && mutation=="multiwrite-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                ptr=(target ~ /windows/ ? "%rcx" : "%rdi")
+                print "    xchgq " ptr ", %r10"
+                mutated=1
+            }
+            in_cipher && mutation=="internal-rsi-cipher-wipe" && /^    callq? _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$/ {
+                ptr=(target ~ /windows/ ? "%rcx" : "%rdi")
+                print "    leaq 16(%rsp), %rsi"
+                print "    call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_squeeze_bang"
+                print "    movq %rsi, " ptr
+                mutated=1
+            }
+            in_cipher && mutation=="csr-redef-after-wipe" && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_block_bang$/ {
+                print "    movq %r10, %r15"
                 mutated=1
             }
             in_cipher && mutation=="shrink-cipher-wipe" && /^    movl \$8, %(esi|edx)$/ {
@@ -194,7 +252,63 @@ verify_caller_frame_rejections() {
         fi
     done
 
-    # 2. Runtime planted-key-word and unwiped-local-array rejections (MUTANT=0).
+    # 2. Runtime IPRA live-register preservation check across instrument_call + helper (must pass exit 42).
+    ipra_out="$work/opt$opt_level-cf-ipra-preserve"
+    mkdir -p "$ipra_out"
+    awk -v target="$NL_BOOTSTRAP_TARGET" '
+        /^_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:$/ { in_gcm=1 }
+        /^ *\.(size|section|seh_endproc)( |$)|^\.L_tl_seh_end_[0-9]+:$/ { in_gcm=0 }
+        in_gcm && /^    callq? _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang$/ {
+            print "    movabsq $0x1122334455667788, %r8"
+            print "    movabsq $0x2233445566778899, %r9"
+            print "    movabsq $0x33445566778899aa, %r10"
+            if (target !~ /windows/) print "    movabsq $0x445566778899aabb, %r11"
+            print
+            print "    movq %r8, _tl_ipra_chk_r8(%rip)"
+            print "    movq %r9, _tl_ipra_chk_r9(%rip)"
+            print "    movq %r10, _tl_ipra_chk_r10(%rip)"
+            if (target !~ /windows/) print "    movq %r11, _tl_ipra_chk_r11(%rip)"
+            print "    movabsq $0x1122334455667788, %rax"
+            print "    cmpq %rax, _tl_ipra_chk_r8(%rip)"
+            print "    jne .Lipra_clobbered"
+            print "    movabsq $0x2233445566778899, %rax"
+            print "    cmpq %rax, _tl_ipra_chk_r9(%rip)"
+            print "    jne .Lipra_clobbered"
+            print "    movabsq $0x33445566778899aa, %rax"
+            print "    cmpq %rax, _tl_ipra_chk_r10(%rip)"
+            print "    jne .Lipra_clobbered"
+            if (target !~ /windows/) {
+                print "    movabsq $0x445566778899aabb, %rax"
+                print "    cmpq %rax, _tl_ipra_chk_r11(%rip)"
+                print "    jne .Lipra_clobbered"
+            }
+            print "    jmp .Lipra_ok"
+            print ".Lipra_clobbered:"
+            print "    ud2"
+            print ".Lipra_ok:"
+            mutated=1; next
+        }
+        { print }
+        END {
+            if (!mutated) exit 1
+            print ".data"
+            print ".p2align 3"
+            print "_tl_ipra_chk_r8: .quad 0"
+            print "_tl_ipra_chk_r9: .quad 0"
+            print "_tl_ipra_chk_r10: .quad 0"
+            print "_tl_ipra_chk_r11: .quad 0"
+        }
+    ' "$input" > "$ipra_out/input.s"
+    scripts/check-crypto-stack-scrub.sh "$ipra_out/input.s" "$ipra_out" "$NL_BOOTSTRAP_TARGET" "$opt_level" 0 production > "$ipra_out/check.out" 2> "$ipra_out/check.err"
+    assemble_and_link "$COMPILER" crypto-stack-residue "$ipra_out/probe.s" "$ipra_out/probe.$NL_OBJ_EXT" "$ipra_out/probe$NL_BIN_EXT" > "$ipra_out/link.out" 2> "$ipra_out/link.err"
+    status=0
+    "$ipra_out/probe$NL_BIN_EXT" > "$ipra_out/stdout" 2> "$ipra_out/stderr" || status=$?
+    if [ "$status" != 42 ] || [ -s "$ipra_out/stdout" ] || [ -s "$ipra_out/stderr" ]; then
+        echo "caller-frame IPRA register preservation failed: target=$NL_BOOTSTRAP_TARGET opt=$opt_level exit=$status" >&2
+        exit 1
+    fi
+
+    # 3. Runtime planted-key-word and unwiped-local-array rejections (MUTANT=0).
     for mutation in plant-gcm-construct-key-word plant-gcm-construct-marker plant-gcm-open-unaligned plant-cipher-key-word plant-p256-construct-key-word skip-cipher-local-wipe; do
         output="$work/opt$opt_level-cf-runtime-$mutation"
         mkdir -p "$output"
