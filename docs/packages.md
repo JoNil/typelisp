@@ -392,10 +392,24 @@ GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format. An active checkout is fetched natively over smart HTTPS,
 with platform trust, no redirects and no credentials. TypeLisp runs no host
-Git and reads no Git configuration. It requests the exact pinned or listed
-object and requests depth one when supported. A server may refuse an unadvertised commit:
-TypeLisp then fails without retrying, weakening the request or falling back.
-The pack is verified as that commit before its tree is written.
+Git and reads no Git configuration. It prefers smart HTTP protocol v2 with
+`ls-refs` and accepts v0/v1 with the `# service=git-upload-pack` preamble when
+v2 is unavailable; other protocol versions are rejected. It requests the exact
+pinned or listed object and requests depth one when supported. On v0/v1, an
+unadvertised exact `rev` requires `allow-tip-sha1-in-want` or
+`allow-reachable-sha1-in-want` (`allow-any-sha1-in-want` alone is rejected).
+A server may refuse an unadvertised commit: TypeLisp then fails without
+retrying, weakening the request or falling back. The fetched pack must be
+self-contained (thin packs with external `REF_DELTA` bases are rejected; no
+alternates, local object reuse or incremental fetches are used) and is verified
+as that commit before its tree is written.
+
+Only directory (`040000`), regular file (`100644`) and executable file
+(`100755`) tree entries are supported. Submodules/gitlinks (`160000`), symlinks
+(`120000`), and other special tree modes are rejected. Git LFS, smudge/clean
+filters, `.gitattributes` line-ending conversions, authentication/private
+repositories and SSH remotes are unsupported; committed bytes are checked out
+verbatim.
 
 Discovery, acquisition, the lock and cache metadata use the same
 `https://github.com/owner/repo.git` identity. String sources can omit the
