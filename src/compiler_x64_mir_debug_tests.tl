@@ -1805,54 +1805,6 @@ f2:
     (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
     (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
 
-;; Typed MIR refuses a plain function with a vector helper's name: one object
-;; describes it, in legacy text, and the others.
-(test
-  mir-debug-o0-unit-mixes-mir-and-text
-  (let
-    [src
-      "(define (__tl_spmd_ret_uniform_scale [n : i64] [k : i64]) : i64
-  (+ (* n k) 1))
-(define (plain [a : i64] [b : i64]) : i64
-  (+ (* a 3) b))
-(define (main) : i64
-  (plain (__tl_spmd_ret_uniform_scale 9 2) 5))
-"]
-    [fallbacks : names.Vec (names.new)]
-    [mir
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Avx2)
-        true
-        (&mut fallbacks))]
-    [legacy
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Avx2)
-        false
-        (&mut fallbacks))]
-    ;; The text route writes formals only in the scalar and SSE2 modes.
-    [legacy-sse2
-      (o0-debug-asm
-        (& src)
-        (be_state.CompilerBackendMode.Sse2)
-        false
-        (&mut fallbacks))]
-    (test.assert-i64-eq fallbacks.len 1 "only the helper name falls back")
-    (test.assert-true
-      (string.eq (& (names.get (& fallbacks) 0 "")) "_tl_f0")
-      "the helper, the first function, falls back")
-    (assert-formals! (& mir) (& legacy-sse2) "plain" "vv")
-    (test.assert-true
-      (string.eq
-        (& (dwarf-fn-text (& mir) "__tl_spmd_ret_uniform_scale"))
-        (& (dwarf-fn-text (& legacy) "__tl_spmd_ret_uniform_scale")))
-      "the fallback keeps its legacy subprogram")
-    (test.assert-i64-eq
-      (count-text (& mir) ".tl_dwarf_function ")
-      (count-text (& legacy) ".tl_dwarf_function ")
-      "each function has one subprogram")))
-
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64
   (bit-or (shl file 40) (bit-or (shl line 16) col)))
 

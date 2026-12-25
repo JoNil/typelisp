@@ -1952,6 +1952,31 @@ Corrected example:
 See also:
     The `--pic` option in compile help. Both ELF and COFF use the internal fixup
     planner.
+E0726: function without machine code
+
+Description:
+    The compiler could not lower a function to machine code. This is a bug in
+    the compiler, not in the program: whatever cannot be compiled should have
+    been rejected earlier, with an error about the source. The message names
+    the function, the reason and, if there is one, the instruction the code
+    generator refused. No output file is written.
+
+Minimal failing example:
+    No program is known to fail this way. The error looks like this:
+    error[E0726]: internal compiler error: no machine code for function
+    `main.tl::scale` (precheck:instr-ok)
+
+Fix:
+    Please report it: include the program (or the smallest part that still
+    fails), the whole message, the command line and the output of
+    `typelisp --version`. Another --opt-level or --backend-mode, or a simpler
+    body for the named function, may avoid it until the compiler is fixed.
+
+Corrected example:
+    There is nothing to correct in the program.
+
+See also:
+    docs/diagnostic-codes.md
 E0730: assembly rejected by object encoder
 
 Description:

@@ -84,6 +84,7 @@ duplicate rows.
 | E0723 | backend | raw thread creation in a shared object | Linux shared-object code model | compiler-backend-shared-object-thread-diagnostic for calls and symbol addresses | detailed |
 | E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |
 | E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-extern and compiler-backend-pic-asm | detailed |
+| E0726 | backend | function without machine code | typed MIR lowering | compiler-backend-mir-refusal-diagnostic; a compiler bug, which no program is known to reach | detailed, without a worked example |
 | E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-lowered | detailed |
 | E0801 | link | undefined native symbol | static ELF symbol resolution | graph.check-defined! after static ELF boundary planning, reported by source-tool-static-link-error | detailed |
 | E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and COFF COMDAT/weak-alias selection in linker_coff_resolve_core, reported by source-tool-static-link-error | detailed |
@@ -361,7 +362,8 @@ compiler report. Internal IR consistency checks, such as contradictory return
 storage, unavailable physical mask homes and unmappable compiler-generated PIC
 fixups, have no public source-remedy code. Their diagnostic category is
 `internal`. Specialization's post-validation substitution count and value
-checks use the same category. Successful scalar fallbacks, COFF assembly
+checks use the same category. A function that typed MIR refuses is a compiler
+bug too, but has its own code, E0726. Successful scalar fallbacks, COFF assembly
 fallback plans and speculative lowering probes produce no error code.
 
 Native link admission and native tool exit failures remain open under #7137.
