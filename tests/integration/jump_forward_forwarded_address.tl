@@ -60,8 +60,8 @@
 
 ;; `s` is only lent to shared borrows, so it stays a value and the edge that
 ;; chooses it recomputes the address of its storage. Only the text generator has
-;; a jump-forwarding table: the `foreach` over a helper keeps `lend` there in
-;; avx512, off the typed MIR path that `pick` takes.
+;; a jump-forwarding table: `i32` lanes keep `lend` there in avx512, off the typed
+;; MIR path that `pick` takes.
 (defstruct Titles
   (a i64)
   (name String)
@@ -72,28 +72,28 @@
 (define (make-titles [k : i64]) : Titles
   (Titles k "four" (+ k 40) "sixsix" (+ k 30)))
 
-(define (put [xs : (&mut (__tl_dyn-array i64))] [x : i64] [y : i64] [i : i64]) : unit
-  (set! (array-ref xs i) (+ (+ (* x 10) (* y 100)) (array-ref xs i))))
-
 (define (lend
   [s : String]
-  [xs : (&mut (__tl_dyn-array i64))]
+  [xs : (&mut (__tl_dyn-array i32))]
   [seed : i64]
   [t : i64]) : i64
   (let
     [n : Titles (make-titles 1)]
+    [add : i32 (cast (+ (* seed 10) (* t 100)) : i32)]
     [r
       (if (< seed t)
         (& n.title)
         (if (< t t)
           (& n.name)
           (& s)))]
-    (foreach ([i : i64 0 (array-length xs)]) (put xs seed t i))
+    (foreach
+      ([i : i64 0 (array-length xs)])
+      (set! (array-ref xs i) (+ add (array-ref xs i))))
     (string.string-length r)))
 
-(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : i64]) : bool
+(define (lend-is? [n : i64] [seed : i64] [want : i64] [cell : i32]) : bool
   (let
-    [xs : (__tl_dyn-array i64) (__tl_make-array i64 9)]
+    [xs : (__tl_dyn-array i32) (__tl_make-array i32 9)]
     [got : i64
       (lend
         (if (> n 5)

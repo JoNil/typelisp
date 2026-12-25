@@ -285,10 +285,6 @@
           false)
         (BackendMustUseDecision
           "compiler_backend"
-          "CompilerBackendMaybeSpmdMaskEntryMove"
-          false)
-        (BackendMustUseDecision
-          "compiler_backend"
           "CompilerBackendMaybeVarImm"
           false)
         (BackendMustUseDecision

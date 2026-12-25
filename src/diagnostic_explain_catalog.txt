@@ -1832,42 +1832,6 @@ Corrected example:
 See also:
     SPEC.md, extern declarations and :export-symbol. ELF and COFF both check
     native names before assembly.
-E0721: private SIMD calling convention limit
-
-Description:
-    An AVX-512 helper call passes at most eight varying value arguments and five
-    varying bool arguments. A separate mask register carries the active lanes.
-
-Setup in an empty directory (shell):
-    cat > main.tl <<'EOF'
-    (define (sum9 [a : f64] [b : f64] [c : f64] [d : f64] [e : f64]
-                  [f : f64] [g : f64] [h : f64] [i : f64]) : f64
-      (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ g (+ h i)))))
-    (define (fill [xs : (&mut r (__tl_dyn-array f64))] [n : i64]) : unit
-      (foreach ([k : i64 0 n])
-        (let [x : f64 (array-ref xs k)]
-          (set! (array-ref xs k)
-            (sum9 x (+ x 1.0) (+ x 2.0) (+ x 3.0) (+ x 4.0)
-                    (+ x 5.0) (+ x 6.0) (+ x 7.0) (+ x 8.0))))))
-    (define (main) : i64
-      (let [xs : (__tl_dyn-array f64) (__tl_make-array f64 8)]
-        (fill (&mut xs) 8)
-        (cast (array-ref xs 0) : i64)))
-    EOF
-
-Minimal failing example:
-    typelisp compile main.tl -o main.s --backend-mode avx512
-
-Fix:
-    Use the scalar backend for this nine-argument helper, or refactor the call
-    to fit the AVX-512 register limit.
-
-Corrected example:
-    typelisp compile main.tl -o main.s --backend-mode scalar
-
-See also:
-    SPEC.md, SPMD helpers. The private AVX-512 register limits apply on Linux and
-    Windows.
 E0722: raw syscall requires Linux
 
 Description:

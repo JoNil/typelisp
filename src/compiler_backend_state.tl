@@ -4727,17 +4727,6 @@
         (& instr-diag)
         message))))
 
-(define (compiler-backend-private-argument-error
-  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
-  [message : String]) : ResultCompilerBackend
-  (Err
-    (box
-      (compiler_diagnostic.compiler-diagnostic-emission
-        (PrivateArguments)
-        (compiler_diagnostic.compiler-diagnostic-with-message
-          instr-diag
-          message)))))
-
 ;; A callee's emission error, restated at the instruction being emitted.
 (define (compiler-backend-instr-error-from
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]

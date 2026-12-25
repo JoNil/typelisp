@@ -63656,7 +63656,7 @@
                       (or
                         (string.eq result-text "u")
                         (string.eq result-text "v"))))]
-                (if (string.eq abi "spmd-call-v1")
+                (if (string.eq abi "spmd-call-v2")
                   (begin
                     (+= supported-abi-count 1)
                     (when
@@ -63785,7 +63785,7 @@
     [(Avx512) "avx512"]))
 
 (define lower-spmd-package-abi : String
-  "spmd-call-v1")
+  "spmd-call-v2")
 
 (define (lower-spmd-package-symbol-identity
   [package-name : String]
@@ -63852,7 +63852,7 @@
       [_ stable-name])))
 
 ;; Typed scalar tags live only in fixed structural-record lanes. They are not
-;; serialized and therefore cannot perturb the versioned `spmd-call-v1` text.
+;; serialized and therefore cannot perturb the versioned `spmd-call-v2` text.
 (define (lower-spmd-package-abi-role-tag) : i64
   1)
 

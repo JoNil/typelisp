@@ -4933,7 +4933,7 @@
   (let
     [specialization : tlci.TlciSpmdSpecialization
       (tlci.tlci-make-spmd-specialization
-        "spmd-call-v1"
+        "spmd-call-v2"
         "avx512"
         8
         "vu"

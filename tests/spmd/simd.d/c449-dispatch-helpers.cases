@@ -49,5 +49,5 @@ case c449-dispatch-helpers-avx512-code
 mode scalar sse2 avx2
 do compile
 in fn _tl___tl_spmd_ret_varying___tl_lambda___tl_dispatch_variant_avx512_c449_dispatch_helpers_nests_best_bang__c449_dispatch_helpers_nests_bang_0
-match %zmm
-not-match \(%r10\)
+match 64\(%r10\), %zmm
+not-match %ymm| 32\(%r10\)

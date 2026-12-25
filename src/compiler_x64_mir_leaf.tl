@@ -2047,11 +2047,7 @@
           [_ false]))]
     [(SpmdCall p)
       (unless (spmd-scalar? p) (set! (deref vec?) true))
-      (and
-        (not last?)
-        (match p.backend
-          [(Avx512) false]
-          [_ true]))]
+      (not last?)]
     [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
          (Lend _ _ _) (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
@@ -2497,12 +2493,6 @@
         (when
           (or
             (< vars 0)
-            (match fn-abi
-              [(SpmdPrivate p)
-                (match (deref p).backend
-                  [(Avx512) true]
-                  [_ false])]
-              [_ false])
             (bc.compiler-backend-tls-current-arena-call-id? name)
             (cbi.compiler-builtin-backend-tl-alloc-id? name)
             (= name cbi.compiler-builtin-id-tl-alloc-global)
@@ -5039,7 +5029,8 @@
 (define loc-cell : i64
   4)
 
-;; Load vector register `x` from the offset `off` in the argument block.
+;; Load vector or opmask register `x` from the offset `off` in the argument
+;; block.
 (define (cell-load!
   [b : (&mut mo.MirFnBuilder)]
   [t : i64]
@@ -5049,7 +5040,9 @@
     (vec-mem!
       b
       (vty-bytes t)
-      (vec-load-row t)
+      (if (ty-vk? t)
+        vf.kmovw-kk
+        (vec-load-row t))
       x
       0
       (MirAddr true false r-r10 no-reg 0 off))
@@ -5752,19 +5745,23 @@
                 (pos-is-cell? p0)
                 (let
                   [off : i64 (* (- p0 pos-cell0) (vty-bytes vt))]
-                  (if (xmm-reg? dr)
-                    (begin
+                  (cond
+                    [(xmm-reg? dr)
                       (set! ldst-xmm (bit-or ldst-xmm (shl 1 (xmm-idx dr))))
                       (par-add-loc!
                         (&mut pm)
                         2
                         (xmm-idx dr)
                         (+ loc-cell (* vt 8))
-                        off))
-                    (begin
-                      ;; Through XMM15, which brings no parameter.
-                      (cell-load! b vt 15 off)
-                      (vec-slot-store! b vt 15 (array-ref var-slots pid)))))
+                        off)]
+                    ;; No opmask register brings a parameter.
+                    [(k-reg? dr) (cell-load! b vt (k-idx dr) off)]
+                    [else
+                      ;; Through XMM15 or %k7, which bring no parameter.
+                      (let
+                        [x : i64 (pick (ty-vk? vt) 7 15)]
+                        (cell-load! b vt x off)
+                        (vec-slot-store! b vt x (array-ref var-slots pid)))]))
                 (continue))
               (when
                 (pos-is-mem? p0)
@@ -6225,12 +6222,11 @@
     (match mv
       [(Some rv)
         (let
-          [x : i64 (vin-at! b ctx rv 0)]
+          [r : i64 (spmd-ret-reg ctx.ret-ty)]
+          [x : i64 (vin-at! b ctx rv r)]
           [vz? : bool b.vzeroupper?]
           (when (< x 0) (return false))
-          (if (ty-vw? ctx.ret-ty)
-            (ymov! b ctx.ret-ty 0 x)
-            (vmov! b ctx.ret-ty 0 x))
+          (vec-move! b ctx.ret-ty r x)
           ;; The caller reads the upper half.
           (set! b.vzeroupper? false)
           (emit-epilogue! b ctx)
@@ -11593,25 +11589,37 @@
     [else true]))
 
 ;; Store the lane mask or varying argument `v` of type `t` at `off`(%rsp).
-;; XMM15 reloads a spilled one: XMM14 may hold a later argument, the vector
-;; defined right before the call (`home-adjacent-vectors!`).
+;; XMM15 or %k0 reloads a spilled one: XMM14 or %k7 may hold a later argument,
+;; the vector or opmask defined right before the call
+;; (`home-adjacent-vectors!`). An opmask fills the first word of its cell.
 (define (spmd-store-cell!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [v : (& c ir.CompilerIrValue)]
   [t : i64]
+  [lanes : i64]
   [off : i64]) : bool
   (match v
     [(Bool set?)
-      (for [k (it.range 0 (/ (vty-bytes t) 8))]
-        (rsp-store-i! b (pick set? -1 0) (+ off (* k 8))))
-      true]
+      (let
+        [ones : i64 (pick (ty-vk? t) (- (shl 1 lanes) 1) -1)]
+        (for [k (it.range 0 (/ (home-bytes t) 8))]
+          (rsp-store-i! b (pick set? ones 0) (+ off (* k 8))))
+        true)]
     [_
       (let
-        [x : i64 (vin-at! b ctx v 15)]
+        [x : i64 (vin-at! b ctx v (pick (ty-vk? t) 0 15))]
         (when (< x 0) (return false))
-        (vec-slot-store! b t x off)
+        (if (ty-vk? t)
+          ;; The other code generator reads the whole word.
+          (vec-mem! b mo.mir-fp-evex-width vf.kmovq-store x 0 (rsp-addr off))
+          (vec-slot-store! b t x off))
         true)]))
+
+;; The register a varying or mask result of type `t` comes back in: XMM0, or %k1
+;; for an opmask.
+(define (spmd-ret-reg [t : i64]) : i64
+  (pick (ty-vk? t) 1 0))
 
 ;; A call of an SPMD helper (`VecAbi`). Its types come from the call: a helper
 ;; of another package has no signature in the program index.
@@ -11653,7 +11661,13 @@
         [off : i64 (spmd-block-off st)]
         (set! block off)
         (unless
-          (spmd-store-cell! b ctx (& p.active-mask) (spmd-mask-ty p) off)
+          (spmd-store-cell!
+            b
+            ctx
+            (& p.active-mask)
+            (spmd-mask-ty p)
+            p.lanes
+            off)
           (return false))
         (for [i (it.range 0 p.args.len)]
           (let
@@ -11662,7 +11676,7 @@
             (+= off width)
             (match (& (array-ref p.args.slots i))
               [(Arg _ v _)
-                (unless (spmd-store-cell! b ctx v t off) (return false))])))))
+                (unless (spmd-store-cell! b ctx v t p.lanes off) (return false))])))))
     (unless
       (emit-call-args-core!
         b
@@ -11694,13 +11708,15 @@
             [(= t 0)
               (store-call-result! b ctx pi dst (ty-of ctx.bases pi ty true))]
             [(reg-skip? dr) true]
-            [(xmm-reg? dr)
-              (if (ty-vw? t)
-                (ymov! b t (xmm-idx dr) 0)
-                (vmov! b t (xmm-idx dr) 0))
+            [(or (xmm-reg? dr) (k-reg? dr))
+              (vec-move!
+                b
+                t
+                (pick (ty-vk? t) (k-idx dr) (xmm-idx dr))
+                (spmd-ret-reg t))
               true]
             [(= dr reg-spill)
-              (vec-slot-store! b t 0 (array-ref ctx.slots dst))
+              (vec-slot-store! b t (spmd-ret-reg t) (array-ref ctx.slots dst))
               true]
             [else false]))])))
 
@@ -14089,15 +14105,23 @@
         no-slot)]
     [_ no-slot]))
 
-;; Load vector register `x` of type `t` from the slot at `off`(%rsp), or store
-;; it there. Slots have no alignment past 8 bytes.
+;; Load vector or opmask register `x` of type `t` from the slot at `off`(%rsp),
+;; or store it there. Slots have no alignment past 8 bytes.
 (define (vec-slot-load!
   [b : (&mut mo.MirFnBuilder)]
   [t : i64]
   [x : i64]
   [off : i64]) : unit
   (if (ty-vw? t)
-    (vec-mem! b (vty-bytes t) (vec-load-row t) x 0 (rsp-addr off))
+    (vec-mem!
+      b
+      (vty-bytes t)
+      (if (ty-vk? t)
+        vf.kmovw-kk
+        (vec-load-row t))
+      x
+      0
+      (rsp-addr off))
     (fp-ins! b (ty-w t) mo.mir-fp-load x r-rsp no-reg 0 mo.mir-fp-vec-flag off)))
 
 (define (vec-slot-store!
@@ -14106,21 +14130,33 @@
   [x : i64]
   [off : i64]) : unit
   (if (ty-vw? t)
-    (vec-mem! b (vty-bytes t) (vec-store-row t) x 0 (rsp-addr off))
+    (vec-mem!
+      b
+      (vty-bytes t)
+      (if (ty-vk? t)
+        vf.kmovw-store
+        (vec-store-row t))
+      x
+      0
+      (rsp-addr off))
     (fp-ins! b (ty-w t) mo.mir-fp-store no-reg r-rsp x 0 mo.mir-fp-vec-flag off)))
 
-;; The register holding vector var `v`: its home, or `x` loaded from its slot.
-;; -1 for no such var.
+;; The register holding vector or opmask var `v`: its home, or `x` loaded from
+;; its slot. -1 for no such var.
 (define (vin-at!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [v : (& c ir.CompilerIrValue)]
   [x : i64]) : i64
   (let
-    [r : i64 (vx ctx v)]
+    [t : i64 (vec-of (& ctx.tys) v)]
+    [r : i64
+      (if (ty-vk? t)
+        (kx ctx v)
+        (vx ctx v))]
     [slot : i64 (vec-slot ctx v)]
     (when (or (>= r 0) (= slot no-slot)) (return r))
-    (vec-slot-load! b (vec-of (& ctx.tys) v) x slot)
+    (vec-slot-load! b t x slot)
     x))
 
 ;; `vin-at!` for vector operand `v` of `ins`, in its `vec-reload-home`.
@@ -14555,6 +14591,14 @@
 
 (define (ymov! [b : (&mut mo.MirFnBuilder)] [t : i64] [d : i64] [s : i64]) : unit
   (when (!= d s) (vec-ins! b 32 (vec-load-row t) d s 0 0)))
+
+;; Copy a whole vector or opmask of type `t`.
+(define (vec-move! [b : (&mut mo.MirFnBuilder)] [t : i64] [d : i64] [s : i64]) : unit
+  (cond
+    [(ty-vk? t) (when (!= d s) (zop! b vf.kmovw-kk d s 0))]
+    [(ty-vz? t) (zmov! b t d s)]
+    [(ty-vy? t) (ymov! b t d s)]
+    [else (vmov! b t d s)]))
 
 ;; `vmovq %gp, %xmm(d)`.
 (define (yg2x! [b : (&mut mo.MirFnBuilder)] [d : i64] [g : i64]) : unit
@@ -15053,14 +15097,7 @@
   [ctx : (& c LeafCtx)]
   [ins : (& c ir.CompilerIrInstr)]
   [v : (& c ir.CompilerIrValue)]) : i64
-  (let
-    [k : i64 (kx ctx v)]
-    [slot : i64 (vec-slot ctx v)]
-    (when (or (>= k 0) (= slot no-slot)) (return k))
-    (let
-      [x : i64 (- (vec-reload-home ins v true) 48)]
-      (vec-mem! b mo.mir-fp-evex-width vf.kmovw-kk x 0 (rsp-addr slot))
-      x)))
+  (vin-at! b ctx v (- (vec-reload-home ins v true) 48)))
 
 ;; The opmask register (1..7) holding lane mask var `v`, or -1.
 (define (kx [ctx : (& c LeafCtx)] [v : (& c ir.CompilerIrValue)]) : i64
@@ -15314,11 +15351,7 @@
           (lower-vec-y! b ctx pi instrs ii dx)]
         [else (lower-vec-x! b ctx pi instrs ii dx)])
       (return false))
-    (cond
-      [(= slot no-slot) unit]
-      [(ty-vk? t)
-        (vec-mem! b mo.mir-fp-evex-width vf.kmovw-store 7 0 (rsp-addr slot))]
-      [else (vec-slot-store! b t 14 slot)])
+    (when (!= slot no-slot) (vec-slot-store! b t (pick (ty-vk? t) 7 14) slot))
     true))
 
 ;; Lower one 128-bit vector instruction, or a move of a 128-bit vector var;
@@ -17390,7 +17423,8 @@
 ;; What a vector SPMD helper takes and returns outside the Internal convention.
 ;; Its caller stores the active mask and then each varying and mask argument, in
 ;; order, in a block of `width`-byte cells, and passes the block's address in
-;; %r10. A varying or mask result comes back in %xmm0 / %ymm0. Uniform
+;; %r10. An AVX-512 mask is an opmask, the first word of its cell. A varying or
+;; mask result comes back in %xmm0 / %ymm0 / %zmm0, an opmask in %k1. Uniform
 ;; parameters and results are Internal ones. `width` is 0 for any other function.
 (defstruct VecAbi
   (width i64)
@@ -17474,12 +17508,13 @@
   [gep-disp : (& (__tl_dyn-array i64))]) : O2Plan
   (regalloc.compiler-reg-set-rbp-pool-enabled! false)
   (match func
-    [(Function _ params _ vars blks _ _)
+    [(Function _ params _ vars blks fabi _)
       (let
         [splan : regalloc.CompilerRegPlan
           (match blks
             [(Array seq)
-              (if (= (seq-vec-bytes seq) 64)
+              ;; A helper's masks may be the only vectors it has.
+              (if (or (= (vec-abi-width fabi) 64) (= (seq-vec-bytes seq) 64))
                 (regalloc.compiler-reg-plan-function-with-type-segment-bases-for-abi-and-representations-and-metrics-and-advisory-sink
                   bases
                   fn-abi

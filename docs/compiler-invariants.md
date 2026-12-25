@@ -606,7 +606,7 @@ same-program SPMD helper (scalar, AVX2, AVX-512, and package producer helpers
 alike). Both variants use `Internal`. The private descriptor,
 `CompilerIrSpmdPrivateAbi`, is immutable facts
 under its own schema (`spmd-private-v1`, distinct from the imported catalog's
-`spmd-call-v1` row): callee, backend, lanes, every physical parameter in
+`spmd-call-v2` row): callee, backend, lanes, every physical parameter in
 signature order with its ordinal, role (active mask; source parameter with its
 source ordinal, value class and source type; appended index base) and physical
 type, the index mapping (none, a reused varying source parameter, or the
