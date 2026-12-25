@@ -6141,6 +6141,7 @@ reaches-operation	function:stdlib.json/number-text-result->json	surface:-
 reaches-operation	function:stdlib.json/number-text-result->json	surface:<
 reaches-operation	function:stdlib.json/number-text-result->json	surface:<=
 reaches-operation	function:stdlib.json/number-text-result->json	surface:=
+reaches-operation	function:stdlib.json/number-text-result->json	surface:>
 reaches-operation	function:stdlib.json/number-text-result->json	surface:__tl_array-data
 reaches-operation	function:stdlib.json/number-text-result->json	surface:__tl_make-array
 reaches-operation	function:stdlib.json/number-text-result->json	surface:array-ref
@@ -6595,6 +6596,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-bool-eq	surface:array-ref
@@ -6618,6 +6620,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surfa
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-codepoint	surface:__tl_make-array
@@ -6647,6 +6650,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-f64-eq	surface:array-ref
@@ -6670,6 +6674,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-found-number	surface:__tl_make-array
@@ -6699,6 +6704,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-i64-eq	surface:array-ref
@@ -6722,6 +6728,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	surface:array-ref
@@ -6745,6 +6752,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	surface:array-ref
@@ -6768,6 +6776,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surfac
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64	surface:array-ref
@@ -6791,6 +6800,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	surface:array-ref
@@ -6814,6 +6824,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-tex
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-json-number-text	surface:__tl_make-array
@@ -6843,6 +6854,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-missing	surface:array-ref
@@ -6866,6 +6878,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	surface:__tl_make-array
@@ -6968,6 +6981,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:__tl_make-array
@@ -7026,6 +7040,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:__tl_make-array
@@ -7056,6 +7071,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-boo
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_string_length
@@ -7081,6 +7097,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-num
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:__tl_make-array
@@ -7111,6 +7128,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:=
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-true	surface:array-ref

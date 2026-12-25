@@ -4789,6 +4789,7 @@ reaches-operation	function:stdlib.process/command-with-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:=
+reaches-operation	function:stdlib.process/command-with-env-vec	surface:>
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:>=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:__tl_array-set!
@@ -4847,6 +4848,7 @@ reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:=
+reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:>
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:>=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:__tl_array-set!
@@ -5168,6 +5170,7 @@ reaches-operation	function:stdlib.process/env-vec-to-list	surface:-
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:=
+reaches-operation	function:stdlib.process/env-vec-to-list	surface:>
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:>=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:__tl_array-data
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:__tl_array-set!
