@@ -248,8 +248,9 @@
 ;; Test-side String shim for the explicit backend-state buffer route.  Keep the
 ;; state choice at each call site: callers construct and configure the exact
 ;; job state before asking this helper to emit.
-;; Checks that expect code typed MIR does not make yet stay on the text code
-;; generator (C449): a branch or an edge that reuses the flags of its compare.
+;; Checks that expect code typed MIR does not make (#13062) stay on the text code
+;; generator and go with it: a branch or an edge that reuses the flags of its
+;; compare.
 (define (compiler-backend-test-emit-old-program-with-state
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
@@ -14072,6 +14073,89 @@ entry:
         [(Err _) false])]
     ok))
 
+(define (compiler-backend-windows-driver-runtime-source) : String
+  "(extern (arg-count) : i64 (:symbol \"tl_arg_count\"))
+(extern (io.arg [arg0 : i64]) : String (:symbol \"tl_arg\"))
+(extern (raw-read-file [arg0 : String]) : String (:symbol \"tl_read_file\"))
+(extern (raw-write-file [arg0 : String] [arg1 : String]) : unit (:symbol \"tl_write_file\"))
+(extern (io.file-exists? [arg0 : String]) : bool (:symbol \"tl_file_exists\"))
+(extern (io.print-error [arg0 : String]) : unit (:symbol \"tl_print_err\"))
+(extern (string.eq [arg0 : String] [arg1 : String]) : bool (:symbol \"tl_string_eq\"))
+(extern (string.>int [arg0 : String]) : i64 (:symbol \"tl_string_to_int\"))
+(extern (string.int->string [arg0 : i64]) : String (:symbol \"tl_int_to_string\"))
+(define (main) : i64
+  (if (< (arg-count) 3)
+    (begin
+      (io.print-error \"runtime driver: expected input and output paths\")
+      2)
+    (let [input : String (io.arg 1)]
+      [output : String (io.arg 2)]
+      (let [content : String (raw-read-file (io.arg 1))]
+        (if (io.file-exists? input)
+          (let [n : i64 (string.>int content)]
+            (let [rendered : String (string.int->string (+ n 1))]
+              (begin
+                (if (string.eq (raw-read-file (io.arg 1)) \"41\")
+                  (io.print-error \"ok\")
+                  (io.print-error \"mismatch\"))
+                (raw-write-file output rendered)
+                42)))
+          3)))))")
+
+(define (compiler-backend-windows-driver-runtime-ok?) : bool
+  (match (mir_text.emit-source-for-target
+    (compiler-backend-windows-driver-runtime-source)
+    (be_state.CompilerBackendTarget.Windows))
+    [(Ok asm)
+      (and
+        (asm-has? asm ".extern tl_arg_count\n")
+        (asm-has? asm ".extern tl_arg\n")
+        (asm-has? asm ".extern tl_read_file\n")
+        (asm-has? asm ".extern tl_write_file\n")
+        (asm-has? asm ".extern tl_file_exists\n")
+        (asm-has? asm ".extern tl_print_err\n")
+        (asm-has? asm ".extern tl_string_eq\n")
+        (asm-has? asm ".extern tl_string_to_int\n")
+        (asm-has? asm "    call tl_int_to_string\n")
+        (asm-lacks? asm "tl_int_to_string:\n")
+        (asm-has? asm ".extern tl_int_to_string\n")
+        (asm-has? asm "    movq %rcx, .L_tl_argc(%rip)\n")
+        (asm-lacks? asm ".L_tl_arg_count:\n")
+        (asm-lacks? asm ".L_tl_arg:\n")
+        (asm-lacks? asm "tl_print_err:\n")
+        (asm-lacks? asm ".L_tl_read_file:\n")
+        (asm-lacks? asm ".L_tl_write_file:\n")
+        (asm-lacks? asm ".L_tl_file_exists:\n")
+        (asm-lacks? asm "tl_string_eq:\n")
+        (asm-lacks? asm "tl_string_to_int:\n")
+        (asm-lacks? asm "    call _open\n")
+        (asm-lacks? asm "syscall\n"))]
+    [(Err _) false]))
+
+(define (compiler-backend-extern-metadata-symbol-ok?) : bool
+  (let
+    [target-ok?
+      (lambda ([target : be_state.CompilerBackendTarget]) : bool
+        (match (mir_text.emit-source-for-target
+          (str_cat.str-cat
+            "(extern (local-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))\n"
+            "(define (normal) : i64 1)\n"
+            "(define (main) : i64 (+ (local-call 7) (normal)))")
+          target)
+          [(Ok asm)
+            (and
+              (asm-has? asm ".extern foreign_exact\n")
+              (asm-has? asm "    call foreign_exact\n")
+              (or
+                (asm-has? asm "    call _tl_normal")
+                (asm-has? asm "    call _tl_f"))
+              (asm-lacks? asm ".extern local-call\n")
+              (asm-lacks? asm "    call local-call\n"))]
+          [(Err _) false]))]
+    (and
+      (target-ok? (be_state.CompilerBackendTarget.Linux))
+      (target-ok? (be_state.CompilerBackendTarget.Windows)))))
+
 (define (compiler-backend-target-windows-runtime-ok?) : bool
   (match (mir_text.emit-program-for-target
     (backend.compiler-backend-runtime-helper-program)
@@ -14123,8 +14207,7 @@ entry:
             (asm-lacks? asm ".globl _start\n"))]
         [private-file-handles : bool
           (asm-lacks? asm ".L_tl_file_handle_next:\n")]
-        [driver-runtime : bool
-          (backend.compiler-backend-windows-driver-runtime-ok?)]
+        [driver-runtime : bool (compiler-backend-windows-driver-runtime-ok?)]
         [no-advapi-random : bool (asm-lacks? asm "SystemFunction036")]
         (be_state.backend-and8
           kernel-io
@@ -14949,66 +15032,6 @@ entry:
     [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
     [symbol-a : String "_tl_route_a"]
     [symbol-b : String "_tl_route_b"]
-    [normal-a1 : be_state.ResultCompilerBackendBuffer
-      (begin
-        (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-a
-          0
-          (ir.clone-compiler-ir-program (& program-a))
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          false
-          (&mut (__tl_make-array i64 0))
-          (profile_state.compiler-profile-state-new)))]
-    [normal-b1 : be_state.ResultCompilerBackendBuffer
-      (begin
-        (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-b
-          0
-          (ir.clone-compiler-ir-program (& program-b))
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          false
-          (&mut (__tl_make-array i64 0))
-          (profile_state.compiler-profile-state-new)))]
-    [normal-a2 : be_state.ResultCompilerBackendBuffer
-      (begin
-        (compiler-backend-explicit-state-install! state-b builtin-b)
-        (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-a
-          0
-          (ir.clone-compiler-ir-program (& program-a))
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          false
-          (&mut (__tl_make-array i64 0))
-          (profile_state.compiler-profile-state-new)))]
-    [normal-b2 : be_state.ResultCompilerBackendBuffer
-      (begin
-        (compiler-backend-explicit-state-install! state-a builtin-a)
-        (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-b
-          0
-          (ir.clone-compiler-ir-program (& program-b))
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (ir.compiler-source-spans-escape (& spans))
-          false
-          false
-          false
-          (&mut (__tl_make-array i64 0))
-          (profile_state.compiler-profile-state-new)))]
     [final-a1 : be_state.ResultCompilerBackendBuffer
       (begin
         (compiler-backend-explicit-state-install! state-b builtin-b)
@@ -15104,24 +15127,6 @@ entry:
     [ok : bool
       (and
         (= name-a name-b)
-        (compiler-backend-explicit-state-buffer-result-ok? normal-a1)
-        (compiler-backend-explicit-state-buffer-result-ok? normal-b1)
-        (compiler-backend-explicit-state-buffer-result-ok? normal-a2)
-        (compiler-backend-explicit-state-buffer-result-ok? normal-b2)
-        (compiler-backend-explicit-state-own-symbols-ok?
-          (compiler-backend-explicit-state-buffer-result-text normal-a1)
-          symbol-a
-          symbol-b)
-        (compiler-backend-explicit-state-own-symbols-ok?
-          (compiler-backend-explicit-state-buffer-result-text normal-b1)
-          symbol-b
-          symbol-a)
-        (string.eq
-          (compiler-backend-explicit-state-buffer-result-text normal-a1)
-          (compiler-backend-explicit-state-buffer-result-text normal-a2))
-        (string.eq
-          (compiler-backend-explicit-state-buffer-result-text normal-b1)
-          (compiler-backend-explicit-state-buffer-result-text normal-b2))
         (compiler-backend-explicit-state-buffer-result-ok? final-a1)
         (compiler-backend-explicit-state-buffer-result-ok? final-b1)
         (compiler-backend-explicit-state-buffer-result-ok? final-a2)
@@ -15191,7 +15196,7 @@ entry:
     [pic-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new (ci.intern-compat-state-new))]
     [_linux-result : be_state.ResultCompilerBackendBuffer
-      (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      (mir_text.emit-program-with-state
         linux-state
         0
         (ir.clone-compiler-ir-program (& program))
@@ -15200,11 +15205,9 @@ entry:
         (ir.compiler-source-spans-escape (& spans))
         false
         false
-        false
-        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_windows-result : be_state.ResultCompilerBackendBuffer
-      (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+      (mir_text.emit-program-with-state
         windows-state
         0
         (ir.clone-compiler-ir-program (& program))
@@ -15213,8 +15216,6 @@ entry:
         (ir.compiler-source-spans-escape (& spans))
         false
         false
-        false
-        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_pic-result : be_state.ResultCompilerBackendPic
       (compiler-backend-test-emit-mir-pic
@@ -15782,6 +15783,26 @@ entry:
     (compiler-backend-total-switch-compact-os-asm-ok?)
     "-Os emits 2-byte intra-function relative switch tables for small functions"))
 
+;; Copies of the largest size lowering leaves in line, enough of them to put the
+;; other cases out of reach of a 16-bit offset.
+(define (compiler-backend-compact-os-large-copy-instrs) : ir.CompilerIrInstrSeq
+  (let
+    [instrs : ir.CompilerIrInstrSeq (irt.instrs "return 0")]
+    (for [_i (iterator.range 0 80)]
+      (set!
+        instrs
+        (compiler-backend-test-instr-seq-prepend
+          (CopyBytes (Var 1) (Var 2) 216)
+          instrs)))
+    (set!
+      instrs
+      (compiler-backend-test-instr-seq-prepend
+        (irt.instr "%2 = mov 8192 : i64")
+        instrs))
+    (compiler-backend-test-instr-seq-prepend
+      (irt.instr "%1 = mov 4096 : i64")
+      instrs)))
+
 (define (compiler-backend-compact-os-large-copy-fallback-program) : ir.CompilerIrProgram
   (Program
     (ir.compiler-ir-global-seq-empty)
@@ -15810,11 +15831,7 @@ entry:
                     (ir.compiler-ir-blocks
                       (ir.CompilerIrBlock.Block
                         (ir.compiler-ir-label "zero")
-                        (compiler-backend-test-instr-seq-prepend
-                          (CopyBytes (Var 1) (Var 2) 8192)
-                          (compiler-backend-test-instr-seq-prepend
-                            (Return (Some (I64 0)))
-                            (ir.compiler-ir-instr-seq-empty))))
+                        (compiler-backend-compact-os-large-copy-instrs))
                       (compiler-backend-total-switch-trap-test-block)))))))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "entry")
@@ -15898,7 +15915,7 @@ entry:
     (be_state.compiler-backend-state-set-optimize-for-size! state-phi true)
     (let
       [copy-ok : bool
-        (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+        (match (mir_text.emit-program-with-pools
           state-copy
           (ast.ast-node-pool-context-capture-active)
           (compiler-backend-compact-os-large-copy-fallback-program)
@@ -15922,7 +15939,7 @@ entry:
               (asm-lacks? asm "_switch_base"))]
           [(Err _) false])]
       [phi-ok : bool
-        (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+        (match (mir_text.emit-program-with-pools
           state-phi
           (ast.ast-node-pool-context-capture-active)
           (compiler-backend-compact-os-switch-phi-fallback-program)
@@ -39923,7 +39940,7 @@ entry:
         (compiler-backend-program-argv-entry-capture-ok?)
         (compiler-backend-arg-runtime-abort-ok?)))
     (compiler-backend-windows-env-runtime-ok?)
-    (backend.compiler-backend-extern-metadata-symbol-ok?)
+    (compiler-backend-extern-metadata-symbol-ok?)
     (compiler-backend-extern-value-fnptr-ok?)
     (compiler-backend-mutable-global-function-value-ok?)
     (compiler-backend-indirect-c-call-home-shape-ok?)
@@ -45127,7 +45144,7 @@ entry:
 ;; #9289: verify overlapping SysV Memory-param tail calls fall back to `call`
 ;; while non-overlapping tail calls (register-only, Box deref, and non-overlap
 ;; stack slot) stay `jmp`.
-;; This stays on the text code generator (C449): typed MIR calls where nothing
+;; This stays on the text code generator (#13062): typed MIR calls where nothing
 ;; overlaps too.
 (test
   backend-tail-call-memory-param-overlap-and-nonoverlap-asm
@@ -47833,7 +47850,7 @@ entry:
             (be_state.compiler-backend-state-new
               (ci.intern-compat-state-capture-active))]
           (be_state.compiler-backend-state-set-opt-level! state-lin 2)
-          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+          (match (mir_text.emit-program-with-pools
             state-lin
             (ast.ast-node-pool-context-capture-active)
             prog
@@ -47843,15 +47860,13 @@ entry:
             true
             false
             (profile_state.compiler-profile-state-new))
-            [(Ok buf)
-              (let
-                [asm : String (text_buf.render buf)]
-                (test.assert-true
-                  (or
-                    (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
-                    (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
-                    (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
-                  "Linux (:cold) large-frame function gets biased %rbp anchor at -O2"))]
+            [(Ok asm)
+              (test.assert-true
+                (or
+                  (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
+                  (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
+                  (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
+                "Linux (:cold) large-frame function gets biased %rbp anchor at -O2")]
             [(Err diag)
               (test.assert-true
                 false
@@ -47875,7 +47890,7 @@ entry:
             (be_state.compiler-backend-state-new
               (ci.intern-compat-state-capture-active))]
           (be_state.compiler-backend-state-set-opt-level! state-win 2)
-          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+          (match (mir_text.emit-program-with-pools
             state-win
             (ast.ast-node-pool-context-capture-active)
             prog-win
@@ -47885,18 +47900,16 @@ entry:
             true
             false
             (profile_state.compiler-profile-state-new))
-            [(Ok buf)
-              (let
-                [asm : String (text_buf.render buf)]
-                (test.assert-true
-                  (or
-                    (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
-                    (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
-                    (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
-                  "Win64 (:cold) large-frame function gets biased %rbp anchor at -O2")
-                (test.assert-true
-                  (string.contains (& asm) "UWOP_SET_FPREG %rbp,")
-                  "Win64 (:cold) biased %rbp anchor lowers to UWOP_SET_FPREG .xdata"))]
+            [(Ok asm)
+              (test.assert-true
+                (or
+                  (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
+                  (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
+                  (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
+                "Win64 (:cold) large-frame function gets biased %rbp anchor at -O2")
+              (test.assert-true
+                (string.contains (& asm) "UWOP_SET_FPREG %rbp,")
+                "Win64 (:cold) biased %rbp anchor lowers to UWOP_SET_FPREG .xdata")]
             [(Err diag)
               (test.assert-true
                 false

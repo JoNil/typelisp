@@ -51679,10 +51679,6 @@
   [index : i64]) : OptSwitchCandidate
   (opt-dense-ref items index (Candidate -1 -1 -1 -1 -1 false)))
 
-(defenum OptSwitchMaybeLabel
-  (NoLabel)
-  (SomeLabel i64))
-
 ;; The trailing i64 is the chain head's prefix instruction count: a head block
 ;; whose compare+branch merely TRAIL other instructions (e.g. a dispatch fetch)
 ;; keeps those instructions ahead of the emitted Switch. Zero is the classic
@@ -51690,11 +51686,6 @@
 (defenum OptMaybeSwitchChain
   (No)
   (Some i64 i64 i64 i64 i64 OptSwitchCandidateList i64))
-
-;; The labels still to skip after the walk, and whether it rewrote anything;
-;; the rewritten blocks go into the caller's builder.
-(defenum OptSwitchRewriteResult
-  (Result OptLabelSet bool))
 
 (define (opt-switch-use-count
   [uses : (& uses (__tl_dyn-array i32))]
@@ -52013,15 +52004,6 @@
   ;; check and continuation default.
   (>= (opt-switch-candidates-total-enum-prefix-count items) 4))
 
-(define (opt-switch-candidate-has-label?
-  [items : (& OptSwitchCandidateList)]
-  [label : i64]) : bool
-  (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
-    (match (opt-switch-candidate-ref items slot)
-      [(Candidate item-label _ _ _ _ _)
-        (when (= item-label label) (return true))]))
-  false)
-
 (define (opt-switch-candidate-extreme
   [items : (& OptSwitchCandidateList)]
   [minimum? : bool]) : i64
@@ -52038,15 +52020,6 @@
                 (> tag best)))
             (set! best tag))]))
     best))
-
-(define (opt-switch-candidate-label-for-tag
-  [items : (& OptSwitchCandidateList)]
-  [tag : i64]) : OptSwitchMaybeLabel
-  (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
-    (match (opt-switch-candidate-ref items slot)
-      [(Candidate _ item-tag _ arm-label _ _)
-        (when (= item-tag tag) (return (SomeLabel arm-label)))]))
-  (NoLabel))
 
 ;; A tag inside [min-tag, max-tag] that the chain never compares (a HOLE) takes
 ;; the chain's fall-through edge, exactly like an out-of-range tag: the chain
@@ -52073,15 +52046,19 @@
     [slots : (__tl_dyn-array ir.CompilerIrSwitchCase)
       (__tl_make-array ir.CompilerIrSwitchCase count)]
     (for [index (iterator.range 0 count)]
-      (let
-        [tag : i64 (+ min-tag index)]
-        (set!
-          (array-ref slots index)
-          (ir.CompilerIrSwitchCase.Case
-            tag
-            (match (opt-switch-candidate-label-for-tag items tag)
-              [(SomeLabel label) label]
-              [(NoLabel) default-label])))))
+      (set!
+        (array-ref slots index)
+        (ir.CompilerIrSwitchCase.Case (+ min-tag index) default-label)))
+    (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
+      (match (opt-switch-candidate-ref items slot)
+        [(Candidate _ tag _ arm-label _ _)
+          (let
+            [off : u64 (- (cast tag : u64) (cast min-tag : u64))]
+            (when
+              (< off (cast count : u64))
+              (set!
+                (array-ref slots (cast off : i64))
+                (ir.CompilerIrSwitchCase.Case tag arm-label))))]))
     (ir.compiler-ir-switch-case-seq-of slots count)))
 
 ;; The trap keeps the Unit-typed `Call tl_oob_abort; Jump self` shape (not a
@@ -52336,25 +52313,73 @@
               [(Phi _ _ _) true]
               [_ false]))])]))
 
+;; Per-function walk state. `seen` and `tags` hold the current `stamp` instead
+;; of clearing between starts. `skip` values: 1 = consumed by a switch rewrite
+;; (drop block); 2 = wide suffix start (keep block, never re-walk). `hopped?`
+;; disables skip=2 marking whenever the walk crossed a sole-jump block.
+(defstruct OptSwitchWalk
+  (seen opt_i64_i64_map.Map)
+  (tags opt_i64_i64_map.Map)
+  (skip opt_i64_i64_map.Map)
+  (stamp i64)
+  (hopped? bool))
+
+(define (opt-switch-wide? [lo : i64] [hi : i64]) : bool
+  (>=
+    (- (cast hi : u64) (cast lo : u64))
+    (cast (opt-switch-max-table-entries) : u64)))
+
+;; Items are stored tail-to-head. With no head prefix and no sole-jump hop,
+;; any suffix whose tag span is already >= max table entries would be re-walked
+;; identically from that block and rejected as wide again, so skip=2 is exact.
+(define (opt-switch-finish-wide
+  [items : (& OptSwitchCandidateList)]
+  [walk : (&mut OptSwitchWalk)]
+  [head-prefix : i64]) : OptMaybeSwitchChain
+  (when
+    (and (= head-prefix 0) (not walk.hopped?))
+    (let
+      [t0 : i64
+        (match (opt-switch-candidate-ref items 0)
+          [(Candidate _ tag _ _ _ _) tag])]
+      [bmin : i64 t0]
+      [bmax : i64 t0]
+      (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
+        (match (opt-switch-candidate-ref items slot)
+          [(Candidate lbl tag _ _ _ _)
+            (when (< tag bmin) (set! bmin tag))
+            (when (> tag bmax) (set! bmax tag))
+            (when
+              (opt-switch-wide? bmin bmax)
+              (opt_i64_i64_map.insert-ref! (&mut walk.skip) lbl 2))]))))
+  (No))
+
 (define (opt-switch-targets-safe?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& OptCfgIndex)]
   [items : (& OptSwitchCandidateList)]
   [default-label : i64]) : bool
-  (when
-    (or
-      (opt-switch-candidate-has-label? items default-label)
-      (opt-cfg-block-starts-with-phi? blocks index default-label))
-    (return false))
-  (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
-    (match (opt-switch-candidate-ref items slot)
-      [(Candidate _ _ _ arm-label _ _)
-        (when
-          (or
-            (opt-switch-candidate-has-label? items arm-label)
-            (opt-cfg-block-starts-with-phi? blocks index arm-label))
-          (return false))]))
-  true)
+  (let
+    [count : i64 (opt-switch-candidate-count items)]
+    [labels : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity count)]
+    (for [slot (iterator.range 0 count)]
+      (match (opt-switch-candidate-ref items slot)
+        [(Candidate item-label _ _ _ _ _)
+          (opt_i64_i64_map.insert-ref! (&mut labels) item-label 1)]))
+    (when
+      (or
+        (opt_i64_i64_map.contains? (& labels) default-label)
+        (opt-cfg-block-starts-with-phi? blocks index default-label))
+      (return false))
+    (for [slot (iterator.range 0 count)]
+      (match (opt-switch-candidate-ref items slot)
+        [(Candidate _ _ _ arm-label _ _)
+          (when
+            (or
+              (opt_i64_i64_map.contains? (& labels) arm-label)
+              (opt-cfg-block-starts-with-phi? blocks index arm-label))
+            (return false))]))
+    true))
 
 (define (opt-switch-single-pred-from?
   [index : (& index OptCfgIndex)]
@@ -52453,34 +52478,34 @@
 
 (define (opt-switch-finalize-chain
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [index-var : i64]
-  [cmp-tag : i64]
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]
   [items : (&mut OptSwitchCandidateList)]
   [default-label : i64]
-  [head-prefix : i64]) : OptMaybeSwitchChain
+  [walk : (&mut OptSwitchWalk)]) : OptMaybeSwitchChain
   (if (or
-    (= index-var (- 0 1))
-    (= cmp-tag 0)
+    (= ctx.index-var (- 0 1))
+    (= ctx.cmp-tag 0)
     (opt-switch-candidate-empty? items))
     (No)
     (let
       [count : i64 (opt-switch-candidate-count items)]
       [min-tag : i64 (opt-switch-candidate-extreme items true)]
       [max-tag : i64 (opt-switch-candidate-extreme items false)]
-      (if (and
-        (>= count 4)
-        (opt-switch-range-admissible? count min-tag max-tag)
-        (opt-switch-targets-safe? blocks index items default-label))
-        (Some
-          index-var
-          cmp-tag
-          min-tag
-          max-tag
-          default-label
-          (replace! (deref items) (Nil))
-          head-prefix)
-        (No)))))
+      (if (opt-switch-wide? min-tag max-tag)
+        (opt-switch-finish-wide items walk ctx.head-prefix)
+        (if (and
+          (>= count 4)
+          (opt-switch-range-admissible? count min-tag max-tag)
+          (opt-switch-targets-safe? blocks ctx.index items default-label))
+          (Some
+            ctx.index-var
+            ctx.cmp-tag
+            min-tag
+            max-tag
+            default-label
+            (replace! (deref items) (Nil))
+            ctx.head-prefix)
+          (No))))))
 
 (defstruct OptSwitchCollectCtx
   (:lifetimes blocks index doms defs uses copies)
@@ -52494,6 +52519,8 @@
   (index-var i64)
   (cmp-tag i64)
   (head-prefix i64)
+  (min-tag i64)
+  (max-tag i64)
   (copies (& copies OptSwitchCopyEnv)))
 
 (defstruct OptSwitchParsedCandidate
@@ -52510,7 +52537,7 @@
   [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
-  [seen : OptLabelSet]
+  [walk : (&mut OptSwitchWalk)]
   [items : (&mut OptSwitchCandidateList)]
   [parsed : OptSwitchParsedCandidate]) : OptMaybeSwitchChain
   ;; Candidate vars read through the head prefix's copy Movs: block-local copy
@@ -52528,74 +52555,79 @@
           ;; 64-bit chains may continue past it.
           (opt-switch-tag-64bit? parsed.cmp-tag)
           (= parsed.cmp-tag ctx.cmp-tag)))]
-    (if (or (and (not first?) (!= resolved-index ctx.index-var)) (not tag-ok?))
-      (opt-switch-finalize-chain
-        blocks
-        ctx.index
-        ctx.index-var
-        ctx.cmp-tag
-        items
-        label
-        ctx.head-prefix)
-      (let
-        [chain-index : i64
-          (if first?
-            resolved-index
-            ctx.index-var)]
-        [chain-tag : i64
-          (if (or first? (= ctx.cmp-tag 0))
-            parsed.cmp-tag
-            ctx.cmp-tag)]
-        ;; This block cannot JOIN the chain -- it re-tests a tag the table
-        ;; already routes, or the rewrite cannot delete it because something
-        ;; other than the compare we walked in on reaches it. Stop the chain
-        ;; here and keep what it collected: the block stays put and becomes the
-        ;; switch's default, which re-tests exactly as it does today. Refusing
-        ;; the whole chain instead would throw away every compare already
-        ;; folded, and does not even refuse consistently -- whether a chain
-        ;; runs into such a block depends on how far it reaches, so a longer
-        ;; reach could lose a table a shorter one formed.
-        (if (or
-          (match (opt-switch-candidate-label-for-tag items parsed.tag)
-            [(SomeLabel _) true]
-            [(NoLabel) false])
+    [dup? : bool
+      (= (opt_i64_i64_map.get-value-or (& walk.tags) parsed.tag 0) walk.stamp)]
+    (when
+      (or (and (not first?) (!= resolved-index ctx.index-var)) (not tag-ok?))
+      (return (opt-switch-finalize-chain blocks (& ctx) items label walk)))
+    (let
+      [chain-index : i64
+        (if first?
+          resolved-index
+          ctx.index-var)]
+      [chain-tag : i64
+        (if (or first? (= ctx.cmp-tag 0))
+          parsed.cmp-tag
+          ctx.cmp-tag)]
+      [next-min : i64
+        (if (or first? (< parsed.tag ctx.min-tag))
+          parsed.tag
+          ctx.min-tag)]
+      [next-max : i64
+        (if (or first? (> parsed.tag ctx.max-tag))
+          parsed.tag
+          ctx.max-tag)]
+      ;; This block cannot JOIN the chain -- it re-tests a tag the table
+      ;; already routes, or the rewrite cannot delete it because something
+      ;; other than the compare we walked in on reaches it. Stop the chain
+      ;; here and keep what it collected: the block stays put and becomes the
+      ;; switch's default, which re-tests exactly as it does today. Refusing
+      ;; the whole chain instead would throw away every compare already
+      ;; folded, and does not even refuse consistently -- whether a chain
+      ;; runs into such a block depends on how far it reaches, so a longer
+      ;; reach could lose a table a shorter one formed.
+      (when (and dup? (opt-switch-wide? ctx.min-tag ctx.max-tag)) (return (No)))
+      (when
+        (or
+          dup?
           (and
             (not first?)
             (not (opt-switch-single-pred-from? ctx.index label prev-label))))
-          (opt-switch-finalize-chain
-            blocks
-            ctx.index
-            ctx.index-var
-            ctx.cmp-tag
-            items
-            label
-            ctx.head-prefix)
-          (begin
-            (opt-switch-candidate-push!
-              items
-              label
-              parsed.tag
-              parsed.eq-var
-              (opt-switch-thread-arm blocks ctx.index parsed.arm-label)
-              parsed.next-label
-              parsed.total-enum?)
-            (opt-switch-collect-chain
-              blocks
-              (OptSwitchCollectCtx
-                ctx.blocks
-                ctx.index
-                ctx.doms
-                ctx.defs
-                ctx.uses
-                ctx.frame
-                chain-index
-                chain-tag
-                ctx.head-prefix
-                ctx.copies)
-              parsed.next-label
-              label
-              (opt-label-add seen label)
-              items)))))))
+        (return (opt-switch-finalize-chain blocks (& ctx) items label walk)))
+      (when
+        (and (> ctx.head-prefix 0) (opt-switch-wide? next-min next-max))
+        (return (No)))
+      (opt_i64_i64_map.insert-ref! (&mut walk.tags) parsed.tag walk.stamp)
+      (opt_i64_i64_map.insert-ref! (&mut walk.seen) label walk.stamp)
+      (opt-switch-candidate-push!
+        items
+        label
+        parsed.tag
+        parsed.eq-var
+        (if (opt-switch-wide? next-min next-max)
+          parsed.arm-label
+          (opt-switch-thread-arm blocks ctx.index parsed.arm-label))
+        parsed.next-label
+        parsed.total-enum?)
+      (opt-switch-collect-chain
+        blocks
+        (OptSwitchCollectCtx
+          ctx.blocks
+          ctx.index
+          ctx.doms
+          ctx.defs
+          ctx.uses
+          ctx.frame
+          chain-index
+          chain-tag
+          ctx.head-prefix
+          next-min
+          next-max
+          ctx.copies)
+        parsed.next-label
+        label
+        walk
+        items))))
 
 ;; `jump L` and nothing else, or `compiler-ir-label-none` for any other block.
 ;; A dispatch chain often runs THROUGH such a block: an inlined classifier
@@ -52656,20 +52688,12 @@
   [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
-  [seen : OptLabelSet]
+  [walk : (&mut OptSwitchWalk)]
   [items : (&mut OptSwitchCandidateList)]) : OptMaybeSwitchChain
-  (if (opt-label-contains seen label)
+  (if (= (opt_i64_i64_map.get-value-or (& walk.seen) label 0) walk.stamp)
     (No)
     (match (opt-cfg-index-find-block-in blocks ctx.index label)
-      [(No)
-        (opt-switch-finalize-chain
-          blocks
-          ctx.index
-          ctx.index-var
-          ctx.cmp-tag
-          items
-          label
-          ctx.head-prefix)]
+      [(No) (opt-switch-finalize-chain blocks (& ctx) items label walk)]
       [(Some block)
         (match (opt-switch-parse-compare-block block (& ctx))
           [(No)
@@ -52679,14 +52703,7 @@
             (if (= ctx.index-var (- 0 1))
               (match (opt-switch-parse-compare-block-tail block (& ctx))
                 [(No)
-                  (opt-switch-finalize-chain
-                    blocks
-                    ctx.index
-                    ctx.index-var
-                    ctx.cmp-tag
-                    items
-                    label
-                    0)]
+                  (opt-switch-finalize-chain blocks (& ctx) items label walk)]
                 [(Some
                     candidate-index
                     cmp-tag
@@ -52717,10 +52734,12 @@
                             ctx.index-var
                             ctx.cmp-tag
                             prefix
+                            ctx.min-tag
+                            ctx.max-tag
                             (& copies))
                           label
                           prev-label
-                          seen
+                          walk
                           items
                           (OptSwitchParsedCandidate
                             candidate-index
@@ -52742,41 +52761,42 @@
               ;; density floor, or the block it ends on may be a phi join no
               ;; default edge can name -- while the chain that stops here would
               ;; have formed a table. So keep the short chain as the fallback.
-              (let
-                [hop : i64 (opt-switch-block-sole-jump block)]
-                (if (and
-                  (!= hop (ir.compiler-ir-label-none))
-                  (opt-switch-single-pred-from? ctx.index label prev-label))
-                  (let
-                    [saved-len : i64 (opt-switch-candidate-count items)]
-                    [hopped : OptMaybeSwitchChain
-                      (opt-switch-collect-chain
-                        blocks
-                        ctx
-                        hop
-                        label
-                        (opt-label-add seen label)
-                        items)]
-                    (match (& hopped)
-                      [(No)
-                        (opt-switch-candidate-truncate! items saved-len)
-                        (opt-switch-finalize-chain
-                          blocks
-                          ctx.index
-                          ctx.index-var
-                          ctx.cmp-tag
-                          items
+              (begin
+                (when
+                  (opt-switch-wide? ctx.min-tag ctx.max-tag)
+                  (return (opt-switch-finish-wide items walk ctx.head-prefix)))
+                (let
+                  [hop : i64 (opt-switch-block-sole-jump block)]
+                  (if (and
+                    (!= hop (ir.compiler-ir-label-none))
+                    (opt-switch-single-pred-from? ctx.index label prev-label))
+                    (let
+                      [saved-len : i64 (opt-switch-candidate-count items)]
+                      [_seen : unit
+                        (opt_i64_i64_map.insert-ref!
+                          (&mut walk.seen)
                           label
-                          ctx.head-prefix)]
-                      [_ hopped]))
-                  (opt-switch-finalize-chain
-                    blocks
-                    ctx.index
-                    ctx.index-var
-                    ctx.cmp-tag
-                    items
-                    label
-                    ctx.head-prefix))))]
+                          walk.stamp)]
+                      [_hop : unit (set! walk.hopped? true)]
+                      [hopped : OptMaybeSwitchChain
+                        (opt-switch-collect-chain
+                          blocks
+                          ctx
+                          hop
+                          label
+                          walk
+                          items)]
+                      (match (& hopped)
+                        [(No)
+                          (opt-switch-candidate-truncate! items saved-len)
+                          (opt-switch-finalize-chain
+                            blocks
+                            (& ctx)
+                            items
+                            label
+                            walk)]
+                        [_ hopped]))
+                    (opt-switch-finalize-chain blocks (& ctx) items label walk)))))]
           [(Some
               candidate-index
               cmp-tag
@@ -52790,7 +52810,7 @@
               ctx
               label
               prev-label
-              seen
+              walk
               items
               (OptSwitchParsedCandidate
                 candidate-index
@@ -52801,15 +52821,16 @@
                 next-label
                 total-enum?))])])))
 
-(define (opt-switch-skip-candidate-labels
+(define (opt-switch-skip-candidate-labels!
   [items : (& OptSwitchCandidateList)]
   [first-label : i64]
-  [skip : OptLabelSet]) : OptLabelSet
+  [skip : (&mut opt_i64_i64_map.Map)]) : unit
   (for [slot (iterator.range 0 (opt-switch-candidate-count items))]
     (match (opt-switch-candidate-ref items slot)
       [(Candidate label _ _ _ _ _)
-        (unless (= label first-label) (set! skip (opt-label-add skip label)))]))
-  skip)
+        (unless
+          (= label first-label)
+          (opt_i64_i64_map.insert-ref! skip label 1))])))
 
 ;; Rebuilt head block body: the kept unconditional prefix instructions
 ;; (usually none) followed by the Switch terminator.
@@ -52961,70 +52982,86 @@
   [doms : (& OptDomInfo)]
   [defs : (& OptVarDefsIndex)]
   [uses : (& (__tl_dyn-array i32))]
-  [frame : i64]
-  [skip : OptLabelSet]) : OptSwitchRewriteResult
+  [frame : i64]) : bool
   (let
     [copies : OptSwitchCopyEnv (Empty)]
+    [walk : OptSwitchWalk
+      (OptSwitchWalk
+        (opt_i64_i64_map.with-capacity 16)
+        (opt_i64_i64_map.with-capacity 16)
+        (opt_i64_i64_map.with-capacity 16)
+        0
+        false)]
     ;; First block not yet in `out`; 0 until a chain is rewritten.
     [next : i64 0]
     (for [at (iterator.range 0 (array-length remaining))]
       (match (& (array-ref remaining at))
         [(Block label _)
-          (if (opt-label-contains skip label)
-            (begin
+          (let
+            [skip-kind : i64
+              (opt_i64_i64_map.get-value-or (& walk.skip) label 0)]
+            (when
+              (= skip-kind 1)
               (opt-switch-copy-blocks! out remaining next at)
               (set! next (+ at 1)))
-            (let
-              [chain-items : OptSwitchCandidateList (Nil)]
-              (match (opt-switch-collect-chain
-                blocks
-                (OptSwitchCollectCtx
+            (when
+              (= skip-kind 0)
+              (let
+                [chain-items : OptSwitchCandidateList (Nil)]
+                (+= walk.stamp 1)
+                (set! walk.hopped? false)
+                (match (opt-switch-collect-chain
                   blocks
-                  index
-                  doms
-                  defs
-                  uses
-                  frame
-                  -1
-                  0
-                  0
-                  (& copies))
-                label
-                (ir.compiler-ir-label-none)
-                (Nil)
-                (&mut chain-items))
-                [(Some
-                  index-var
-                  cmp-tag
-                  min-tag
-                  max-tag
-                  default-label
-                  items
-                  head-prefix)
-                  (set!
-                    skip
-                    (opt-switch-skip-candidate-labels items label skip))
-                  (opt-switch-copy-blocks! out remaining next at)
-                  (set! next (+ at 1))
-                  (ir.compiler-ir-block-builder-push!
-                    out
-                    (opt-switch-rewrite-block
-                      next-frame
-                      (& (array-ref remaining at))
-                      (&
-                        (Some
-                          index-var
-                          cmp-tag
-                          min-tag
-                          max-tag
-                          default-label
-                          items
-                          head-prefix))))]
-                [(No) unit])))]))
+                  (OptSwitchCollectCtx
+                    blocks
+                    index
+                    doms
+                    defs
+                    uses
+                    frame
+                    -1
+                    0
+                    0
+                    0
+                    0
+                    (& copies))
+                  label
+                  (ir.compiler-ir-label-none)
+                  (&mut walk)
+                  (&mut chain-items))
+                  [(Some
+                    index-var
+                    cmp-tag
+                    min-tag
+                    max-tag
+                    default-label
+                    items
+                    head-prefix)
+                    (opt-switch-skip-candidate-labels!
+                      items
+                      label
+                      (&mut walk.skip))
+                    (opt-switch-copy-blocks! out remaining next at)
+                    (set! next (+ at 1))
+                    (ir.compiler-ir-block-builder-push!
+                      out
+                      (opt-switch-rewrite-block
+                        next-frame
+                        (& (array-ref remaining at))
+                        (&
+                          (Some
+                            index-var
+                            cmp-tag
+                            min-tag
+                            max-tag
+                            default-label
+                            items
+                            head-prefix))))]
+                  [(No) unit]))))]))
     (when
       (> next 0)
       (opt-switch-copy-blocks! out remaining next (array-length remaining)))
-    (Result skip (> next 0))))
+    (> next 0)))
 
 ;; A switch chain can only start from a two-instruction compare-and-branch
 ;; block, or join three lone branches on `Eq`s in dominating blocks. Most
@@ -53116,7 +53153,7 @@
             [rewritten-out : ir.CompilerIrBlockBuilder
               (ir.compiler-ir-block-builder-with-capacity
                 (ir.compiler-ir-block-list-count blocks))]
-            [rewrite : OptSwitchRewriteResult
+            [changed : bool
               (opt-switch-rewrite-blocks-from!
                 (&mut rewritten-out)
                 (ir.compiler-ir-block-list-view blocks)
@@ -53126,18 +53163,15 @@
                 (& ctx.doms)
                 (& defs)
                 uses
-                frame
-                (Nil))]
+                frame)]
             [rewritten : ir.CompilerIrBlockList
               (ir.compiler-ir-block-builder-to-list rewritten-out)]
-            (match rewrite
-              [(Result _ changed)
-                (Result
-                  (if changed
-                    (opt-cfg-reachable-block-order rewritten)
-                    rewritten)
-                  next-frame
-                  changed)]))))]))
+            (Result
+              (if changed
+                (opt-cfg-reachable-block-order rewritten)
+                rewritten)
+              next-frame
+              changed))))]))
 
 (define (opt-switch-blocks-have-var-switch?
   [blocks : (& ir.CompilerIrBlockList)]) : bool

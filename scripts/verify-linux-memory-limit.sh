@@ -505,6 +505,31 @@ exercise_sampled_backend() {
             cat "$_sampled_prefix.stderr" >&2 || true
             fail "sampled workload did not enter its exact capped child cgroup"
         }
+    printf 'stdin-marker\n' > "$_sampled_prefix.stdin"
+    _sampled_status=0
+    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 64 --timeout-seconds 5 \
+        --report "$_sampled_prefix.stdin-file" -- \
+        sh -c 'read -r value && [ "$value" = stdin-marker ] && printf "%s\n" "$value"' \
+        < "$_sampled_prefix.stdin" > "$_sampled_prefix.stdout" 2> "$_sampled_prefix.stderr" ||
+        _sampled_status=$?
+    [ "$_sampled_status" -eq 0 ] &&
+        [ "$(cat "$_sampled_prefix.stdout")" = stdin-marker ] || {
+        cat "$_sampled_prefix.stderr" >&2 || true
+        fail "sampled wrapper did not preserve regular-file stdin (#9359)"
+    }
+    _sampled_status=0
+    printf 'pipe-marker\n' | "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 64 --timeout-seconds 5 \
+        --report "$_sampled_prefix.stdin-pipe" -- \
+        sh -c 'read -r value && [ "$value" = pipe-marker ] && printf "%s\n" "$value"' \
+        > "$_sampled_prefix.stdout" 2> "$_sampled_prefix.stderr" ||
+        _sampled_status=$?
+    [ "$_sampled_status" -eq 0 ] &&
+        [ "$(cat "$_sampled_prefix.stdout")" = pipe-marker ] || {
+        cat "$_sampled_prefix.stderr" >&2 || true
+        fail "sampled wrapper did not preserve pipe stdin (#9359)"
+    }
+    echo '[linux-memory-limit] sampled stdin preservation passed (#9359)'
+
     _sampled_run=1
     while [ "$_sampled_run" -le 20 ]; do
         _sampled_status=0

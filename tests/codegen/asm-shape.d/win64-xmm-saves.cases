@@ -1,0 +1,43 @@
+# A Win64 function gives back every XMM register it saves: each one is
+# stored once, loaded from the same slot on both ways out, and described in the
+# unwind record at that slot.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+case win64-saved-xmm-restored
+source tests/integration/float_comparisons.tl
+target windows-x86_64
+in fn _tl_float_comparisons_check_division_f32
+capture unwind ^[[:space:]]+\.rva _tl_float_comparisons_check_division_f32, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
+count = 2 ^[[:space:]]+ret$
+capture slot6 ^[[:space:]]+movups %xmm6, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm6, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot6}}\(%rsp\), %xmm6$
+capture slot7 ^[[:space:]]+movups %xmm7, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm7, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot7}}\(%rsp\), %xmm7$
+capture slot8 ^[[:space:]]+movups %xmm8, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm8, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot8}}\(%rsp\), %xmm8$
+capture slot9 ^[[:space:]]+movups %xmm9, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm9, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot9}}\(%rsp\), %xmm9$
+capture slot10 ^[[:space:]]+movups %xmm10, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm10, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot10}}\(%rsp\), %xmm10$
+capture slot11 ^[[:space:]]+movups %xmm11, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm11, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot11}}\(%rsp\), %xmm11$
+capture slot12 ^[[:space:]]+movups %xmm12, ([0-9]+)\(%rsp\)$
+count = 1 ^[[:space:]]+movups %xmm12, [0-9]+\(%rsp\)$
+count = 2 ^[[:space:]]+movups {{slot12}}\(%rsp\), %xmm12$
+in asm
+narrow ranges:^{{unwind}}:$~^[[:space:]]+\.popsection$
+count = 7 # UWOP_SAVE_XMM128 
+match # UWOP_SAVE_XMM128 %xmm6, {{slot6}}$
+match # UWOP_SAVE_XMM128 %xmm7, {{slot7}}$
+match # UWOP_SAVE_XMM128 %xmm8, {{slot8}}$
+match # UWOP_SAVE_XMM128 %xmm9, {{slot9}}$
+match # UWOP_SAVE_XMM128 %xmm10, {{slot10}}$
+match # UWOP_SAVE_XMM128 %xmm11, {{slot11}}$
+match # UWOP_SAVE_XMM128 %xmm12, {{slot12}}$

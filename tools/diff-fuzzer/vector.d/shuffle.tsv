@@ -1,0 +1,22 @@
+# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
+# scripts/run-diff-fuzzer.sh --campaign vector --write-expected
+shuffle_add_f32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_add_f64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_add_i32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_add_i64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_f32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_f64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_first_f32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_first_f64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_first_i32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_first_i64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_first_u32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_first_u64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_i32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_i64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_sum_f32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_sum_f64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_sum_i32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_sum_i64	sse2	linux,windows	0,2	no-vector-ir
+shuffle_u32	sse2	linux,windows	0,2	no-vector-ir
+shuffle_u64	sse2	linux,windows	0,2	no-vector-ir

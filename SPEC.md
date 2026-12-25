@@ -10300,7 +10300,11 @@ repeats only after a partial write or an interruption by a signal. A
 process-wide lock per stream, held around the writes, keeps the output of one
 call together between threads. Output to stdout never waits for stderr, or the
 reverse. `stdout-write`, `stderr-write`, `print-error` and `BufWriter` take no
-lock, so their bytes can land inside a line. No lock is held while hooks run, so
+lock, so their bytes can land inside a line. On Linux, stdout and stderr
+inherit the process's `SIGPIPE` disposition: under the default disposition,
+writing to a closed pipe terminates the process with `SIGPIPE` (exit `141` in
+a shell); if `SIGPIPE` is ignored by the parent, the write returns `EPIPE`
+instead (socket writes already use `MSG_NOSIGNAL`). No lock is held while hooks run, so
 what a hook prints comes out before the output of the call that runs it. No output stays buffered between
 calls. If a hook replaces the Formatter callback, the output rendered so far is
 written first and later pieces go to the new callback. Direct sinks and
