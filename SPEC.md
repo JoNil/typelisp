@@ -7391,8 +7391,8 @@ SPMD helper calls:
   arguments are scalar lane values. Results may be `unit`, a uniform scalar,
   or a varying scalar lane value; aggregate, string, array, and function
   returns are rejected.
-- For same-program helpers, the vector private ABI passes the active mask,
-  varying arguments, and mask arguments, in this order, in a caller-owned stack
+- For same-program helpers, the vector private ABI passes the active mask, then
+  the varying and mask arguments in parameter order, in a caller-owned stack
   block of 16-byte (SSE2), 32-byte (AVX2), or 64-byte (AVX-512) cells. An
   AVX-512 mask is an opmask in the first eight bytes of its cell. There is no
   limit on their number. The caller passes the block address in `%r10`; varying
@@ -7402,7 +7402,7 @@ SPMD helper calls:
   stack-argument layout, so ordinary uniform arguments and callee-owned call
   storage do not overlap it. The block is private to one call and remains valid
   until that call returns. Imported package helpers remain limited to the
-  scalar and AVX-512 private ABIs.
+  scalar, SSE2, and AVX-512 private ABIs.
 - Function values and indirect calls, ordinary extern calls, `defdispatch`
   logical calls, and recursion through SPMD helpers are deferred by design;
   they are rejected with diagnostics naming the specific boundary rather than
@@ -11795,7 +11795,7 @@ ordered or non-canonical execution; it is not an unsupported fallback.
 | `spmd-shuffle` | Supported: one-lane reference | Supported: native numeric permutations | Supported: native numeric permutations | Shuffle differential, trap, and shape gates |
 | `foreach-active` / `lane-value` | Supported: one-lane reference | Supported: ordered set-bit iteration | Supported: ordered set-bit iteration | SSE2 also uses native set-bit iteration. See `tests/spmd/simd.d/foreach-active.cases`. |
 | `program-index` / `program-count` | Supported: `0` / `1` | Supported: backend gang identity | Supported: backend gang identity | `tests/spmd/gang-width.cases` (lane-identity cases) |
-| Same-program private out-of-line varying helpers | Supported: scalar ABI | Supported: native AVX2 private ABI | Supported: native AVX-512 private ABI | Private-helper differential/shape gates; imported package helpers retain the separately specified scalar/AVX-512 `spmd-call-v2` catalog ABI |
+| Same-program private out-of-line varying helpers | Supported: scalar ABI | Supported: native AVX2 private ABI | Supported: native AVX-512 private ABI | Private-helper differential/shape gates; imported package helpers retain the separately specified scalar/SSE2/AVX-512 `spmd-call-v2` catalog ABI |
 | `defdispatch` | Supported: scalar variant | Supported: cached runtime AVX2 selection | Supported: cached runtime AVX-512 selection | Runtime-dispatch gate |
 
 Deliberate language exclusions are separate from backend gaps. Public vector,
