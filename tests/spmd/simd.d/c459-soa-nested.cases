@@ -1,0 +1,43 @@
+# Nested structure-of-arrays views (#12940 Part 1) take the same contiguous
+# SPMD plan as flat SoA views: packed loads and adds, a masked tail, and no
+# gathers. The nested views-mut kernel emits the exact instructions of the
+# equivalent flat views-mut kernel.
+target -
+opt -
+args --stdlib-root {{root}}/stdlib
+
+case c459-soa-nested-simd-plan-run
+source tests/integration/c459_soa_nested_simd_plan.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 42
+in stderr
+empty
+
+case c459-soa-nested-simd-plan-avx2-shape
+source tests/integration/c459_soa_nested_simd_plan.tl
+mode avx2
+opt 2
+in fn _tl_c459_soa_nested_simd_plan_advance_nested_view_bang
+contains vaddps
+contains %ymm
+not-contains vgather
+in fn _tl_c459_soa_nested_simd_plan_advance_nested_views_bang
+contains vaddps
+contains %ymm
+not-contains vgather
+in fn _tl_c459_soa_nested_simd_plan_advance_flat_views_bang
+contains vaddps
+contains %ymm
+not-contains vgather
+
+case c459-soa-nested-simd-plan-avx2-same
+hosts linux
+mode avx2
+do none
+run compile "{{root}}/tests/integration/c459_soa_nested_simd_plan.tl" --target linux-x86_64 --backend-mode avx2 --opt-level 2 --stdlib-root "{{root}}/stdlib" -o "{{dir}}/plan.s"
+sh sed -n '/^_tl_c459_soa_nested_simd_plan_advance_nested_views_bang:/,/[.]size _tl_c459_soa_nested_simd_plan_advance_nested_views_bang,/p' "{{dir}}/plan.s" | grep -v '^[[:space:]]*[.]\(cfi\|loc\)' | sed -e 's/[.]Lf[0-9]*_/.L_/g' -e 's/[.]Lmir_f[0-9]*_/.Lmir_/g' -e 's/_tl_c459_soa_nested_simd_plan_advance_[a-z_]*_bang/FN/g' -e 's/_tl_abort_site_[0-9]*/SITE/g' -e 's/_tl_abort_path_[a-z0-9_]*/PATH/g' -e 's/, [0-9]*, tl_oob/, LINE, tl_oob/' > "{{dir}}/nested.s"
+sh sed -n '/^_tl_c459_soa_nested_simd_plan_advance_flat_views_bang:/,/[.]size _tl_c459_soa_nested_simd_plan_advance_flat_views_bang,/p' "{{dir}}/plan.s" | grep -v '^[[:space:]]*[.]\(cfi\|loc\)' | sed -e 's/[.]Lf[0-9]*_/.L_/g' -e 's/[.]Lmir_f[0-9]*_/.Lmir_/g' -e 's/_tl_c459_soa_nested_simd_plan_advance_[a-z_]*_bang/FN/g' -e 's/_tl_abort_site_[0-9]*/SITE/g' -e 's/_tl_abort_path_[a-z0-9_]*/PATH/g' -e 's/, [0-9]*, tl_oob/, LINE, tl_oob/' > "{{dir}}/flat.s"
+sh test -s "{{dir}}/nested.s" && grep -q vaddps "{{dir}}/nested.s"
+sh cmp "{{dir}}/nested.s" "{{dir}}/flat.s"
