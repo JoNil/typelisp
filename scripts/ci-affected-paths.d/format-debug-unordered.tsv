@@ -1,2 +1,2 @@
 path	required	advisory	reason
-stdlib/debug_unordered.tl	embedded-stdlib-build-payload,embedded-stdlib-tlci-image,stage2-compile-profile-verifier,stage2-format-conformance,stage2-stdlib-modules-and-fixtures	@stdlib	Canonical embedded history-independent Map/Set Debug runtime and native macro identity input.
+stdlib/debug_unordered.tl	embedded-stdlib-build-payload,embedded-stdlib-tlci-image,stage2-compile-profile-verifier,stage2-format-conformance,stage2-stdlib-modules-and-fixtures,stage2-core-ir-dependency-boundary	@stdlib	Canonical embedded history-independent Map/Set Debug runtime, native macro identity input, and core-IR dependency boundary support module.
