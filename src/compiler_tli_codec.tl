@@ -271,7 +271,7 @@
 (import (stdlib.vector.vector TliOrderKey) as keys)
 (import (stdlib.sort.vec TliOrderKey) as key_sort)
 
-(define (tli-key-less? [a : TliOrderKey] [b : TliOrderKey]) : bool
+(define (tli-key-less? [a : (& a TliOrderKey)] [b : (& b TliOrderKey)]) : bool
   (cond
     [(not (= a.name b.name)) (< a.name b.name)]
     [(not (= a.kind b.kind)) (< a.kind b.kind)]

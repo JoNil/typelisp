@@ -4,13 +4,20 @@
 ;# emits a module that sorts the matching `(vector T)` module's `Vec` in place.
 ;# Scalars expose `(sort! (&mut v))`; `String` exposes `(sort! (&mut v))` for
 ;# lexicographical byte order and `(sort-by! (&mut v) less?)` with a borrowed
-;# `(-> (& str) (& str) bool)` comparator for custom ordering; other types
-;# expose `(sort! (&mut v) less?)` with `(-> T T bool)`.
+;# `(-> (& str) (& str) bool)` comparator for custom ordering; `unit` exposes
+;# `(sort! (&mut v) less?)` with `(-> unit unit bool)`; all other types
+;# (including structs, enums, tuples, arrays, and `:cleanup`-owning types)
+;# expose zero-clone `(sort! (&mut v) less?)` with a borrowed
+;# `(-> (& T) (& T) bool)` comparator.
 ;#
 ;# Generated sorts use a stable bottom-up merge sort. Runs of at most 16
-;# elements use insertion sort; larger inputs allocate one `len`-element
-;# scratch array in the active arena. Only the live prefix `[0, len)` of the
-;# existing backing array is mutated.
+;# elements use insertion sort; larger inputs allocate O(n) scratch storage in
+;# the active arena. Only the live prefix `[0, len)` of the existing backing
+;# array is mutated; spare capacity `[len, capacity)` is never read or written.
+;# For `:cleanup`-owning types, public `Vec` operations keep `live[0..len)`
+;# densely true; `sort!` validates `0 <= len <= len(slots), len(live)` up front,
+;# aborts via `tl_oob_abort` if `len` is out of bounds or any slot in `[0, len)`
+;# has `live == false`, and moves elements without cloning or extra cleanups.
 ;#
 ;# Usage: `(import stdlib.sort)`
 ;#
@@ -32,9 +39,6 @@
 ;#       (+ (ivec.get (& v) 0 0) (ivec.get (& v) 2 0)))))
 ;# ```
 (import stdlib.comptime)
-
-;; lint-allow: unused-import
-(import stdlib.clone)
 
 ;; lint-allow: unused-import
 (import stdlib.string)
@@ -77,9 +81,13 @@
 ;: Scalars expose `(sort! (&mut v))` using `<`. `String` exposes zero-clone
 ;: `(sort! (&mut v))` for lexicographical order (`string-less-borrowed?`) and
 ;: `(sort-by! (&mut v) less?)` taking `(-> (& str) (& str) bool)` for custom
-;: ordering (use `sort-by!` instead of 2-arg `sort!` on `String`). Other types
-;: expose `(sort! (&mut v) less?)` taking `(-> T T bool)`. Runs <= 16 use
-;: insertion sort; larger inputs merge bottom-up in O(n log n) time.
+;: ordering (use `sort-by!` instead of 2-arg `sort!` on `String`). `unit`
+;: exposes `(sort! (&mut v) less?)` taking `(-> unit unit bool)`. Other types
+;: (including `:cleanup`-owning types) expose zero-clone `(sort! (&mut v) less?)`
+;: taking `(-> (& T) (& T) bool)`. Runs <= 16 use insertion sort; larger inputs
+;: merge bottom-up in O(n log n) time. Spare slots `[len, capacity)` are never
+;: touched; `:cleanup` vectors validate `len` and abort via `tl_oob_abort` if
+;: `len` is forged out of bounds or any slot in `[0, len)` has `live == false`.
 (defmacro (vec [T : type]) : Module
   (let
     [module-name : comptime.Expr
@@ -100,46 +108,69 @@
         ["f32" true]
         [_ false])]
     [string? : bool (string.eq kind "string")]
+    [unit? : bool (string.eq kind "unit")]
+    [cleanup-owning? : bool (type-cleanup-owning? T)]
     [default-order? : bool
       (if scalar?
         true
         string?)]
-    [empty : comptime.Expr `""]
+    [direct-move? : bool
+      (if scalar?
+        true
+        unit?)]
+    [slot-ref : comptime.Expr
+      (if cleanup-owning?
+        `v.state.slots
+        `slots)]
+    [empty : comptime.Expr
+      (if string?
+        `""
+        `(let
+          [z : (Array ,T 1) (make-array ,T 1)]
+          (array-ref z 0)))]
     [take-i : comptime.Expr
-      (if scalar?
-        `(array-ref slots i)
-        (if string?
-          (comptime.expr-replace `(array-ref slots i) empty)
-          `(stdlib.clone.deep (array-ref slots i))))]
+      (if cleanup-owning?
+        `(let
+          [t : (Tuple bool ,T) (__tl_array-take! v.state.slots v.state.live i)]
+          (if (tuple-ref t 0)
+            (tuple-ref t 1)
+            (stdlib.vector.tl_oob_abort)))
+        (if direct-move?
+          `(array-ref slots i)
+          (comptime.expr-replace `(array-ref slots i) empty)))]
     [shift-prev : comptime.Expr
-      (if scalar?
-        `(set! (array-ref slots j) (array-ref slots (- j 1)))
-        (if string?
+      (if cleanup-owning?
+        `(let
+          [t : (Tuple bool ,T)
+            (__tl_array-take! v.state.slots v.state.live (- j 1))]
+          (set-ref!
+            v
+            j
+            (if (tuple-ref t 0)
+              (tuple-ref t 1)
+              (stdlib.vector.tl_oob_abort))))
+        (if direct-move?
+          `(set! (array-ref slots j) (array-ref slots (- j 1)))
           `(let
-            [shifted : String
+            [shifted : ,T
               ,(comptime.expr-replace `(array-ref slots (- j 1)) empty)]
-            (set! (array-ref slots j) shifted))
-          `(set!
-            (array-ref slots j)
-            (stdlib.clone.deep (array-ref slots (- j 1))))))]
+            (set! (array-ref slots j) shifted))))]
+    [put-j : comptime.Expr
+      (if cleanup-owning?
+        `(set-ref! v j value)
+        `(set! (array-ref slots j) value))]
     [take-left : comptime.Expr
-      (if scalar?
+      (if direct-move?
         `(array-ref slots left-index)
-        (if string?
-          (comptime.expr-replace `(array-ref slots left-index) empty)
-          `(stdlib.clone.deep (array-ref slots left-index))))]
+        (comptime.expr-replace `(array-ref slots left-index) empty))]
     [take-right : comptime.Expr
-      (if scalar?
+      (if direct-move?
         `(array-ref slots right-index)
-        (if string?
-          (comptime.expr-replace `(array-ref slots right-index) empty)
-          `(stdlib.clone.deep (array-ref slots right-index))))]
+        (comptime.expr-replace `(array-ref slots right-index) empty))]
     [take-scratch : comptime.Expr
-      (if scalar?
+      (if direct-move?
         `(array-ref scratch out)
-        (if string?
-          (comptime.expr-replace `(array-ref scratch out) empty)
-          `(stdlib.clone.deep (array-ref scratch out))))]
+        (comptime.expr-replace `(array-ref scratch out) empty))]
     [decls : comptime.ExprList (comptime.expr-list-empty)]
     [pass : i64
       (if string?
@@ -148,121 +179,199 @@
     (while (>= pass 0)
       (let
         [cmp : comptime.Expr
-          (if (= pass 0)
+          (if (if string?
+            (= pass 0)
+            false)
             `stdlib.sort.string-less-borrowed?
             `less?)]
         [insertion-less : comptime.Expr
           (if scalar?
             `(< value (array-ref slots (- j 1)))
-            (if string?
-              `(,cmp (& value) (& (array-ref slots (- j 1))))
-              `(less?
-                (stdlib.clone.deep value)
-                (stdlib.clone.deep (array-ref slots (- j 1))))))]
+            (if unit?
+              `(less? value (array-ref slots (- j 1)))
+              `(,cmp (& value) (& (array-ref ,slot-ref (- j 1))))))]
         [boundary-less : comptime.Expr
           (if scalar?
             `(< (array-ref slots mid) (array-ref slots (- mid 1)))
-            (if string?
-              `(,cmp (& (array-ref slots mid)) (& (array-ref slots (- mid 1))))
-              `(less?
-                (stdlib.clone.deep (array-ref slots mid))
-                (stdlib.clone.deep (array-ref slots (- mid 1))))))]
+            (if unit?
+              `(less? (array-ref slots mid) (array-ref slots (- mid 1)))
+              `(,cmp
+                (& (array-ref ,slot-ref mid))
+                (& (array-ref ,slot-ref (- mid 1))))))]
         [right-before-left : comptime.Expr
           (if scalar?
             `(< (array-ref slots right-index) (array-ref slots left-index))
-            (if string?
-              `(,cmp
-                (& (array-ref slots right-index))
-                (& (array-ref slots left-index)))
+            (if unit?
               `(less?
-                (stdlib.clone.deep (array-ref slots right-index))
-                (stdlib.clone.deep (array-ref slots left-index)))))]
-        [sort-body : comptime.Expr
-          `(let
-            [n : i64 (len-mut v)]
-            [slots (slots-mut v)]
-            [chunk-start : i64 0]
-            (while (< chunk-start n)
+                (array-ref slots right-index)
+                (array-ref slots left-index))
+              `(,cmp
+                (& (array-ref ,slot-ref right-index))
+                (& (array-ref ,slot-ref left-index)))))]
+        [insertion-loop : comptime.Expr
+          `(while (< chunk-start n)
+            (let
+              [chunk-end : i64
+                (if (> 16 (- n chunk-start))
+                  n
+                  (+ chunk-start 16))]
+              [i : i64 (+ chunk-start 1)]
+              (while (< i chunk-end)
+                (let
+                  [value : ,T ,take-i]
+                  [j : i64 i]
+                  (while (if (> j chunk-start)
+                    ,insertion-less
+                    false)
+                    ,shift-prev
+                    (set! j (- j 1)))
+                  ,put-j
+                  (set! i (+ i 1))))
+              (set! chunk-start chunk-end)))]
+        [merge-pair : comptime.Expr
+          (if cleanup-owning?
+            `(let
+              [span : i64 (- right left)]
+              [left-index : i64 left]
+              [right-index : i64 mid]
+              [out : i64 0]
+              (while (< out span)
+                (let
+                  [take-l : bool
+                    (and
+                      (< left-index mid)
+                      (or (>= right-index right) (not ,right-before-left)))]
+                  [src : i64
+                    (if take-l
+                      left-index
+                      right-index)]
+                  [t : (Tuple bool ,T)
+                    (__tl_array-take! v.state.slots v.state.live src)]
+                  [elem : ,T
+                    (if (tuple-ref t 0)
+                      (tuple-ref t 1)
+                      (stdlib.vector.tl_oob_abort))]
+                  (if (< out scratch.len)
+                    (set-ref! (&mut scratch) out elem)
+                    (push-ref! (&mut scratch) elem))
+                  (if take-l
+                    (set! left-index (+ left-index 1))
+                    (set! right-index (+ right-index 1)))
+                  (set! out (+ out 1))))
+              (set! out 0)
+              (while (< out span)
+                (let
+                  [t : (Tuple bool ,T)
+                    (__tl_array-take!
+                      scratch.state.slots
+                      scratch.state.live
+                      out)]
+                  (set-ref!
+                    v
+                    (+ left out)
+                    (if (tuple-ref t 0)
+                      (tuple-ref t 1)
+                      (stdlib.vector.tl_oob_abort)))
+                  (set! out (+ out 1)))))
+            `(let
+              [left-index : i64 left]
+              [right-index : i64 mid]
+              [out : i64 left]
+              (while (< out right)
+                (let
+                  [take-left : bool
+                    (if (< left-index mid)
+                      (if (< right-index right)
+                        (not ,right-before-left)
+                        true)
+                      false)]
+                  (if take-left
+                    (begin
+                      (set! (array-ref scratch out) ,take-left)
+                      (set! left-index (+ left-index 1)))
+                    (begin
+                      (set! (array-ref scratch out) ,take-right)
+                      (set! right-index (+ right-index 1))))
+                  (set! out (+ out 1))))
+              (set! out left)
+              (while (< out right)
+                (set! (array-ref slots out) ,take-scratch)
+                (set! out (+ out 1)))))]
+        [merge-loop : comptime.Expr
+          `(while (< width n)
+            (let
+              [left : i64 0]
+              (while (< left n)
+                (let
+                  [mid : i64
+                    (if (> width (- n left))
+                      n
+                      (+ left width))]
+                  [right : i64
+                    (if (> width (- n mid))
+                      n
+                      (+ mid width))]
+                  (if (if (< mid right)
+                    ,boundary-less
+                    false)
+                    ,merge-pair
+                    unit)
+                  (set! left right)))
+              (set!
+                width
+                (if (>= width (- n width))
+                  n
+                  (* width 2)))))]
+        [merge-section : comptime.Expr
+          (if cleanup-owning?
+            `(with
+              ([scratch (with-capacity n) cleanup-vec])
               (let
-                [chunk-end : i64
-                  (if (> 16 (- n chunk-start))
-                    n
-                    (+ chunk-start 16))]
-                [i : i64 (+ chunk-start 1)]
-                (while (< i chunk-end)
-                  (let
-                    [value : ,T ,take-i]
-                    [j : i64 i]
-                    (while (if (> j chunk-start)
-                      ,insertion-less
-                      false)
-                      ,shift-prev
-                      (set! j (- j 1)))
-                    (set! (array-ref slots j) value)
-                    (set! i (+ i 1))))
-                (set! chunk-start chunk-end)))
-            (if (> n 16)
-              (let
-                [scratch : (__tl_dyn-array ,T) (__tl_make-array ,T n)]
                 [width : i64 16]
-                (while (< width n)
-                  (let
-                    [left : i64 0]
-                    (while (< left n)
-                      (let
-                        [mid : i64
-                          (if (> width (- n left))
-                            n
-                            (+ left width))]
-                        [right : i64
-                          (if (> width (- n mid))
-                            n
-                            (+ mid width))]
-                        (if (if (< mid right)
-                          ,boundary-less
-                          false)
-                          (let
-                            [left-index : i64 left]
-                            [right-index : i64 mid]
-                            [out : i64 left]
-                            (while (< out right)
-                              (let
-                                [take-left : bool
-                                  (if (< left-index mid)
-                                    (if (< right-index right)
-                                      (not ,right-before-left)
-                                      true)
-                                    false)]
-                                (if take-left
-                                  (begin
-                                    (set! (array-ref scratch out) ,take-left)
-                                    (set! left-index (+ left-index 1)))
-                                  (begin
-                                    (set! (array-ref scratch out) ,take-right)
-                                    (set! right-index (+ right-index 1))))
-                                (set! out (+ out 1))))
-                            (set! out left)
-                            (while (< out right)
-                              (set! (array-ref slots out) ,take-scratch)
-                              (set! out (+ out 1))))
-                          unit)
-                        (set! left right)))
-                    (set!
-                      width
-                      (if (>= width (- n width))
-                        n
-                        (* width 2))))))
-              unit))]
+                ,merge-loop))
+            `(let
+              [scratch : (__tl_dyn-array ,T) (__tl_make-array ,T n)]
+              [width : i64 16]
+              ,merge-loop))]
+        [sort-body : comptime.Expr
+          (if cleanup-owning?
+            `(begin
+              (when
+                (or
+                  (< v.len 0)
+                  (> v.len (array-length v.state.slots))
+                  (> v.len (array-length v.state.live)))
+                (stdlib.vector.tl_oob_abort))
+              (let
+                [n : i64 v.len]
+                [chunk-start : i64 0]
+                ,insertion-loop
+                (if (> n 16)
+                  ,merge-section
+                  unit)))
+            `(let
+              [n : i64 (len-mut v)]
+              [slots (slots-mut v)]
+              [chunk-start : i64 0]
+              ,insertion-loop
+              (if (> n 16)
+                ,merge-section
+                unit)))]
         [decl : comptime.Expr
-          (if (= pass 1)
-            `(define (sort-by!
-              [v : (&mut v Vec)]
-              [less? : (-> (& str) (& str) bool)]) : unit
-              ,sort-body)
-            (if default-order?
-              `(define (sort! [v : (&mut v Vec)]) : unit
+          (if default-order?
+            (if (= pass 1)
+              `(define (sort-by!
+                [v : (&mut v Vec)]
+                [less? : (-> (& str) (& str) bool)]) : unit
                 ,sort-body)
+              `(define (sort! [v : (&mut v Vec)]) : unit
+                ,sort-body))
+            (if unit?
               `(define (sort! [v : (&mut v Vec)] [less? : (-> ,T ,T bool)]) : unit
+                ,sort-body)
+              `(define (sort!
+                [v : (&mut v Vec)]
+                [less? : (-> (& ,T) (& ,T) bool)]) : unit
                 ,sort-body)))]
         (set! decls (comptime.expr-list-cons decl decls))
         (set! pass (- pass 1))))
@@ -277,9 +386,65 @@
     (key i64)
     (order i64)))
 
+(cfg
+  test
+  (defstruct SortTestOwned
+    (key i64)
+    (label String)
+    (order i64)))
+
+(cfg
+  test
+  (define sort-test-owned-clone-count : i64
+    0))
+
+(cfg
+  test
+  (define (clone-sort-test-owned [src : (& src SortTestOwned)]) : SortTestOwned
+    (set! sort-test-owned-clone-count (+ sort-test-owned-clone-count 1))
+    (SortTestOwned src.key (string.copy (& src.label)) src.order)))
+
+(cfg
+  test
+  (define sort-test-cleanup-count : i64
+    0))
+(cfg
+  test
+  (define sort-test-cleanup-seen : (__tl_dyn-array i64)
+    (__tl_make-array i64 0)))
+
+(cfg
+  test
+  (define (sort-test-cleanup-reset! [n : i64]) : unit
+    (set! sort-test-cleanup-count 0)
+    (set! sort-test-cleanup-seen (__tl_make-array i64 n))))
+
+(cfg
+  test
+  (define (sort-test-record-cleanup [id : i64]) : unit
+    (set! sort-test-cleanup-count (+ sort-test-cleanup-count 1))
+    (when
+      (and (>= id 0) (< id (array-length sort-test-cleanup-seen)))
+      (set!
+        (array-ref sort-test-cleanup-seen id)
+        (+ (array-ref sort-test-cleanup-seen id) 1)))))
+
+(cfg
+  test
+  (defstruct SortTestTracked
+    (:cleanup cleanup-sort-test-tracked)
+    (key i64)
+    (label String)
+    (order i64)
+    (id i64 (:cleanup sort-test-record-cleanup))))
+
+(cfg test (import stdlib.clone))
 (cfg test (import stdlib.eq))
+(cfg test (import stdlib.profile))
 
 (cfg test (stdlib.eq.gen SortTestItem))
+
+(cfg test (stdlib.eq.gen SortTestOwned))
 
 (cfg test (import stdlib.str_cat))
 (cfg test (import stdlib.test))
@@ -290,6 +455,12 @@
 (cfg test (import (stdlib.sort.vec String) as strsort))
 (cfg test (import (stdlib.vector.vector SortTestItem) as itemv))
 (cfg test (import (stdlib.sort.vec SortTestItem) as itemsort))
+(cfg test (import (stdlib.vector.vector SortTestOwned) as ownedv))
+(cfg test (import (stdlib.sort.vec SortTestOwned) as ownedsort))
+(cfg test (import (stdlib.vector.vector SortTestTracked) as trkv))
+(cfg test (import (stdlib.sort.vec SortTestTracked) as trksort))
+(cfg test (import (stdlib.vector.vector unit) as unitv))
+(cfg test (import (stdlib.sort.vec unit) as unitsort))
 
 (cfg
   test
@@ -350,7 +521,9 @@
 
 (cfg
   test
-  (define (sort-test-item-less? [left : SortTestItem] [right : SortTestItem]) : bool
+  (define (sort-test-item-less?
+    [left : (& left SortTestItem)]
+    [right : (& right SortTestItem)]) : bool
     (< left.key right.key)))
 
 (cfg
@@ -940,6 +1113,470 @@
 
 (cfg
   test
+  (define (sort-test-owned-key-less?
+    [left : (& left SortTestOwned)]
+    [right : (& right SortTestOwned)]) : bool
+    (< left.key right.key)))
+
+(cfg
+  test
+  (define (sort-test-owned-total-less?
+    [left : (& left SortTestOwned)]
+    [right : (& right SortTestOwned)]) : bool
+    (if (= left.key right.key)
+      (< left.order right.order)
+      (< left.key right.key))))
+
+(cfg
+  test
+  (define (sort-test-owned-always-true?
+    [_left : (& _left SortTestOwned)]
+    [_right : (& _right SortTestOwned)]) : bool
+    true))
+
+(cfg
+  test
+  (define (sort-test-owned-contradictory?
+    [left : (& left SortTestOwned)]
+    [right : (& right SortTestOwned)]) : bool
+    (not (< right.key left.key))))
+
+(cfg
+  test
+  (define (sort-test-make-owned-pattern [n : i64]) : ownedv.Vec
+    (let
+      [items : ownedv.Vec (ownedv.new)]
+      [i : i64 0]
+      (while (< i n)
+        (let
+          [key : i64 (% (+ (* i 7) 3) 5)]
+          [label : String (str_cat.str-cat "k" (string.int->string i))]
+          (ownedv.push-ref! (&mut items) (SortTestOwned key label i)))
+        (set! i (+ i 1)))
+      items)))
+
+(cfg
+  test
+  (define (sort-test-reference-owned-sort!
+    [v : (&mut v ownedv.Vec)]
+    [less? : (-> (& SortTestOwned) (& SortTestOwned) bool)]) : unit
+    (let
+      [n : i64 (ownedv.len-mut v)]
+      [slots (ownedv.slots-mut v)]
+      [i : i64 1]
+      (while (< i n)
+        (let
+          [value : SortTestOwned
+            (replace!
+              (array-ref slots i)
+              (let
+                [z : (Array SortTestOwned 1) (make-array SortTestOwned 1)]
+                (array-ref z 0)))]
+          [j : i64 i]
+          (while (if (> j 0)
+            (less? (& value) (& (array-ref slots (- j 1))))
+            false)
+            (let
+              [shifted : SortTestOwned
+                (replace!
+                  (array-ref slots (- j 1))
+                  (let
+                    [z : (Array SortTestOwned 1) (make-array SortTestOwned 1)]
+                    (array-ref z 0)))]
+              (set! (array-ref slots j) shifted))
+            (set! j (- j 1)))
+          (set! (array-ref slots j) value)
+          (set! i (+ i 1)))))))
+
+(cfg
+  test
+  (define (sort-test-assert-owned-eq
+    [actual : (& actual ownedv.Vec)]
+    [expected : (& expected ownedv.Vec)]
+    [label : (& label str)]) : unit
+    (let
+      [n : i64 (ownedv.len expected)]
+      [a-view : (& actual (Slice SortTestOwned)) (ownedv.view actual)]
+      [e-view : (& expected (Slice SortTestOwned)) (ownedv.view expected)]
+      [i : i64 0]
+      (test.assert-i64-eq (ownedv.len actual) n (string.copy label))
+      (while (< i n)
+        (let
+          [a : (& actual SortTestOwned) (& (array-ref a-view i))]
+          [e : (& expected SortTestOwned) (& (array-ref e-view i))]
+          (test.assert-i64-eq a.key e.key (string.copy label))
+          (test.assert-i64-eq a.order e.order (string.copy label))
+          (test.assert-true
+            (string.eq (& a.label) (& e.label))
+            (string.copy label)))
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-assert-owned-matches-reference [n : i64]) : unit
+    (let
+      [actual : ownedv.Vec (sort-test-make-owned-pattern n)]
+      [expected : ownedv.Vec (sort-test-make-owned-pattern n)]
+      (set! sort-test-owned-clone-count 0)
+      (ownedsort.sort! (&mut actual) sort-test-owned-key-less?)
+      (test.assert-i64-eq
+        sort-test-owned-clone-count
+        0
+        "owned struct sort zero clones")
+      (sort-test-reference-owned-sort!
+        (&mut expected)
+        sort-test-owned-key-less?)
+      (sort-test-assert-owned-eq (& actual) (& expected) "owned ref match"))))
+
+(cfg
+  test
+  (define (sort-test-owned-reentrant-less?
+    [left : (& left SortTestOwned)]
+    [right : (& right SortTestOwned)]) : bool
+    (let
+      [inner : ownedv.Vec (sort-test-make-owned-pattern 18)]
+      (ownedsort.sort! (&mut inner) sort-test-owned-key-less?)
+      (test.assert-i64-eq (ownedv.len (& inner)) 18 "owned reentrant inner len")
+      (< left.key right.key))))
+
+(cfg
+  test
+  (define (sort-test-assert-owned-with-capacity [cap : i64] [n : i64]) : unit
+    (let
+      [actual : ownedv.Vec (ownedv.with-capacity cap)]
+      [expected : ownedv.Vec (sort-test-make-owned-pattern n)]
+      [i : i64 0]
+      (while (< i n)
+        (let
+          [key : i64 (% (+ (* i 7) 3) 5)]
+          [label : String (str_cat.str-cat "k" (string.int->string i))]
+          (ownedv.push-ref! (&mut actual) (SortTestOwned key label i)))
+        (set! i (+ i 1)))
+      (test.assert-true (>= (ownedv.capacity (& actual)) cap) "owned pre cap")
+      (set! sort-test-owned-clone-count 0)
+      (ownedsort.sort! (&mut actual) sort-test-owned-key-less?)
+      (test.assert-i64-eq sort-test-owned-clone-count 0 "owned cap zero clones")
+      (sort-test-reference-owned-sort!
+        (&mut expected)
+        sort-test-owned-key-less?)
+      (test.assert-true (>= (ownedv.capacity (& actual)) cap) "owned post cap")
+      (sort-test-assert-owned-eq (& actual) (& expected) "owned cap prefix")
+      (ownedv.push-ref! (&mut actual) (SortTestOwned 99 "tail" 99))
+      (test.assert-i64-eq (ownedv.len (& actual)) (+ n 1) "owned trailing len")
+      (let
+        [v : (& actual (Slice SortTestOwned)) (ownedv.view (& actual))]
+        (test.assert-i64-eq (array-ref v n).key 99 "owned trailing key")))))
+
+(cfg
+  test
+  (define (sort-test-assert-owned-struct-cases) : unit
+    (sort-test-assert-owned-matches-reference 0)
+    (sort-test-assert-owned-matches-reference 1)
+    (sort-test-assert-owned-matches-reference 2)
+    (sort-test-assert-owned-matches-reference 3)
+    (sort-test-assert-owned-matches-reference 15)
+    (sort-test-assert-owned-matches-reference 16)
+    (sort-test-assert-owned-matches-reference 17)
+    (sort-test-assert-owned-matches-reference 31)
+    (sort-test-assert-owned-matches-reference 33)
+    (sort-test-assert-owned-matches-reference 65)
+    (sort-test-assert-owned-with-capacity 64 0)
+    (sort-test-assert-owned-with-capacity 64 5)
+    (sort-test-assert-owned-with-capacity 64 17)
+    (sort-test-assert-owned-with-capacity 64 33)
+    (let
+      [actual : ownedv.Vec (sort-test-make-owned-pattern 25)]
+      [expected : ownedv.Vec (sort-test-make-owned-pattern 25)]
+      (set! sort-test-owned-clone-count 0)
+      (ownedsort.sort! (&mut actual) sort-test-owned-reentrant-less?)
+      (test.assert-i64-eq
+        sort-test-owned-clone-count
+        0
+        "owned reentrant zero clones")
+      (sort-test-reference-owned-sort!
+        (&mut expected)
+        sort-test-owned-key-less?)
+      (sort-test-assert-owned-eq (& actual) (& expected) "owned reentrant"))
+    (let
+      [always-true : ownedv.Vec (sort-test-make-owned-pattern 35)]
+      [contradictory : ownedv.Vec (sort-test-make-owned-pattern 35)]
+      [baseline : ownedv.Vec (sort-test-make-owned-pattern 35)]
+      (set! sort-test-owned-clone-count 0)
+      (ownedsort.sort! (&mut always-true) sort-test-owned-always-true?)
+      (ownedsort.sort! (&mut contradictory) sort-test-owned-contradictory?)
+      (ownedsort.sort! (&mut baseline) sort-test-owned-total-less?)
+      (ownedsort.sort! (&mut always-true) sort-test-owned-total-less?)
+      (ownedsort.sort! (&mut contradictory) sort-test-owned-total-less?)
+      (test.assert-i64-eq
+        sort-test-owned-clone-count
+        0
+        "owned pathological zero clones")
+      (sort-test-assert-owned-eq
+        (& always-true)
+        (& baseline)
+        "owned always-true multiset")
+      (sort-test-assert-owned-eq
+        (& contradictory)
+        (& baseline)
+        "owned contradictory multiset"))
+    (let
+      [small : ownedv.Vec (ownedv.new)]
+      [large : ownedv.Vec (ownedv.new)]
+      [long-pad : String
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+      [i : i64 0]
+      (while (< i 16)
+        (ownedv.push-ref!
+          (&mut small)
+          (SortTestOwned (- 15 i) (str_cat.str-cat (& long-pad) "s") i))
+        (set! i (+ i 1)))
+      (set! i 0)
+      (while (< i 65)
+        (ownedv.push-ref!
+          (&mut large)
+          (SortTestOwned (- 64 i) (str_cat.str-cat (& long-pad) "l") i))
+        (set! i (+ i 1)))
+      (set! sort-test-owned-clone-count 0)
+      (let
+        [before-small : i64 (profile.alloc-total)]
+        (ownedsort.sort! (&mut small) sort-test-owned-key-less?)
+        (test.assert-i64-eq
+          (- (profile.alloc-total) before-small)
+          0
+          "owned insertion sort zero alloc"))
+      (let
+        [before-large : i64 (profile.alloc-total)]
+        (ownedsort.sort! (&mut large) sort-test-owned-key-less?)
+        (test.assert-true
+          (< (- (profile.alloc-total) before-large) 4096)
+          "owned merge sort allocates only scratch array"))
+      (test.assert-i64-eq
+        sort-test-owned-clone-count
+        0
+        "owned alloc check zero clones"))))
+
+(cfg
+  test
+  (define (sort-test-tracked-key-less?
+    [left : (& left SortTestTracked)]
+    [right : (& right SortTestTracked)]) : bool
+    (< left.key right.key)))
+
+(cfg
+  test
+  (define (sort-test-tracked-total-less?
+    [left : (& left SortTestTracked)]
+    [right : (& right SortTestTracked)]) : bool
+    (if (= left.key right.key)
+      (< left.order right.order)
+      (< left.key right.key))))
+
+(cfg
+  test
+  (define (sort-test-tracked-always-true?
+    [_left : (& _left SortTestTracked)]
+    [_right : (& _right SortTestTracked)]) : bool
+    true))
+
+(cfg
+  test
+  (define (sort-test-tracked-contradictory?
+    [left : (& left SortTestTracked)]
+    [right : (& right SortTestTracked)]) : bool
+    (not (< right.key left.key))))
+
+(cfg
+  test
+  (define (sort-test-fill-tracked-pattern!
+    [items : (&mut items trkv.Vec)]
+    [n : i64]) : unit
+    (let
+      [i : i64 0]
+      (while (< i n)
+        (let
+          [key : i64 (% (+ (* i 7) 3) 5)]
+          [label : String (str_cat.str-cat "k" (string.int->string i))]
+          (trkv.push-ref! items (SortTestTracked key label i i)))
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-assert-tracked-matches-owned
+    [actual : (& actual trkv.Vec)]
+    [expected : (& expected ownedv.Vec)]
+    [label : (& label str)]) : unit
+    (let
+      [n : i64 (ownedv.len expected)]
+      [a-view : (& actual (Slice SortTestTracked)) (trkv.view actual)]
+      [e-view : (& expected (Slice SortTestOwned)) (ownedv.view expected)]
+      [i : i64 0]
+      (test.assert-i64-eq (trkv.len actual) n (string.copy label))
+      (while (< i n)
+        (let
+          [a : (& actual SortTestTracked) (& (array-ref a-view i))]
+          [e : (& expected SortTestOwned) (& (array-ref e-view i))]
+          (test.assert-i64-eq a.key e.key (string.copy label))
+          (test.assert-i64-eq a.order e.order (string.copy label))
+          (test.assert-i64-eq a.id e.order (string.copy label))
+          (test.assert-true
+            (string.eq (& a.label) (& e.label))
+            (string.copy label)))
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-assert-cleanup-exact-once
+    [n : i64]
+    [label : (& label str)]) : unit
+    (let
+      [i : i64 0]
+      (test.assert-i64-eq sort-test-cleanup-count n (string.copy label))
+      (while (< i n)
+        (test.assert-i64-eq
+          (array-ref sort-test-cleanup-seen i)
+          1
+          (string.copy label))
+        (set! i (+ i 1))))))
+
+(cfg
+  test
+  (define (sort-test-assert-tracked-matches-reference [n : i64]) : unit
+    (let
+      [expected : ownedv.Vec (sort-test-make-owned-pattern n)]
+      (sort-test-reference-owned-sort!
+        (&mut expected)
+        sort-test-owned-key-less?)
+      (sort-test-cleanup-reset! n)
+      (with
+        ([actual (trkv.new) trkv.cleanup-vec])
+        (sort-test-fill-tracked-pattern! (&mut actual) n)
+        (trksort.sort! (&mut actual) sort-test-tracked-key-less?)
+        (test.assert-i64-eq
+          sort-test-cleanup-count
+          0
+          "tracked sort zero extra cleanups")
+        (sort-test-assert-tracked-matches-owned
+          (& actual)
+          (& expected)
+          "tracked ref match"))
+      (sort-test-assert-cleanup-exact-once n "tracked exact 1x cleanup"))))
+
+(cfg
+  test
+  (define (sort-test-assert-tracked-with-capacity [cap : i64] [n : i64]) : unit
+    (let
+      [expected : ownedv.Vec (sort-test-make-owned-pattern n)]
+      (sort-test-reference-owned-sort!
+        (&mut expected)
+        sort-test-owned-key-less?)
+      (sort-test-cleanup-reset! (+ n 1))
+      (with
+        ([actual (trkv.with-capacity cap) trkv.cleanup-vec])
+        (sort-test-fill-tracked-pattern! (&mut actual) n)
+        (test.assert-true (>= (trkv.capacity (& actual)) cap) "tracked pre cap")
+        (trksort.sort! (&mut actual) sort-test-tracked-key-less?)
+        (test.assert-i64-eq
+          sort-test-cleanup-count
+          0
+          "tracked cap zero extra cleanups")
+        (test.assert-true
+          (>= (trkv.capacity (& actual)) cap)
+          "tracked post cap")
+        (sort-test-assert-tracked-matches-owned
+          (& actual)
+          (& expected)
+          "tracked cap prefix")
+        (trkv.push-ref! (&mut actual) (SortTestTracked 99 "tail" n n))
+        (test.assert-i64-eq
+          (trkv.len (& actual))
+          (+ n 1)
+          "tracked trailing len"))
+      (sort-test-assert-cleanup-exact-once
+        (+ n 1)
+        "tracked cap exact 1x cleanup"))))
+
+(cfg
+  test
+  (define (sort-test-assert-tracked-cleanup-cases) : unit
+    (sort-test-assert-tracked-matches-reference 0)
+    (sort-test-assert-tracked-matches-reference 1)
+    (sort-test-assert-tracked-matches-reference 2)
+    (sort-test-assert-tracked-matches-reference 3)
+    (sort-test-assert-tracked-matches-reference 15)
+    (sort-test-assert-tracked-matches-reference 16)
+    (sort-test-assert-tracked-matches-reference 17)
+    (sort-test-assert-tracked-matches-reference 31)
+    (sort-test-assert-tracked-matches-reference 33)
+    (sort-test-assert-tracked-matches-reference 65)
+    (sort-test-assert-tracked-with-capacity 64 0)
+    (sort-test-assert-tracked-with-capacity 64 5)
+    (sort-test-assert-tracked-with-capacity 64 17)
+    (sort-test-assert-tracked-with-capacity 64 33)
+    (let
+      [baseline : ownedv.Vec (sort-test-make-owned-pattern 35)]
+      (ownedsort.sort! (&mut baseline) sort-test-owned-total-less?)
+      (sort-test-cleanup-reset! 35)
+      (with
+        ([always-true (trkv.new) trkv.cleanup-vec])
+        (sort-test-fill-tracked-pattern! (&mut always-true) 35)
+        (trksort.sort! (&mut always-true) sort-test-tracked-always-true?)
+        (test.assert-i64-eq
+          sort-test-cleanup-count
+          0
+          "tracked always-true 0 cleanups")
+        (trksort.sort! (&mut always-true) sort-test-tracked-total-less?)
+        (test.assert-i64-eq
+          sort-test-cleanup-count
+          0
+          "tracked always-true resort 0 cleanups")
+        (sort-test-assert-tracked-matches-owned
+          (& always-true)
+          (& baseline)
+          "tracked always-true multiset"))
+      (sort-test-assert-cleanup-exact-once
+        35
+        "tracked always-true exact 1x cleanup")
+      (sort-test-cleanup-reset! 35)
+      (with
+        ([contradictory (trkv.new) trkv.cleanup-vec])
+        (sort-test-fill-tracked-pattern! (&mut contradictory) 35)
+        (trksort.sort! (&mut contradictory) sort-test-tracked-contradictory?)
+        (test.assert-i64-eq
+          sort-test-cleanup-count
+          0
+          "tracked contradictory 0 cleanups")
+        (trksort.sort! (&mut contradictory) sort-test-tracked-total-less?)
+        (test.assert-i64-eq
+          sort-test-cleanup-count
+          0
+          "tracked contradictory resort 0 cleanups")
+        (sort-test-assert-tracked-matches-owned
+          (& contradictory)
+          (& baseline)
+          "tracked contradictory multiset"))
+      (sort-test-assert-cleanup-exact-once
+        35
+        "tracked contradictory exact 1x cleanup"))))
+
+(cfg
+  test
+  (define (sort-test-unit-less? [_a : unit] [_b : unit]) : bool
+    false))
+
+(cfg
+  test
+  (define (sort-test-assert-unit-sort) : unit
+    (let
+      [items : unitv.Vec (unitv.new)]
+      [i : i64 0]
+      (while (< i 20)
+        (unitv.push-ref! (&mut items) unit)
+        (set! i (+ i 1)))
+      (unitsort.sort! (&mut items) sort-test-unit-less?)
+      (test.assert-i64-eq (unitv.len (& items)) 20 "unit sort len"))))
+
+(cfg
+  test
   (test
     sort-api
     (sort-test-assert-i64-sort-cases)
@@ -954,4 +1591,7 @@
     (sort-test-assert-reentrant-comparator)
     (sort-test-assert-string-sort-arenas)
     (sort-test-assert-capacity-larger-than-len)
-    (sort-test-assert-aggregate-merge-stable)))
+    (sort-test-assert-aggregate-merge-stable)
+    (sort-test-assert-owned-struct-cases)
+    (sort-test-assert-tracked-cleanup-cases)
+    (sort-test-assert-unit-sort)))
