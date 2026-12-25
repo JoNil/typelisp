@@ -1,0 +1,52 @@
+# C449: scans and reductions between more live vectors than registers.
+# The five integration programs also run at -Os here: their manifest has no such level.
+target -
+
+case c449-live-scans-run
+source tests/spmd/c449_live_scans.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c449-live-mul-add-run
+source tests/spmd/c449_live_mul_add.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c449-live-values-size
+source tests/integration/c449_live_values.tl
+opt s
+mode scalar
+do link-run
+exit 0
+
+case c449-live-floats-size
+source tests/integration/c449_live_floats.tl
+opt s
+mode scalar
+do link-run
+exit 0
+
+case c449-memory-compares-size
+source tests/integration/c449_memory_compares.tl
+opt s
+mode scalar
+do link-run
+exit 0
+
+case c449-entry-params-size
+source tests/integration/c449_entry_params.tl
+opt s
+mode scalar
+do link-run
+exit 42
+
+case c449-memory-params-size
+source tests/integration/c449_memory_params.tl
+opt s
+mode scalar
+do link-run
+exit 42
