@@ -1,7 +1,0 @@
-benchmark/typelisp/fp_stencil_2d	+145928	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +145928 Ir (+0.06%) vs 036280f012
-benchmark/typelisp/fp_gemm_lu	+98538	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +98538 Ir (+0.04%) vs 036280f012
-benchmark/typelisp/fp_spmv_cg	+81897	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +81897 Ir (+0.03%) vs 036280f012
-benchmark/typelisp/proto_wire_codec	+25481	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +25481 Ir (+0.009%) vs 036280f012
-benchmark/typelisp/fp_mixed_recurrence	+31	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +31 Ir vs 036280f012
-benchmark/typelisp/fp_taylor_exp	+31	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +31 Ir vs 036280f012
-benchmark/typelisp/spmd_image_conv	+35	retiring -6,931 LOC of legacy text SWB/const-hoist/shrinkwrap affects only the ~78 remaining legacy-text FP/proto functions: +35 Ir vs 036280f012

@@ -1,1 +1,0 @@
-self_compile/compile_cli_opt1	-6711	a mutable global is a load instead of an operand, so the pass that protected late reads and the operand's cases in every other pass are gone: 2,878 fewer lines of compiler source without its tests; no work skipped. Measured on one host with two fixpoint compilers, each on its own source: 100800932094 vs 101481516006 instructions
