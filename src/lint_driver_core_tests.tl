@@ -1956,6 +1956,7 @@ end
       [(!= (lint_driver.selfhost-lint-enforce-exit true 1) 1) 6]
       [(!= (lint_driver.selfhost-lint-enforce-exit true 0) 0) 7]
       [(!= (lint_driver.selfhost-lint-enforce-exit false 1) 0) 8]
+      [(!= (selfhost-lint-batch-self-test) 42) 43]
       [else 42])))
 
 (define (selfhost-lint-unsafe-surface-cache-parse-count) : i64
@@ -2354,3 +2355,217 @@ end
         0)
       6]
     [else 42]))
+
+(define (selfhost-lint-batch-paths-2 [a : String] [b : String]) : lint_svec.Vec
+  (let
+    [v (lint_svec.new)]
+    (lint_svec.push-ref! (&mut v) a)
+    (lint_svec.push-ref! (&mut v) b)
+    v))
+
+(define (selfhost-lint-batch-paths-3 [a : String] [b : String] [c : String]) : lint_svec.Vec
+  (let
+    [v (selfhost-lint-batch-paths-2 a b)]
+    (lint_svec.push-ref! (&mut v) c)
+    v))
+
+(define (selfhost-lint-batch-run-count
+  [paths : (& lint_svec.Vec)]
+  [enforcing : bool]
+  [inv : (& lint_driver.SelfhostLintInvocation)]
+  [out-checks : (&mut (__tl_dyn-array i64))]) : i64
+  (let
+    [before lint_driver.selfhost-lint-check-count]
+    [st
+      (lint_driver.selfhost-lint-files
+        paths
+        (lint_svec.new)
+        enforcing
+        false
+        0
+        inv)]
+    (set!
+      (array-ref (deref out-checks) 0)
+      (- lint_driver.selfhost-lint-check-count before))
+    st))
+
+(define (selfhost-lint-batch-self-test) : i64
+  (let
+    [inv (lint_driver.selfhost-lint-default-invocation true)]
+    [checks (__tl_make-array i64 1)]
+    ;; 1 & 2. DAG batch equivalence + both orders ([a,b,c] vs [c,b,a]) in 1 check
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_dag")
+    (selfhost-lint-write-text
+      "target/lint_batch_dag/a.tl"
+      "(module a)
+(defenum Tok (:must-use) (Ok))
+(define (make-tok) : Tok (Ok))
+(define (a-fn) : i64
+  (begin
+    (make-tok)
+    1))")
+    (selfhost-lint-write-text
+      "target/lint_batch_dag/b.tl"
+      "(module b)
+(import a)
+(define (b-fn) : i64 (+ (a.a-fn) 1))")
+    (selfhost-lint-write-text
+      "target/lint_batch_dag/c.tl"
+      "(module c)
+(import b)
+(define (main) : i64 (b.b-fn))")
+    (let
+      [p-fwd
+        (selfhost-lint-batch-paths-3
+          "target/lint_batch_dag/a.tl"
+          "target/lint_batch_dag/b.tl"
+          "target/lint_batch_dag/c.tl")]
+      [p-rev
+        (selfhost-lint-batch-paths-3
+          "target/lint_batch_dag/c.tl"
+          "target/lint_batch_dag/b.tl"
+          "target/lint_batch_dag/a.tl")]
+      [st-fwd
+        (selfhost-lint-batch-run-count (& p-fwd) true (& inv) (&mut checks))]
+      [ck-fwd (array-ref checks 0)]
+      [st-rev
+        (selfhost-lint-batch-run-count (& p-rev) true (& inv) (&mut checks))]
+      [ck-rev (array-ref checks 0)]
+      (when (or (!= st-fwd 1) (!= ck-fwd 1)) (return 1))
+      (when (or (!= st-rev 1) (!= ck-rev 1)) (return 2)))
+    ;; 3. Error-in-root peeling: m3_err fails; clean m0..m2 still batch in 1 check
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_peel")
+    (selfhost-lint-write-text
+      "target/lint_batch_peel/m0.tl"
+      "(module m0)
+(define (f0) : i64 1)")
+    (selfhost-lint-write-text
+      "target/lint_batch_peel/m1.tl"
+      "(module m1)
+(import m0)
+(define (f1) : i64 (+ (m0.f0) 1))")
+    (selfhost-lint-write-text
+      "target/lint_batch_peel/m2.tl"
+      "(module m2)
+(import m1)
+(define (f2) : i64 (+ (m1.f1) 1))")
+    (selfhost-lint-write-text
+      "target/lint_batch_peel/m3_err.tl"
+      "(module m3_err)
+(import m2)
+(define (main) : i64 (+ (m2.f2) \"bad\"))")
+    (let
+      [p-peel
+        (selfhost-lint-batch-paths-3
+          "target/lint_batch_peel/m0.tl"
+          "target/lint_batch_peel/m1.tl"
+          "target/lint_batch_peel/m2.tl")]
+      (lint_svec.push-ref! (&mut p-peel) "target/lint_batch_peel/m3_err.tl")
+      (let
+        [st-peel
+          (selfhost-lint-batch-run-count (& p-peel) true (& inv) (&mut checks))]
+        [ck-peel (array-ref checks 0)]
+        ;; 3 checks total (m3_err batch fail + m2..m0 1 batch + m3_err standalone) < 4 files
+        (when (or (!= st-peel 0) (!= ck-peel 3)) (return 3))))
+    ;; 4. Import cycle fallback: Kahn's rejects cycle, both fall back cleanly
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_cyc")
+    (selfhost-lint-write-text
+      "target/lint_batch_cyc/x.tl"
+      "(module x)
+(import y)
+(define (fx) : i64 (y.fy))")
+    (selfhost-lint-write-text
+      "target/lint_batch_cyc/y.tl"
+      "(module y)
+(import x)
+(define (fy) : i64 (x.fx))")
+    (let
+      [p-cyc
+        (selfhost-lint-batch-paths-2
+          "target/lint_batch_cyc/x.tl"
+          "target/lint_batch_cyc/y.tl")]
+      [_st-cyc
+        (selfhost-lint-batch-run-count (& p-cyc) false (& inv) (&mut checks))]
+      [ck-cyc (array-ref checks 0)]
+      (when (!= ck-cyc 2) (return 4)))
+    ;; 5. Same-named modules fallback
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_dup")
+    (selfhost-lint-write-text
+      "target/lint_batch_dup/a.tl"
+      "(module same_mod)
+(define (fa) : i64 1)")
+    (selfhost-lint-write-text
+      "target/lint_batch_dup/b.tl"
+      "(module same_mod)
+(define (fb) : i64 2)")
+    (let
+      [p-dup
+        (selfhost-lint-batch-paths-2
+          "target/lint_batch_dup/a.tl"
+          "target/lint_batch_dup/b.tl")]
+      [st-dup
+        (selfhost-lint-batch-run-count (& p-dup) true (& inv) (&mut checks))]
+      [ck-dup (array-ref checks 0)]
+      (when (or (!= st-dup 0) (!= ck-dup 2)) (return 5)))
+    ;; 6. Inline tests fallback: catches must-use inside test declarations
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_tst")
+    (selfhost-lint-write-text
+      "target/lint_batch_tst/lib.tl"
+      "(module lib)
+(defenum Tok (:must-use) (Ok))
+(define (make-tok) : Tok (Ok))")
+    (selfhost-lint-write-text
+      "target/lint_batch_tst/with_test.tl"
+      (str_cat.str-cat
+        "(module with_test)
+(import lib)
+(define (main) : i64 0)
+(te"
+        "st t-must-use
+  (begin
+    (lib.make-tok)
+    unit))"))
+    (let
+      [p-tst
+        (selfhost-lint-batch-paths-2
+          "target/lint_batch_tst/lib.tl"
+          "target/lint_batch_tst/with_test.tl")]
+      [st-tst
+        (selfhost-lint-batch-run-count (& p-tst) true (& inv) (&mut checks))]
+      [ck-tst (array-ref checks 0)]
+      (when (or (!= st-tst 1) (!= ck-tst 2)) (return 6)))
+    ;; 7. --cfg batching: active cfg checks in 1 check and reports finding; off is clean
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_cfg")
+    (selfhost-lint-write-text
+      "target/lint_batch_cfg/opt.tl"
+      "(module opt)
+(defenum Tok (:must-use) (Ok))
+(define (make-tok) : Tok (Ok))")
+    (selfhost-lint-write-text
+      "target/lint_batch_cfg/main.tl"
+      "(module main)
+(cfg feat (import opt))
+(define (main) : i64
+  (begin
+    (cfg feat (opt.make-tok))
+    0))")
+    (let
+      [p-cfg
+        (selfhost-lint-batch-paths-2
+          "target/lint_batch_cfg/opt.tl"
+          "target/lint_batch_cfg/main.tl")]
+      [inv-on (lint_driver.selfhost-lint-default-invocation true)]
+      (lint_svec.push-ref! (&mut inv-on.cfgs) "feat")
+      (let
+        [st-on
+          (selfhost-lint-batch-run-count
+            (& p-cfg)
+            true
+            (& inv-on)
+            (&mut checks))]
+        [ck-on (array-ref checks 0)]
+        [st-off
+          (selfhost-lint-batch-run-count (& p-cfg) true (& inv) (&mut checks))]
+        (when (or (!= st-on 1) (!= ck-on 1)) (return 7))
+        (when (!= st-off 0) (return 8))))
+    42))
