@@ -794,11 +794,11 @@
 ;;  22: the same shape with a load-rooted src, which may name that slot
 ;;  23: an escaping local-rooted src (tier 0) across an address-taken Alloc:
 ;;      only a tier-1 source is frame-free, so the Alloc clobbers it
-;; Call arguments into this frame's slots (24..26):
+;; Call arguments into this frame's slots (24, 25, 20):
 ;;  24: param src across a param-write-only callee given a frame slot
 ;;      (positive: the callee writes only that slot)
 ;;  25: the same call with a load-rooted src that may name the escaped slot
-;;  26: param src across a callee given a frame slot that holds the src
+;;  20: param src across a callee given a frame slot that holds the src
 ;;      pointer; writing through the loaded pointer makes its summary unknown
 (define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
@@ -945,10 +945,8 @@
             "%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7")]
         [(= mode 25)
           "entry:\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %1, %12 : u64\n%13 = load %1 : u64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
-        [(= mode 26)
-          "entry:\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, %0 : u64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call pw_holder(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
         [else
-          "entry:\n%9 = mov 1 : i64\n%10 = addr_of %9 storage 1\n%4 = alloc i64\n%5 = addr_of %4 storage 1\ncopy_bytes %5, %10, 8\n%9 = call ro_reader(%0) : i64\n%7 = load %5 : i64\nreturn %7"]))))
+          "entry:\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, %0 : u64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call pw_holder(%12) : i64\n%7 = load %5 : i64\nreturn %7"]))))
 
 (define (compiler-optimize-copy-fwd-self-test) : i64
   (let
@@ -982,7 +980,7 @@
       (&mut mem)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "pw_holder"))
       (opt.opt-call-memory-unknown-bit))
-    (while (<= mode 26)
+    (while (<= mode 25)
       (let
         [fwd? : bool (or (<= mode 6) (= mode 21) (= mode 24))]
         [in-blocks : ir.CompilerIrBlockList
@@ -1014,14 +1012,12 @@
             out
             (ir.CompilerIrFunctionAbi.Ordinary)
             false)]
-        (when
-          (!= mode 20)
-          (unless
-            (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
-            (return (+ mode 201)))
-          (unless
-            (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
-            (return (+ mode 301))))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+          (return (+ mode 201)))
+        (unless
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+          (return (+ mode 301)))
         (let
           [out-blocks : ir.CompilerIrBlockList
             (match out-func
@@ -1659,7 +1655,7 @@
   (test.assert-i64-eq
     (compiler-optimize-copy-fwd-self-test)
     42
-    "copy_fwd forwards fresh read-only local Alloc copies across intra-block, cross-block, deref-only callee, and disjoint-local shapes, and fails closed on mutation, escape, alias clobber, loop clobber, partial copy, pointer-identity, non-deref-only clean calls, and tier-0 addr-taken call writes"))
+    "copy_fwd forwards fresh read-only local Alloc copies across intra-block, cross-block, deref-only callee, and disjoint-local shapes, and fails closed on mutation, escape, alias clobber, loop clobber, partial copy, pointer-identity, and non-deref-only clean calls"))
 
 ;; Dense fixture literals expand to one right-sized builder and forward pushes.
 ;; Each expansion owns its backing array, so separate tests cannot accidentally
@@ -2822,46 +2818,7 @@
     (test.assert-i64-eq
       (opt.opt-switch-copy-env-resolve env 70)
       70
-      "a non-copy destination redefinition drops its stale fact"))
-  ;; A store or a call through the exposed address redefines an address-taken
-  ;; var without naming it as a dst, so no `Mov` naming one on either side is a
-  ;; fact: the copy it describes keeps looking live while the storage changes.
-  (let
-    [taken-source : ir.CompilerIrBlockList
-      (unsafe
-        ;; unsafe: interned names live in the persistent intern arena, not this one
-        (irt.blocks
-          "entry:
-                       %0 = addr_of %7 storage 1
-                       return %0"))]
-    [_source-facts : unit
-      (opt.opt-function-addr-taken-install! 128 (& taken-source))]
-    [source-env : opt.OptSwitchCopyEnv
-      (opt.opt-switch-copy-env-note
-        (Empty)
-        (& (irt.instr "%64 = mov %7 : i64")))]
-    (test.assert-i64-eq
-      (opt.opt-switch-copy-env-resolve source-env 64)
-      64
-      "an address-taken source records no copy fact"))
-  (let
-    [taken-dest : ir.CompilerIrBlockList
-      (unsafe
-        ;; unsafe: interned names live in the persistent intern arena, not this one
-        (irt.blocks
-          "entry:
-                       %0 = addr_of %70 storage 1
-                       return %0"))]
-    [_dest-facts : unit
-      (opt.opt-function-addr-taken-install! 128 (& taken-dest))]
-    [dest-env : opt.OptSwitchCopyEnv
-      (opt.opt-switch-copy-env-note
-        (Empty)
-        (& (irt.instr "%70 = mov %9 : i64")))]
-    (test.assert-i64-eq
-      (opt.opt-switch-copy-env-resolve dest-env 70)
-      70
-      "an address-taken destination records no copy fact")))
+      "a non-copy destination redefinition drops its stale fact")))
 
 ;; `opt-licm-provenance-note!` reads the installed address-taken set.
 (define (opt-licm-test-install-taken! [blocks : (& ir.CompilerIrBlockList)]) : unit
@@ -9805,16 +9762,18 @@
        %18 = bit_or %11, %5 : i64
        return %18"))
 
-;; v21 is the address of v`taken`. With v20 address-taken, the def of v20 between
-;; the pair and its consumer writes the cell the load reads (#8913), so the pair
-;; stays above it; with another var's address taken the pair reaches its
-;; consumer.
-(define (opt-load-sink-addr-taken-def-blocks [taken : i64]) : ir.CompilerIrBlockList
+;; After an `alloc` its storage holds nothing yet, so no read moves past it: the
+;; load may be one of that storage from the previous round of a loop.
+(define (opt-load-sink-alloc-blocks) : ir.CompilerIrBlockList
   (irt.blocks
-    (str_cat.str-cat
-      "loop:\n%20 = add %3, 40 : i64\n%22 = add %3, 2 : i64\n%21 = addr_of %"
-      (string.int->string taken)
-      " storage 1\n%10 = gep %21, 0 : i64\n%11 = load %10 : i64\n%20 = mov 3 : i64\n%18 = bit_or %11, %20 : i64\nreturn %18")))
+    "loop:
+       %10 = gep %0, %3 : i64
+       %11 = load %10 : i64
+       %20 = alloc i64
+       %21 = addr_of %20 storage 1
+       %18 = bit_or %11, %5 : i64
+       store_ptr %21, %18 : i64
+       return %18"))
 
 ;; A call between the load and its consumer may store anywhere.
 (define (opt-load-sink-call-blocks) : ir.CompilerIrBlockList
@@ -9960,35 +9919,9 @@
         [block (opt-load-sink-run (opt-load-sink-bounds-blocks))]
         (opt-load-sink-order? block bounds-expected))
       (return 7))
-    (let
-      [kept : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      [moved : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      (set! (array-ref kept 0) 20)
-      (set! (array-ref kept 1) 22)
-      (set! (array-ref kept 2) 21)
-      (set! (array-ref kept 3) 10)
-      (set! (array-ref kept 4) 11)
-      (set! (array-ref kept 5) 20)
-      (set! (array-ref kept 6) 18)
-      (set! (array-ref kept 7) (- 0 1))
-      (unless
-        (let
-          [block (opt-load-sink-run (opt-load-sink-addr-taken-def-blocks 20))]
-          (opt-load-sink-order? block kept))
-        (return 8))
-      (set! (array-ref moved 0) 20)
-      (set! (array-ref moved 1) 22)
-      (set! (array-ref moved 2) 21)
-      (set! (array-ref moved 3) 20)
-      (set! (array-ref moved 4) 10)
-      (set! (array-ref moved 5) 11)
-      (set! (array-ref moved 6) 18)
-      (set! (array-ref moved 7) (- 0 1))
-      (unless
-        (let
-          [block (opt-load-sink-run (opt-load-sink-addr-taken-def-blocks 22))]
-          (opt-load-sink-order? block moved))
-        (return 9)))
+    (unless
+      (opt-load-sink-pair-stayed? (opt-load-sink-alloc-blocks))
+      (return 8))
     42))
 
 ;; --- store address sinking ----------------------------------------------------
@@ -10026,27 +9959,6 @@
        %0 = mov 7 : i64
        store_ptr %10, %5 : i64
        return %5"))
-
-;; v20 is address-taken, so the gep's index reads its storage (#8913): the store
-;; through v21 rewrites it, and the gep may not move below that store.
-(define (opt-store-addr-sink-addr-taken-blocks [taken : i64]) : ir.CompilerIrBlockList
-  (irt.blocks
-    (str_cat.str-cat
-      "loop:\n%20 = add %3, 1 : i64\n%22 = add %3, 2 : i64\n%21 = addr_of %"
-      (string.int->string taken)
-      " storage 1\n%10 = gep %0, %20 : i64\nstore_ptr %21, 9 : i64\n%12 = add %5, 1 : i64\nstore_ptr %10, %12 : i64\nreturn %12")))
-
-;; With the store above it, the same gep has nothing left to cross but the add.
-(define (opt-store-addr-sink-addr-taken-clear-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "loop:
-       %20 = add %3, 1 : i64
-       %21 = addr_of %20 storage 1
-       store_ptr %21, 9 : i64
-       %10 = gep %0, %20 : i64
-       %12 = add %5, 1 : i64
-       store_ptr %10, %12 : i64
-       return %12"))
 
 ;; The gep is the stored VALUE, not the address: nothing to fold.
 (define (opt-store-addr-sink-value-blocks) : ir.CompilerIrBlockList
@@ -10126,49 +10038,6 @@
     (unless
       (opt-store-addr-sink-order? (opt-store-addr-sink-value-blocks) (& value))
       (return 5))
-    (let
-      [kept : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      [crossed : (__tl_dyn-array i64) (__tl_make-array i64 8)]
-      [clear : (__tl_dyn-array i64) (__tl_make-array i64 7)]
-      (set! (array-ref kept 0) 20)
-      (set! (array-ref kept 1) 22)
-      (set! (array-ref kept 2) 21)
-      (set! (array-ref kept 3) 10)
-      (set! (array-ref kept 4) (- 0 1))
-      (set! (array-ref kept 5) 12)
-      (set! (array-ref kept 6) (- 0 1))
-      (set! (array-ref kept 7) (- 0 1))
-      (unless
-        (opt-store-addr-sink-order?
-          (opt-store-addr-sink-addr-taken-blocks 20)
-          (& kept))
-        (return 6))
-      ;; Over a var whose address is not taken the same gep reaches its store.
-      (set! (array-ref crossed 0) 20)
-      (set! (array-ref crossed 1) 22)
-      (set! (array-ref crossed 2) 21)
-      (set! (array-ref crossed 3) (- 0 1))
-      (set! (array-ref crossed 4) 12)
-      (set! (array-ref crossed 5) 10)
-      (set! (array-ref crossed 6) (- 0 1))
-      (set! (array-ref crossed 7) (- 0 1))
-      (unless
-        (opt-store-addr-sink-order?
-          (opt-store-addr-sink-addr-taken-blocks 22)
-          (& crossed))
-        (return 7))
-      (set! (array-ref clear 0) 20)
-      (set! (array-ref clear 1) 21)
-      (set! (array-ref clear 2) (- 0 1))
-      (set! (array-ref clear 3) 12)
-      (set! (array-ref clear 4) 10)
-      (set! (array-ref clear 5) (- 0 1))
-      (set! (array-ref clear 6) (- 0 1))
-      (unless
-        (opt-store-addr-sink-order?
-          (opt-store-addr-sink-addr-taken-clear-blocks)
-          (& clear))
-        (return 8)))
     42))
 
 (test
@@ -11611,24 +11480,8 @@
      other:
        return 0"))
 
-;; v2 is address-taken, so the Mov reads its storage (#8913): the StorePtr
-;; through v3 rewrites what it reads, and the Mov must stay above it.
-(define (opt-successor-sink-addr-taken-store-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = add %1, 40 : i64
-       %3 = addr_of %2 storage 1
-       %4 = mov %2 : i64
-       store_ptr %3, 3 : i64
-       branch %0, use, other
-     use:
-       %5 = add %4, %2 : i64
-       return %5
-     other:
-       return 0"))
-
 ;; A lent value is no memory: a copy of it has nothing to cross.
-(define (opt-successor-sink-addr-taken-clear-blocks) : ir.CompilerIrBlockList
+(define (opt-successor-sink-lent-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
        %2 = add %1, 40 : i64
@@ -11641,60 +11494,8 @@
      other:
        return 0"))
 
-;; Sinking v5 needs a clone of v4, which would read v2's storage after the
-;; store instead of before it, so v5 stays. v2 is already live in `use`, so
-;; nothing but that read stops the clone.
-(define (opt-successor-sink-addr-taken-remat-read-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = add %1, 40 : i64
-       %3 = addr_of %2 storage 1
-       %4 = add %2, 8 : i64
-       store_ptr %3, 3 : i64
-       %5 = add %4, 1 : i64
-       %6 = gt %4, 0 : bool
-       branch %6, use, other
-     use:
-       %7 = add %5, %2 : i64
-       return %7
-     other:
-       return 0"))
-
-;; v4 may move, but its operand v2 is the address-taken var itself: a clone of
-;; v2's def would recompute 40 + v1 where v4 must read the stored 3.
-(define (opt-successor-sink-addr-taken-remat-def-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = add %1, 40 : i64
-       %3 = addr_of %2 storage 1
-       store_ptr %3, 3 : i64
-       %4 = add %2, 1 : i64
-       branch %0, use, other
-     use:
-       return %4
-     other:
-       return 0"))
-
-;; From the second iteration v5 points at v3's storage, which the def of v3
-;; overwrites: the def is a store, and the Load must stay above it.
-(define (opt-successor-sink-addr-taken-def-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       jump header
-     header:
-       %5 = phi [%1, entry], [%4, latch] : i64
-       %6 = phi [0, entry], [%3, latch] : i64
-       %2 = load %5 : i64
-       %3 = add %6, 1 : i64
-       %4 = addr_of %3 storage 1
-       branch %0, use, latch
-     use:
-       return %2
-     latch:
-       jump header"))
-
-;; The same Load placed after the def has nothing left to cross.
-(define (opt-successor-sink-addr-taken-def-clear-blocks) : ir.CompilerIrBlockList
+;; Nor is its def a store: the Load placed after it sinks.
+(define (opt-successor-sink-lent-def-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
        jump header
@@ -12059,40 +11860,14 @@
         (ir.compiler-ir-label "use"))
       (return 17))
     (let
-      [store : ir.CompilerIrBlockList
-        (opt-successor-sink-run
-          "successor_sink_addr_taken_store"
-          (opt-successor-sink-addr-taken-store-blocks))]
       [clear : ir.CompilerIrBlockList
         (opt-successor-sink-run
-          "successor_sink_addr_taken_clear"
-          (opt-successor-sink-addr-taken-clear-blocks))]
-      [remat-read-function : ir.CompilerIrFunction
-        (opt-successor-sink-run-function
-          "successor_sink_addr_taken_remat_read"
-          (opt-successor-sink-addr-taken-remat-read-blocks))]
-      [remat-read (opt.opt-function-blocks remat-read-function)]
-      [remat-def-function : ir.CompilerIrFunction
-        (opt-successor-sink-run-function
-          "successor_sink_addr_taken_remat_def"
-          (opt-successor-sink-addr-taken-remat-def-blocks))]
-      [remat-def (opt.opt-function-blocks remat-def-function)]
-      [def : ir.CompilerIrBlockList
-        (opt-successor-sink-run
-          "successor_sink_addr_taken_def"
-          (opt-successor-sink-addr-taken-def-blocks))]
+          "successor_sink_lent"
+          (opt-successor-sink-lent-blocks))]
       [def-clear : ir.CompilerIrBlockList
         (opt-successor-sink-run
-          "successor_sink_addr_taken_def_clear"
-          (opt-successor-sink-addr-taken-def-clear-blocks))]
-      (unless
-        (=
-          (opt-successor-sink-def-label
-            (ir.compiler-ir-block-list-view store)
-            4
-            (ir.compiler-ir-label-none))
-          (ir.compiler-ir-label "entry"))
-        (return 18))
+          "successor_sink_lent_def"
+          (opt-successor-sink-lent-def-blocks))]
       (unless
         (=
           (opt-successor-sink-def-label
@@ -12101,34 +11876,6 @@
             (ir.compiler-ir-label-none))
           (ir.compiler-ir-label "use"))
         (return 19))
-      (unless
-        (and
-          (= (opt.opt-function-frame remat-read-function) 16)
-          (=
-            (opt-successor-sink-def-label
-              (ir.compiler-ir-block-list-view remat-read)
-              5
-              (ir.compiler-ir-label-none))
-            (ir.compiler-ir-label "entry")))
-        (return 20))
-      (unless
-        (and
-          (= (opt.opt-function-frame remat-def-function) 16)
-          (=
-            (opt-successor-sink-def-label
-              (ir.compiler-ir-block-list-view remat-def)
-              4
-              (ir.compiler-ir-label-none))
-            (ir.compiler-ir-label "entry")))
-        (return 21))
-      (unless
-        (=
-          (opt-successor-sink-def-label
-            (ir.compiler-ir-block-list-view def)
-            2
-            (ir.compiler-ir-label-none))
-          (ir.compiler-ir-label "header"))
-        (return 22))
       (unless
         (=
           (opt-successor-sink-def-label
@@ -12590,99 +12337,7 @@
     (test.assert-i64-eq
       (opt-c179-count-block-loads (& vdiv-guard) "join")
       1
-      "phi_pre keeps load in join behind faulting VectorBinOp"))
-  ;; Regression 4: address-taken bc-len blocks BoundsCheck + Load hoisting.
-  (let
-    [addr-bc-len : ir.CompilerIrBlockList
-      (opt-c179-run-phi-pre
-        "base=%0:u64, len=%1:i64, a=%2:i64, b=%3:i64, c=%4:bool"
-        20
-        "entry:
-           %12 = addr_of %1 storage 1
-           branch %4, left, right
-         left:
-           bounds_check %2, %1 message \"bc_ok\"
-           %5 = mul %2, 56 : i64
-           %6 = gep %0, %5 : u8
-           %7 = load %6 : i64
-           jump join
-         right:
-           jump join
-         join:
-           %8 = phi [%2, left], [%3, right] : i64
-           bounds_check %8, %1 message \"bc_ok\"
-           %9 = mul %8, 56 : i64
-           %10 = gep %0, %9 : u8
-           %11 = load %10 : i64
-           return %11")]
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-bc-len) "right")
-      0
-      "phi_pre must not hoist bounds_check/load when bc-len is address-taken")
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-bc-len) "join")
-      1
-      "phi_pre keeps join load when bc-len is address-taken"))
-  ;; Regression 5: address-taken phi input value blocks rewrite.
-  (let
-    [addr-inp : ir.CompilerIrBlockList
-      (opt-c179-run-phi-pre
-        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
-        20
-        "entry:
-           %11 = addr_of %1 storage 1
-           branch %3, left, right
-         left:
-           %4 = mul %1, 56 : i64
-           %5 = gep %0, %4 : u8
-           %6 = load %5 : i64
-           jump join
-         right:
-           jump join
-         join:
-           %7 = phi [%1, left], [%2, right] : i64
-           %8 = mul %7, 56 : i64
-           %9 = gep %0, %8 : u8
-           %10 = load %9 : i64
-           return %10")]
-    (test.assert-i64-eq
-      (opt-c179-count-block-phis (& addr-inp) "join")
-      1
-      "phi_pre refuses rewrite when phi input value is address-taken")
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-inp) "join")
-      1
-      "phi_pre keeps join load when phi input value is address-taken"))
-  ;; Regression 6: address-taken mul-var blocks rewrite.
-  (let
-    [addr-mul : ir.CompilerIrBlockList
-      (opt-c179-run-phi-pre
-        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
-        20
-        "entry:
-           branch %3, left, right
-         left:
-           %4 = mul %1, 56 : i64
-           %5 = gep %0, %4 : u8
-           %6 = load %5 : i64
-           jump join
-         right:
-           jump join
-         join:
-           %7 = phi [%1, left], [%2, right] : i64
-           %8 = mul %7, 56 : i64
-           %11 = addr_of %8 storage 1
-           %9 = gep %0, %8 : u8
-           %10 = load %9 : i64
-           return %10")]
-    (test.assert-i64-eq
-      (opt-c179-count-block-phis (& addr-mul) "join")
-      1
-      "phi_pre refuses rewrite when mul-var is address-taken")
-    (test.assert-i64-eq
-      (opt-c179-count-block-loads (& addr-mul) "join")
-      1
-      "phi_pre keeps join load when mul-var is address-taken")))
+      "phi_pre keeps load in join behind faulting VectorBinOp")))
 
 (test
   c364-phi-pre-kind3-arg3-guard-and-uninit-recipes
@@ -12986,57 +12641,6 @@
         (ir.compiler-ir-label-none))
       (ir.compiler-ir-label "pre")
       "load may sink to same-depth preheader but never into deeper loop"))
-  ;; Negative 5: addr-taken store pointer mutated through addr_of blocks load sink.
-  (let
-    [neg-addr-taken-sptr : ir.CompilerIrBlockList
-      (opt-successor-sink-run
-        "c179_sink_load_addr_taken_sptr"
-        (irt.blocks
-          "entry:
-             %2 = gep %0, 8 : u8
-             %3 = addr_of %2 storage 1
-             store_ptr %3, %0 : u64
-             %4 = load %0 : i64
-             store_ptr %2, 99 : i64
-             %5 = eq %1, 0 : i64
-             branch %5, fast, cold
-           fast:
-             return 0
-           cold:
-             return %4"))]
-    (test.assert-i64-eq
-      (opt-successor-sink-def-label
-        (ir.compiler-ir-block-list-view neg-addr-taken-sptr)
-        4
-        (ir.compiler-ir-label-none))
-      (ir.compiler-ir-label "entry")
-      "addr-taken store pointer must block disjoint-offset load sink"))
-  ;; Negative 6: addr-taken intermediate base in load pointer chain blocks sink.
-  (let
-    [neg-addr-taken-mid : ir.CompilerIrBlockList
-      (opt-successor-sink-run
-        "c179_sink_load_addr_taken_mid"
-        (irt.blocks
-          "entry:
-             %2 = gep %0, 8 : u8
-             %3 = addr_of %2 storage 1
-             store_ptr %3, %0 : u64
-             %4 = gep %2, 0 : u8
-             %5 = load %4 : i64
-             store_ptr %0, 99 : i64
-             %6 = eq %1, 0 : i64
-             branch %6, fast, cold
-           fast:
-             return 0
-           cold:
-             return %5"))]
-    (test.assert-i64-eq
-      (opt-successor-sink-def-label
-        (ir.compiler-ir-block-list-view neg-addr-taken-mid)
-        5
-        (ir.compiler-ir-label-none))
-      (ir.compiler-ir-label "entry")
-      "addr-taken intermediate gep base must block disjoint-offset load sink"))
   ;; Negative 7: redefined base between gep and load blocks disjoint-offset sink.
   (let
     [neg-redef-base : ir.CompilerIrBlockList
@@ -13525,84 +13129,6 @@
             4))
         4]
       [(not (opt.opt-cfg-successor-targets-known? after)) 5]
-      [else 42])))
-
-;; An address-taken local is not one value (#8672): `%2`'s address is `%3`, so
-;; the store through `%3` redefines `%2` without naming it, and neither `%2` nor
-;; its copy `%4` keeps a checked pair or a branch fact across that store. `%7`
-;; and its copy `%8` are the same shape on a local whose address is never
-;; taken: the second check of that pair is dropped and the inner branch decided.
-(define (opt-bounds-dom-addr-taken-params) : ir.CompilerIrParamSeq
-  (irt.params "idx=%0:i64, len=%1:i64"))
-
-(define (opt-bounds-dom-addr-taken-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = mov %0 : i64
-       %3 = addr_of %2 storage 1
-       %4 = mov %2 : i64
-       bounds_check %4, %1 message \"taken_copy_ok\"
-       store_ptr %3, 9 : i64
-       bounds_check %2, %1 message \"taken_ok\"
-       %7 = mov %0 : i64
-       %8 = mov %7 : i64
-       bounds_check %8, %1 message \"plain_copy_ok\"
-       bounds_check %7, %1 message \"plain_ok\"
-       %5 = eq %4, 3 : i64
-       branch %5, taken, exit
-     taken:
-       store_ptr %3, 9 : i64
-       %6 = eq %2, 3 : i64
-       branch %6, plain, exit
-     plain:
-       %9 = eq %8, 3 : i64
-       branch %9, inner, exit
-     inner:
-       %10 = eq %7, 3 : i64
-       branch %10, done, exit
-     done:
-       return %2
-     exit:
-       return %0"))
-
-(define (compiler-optimize-bounds-dom-addr-taken-self-test) : i64
-  (let
-    [blocks : ir.CompilerIrBlockList (opt-bounds-dom-addr-taken-blocks)]
-    ;; A raw walk is off-pipeline: it installs the set for its own fixture.
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 12 (& blocks))]
-    [before : i64
-      (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view blocks))]
-    [after : ir.CompilerIrBlockList
-      (let
-        [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
-        [bd : ir.CompilerIrBlockList
-          (opt.opt-bounds-dom-blocks-with-context
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (&mut ctx)
-            (& (opt-bounds-dom-addr-taken-params))
-            12
-            (ir.clone-compiler-ir-block-list (& blocks))
-            (& opt-test-representations))]
-        (match (opt.opt-cvp-range-blocks-with-context
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (&mut ctx)
-          (& (opt-bounds-dom-addr-taken-params))
-          12
-          (& (opt.opt-sym-map-empty))
-          bd)
-          [(Result out _) out]))]
-    (cond
-      [(not (= before 4)) 1]
-      ;; Kept: both checks of the address-taken pair and the first plain one.
-      [(not
-          (=
-            (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view after))
-            3))
-        2]
-      ;; Only `%10` is decided: `%6` reads `%2` after the store.
-      [(not (opt-branch-fold-count-is? (& after) 1 1)) 3]
-      [(not (opt-branch-fold-count-is? (& after) 0 0)) 4]
-      [(not (opt-branch-fold-block-count-is? (& after) 6)) 5]
       [else 42])))
 
 ;; --- unsigned range-check merge ----------------------------------------------
@@ -35258,45 +34784,6 @@ tailcall pos_other() : i64"))]
        %5 = gt %4, %0 : i64
        return %5"))
 
-;; Shapes where a `word` must NOT be read from a pack (#8901). In each one the
-;; word reads `%5` and the compare keeps reading it.
-;;
-;; The pack group's own storage is written through its address before the
-;; dominated read, by a store or by a call handed the address. A group whose
-;; address is taken is memory, not a value: neither its words nor its copies
-;; give a fact.
-(define (opt-global-pack-word-addr-taken-blocks [write : String]) : ir.CompilerIrBlockList
-  (irt.blocks
-    (str_cat.str-cat
-      "entry:
-         %2 = pack [%0, %1] : Pair
-         %3 = addr_of %2 storage 1
-         %4 = gep %3, 8 : u8
-         "
-      write
-      "
-         jump use
-       use:
-         %5 = word %2, 1 : i64
-         %6 = gt %5, %0 : i64
-         return %6")))
-
-;; A packed var whose own address is taken: the store after the pack changes
-;; the var, not the word the pack already holds, so the word may not be read
-;; as the var.
-(define (opt-global-pack-word-value-addr-taken-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %7 = mov 3 : i64
-       %8 = addr_of %7 storage 1
-       %2 = pack [%0, %7] : Pair
-       store_ptr %8, 9 : i64
-       jump use
-     use:
-       %5 = word %2, 1 : i64
-       %6 = gt %5, %0 : i64
-       return %6"))
-
 ;; The group is loop-carried: a phi joins the entry pack and a pack rebuilt in
 ;; the body, and the header reads a word of a copy of the phi. The phi is no
 ;; pack, so the copy resolves to it and the word stays.
@@ -35334,8 +34821,7 @@ tailcall pos_other() : i64"))]
 ;; any pure op within its call-free span: the second `word %2, 1` of `entry`
 ;; becomes a copy of the first, while `word %2, 0` (another index) and the
 ;; `word %2, 1` of `use` (another block) stay. `between` is spliced after the
-;; first read: a redefinition of `%2`, a store through its address, or a call
-;; must keep both reads of word 1 in `entry`.
+;; first read: a redefinition of `%2` or a call must keep both reads of word 1 in `entry`.
 (define (opt-global-word-blocks [between : String]) : ir.CompilerIrBlockList
   (irt.blocks
     (str_cat.str-cat
@@ -36789,19 +36275,6 @@ tailcall pos_other() : i64"))]
       (opt-global-pack-word-run
         "global_pack_word_copied"
         (opt-global-pack-word-copied-blocks))]
-    [pack-word-stored : ir.CompilerIrBlockList
-      (opt-global-pack-word-run
-        "global_pack_word_stored"
-        (opt-global-pack-word-addr-taken-blocks "store_ptr %4, 7 : i64"))]
-    [pack-word-called : ir.CompilerIrBlockList
-      (opt-global-pack-word-run
-        "global_pack_word_called"
-        (opt-global-pack-word-addr-taken-blocks
-          "%9 = call pack_word_clobber(%3) : unit"))]
-    [pack-word-value-stored : ir.CompilerIrBlockList
-      (opt-global-pack-word-run
-        "global_pack_word_value_stored"
-        (opt-global-pack-word-value-addr-taken-blocks))]
     [pack-word-phi : ir.CompilerIrBlockList
       (opt-global-pack-word-run
         "global_pack_word_phi"
@@ -37079,29 +36552,17 @@ tailcall pos_other() : i64"))]
               (ir.compiler-ir-block-list-view pack-word-copied))
             0))
         40]
-      ;; No fold through a group whose storage a store or a call can write, a
-      ;; loop-carried phi, a load, or a packed var written after the pack.
-      [(not (opt-global-pack-word-kept? pack-word-stored)) 49]
-      [(not (opt-global-pack-word-kept? pack-word-called)) 50]
       [(not (opt-global-pack-word-kept? pack-word-phi)) 51]
       [(not (opt-global-pack-word-kept? pack-word-load)) 52]
-      [(not (opt-global-pack-word-kept? pack-word-value-stored)) 53]
       ;; An earlier Word of the same group and index in the same block
-      ;; merges; another index, another block, a redefined group, a group
-      ;; written through its address, or a call between does not.
+      ;; merges; another index, another block, a redefined group, or a call
+      ;; between does not.
       [(not (= (opt-global-word-count "global_word" "%8 = mov 0 : i64") 3)) 54]
       [(not
           (=
             (opt-global-word-count "global_word_redef" "%2 = load %1 : Pair")
             4))
         55]
-      [(!=
-          (opt-global-word-count
-            "global_word_stored"
-            "%8 = addr_of %2 storage 1
-               store_ptr %8, 7 : i64")
-          4)
-        56]
       [(not
           (=
             (opt-global-word-count
@@ -37486,153 +36947,6 @@ tailcall pos_other() : i64"))]
             (ir.compiler-ir-block-list-view addr-of-loop)
             (ir.compiler-ir-label "exit")))
         29]
-      [else 42])))
-
-;; --- address-taken locals are never forwarded (#7972) -----------------------
-;;
-;; `%3` copies the `lhs` parameter and then has its address passed to a call,
-;; which may store through it. The global copy must not forward `%1` into `%3`'s
-;; later reads, nor `%3` into the copy `%4` made before the call; global CSE must
-;; not reuse the pre-call `mul %3, 3` for the post-call one; and affine folding
-;; must not rewrite `add %3, 1` through `%3 = mov %1`. `%11`/`%12` are the same
-;; shapes on the untouched `rhs` parameter, which both passes still forward.
-(define (opt-addr-taken-gvn-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = mov %1 : i64
-       %4 = mov %3 : i64
-       %5 = mul %3, 3 : i64
-       %11 = mov %2 : i64
-       %6 = addr_of %3 storage 1
-       %7 = call write-through(%6) : i64
-       jump next
-     next:
-       %8 = mul %3, 3 : i64
-       %9 = add %3, %4 : i64
-       %12 = add %11, %9 : i64
-       %10 = add %8, %12 : i64
-       return %10"))
-
-(define (opt-addr-taken-affine-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = mov %1 : i64
-       %10 = mov %2 : i64
-       %5 = addr_of %3 storage 1
-       %6 = call write-through(%5) : i64
-       %7 = add %3, 1 : i64
-       %11 = add %10, 4 : i64
-       %9 = add %7, %11 : i64
-       return %9"))
-
-;; Block-local fold (#7973): `%3 = mov 5` is a `set!` after the address was
-;; taken and `%8` copies `%3` before a second call, so neither the constant 5
-;; nor the copy `%8 -> %3` survives the call that may rewrite `%3`. `%11` is the
-;; same constant on a local whose address is never taken, which still folds.
-(define (opt-addr-taken-fold-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = mov %1 : i64
-       %5 = addr_of %3 storage 1
-       %3 = mov 5 : i64
-       %6 = call write-through(%5) : i64
-       %7 = add %3, 1 : i64
-       %8 = mov %3 : i64
-       %9 = call write-through(%5) : i64
-       %10 = add %8, %7 : i64
-       %11 = mov 4 : i64
-       %12 = add %11, 1 : i64
-       %13 = add %10, %12 : i64
-       return %13"))
-
-(define (compiler-optimize-addr-taken-forwarding-self-test) : i64
-  (let
-    [global : ir.CompilerIrBlockList
-      (let
-        [func
-          (opt-global-value-number-function
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (opt-gvn-function
-              "addr_taken_gvn"
-              (opt-gvn-scalar-params)
-              (I64)
-              (opt-addr-taken-gvn-blocks)))]
-        (opt.opt-function-take-blocks! (&mut func)))]
-    [affine : ir.CompilerIrBlockList
-      (opt.opt-affine-fold-blocks
-        16
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks 16 (opt-addr-taken-affine-blocks)))]
-    [fold : ir.CompilerIrBlockList
-      (opt.opt-blocks-build
-        (opt-addr-taken-fold-blocks)
-        opt-test-optimize-block-list!
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases))]
-    (cond
-      ;; Global CSE kept the post-call multiply ...
-      [(not
-          (=
-            (opt-count-mov-dst-blocks (ir.compiler-ir-block-list-view global) 8)
-            0))
-        1]
-      ;; ... and the global copy left every read of %3, and the pre-call copy
-      ;; %4, in place.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view global) 8)
-            3))
-        2]
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view global) 9)
-            3))
-        3]
-      [(not
-          (=
-            (opt-wide-literal-rhs-var (ir.compiler-ir-block-list-view global) 9)
-            4))
-        4]
-      ;; Control: the untouched copy %11 of `rhs` is still forwarded.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var
-              (ir.compiler-ir-block-list-view global)
-              12)
-            2))
-        5]
-      ;; Affine folding left the post-call read of %3 alone ...
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view affine) 7)
-            3))
-        6]
-      ;; ... and still folded the control chain through %10 = mov %2.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var
-              (ir.compiler-ir-block-list-view affine)
-              11)
-            2))
-        7]
-      ;; Fold kept the post-call read of %3 rather than folding 5 + 1 ...
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view fold) 7)
-            3))
-        8]
-      ;; ... and the pre-call copy %8 rather than forwarding %3 into it.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view fold) 10)
-            8))
-        9]
-      ;; Control: the constant of the untaken %11 still folds %12 away.
-      [(not
-          (=
-            (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view fold) 12)
-            (- 0 2)))
-        10]
       [else 42])))
 
 ;; --- sccp honours the wide-literal left-operand refusal ----------------------
@@ -38438,45 +37752,6 @@ tailcall pos_other() : i64"))]
               next
               (& (opt-bool-branch-chain-capture body)))
             "refusal preserves the whole input"))])))
-
-(test
-  bool-branch-chain-taken-left
-  (opt-bool-branch-chain-check
-    "%1 = mov 0 : i64
-     %2 = addr_of %1 storage 1
-     %3 = eq %1, 0 : i64
-     store_ptr %2, 1 : i64
-     %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-taken-right-clone
-  (opt-bool-branch-chain-check
-    "%1 = mov 0 : i64
-     %2 = addr_of %1 storage 1
-     %3 = eq 0, %1 : i64
-     %5 = mov %3 : bool
-     store_ptr %2, 1 : i64
-     %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-taken-comparison
-  (opt-bool-branch-chain-check
-    "%3 = eq %0, 0 : i64
-     %2 = addr_of %3 storage 1
-     store_ptr %2, false : bool
-     %4 = and %3, %3 : bool"
-    4))
-
-(test
-  bool-branch-chain-taken-and
-  (opt-bool-branch-chain-check
-    "%3 = eq %0, 0 : i64
-     %4 = and %3, %3 : bool
-     %2 = addr_of %4 storage 1
-     store_ptr %2, false : bool"
-    4))
 
 (test
   bool-branch-chain-mutable-global
@@ -42886,43 +42161,6 @@ tailcall pos_other() : i64"))]
       [(not (= (opt-licm-word-count-at blocks (ir.compiler-ir-label "loop")) 0))
         3]
       [else 42])))
-
-(test
-  opt-licm-address-taken-high-var
-  (let
-    [frame : i64 16]
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks
-        "entry:
-           %14 = mov 0 : i64
-           %15 = addr_of %14 storage 1
-           jump loop
-         loop:
-           store_ptr %15, 100 : i64
-           %1 = add %14, 1 : i64
-           branch %0, loop, exit
-         exit:
-           return %1")]
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
-    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
-    (match (opt_natural_loop_vec.view loops)
-      [(slice loop)
-        (let
-          [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
-          [body (opt.opt-natural-loop-body-info loop)]
-          [body-instrs : i64
-            (opt.opt-loop-body-instruction-count (& blocks) (& index) body)]
-          [defs : (__tl_dyn-array i32)
-            (opt.opt-licm-loop-def-rows (& blocks) (& index) body body-instrs)]
-          (test.assert-true
-            (opt.opt-used-array-contains (& defs) 14)
-            "LICM def rows grow to include an address-taken local")
-          (test.assert-true
-            (not
-              (opt-licm-loop-may-change? frame false (& blocks) (& index) loop))
-            "a read after a pointer store cannot seed a hoist"))]
-      [_ (test.assert-true false "fixture has one natural loop")])
-    (opt.opt-function-addr-taken-invalidate!)))
 
 (define (compiler-optimize-licm-self-test) : i64
   (let
@@ -52150,55 +51388,6 @@ exit:
             "/"
             (string.int->string effect)))))))
 
-;; An index naming an address-taken var reads its storage (#8913). The store
-;; through its address sits between the gep and both uses, so per-use clones
-;; would read the stored value: the gep stays shared. Over a var whose address
-;; is not taken the same gep splits.
-(test
-  gep-split-addr-taken-capture
-  (for [taken (iterator.range 2 4)]
-    (let
-      [blocks : ir.CompilerIrBlockList
-        (irt.blocks
-          (str_cat.str-cat
-            "entry:\n%2 = add %1, 1 : i64\n%3 = add %1, 2 : i64\n%4 = addr_of %"
-            (string.int->string taken)
-            " storage 1\n%5 = gep %0, %2 : i64\nstore_ptr %4, 3 : i64\n%6 = load %5 : i64\nstore_ptr %5, %1 : i64\nreturn %6"))]
-      [function : ir.CompilerIrFunction
-        (Function
-          (opt-test-symbol "gep_split_addr_taken")
-          (irt.params "base=%0:u64, value=%1:i64")
-          (I64)
-          7
-          (ir.clone-compiler-ir-block-list (& blocks))
-          Ordinary
-          false)]
-      [_addr-taken : unit
-        (opt.opt-function-addr-taken-install!
-          (opt.opt-function-frame function)
-          (opt.opt-function-blocks function))]
-      [rewritten : ir.CompilerIrFunction
-        (opt-gep-split-function
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (& function))]
-      [actual (opt.opt-function-blocks (& rewritten))]
-      (test.assert-true
-        (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& rewritten)))))
-        "an address-taken index has no legal form")
-      (test.assert-true
-        (if (= taken 2)
-          (opt.opt-block-list-eq
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (& blocks)
-            actual)
-          (=
-            (opt-gep-split-test-gep-count
-              (ir.compiler-ir-block-list-view actual))
-            3))
-        (str_cat.str-cat
-          "gep split re-evaluates an index only when its address is not taken, case "
-          (string.int->string taken))))))
-
 ;; Compare the whole block list, including access order, fresh operands and
 ;; widths. An empty expectation means the original function must survive.
 (define (opt-check-gep-fields [body : String] [expected : String]) : unit
@@ -57327,20 +56516,6 @@ exit:
              %2 = add %0, %1 : i64
              %3 = add %0, 9 : i64
              %1 = mov 17 : i64
-             %4 = add %3, %1 : i64
-             return %4"
-        "entry:
-             %2 = add %0, %1 : i64
-             %3 = add %0, 9 : i64
-             %5 = addr_of %1 storage 1
-             store_ptr %5, 23 : i64
-             %4 = add %3, %1 : i64
-             return %4"
-        "entry:
-             %2 = add %0, %1 : i64
-             %3 = add %0, 9 : i64
-             %5 = addr_of %2 storage 1
-             store_ptr %5, 23 : i64
              %4 = add %3, %1 : i64
              return %4"
         "entry:
@@ -62720,39 +61895,46 @@ done:
       [else 42])))
 
 ;; --- noalias fact model self-test -------------------------------------------
+;; The runtime's allocation call, a fresh root. IR text cannot name it: there
+;; `tl_alloc` is a user's symbol of that name.
+(define (opt-alias-test-alloc [dst : i64]) : ir.CompilerIrInstr
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (ir.ir-call dst cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64)))
+
 (define (opt-alias-test-unique-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%0 = alloc i64
-     %1 = gep %0, 8 : i64
-     %2 = add 1, 2 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%1 = gep %0, 8 : i64")
+    (irt.instr "%2 = add 1, 2 : i64")))
 
 (define (opt-alias-test-transitive-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%0 = alloc i64
-     %1 = gep %0, 8 : i64
-     %2 = gep %1, 8 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%1 = gep %0, 8 : i64")
+    (irt.instr "%2 = gep %1, 8 : i64")))
 
 (define (opt-alias-test-load-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %1 = load %0 : i64"))
+  (opt-test-instrs (opt-alias-test-alloc 0) (irt.instr "%1 = load %0 : i64")))
 
 (define (opt-alias-test-store-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     store_ptr %0, 5 : i64"))
+  (opt-test-instrs (opt-alias-test-alloc 0) (irt.instr "store_ptr %0, 5 : i64")))
 
 (define (opt-alias-test-call-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %9 = call tl_noop() : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%9 = call tl_noop() : i64")))
 
 (define (opt-alias-test-epoch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %1 = alloc i64
-     %2 = mov %0 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (opt-alias-test-alloc 1)
+    (irt.instr "%2 = mov %0 : i64")))
 
 (define (opt-alias-test-copy-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "%0 = alloc i64
-     %1 = mov %0 : i64
-     %2 = mov 7 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 0)
+    (irt.instr "%1 = mov %0 : i64")
+    (irt.instr "%2 = mov 7 : i64")))
 
 (define (opt-alias-sample-store) : ir.CompilerIrInstr
   (irt.instr "store_ptr %0, 5 : i64"))
@@ -63445,25 +62627,25 @@ done:
 ;; still cached BEFORE var 4 was allocated, so the store through var 4's storage
 ;; provably misses it and the re-load forwards.
 (define (opt-load-cse-fresh-alloc-epoch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%2 = gep %0, 0 : i64
-     %3 = load %2 : i64
-     %4 = alloc i64
-     %5 = gep %4, 0 : i64
-     store_ptr %5, 9 : i64
-     %6 = load %2 : i64"))
+  (opt-test-instrs
+    (irt.instr "%2 = gep %0, 0 : i64")
+    (irt.instr "%3 = load %2 : i64")
+    (opt-alias-test-alloc 4)
+    (irt.instr "%5 = gep %4, 0 : i64")
+    (irt.instr "store_ptr %5, 9 : i64")
+    (irt.instr "%6 = load %2 : i64")))
 
 ;; Same shape with the allocation moved FIRST: the cached load now happens in
 ;; var 4's epoch, so it may address that very allocation and the store must
 ;; still drop it. Guards the strict `<` in the epoch comparison.
 (define (opt-load-cse-fresh-alloc-epoch-tie-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "%4 = alloc i64
-     %2 = gep %0, 0 : i64
-     %3 = load %2 : i64
-     %5 = gep %4, 0 : i64
-     store_ptr %5, 9 : i64
-     %6 = load %2 : i64"))
+  (opt-test-instrs
+    (opt-alias-test-alloc 4)
+    (irt.instr "%2 = gep %0, 0 : i64")
+    (irt.instr "%3 = load %2 : i64")
+    (irt.instr "%5 = gep %4, 0 : i64")
+    (irt.instr "store_ptr %5, 9 : i64")
+    (irt.instr "%6 = load %2 : i64")))
 
 (define (opt-load-cse-disjoint-copybytes-root-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
@@ -64121,75 +63303,40 @@ done:
     2
     "and one of a global that another object defines"))
 
-;; #12573: a pointer whose own address is taken can be made to point elsewhere,
-;; so its definition gives no address for load CSE or dead-store removal.
+;; #12573: a pointer in memory can be made to point elsewhere, so a read of it
+;; gives the new address to load CSE and dead-store removal.
 (test
   opt-load-cse-re-pointed-pointer
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
        %3 = addr_of %2 storage 1
-       %4 = gep %3, 0 : u8
+       %4 = alloc (MutPtr i64)
        %5 = addr_of %4 storage 1
-       store_ptr %5, %1 : (MutPtr i64)
-       %6 = mov %4 : u64
+       store_ptr %5, %3 : (MutPtr i64)
+       %9 = call unseen(%5) : unit
+       %6 = load %5 : (MutPtr i64)
        store_ptr %6, 7 : i64
        %7 = gep %3, 0 : u8
        %8 = load %7 : i64
        return %8")
-    12
+    22
     "the store went to the new target, so the local is read")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
        %3 = addr_of %2 storage 1
-       %4 = gep %3, 0 : u8
+       %4 = alloc (MutPtr i64)
        %5 = addr_of %4 storage 1
-       store_ptr %5, %1 : (MutPtr i64)
-       %6 = mov %4 : u64
+       store_ptr %5, %3 : (MutPtr i64)
+       %9 = call unseen(%5) : unit
+       %6 = load %5 : (MutPtr i64)
        store_ptr %6, 7 : i64
        %7 = gep %3, 0 : u8
        store_ptr %7, 8 : i64
        return 0")
-    3
+    13
     "the store to the new target is not dead")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%2 = gep %0, 0 : u8
-       %3 = addr_of %0 storage 1
-       store_ptr %3, %1 : (MutPtr i64)
-       store_ptr %2, 7 : i64
-       %4 = gep %0, 0 : u8
-       %5 = load %4 : i64
-       return %5")
-    12
-    "a parameter's field is another word once the parameter is moved")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%2 = call fresh(16) : u64
-       %3 = addr_of %0 storage 1
-       store_ptr %3, %2 : u64
-       %4 = load %2 : i64
-       %5 = gep %0, 0 : u8
-       store_ptr %5, 7 : i64
-       %6 = load %2 : i64
-       %7 = add %4, %6 : i64
-       return %7")
-    22
-    "a moved parameter can point at an allocation of this function")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%2 = call fresh(16) : u64
-       %3 = gep %0, 0 : u8
-       %4 = addr_of %3 storage 1
-       store_ptr %4, %2 : u64
-       %5 = load %2 : i64
-       store_ptr %3, 7 : i64
-       %6 = load %2 : i64
-       %7 = add %5, %6 : i64
-       return %7")
-    22
-    "so can a pointer taken from the parameter")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = call fresh(16) : u64
@@ -64206,20 +63353,6 @@ done:
       "%4 = call fresh(16) : u64
        %9 = gep %4, 0 : u8
        %2 = load %0 : f64
-       %3 = addr_of %2 storage 1
-       store_ptr %9, 5 : i64
-       %5 = load %0 : f64
-       %6 = cast %2 : f64 to i64
-       %7 = cast %5 : f64 to i64
-       %8 = add %6, %7 : i64
-       return %8")
-    21
-    "a loaded value whose own address is taken is not reused")
-  (test.assert-i64-eq
-    (opt-taken-fold-shape
-      "%4 = call fresh(16) : u64
-       %9 = gep %4, 0 : u8
-       %2 = load %0 : f64
        store_ptr %9, 5 : i64
        %5 = load %0 : f64
        %6 = cast %2 : f64 to i64
@@ -64227,7 +63360,7 @@ done:
        %8 = add %6, %7 : i64
        return %8")
     11
-    "an ordinary loaded value is, past a store in a new allocation")
+    "a loaded value is reused past a store in a new allocation")
   (test.assert-i64-eq
     (opt-taken-fold-shape
       "%2 = alloc i64
@@ -65564,10 +64697,19 @@ done:
       (opt-load-cse-run-with-params
         (opt-load-cse-mixed-ref-params)
         (opt-load-cse-fresh-tl-alloc-root-instrs))]
+    ;; As the call-memory summaries have it: the allocation writes nothing.
+    [alloc-summary : opt_i64_i64_map.Map
+      (opt-call-memory-test-map cbi.compiler-builtin-id-tl-alloc 0)]
     [fresh-alloc-epoch : ir.CompilerIrInstrSeq
-      (opt-load-cse-run (opt-load-cse-fresh-alloc-epoch-instrs))]
+      (opt-load-cse-run-with-params-and-call-memory
+        (ir.compiler-ir-param-seq-empty)
+        (& alloc-summary)
+        (opt-load-cse-fresh-alloc-epoch-instrs))]
     [fresh-alloc-epoch-tie : ir.CompilerIrInstrSeq
-      (opt-load-cse-run (opt-load-cse-fresh-alloc-epoch-tie-instrs))]
+      (opt-load-cse-run-with-params-and-call-memory
+        (ir.compiler-ir-param-seq-empty)
+        (& alloc-summary)
+        (opt-load-cse-fresh-alloc-epoch-tie-instrs))]
     [checked-copybytes : ir.CompilerIrInstrSeq
       (opt-load-cse-run-with-params
         (opt-load-cse-mixed-ref-params)
@@ -66865,9 +66007,7 @@ done:
 ;;   mode 3: a bounds check between the stores -> stores stay
 ;;   mode 4: byte 1's `bit_and` also feeds a dead mov -> the stores still
 ;;           fold; that `bit_and` and its `shr` stay
-;;   mode 5: a pure add reading an address-taken local between the stores
-;;           (a load of its storage) -> stores stay
-;;   mode 6: a mov from a global cell between the stores -> stores stay
+;;   mode 5: a mov from a global cell between the stores -> stores stay
 (define (opt-sc-test-store-text [mode : i64] [byte : i64] [off : String]) : String
   (let
     [v : String
@@ -66913,9 +66053,6 @@ done:
         "bounds_check %1, %2 message \"sc_b\"\n"
         "")
       (if (and (= mode 5) (= byte 1))
-        "%72 = add %70, 1 : u32\n"
-        "")
-      (if (and (= mode 6) (= byte 1))
         "%73 = load &@sc_g : u32\n"
         ""))))
 
@@ -66933,9 +66070,6 @@ done:
   (irt.blocks
     (str_cat.str-cat
       "sc_main:\n"
-      (if (= mode 5)
-        "%70 = mov 7 : u32\n%71 = addr_of %70 storage 1\n"
-        "")
       "%10 = gep %0, %1 : u8\n%11 = load %10 : u8\n%12 = cast %11 : u8 to u32\n"
       "%101 = add %1, 1 : i64\n%13 = gep %0, %101 : u8\n%14 = load %13 : u8\n"
       "%15 = cast %14 : u8 to u32\n%16 = shl %15, 8 : u32\n%17 = bit_or %12, %16 : u32\n"
@@ -67013,7 +66147,6 @@ done:
     [m3 : ir.CompilerIrBlockList (opt-sc-test-run 3)]
     [m4 : ir.CompilerIrBlockList (opt-sc-test-run 4)]
     [m5 : ir.CompilerIrBlockList (opt-sc-test-run 5)]
-    [m6 : ir.CompilerIrBlockList (opt-sc-test-run 6)]
     (cond
       ;; The u32 compose is one u32 load; the four byte stores one u32 store
       ;; through the byte-0 gep, and the shr/bit_and extraction is gone.
@@ -67038,12 +66171,10 @@ done:
       [(not (= (opt-sc-test-count (& m4) true 4) 1)) 11]
       [(not (= (opt-sc-test-count (& m4) true 1) 0)) 12]
       [(not (opt-sc-test-verifies? m4)) 13]
-      ;; A read of an address-taken local or of a global cell between the
-      ;; stores is a memory read: the four byte stores stay.
+      ;; A read of a global cell between the stores is a memory read: the four
+      ;; byte stores stay.
       [(not (= (opt-sc-test-count (& m5) true 1) 4)) 14]
       [(not (= (opt-sc-test-count (& m5) true 4) 0)) 15]
-      [(not (= (opt-sc-test-count (& m6) true 1) 4)) 16]
-      [(not (= (opt-sc-test-count (& m6) true 4) 0)) 17]
       [else 42])))
 
 (define (compiler-optimize-unroll-const-pipeline-self-test) : i64
@@ -67384,248 +66515,6 @@ done:
     (compiler-optimize-load-combine-self-test)
     42
     "8-byte little-endian compose folds to one wide load with all bounds checks retained"))
-
-;; Addr-taken GEP base/offset and Mov-chain rejection: when a pointer `p` is
-;; address-taken, `g0 = gep p, 0; store_ptr (addr_of p), buf2; g1..g7 = gep p,
-;; 1..7; b0..b7 = load g0..g7; w = (bit-or ...)` has NO write after `b0`, yet
-;; `g0` points into `buf1` while `g1..g7` point into `buf2`. `load_combine`
-;; must reject any leaf whose base, offset, Add operand, or resolved Mov chain
-;; touches an address-taken var.
-(test
-  load-combine-rejects-addr-taken-gep-operands
-  (let
-    [plain : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        64
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          64
-          (irt.blocks
-            "lc_main:
-               %2 = mov %0 : i64
-               %10 = gep %2, 0 : u8
-               %11 = gep %2, 1 : u8
-               %12 = gep %2, 2 : u8
-               %13 = gep %2, 3 : u8
-               %14 = gep %2, 4 : u8
-               %15 = gep %2, 5 : u8
-               %16 = gep %2, 6 : u8
-               %17 = gep %2, 7 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    [mutated-base : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        64
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          64
-          (irt.blocks
-            "lc_main:
-               %2 = mov %0 : i64
-               %3 = addr_of %2 storage 1
-               %10 = gep %2, 0 : u8
-               store_ptr %3, %1 : i64
-               %11 = gep %2, 1 : u8
-               %12 = gep %2, 2 : u8
-               %13 = gep %2, 3 : u8
-               %14 = gep %2, 4 : u8
-               %15 = gep %2, 5 : u8
-               %16 = gep %2, 6 : u8
-               %17 = gep %2, 7 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    [mutated-mov-chain : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        64
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          64
-          (irt.blocks
-            "lc_main:
-               %2 = mov %0 : i64
-               %3 = addr_of %2 storage 1
-               %4 = mov %2 : i64
-               %10 = gep %4, 0 : u8
-               store_ptr %3, %1 : i64
-               %5 = mov %2 : i64
-               %11 = gep %5, 1 : u8
-               %12 = gep %5, 2 : u8
-               %13 = gep %5, 3 : u8
-               %14 = gep %5, 4 : u8
-               %15 = gep %5, 5 : u8
-               %16 = gep %5, 6 : u8
-               %17 = gep %5, 7 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    [mutated-offset : ir.CompilerIrBlockList
-      (opt.opt-load-combine-blocks
-        80
-        (&mut (opt.opt-use-cache-new))
-        (opt-test-addr-taken-blocks
-          80
-          (irt.blocks
-            "lc_main:
-               %2 = mov 0 : i64
-               %3 = addr_of %2 storage 1
-               %60 = add %2, 0 : i64
-               %10 = gep %0, %60 : u8
-               store_ptr %3, 8 : i64
-               %61 = add %2, 1 : i64
-               %62 = add %2, 2 : i64
-               %63 = add %2, 3 : i64
-               %64 = add %2, 4 : i64
-               %65 = add %2, 5 : i64
-               %66 = add %2, 6 : i64
-               %67 = add %2, 7 : i64
-               %11 = gep %0, %61 : u8
-               %12 = gep %0, %62 : u8
-               %13 = gep %0, %63 : u8
-               %14 = gep %0, %64 : u8
-               %15 = gep %0, %65 : u8
-               %16 = gep %0, %66 : u8
-               %17 = gep %0, %67 : u8
-               %20 = load %10 : u8
-               %21 = load %11 : u8
-               %22 = load %12 : u8
-               %23 = load %13 : u8
-               %24 = load %14 : u8
-               %25 = load %15 : u8
-               %26 = load %16 : u8
-               %27 = load %17 : u8
-               %30 = cast %20 : u8 to i64
-               %31 = cast %21 : u8 to i64
-               %32 = cast %22 : u8 to i64
-               %33 = cast %23 : u8 to i64
-               %34 = cast %24 : u8 to i64
-               %35 = cast %25 : u8 to i64
-               %36 = cast %26 : u8 to i64
-               %37 = cast %27 : u8 to i64
-               %41 = shl %31, 8 : i64
-               %42 = shl %32, 16 : i64
-               %43 = shl %33, 24 : i64
-               %44 = shl %34, 32 : i64
-               %45 = shl %35, 40 : i64
-               %46 = shl %36, 48 : i64
-               %47 = shl %37, 56 : i64
-               %50 = bit_or %30, %41 : i64
-               %51 = bit_or %50, %42 : i64
-               %52 = bit_or %51, %43 : i64
-               %53 = bit_or %52, %44 : i64
-               %54 = bit_or %53, %45 : i64
-               %55 = bit_or %54, %46 : i64
-               %56 = bit_or %55, %47 : i64
-               return %56")))]
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks (ir.compiler-ir-block-list-view plain) 1)
-      1
-      "non-addr-taken GEP base compose folds to one wide load")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks (ir.compiler-ir-block-list-view mutated-base) 1)
-      0
-      "addr-taken GEP base mutated before byte loads must not combine")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks (ir.compiler-ir-block-list-view mutated-base) 0)
-      8
-      "all eight byte loads remain when GEP base is addr-taken")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks
-        (ir.compiler-ir-block-list-view mutated-mov-chain)
-        1)
-      0
-      "addr-taken GEP base reached via Mov chain must not combine")
-    (test.assert-i64-eq
-      (opt-lc-test-count-blocks
-        (ir.compiler-ir-block-list-view mutated-offset)
-        1)
-      0
-      "addr-taken Add offset operand mutated before byte loads must not combine")))
 
 (test
   unroll-const-trip-pipeline
@@ -70640,18 +69529,6 @@ done:
           ""
           "%4 = mov 1684234849 : u32")
         (OptSlDataCase
-          "pointer address taken"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%6 = addr_of %2 storage 1\n%4 = load %3 : u32\nreturn"
-          ""
-          "%4 = load %3 : u32")
-        (OptSlDataCase
-          "load destination address taken"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%6 = addr_of %4 storage 1\n%4 = load %3 : u32\nreturn"
-          ""
-          "%4 = load %3 : u32")
-        (OptSlDataCase
           "duplicate data pointer"
           "abcd"
           "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%2 = mov %5 : u64\n%4 = load %3 : u32\nreturn"
@@ -70705,18 +69582,6 @@ done:
           "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%3 = gep %2, 9 : u8\n%4 = load %3 : i64\nreturn"
           ""
           "%4 = mov 8174155843750357866 : i64")
-        (OptSlDataCase
-          "descriptor alias write"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%6 = addr_of %0 storage 1\nstore_ptr %6, %5 : u64\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn"
-          "other=%5:u64"
-          "%4 = load %3 : u32")
-        (OptSlDataCase
-          "data pointer alias write"
-          "abcd"
-          "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\n%6 = addr_of %2 storage 1\nstore_ptr %6, %5 : u64\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn"
-          "other=%5:u64"
-          "%4 = load %3 : u32")
         (OptSlDataCase
           "nonliteral parameter"
           "abcd"
@@ -91135,13 +90000,6 @@ exit:
     "a parameter never points into this frame, so its length still moves")
   (test.assert-i64-eq
     (opt-licm-frame-loop-loads
-      "%17 = addr_of %0 storage 1
-       %18 = call touch(%17) : unit
-       %12 = gep %0, 8 : u8")
-    1
-    "unless its own address is taken")
-  (test.assert-i64-eq
-    (opt-licm-frame-loop-loads
       "store @gp, %6 : (MutPtr i64)
        %17 = gep &@gp, 0 : u8
        %9 = mov %17 : (&mut r (__tl_dyn-array i64))
@@ -91166,8 +90024,7 @@ exit:
     1
     "and for the store in the loop"))
 
-;; A var whose address is taken has no kind and no root, and neither has its
-;; address, unless the var is an `alloc`.
+;; The address of an `alloc` is that object, and a pointer stored in it is not.
 (test
   opt-licm-addr-of-describes-its-own-storage
   (let
@@ -91177,15 +90034,10 @@ exit:
            entry:
              %1 = alloc i64
              %2 = addr_of %1 storage 1
-             %3 = mov %2 : (MutPtr i64)
+             %3 = alloc (MutPtr i64)
              %4 = addr_of %3 storage 1
-             %5 = mov %0 : (&mut r i64)
-             %6 = addr_of %5 storage 1
-             %8 = addr_of %7 storage 1
-             %10 = gep %9, 0 : u8
-             %11 = mov %0 : (&mut r i64)
-             %12 = addr_of %11 storage 1
-             store_ptr %10, %11 : (&mut r i64)
+             store_ptr %4, %2 : (MutPtr i64)
+             %5 = load %4 : (MutPtr i64)
              return 0
          }")]
     [params (opt.opt-function-params (& func))]
@@ -91206,25 +90058,13 @@ exit:
       5001
       "the address of an alloc is the object")
     (test.assert-i64-eq
-      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 3))
-      0
-      "a var whose address is taken may hold another pointer by now")
-    (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 4))
-      0
-      "the home of a pointer to that object is not the object")
+      5003
+      "the home of a pointer to that object is an object of its own")
     (test.assert-i64-eq
-      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 11))
+      (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup (& state.ptrs) 5))
       0
-      "nor does storing such a var as an array's data give it a kind")
-    (for [var (iterator.range 0 9)]
-      (test.assert-true
-        (=
-          (match (opt.opt-licm-root-env-lookup (& state.roots) var)
-            [(NoRoot) false]
-            [_ true])
-          (<= var 2))
-        "only the parameter, the alloc and its address have a root"))))
+      "a pointer read from the home may be another one by now")))
 
 ;; How many `store_ptr`s the block labelled `label` holds.
 (define (opt-licm-field-label-stores
@@ -91958,8 +90798,7 @@ return 4
 z:
 return 5
 }"]
-    ;; (a) A store through a pointer rewrites the index var after the
-    ;; dominating `Eq`s: single-def cannot see it, address-taken refuses.
+    ;; (a) The `Eq`s of the chain's conds sit in a block above it.
     (test.assert-true
       (opt-switch-plan-forms-var-switch?
         (str_cat.str-cat
@@ -91975,44 +90814,6 @@ branch %8, z, c0
 "
           (string.copy (& chain))))
       "control: dominating Eqs on an unaliased index var form a switch")
-    (test.assert-true
-      (not
-        (opt-switch-plan-forms-var-switch?
-          (str_cat.str-cat
-            "function @sw_addr(tag=%0:i64) -> i64 vars 9 {
-entry:
-%5 = add %0, 0 : i64
-%1 = eq %5, 0 : i64
-%2 = eq %5, 1 : i64
-%3 = eq %5, 2 : i64
-%4 = eq %5, 3 : i64
-%6 = addr_of %5 storage 1
-store_ptr %6, 2 : i64
-%8 = eq %5, 4 : i64
-branch %8, z, c0
-"
-            (string.copy (& chain)))))
-      "a store through the index var's address between Eq and head refuses")
-    ;; A store through the COND var's address: the lone branch reads the
-    ;; stored bool, not `%0 == 0`. Differs from (a)'s control in that alone.
-    (test.assert-true
-      (not
-        (opt-switch-plan-forms-var-switch?
-          (str_cat.str-cat
-            "function @sw_cond_addr(tag=%0:i64) -> i64 vars 9 {
-entry:
-%5 = add %0, 0 : i64
-%1 = eq %5, 0 : i64
-%2 = eq %5, 1 : i64
-%3 = eq %5, 2 : i64
-%4 = eq %5, 3 : i64
-%6 = addr_of %1 storage 1
-store_ptr %6, 0 : bool
-%8 = eq %5, 4 : i64
-branch %8, z, c0
-"
-            (string.copy (& chain)))))
-      "a store through the cond var's address refuses")
     ;; The conds' `Eq`s sit in a sibling arm that does not dominate the chain:
     ;; single-def holds, so only the dominance test refuses.
     (test.assert-true
@@ -92164,15 +90965,6 @@ return 5
   cmp-dup-float
   (test.assert-i64-eq (opt-cmp-dup-float-frame "lt") 4 "an ordered compare")
   (test.assert-i64-eq (opt-cmp-dup-float-frame "eq") 3 "float equality"))
-
-;; Not part of the coverage run below: its var is a value and storage at once,
-;; which the verifier rejects, and there each pass first checks its input.
-(test
-  addr-taken-forwarding
-  (test.assert-i64-eq
-    (compiler-optimize-addr-taken-forwarding-self-test)
-    42
-    "no fact about an address-taken var crosses a call"))
 
 (test
   full-verifier-pass-mutation-coverage
@@ -92334,10 +91126,6 @@ return 5
     (compiler-optimize-bounds-dom-slice-word-self-test)
     42
     "compiler-optimize-bounds-dom-slice-word-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-bounds-dom-addr-taken-self-test)
-    42
-    "compiler-optimize-bounds-dom-addr-taken-self-test")
   (test.assert-i64-eq
     (compiler-optimize-range-merge-self-test)
     42
@@ -93646,86 +92434,6 @@ return
             ": "
             (string.copy (& actual))))))))
 
-;; A def of an address-taken local is a store to it; every other instruction
-;; keeps the IR's form-only class (#8514, #8785).
-(test
-  opt-instr-effect-address-taken-local
-  (let
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks
-        "entry:
-           %1 = addr_of %0 storage 1
-           return %0")]
-    [scan : opt.OptFunctionAddrTakenScan
-      (opt.opt-function-addr-taken-scan-new 4)]
-    (opt.opt-function-addr-taken-scan-blocks! (&mut scan) (& blocks))
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect (& scan.marks) (& (irt.instr "%0 = mov 5 : i64")))
-        (ir.CompilerIrEffect.MemoryWrite))
-      "a def of an address-taken local writes memory")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (& scan.marks)
-          (& (irt.instr "%0 = load %3 : i64")))
-        (ir.CompilerIrEffect.MemoryWrite))
-      "a load into an address-taken local writes it")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (& scan.marks)
-          (& (irt.instr "%3 = add %2, 1 : i64")))
-        (ir.CompilerIrEffect.Pure))
-      "any other local stays pure")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (& scan.marks)
-          (& (irt.instr "%1 = addr_of %0 storage 1")))
-        (ir.CompilerIrEffect.Pure))
-      "taking the address reads nothing")
-    (test.assert-true
-      (ir.compiler-ir-effect-eq?
-        (opt.opt-instr-effect
-          (&
-            (opt.opt-addr-taken-marks-blocks
-              4
-              (& (irt.blocks "entry:\n return 0"))))
-          (& (irt.instr "%0 = mov 5 : i64")))
-        (ir.CompilerIrEffect.Pure))
-      "a function without an address-taken local keeps the form-only class")))
-
-;; `opt-instr-effect` is the optimizer's one effect classifier: a direct call of
-;; the IR's form-only `compiler-ir-instr-effect` would call a def of an
-;; address-taken local pure (#8514, #8785). So compiler_optimize.tl names it,
-;; qualified, exactly once, inside `opt-instr-effect`.
-(define (opt-test-qualified-instr-effect-count) : i64
-  (let
-    [source : String
-      (byte_buf.to-string (io.read-file "src/compiler_optimize.tl"))]
-    [needle : String ".compiler-ir-instr-effect"]
-    [count : i64 0]
-    (for [start
-      (iterator.range
-        0
-        (+
-          (-
-            (string.string-length (& source))
-            (string.string-length (& needle)))
-          1))]
-      (when
-        (string.is-string-prefix-at (& source) (& needle) start)
-        (+= count 1)))
-    count))
-
-(test
-  opt-instr-effect-sole-classifier
-  (test.assert-i64-eq
-    (opt-test-qualified-instr-effect-count)
-    1
-    "every effect query in compiler_optimize.tl goes through opt-instr-effect"))
-
 ;; The per-stage address-taken contract is checked by every stage in a test
 ;; build, so a stage that creates an `addr_of` or leaves a stale superset fails
 ;; the pipeline that runs it. These are the check's own three failure paths.
@@ -93737,55 +92445,6 @@ return
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (opt.opt-function-addr-taken-install! frame (& blocks))
   blocks)
-
-(test
-  opt-addr-taken-check-stage-catches-contract-breaks
-  (let
-    [frame : i64 2]
-    [quiet : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump 0))))]
-    [loud : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 1 0 1))))]
-    [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; The installed set is exact for both fixtures' own bodies.
-    [_quiet : unit (opt.opt-function-addr-taken-install! frame (& quiet))]
-    [_same : unit (opt.opt-addr-taken-check-stage! "fold" frame (& quiet))]
-    [exact? : bool (string.eq (opt.opt-rewrite-ice-last) "")]
-    ;; A stage that creates an `addr_of` is caught.
-    [_created : unit (opt.opt-addr-taken-check-stage! "fold" frame (& loud))]
-    [created? : bool
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `fold` created addr_of")]
-    ;; A stage that deletes one without reinstalling is caught too.
-    [_capture-stale : unit (opt.opt-rewrite-ice-capture! true)]
-    [_loud : unit (opt.opt-function-addr-taken-install! frame (& loud))]
-    [_stale : unit (opt.opt-addr-taken-check-stage! "fold" frame (& quiet))]
-    [stale? : bool
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `fold` left a stale superset without refresh")]
-    [_capture-missing : unit (opt.opt-rewrite-ice-capture! true)]
-    ;; Every pipeline stage needs a row.
-    [_missing : unit
-      (opt.opt-addr-taken-check-stage! "not_a_stage" frame (& quiet))]
-    [missing? : bool
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `not_a_stage` is missing from opt-addr-taken-contract")]
-    (test.assert-true exact? "an exact stage output passes the rescan")
-    (test.assert-true created? "a stage that creates addr_of fails the rescan")
-    (test.assert-true
-      stale?
-      "a stage that deletes addr_of without reinstalling fails")
-    (test.assert-true missing? "a stage without a contract row fails")
-    (opt.opt-rewrite-ice-capture! false)))
 
 ;; --- dead stores to a store-only global --------------------------------------
 ;;
@@ -94384,25 +93043,27 @@ return
 
 (test
   inline-local-actual-pointer-write
-  ;; #11715: a write through a pointer changes a caller local whose address is
-  ;; taken, so the inlined body reads a copy made at the call.
+  ;; #11715: a write through a pointer changes a caller local, so the inlined
+  ;; body uses the value the caller read before the call.
   (for [level (iterator.range 1 3)]
     (test.assert-true
       (opt-inline-actual-case?
-        3
-        "%1 = addr_of %0 storage 1\n%2 = call touch(%0, %1) : i64\nreturn %2"
+        5
+        "%3 = alloc i64\n%1 = addr_of %3 storage 1\nstore_ptr %1, %0 : i64\n%4 = load %1 : i64\n%2 = call touch(%4, %1) : i64\nreturn %2"
         "store_ptr %1, 9 : i64\n%2 = add %0, 1 : i64\nreturn %2"
         ""
         "entry:
-  %1 = addr_of %0 storage 1
-  %3 = mov %0 : i64
+  %3 = alloc i64
+  %1 = addr_of %3 storage 1
+  store_ptr %1, %0 : i64
+  %4 = load %1 : i64
   store_ptr %1, 9 : i64
-  %5 = add %3, 1 : i64
+  %5 = add %4, 1 : i64
   %2 = mov %5 : i64
   return %2
 "
         level)
-      "an address-taken local keeps its call-entry value")))
+      "the argument keeps its call-entry value")))
 
 (test
   inline-local-actual-writing-call
@@ -103502,9 +102163,9 @@ i0.cont:
         (ir.compiler-ir-param-seq-empty)
         (& mem)
         (opt-test-instrs
-          (irt.instr "%1 = alloc i64")
-          (irt.instr "%2 = alloc i64")
-          (irt.instr "%3 = alloc i64")
+          (ir.ir-call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+          (ir.ir-call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+          (ir.ir-call 3 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
           (irt.instr "%4 = gep %1, 0 : i64")
           (irt.instr "%5 = load %4 : i64")
           (irt.instr "%6 = gep %3, 0 : i64")
@@ -107175,20 +105836,6 @@ i0.cont:
         (opt-c319-copy-count (& out-t2))
         2
         "negative: tier-2 partial-overlap copy_bytes (%src+8), %local refused"))
-    ;; (4d) Negative (#8190): direct write to addr-taken slot of %src refused.
-    (let
-      [out
-        (opt-c319-run-copy-fwd
-          -1
-          false
-          (ir.clone-compiler-ir-param-seq (& params))
-          (& clean)
-          (& mem)
-          "entry:\n%10 = mov 7 : i64\n%11 = addr_of %10 storage 1\n%4 = alloc i64\n%6 = addr_of %4 storage 1\ncopy_bytes %6, %11, 8\n%10 = mov 99 : i64\n%15 = load %6 : i64\nreturn %15")]
-      (test.assert-i64-eq
-        (opt-c319-copy-count (& out))
-        1
-        "negative (#8190): direct write to addr-taken src slot refuses forwarding"))
     ;; (4e) Negative: pre-sink derived pointer crossing into sink block refused.
     (let
       [out
@@ -110956,55 +109603,6 @@ other:
         "full scan detects mid-block terminator instead of skipping via tail-only"))))
 
 (test
-  c356-addr-taken-monotonic-superset-within-round
-  (let
-    [frame : i64 2]
-    [quiet : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump 0))))]
-    [loud0 : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 1 0 1))))]
-    [loud1 : ir.CompilerIrBlockList
-      (ir.compiler-ir-blocks
-        (ir.CompilerIrBlock.Block
-          (ir.compiler-ir-label "entry")
-          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 0 1 1))))]
-    (opt.opt-function-addr-taken-install! frame (& loud0))
-    (test.assert-true
-      (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0)
-      "installed set marks var 0")
-    ;; Effect stage deleting addr_of keeps monotonic superset valid within the round.
-    (opt.opt-addr-taken-stage-effect!)
-    (opt.opt-addr-taken-refresh! frame (& quiet))
-    (test.assert-true
-      (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0)
-      "within-round refresh retains conservative monotonic superset without rescan")
-    ;; Stage check accepts deleted addr_of under monotonic superset, still catches created addr_of.
-    (opt.opt-rewrite-ice-capture! true)
-    (opt.opt-addr-taken-check-stage! "dce" frame (& quiet))
-    (test.assert-true
-      (string.eq (opt.opt-rewrite-ice-last) "")
-      "monotonic superset accepts deleted addr_of after Effect stage")
-    (opt.opt-addr-taken-check-stage! "dce" frame (& loud1))
-    (test.assert-true
-      (string.eq
-        (opt.opt-rewrite-ice-last)
-        "optimizer: internal error: stage `dce` created addr_of")
-      "monotonic superset still catches newly created addr_of")
-    (opt.opt-rewrite-ice-capture! false)
-    ;; Round/function boundary invalidation clears superset and forces exact rescan.
-    (opt.opt-function-addr-taken-invalidate!)
-    (opt.opt-addr-taken-refresh! frame (& quiet))
-    (test.assert-true
-      (not (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0))
-      "boundary invalidation rescans cleanly and clears dropped addr_of")))
-
-(test
   c356-o1-ctor-adopt-zero-doms-lazy-csr
   (match (irt.func
     "function @o1_zero_doms(sret=%0:u64, src=%1:u64) -> u64 vars 12 {
@@ -114384,8 +112982,10 @@ return %3"]
   (test.assert-i64-eq
     (opt-header-loads-left
       "entry:
-         %3 = alloc i64
-         %4 = alloc i64
+         %12 = alloc i64
+         %3 = addr_of %12 storage 1
+         %13 = alloc i64
+         %4 = addr_of %13 storage 1
          %11 = bitcast %4 : u64 to (__tl_dyn-array i64)
          %5 = gep %11, 0 : u64
          store_ptr %5, %3 : u64
@@ -114401,7 +113001,8 @@ return %3"]
   (test.assert-i64-eq
     (opt-header-loads-left
       "entry:
-         %3 = alloc i64
+         %12 = alloc i64
+         %3 = addr_of %12 storage 1
          %5 = gep %0, 0 : u64
          store_ptr %5, %3 : u64
          %6 = call lp_callee() : i64
@@ -114416,15 +113017,14 @@ return %3"]
   (test.assert-i64-eq
     (opt-header-loads-left
       "entry:
-         %3 = alloc i64
-         %4 = alloc i64
+         %12 = alloc i64
+         %3 = addr_of %12 storage 1
          %8 = load %3 : i64
-         store_ptr %4, 9 : i64
          %9 = load %3 : i64
          %10 = add %8, %9 : i64
          return %10")
     1
-    "a store in one new allocation leaves another"))
+    "with no store between them the second load goes"))
 
 ;; A var with a second definition holds a copied value only between the two.
 (define (opt-named-uses [other-def : String]) : i64

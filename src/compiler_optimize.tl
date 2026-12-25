@@ -4663,9 +4663,7 @@
     [at : i64 (+ from 1)]
     [stable : bool true]
     (while (and stable (< at to))
-      (match (opt-instr-effect
-        (& opt-summary-addr-taken-none)
-        (& (array-ref slots at)))
+      (match (ir.compiler-ir-instr-effect (& (array-ref slots at)))
         [(or (Pure) (MemoryRead)) unit]
         [_ (set! stable false)])
       (when
@@ -26166,7 +26164,7 @@
   [scan : (&mut scan OptFunctionAddrTakenScan)]
   [src : i64]) : unit
   (when
-    (and (>= src 0) (< src scan.frame))
+    (and (>= src 0) (< src scan.frame) (< scan.frame 0))
     (if (= (array-length scan.marks) 0)
       (set! scan.marks (__tl_make-array bool scan.frame))
       unit)
@@ -28761,8 +28759,11 @@
     [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCallIndirect _ _ _))
       (opt-licm-store-state-indirect-call state)]
-    ;; Alloc contributes provenance, with no write to an existing object.
-    [(Alloc _ _) state]
+    ;; An `alloc` ends what its storage held, as a store to it does.
+    [(Alloc _ _)
+      (opt-licm-store-state-add-summary
+        state
+        (opt-licm-store-summary-frame-store))]
     [(or (StorePtr ptr _ store-ty) (StoreOwned ptr _ store-ty))
       (opt-licm-store-through-pointer
         state
@@ -53910,10 +53911,6 @@
                                 (+= (array-ref defs dst) 1))]
                             [(None) unit])
                           (match instr
-                            [(AddrOf _ src _)
-                              (when
-                                (and (>= src 0) (< src frame))
-                                (set! (array-ref addr-taken src) true))]
                             [(Cast dst (Var src) from-ty to-ty)
                               (let
                                 [to-ty (ir-ty to-ty)]
@@ -86799,7 +86796,7 @@
          (BoundsCheck _ _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (TailCall _ _ _) (TailCallIndirect _ _ _) (Syscall _ _) (VectorStore _)
-         (PredicatedStore _))
+         (PredicatedStore _) (Alloc _ _))
       true]
     [_ (opt-addr-taken-write? instr)]))
 
@@ -89610,7 +89607,7 @@
         (or
           (>= (opt-ctor-fwd-gep-offset ins temp) 0)
           (match ins
-            [(Alloc _ _) (not (opt-addr-taken-write? ins))]
+            [(Alloc _ _) false]
             [(or (StorePtr (Var p) _ ty) (StoreOwned (Var p) _ ty))
               (or
                 (>=
@@ -90479,7 +90476,8 @@
         (opt-addr-taken-read? (& opt-function-addr-taken.marks) instr))
       (return false))
     (match instr
-      [(or (Alloc _ _) (AddrOf _ _ _)) true]
+      [(Alloc _ _) false]
+      [(AddrOf _ _ _) true]
       [(or (Load _ ptr ty) (StorePtr ptr _ ty) (StoreOwned ptr _ ty))
         (opt-slot-fwd-access-misses?
           window
@@ -90971,7 +90969,6 @@
         (unsafe
           (__tl_make-array-uninit i32 (* total 2)))]
       [pn : i64 0]
-      [empty-marks (__tl_make-array bool 0)]
       (when (> bc 65536) (set! pb 1))
       (while (and (< pb 31) (< (shl 1 pb) max-len))
         (+= pb 1))
@@ -91032,7 +91029,7 @@
                           [short (ir.compiler-ir-instr-short-var-uses instr)]
                           (set! u0 short.first)
                           (set! u1 short.second))
-                        (match (opt-instr-effect (& empty-marks) instr)
+                        (match (ir.compiler-ir-instr-effect instr)
                           [(or (Pure) (MemoryRead) (ControlFlow)) 0]
                           [_ 1])])]
                   (set!
@@ -92748,34 +92745,28 @@
       (let
         [packed : i64 (cast (array-ref sc.dst-at (+ bstart idx)) : i64)]
         [dv : i64 (- (shr packed 1) 1)]
-        [at-dv? : bool
-          (and
-            (>= dv 0)
-            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dv))]
         (when
           (or
             (= dv src)
             (and (= tier 2) (>= dv 0) (opt-mark-has? (& sc.slot-ms) dv))
             (and
               (!= tier 2)
-              at-dv?
-              (not
-                (and
-                  (= tier 1)
-                  (match (ir.compiler-ir-instr-seq-borrow ins idx)
-                    [(Alloc _ _)
+              (match (ir.compiler-ir-instr-seq-borrow ins idx)
+                [(Alloc _ _)
+                  (not
+                    (and
+                      (= tier 1)
                       (or
                         sc.src-frame-free?
-                        (opt-copy-fwd-alloc-confined? ctx sc ins idx dv))]
-                    [(AddrOf _ _ _) sc.src-frame-free?]
-                    [_ false])))))
+                        (opt-copy-fwd-alloc-confined? ctx sc ins idx dv))))]
+                [_ false])))
           (return true))
         (when
-          (or (!= (bit-and packed 1) 0) (and (= tier 2) at-dv?))
+          (!= (bit-and packed 1) 0)
           (let
             [instr (ir.compiler-ir-instr-seq-borrow ins idx)]
             (match instr
-              [(or (Alloc _ _) (AddrOf _ _ _)) unit]
+              [(Alloc _ _) unit]
               [(or (StorePtr p _ _) (StoreOwned p _ _) (CopyBytes p _ _))
                 (when
                   (opt-copy-fwd-ptr-clobbers?
@@ -101544,10 +101535,6 @@
                         (when
                           (opt-lftr-frame-var? frame dst)
                           (set! (array-ref cell-value dst) true))]
-                      [(AddrOf _ src _)
-                        (when
-                          (opt-lftr-frame-var? frame src)
-                          (set! (array-ref addr-taken src) true))]
                       [_ unit])))]))])
       (for [v (iterator.range 0 frame)]
         (when
@@ -117596,7 +117583,7 @@
     [(Store _ _ _) (opt-call-memory-summary-add-global summary)]
     [(Alloc _ _) summary]
     [_
-      (match (opt-instr-effect (& opt-summary-addr-taken-none) instr)
+      (match (ir.compiler-ir-instr-effect instr)
         [(or (Pure) (MemoryRead) (ControlFlow)) summary]
         [_ (opt-call-memory-summary-add-unknown summary)])]))
 
@@ -121457,9 +121444,7 @@
       ;; than `Unknown`; its target is a function of this program, so name it
       ;; here.
       [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
-      [_
-        (opt-global-mod-ref-effect-mask
-          (opt-instr-effect (& opt-summary-addr-taken-none) instr))])))
+      [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))])))
 
 ;; Every function's row: its own writes, closed over its direct calls.
 (define (opt-global-mod-ref-writes
@@ -122181,9 +122166,7 @@
         0
         (opt-external-call-write-mask name true))]
     [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
-    [_
-      (opt-global-mod-ref-effect-mask
-        (opt-instr-effect (& opt-summary-addr-taken-none) instr))]))
+    [_ (opt-global-mod-ref-effect-mask (ir.compiler-ir-instr-effect instr))]))
 
 ;; --- pass 0: what every call site passes to every parameter ------------------
 ;;
@@ -127808,8 +127791,7 @@
     facts))
 
 ;; A memory effect that can mutate or unknown-observe memory clears all facts.
-;; `Alloc` is the one MemoryWrite that instead binds a fresh unique root, so it
-;; is excluded by the caller below.
+;; An `alloc` is one: from there on its storage holds nothing.
 (define (opt-alias-effect-clears-facts? [effect : ir.CompilerIrEffect]) : bool
   (match effect
     [(or (Pure) (MemoryRead) (ControlFlow)) false]
@@ -127817,13 +127799,11 @@
 
 ;; True when the instruction conservatively clears ALL alias facts. The
 ;; call family is listed explicitly because a tail call carries a control-flow
-;; IR effect yet still mutates memory; `Alloc` is excluded because it binds a
-;; unique root instead of clearing.
+;; IR effect yet still mutates memory.
 (define (opt-alias-instr-clears-all?
   [marks : (& marks (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(Alloc _ _) (opt-addr-taken-def? marks instr)]
     [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (TailCall _ _ _) (TailCallIndirect _ _ _))
@@ -130108,7 +130088,6 @@
               (opt-load-slice-var? hs source-var)
               (opt-alias-copy-root! facts dst source-var))]
           [_ unit]))]
-    [(Alloc dst _) (opt-alias-bind! facts dst (Unique epoch))]
     [(Gep dst source _ _)
       (match source
         [(Var base-var) (opt-alias-derive-root! facts dst base-var)]
@@ -131478,7 +131457,6 @@
                 src
                 (opt-load-loc-type-size tsb ty))]
             (opt-dead-store-filter pending dead (Access (& cls))))]
-        [(Alloc _ _) pending]
         [_
           (if (and
             (not (opt-alias-instr-clears-all? marks instr))

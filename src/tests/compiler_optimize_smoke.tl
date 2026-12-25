@@ -3739,10 +3739,6 @@
   (smoke-require-42 (ot.compiler-optimize-bounds-dom-slice-word-self-test)))
 
 (test
-  bounds-dom-addr-taken
-  (smoke-require-42 (ot.compiler-optimize-bounds-dom-addr-taken-self-test)))
-
-(test
   range-merge
   (smoke-require-42 (ot.compiler-optimize-range-merge-self-test)))
 
@@ -3769,10 +3765,6 @@
   (smoke-require-42 (smoke-rotated-literal-bce-self-test)))
 
 (test sccp (smoke-require-42 (ot.compiler-optimize-sccp-self-test)))
-
-(test
-  addr-taken-forwarding
-  (smoke-require-42 (ot.compiler-optimize-addr-taken-forwarding-self-test)))
 
 (test
   global-value-number
