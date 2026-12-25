@@ -1,2 +1,2 @@
 path	required	advisory	reason
-src/compiler_opt_range.tl	stage2-selfhost-compile-manifest,stage2-spmd-simd-comparison,linux-instruction-count-baseline	@compiler	Direct tracked input named by its owning verifier or compile manifest. Range facts steer SPMD lowering and affect instruction counts.
+src/compiler_opt_range.tl	stage2-selfhost-compile-manifest,stage2-spmd-simd-comparison,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,linux-instruction-count-baseline	@compiler	Direct tracked input named by its owning verifier or compile manifest. Range facts steer SPMD lowering and affect instruction counts.
