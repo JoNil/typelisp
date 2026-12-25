@@ -1,0 +1,103 @@
+# #8505: imported helper containing foreach called from parallel foreach is
+# rejected (both varying and uniform arguments) across prebuilt and source
+# stdlib routes, with diagnostic pointing at both the helper foreach and the
+# call site. Calling an imported helper containing foreach from spmd-scan stays
+# legal and runs with the expected exit code.
+do none
+target -
+opt 0
+mode scalar
+
+case c466-8505-imported-helper-nested-foreach
+file pkg_varying/typelisp.pkg
+(package (name "nested_varying") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg_varying/src/helper.tl
+(module helper)
+
+(define (run-inner [out : (&mut (Slice i64))] [bias : i64] [n : i64]) : unit
+  (foreach ([j : i64 0 n]) (set! (array-ref out j) (+ bias j))))
+end-file
+file pkg_varying/src/main.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([i : i64 0 4]) (helper.run-inner (&mut out) i 4))
+    0))
+end-file
+file pkg_uniform/typelisp.pkg
+(package (name "nested_uniform") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg_uniform/src/helper.tl
+(module helper)
+
+(define (run-inner [out : (&mut (Slice i64))] [n : i64]) : unit
+  (foreach ([j : i64 0 n]) (set! (array-ref out j) j)))
+end-file
+file pkg_uniform/src/main.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([i : i64 0 4]) (helper.run-inner (&mut out) 4))
+    0))
+end-file
+file pkg_scan_ok/typelisp.pkg
+(package (name "scan_helper_ok") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg_scan_ok/src/helper.tl
+(module helper)
+
+(define (fill-from [out : (&mut (Slice i64))] [value : i64] [n : i64]) : unit
+  (foreach ([j : i64 0 n]) (set! (array-ref out j) (+ value j))))
+end-file
+file pkg_scan_ok/src/main.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [xs : (Array i64 4) (make-array i64 4)]
+    [out : (Array i64 4) (make-array i64 4)]
+    (set! (array-ref xs 0) 9)
+    (set! (array-ref xs 1) 10)
+    (set! (array-ref xs 2) 10)
+    (set! (array-ref xs 3) 10)
+    (spmd-scan
+      sum
+      ([i : i64 0 4] [prefix : i64 0])
+      (array-ref xs i)
+      (helper.fill-from (&mut out) prefix 4))
+    ;; Final prefix is 39, so out[3] = 39 + 3 = 42.
+    (array-ref out 3)))
+end-file
+step varying-prebuilt
+run build --manifest-path "{{dir}}/pkg_varying/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains in SPMD helper `helper/run-inner` called here
+step varying-source
+run build --manifest-path "{{dir}}/pkg_varying/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains in SPMD helper `helper/run-inner` called here
+step uniform-prebuilt
+run build --manifest-path "{{dir}}/pkg_uniform/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains in SPMD helper `helper/run-inner` called here
+step uniform-source
+run build --manifest-path "{{dir}}/pkg_uniform/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains in SPMD helper `helper/run-inner` called here
+step scan-ok-prebuilt
+run build --manifest-path "{{dir}}/pkg_scan_ok/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec "{{dir}}/pkg_scan_ok/target/dev/scan_helper_ok{{exe}}"
+exit 42
+step scan-ok-source
+run build --manifest-path "{{dir}}/pkg_scan_ok/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/pkg_scan_ok/target/dev/scan_helper_ok{{exe}}"
+exit 42
