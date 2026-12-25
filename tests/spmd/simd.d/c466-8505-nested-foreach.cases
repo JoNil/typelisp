@@ -153,3 +153,83 @@ exit 1
 stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
 stderr contains b.tl:4:
 stderr contains in SPMD helper `b/run-b` called here
+
+case c466-8505-renamed-import-alias-vis-collision
+file pkg_alias_collision/typelisp.pkg
+(package (name "alias_collision") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg_alias_collision/src/a.tl
+(module a)
+
+(define (good [out : (&mut (Slice i64))]) : unit
+  unit)
+
+(define (bad [out : (&mut (Slice i64))]) : unit
+  (foreach ([j : i64 0 4]) (set! (array-ref out j) j)))
+end-file
+file pkg_alias_collision/src/main.tl
+(import a)
+(import a.bad as good)
+
+(define (both [out : (&mut (Slice i64))]) : unit
+  (a.good out)
+  (good out))
+
+(define (main) : i64
+  (let
+    [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([i : i64 0 4]) (both (&mut out)))
+    0))
+end-file
+step alias-prebuilt
+run build --manifest-path "{{dir}}/pkg_alias_collision/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains a.tl:7:
+stderr contains in SPMD helper `a/bad` called here
+step alias-source
+run build --manifest-path "{{dir}}/pkg_alias_collision/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains a.tl:7:
+stderr contains in SPMD helper `a/bad` called here
+
+case c466-8505-root-bare-name-helper-stack-collision
+file pkg_stack_collision/typelisp.pkg
+(package (name "stack_collision") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file pkg_stack_collision/src/a.tl
+(module a)
+
+(define (inner [out : (&mut (Slice i64))]) : unit
+  (foreach ([j : i64 0 4]) (set! (array-ref out j) j)))
+
+(define (run-a [out : (&mut (Slice i64))]) : unit
+  (inner out))
+end-file
+file pkg_stack_collision/src/main.tl
+(import a)
+
+(define (inner [out : (&mut (Slice i64))]) : unit
+  (a.run-a out))
+
+(define (main) : i64
+  (let
+    [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([i : i64 0 4]) (inner (&mut out)))
+    0))
+end-file
+step stack-collision-prebuilt
+run build --manifest-path "{{dir}}/pkg_stack_collision/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains a.tl:4:
+stderr contains in SPMD helper `a/inner` called here
+stderr contains in SPMD helper `a/run-a` called here
+step stack-collision-source
+run build --manifest-path "{{dir}}/pkg_stack_collision/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains nested foreach inside foreach is not supported; use a rank-2 foreach instead
+stderr contains a.tl:4:
+stderr contains in SPMD helper `a/inner` called here
+stderr contains in SPMD helper `a/run-a` called here

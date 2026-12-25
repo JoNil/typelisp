@@ -30925,7 +30925,7 @@
   (No)
   (Scalar)
   (Imported ast.AstType (Box ast.AstImportedSpmdCallableList))
-  (Some i64 i64 ast.AstParamList ast.AstType ast.AstExpr))
+  (Some i64 i64 ast.AstParamList i64 ast.AstExpr))
 
 (defenum ResultTcSpmdInlineHelper
   (Ok TcSpmdInlineHelper)
@@ -80556,40 +80556,46 @@
 (define (tc-spmd-inline-helper-from-decl
   [ctx : TcContext]
   [expr-bases : i64]
-  [name-id : i64]
+  [decl-id : i64]
   [module-id : i64]
   [decl : ast.AstDecl]) : ResultTcSpmdInlineHelper
   (match decl
-    [(DefFn decl-meta _ params ret body-box _)
-      (let
-        [body : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases body-box)]
-        (Ok (Some name-id module-id params ret body)))]
+    [(DefFn _ fn-name params _ body-box _)
+      (Ok
+        (Some
+          (tc-module-name-id-by-id module-id fn-name)
+          module-id
+          params
+          decl-id
+          (ast.ast-expr-segment-bases-get expr-bases body-box)))]
     [(Extern _ fn-name (Function) metadata ty)
-      (match (ast.ast-extern-metadata-imported-spmd (deref metadata))
-        [(No)
-          (let
-            [canonical-id : i64
-              (if (csym.compiler-symbol-root-module-id? module-id)
-                fn-name
-                (tc-module-name-id-by-id module-id fn-name))]
+      (let
+        [canonical-id : i64 (tc-module-name-id-by-id module-id fn-name)]
+        (match (ast.ast-extern-metadata-imported-spmd (deref metadata))
+          [(No)
             (match (tc-tli-hydrated-spmd-inline ctx canonical-id)
-              [(Inline params ret body-id)
-                (let
-                  [body : ast.AstExpr
-                    (ast.ast-expr-segment-bases-get expr-bases body-id)]
-                  (Ok (Some name-id module-id params ret body)))]
-              [_ (Ok (No))]))]
-        [(Package _ _ _ callables) (Ok (Imported ty callables))]
-        [(Inline params ret body-id)
-          (let
-            [body : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases body-id)]
-            (Ok (Some name-id module-id params ret body)))])]
+              [(Inline params _ body-id)
+                (Ok
+                  (Some
+                    canonical-id
+                    module-id
+                    params
+                    decl-id
+                    (ast.ast-expr-segment-bases-get expr-bases body-id)))]
+              [_ (Ok (No))])]
+          [(Package _ _ _ callables) (Ok (Imported ty callables))]
+          [(Inline params _ body-id)
+            (Ok
+              (Some
+                canonical-id
+                module-id
+                params
+                decl-id
+                (ast.ast-expr-segment-bases-get expr-bases body-id)))]))]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (deref inner-box)]
-        (tc-spmd-inline-helper-from-decl ctx expr-bases name-id module-id inner))]
+        (tc-spmd-inline-helper-from-decl ctx expr-bases decl-id module-id inner))]
     [_ (Ok (No))]))
 
 (define (tc-spmd-inline-helper-lookup
@@ -80600,46 +80606,54 @@
   [func : (& ast.AstExpr)]) : ResultTcSpmdInlineHelper
   (match (tc-spmd-inline-helper-resolve-name ctx env spmd-env func)
     [(Ok _ lookup-id)
-      (if (tc-spmd-inline-helper-stack-contains-for-state?
-        (tc-job-state-spmd-traversal (tc-context-job-state ctx))
-        lookup-id)
-        (Err
-          (tc-kind-message
-            (Spmd)
-            "typecheck: recursive SPMD helper call is not supported"))
-        (let
-          [handle : i64 (tc-callee-symbol-handle ctx lookup-id)]
-          (if (csym.compiler-symbols-handle-found? handle)
-            (if (or
-              (=
-                (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-function-define))
-              (=
-                (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-extern)))
+      (let
+        [handle : i64 (tc-callee-symbol-handle ctx lookup-id)]
+        (if (and
+          (csym.compiler-symbols-handle-found? handle)
+          (or
+            (=
+              (csym.compiler-symbol-handle-kind handle)
+              (csym.compiler-symbol-kind-function-define))
+            (=
+              (csym.compiler-symbol-handle-kind handle)
+              (csym.compiler-symbol-kind-extern))))
+          (let
+            [declaration-id : i64 (csym.compiler-symbol-handle-index handle)]
+            [module-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                (tc-context-symbols (& ctx))
+                declaration-id
+                (tc-context-module-id ctx))]
+            [decl : ast.AstDecl
+              (try
+                (csym.compiler-symbols-decl-at-index
+                  (tc-context-symbols (& ctx))
+                  declaration-id))]
+            (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
+              (Ok (Scalar))
               (let
-                [declaration-id : i64
-                  (csym.compiler-symbol-handle-index handle)]
-                [module-id : i64
-                  (csym.compiler-symbols-owner-module-id-at-index-or
-                    (tc-context-symbols (& ctx))
-                    declaration-id
-                    (tc-context-module-id ctx))]
-                [decl : ast.AstDecl
+                [helper : TcSpmdInlineHelper
                   (try
-                    (csym.compiler-symbols-decl-at-index
-                      (tc-context-symbols (& ctx))
-                      declaration-id))]
-                (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
-                  (Ok (Scalar))
-                  (tc-spmd-inline-helper-from-decl
-                    ctx
-                    expr-bases
-                    lookup-id
-                    module-id
-                    decl)))
-              (Ok (No)))
-            (Ok (No)))))]
+                    (tc-spmd-inline-helper-from-decl
+                      ctx
+                      expr-bases
+                      declaration-id
+                      module-id
+                      decl))]
+                [rec? : bool
+                  (match (& helper)
+                    [(Some name-id _ _ _ _)
+                      (tc-spmd-inline-helper-stack-contains-for-state?
+                        (tc-job-state-spmd-traversal (tc-context-job-state ctx))
+                        name-id)]
+                    [_ false])]
+                (if rec?
+                  (Err
+                    (tc-kind-message
+                      (Spmd)
+                      "typecheck: recursive SPMD helper call is not supported"))
+                  (Ok helper)))))
+          (Ok (No))))]
     [(Err message)
       (if (string.eq message "")
         (Ok (No))
@@ -80762,40 +80776,24 @@
                       (+ index 1)
                       (tc-spmd-merge-class seen-class arg-class))))])]))]))
 
-(define (tc-spmd-helper-source-path-id [ctx : TcContext] [name-id : i64]) : i64
-  (when (< name-id 0) (return -1))
-  (let
-    [symbols (tc-context-symbols ctx)]
-    [handle : i64 (tc-callee-symbol-handle ctx name-id)]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (csym.compiler-symbols-provenance-id-at-index-or
-        symbols
-        (csym.compiler-symbol-handle-index handle)
-        -1)
-      -1)))
-
 (define (tc-spmd-helper-error
   [ctx : TcContext]
-  [caller-name-id : i64]
+  [callee-path-id : i64]
   [callee-name-id : i64]
   [func-id : i64]
   [message : String])
   (:cold) : String
-  (let
-    [caller-path-id : i64 (tc-spmd-helper-source-path-id ctx caller-name-id)]
-    (tc-framed-error
-      (tc-spmd-framed-error-prefix)
-      (if (< caller-path-id 0)
-        (tc-context-provider-provenance-id ctx)
-        caller-path-id)
-      (match (tc-expr-id-maybe-span-with-pools
-        (tc-context-pools-ref (& ctx))
-        func-id)
-        [(Some span) span]
-        [(No) (ast.ast-source-span 1 1 1 1)])
-      (tc-spmd-helper-source-path-id ctx callee-name-id)
-      callee-name-id
-      message)))
+  (tc-framed-error
+    (tc-spmd-framed-error-prefix)
+    (tc-context-provider-provenance-id ctx)
+    (match (tc-expr-id-maybe-span-with-pools
+      (tc-context-pools-ref (& ctx))
+      func-id)
+      [(Some span) span]
+      [(No) (ast.ast-source-span 1 1 1 1)])
+    callee-path-id
+    callee-name-id
+    message))
 
 (define (tc-spmd-call-target-expr
   [ctx : TcContext]
@@ -81179,6 +81177,7 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [name-id : i64]
+  [decl-id : i64]
   [func-box : i64]
   [body : ast.AstExpr]
   [mode : i64]
@@ -81189,22 +81188,18 @@
     [prev (tc-spmd-inline-helper-stack-push-for-state! tr name-id)]
     [pp (tc-context-provider-id ctx)]
     [ppv (tc-context-provider-provenance-id ctx)]
-    [_
-      (tc-context-set-provenance-id!
-        ctx
-        (tc-spmd-helper-source-path-id ctx name-id))]
-    [h (tc-callee-symbol-handle ctx name-id)]
+    [prov
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        decl-id
+        -1)]
+    [_ (tc-context-set-provenance-id! ctx prov)]
     [res : ResultTcSpmdExprInfo
       (if (= mode 0)
         (tc-spmd-expr ctx b env spmd-env body)
         (match (if (= mode 1)
           (tc-spmd-masked-if-expr ctx b env spmd-env body)
-          (if (tc_i64_i64_map.insert-if-absent-ref!
-            vis
-            (if (>= h 0)
-              h
-              (- -1 name-id))
-            1)
+          (if (tc_i64_i64_map.insert-if-absent-ref! vis decl-id 1)
             (tc-spmd-no-foreach ctx env (& body) vis)
             ResultTcUnit.Ok))
           [(Ok) (tc-spmd-finish (Unit) Uniform spmd-env)]
@@ -81212,14 +81207,7 @@
     (tc-context-restore-provider! ctx pp ppv)
     (tc-spmd-inline-helper-stack-restore-for-state! tr prev)
     (match res
-      [(Err m)
-        (Err
-          (tc-spmd-helper-error
-            ctx
-            (tc-name-id-list-head prev)
-            name-id
-            func-box
-            m))]
+      [(Err m) (Err (tc-spmd-helper-error ctx prov name-id func-box m))]
       [_ res])))
 
 ;; Check that an expr inside a parallel foreach never enters another foreach.
@@ -81269,7 +81257,7 @@
             (let
               [f (tc-context-expr-get ctx fb)]
               (match (tc-spmd-inline-helper-lookup ctx b env z (& f))
-                [(Ok (Some nid mid ps _ body))
+                [(Ok (Some nid mid ps did body))
                   (let
                     [m (tc-spmd-inline-helper-module mid)]
                     [hc (tc-context-with-module-id ctx m mid)]
@@ -81278,7 +81266,7 @@
                         hc
                         (tc-spmd-inline-helper-env ctx env m mid)
                         (& ps))]
-                    (match (tc-spmd-helper-run hc he z nid fb body 2 vis)
+                    (match (tc-spmd-helper-run hc he z nid did fb body 2 vis)
                       [(Err err) (return (Err err))]
                       [_ unit]))]
                 [_ unit]))]
@@ -81304,7 +81292,7 @@
     [helper
       (try (tc-spmd-inline-helper-lookup ctx expr-bases env spmd-env func))]
     (match helper
-      [(Some name-id module-id params _ body)
+      [(Some name-id module-id params decl-id body)
         (match (tc-spmd-inline-helper-bind
           ctx
           expr-bases
@@ -81340,6 +81328,7 @@
                     helper-env
                     body-env
                     name-id
+                    decl-id
                     func-box
                     body
                     (if (tc-spmd-varying? args-class)
@@ -81386,7 +81375,7 @@
     [helper
       (try (tc-spmd-inline-helper-lookup ctx expr-bases env spmd-env func))]
     (match helper
-      [(Some name-id module-id params _ body)
+      [(Some name-id module-id params decl-id body)
         (match (tc-spmd-inline-helper-bind
           ctx
           expr-bases
@@ -81407,6 +81396,7 @@
                 helper-env
                 helper-spmd-env
                 name-id
+                decl-id
                 func-box
                 body
                 1
