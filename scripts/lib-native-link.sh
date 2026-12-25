@@ -274,6 +274,7 @@ run_with_heartbeat_capture() {
 
 native_link_find_stdlib_archive() {
     _nl_asm=$1
+    _nl_opt=${2:-}
     if [ "${TYPELISP_SYSROOT:-}" = "none" ]; then
         return 0
     fi
@@ -287,18 +288,34 @@ native_link_find_stdlib_archive() {
     if ! stdlib_archive_needed "$_nl_asm"; then
         return 0
     fi
-    native_link_resolve_stdlib_archive
+    _nl_archive=$(native_link_resolve_stdlib_archive "$_nl_opt") || return $?
+    if [ -z "$_nl_archive" ]; then
+        stdlib_archive_name_for_opt "$_nl_opt"
+        echo "[native-link] missing required prebuilt stdlib archive: $STDLIB_ARCHIVE_NAME" >&2
+        return 1
+    fi
+    printf '%s\n' "$_nl_archive"
 }
 
 native_link_resolve_stdlib_archive() {
+    _nl_opt=${1:-}
     if [ "$NL_HOST_OS" = windows ]; then
         _nl_triple="x86_64-pc-windows-msvc"
     else
         _nl_triple="x86_64-unknown-linux-gnu"
     fi
-    _nl_rel="lib/$_nl_triple/libstdlib.a"
+    stdlib_archive_name_for_opt "$_nl_opt"
+    _nl_rel="lib/$_nl_triple/$STDLIB_ARCHIVE_NAME"
+    if [ "${TYPELISP_SYSROOT:-}" = "none" ]; then
+        return 0
+    fi
+    if [ -n "${TYPELISP_SYSROOT:-}" ]; then
+        if [ -f "$TYPELISP_SYSROOT/$_nl_rel" ]; then
+            printf '%s\n' "$TYPELISP_SYSROOT/$_nl_rel"
+        fi
+        return 0
+    fi
     for _nl_root in \
-        "${TYPELISP_SYSROOT:-}" \
         "${COMPILER:+$(dirname -- "$COMPILER")}" \
         "${COMPILER:+$(dirname -- "$(dirname -- "$COMPILER")")}" \
         "${TYPELISP_BIN:+$(dirname -- "$TYPELISP_BIN")}" \
@@ -426,8 +443,9 @@ assemble_and_link() {
         asm=$2
         obj=$3
         bin=$4
+        opt=${5:-}
         assemble_linux_assembly "$label" "$asm" "$obj" || return $?
-        link_compiler_output "$label" "$asm" "$obj" "$bin"
+        link_compiler_output "$label" "$asm" "$obj" "$bin" "$opt"
     fi
 }
 
@@ -436,7 +454,7 @@ link_compiler_output() {
     if [ "$NL_HOST_OS" = linux ]; then
         _entry=$(linux_entry_symbol_for_asm "$2") || return $?
     fi
-    _stdlib_archive=$(native_link_find_stdlib_archive "$2")
+    _stdlib_archive=$(native_link_find_stdlib_archive "$2" "${5:-}") || return $?
     link_native_object "$1" "$3" "$4" "$_entry" "$_stdlib_archive"
 }
 
@@ -452,7 +470,7 @@ assemble_compiler_output() {
 assemble_compiler_output_and_link() {
     # ci_timing_run disables errexit, so forward assembly failures before linking.
     assemble_compiler_output "$1" "$2" "$3" "$4" || return $?
-    link_compiler_output "$2" "$3" "$4" "$5"
+    link_compiler_output "$2" "$3" "$4" "$5" "${6:-}"
 }
 
 windows_seed_has_assembler() {
