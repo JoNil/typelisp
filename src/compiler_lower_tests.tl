@@ -1351,7 +1351,7 @@
   "(define (main) : i64 (comptime (if (< 1 2) (* 6 7) 0)))")
 
 (define (compiler-lower-comptime-let-source) : String
-  "(define (main) : i64 (comptime (let [x 40] (+ x 2))))")
+  "(define (main) : i64 (comptime (let [x : i64 40] (+ x 2))))")
 
 (define (compiler-lower-comptime-runtime-var-source) : String
   "(define (main [x : i64]) : i64 (comptime x))")
