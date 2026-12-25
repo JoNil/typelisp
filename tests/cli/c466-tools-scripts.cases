@@ -1,0 +1,82 @@
+# Focused CLI regressions for C466 tools/scripts fixes (#12629, #12761).
+do none
+target -
+opt -
+
+# #12629: single-expression (begin place) directly under & or &mut borrows a
+# temporary copy instead of the place, so lint must not advise removing begin.
+# Plain (begin expr) outside &/&mut must still report single-begin.
+case c466-lint-single-begin-borrow
+file borrow_place.tl
+(defstruct In (a i64) (b i64) (c i64))
+(define (rd [s : (& In)]) : i64 s.a)
+(define (wr [s : (&mut In)]) : i64 (set! s.a 50) 0)
+(define (main) : i64
+  (let
+    [s (In 1 2 3)]
+    [arr (make-array i64 2)]
+    [tup (tuple 1 2)]
+    [z1 : i64 (rd (& (begin s)))]
+    [z2 : i64 (wr (&mut (begin s)))]
+    [z3 : i64 (deref (& (begin s.a)))]
+    [z4 : i64 (deref (& (begin (array-ref arr 0))))]
+    [z5 : i64 (deref (& (begin (tuple-ref tup 0))))]
+    [plain : i64 (begin 1)]
+    (+ (+ z1 z2) (+ (+ z3 z4) (+ z5 plain)))))
+end-file
+step lint
+run lint "{{dir}}/borrow_place.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains borrow_place.tl:14:18: single begin: begin with one expression is redundant
+stdout contains lint: 1 finding(s)
+stdout not-contains borrow_place.tl:9:
+stdout not-contains borrow_place.tl:10:
+stdout not-contains borrow_place.tl:11:
+stdout not-contains borrow_place.tl:12:
+stdout not-contains borrow_place.tl:13:
+
+# #12761: a file that claims the symbol `main` via extern or :export-symbol
+# must get a clean located E0720 saying `typelisp test` owns `main`.
+case c466-test-main-symbol-claims
+file extern_main.tl
+(extern (main) : i64)
+(test t (begin (unsafe (main)) unit))
+end-file
+file extern_other_main.tl
+(extern (other) (:symbol "main") : i64)
+(test t (begin (unsafe (other)) unit))
+end-file
+file export_main.tl
+(define (other) (:export-symbol "main") : i64 0)
+(test t unit)
+end-file
+file extern_renamed.tl
+(extern (main) (:symbol "c466_renamed_main") : i64)
+(test t unit)
+end-file
+step extern-main
+run test "{{dir}}/extern_main.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0720]
+stderr contains extern_main.tl:1:1
+stderr contains typelisp test owns `main`
+stderr not-contains E0609
+stderr not-contains compiler invariant failure
+step extern-other-main
+run test "{{dir}}/extern_other_main.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0720]
+stderr contains extern_other_main.tl:1:1
+stderr contains typelisp test owns `main`
+stderr not-contains E0609
+step export-main
+run test "{{dir}}/export_main.tl" --target {{host-target}}
+exit 1
+stderr contains error[E0720]
+stderr contains export_main.tl:1:1
+stderr contains typelisp test owns `main`
+stderr not-contains E0609
+step extern-renamed-ok
+run test "{{dir}}/extern_renamed.tl" --target {{host-target}}
+exit 0
+stderr contains 1 passed; 0 failed

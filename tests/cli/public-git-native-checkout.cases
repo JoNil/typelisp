@@ -173,6 +173,13 @@ root=$1
 cfg=$2/config
 compiler=$3
 cache=$root/p/target/typelisp/cache/packages/v2
+dump_server_log() {
+    if [ -f "$root/server.log" ]; then
+        echo "--- server.log ---" >&2
+        cat "$root/server.log" >&2 || true
+    fi
+}
+trap 'st=$?; [ "$st" -eq 0 ] || dump_server_log' EXIT
 attempt() {
     rm -rf "$root/p/target" "$root/p/typelisp.lock"
     if [ "$1" = staging ]; then mkdir -p "$cache"; : > "$cache/_staging"; fi
@@ -330,10 +337,8 @@ file -x m/typelisp.pkg
 (package (name "pins") (version "1") (kind bin)
   (dependencies (fixed (github "a/b" (rev "{{malformed}}")))))
 end-file
-exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/m/typelisp.pkg" --message-format json > "{{dir}}/manifest.events"
-exit 1
-stderr empty
-sh cd "{{dir}}" && jq -es --arg reason admission --argjson length 8 -f failure.jq manifest.events >/dev/null
+sh { env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/m/typelisp.pkg" --message-format json > "{{dir}}/manifest.events" 2> "{{dir}}/manifest.err"; st=$?; [ "$st" -eq 1 ] && [ ! -s "{{dir}}/manifest.err" ]; } || { cat "{{dir}}/manifest.err" >&2 || true; cat "{{dir}}/server.log" >&2 || true; exit 1; }
+sh cd "{{dir}}" && { jq -es --arg reason admission --argjson length 8 -f failure.jq manifest.events >/dev/null || { cat manifest.events >&2 || true; cat server.log >&2 || true; exit 1; }; }
 sh jq -es 'any(.[]; .kind == "diagnostic" and .code == "E0402" and .category == "package" and .primary.path == "typelisp.pkg" and .primary.start.line == 1 and .primary.start.byte_offset == 0)' "{{dir}}/manifest.events" >/dev/null
 exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/m/typelisp.pkg" > "{{dir}}/manifest.human" 2>&1
 exit 1

@@ -3356,7 +3356,10 @@
 (define (read-stdin-bytes [count : i64]) : byte_buf.ByteBuf
   (stdin-read-buffer (stdin-read-bytes count)))
 
-;: Write borrowed bytes to stdout without adding a newline.
+;: Write borrowed bytes to stdout without adding a newline. On Linux, stdout
+;: inherits `SIGPIPE` (normally terminates the process, exit `141` in a shell;
+;: if `SIGPIPE` is ignored by the parent, writes return an error and exit `134`;
+;: socket writes already use `MSG_NOSIGNAL`).
 (define (stdout-write [contents : (& contents bytes)]) : unit
   (let
     [status : i64

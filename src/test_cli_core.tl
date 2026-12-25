@@ -856,6 +856,46 @@
     [(Unsafe inner-box) (tltest-main-decl? inner-box)]
     [_ false]))
 
+(define (tltest-claims-main-symbol? [decl : (& ast.AstDecl)])
+  (:cold) : bool
+  (match decl
+    [(Extern _ _ _ meta-box _)
+      (string.eq (& (ast.ast-extern-metadata-symbol meta-box)) "main")]
+    [(DefFn _ _ _ _ _ metadata)
+      (match (ast.ast-fn-metadata-export metadata)
+        [(or (Export sym) (CExport sym))
+          (string.eq (ci.intern-id-str sym) "main")]
+        [(No) false])]
+    [(Unsafe inner-box) (tltest-claims-main-symbol? inner-box)]
+    [_ false]))
+
+(define (tltest-report-main-symbol-claims
+  [source : (& str)]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : bool
+  (for [i (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (when
+      (tltest-claims-main-symbol? (ast.ast-decl-list-ref-borrowed decls i))
+      (let
+        [msg : String
+          "test: symbol `main` conflicts; typelisp test owns `main`"]
+        [path : String (ast.ast-decl-path-list-get paths i "")]
+        [base : cdiag.CompilerDiagnostic
+          (match (parser.compiler-parse-decl-span
+            (& (ast.ast-node-pool-state-capture))
+            decls
+            i)
+            [(Some s) (cdiag.compiler-diagnostic-from-ast-span path s msg)]
+            [(None) (cdiag.compiler-diagnostic-at-start path msg)])]
+        (io.print-error
+          (tltest-render-source-diagnostic
+            source
+            (tltest-diagnostic-source (string.copy source) decls paths)
+            (cdiag.compiler-diagnostic-emission (NativeSymbol) base)))
+        (return true))))
+  false)
+
 (define (tltest-private-call-id [module-id : i64] [private-id : i64])
   (:cold) : i64
   (if (= module-id (tltest-empty-name-id))
@@ -6413,6 +6453,9 @@
         invocation.staging.active
         (cli_option.cli-tool-write-report
           (tltest-package-source-line (& source) count)))
+      (when
+        (tltest-report-main-symbol-claims (& source) (& decls) (& paths))
+        (return (Err 1)))
       (let
         [status : i64
           (match test-mode
@@ -7156,6 +7199,11 @@
       (when
         invocation.tool.list-only
         (return (Ok (tltest-list-tests-from (& tests)))))
+      (when
+        (and
+          (or (not checking?) (> count 0))
+          (tltest-report-main-symbol-claims (& source) (& decls) (& paths)))
+        (return (Err 1)))
       (let
         [status : i64
           (if checking?
@@ -8060,6 +8108,12 @@
         pruned-key
         pruned-offset
         pruned-count)
+      (when
+        (tltest-report-main-symbol-claims
+          first-source
+          (& harness-decls)
+          (& harness-paths))
+        (return 1))
       (let
         [lower-state : lower.CompilerLowerState
           (lower.compiler-lower-state-new)]
