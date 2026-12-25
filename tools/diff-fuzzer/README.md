@@ -103,16 +103,37 @@ itself is wrong and fails its seed.
 
 ### Vector campaign
 
-`--campaign vector` (CI gate `generated-vector-sweep`) generates one program
-per form family: `memory`, `arith`, `bits`, `compare`, `select` and `mask`
-(`vector_sweep.tl`). An item is one form for one lane type, such as
-`shl_u16`. It has a `foreach` kernel, the same body in a scalar loop, and a
+`--campaign vector` (CI gates `generated-vector-sweep`, the first six families,
+and `generated-vector-sweep-gangs`, all later ones) generates one program
+per form family (`vector_sweep.tl`): `memory`, `arith`, `bits`, `compare`,
+`select`, `mask`, `call` (private SPMD helpers), `lane` (index and lane
+identity), `maskreduce` (is any lane active), `fold` (`spmd-reduce` and
+`spmd-scan`), `gather`, `shuffle` (with broadcasts) and `domain` (rank 2, a
+`foreach` in a loop, a global's bare name as a bound). An item is one form for
+one lane type, such as `shl_u16`. It has a `foreach` kernel, the same body in a scalar loop, and a
 table of results from the generator's model of SPEC 5.4, 5.5 and 5.15. The model
 works on bit patterns, so no compiler output decides what is right. Operands
 include the integer limits of each width, NaN, both zeros and both infinities on
 either side. Every kernel runs at the lengths 0, 1, width-1, width and width+1
 of all three vector widths and at 150, a masked one with no, all and some lanes
 selected, and the elements around the written range must keep their fill.
+
+From `lane` on, a result can depend on the gang, so the generator takes the mode
+and its model follows the gangs of SPEC 5.15. Folds run from changing start
+indexes at more lengths, so that every lane once holds the only element that
+decides a minimum, a maximum, `all` or `any`. A minimum or maximum starts from 1,
+which elements on either side beat; `all` and `any` also start from the value
+that decides them, or a lost start would not show. SPEC lets a SIMD mode group the
+additions of a float `spmd-reduce`. Its operands are therefore small multiples
+of 1/4, for which every order is exact, or have infinities, a NaN or only
+negative zeros, for which every order gives the same class and sign. SPEC
+rejects float prefixes. It does not give the gang width of a loop that stores
+`bool` (#12813), so `bool` is left out where the lane identity shows.
+
+A form is only worth its operands: there must be none where the expected result
+is the same whatever the kernel does. For a new form, damage its scalar loop (drop
+a lane, lose the start, shift an index, swap two arrays or arguments) and see that
+the table rejects it, for every lane type.
 
 Each program is built in every backend mode at every level. One compiler run
 gives the program, the route report (`TYPELISP_MIR_ROUTE_REPORT`) and the IR
@@ -133,7 +154,7 @@ sixteen times. For each item:
 What does not reach typed MIR as vector code is listed in
 `vector.d/<family>.tsv`, one row `item modes targets levels reason`. The
 reason is the one of the route report, `no-vector-ir` for a kernel without the
-vector operations, or the error code (`backend` without one) if the mode
+vector operations or the private call it is meant to have, or the error code (`backend` without one) if the mode
 rejects the item; then the levels are `-`. The `E0711` rows are valid programs
 that the compiler rejects today: a vector mode has no lowering for that form,
 and the row has to go when it gets one. The list is exact in both
@@ -152,7 +173,8 @@ scripts/run-diff-fuzzer.sh --campaign vector --write-expected
 
 It writes the lists of both targets with `target/bootstrap-fixpoint/stage3` and
 lists each cell that is gone or new in `target/exp/diff-fuzzer/changed-rows`. The
-change has to explain every one of them. The gate's own failure is not a reason
+change has to explain every one of them. `--seed-start 6 --seeds 1` limits it to one family. A `call`
+item has a second name, `ID/helper`, for its private helpers. The gate's own failure is not a reason
 to regenerate: a new fallback nobody can explain is a regression, and with a
 wrong result nothing is written.
 
@@ -161,7 +183,7 @@ negative controls: a wrong expected value, a removed kernel, a missing route
 report and a forced fallback each have to fail.
 
 A failing unit is named `SEED.MODE.TARGET`; its program and logs are in
-`<out-dir>/failures`. Seeds 0 to 5 are the six families and further seeds repeat
+`<out-dir>/failures`. Seeds 0 to 12 are the families in the order above and further seeds repeat
 them with random integer operands. From Linux, `--target windows-x86_64
 --runner wine` runs the Win64 programs; without `--runner` they are compiled
 and checked but not run.
