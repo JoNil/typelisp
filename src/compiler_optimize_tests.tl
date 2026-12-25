@@ -73215,10 +73215,14 @@ done:
     map))
 
 (define (opt-le-test-cells [symbols : OptLeTestSymbols]) : opt.OptGlobalCellSummary
+  (opt-le-test-cells-of symbols (opt-le-test-functions symbols)))
+
+(define (opt-le-test-cells-of
+  [symbols : OptLeTestSymbols]
+  [functions : ir.CompilerIrFunctionSeq]) : opt.OptGlobalCellSummary
   (let
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
     [globals (opt-le-test-globals symbols)]
-    [functions (opt-le-test-functions symbols)]
     [facts
       (opt.opt-program-facts-build
         (&
@@ -73649,6 +73653,45 @@ done:
          return %0")
     0
     "a stable descriptor and a copy of its length retain the constant bound"))
+
+;; #13036: a function that writes a length through the array it loads from le_a is
+;; seen, also when the load's type has one more reference than the array needs.
+(test
+  len-eq-write-through-loaded-reference
+  (let
+    [symbols (opt-le-test-symbols)]
+    [plain (opt-le-test-cells symbols)]
+    [types : (Array String 3)
+      (array
+        "(__tl_dyn-array i64)"
+        "(& a (__tl_dyn-array i64))"
+        "(& a (& b (__tl_dyn-array i64)))")]
+    (test.assert-true
+      (!= (opt-le-family plain symbols.a) 0)
+      "without the writer, le_a and le_b are reset together")
+    (for [i (iterator.range 0 (array-length types))]
+      (let
+        [name (string.copy (& (array-ref types i)))]
+        [writer
+          (irt.func
+            (str_cat.str-cat
+              "function @le_shrink() -> i64 vars 4 {
+               entry:
+                 %0 = gep &@le_a, 0 : u8
+                 %1 = load %0 : "
+              (string.copy (& name))
+              "
+                 %2 = gep %1, 8 : u8
+                 store_ptr %2, 1 : i64
+                 return 0
+               }"))]
+        [cells
+          (opt-le-test-cells-of
+            symbols
+            (ir.compiler-ir-function-seq-prepend
+              writer
+              (opt-le-test-functions symbols)))]
+        (test.assert-i64-eq (opt-le-family cells symbols.a) 0 name)))))
 
 ;; le_a can be reset to different lengths. Only the guard on its Vec.len
 ;; field proves that index 7 fits the slots length loaded into %6.
@@ -115266,13 +115309,22 @@ entry:
 ;; an i64 through `%9`. `buffer` defines `%9` from `%0`, of type `q`, or from
 ;; `%3`, an array of raw pointers.
 (define (opt-licm-element-loop-loads [q : String] [buffer : String]) : i64
+  (opt-licm-element-loop-loads-of "(&mut a (__tl_dyn-array i64))" q buffer))
+
+;; The same, where `%1` has the type `a`.
+(define (opt-licm-element-loop-loads-of
+  [a : String]
+  [q : String]
+  [buffer : String]) : i64
   (let
     [func
       (irt.func
         (str_cat.str-cat
           "function @licm_elem(q=%0:"
           q
-          ", a=%1:(&mut a (__tl_dyn-array i64)), n=%2:i64, p=%3:(&mut p (__tl_dyn-array (MutPtr i64))), c=%4:bool) -> i64 vars 24 {
+          ", a=%1:"
+          a
+          ", n=%2:i64, p=%3:(&mut p (__tl_dyn-array (MutPtr i64))), c=%4:bool) -> i64 vars 24 {
              entry:
                %5 = mov 0 : i64
                %6 = load %0 : (ElemPtr 8)
@@ -115388,6 +115440,13 @@ entry:
     (opt-licm-element-loop-loads "(&mut q ElemSeq)" "%9 = gep %6, 1 : i64")
     0
     "a struct's own array of i64")
+  (test.assert-i64-eq
+    (opt-licm-element-loop-loads-of
+      "(& a ElemSeq)"
+      "(&mut q (__tl_dyn-array i64))"
+      "%9 = gep %6, 1 : i64")
+    0
+    "a length read through a reference to a struct leaves the loop")
   ;; `%17` points at the struct, so word 1 is the length of its array.
   (test.assert-i64-eq
     (opt-licm-element-loop-loads
@@ -115396,6 +115455,62 @@ entry:
        %9 = gep %17, 1 : i64")
     1
     "a reference read through a reference is no data pointer"))
+
+;; #13036: an array and one reference to it are the address of its header. One
+;; more reference is the address of a slot, which a store of a reference changes.
+(test
+  opt-reference-to-reference-is-no-array-header
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [reps (opt-licm-element-representations)]
+    [types : (Array String 9)
+      (array
+        "(__tl_dyn-array i64)"
+        "(& a (__tl_dyn-array i64))"
+        "(& a str)"
+        "(& a ElemSeq)"
+        "(& a (& b (__tl_dyn-array i64)))"
+        "(&mut a (& b (__tl_dyn-array i64)))"
+        "(& a (& b str))"
+        "(& a (& b ElemSeq))"
+        "(& a (& b ElemRow))")]
+    (for [i (iterator.range 0 (array-length types))]
+      (let
+        [name (string.copy (& (array-ref types i)))]
+        [params (irt.params (str_cat.str-cat "x=%0:" (string.copy (& name))))]
+        [header? : bool (< i 4)]
+        [struct? : bool (= i 3)]
+        (match (ir.compiler-ir-param-seq-borrow params 0)
+          [(Param _ ty _)
+            (test.assert-true
+              (=
+                (opt.opt-licm-array-header-type? bases (& ty))
+                (and header? (not struct?)))
+              (string.copy (& name)))
+            (test.assert-true
+              (=
+                (opt.opt-licm-array-header-free-type? bases (& ty) (& reps))
+                (and header? (not struct?)))
+              (string.copy (& name)))
+            (test.assert-true
+              (=
+                (!= (opt.opt-licm-nominal-header-mask bases (& ty) (& reps)) 0)
+                struct?)
+              (string.copy (& name)))
+            (test.assert-true
+              (=
+                (!=
+                  (opt.opt-licm-nominal-header-free-mask bases (& ty) (& reps))
+                  0)
+                struct?)
+              (string.copy (& name)))
+            ;; The load table's answer: 6 is a header, 0 is none.
+            (test.assert-i64-eq
+              (opt.opt-load-header-param-code bases (& ty) (& reps))
+              (if header?
+                6
+                0)
+              name)])))))
 
 ;; And through a global that holds the array, or whose first field it is.
 (test
