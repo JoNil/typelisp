@@ -443,9 +443,8 @@ assemble_and_link() {
         asm=$2
         obj=$3
         bin=$4
-        opt=${5:-}
         assemble_linux_assembly "$label" "$asm" "$obj" || return $?
-        link_compiler_output "$label" "$asm" "$obj" "$bin" "$opt"
+        link_compiler_output "$label" "$asm" "$obj" "$bin" "${5:-}"
     fi
 }
 

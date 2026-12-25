@@ -199,6 +199,20 @@ EOF
     # No sysroot at all beside compiler: empty with exit 0.
     assert_empty "$(linux_stdlib_archive_for_asm "$ASM_NEEDS" "$COMPILER_NO_SYS" s)" \
         "linux no sysroot"
+
+    # Same-shell helper calls must not clobber a caller's `opt` variable.
+    export TYPELISP_SYSROOT="$SYS_BOTH"
+    opt=caller-opt
+    stdlib_archive_name_for_opt s
+    assert_eq "$opt" "caller-opt" "stdlib_archive_name_for_opt preserves caller opt"
+    stdlib_archive_resolve_triple "$LINUX_TRIPLE" "$COMPILER_BOTH" s
+    assert_eq "$opt" "caller-opt" "stdlib_archive_resolve_triple preserves caller opt"
+    stdlib_archive_for_asm_triple "$ASM_NEEDS" "$LINUX_TRIPLE" "$COMPILER_BOTH" s >/dev/null
+    assert_eq "$opt" "caller-opt" "stdlib_archive_for_asm_triple preserves caller opt"
+    linux_stdlib_archive_for_asm "$ASM_NEEDS" "$COMPILER_BOTH" s >/dev/null
+    assert_eq "$opt" "caller-opt" "linux_stdlib_archive_for_asm preserves caller opt"
+    windows_stdlib_archive_for_asm "$ASM_NEEDS" "$COMPILER_BOTH" -Os >/dev/null
+    assert_eq "$opt" "caller-opt" "windows_stdlib_archive_for_asm preserves caller opt"
 )
 
 # 2. lib-native-link.sh: Linux and Windows triples, errors, helper forwarding.
@@ -264,6 +278,22 @@ EOF
     [ ! -s "$TRACE" ] || fail_check "link_compiler_output invoked ld despite missing archive"
     grep -Fq "libstdlib-s.a" "$WORK/lco.err" ||
         fail_check "link_compiler_output stderr missing libstdlib-s.a: $(cat "$WORK/lco.err")"
+
+    # Same-shell native-link helper calls must not clobber a caller's `opt` variable.
+    export TYPELISP_SYSROOT="$SYS_BOTH"
+    opt=caller-opt
+    native_link_resolve_stdlib_archive s >/dev/null
+    assert_eq "$opt" "caller-opt" "native_link_resolve_stdlib_archive preserves caller opt"
+    native_link_find_stdlib_archive "$ASM_NEEDS" s >/dev/null
+    assert_eq "$opt" "caller-opt" "native_link_find_stdlib_archive preserves caller opt"
+    assemble_and_link "$COMPILER_BOTH" test-opt "$ASM_NEEDS" "$WORK/out.o" "$WORK/out"
+    assert_eq "$opt" "caller-opt" "assemble_and_link (default opt) preserves caller opt"
+    assemble_and_link "$COMPILER_BOTH" test-opt-s "$ASM_NEEDS" "$WORK/out.o" "$WORK/out" s
+    assert_eq "$opt" "caller-opt" "assemble_and_link (opt s) preserves caller opt"
+    link_compiler_output test-opt-lco "$ASM_NEEDS" "$WORK/out.o" "$WORK/out" -Os
+    assert_eq "$opt" "caller-opt" "link_compiler_output preserves caller opt"
+    assemble_compiler_output_and_link "$COMPILER_BOTH" test-opt-acol "$ASM_NEEDS" "$WORK/out.o" "$WORK/out" s
+    assert_eq "$opt" "caller-opt" "assemble_compiler_output_and_link preserves caller opt"
 )
 
 # 3. Linux codegen-cases-runner: `opt s` + `do link-run`, `args -Os`, `cc_link_static`.
