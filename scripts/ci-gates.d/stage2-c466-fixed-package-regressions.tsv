@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c466-fixed-package-regressions	4	all	stage2 C466 fixed package regressions	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c466-fixed-package-regressions.cases	linux-1	windows-1	compiler,stdlib,corpus	Runs batched C466 regression cases for already-fixed package, module, enum, and stdlib issues (#9030, #9419, #9746, #11391, #11765, #12890) across prebuilt and source stdlib routes.

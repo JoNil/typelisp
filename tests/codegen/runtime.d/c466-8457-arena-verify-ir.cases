@@ -1,0 +1,14 @@
+# #8457: Branded arena fixtures must compile cleanly with --verify-ir and run.
+target -
+opt 0 2
+args --verify-ir
+
+case c466-8457-arena-branded-in-arena-verify-ir
+source tests/integration/arena_branded_in_arena.tl
+do link-run
+exit 42
+
+case c466-8457-arena-branded-place-destroy-verify-ir
+source tests/integration/arena_branded_place_destroy.tl
+do link-run
+exit 42
