@@ -30042,17 +30042,17 @@ entry:
           ;; selects the -1 test.
           (asm-has?
             asm
-            "    testq %r8, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cmpq $1, %rax\n    jno 1f\n")
+            "    testq %r8, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cmpq $1, %rax\n    jno 1f\n")
           ;; The red-zone leaf keeps its abort staging in line.
           (and
             (asm-has?
               asm
-              "    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
+              "    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_div_abort_at\n")
             (asm-lacks? asm "tl_abort_thunk."))
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
           (asm-has?
             asm
-            "    cmpq $-1, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_2_div_overflow:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_2_div_overflow, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cqto\n")
+            "    cmpq $-1, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_2_div_overflow:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_2_div_overflow, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cqto\n")
           (asm-has? asm "    cqto\n")
           (asm-has? asm "    idivq %r8\n")
           (asm-has? asm "    movq %rdx, %rax\n")
