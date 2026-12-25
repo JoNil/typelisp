@@ -361,6 +361,12 @@
 (define (ty-vw? [t : i64]) : bool
   (!= (bit-and t (bit-or ty-vy ty-vz)) 0))
 
+;; Whether vector types `a` and `b` name the same register: a bit cast of whole
+;; vectors is no instruction, so an integer reader may take a float vector as it
+;; is, and the other way around.
+(define (same-vreg? [a : i64] [b : i64]) : bool
+  (= (bit-or a (bit-xor ty-vi ty-vf)) (bit-or b (bit-xor ty-vi ty-vf))))
+
 ;; A vector type's lane class (`ty-vi` / `ty-vf`) without its width, mask and
 ;; non-NaN bits.
 (define (vbase [t : i64]) : i64
@@ -1613,6 +1619,13 @@
             [(BitLength) (and (= (ty-w t) 8) (!= (bit-and t 48) 0))]
             [(or (Not) (BitNot)) (not (ty-f? t))]
             [_ true])))]
+    [(FloatMulAdd p)
+      (and
+        (var-ok? p.dst vars)
+        (val-ok? (& p.a) vars)
+        (val-ok? (& p.b) vars)
+        (val-ok? (& p.c) vars)
+        (el-in? (elem-of (& p.ty)) el-float))]
     [(Select sp)
       (if (> sp.lanes 0)
         (and
@@ -1804,8 +1817,7 @@
                   [(SplatLast) false]
                   [(or (All) (Any)) (= e el-bool)]
                   [_ num?]))]
-            [_ false])))]
-    [_ false]))
+            [_ false])))]))
 
 ;; Whether `elem` lanes, `bool` ones among them, are held in a vector or mask.
 (define (lane-ty? [lanes : i64] [elem : (& ast.AstType)]) : bool
@@ -2118,7 +2130,7 @@
           ;; Lowering names the count type of every shift.
           [(or (ShlOther) (ShrOther)) false]
           [_ true]))]
-    [(UnOp _ _ _ _) (not last?)]
+    [(or (UnOp _ _ _ _) (FloatMulAdd _)) (not last?)]
     [(Select sp)
       (when (> sp.lanes 0) (set! (deref vec?) true))
       (not last?)]
@@ -2128,8 +2140,7 @@
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
          (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _))
       (set! (deref vec?) true)
-      (not last?)]
-    [_ false]))
+      (not last?)]))
 
 ;; The vector type an instruction (`vec-instr?`) works in, or 0, in a function
 ;; of `vw`-byte vectors.
@@ -2919,6 +2930,12 @@
                       (and (= (ty-w t) 8) (not (grp? t))))))]
               [(Gep _ base off _)
                 (and (not (vgrp? tys base)) (not (vgrp? tys off)))]
+              [(FloatMulAdd p)
+                (not
+                  (or
+                    (vgrp? tys (& p.a))
+                    (vgrp? tys (& p.b))
+                    (vgrp? tys (& p.c))))]
               [(Select sp)
                 (and
                   (not (vgrp? tys (& sp.mask)))
@@ -2981,13 +2998,13 @@
     [(= (array-ref vt d) 0)
       (set! (array-ref vt d) t)
       true]
-    [else (= (array-ref vt d) t)]))
+    [else (same-vreg? (array-ref vt d) t)]))
 
 ;; The vector type (`ty-vi`/`ty-vf`) of every var a vector instruction defines,
 ;; closed over var-to-var moves both ways (as the SIMD plan classes them);
 ;; empty when the function has no vector value, and `vars + 1` long when the
 ;; class is not closed: a vector value reaching any other instruction, a
-;; non-vector def of a vector var, or two vector types meeting.
+;; non-vector def of a vector var, or two register widths or a mask meeting.
 (define (vec-vars
   [vars : i64]
   [params : (& ir.CompilerIrParamSeq)]
@@ -3071,7 +3088,7 @@
                         [a : i64 (array-ref vt d)]
                         [c : i64 (array-ref vt src)]
                         (cond
-                          [(= a c) unit]
+                          [(same-vreg? a c) unit]
                           [(and (!= a 0) (!= c 0)) (set! ok false)]
                           [(= a 0)
                             (set! (array-ref vt d) c)
@@ -3155,8 +3172,8 @@
 ;; its lanes: `bool` lanes are a mask themselves.
 (define (mask-for? [m : i64] [t : i64] [lanes : i64] [elem : (& ast.AstType)]) : bool
   (if (= (elem-of elem) el-bool)
-    (and (mask-ty? m) (= t m))
-    (and (= t (vec-ty lanes elem)) (= m (mask-of lanes elem)))))
+    (and (mask-ty? m) (same-vreg? t m))
+    (and (same-vreg? t (vec-ty lanes elem)) (= m (mask-of lanes elem)))))
 
 ;; Whether `instr` reads vector vars exactly in its vector operand slots and
 ;; defines one exactly when it is a vector def (or a move of one).
@@ -3178,10 +3195,10 @@
         [t : i64 (vec-ty p.lanes (& p.ty))]
         [st : i64 (bit-or ty-vi (bit-and t (bit-or ty-vy ty-vz)))]
         (and
-          (= (vec-of vt (& p.source)) t)
-          (= (vec-of vt (& p.selector-low)) st)
+          (same-vreg? (vec-of vt (& p.source)) t)
+          (same-vreg? (vec-of vt (& p.selector-low)) st)
           (match (& p.selector-high)
-            [(Some v) (= (vec-of vt v) st)]
+            [(Some v) (same-vreg? (vec-of vt v) st)]
             [(No) true])
           (= (vec-of vt (& p.active-lanes)) 0)))]
     [(VectorLoad _ base idx _ _)
@@ -3190,39 +3207,41 @@
       (and
         (= (vec-of vt (& p.base)) 0)
         (= (vec-of vt (& p.index)) 0)
-        (= (vec-of vt (& p.value)) (vec-ty p.lanes (& p.ty))))]
+        (same-vreg? (vec-of vt (& p.value)) (vec-ty p.lanes (& p.ty))))]
     [(VectorBinOp p)
       (let
         [t : i64 (vec-ty p.lanes (& p.ty))]
-        (and (= (vec-of vt (& p.lhs)) t) (= (vec-of vt (& p.rhs)) t)))]
+        (and
+          (same-vreg? (vec-of vt (& p.lhs)) t)
+          (same-vreg? (vec-of vt (& p.rhs)) t)))]
     [(VectorPrefix p)
       (let
         [t : i64 (vec-of vt (& (ir.CompilerIrValue.Var p.dst)))]
         (and
-          (= (vec-of vt (& p.src)) t)
+          (same-vreg? (vec-of vt (& p.src)) t)
           (match (& p.carry)
             [(Unit) true]
-            [_ (= (vec-of vt (& p.carry)) t)])))]
+            [_ (same-vreg? (vec-of vt (& p.carry)) t)])))]
     [(VectorUnOp p)
       (and
-        (= (vec-of vt (& p.src)) (vec-ty p.lanes (& p.ty)))
+        (same-vreg? (vec-of vt (& p.src)) (vec-ty p.lanes (& p.ty)))
         (match (& p.mask)
           [(No) true]
           [(Some m) (= (vec-of vt m) (mask-of p.lanes (& p.ty)))]))]
     [(VectorReduce d _ src lanes ty)
       (and
-        (= (vec-of vt src) (vec-ty lanes (& (ir-ty ty))))
+        (same-vreg? (vec-of vt src) (vec-ty lanes (& (ir-ty ty))))
         (= (vec-of vt (& (ir.CompilerIrValue.Var d))) 0))]
     [(Mov d src _)
-      (= (vec-of vt (& (ir.CompilerIrValue.Var d))) (vec-of vt src))]
+      (same-vreg? (vec-of vt (& (ir.CompilerIrValue.Var d))) (vec-of vt src))]
     [(VectorCompare p)
       (let
         [t : i64 (vec-of vt (& p.lhs))]
         (and
           (if (= (elem-of (& p.ty)) el-bool)
             (mask-ty? t)
-            (= t (vec-ty p.lanes (& p.ty))))
-          (= (vec-of vt (& p.rhs)) t)))]
+            (same-vreg? t (vec-ty p.lanes (& p.ty))))
+          (same-vreg? (vec-of vt (& p.rhs)) t)))]
     [(MaskNot _ v _) (mask-ty? (vec-of vt v))]
     [(MaskReduce d _ v _)
       (and
@@ -3255,9 +3274,9 @@
           [t : i64 (vec-of vt (& p.on-true))]
           (and
             (mask-for? (vec-of vt (& p.mask)) t p.lanes (& p.ty))
-            (= (vec-of vt (& p.on-false)) t)))
+            (same-vreg? (vec-of vt (& p.on-false)) t)))
         (vec-free? vt instr ids))]
-    [(Return (Some v)) (= (vec-of vt v) ret)]
+    [(Return (Some v)) (same-vreg? (vec-of vt v) ret)]
     [(SpmdCall p)
       (if (spmd-scalar? p)
         (vec-free? vt instr ids)
@@ -3268,7 +3287,7 @@
           (all? [i (it.range 0 p.args.len)]
             (match (& (array-ref p.args.slots i))
               [(Arg (Mask) (Bool _) _) true]
-              [(Arg _ v _) (= (vec-of vt v) (spmd-arg-ty p i))]))
+              [(Arg _ v _) (same-vreg? (vec-of vt v) (spmd-arg-ty p i))]))
           (match (& p.result)
             [(Unit) true]
             [(Value d _ _)
@@ -3827,6 +3846,18 @@
                       (if (> sp.lanes 0)
                         (array-ref vt sp.dst)
                         (ty-of bases pi (& sp.ty) false)))
+                    (set! ok false))]
+                [(FloatMulAdd p)
+                  (mark-val! (&mut refs) (&mut uses) (& p.a))
+                  (mark-val! (&mut refs) (&mut uses) (& p.b))
+                  (mark-val! (&mut refs) (&mut uses) (& p.c))
+                  (unless
+                    (note-def!
+                      (&mut refs)
+                      (&mut written)
+                      (&mut tys)
+                      p.dst
+                      (ty-of bases pi (& p.ty) false))
                     (set! ok false))]
                 [(or (StorePtr p v _) (StoreOwned p v _))
                   (mark-val! (&mut refs) (&mut uses) p)
@@ -7513,6 +7544,85 @@
       (unless (load-fp! b ctx pi rhs ft tx) (return false))
       (fp-ins! b w mo.mir-fp-arith dx tx 0 0 kind 0)
       true)))
+
+;; The XMM register that is the home of scalar float `v`, or -1.
+(define (fp-home [ctx : (& c LeafCtx)] [v : (& c ir.CompilerIrValue)]) : i64
+  (match (resolve-val ctx v)
+    [(Var id)
+      (let
+        [r : i64 (array-ref ctx.regs id)]
+        (pick (xmm-reg? r) (xmm-idx r) -1))]
+    [_ -1]))
+
+;; The VEX multiply-add `row` on `dx` and `x`, its last operand `v` from a home, memory
+;; or `tx`.
+(define (fp-fma!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [t : i64]
+  [row : i64]
+  [dx : i64]
+  [x : i64]
+  [v : (& c ir.CompilerIrValue)]
+  [tx : i64]) : bool
+  (let
+    [vr : i64 (fp-home ctx v)]
+    (when (>= vr 0) (vec-ins! b 16 row dx x vr 0) (return true))
+    (let
+      [m : MirAddr (fp-mem-operand! b ctx pi v (ty-w t))]
+      (when m.ok (vec-mem! b 16 row dx x m) (return true)))
+    (when (or (= tx dx) (= tx x)) (return false))
+    (unless (load-fp! b ctx pi v t tx) (return false))
+    (vec-ins! b 16 row dx x tx 0)
+    true))
+
+;; `x * y + z` with one rounding into XMM `dx`, which is %xmm0 or a home.
+(define (emit-fp-mul-add!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [t : i64]
+  [dx : i64]
+  [x : (& c ir.CompilerIrValue)]
+  [y : (& c ir.CompilerIrValue)]
+  [z : (& c ir.CompilerIrValue)]) : bool
+  (let
+    [xr : i64 (fp-home ctx x)]
+    [yr : i64 (fp-home ctx y)]
+    [single? : bool (= (ty-w t) 4)]
+    ;; The factor in `dx` goes first, else one that has a register.
+    (when
+      (and (!= xr dx) (or (= yr dx) (and (< xr 0) (>= yr 0))))
+      (return (emit-fp-mul-add! b ctx pi t dx y x z)))
+    (cond
+      ;; `dx = dx * y + z`
+      [(= xr dx)
+        (when (< yr 0) (unless (load-fp! b ctx pi y t 1) (return false)))
+        (fp-fma!
+          b
+          ctx
+          pi
+          t
+          (pick single? vf.vfmadd213ss vf.vfmadd213sd)
+          dx
+          (pick (>= yr 0) yr 1)
+          z
+          0)]
+      ;; `dx = x * y + dx`
+      [else
+        (unless (load-fp! b ctx pi z t dx) (return false))
+        (when (< xr 0) (unless (load-fp! b ctx pi x t 1) (return false)))
+        (fp-fma!
+          b
+          ctx
+          pi
+          t
+          (pick single? vf.vfmadd231ss vf.vfmadd231sd)
+          dx
+          (pick (>= xr 0) xr 1)
+          y
+          0)])))
 
 ;; Scalar float `Select`: branchless blend using `negq`/`cmpq $1` + `sbbq` +
 ;; `xor/and/xor` with XMM0/1 scratches (disjoint from regalloc homes XMM2..13),
@@ -15395,7 +15505,7 @@
             [t : i64 (vec-ty lanes (& (ir-ty ty)))]
             [lhs? : bool (var-is? (& p.lhs) ld)]
             [rhs? : bool (var-is? (& p.rhs) ld)]
-            [e : i64 (elem-of (& (ir-ty ty)))]
+            [e : i64 (elem-of (& p.ty))]
             [op : i64 (binop-vop (& p.op))]
             (cond
               [(or
@@ -17406,6 +17516,18 @@
                     (next-reuses-flags? ctx instrs ii dst)))
                 (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]))]
+    [(FloatMulAdd p)
+      (let
+        [dr : i64 (array-ref ctx.regs p.dst)]
+        [t : i64 (cty ctx pi (& p.ty))]
+        [dx : i64 (pick (xmm-reg? dr) (xmm-idx dr) 0)]
+        (when (reg-skip? dr) (return (+ ii 1)))
+        (ok-next
+          (and
+            (ty-f? t)
+            (emit-fp-mul-add! b ctx pi t dx (& p.a) (& p.b) (& p.c))
+            (store-fp-var! b ctx p.dst t dx))
+          ii))]
     [(UnOp dst op src ty)
       (let
         [dr : i64 (array-ref ctx.regs dst)]

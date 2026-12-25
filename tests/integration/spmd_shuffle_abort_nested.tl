@@ -1,7 +1,6 @@
-; #7497: a shuffle's selector abort fires while its staging region is live,
-; three calls below main. The fatal backtrace must name every caller: the
-; region is ordinary frame state, so a frame-pointer walk (Linux) and the
-; unwind tables (Windows) both recover the caller chain.
+; #7497: a shuffle's selector abort fires three calls below main. The fatal
+; backtrace must name every caller: a frame-pointer walk (Linux) and the unwind
+; tables (Windows) both recover the caller chain.
 ; Selector 99 is invalid for every gang width, scalar included.
 (import stdlib.vector)
 (import (vector.vector i64) as i64v)
