@@ -611,9 +611,9 @@ else
                 case "$_tmp_uid" in '' | *[!0-9]*) _tmp_uid= ;; esac
             fi
             if [ -n "$_tmp_uid" ]; then
-                find "$_tmp_dir" -mindepth 1 -maxdepth 1 -user "$_tmp_uid" -print 2>/dev/null
+                find -H -- "$_tmp_dir" -mindepth 1 -maxdepth 1 -user "$_tmp_uid" -print 2>/dev/null
             else
-                find "$_tmp_dir" -mindepth 1 -maxdepth 1 -print 2>/dev/null
+                find -H -- "$_tmp_dir" -mindepth 1 -maxdepth 1 -print 2>/dev/null
             fi | LC_ALL=C sort -u > "$_tmp_out" || :
         }
 
@@ -635,7 +635,7 @@ else
         fi
         snapshot_tmp_entries "$tmp_root" "$tmp_after"
         if [ -s "$tmp_after" ]; then
-            comm -13 "$tmp_before" "$tmp_after" > "$tmp_leftovers" || :
+            LC_ALL=C comm -13 "$tmp_before" "$tmp_after" > "$tmp_leftovers" || :
             if [ -s "$tmp_leftovers" ]; then
                 echo "[ci-affected] leftover temp entries in $tmp_root:" >&2
                 sed 's/^/  /' "$tmp_leftovers" >&2

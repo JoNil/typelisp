@@ -1391,6 +1391,33 @@ local_run env TMPDIR="$work/tmp-probe" CI_AFFECTED_TEST_CREATE_LEAK=leaked-on-fa
 [ "$tmp_fail_status" -eq 17 ] || fail "temp leftover probe altered gate exit code: $tmp_fail_status"
 grep -F 'leaked-on-fail' "$work/tmp-fail.err" >/dev/null ||
     fail 'leaked temp dir on failing gate was not reported to stderr'
+mkdir -p "$work/tmp-locale/A" "$work/tmp-locale/b"
+tmp_utf8_locale=$(locale -a 2>/dev/null | grep -iE '^en_US\.utf-?8$' | head -n 1 || :)
+if [ -n "$tmp_utf8_locale" ]; then
+    local_run env LC_ALL="$tmp_utf8_locale" TMPDIR="$work/tmp-locale" CI_AFFECTED_TEST_CREATE_LEAK=Z \
+        "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-locale.out" 2> "$work/tmp-locale.err" ||
+        fail 'temp leftover mixed-case locale probe failed'
+else
+    local_run env TMPDIR="$work/tmp-locale" CI_AFFECTED_TEST_CREATE_LEAK=Z \
+        "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-locale.out" 2> "$work/tmp-locale.err" ||
+        fail 'temp leftover mixed-case probe failed'
+fi
+grep -F "$work/tmp-locale/Z" "$work/tmp-locale.err" >/dev/null ||
+    fail 'mixed-case leaked temp dir Z was not reported to stderr'
+if grep -F "$work/tmp-locale/A" "$work/tmp-locale.err" >/dev/null ||
+    grep -F "$work/tmp-locale/b" "$work/tmp-locale.err" >/dev/null; then
+    fail 'mixed-case pre-existing temp dir was falsely reported as a leftover'
+fi
+if ln -s "$work/tmp-probe" "$work/tmp-link" 2>/dev/null; then
+    local_run env TMPDIR="$work/tmp-link" CI_AFFECTED_TEST_CREATE_LEAK=leaked-via-link \
+        "$fixture_selector" --base "$base" --run --jobs 1 > "$work/tmp-link.out" 2> "$work/tmp-link.err" ||
+        fail 'temp leftover symlinked TMPDIR probe failed'
+    grep -F 'leaked-via-link' "$work/tmp-link.err" >/dev/null ||
+        fail 'leaked temp dir under symlinked TMPDIR was not reported to stderr'
+    if grep -F 'preexisting-dir' "$work/tmp-link.err" >/dev/null; then
+        fail 'pre-existing temp dir under symlinked TMPDIR was falsely reported as a leftover'
+    fi
+fi
 cp "$work/orig-ci-verify.sh" "$repo/scripts/ci-verify.sh"
 chmod +x "$repo/scripts/ci-verify.sh"
 
