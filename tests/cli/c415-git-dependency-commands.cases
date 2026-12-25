@@ -357,7 +357,8 @@ step cold-build
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
 exit 0
 stdout contains Built
-sh CCV_lib_a=$(find "{{dir}}/app/target" -name 'liblib.a' | head -n 1) && test -n "$CCV_lib_a" && test -f "${CCV_lib_a}.runtime-inputs" && test -f "${CCV_lib_a}.lint"
+sh if [ -n "{{exe}}" ]; then CCV_lib_name=lib.lib; else CCV_lib_name=liblib.a; fi
+sh CCV_lib_a=$(find "{{dir}}/app/target" -name "$CCV_lib_name" | head -n 1) && test -n "$CCV_lib_a" && test -f "${CCV_lib_a}.runtime-inputs" && test -f "${CCV_lib_a}.lint"
 sh CCV_lib_src="$(dirname "$(dirname "$(dirname "$(dirname "$CCV_lib_a")")")")/src/lib.tl" && test -f "$CCV_lib_src"
 sh touch -t 202001010000 "{{lib_a}}"
 step warm-build-linted
@@ -401,7 +402,7 @@ stdout not-contains Built
 sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
 sh touch -t 202001010000 "{{lib_a}}"
 step invalidates-on-opt-level
-exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --opt-level 1
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level 1
 exit 0
 sh test "{{lib_a}}" -nt "{{dir}}/marker"
 sh touch -t 202001010000 "{{lib_a}}"
@@ -422,3 +423,4 @@ step invalidates-on-update-lock
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
 exit 43
 sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+sh native_kill "{{server}}" 2> /dev/null || :
