@@ -83177,6 +83177,24 @@
           (tc-spmd-reduce-class ctx expr-bases value-env value-spmd-env value)))]
     Ok))
 
+(define (tc-spmd-place-id [b : i64] [p : i64]) : i64
+  (tc-expr-var-name-id b (& (ast.ast-expr-segment-bases-get b p))))
+
+(define (tc-spmd-readonly-ok [env : TcSpmdEnv] [id : i64]) : ResultTcUnit
+  (let
+    [msg : String
+      (match (tc-spmd-env-lookup-id env id)
+        [(Found _ _ _ (or (ForeachIndex) (CompactIndex)))
+          "SPMD loop index binding is read-only"]
+        [(Found _ _ _ (CompactSlot)) "spmd-compact slot binding is read-only"]
+        [(Found _ _ _ (ActiveLane)) "foreach-active lane binding is read-only"]
+        [(Found _ _ _ (ForeachCoordinate _ _ _ _))
+          "rank-2 foreach coordinate bindings are read-only"]
+        [_ ""])]
+    (if (or (< id 0) (string.eq msg ""))
+      Ok
+      (tc-err-unit (Spmd) (str_cat.str-cat "typecheck: " msg)))))
+
 (define (tc-spmd-expr-id
   [ctx : TcContext]
   [expr-bases : i64]
@@ -83188,7 +83206,14 @@
     env
     (match (tc-expr-id ctx env expr-id)
       [(Ok ty) (tc-spmd-expr-id-typed ctx expr-bases env spmd-env expr-id ty)]
-      [(Err message) (ResultTcSpmdExprInfo.Err message)])))
+      [(Err message)
+        (match (ast.ast-expr-unspan-owned-with-segment-bases
+          expr-bases
+          (ast.ast-expr-segment-bases-get expr-bases expr-id))
+          [(Borrow true _ p)
+            (try (tc-spmd-readonly-ok spmd-env (tc-spmd-place-id expr-bases p)))]
+          [_ unit])
+        (ResultTcSpmdExprInfo.Err message)])))
 
 (define (tc-spmd-expr
   [ctx : TcContext]
@@ -84074,7 +84099,8 @@
       (tc-err-spmd
         (Spmd)
         "typecheck: __tl_array-take! is not supported in SPMD")]
-    [(Replace _ _)
+    [(Replace p _)
+      (try (tc-spmd-readonly-ok spmd-env (tc-spmd-place-id expr-bases p)))
       (tc-err-spmd (Spmd) "typecheck: replace! is not supported in SPMD")]
     [(StructSet receiver-box field value-box)
       (let
@@ -84218,19 +84244,8 @@
         (tc-macro-unsafe-block-leave! ctx open)
         result)]
     [(Set name value-box)
+      (try (tc-spmd-readonly-ok spmd-env name))
       (match (tc-spmd-env-lookup-id spmd-env name)
-        [(Found _ _ _ (CompactSlot))
-          (tc-err-spmd
-            (Spmd)
-            "typecheck: spmd-compact slot binding is read-only")]
-        [(Found _ _ _ (ActiveLane))
-          (tc-err-spmd
-            (Spmd)
-            "typecheck: foreach-active lane binding is read-only")]
-        [(Found _ _ _ (ForeachCoordinate _ _ _ _))
-          (tc-err-spmd
-            (Spmd)
-            "typecheck: rank-2 foreach coordinate bindings are read-only")]
         [(Found _ class _ _)
           (if (tc-spmd-env-hidden-id? spmd-env name)
             (Err
@@ -84472,6 +84487,10 @@
     [(Syscall args)
       (tc-spmd-uniform-args-call ctx expr-bases env spmd-env expr-ty args)]
     [_
+      (match expr
+        [(or (Borrow true _ p) (PtrAddrOf p))
+          (try (tc-spmd-readonly-ok spmd-env (tc-spmd-place-id expr-bases p)))]
+        [_ unit])
       (let
         [info : TcSpmdExprListInfo
           (try
