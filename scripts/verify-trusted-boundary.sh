@@ -68,12 +68,12 @@ generate_fixture() (
     cd "$fixture"
     audit=tools/stdlib-safety-audit
     if [ -f "$audit/ledger.tsv" ]; then
-        mkdir -p "$audit/ledger.d"
+        mkdir -p "$audit/ledger.d/owner.d"
         mv "$audit/ledger.tsv" "$audit/fixture.tsv"
         trap 'mv "$audit/fixture.tsv" "$audit/ledger.tsv"' EXIT
-        # Every fixture owner is declared in owner.tl, the root, so all graph
-        # rows share its source shard.
-        shard=$audit/ledger.d/owner.tsv
+        # Every fixture owner is declared in owner.tl, the root, so its local
+        # graph rows live under its owner.d/ directory.
+        shard=$audit/ledger.d/owner.d/owner.tsv
         rm -f "$shard"
         awk -F '\t' -v shard="$shard" '
             $1 == "shared" || $1 == "profile" { section = $0; print; next }

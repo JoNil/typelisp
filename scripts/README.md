@@ -226,7 +226,7 @@ the exact PR head; only a push to main can publish releases.
 | Fetch the published seed | `fetch-stage0.sh` / `fetch-stage0.ps1` |
 | Build a successor compiler | `build-stage0.sh` |
 | Prove self-host and same-commit TLCI handoff convergence | `check-bootstrap-fixpoint.sh` (`TYPELISP_BOOTSTRAP_PHASE=compiler`, then `parity`) |
-| Run the complete local CI suite | `ci-verify.sh`; `ci-affected.sh` selects the local minimum, and its `--self-test` map audit is the Linux gate `ci-affected-selector-self-test` |
+| Run the complete local CI suite | `ci-verify.sh`; `ci-affected.sh` selects the local minimum (including `ci-affected-selector-self-test` in `@always` on Linux, and failing fast under `--base` with a TSV row template when newly added `src/*.tl`, `src/tests/*.tl`, `stdlib/*.tl` outside `stdlib/tests/*`, `scripts/*.sh`, or unowned `tools/*.tl` files lack a dedicated path row in `scripts/ci-affected-paths.d/*.tsv`), and its `--self-test` map audit is the Linux gate `ci-affected-selector-self-test` |
 | Check TypeLisp formatting and lint | `check-tl-format.sh`, `verify-format-large-crlf.sh`, `check-tl-lint.sh` |
 | Check compiler-source coverage | `verify-selfhost-compile-manifest.sh`, `verify-inline-tests.sh` |
 | Check ownership semantics | `verify-safety-corpus.sh` (located source diagnostics and runtime twins), `verify-ownership-model.sh` (independent finite model and typed-core comparisons at opt0/1/2), `verify-arena-sanitizer-selfhost.sh` (the compiler's check, opt1 self-compile and a batch of inline-test sessions under an arena-sanitizer build, Linux) |

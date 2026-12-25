@@ -1,0 +1,4 @@
+group	linux-templates	d2e0f7cc65d6d5696566db89140eff24b3f8f940c58238f0fa1d5492e8877083	89859664b1c3dd3125996fd994d6782d2028dfd81319740532922807c8086dc1
+group	windows-templates	d2e0f7cc65d6d5696566db89140eff24b3f8f940c58238f0fa1d5492e8877083	89859664b1c3dd3125996fd994d6782d2028dfd81319740532922807c8086dc1
+specialization	linux	stdlib.hash/hash	stdlib.hash:stdlib.hash/hash(type_i64)
+specialization	windows	stdlib.hash/hash	stdlib.hash:stdlib.hash/hash(type_i64)

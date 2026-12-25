@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-os-stdlib-archive-helpers.sh	c460-os-stdlib-archive	-	Regression checks for -Os stdlib archive helper selection and codegen-cases-runner linking (#12682).

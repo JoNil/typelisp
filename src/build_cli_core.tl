@@ -6057,7 +6057,8 @@
     [size : i64 (string.string-length header)]
     [marker : i64 (string.string-length "\nwarnings\n")]
     (when (= size 0) (return Clean))
-    (match (load.compiler-load-try-read-file-text
+    ;; The lint stamp is the build's own file, which a fetched checkout does not track.
+    (match (load.compiler-load-try-read-disk-text
       (& (build-package-lint-stamp-path artifact-path)))
       [(ErrIoString _) Unreplayable]
       [(OkIoString text)
@@ -7021,8 +7022,9 @@
       (let
         [archive-bytes (byte_buf.as-bytes (& contents))]
         [digest (build-package-content-digest archive-bytes)]
+        ;; The runtime inputs are the build's own file, which a fetched checkout does not track.
         [old : String
-          (match (load.compiler-load-try-read-file-text fingerprint-path)
+          (match (load.compiler-load-try-read-disk-text fingerprint-path)
             [(OkIoString text) text]
             [(ErrIoString _) (return (Stale))])]
         (match (build-package-lib-output-fingerprint
@@ -10292,7 +10294,8 @@
             [(Unreplayable) false]
             [(or (Clean) (Warnings _)) true]))
         (return false))
-      (match (load.compiler-load-try-read-file-text (& fingerprint-path))
+      ;; The runtime inputs are the build's own file, which a fetched checkout does not track.
+      (match (load.compiler-load-try-read-disk-text (& fingerprint-path))
         [(ErrIoString _) false]
         [(OkIoString text)
           (let

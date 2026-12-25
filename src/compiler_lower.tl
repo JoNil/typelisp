@@ -63056,6 +63056,26 @@
             expr-id
             "lower: unsupported SIMD varying enum match pattern"))])))
 
+;; A payload too wide for one register at this lane count may be bound as long
+;; as the arm does not read it. Such a payload is not loaded: no vector could
+;; hold it.
+(define (lower-avx2-enum-field-skipped?
+  [ctx : tc_core.TcContext]
+  [body-id : i64]
+  [name-id : i64]
+  [bytes : i64]
+  [vector-bytes : i64]) : bool
+  (let
+    [expr-bases : i64 (tc_core.tc-context-expr-bases ctx)]
+    (and
+      (> bytes vector-bytes)
+      (not
+        (tc_core.tc-expr-uses-free-name?
+          expr-bases
+          (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
+          (tc_core.tc-env-key-name-text name-id)
+          Nil)))))
+
 (define (lower-avx2-enum-bind-pattern
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -63063,6 +63083,7 @@
   [enum-ty : (& ast.AstType)]
   [pattern : (& ast.AstPattern)]
   [active-mask : (& ir.CompilerIrValue)]
+  [body-id : i64]
   [expr-id : i64]) : ResultLowerMaskedEmitCtx
   (let
     [ctx : tc_core.TcContext (lower-mctx-ctx m)]
@@ -63161,32 +63182,41 @@
                       (match subpat
                         [(Wildcard) unit]
                         [(or (Binding bind-name) (Var bind-name _))
-                          (match (lower-avx2-enum-field-vector
-                            s
-                            base
-                            stride
-                            field-offset
-                            active-mask
-                            m.site.lanes
-                            (& field-ty))
-                            [(Expr next-state value _)
-                              (match value
-                                [(Var field-var)
-                                  (set! s next-state)
-                                  (set!
-                                    cur
-                                    (lower-mctx-with-binding
-                                      (& cur)
-                                      bind-name
-                                      field-var
-                                      field-ty))]
-                                [_
-                                  (return
-                                    (Err
-                                      (lower-err-at-id
-                                        (& ctx)
-                                        expr-id
-                                        "lower: varying enum payload did not produce an IR variable")))])])]
+                          (unless
+                            (lower-avx2-enum-field-skipped?
+                              ctx
+                              body-id
+                              bind-name
+                              (*
+                                (lower-type-size ctx (& field-ty))
+                                m.site.lanes)
+                              (lower-simd-vector-bytes (lower-state-mode s)))
+                            (match (lower-avx2-enum-field-vector
+                              s
+                              base
+                              stride
+                              field-offset
+                              active-mask
+                              m.site.lanes
+                              (& field-ty))
+                              [(Expr next-state value _)
+                                (match value
+                                  [(Var field-var)
+                                    (set! s next-state)
+                                    (set!
+                                      cur
+                                      (lower-mctx-with-binding
+                                        (& cur)
+                                        bind-name
+                                        field-var
+                                        field-ty))]
+                                  [_
+                                    (return
+                                      (Err
+                                        (lower-err-at-id
+                                          (& ctx)
+                                          expr-id
+                                          "lower: varying enum payload did not produce an IR variable")))])]))]
                         [_
                           (return
                             (Err
@@ -63307,6 +63337,7 @@
                       enum-ty
                       (& pattern)
                       (& next-arm-mask)
+                      body-box
                       expr-id)
                       [(Err message) (return (Err message))]
                       [(Ok bound-state bound-m)

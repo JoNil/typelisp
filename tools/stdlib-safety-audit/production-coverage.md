@@ -47,8 +47,9 @@ SHA-256 digests of the file's exact sorted graph rows and policy rows in
 that program, with `-` when it has no policy rows. Each program has its own
 `authority.d/<program>.tsv` with the digest of its authority rows: those rows
 copy the metadata columns of `tools/public-language-surface/policy.tsv`, which
-the per-file digests do not fix. `coverage-templates.tsv` holds
-the template program's specializations and its own rows. `index.tsv` holds the
+the per-file digests do not fix. `coverage-templates.d/stdlib.<mod>.tsv` holds
+each generator module's template specializations and its own rows (with any
+non-stdlib declarations in `coverage-templates.d/coverage-templates.tsv`). `index.tsv` holds the
 fixed header. Together the digests fix the bytes of every program's graph and
 policy, and an edit to one module changes only the shards of files whose
 own facts change. A caller's shard changes when the set of operations it can
@@ -83,7 +84,7 @@ import and build routes.
 
 These are observed source declarations, including type and macro declarations.
 The eight concrete specializations are listed by compiler key in
-`coverage.d/coverage-templates.tsv`. Each check uses the existing per-process observer, graph
+`coverage.d/coverage-templates.d/`. Each check uses the existing per-process observer, graph
 and policy bounds. The baseline observes and the groups run in parallel
 under `TYPELISP_PROOF_LEDGER_JOBS`, and their outputs merge in plan order.
 Each group (a baseline observe, or one batch or the template program on one

@@ -336,29 +336,29 @@ run_negative_controls() {
     rm -rf "$_nc_dir"
     mkdir -p "$_nc_dir"
 
-    # 1a. Real-compiler forced MIR fallback at -O2 (precheck:instr-shape).
+    # 1a. Real-compiler forced MIR fallback at -O2 (lower:scan-fail).
     run_mir_report_compile "$HOST_TARGET" 2 "$FALLBACK_SOURCE" \
         "$_nc_dir/fallback-o2.s" \
         "$_nc_dir/fallback-o2.tsv" ||
         fail "fallback_control.tl -O2 compile+report failed"
     expect_failure_with \
-        "forced-fallback-o2-lane" \
+        "forced-fallback-o2-bits" \
         "$_nc_dir/nc-fb-o2.log" \
-        "unexpected MIR fallback: _tl_fallback_control_lane_control" \
-        "(precheck:instr-shape)" \
+        "unexpected MIR fallback: _tl_fallback_control_bits_control" \
+        "(lower:scan-fail)" \
         check_report_tsv "$_nc_dir/fallback-o2.tsv" "neg-fb-o2" 1 336 4096 16384 0 - -
 
     # 1b. -O0 routes framed functions through MIR as well: the calling
-    # function lowers via MIR and the same lane function falls back.
+    # function lowers via MIR and the same bit cast falls back.
     run_mir_report_compile "$HOST_TARGET" 0 "$FALLBACK_SOURCE" \
         "$_nc_dir/fallback-o0.s" \
         "$_nc_dir/fallback-o0.tsv" ||
         fail "fallback_control.tl -O0 compile+report failed"
     expect_failure_with \
-        "forced-fallback-o0-lane" \
+        "forced-fallback-o0-bits" \
         "$_nc_dir/nc-fb-o0.log" \
-        "unexpected MIR fallback: _tl_fallback_control_lane_control" \
-        "(precheck:instr-shape)" \
+        "unexpected MIR fallback: _tl_fallback_control_bits_control" \
+        "(lower:scan-fail)" \
         check_report_tsv "$_nc_dir/fallback-o0.tsv" "neg-fb-o0" 1 336 4096 16384 0 - -
     grep -q "^fn	_tl_fallback_control_call_fallback_control	mir	" "$_nc_dir/fallback-o0.tsv" ||
         fail "fallback_control.tl -O0: call-fallback-control did not lower via MIR"
