@@ -337,6 +337,51 @@
   value-bool
   bool)
 
+;; The `i64` payload is bound but not read, and eight of them would not fit in a
+;; vector with `i32` lanes.
+(defenum LaneUnread
+  (NoneUnread)
+  (OneUnread i32)
+  (TwoUnread i64 i32))
+
+(define (match-unread
+  [e : (& (Slice LaneUnread))]
+  [out : (&mut (Slice i32))]
+  [u : i32]
+  [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (match (array-ref e i)
+        [NoneUnread u]
+        [(OneUnread x) x]
+        [(TwoUnread x y) y]))))
+
+(define (suite-unread) : bool
+  (let
+    [e : (Array LaneUnread 131) (make-array LaneUnread 131)]
+    [out : (Array i32 131) (make-array i32 131)]
+    [j : i64 0]
+    (while (< j slots)
+      (set!
+        (array-ref e j)
+        (cond
+          [(= (% j 3) 0) NoneUnread]
+          [(= (% j 3) 1) (OneUnread (cast (* j 5) : i32))]
+          [else (TwoUnread (mix j) (cast (- 0 j) : i32))]))
+      (set! j (+ j 1)))
+    (match-unread (& e) (&mut out) 7 slots)
+    (set! j 0)
+    (while (< j slots)
+      (unless
+        (=
+          (cast (array-ref out j) : i64)
+          (cond [(= (% j 3) 0) 7] [(= (% j 3) 1) (* j 5)] [else (- 0 j)]))
+        (return false))
+      (set! j (+ j 1)))
+    true))
+
 (define (main) : i64
   (cond
     [(not (suite-i8)) 1]
@@ -350,4 +395,5 @@
     [(not (suite-f32)) 9]
     [(not (suite-f64)) 10]
     [(not (suite-bool)) 11]
+    [(not (suite-unread)) 12]
     [else 42]))
