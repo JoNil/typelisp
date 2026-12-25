@@ -3260,6 +3260,59 @@
     (when (< available 0) (panic "tl: stdin failed\n"))
     (= available 0)))
 
+;: Read up to `limit` stdin bytes, or up to and past the next LF when `line?`,
+;: holding the shared stdin lock for the whole call. On read failure, captures
+;: `(last-error-code)` before releasing the lock and writes it to `status-out`
+;: (or `-1` if zero) instead of panicking. `eof` is true when EOF was observed.
+(unsafe
+  (define (stdin-read-until-status
+    [limit : i64]
+    [line? : bool]
+    [status-out : (MutPtr i64)]) : StdinRead
+    (let
+      [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+      [status : i64 1]
+      [err : i64 0]
+      [done : bool false]
+      (unsafe
+        (stdin-hold! true)
+        (while (and (not done) (< out.len limit))
+          (set! status (stdin-fill-locked!))
+          (if (<= status 0)
+            (begin
+              (when
+                (< status 0)
+                (set! err (last-error-code))
+                (when (= err 0) (set! err -1)))
+              (set! done true))
+            (let
+              [want : i64 (- limit out.len)]
+              [size : i64
+                (if (< status want)
+                  status
+                  want)]
+              [newline : i64
+                (if line?
+                  (string.string-runtime-index-of-byte
+                    (ptr-offset
+                      (int->ptr stdin-buffer.data : (Ptr u8))
+                      stdin-buffer.start)
+                    size
+                    (cast 10 : u8))
+                  -1)]
+              (set! done (>= newline 0))
+              (set!
+                out
+                (stdin-take-locked!
+                  out
+                  (if done
+                    newline
+                    size)))
+              (when done (set! stdin-buffer.start (+ stdin-buffer.start 1))))))
+        (stdin-hold! false)
+        (ptr-write! status-out err))
+      (StdinRead out (= status 0)))))
+
 ;: Read one stdin line without the trailing newline and report post-read EOF.
 ;:
 ;: The returned buffer is allocated in the active arena. Blank lines return an
@@ -3267,35 +3320,12 @@
 ;: returns that line's bytes with `eof` true.
 (define (stdin-read-line) : StdinRead
   (let
-    [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
-    [status : i64 1]
-    [done : bool false]
-    (unsafe
-      (stdin-hold! true)
-      (while (not done)
-        (set! status (stdin-fill-locked!))
-        (if (<= status 0)
-          (set! done true)
-          (let
-            [newline : i64
-              (string.string-runtime-index-of-byte
-                (ptr-offset
-                  (int->ptr stdin-buffer.data : (Ptr u8))
-                  stdin-buffer.start)
-                status
-                (cast 10 : u8))]
-            (set! done (>= newline 0))
-            (set!
-              out
-              (stdin-take-locked!
-                out
-                (if done
-                  newline
-                  status)))
-            (when done (set! stdin-buffer.start (+ stdin-buffer.start 1))))))
-      (stdin-hold! false))
-    (when (< status 0) (panic "tl: stdin failed\n"))
-    (StdinRead out (= status 0))))
+    [err : i64 0]
+    [got : StdinRead
+      (unsafe
+        (stdin-read-until-status 9223372036854775807 true (ptr-addr-of err)))]
+    (when (!= err 0) (panic "tl: stdin failed\n"))
+    got))
 
 ;: Read up to `count` bytes from stdin and report post-read EOF. Blocks until
 ;: `count` bytes or the end of input arrive.
