@@ -46,3 +46,15 @@ all 6 checksums identical:
 | `16f_60k` | 1389.850 | 580.875 | -58.2% | 1375.262 | 571.208 | -58.5% | `83461877` |
 | `16f_grow_512` | 1330.570 | 470.133 | -64.7% | 1326.259 | 441.642 | -66.7% | `57105326` |
 | `16f_grow_60k` | 2247.671 | 574.534 | -74.4% | 2228.568 | 568.771 | -74.5% | `83461877` |
+
+## Zen 5 (busy machine) results
+
+14 alternating pairs pinned to one core on a busy Zen 5 machine (load ~105),
+with identical checksums across all 28 runs (16-field cases only):
+
+| Case | Delta (busy machine) |
+| --- | ---: |
+| `16f_512` | `-48.1%` |
+| `16f_60k` | `-53.9%` |
+| `16f_grow_512` | `-55.4%` |
+| `16f_grow_60k` | `-56.5%` |
