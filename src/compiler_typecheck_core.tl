@@ -81182,7 +81182,8 @@
   [name-id : i64]
   [func-box : i64]
   [body : ast.AstExpr]
-  [mode : i64]) : ResultTcSpmdExprInfo
+  [mode : i64]
+  [vis : (&mut vis tc_i64_i64_map.Map)]) : ResultTcSpmdExprInfo
   (let
     [b (tc-context-expr-bases ctx)]
     [tr (tc-job-state-spmd-traversal (tc-context-job-state ctx))]
@@ -81198,7 +81199,9 @@
         (tc-spmd-expr ctx b env spmd-env body)
         (match (if (= mode 1)
           (tc-spmd-masked-if-expr ctx b env spmd-env body)
-          (tc-spmd-no-foreach ctx env (& body)))
+          (if (tc_i64_i64_map.insert-if-absent-ref! vis name-id 1)
+            (tc-spmd-no-foreach ctx env (& body) vis)
+            ResultTcUnit.Ok))
           [(Ok) (tc-spmd-finish (Unit) Uniform spmd-env)]
           [(Err m) (Err m)]))]
     (tc-context-restore-provider! ctx pp ppv)
@@ -81214,12 +81217,12 @@
             m))]
       [_ res])))
 
-;; Check that a uniform-arg helper called from a parallel foreach never enters
-;; another foreach, directly or through transitive helper calls.
+;; Check that an expr inside a parallel foreach never enters another foreach.
 (define (tc-spmd-no-foreach
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [expr : (& expr ast.AstExpr)]) : ResultTcUnit
+  [expr : (& expr ast.AstExpr)]
+  [vis : (&mut vis tc_i64_i64_map.Map)]) : ResultTcUnit
   (let
     [b (tc-context-expr-bases ctx)]
     [z (TcSpmdEnv 0 0)]
@@ -81232,7 +81235,13 @@
             (tc-context-pools-ref (& ctx))
             expr
             (tc-spmd-nested-foreach-message)))]
-      [(or (Quote _) (Quasiquote _) (Lambda _)) Ok]
+      [(or (Quote _) (Quasiquote _)) Ok]
+      [(Lambda lb)
+        (match lb
+          [(Lambda ps _ body)
+            (let
+              [x (tc-context-expr-get ctx body)]
+              (tc-spmd-no-foreach ctx (tc-bind-params ctx env ps) (& x) vis))])]
       [(Let lb)
         (match lb
           [(Let bs body)
@@ -81244,13 +81253,11 @@
                   i
                   (ast.ast-let-binding-fallback))
                   [(Binding nm _ init)
-                    (try
-                      (tc-spmd-no-foreach
-                        ctx
-                        e
-                        (& (tc-context-expr-get ctx init))))
+                    (let
+                      [x (tc-context-expr-get ctx init)]
+                      (try (tc-spmd-no-foreach ctx e (& x) vis)))
                     (set! e (tc-bind-id e nm (Unit)))]))
-              (tc-spmd-no-foreach ctx e (& (tc-context-expr-get ctx body))))])]
+              (tc-spmd-no-foreach ctx e (& (tc-context-expr-get ctx body)) vis))])]
       [_
         (match u
           [(Call fb _)
@@ -81266,7 +81273,7 @@
                         hc
                         (tc-spmd-inline-helper-env ctx env m mid)
                         (& ps))]
-                    (match (tc-spmd-helper-run hc he z nid fb body 2)
+                    (match (tc-spmd-helper-run hc he z nid fb body 2 vis)
                       [(Err err) (return (Err err))]
                       [_ unit]))]
                 [_ unit]))]
@@ -81276,7 +81283,7 @@
           (for [i (iterator.range 0 ks.len)]
             (let
               [k (tc-context-expr-get ctx (ast.ast-expr-list-get (& ks) i 0))]
-              (try (tc-spmd-no-foreach ctx env (& k)))))
+              (try (tc-spmd-no-foreach ctx env (& k) vis))))
           Ok)])))
 
 (define (tc-spmd-inline-call-inner
@@ -81317,6 +81324,11 @@
                 (tc-spmd-env-in-scan-body? spmd-env)))
               (tc-spmd-finish expr-ty Uniform caller-next)
               (let
+                [vis (tc-empty-index-map)]
+                [mode : i64
+                  (if (tc-spmd-varying? args-class)
+                    0
+                    2)]
                 [body-env
                   (if (tc-spmd-env-in-scan-body? spmd-env)
                     (tc-spmd-env-push-sentinel helper-spmd-env ScanBody)
@@ -81329,9 +81341,8 @@
                     name-id
                     func-box
                     body
-                    (if (tc-spmd-varying? args-class)
-                      0
-                      2)))
+                    mode
+                    (&mut vis)))
                   [(TcSpmdExprInfo _ body-class _)
                     (tc-spmd-finish expr-ty body-class caller-next)])))])]
       [(Scalar)
@@ -81386,16 +81397,19 @@
           [(Ok
               helper-ctx
               (TcSpmdInlineCallState _ helper-env helper-spmd-env _))
-            (match (tc-spmd-helper-run
-              helper-ctx
-              helper-env
-              helper-spmd-env
-              name-id
-              func-box
-              body
-              1)
-              [(Err message) (Err message)]
-              [_ Ok])])]
+            (let
+              [vis (tc-empty-index-map)]
+              (match (tc-spmd-helper-run
+                helper-ctx
+                helper-env
+                helper-spmd-env
+                name-id
+                func-box
+                body
+                1
+                (&mut vis))
+                [(Err message) (Err message)]
+                [_ Ok]))])]
       [(or (Scalar) (Imported _ _))
         (tc-spmd-masked-if-expr-list-at ctx expr-bases env spmd-env args 0)]
       [(No)
@@ -84054,18 +84068,24 @@
                         body-class
                         (tc-spmd-env-restore final-spmd-env mark))]))]))])]
     [(Lambda _)
-      (let
-        [_
-          (try
-            (if (tc-spmd-env-in-active-body? spmd-env)
-              (tc-spmd-active-lambda-capture-from
-                expr-bases
-                spmd-env
-                (- (tc-spmd-env-len spmd-env) 1)
-                false
-                expr)
-              ResultTcUnit.Ok))]
-        (tc-spmd-finish expr-ty Uniform spmd-env))]
+      (try
+        (cond
+          [(tc-spmd-env-in-active-body? spmd-env)
+            (tc-spmd-active-lambda-capture-from
+              expr-bases
+              spmd-env
+              (- (tc-spmd-env-len spmd-env) 1)
+              false
+              expr)]
+          [(not (tc-spmd-env-in-scan-body? spmd-env))
+            (let
+              [saved (tc-type-env-scoped-runtime-suspend! env)]
+              [vis (tc-empty-index-map)]
+              [res (tc-spmd-no-foreach ctx env expr (&mut vis))]
+              (tc-type-env-scoped-runtime-restore! saved)
+              res)]
+          [else ResultTcUnit.Ok]))
+      (tc-spmd-finish expr-ty Uniform spmd-env)]
     [(ArrayRef array-box index-box)
       (let
         [array : ast.AstExpr
@@ -84421,36 +84441,31 @@
         [(not (tc-spmd-env-in-scan-body? spmd-env))
           (Err (tc-spmd-nested-foreach-message))]
         [else
-          (match fe-box
-            [(Foreach index index-ty a b body)
-              (let
-                [bs
-                  (ast.ast-expr-cons
-                    a
-                    (& (ast.ast-expr-cons b (& (ast.ast-expr-list-new)))))]
-                (match (try
-                  (tc-spmd-uniform-bounds ctx expr-bases env spmd-env bs 0))
-                  [(TcSpmdExprInfo _ _ b-env)
+          (let
+            [nil (ast.ast-expr-list-new)]
+            [bs
+              (match fe-box
+                [(Foreach _ _ a b _)
+                  (ast.ast-expr-cons a (& (ast.ast-expr-cons b (& nil))))]
+                [(Foreach2 _ _ a b _ _ c d _)
+                  (let
+                    [cd (ast.ast-expr-cons c (& (ast.ast-expr-cons d (& nil))))]
+                    (ast.ast-expr-cons a (& (ast.ast-expr-cons b (& cd)))))])]
+            (match (try
+              (tc-spmd-uniform-bounds ctx expr-bases env spmd-env bs 0))
+              [(TcSpmdExprInfo _ _ b-env)
+                (match fe-box
+                  [(Foreach idx ty _ _ body)
                     (try
                       (tc-spmd-check-foreach-body-with-env
                         ctx
                         expr-bases
                         env
                         b-env
-                        index
-                        (tc-resolve-type ctx index-ty)
-                        (ast.ast-expr-segment-bases-get expr-bases body)))
-                    (tc-spmd-finish expr-ty Uniform b-env)]))]
-            [(Foreach2 outer _ a b inner _ c d body)
-              (let
-                [cd
-                  (ast.ast-expr-cons
-                    c
-                    (& (ast.ast-expr-cons d (& (ast.ast-expr-list-new)))))]
-                [bs (ast.ast-expr-cons a (& (ast.ast-expr-cons b (& cd))))]
-                (match (try
-                  (tc-spmd-uniform-bounds ctx expr-bases env spmd-env bs 0))
-                  [(TcSpmdExprInfo _ _ b-env)
+                        idx
+                        (tc-resolve-type ctx ty)
+                        (ast.ast-expr-segment-bases-get expr-bases body)))]
+                  [(Foreach2 outer _ _ _ inner _ c d body)
                     (try
                       (tc-spmd-check-foreach2-body-with-env
                         ctx
@@ -84461,8 +84476,8 @@
                         inner
                         c
                         d
-                        body))
-                    (tc-spmd-finish expr-ty Uniform b-env)]))])])]
+                        body))])
+                (tc-spmd-finish expr-ty Uniform b-env)]))])]
     [(SpmdReduce _)
       (tc-spmd-unsupported-in-foreach
         spmd-env

@@ -11,5 +11,10 @@ spmd_nested_foreach_helper_varying_reject|check-fail|tests/safety/spmd_nested_fo
 spmd_nested_foreach_helper_uniform_reject|check-fail|tests/safety/spmd_nested_foreach_helper_uniform_reject.tl|-|nested foreach inside foreach is not supported; use a rank-2 foreach instead
 spmd_nested_foreach_helper_transitive_reject|check-fail|tests/safety/spmd_nested_foreach_helper_transitive_reject.tl|-|nested foreach inside foreach is not supported; use a rank-2 foreach instead
 spmd_nested_foreach_helper_transitive_uniform_reject|check-fail|tests/safety/spmd_nested_foreach_helper_transitive_uniform_reject.tl|-|nested foreach inside foreach is not supported; use a rank-2 foreach instead
+spmd_nested_foreach_inline_lambda_reject|check-fail|tests/safety/spmd_nested_foreach_inline_lambda_reject.tl|-|nested foreach inside foreach is not supported; use a rank-2 foreach instead
+spmd_nested_foreach_let_lambda_reject|check-fail|tests/safety/spmd_nested_foreach_let_lambda_reject.tl|-|nested foreach inside foreach is not supported; use a rank-2 foreach instead
+spmd_nested_foreach_diamond_reject|check-fail|tests/safety/spmd_nested_foreach_diamond_reject.tl|-|nested foreach inside foreach is not supported; use a rank-2 foreach instead
+spmd_nested_foreach_mutual_rec_ok|check-ok|tests/safety/spmd_nested_foreach_mutual_rec_ok.tl|-|-
+spmd_nested_foreach_diamond_ok|run-exit|tests/safety/spmd_nested_foreach_diamond_ok.tl|42|-
 spmd_scan_helper_foreach_ok|run-exit|tests/safety/spmd_scan_helper_foreach_ok.tl|42|-
 spmd_foreach_outside_helper_ok|run-exit|tests/safety/spmd_foreach_outside_helper_ok.tl|42|-
