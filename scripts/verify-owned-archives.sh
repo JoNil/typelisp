@@ -103,7 +103,7 @@ expect_42() {
     [ "$status" -eq 42 ] || fail "expected exit 42, got $status from $1"
 }
 member="000_${name}_src_lib.o"
-pkg_id="zzz_package_id.o"
+pkg_id="zzz_package_id_owned_5farchive_5fwith_5flong_5fmember_5fname.o"
 expected_members=$(printf '%s\n%s' "$member" "$pkg_id")
 [ "$("$AR" t "$linux" | tr -d '\r')" = "$expected_members" ] || fail "archive tool did not list the long GNU name and package id"
 "$AR" p "$linux" "$member" > "$WORK/linux-member.o"
@@ -162,7 +162,7 @@ if [ -n "$LLVM_AR" ] && [ -n "$LLVM_NM" ]; then
     grep -F "$base in $member" "$WORK/llvm-map"
 
     member="000_${name}_src_lib.obj"
-    expected_win_members=$(printf '%s\n%s' "$member" "zzz_package_id.obj")
+    expected_win_members=$(printf '%s\n%s' "$member" "zzz_package_id_owned_5farchive_5fwith_5flong_5fmember_5fname.obj")
     [ "$("$LLVM_AR" t "$windows" | tr -d '\r')" = "$expected_win_members" ] || fail "LLVM ar did not list the long COFF name and package id"
     "$LLVM_NM" --print-armap "$windows" > "$WORK/coff-map"
     grep -F "$answer in $member" "$WORK/coff-map"

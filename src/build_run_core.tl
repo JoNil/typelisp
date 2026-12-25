@@ -2467,10 +2467,7 @@
           target
           name
           asm-path
-          (&
-            (str_cat.str-cat
-              (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))
-              asm-suffix)))])))
+          (& (str_cat.str-cat (byte_buf.to-string contents) asm-suffix)))])))
 
 (define (source-tool-assemble-archive-member
   [target : be_state.CompilerBackendTarget]
@@ -2566,16 +2563,9 @@
       obj-path
       archive-path)))
 
-;; 64-bit SHA-256 hex prefix length for staticlib identity guard symbols.
-(define source-tool-identity-digest-chars : i64
-  16)
-
 ;; Encode one identity guard entry as "<name>:<16-hex-digest>".
 (define (source-tool-identity-entry [name : (& str)] [sha256-hex : (& str)]) : String
-  (str_cat.str-cat
-    name
-    ":"
-    (string.substring sha256-hex 0 source-tool-identity-digest-chars)))
+  (str_cat.str-cat name ":" (string.substring sha256-hex 0 16)))
 
 ;; Injective escaping so distinct names ("my-pkg" vs "my_pkg") never collide.
 (define (source-tool-identity-escape [name : (& str)]) : String
@@ -2637,7 +2627,7 @@
       [symbols-left archive_object.max-symbols]
       [names-left archive_object.max-name-bytes]
       [windows? (be_facts.compiler-backend-target-windows? target)]
-      [digest-len source-tool-identity-digest-chars]
+      [digest-len : i64 16]
       [guard-sec
         (cond
           [windows? ".section .rdata,\"dr\"\n"]
@@ -2669,18 +2659,16 @@
           [build-sym
             (str_cat.str-cat prefix "build_" (& escaped) "_" (& digest))]
           [asm-name
-            (cond
-              [is-pkg? "zzz_package_id.s"]
-              [else (str_cat.str-cat "zzz_stdlib_id_" (& escaped) ".s")])]
-          [id-def (source-tool-identity-sym-def windows? (& id-sym))]
-          [build-def (source-tool-identity-sym-def windows? (& build-sym))]
-          [extra-refs (cond [is-pkg? (string.copy (& stdlib-refs))] [else ""])]
+            (str_cat.str-cat
+              (cond [is-pkg? "zzz_package_id_"] [else "zzz_stdlib_id_"])
+              (& escaped)
+              ".s")]
           [guard-asm
             (str_cat.str-cat
               (& guard-sec)
-              id-def
-              build-def
-              extra-refs
+              (source-tool-identity-sym-def windows? (& id-sym))
+              (source-tool-identity-sym-def windows? (& build-sym))
+              (cond [is-pkg? (string.copy (& stdlib-refs))] [else ""])
               (& guard-tail))]
           [ref-asm (str_cat.str-cat (& ref-head) (& build-sym) (& ref-tail))]
           (set!

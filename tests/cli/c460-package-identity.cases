@@ -340,6 +340,11 @@ exec sh -eu -c 'printf "CREATE %s/merged_ok.a\nADDLIB %s/dash/target/dev/libmy-p
 step run-merged
 exec "{{dir}}/prog_merged"
 exit 42
+step repack-distinct
+exec sh -eu -c 'mkdir -p "$1/repack" && (cd "$1/repack" && ar x "$1/dash/target/dev/libmy-pkg.a" && ar x "$1/under/target/dev/libmy_pkg.a" && ar rcs "$1/repacked_both.a" *.o) && ar t "$1/repacked_both.a" | grep -Fxq zzz_package_id_my_2dpkg.o && ar t "$1/repacked_both.a" | grep -Fxq zzz_package_id_my_5fpkg.o && cc "$1/main.c" "$1/repacked_both.a" -o "$1/prog_repacked"' _ "{{dir}}"
+step run-repacked
+exec "{{dir}}/prog_repacked"
+exit 42
 
 # Same package built from two different directories (identical asm => identical
 # identity hash => links cleanly), library without stdlib + library with stdlib
@@ -403,6 +408,20 @@ h2=$(nm "$dir/d2/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { prin
 cc "$dir/main_a.c" "$dir/d1/core/target/dev/libcore.a" "$dir/d2/core/target/dev/libcore.a" -o "$dir/diff_dirs"
 rc=0; "$dir/diff_dirs" || rc=$?; [ "$rc" = 11 ]
 
+# 1b. Identical --debug builds from two directories strip .file/.cv_file before
+# hashing and share one identity hash.
+(cd "$dir/d1/core" && "$comp" build --target linux-x86_64 --opt-level "$opt" --debug >/dev/null)
+(cd "$dir/d2/core" && "$comp" build --target linux-x86_64 --opt-level "$opt" --debug >/dev/null)
+grep -Fq ".file " "$dir/d1/core/target/dev/core.s" || { echo "expected .file in debug asm" >&2; exit 1; }
+grep -Fq "$dir/d1/core" "$dir/d1/core/target/dev/core.s" || { echo "expected d1 cwd in debug asm" >&2; exit 1; }
+grep -Fq "$dir/d2/core" "$dir/d2/core/target/dev/core.s" || { echo "expected d2 cwd in debug asm" >&2; exit 1; }
+hd1=$(nm "$dir/d1/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { print $NF; exit }')
+hd2=$(nm "$dir/d2/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { print $NF; exit }')
+[ -n "$hd1" ] && [ "$hd1" = "$hd2" ] || { echo "expected equal --debug hashes: $hd1 vs $hd2" >&2; exit 1; }
+cc "$dir/main_a.c" "$dir/d1/core/target/dev/libcore.a" "$dir/d2/core/target/dev/libcore.a" -o "$dir/diff_dirs_dbg"
+rc=0; "$dir/diff_dirs_dbg" || rc=$?; [ "$rc" = 11 ]
+"$comp" build --manifest-path "$dir/d1/core/typelisp.pkg" --target linux-x86_64 --opt-level "$opt" >/dev/null
+
 # 2. Library without stdlib linked with library using stdlib in both orders.
 for pair in "nostd/target/dev/libnostd.a withstd/target/dev/libwithstd.a" "withstd/target/dev/libwithstd.a nostd/target/dev/libnostd.a"; do
   set -- $pair
@@ -443,3 +462,96 @@ run build --manifest-path "{{dir}}/withstd/typelisp.pkg" --target linux-x86_64 -
 stdout contains Built
 step verify
 exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}" "{{opt}}"
+
+# Review-fix regressions: user module named stdlib-providers.tl must not emit
+# false stdlib guards, and package-local (stdlib-root "src") (#12559) must not
+# misclassify package modules or emit duplicate zzz_stdlib_id_* members.
+case c460-review-regressions
+hosts linux
+file userprov/typelisp.pkg
+(package (name "userprov") (version "1") (kind staticlib) (entry "src/stdlib-providers.tl"))
+end-file
+file userprov/src/stdlib-providers.tl
+(define (f) (:export-symbol "user_prov_fn") : i64 42)
+end-file
+file loc1/typelisp.pkg
+(package (name "loc1") (version "1") (kind staticlib) (entry "src/lib.tl") (stdlib-root "src"))
+end-file
+file loc1/src/helper.tl
+(define (val) : i64 20)
+end-file
+file loc1/src/lib.tl
+(import helper)
+(import stdlib.string)
+(define (f) (:export-symbol "loc1_fn") : i64 (if (string.eq "a" "a") (helper.val) 0))
+end-file
+file loc2/typelisp.pkg
+(package (name "loc2") (version "1") (kind staticlib) (entry "src/lib.tl") (stdlib-root "src"))
+end-file
+file loc2/src/helper.tl
+(define (val) : i64 22)
+end-file
+file loc2/src/lib.tl
+(import helper)
+(import stdlib.string)
+(define (f) (:export-symbol "loc2_fn") : i64 (if (string.eq "b" "b") (helper.val) 0))
+end-file
+file dupstd/typelisp.pkg
+(package (name "dupstd") (version "1") (kind staticlib) (entry "src/lib.tl") (stdlib-root "src"))
+end-file
+file dupstd/src/checked_size.tl
+(define (val) : i64 7)
+end-file
+file dupstd/src/lib.tl
+(import stdlib.checked_size)
+(define (f) (:export-symbol "dup_fn") : i64 (checked_size.val))
+end-file
+file main_loc.c
+extern long long loc1_fn(void), loc2_fn(void);
+int main(void) { return (int)(loc1_fn() + loc2_fn()); }
+end-file
+file check.sh
+set -eu
+dir=$1 comp=$2
+syslib="$(dirname "$comp")/lib/x86_64-unknown-linux-gnu/libstdlib.a"
+
+# 1. User module named stdlib-providers.tl must not trigger stdlib guards.
+ar t "$dir/userprov/target/dev/libuserprov.a" | grep -Fxq "000_userprov_src_stdlib-providers.o"
+ar t "$dir/userprov/target/dev/libuserprov.a" | grep -Fxq "zzz_package_id_userprov.o"
+if ar t "$dir/userprov/target/dev/libuserprov.a" | grep -Fq "zzz_stdlib_id_"; then
+  echo "unexpected stdlib guard on user stdlib-providers.tl" >&2; exit 1
+fi
+if nm "$dir/userprov/target/dev/libuserprov.a" | grep -Fq "__tl_stdlib_id_"; then
+  echo "unexpected __tl_stdlib_id_ symbol on user stdlib-providers.tl" >&2; exit 1
+fi
+
+# 2. #12559 package-local (stdlib-root "src") leaves non-stdlib files to the package.
+for a in "$dir/loc1/target/dev/libloc1.a" "$dir/loc2/target/dev/libloc2.a"; do
+  dups=$(ar t "$a" | sort | uniq -d)
+  [ -z "$dups" ] || { echo "duplicate members in $a: $dups" >&2; exit 1; }
+  if ar t "$a" | grep -Eq 'zzz_stdlib_id_(lib|helper)_2etl\.o'; then
+    echo "misclassified package-local module as stdlib in $a" >&2; exit 1
+  fi
+done
+cc -no-pie "$dir/main_loc.c" "$dir/loc1/target/dev/libloc1.a" "$dir/loc2/target/dev/libloc2.a" "$syslib" -o "$dir/loc_ok"
+rc=0; "$dir/loc_ok" || rc=$?; [ "$rc" = 42 ]
+
+# 3. Colliding embedded stdlib module name under (stdlib-root "src") has no duplicates.
+dups=$(ar t "$dir/dupstd/target/dev/libdupstd.a" | sort | uniq -d)
+[ -z "$dups" ] || { echo "duplicate members in libdupstd.a: $dups" >&2; exit 1; }
+[ "$(ar t "$dir/dupstd/target/dev/libdupstd.a" | grep -Fxc "zzz_stdlib_id_checked_5fsize_2etl.o")" = 1 ]
+end-file
+step build-userprov
+run build --manifest-path "{{dir}}/userprov/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step build-loc1
+run build --manifest-path "{{dir}}/loc1/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step build-loc2
+run build --manifest-path "{{dir}}/loc2/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step build-dupstd
+run build --manifest-path "{{dir}}/dupstd/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step verify
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"

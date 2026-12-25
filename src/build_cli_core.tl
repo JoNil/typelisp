@@ -6952,6 +6952,7 @@
 (define (build-package-lib-source-transcript
   [base : (& str)]
   [ledger : (& source_overlay.CompilerSourceLedger)]
+  [load-state : (& load.CompilerLoadSessionState)]
   [cwd : (& str)]
   [stdlib-roots : (& cli_svec.Vec)]
   [std-ids : (&mut cli_svec.Vec)]) : String
@@ -6960,41 +6961,49 @@
     (let
       [buf : text_buf.TextBuf
         (text_buf.append (text_buf.empty) (string.copy base))]
+      [seen-std : cli_svec.Vec (cli_svec.new)]
       (for [i
         (iterator.range 0 (source_overlay.compiler-source-ledger-count ledger))]
         (let
           [entry : source_overlay.CompilerSourceLedgerEntry
             (source_overlay.compiler-source-ledger-get ledger i)]
-          [stdlib-rel : String
-            (if (load.compiler-load-stdlib-import? (& entry.logical-path))
-              (load.compiler-load-stdlib-suffix (& entry.logical-path))
-              "")]
-          (match entry.class
-            [(Disk)
-              (set!
-                buf
-                (text_buf.append
+          [owned : String
+            (match entry.class
+              [(Disk)
+                (set!
                   buf
-                  (build-package-transcript-field
-                    (str_cat.str-cat "resolved-source-sha256:" (& entry.path))
-                    (string.copy (& entry.content.sha256)))))
-              (for [root-idx (iterator.range 0 (cli_svec.len stdlib-roots))]
-                (when
-                  (string.eq (& stdlib-rel) "")
-                  (set!
-                    stdlib-rel
-                    (load.compiler-load-path-below-root-at
-                      cwd
-                      (& entry.path)
-                      (& (cli_svec.get stdlib-roots root-idx ""))))))]
-            [_ unit])
+                  (text_buf.append
+                    buf
+                    (build-package-transcript-field
+                      (str_cat.str-cat "resolved-source-sha256:" (& entry.path))
+                      (string.copy (& entry.content.sha256)))))
+                (let
+                  [sid : i64
+                    (load.compiler-load-session-state-stdlib-suffix-id
+                      load-state
+                      (& entry.path))]
+                  (cond
+                    [(>= sid 0) (str_cat.str-cat "stdlib/" (ci.intern-str sid))]
+                    [else
+                      (load.compiler-load-stdlib-owned-path-at
+                        load-state
+                        cwd
+                        (string.copy (& entry.path))
+                        stdlib-roots)]))]
+              [_ (string.copy (& entry.logical-path))])]
+          [norm : String (load.compiler-load-normalize-path (& owned))]
           (when
-            (> (string.string-length (& stdlib-rel)) 0)
-            (cli_svec.push-ref!
-              std-ids
-              (build_run_core.source-tool-identity-entry
-                (& stdlib-rel)
-                (& entry.content.sha256))))))
+            (load.compiler-load-stdlib-import? (& norm))
+            (let
+              [rel : String (load.compiler-load-stdlib-suffix (& norm))]
+              (unless
+                (cli_svec.contains? (& seen-std) (& rel))
+                (cli_svec.push-ref! (&mut seen-std) (string.copy (& rel)))
+                (cli_svec.push-ref!
+                  std-ids
+                  (build_run_core.source-tool-identity-entry
+                    (& rel)
+                    (& entry.content.sha256))))))))
       (text_buf.render buf))))
 
 (define (build-package-lib-member-transcript [members : (& cli_svec.Vec)])
@@ -9372,6 +9381,13 @@
       (let
         [asm-text : String (text_buf.render combined-asm)]
         [asm-count : i64 (array-length emitted.asm-files)]
+        [providers? : bool false]
+        [hash-buf : text_buf.TextBuf
+          (text_buf.append
+            (text_buf.empty)
+            (str_cat.str-cat (& request.manifest.name) "\n"))]
+        [len : i64 (string.string-length (& asm-text))]
+        [pos : i64 0]
         (match (build_run_core.source-tool-write-file
           (& stage.asm)
           (& asm-text)
@@ -9382,17 +9398,35 @@
             (build-package-clean-stage (& stage))
             (events.report-error message)
             (return 1)])
-        (unless
-          (and
-            request.embed-providers
-            (> asm-count 0)
-            (string.contains
-              (& (array-ref emitted.asm-files (- asm-count 1)))
-              "_stdlib-providers.s"))
-          (set! identity-entries (cli_svec.new)))
+        (when
+          (and request.embed-providers (> asm-count 0))
+          (let
+            [last-asm (& (array-ref emitted.asm-files (- asm-count 1)))]
+            [plen : i64 (- (string.string-length last-asm) 19)]
+            (when
+              (and
+                (> plen 0)
+                (string.is-string-prefix-at last-asm "_stdlib-providers.s" plen))
+              (set! providers? true)
+              (for [i (iterator.range 0 plen)]
+                (let
+                  [ch : char (string.string-ref last-asm i)]
+                  (unless (and (>= ch '0') (<= ch '9')) (set! providers? false)))))))
+        (unless providers? (set! identity-entries (cli_svec.new)))
+        (while (< pos len)
+          (let
+            [nl : i64 (string.index-of-byte (& asm-text) pos (cast 10 : u8))]
+            [end : i64 (cond [(< nl 0) len] [else (+ nl 1)])]
+            [line (string.substring-view (& asm-text) pos (- end pos))]
+            [trim (string.trim-view line)]
+            (unless
+              (or
+                (string.is-string-prefix-at trim ".file " 0)
+                (string.is-string-prefix-at trim ".cv_file " 0))
+              (set! hash-buf (text_buf.append hash-buf (string.copy line))))
+            (set! pos end)))
         (let
-          [hash-input : String
-            (str_cat.str-cat (& request.manifest.name) "\n" (& asm-text))]
+          [hash-input : String (text_buf.render hash-buf)]
           (match (sha256.digest (byte_buf.str-as-bytes (& hash-input)))
             [(Sha256FinalizeOk digest)
               (cli_svec.push-ref!
@@ -10445,6 +10479,7 @@
                     (build-package-stdlib-transcript
                       (& scope.state.load-session))))
                 (& ledger)
+                (& scope.state.load-session)
                 (& request.invocation.cwd)
                 (& request.resolved.stdlib-bindings)
                 (&mut stdlib-ids)))
