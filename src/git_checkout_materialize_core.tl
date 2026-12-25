@@ -40,6 +40,7 @@
   (storage arena.Arena (:opaque))
   (retain bool (:opaque))
   (rows (__tl_dyn-array Created) (:opaque))
+  (row-count i64 (:opaque))
   (files file_pins.Vec (:opaque) (:owned))
   (directories directory_pins.Vec (:opaque) (:owned)))
 
@@ -48,6 +49,7 @@
     (arena.current)
     true
     (__tl_make-array Created 0)
+    0
     (file_pins.new)
     (directory_pins.new)))
 
@@ -83,7 +85,7 @@
 
 (define (identity-count [pins : (& Identities)]) : i64
   (if pins.retain
-    (array-length pins.rows)
+    pins.row-count
     -1))
 
 (define (record-created!
@@ -92,9 +94,12 @@
   [name : (& str)]
   [directory : bool]
   [slot : i64]) : unit
-  (__tl_array-push!
-    pins.rows
-    (Created parent (string.copy name) directory slot)))
+  (let
+    [row (Created parent (string.copy name) directory slot)]
+    (if (< pins.row-count (array-length pins.rows))
+      (set! (array-ref pins.rows pins.row-count) row)
+      (__tl_array-push! pins.rows row))
+    (+= pins.row-count 1)))
 
 (define (pin-file!
   [pins : (&mut Identities)]
@@ -336,6 +341,7 @@
 ;; recorded handle state and copied names outside the acquisition arena.
 (define (stage-children
   [pins : (&mut Identities)]
+  [scratch : arena.Arena]
   [parent : (& rooted.Directory)]
   [parent-index : i64]
   [end : i64]
@@ -354,56 +360,47 @@
           (return (Err (InvalidParent index))))
         (let
           [subtree-end (plan.entry-subtree-end row)]
-          [directory : bool
-            (match (plan.entry-kind row)
-              [(Directory) true]
-              [_ false])]
-          [mode : rooted.FileMode
-            (match (plan.entry-kind row)
-              [(Executable) rooted.ExecutableFile]
-              [_ rooted.RegularFile])]
           (try
-            (with-scratch
-              ;; Rooted operations allocate only in this scope. The borrowed
-              ;; parent, row and callback configuration keep their owners.
-              ;; Only the staging calls are unchecked: rooted owners keep the
-              ;; cancel callback in their arena state, which the arena-store
-              ;; check reports as a store through that argument.
-              (cond
-                [(cancel Polled) (Step.Err (Cancelled index))]
-                [directory
-                  (unsafe
-                    (stage-directory
-                      pins
-                      parent-index
-                      parent
-                      row
-                      index
-                      subtree-end
-                      checked
-                      lookup
-                      digest
-                      cancel
-                      options))]
-                [else
-                  (let
-                    [id (plan.entry-id row)]
-                    [found
-                      (lookup
-                        (string.copy (& id.hex))
-                        (plan.entry-blob-length row))]
-                    (unsafe
-                      (stage-file
-                        pins
-                        parent-index
-                        parent
-                        row
-                        index
-                        found
-                        digest
-                        cancel
-                        options
-                        mode)))])))
+            (match (plan.entry-kind row)
+              [(Directory)
+                (stage-directory
+                  pins
+                  scratch
+                  parent-index
+                  parent
+                  row
+                  index
+                  subtree-end
+                  checked
+                  lookup
+                  digest
+                  cancel
+                  options)]
+              [_
+                (with-escape
+                  scratch
+                  (if (cancel Polled)
+                    (Step.Err (Cancelled index))
+                    (let
+                      [id (plan.entry-id row)]
+                      [found
+                        (lookup
+                          (string.copy (& id.hex))
+                          (plan.entry-blob-length row))]
+                      (unsafe
+                        (stage-file
+                          pins
+                          parent-index
+                          parent
+                          row
+                          index
+                          found
+                          digest
+                          cancel
+                          options
+                          (match (plan.entry-kind row)
+                            [(Executable) rooted.ExecutableFile]
+                            [_ rooted.RegularFile]))))))]))
           (set!
             index
             (if (< subtree-end 0)
@@ -424,6 +421,7 @@
 
 (define (stage-directory
   [pins : (&mut Identities)]
+  [scratch : arena.Arena]
   [parent-index : i64]
   [parent : (& rooted.Directory)]
   [row : (& plan.Entry)]
@@ -434,8 +432,8 @@
   [digest : (-> String String)]
   [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
-  ;; Do not invoke user code in the Linux mkdirat/reopen interval. The
-  ;; transaction owns the namespace exclusively during this rooted call.
+  ;; Do not invoke user code in the Linux mkdirat/reopen interval.
+  (when (with-escape scratch (cancel Polled)) (return (Err (Cancelled index))))
   (let
     [name (plan.entry-component row)]
     [dir
@@ -458,6 +456,7 @@
           (Step.Err (Cancelled index))
           (stage-children
             pins
+            scratch
             (& dir)
             index
             end
@@ -484,16 +483,24 @@
   [lookup : (-> String i64 plan.SourceResult)]
   [cancel : (-> Poll bool)]
   [options : (& Options)]) : Step
-  (stage-children
-    pins
-    dir
-    -1
-    (plan.plan-usage checked).entries
-    checked
-    lookup
-    (native-digest (plan.object-format (plan.plan-root checked)))
-    cancel
-    options))
+  (let
+    [entries (plan.plan-usage checked).entries]
+    (when
+      pins.retain
+      (in-arena pins.storage (set! pins.rows (__tl_make-array Created entries))))
+    (with
+      ([scratch (arena.make) arena.destroy-safe!])
+      (stage-children
+        pins
+        (in-arena scratch (arena.current))
+        dir
+        -1
+        entries
+        checked
+        lookup
+        (native-digest (plan.object-format (plan.plan-root checked)))
+        cancel
+        options))))
 
 ;; Open the caller's existing unique stage and borrow the plan inventory only
 ;; after every operation and close succeeds. The caller owns stage cleanup.

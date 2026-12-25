@@ -586,6 +586,10 @@
       (match (url.parse-http-url (& target) (url.default-url-limits))
         [(HttpUrlErr _) (return (Err (InvalidUrl)))]
         [(HttpUrlOk repository) repository])]
+    [clock : (Array i64 2) (array 0 0)]
+    [p : u64
+      (unsafe
+        (ptr->int (__tl_array-data clock)))]
     (checkout-pin!
       snapshot
       repository
@@ -595,7 +599,17 @@
       ;; The prebuilt interface then checks only checkout polls in the
       ;; writer's scratch scopes, without pulling in unrelated clocks.
       (lambda ([at : materialize.Poll]) : (Tuple bool i64)
-        (tuple (poll at) (sockets.now-ms 0)))
+        (tuple
+          (poll at)
+          (unsafe
+            (let
+              [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+              [n (ptr-read cell)]
+              (ptr-write! cell (+ n 1))
+              (when
+                (= (bit-and n 15) 0)
+                (ptr-write! (ptr-offset cell 1) (sockets.now-ms 0)))
+              (ptr-read (ptr-offset cell 1))))))
       ;; Linux keeps only its descriptor table and Windows uses the Winsock
       ;; table. Both dispatch synchronously and neither saves NetRequest.
       (lambda () : CheckoutSockets

@@ -349,12 +349,12 @@
 
 (define (scoped-blob-length!
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [at : (& Location)]
   [lookup : (-> String i64 SourceResult)]
   [digest : (-> String String)]) : i64
-  (with-scratch
-    ;; The caller's callbacks run here by name, outside `unsafe`. The frame
-    ;; exports only the size and a fixed-size error, if any.
+  (with-escape
+    leaf
     (let
       [remaining : i64 (- build.limits.total-blob-bytes build.usage.blob-bytes)]
       [ceiling : i64
@@ -555,6 +555,7 @@
 ;; above the current frame participate, so siblings may share a verified tree.
 (define (visit-tree
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -575,9 +576,6 @@
         (array-ref active at.depth)
         (git.git-object-id-copy (object-format (& at.id)) (& at.id))))
     (with-scratch
-      ;; Tree decoding has local storage. All retained rows and index
-      ;; allocations explicitly target build.arena. The caller's callbacks
-      ;; run here by name, outside `unsafe`.
       (let
         [tree-room : i64 (- build.limits.tree-bytes build.usage.tree-bytes)]
         [work-room : i64 (/ (- build.limits.work build.usage.work) 16)]
@@ -600,6 +598,7 @@
         (unsafe
           (read-tree!
             build
+            leaf
             current
             handle
             active
@@ -611,6 +610,7 @@
 
 (define (read-tree!
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -651,21 +651,15 @@
             [(Ok tree)
               (for [i (iterator.range 0 (array-length tree.entries))]
                 (unless
-                  (with-arena
-                    child-scope
-                    ;; The entry frame exports no references to its own
-                    ;; path, admitted key, object record, or decoded subtree.
-                    ;; Unchecked only for the row and index stores through
-                    ;; `build`; the callbacks are checked where they run.
-                    (unsafe
-                      (visit-entry
-                        build
-                        current
-                        handle
-                        active
-                        lookup
-                        digest
-                        (& (array-ref tree.entries i)))))
+                  (visit-entry
+                    build
+                    leaf
+                    current
+                    handle
+                    active
+                    lookup
+                    digest
+                    (& (array-ref tree.entries i)))
                   (return false)))
               (when
                 (>= at.index 0)
@@ -683,6 +677,7 @@
 
 (define (visit-entry
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [parent : (& Position)]
   [parent-handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
@@ -732,7 +727,7 @@
         (return false))
       (let
         [inserted : collision.GitCollisionInsert
-          (match (component.admit
+          (match (component.admit-key
             (& child.name)
             (component.Limits
               build.limits.component.max-input-bytes
@@ -748,7 +743,7 @@
             [(DirectoryAdded _) 0]
             [(FileAdded)
               (if (preflight-lookup! build (& at))
-                (scoped-blob-length! build (& at) lookup digest)
+                (scoped-blob-length! build leaf (& at) lookup digest)
                 -1)])]
         (when (< length 0) (return false))
         (in-arena
@@ -766,7 +761,7 @@
             (let
               [path : String (path-copy-at build at.index)]
               [next : Position (Position at path)]
-              (visit-tree build (& next) handle active lookup digest))]
+              (visit-tree build leaf (& next) handle active lookup digest))]
           [_ true])))))
 
 (define (copy-kind [row : (& Entry)]) : inventory.GitInventoryKind
@@ -878,6 +873,7 @@
 
 (define (traverse-root!
   [build : (&mut Builder)]
+  [leaf : arena.Arena]
   [root : (& git.GitObjectId)]
   [lookup : (-> String i64 SourceResult)]
   [digest : (-> String String)]) : bool
@@ -892,7 +888,7 @@
           ""))]
     [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
     (in-arena build.arena (init-row-chunks! build))
-    (visit-tree build (& top) handle (&mut active) lookup digest)))
+    (visit-tree build leaf (& top) handle (&mut active) lookup digest)))
 
 (define (build-plan
   [verified : (& binding git.GitVerifiedCommit)]
@@ -921,49 +917,48 @@
       (when
         (> size lim.work)
         (return (Err (plan-error (WorkLimit) -1 0 (& root.binary) ""))))
-      (let
-        [scratch : arena.Arena (arena.make)]
-        [result : ResultPlan
-          (match (in-arena scratch (new-index (& lim)))
-            [(Err issue)
-              (Err
-                (plan-error
-                  (Collision (clone.deep issue))
-                  -1
-                  0
-                  (& root.binary)
-                  ""))]
-            [(Ok index)
-              (let
-                [initial : Error (plan-error (InvalidBinding) -1 0 "" "")]
-                [build : Builder
-                  (in-arena
-                    scratch
-                    (Builder
-                      (arena.current)
-                      lim
-                      (Usage 0 0 0 0 0 0 0 frozen size size)
-                      (__tl_make-array (__tl_dyn-array Entry) 0)
-                      index
-                      initial))]
-                (if (traverse-root! (&mut build) root lookup digest)
-                  (let
-                    [used : collision.GitCollisionLimits
-                      (collision.git-collision-usage (& build.index))]
-                    [encoded : String
-                      (in-arena scratch (write-inventory verified (& build)))]
-                    (set! build.usage.collision-key-bytes used.key-bytes)
-                    (set!
-                      build.usage.collision-allocation-bytes
-                      used.allocation-bytes)
-                    (Ok
-                      (Plan
-                        (git.git-object-id-copy (object-format commit) commit)
-                        (git.git-object-id-copy (object-format root) root)
-                        (copy-limits (& build.limits))
-                        (copy-rows (& build))
-                        (copy-usage (& build.usage))
-                        (string.copy (& encoded)))))
-                  (Err (clone.deep build.error))))])]
-        (arena.destroy-safe! scratch)
-        result))))
+      (with
+        ([scratch (arena.make) arena.destroy-safe!]
+          [leaf (arena.make) arena.destroy-safe!])
+        (match (in-arena scratch (new-index (& lim)))
+          [(Err issue)
+            (Err
+              (plan-error
+                (Collision (clone.deep issue))
+                -1
+                0
+                (& root.binary)
+                ""))]
+          [(Ok index)
+            (let
+              [initial : Error (plan-error (InvalidBinding) -1 0 "" "")]
+              [build : Builder
+                (in-arena
+                  scratch
+                  (Builder
+                    (arena.current)
+                    lim
+                    (Usage 0 0 0 0 0 0 0 frozen size size)
+                    (__tl_make-array (__tl_dyn-array Entry) 0)
+                    index
+                    initial))]
+              [leaf-ref (in-arena leaf (arena.current))]
+              (if (traverse-root! (&mut build) leaf-ref root lookup digest)
+                (let
+                  [used : collision.GitCollisionLimits
+                    (collision.git-collision-usage (& build.index))]
+                  [encoded : String
+                    (in-arena scratch (write-inventory verified (& build)))]
+                  (set! build.usage.collision-key-bytes used.key-bytes)
+                  (set!
+                    build.usage.collision-allocation-bytes
+                    used.allocation-bytes)
+                  (Ok
+                    (Plan
+                      (git.git-object-id-copy (object-format commit) commit)
+                      (git.git-object-id-copy (object-format root) root)
+                      (copy-limits (& build.limits))
+                      (copy-rows (& build))
+                      (copy-usage (& build.usage))
+                      (string.copy (& encoded)))))
+                (Err (clone.deep build.error))))])))))

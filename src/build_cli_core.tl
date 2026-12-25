@@ -3662,10 +3662,37 @@
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [expected : (& str)]
-  [fetch : (& BuildPackageCacheFetch)])
+  [policy : (& pkg_policy.PackagePolicy)]
+  [source : BuildPackageCacheSource]
+  [mask : i64])
   (:cold) : ResultBuildPackageString
   (let
-    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [injected source.cancel]
+    [os-polls : i64 0]
+    [p : u64
+      (unsafe
+        (ptr->int (ptr-addr-of os-polls)))]
+    [cancel
+      (lambda ([phase : cache_tx.Checkpoint]) : bool
+        (or
+          (injected phase)
+          (and
+            (match phase
+              [(or (Checkout) (ValidateInventory) (ValidateStage))
+                (unsafe
+                  (let
+                    [cell : (MutPtr i64) (int->ptr p : (MutPtr i64))]
+                    [n (ptr-read cell)]
+                    (ptr-write! cell (+ n 1))
+                    (= (bit-and n 63) 0)))]
+              [_ true])
+            (build-package-publication-cancelled? mask))))]
+    [fetch
+      (BuildPackageCacheFetch
+        (pkg_policy.clone-package-policy policy)
+        source
+        mask
+        cancel)]
     [_ (try (build-package-cache-checkpoint cancel cache_tx.Root alias path))]
     [_
       (if (pkg_policy.package-policy-frozen? (& fetch.policy))
@@ -3694,7 +3721,7 @@
               alias
               dep
               expected
-              fetch
+              (& fetch)
               path
               (& root))
             (Err (build-package-cache-problem alias path error)))]
@@ -3734,14 +3761,6 @@
           (OperationalFailure
             (build-git-dep-error alias "could not monitor cancellation")))))
     (let
-      [injected source.cancel]
-      [fetch
-        (BuildPackageCacheFetch
-          (pkg_policy.clone-package-policy policy)
-          source
-          mask
-          (lambda ([phase : cache_tx.Checkpoint]) : bool
-            (or (injected phase) (build-package-publication-cancelled? mask))))]
       [result
         (build-package-cache-transaction
           sources
@@ -3750,7 +3769,9 @@
           alias
           dep
           expected
-          (& fetch))]
+          policy
+          source
+          mask)]
       [interrupted
         (cfg
           windows

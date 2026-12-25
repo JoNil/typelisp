@@ -362,9 +362,12 @@
           [(ZlibResetOk) unit]
           [(ZlibResetErr error) (return (fail! reader (Inflater error)))]))
       (set! reader.member-setup (zlib.work-total (& reader.member)))
-      ;; Geometric growth only for bytes emitted, with capacity reused
-      ;; across members. Completion copies each live body once.
       (set! reader.body.len 0)
+      (builder.byte-buf-builder-grow-to
+        (&mut reader.body)
+        (if (> reader.size 1048576)
+          1048576
+          reader.size))
       (set! reader.phase (Body)))))
 
 (define (finish-size! [reader : (&mut reader PackReaderState)]) : unit
@@ -507,7 +510,12 @@
           (return (GitPackStep cursor (Error (error-copy (& reader.failure)))))]
         [(Ready) (return (GitPackStep cursor (PackEnd)))]
         [_ unit])
-      (unless (checkpoint) (fail! reader (Cancelled)) (continue))
+      (unless
+        (match (& reader.phase)
+          [(or (Body) (Entry)) (checkpoint)]
+          [_ (or (> cursor 0) (checkpoint))])
+        (fail! reader (Cancelled))
+        (continue))
       (when (= cursor available) (return (GitPackStep cursor (NeedInput))))
       (when
         (= reader.raw reader.limits.max-pack-bytes)
