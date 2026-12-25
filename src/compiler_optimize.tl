@@ -6043,7 +6043,8 @@
 ;; Word-sized general-purpose types. Deliberately narrow: `bool`, `char` and the
 ;; sub-word integers are 1-4 byte accesses, floats live in vector registers, and
 ;; the descriptor-pair handle types (`String` / dyn-array) can be carried as a
-;; two-word group, so none of them is a whole-word move.
+;; two-word group, so none of them is a whole-word move. A `Ref` has to stay out: the
+;; pass casts between the word types of a slot, so a raw pointer would get its root.
 (define (opt-aggregate-split-word-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64) (ElemPtr _) (Ptr _) (MutPtr _)) true]
@@ -25644,8 +25645,8 @@
   ;; A DIRECT call the call-memory fixpoint proved writes only element storage
   ;; (opt-direct-call-header-clean?). It is a memory writer, so it is not
   ;; `clean?`, and it is a call, so it keeps the call BOUNDARY the hoist/allocate
-  ;; interlock prices (opt-licm-store-summary-call-boundary?) -- but it provably
-  ;; cannot change a descriptor header word, so it does NOT close the
+  ;; interlock prices (opt-licm-store-summary-call-boundary?) -- but safe
+  ;; stores into header-free elements change no header word, so it does NOT close the
   ;; header-load proofs the way `call-or-unknown?` does. Keeping it in its own
   ;; field rather than reusing `element-only-store?` is what separates those two
   ;; verdicts: an in-function element store is not a call boundary and must not
@@ -25737,7 +25738,7 @@
 ;;
 ;; Each var has a single pointer kind. A missing slot or Unknown carries no
 ;; provenance. Only the function-wide walk updates the table.
-;; `elements` holds the pointers into a buffer whose elements provably hold no
+;; `elements` holds the pointers into a buffer that safe code fills and whose elements hold no
 ;; array header, from the walk of the call summaries (opt-call-memory-element-ptrs).
 ;; Until `elements?` says it ran, every element store may change a header.
 (defstruct OptLicmPtrEnv
@@ -26770,15 +26771,36 @@
         true)]
     [_ false]))
 
+;; `summary` as it counts for a read through `ptr`. SPEC 7.4 keeps the target of a
+;; `(& T)` unchanged while the reference is used later. A read through one in the
+;; next round is such a use, so no store of the loop changes an array header there.
+;; The root of a parameter shows that a read goes through a reference: a raw pointer
+;; comes out of one only by a load, at another type than the store of the reference,
+;; and no pass replaces a load by a value that was stored at another type. The data
+;; word of a fat reference is stored as an `ElemPtr`, which a `u64` load refuses.
+;; Global cells take a reference and a raw pointer for one type
+;; (opt-cell-load-global), but their promoted value is a load, which has no root.
+(define (opt-licm-store-summary-at
+  [summary : OptLicmStoreSummary]
+  [provenance : (& OptLicmProvenance)]
+  [ptr : (& ir.CompilerIrValue)]) : OptLicmStoreSummary
+  (match (opt-licm-root-of-value (& provenance.roots) ptr)
+    [(Shared _) (set! summary.element-header-store? false)]
+    [_ unit])
+  summary)
+
 ;; The header-load-safety a Load candidate reads: the frame-word reading for an
 ;; address that may be a frame word, the descriptor one for everything else.
 (define (opt-licm-store-summary-header-load-safe-for?
   [summary : OptLicmStoreSummary]
   [provenance : (& OptLicmProvenance)]
   [src : (& ir.CompilerIrValue)]) : bool
-  (if (opt-licm-load-may-read-frame? provenance src)
-    (opt-licm-store-summary-frame-load-safe? summary)
-    (opt-licm-store-summary-header-load-safe? summary)))
+  (let
+    [summary : OptLicmStoreSummary
+      (opt-licm-store-summary-at summary provenance src)]
+    (if (opt-licm-load-may-read-frame? provenance src)
+      (opt-licm-store-summary-frame-load-safe? summary)
+      (opt-licm-store-summary-header-load-safe? summary))))
 
 ;; The CALL boundary the P6/R7 hoist-vs-allocate interlock prices: a
 ;; loop-spanning live range that has to survive a call costs more in spill
@@ -26864,7 +26886,7 @@
       (opt-direct-call-clean-global-bit))))
 
 ;; SUM-6. Cannot change a descriptor header word or a frame word: the callee
-;; writes only element storage (the unconditional-global bit, implied by
+;; writes only header-free elements, by safe stores (the unconditional-global bit, implied by
 ;; memory-clean), or it has the header bit, which is that fact for a callee
 ;; that also writes named cells (opt-direct-call-clean-header-bit). The buffer
 ;; a data slot names is a different allocation from the descriptor that names
@@ -27429,7 +27451,7 @@
   (opt-sym-map-empty))
 
 ;; Subset of `opt-licm-global-header-masks` whose inline DynArray element type
-;; is provably header-free.
+;; is header-free (a raw store can still put a header there).
 (define opt-licm-global-header-free-masks : opt_i64_i64_map.Map
   (opt_i64_i64_map.with-capacity 1))
 
@@ -27461,6 +27483,8 @@
     (opt-licm-mask-has-byte-offset? (opt-licm-global-header-mask global) 0)
     (opt-licm-global-header? global)))
 
+;; Does a value of this type hold no array or string header? A slice counts as none on
+;; purpose: by SPEC 7.4 an ordinary write of one never changes such a header.
 (define (opt-licm-type-header-free?
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]
@@ -27794,7 +27818,7 @@
 ;; The pointer classes whose target is a FIXED word of an object that element
 ;; storage is disjoint from: a descriptor's own header words, a global cell's
 ;; object, and (P16) a word of a frame object this function allocated. Element
-;; stores and element-only callees provably cannot write any of them, which is
+;; stores and element-only callees do not write any of them, which is
 ;; what the header-load proofs need; a store THROUGH one is a
 ;; header-or-unknown store and closes those proofs for the whole loop.
 ;;
@@ -27928,8 +27952,8 @@
 ;; of the object g's cell designates -- after IAG-1, of g's own storage. A
 ;; scalar element store writes ELEMENT storage: the heap block a descriptor's
 ;; data slot names, which is a different allocation from every `.comm` cell and
-;; from every descriptor header, and which holds only values of the element
-;; type. A store through a slice is not one of these: a slice can view an array
+;; from every descriptor header, and which safe code fills only with values of
+;; the element type. A store through a slice is not one of these: a slice can view an array
 ;; in g's own storage, and its data pointer has no element kind here
 ;; (opt-licm-header-slot-ptr-kind?). That is the same disjointness opt-licm-store-obj-mask states when it
 ;; answers 0 for a `DataBuffer`/`DataElement` address and the same one
@@ -28498,6 +28522,27 @@
   (match ty
     [(or (U64) (ElemPtr _) (I64) (Ptr _) (MutPtr _)) true]
     [_ false]))
+
+;; A test that spells every `ElemPtr` `u64` sets this to compare like with like.
+(cfg
+  test
+  (define opt-test-u64-is-elem-ptr? : bool
+    false))
+
+(cfg
+  test
+  (define (opt-test-u64-is-elem-ptr! [on? : bool]) : unit
+    (set! opt-test-u64-is-elem-ptr? on?)))
+
+;; Does a load or word of this type say that safe code checks what is stored
+;; through it? Only such a store keeps to its element, so only there does the
+;; element type prove that no array header changes. A raw store into the same
+;; buffer can write a header someone put there (#12934).
+(define (opt-safe-data-pointer-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(ElemPtr _) true]
+    [_
+      (cfg test (and opt-test-u64-is-elem-ptr? (ir.ir-type-ref-u64? ty)) false)]))
 
 (define (opt-licm-provenance-classify-load!
   [type-segment-bases : i64]
@@ -29081,7 +29126,7 @@
 ;; summary is header-load-safe -- no call with an unknown or memory-writing
 ;; effect and no header-or-unknown store anywhere in the body (element-only
 ;; stores through a descriptor's loaded data pointer remain, but those write
-;; element storage, which the memory model keeps disjoint from descriptor
+;; element storage, which safe stores keep disjoint from descriptor
 ;; header words). Under that condition a `Load` whose address is a FIXED WORD
 ;; of an object element storage is disjoint from -- the data-pointer or length
 ;; slot of a loop-invariant array/string handle, a word of the object a global
@@ -31244,7 +31289,10 @@
               [(LookupMissing) 0])
             (and
               (opt-licm-store-summary-header-load-safe?
-                cfg.legacy-store-summary)
+                (opt-licm-store-summary-at
+                  cfg.legacy-store-summary
+                  (& cfg.analysis.provenance)
+                  (& base)))
               (opt-licm-header-slot-gep?
                 cfg.type-segment-bases
                 (& cfg.analysis.types)
@@ -31329,6 +31377,11 @@
               ;; Descriptor-header exception to return-shaped side-exit poison.
               (and
                 cfg.descriptor-header-hoist?
+                (not
+                  (opt-licm-store-summary-at
+                    cfg.legacy-store-summary
+                    (& cfg.analysis.provenance)
+                    (& src)).element-header-store?)
                 (or
                   (not
                     (opt-licm-load-may-read-frame?
@@ -33193,10 +33246,12 @@
         ;; Suppress load/GEP hoisting for return-shaped probes. Late-mode
         ;; descriptor headers can still use the raw alias proof. Before BCE,
         ;; keep their loads with the checks that need the bound identity.
+        ;; `opt-licm-store-summary-at` decides per load about element stores.
         [descriptor-header-hoist? : bool
           (and
             late?
-            (opt-licm-store-summary-header-load-safe? raw-legacy-summary))]
+            (not raw-legacy-summary.call-or-unknown?)
+            (not raw-legacy-summary.header-or-unknown-store?))]
         [store-summary : OptLicmStoreSummary
           (if (= side-exit-kind 1)
             (opt-licm-store-summary-merge
@@ -117232,8 +117287,8 @@
 ;; SUM-3. The global CELLS whose declared type is a descriptor handle
 ;; (opt-licm-array-header-type?), keyed by symbol id. `Gep <that global>, 0`
 ;; names its data slot exactly as `Gep <descriptor-typed var>, 0` does in
-;; opt-call-memory-element-data-slot?. Only buffers whose element type is
-;; provably header-free are admitted here: a write into an element buffer that
+;; opt-call-memory-element-data-slot?. Only safe stores into buffers whose element
+;; type is header-free are admitted here: a write into an element buffer that
 ;; can contain inline DynArray descriptors (`(__tl_dyn-array (__tl_dyn-array T))`
 ;; / `(__tl_dyn-array Vec)`) is NOT header-clean and must summarize as `unknown`.
 (define (opt-call-memory-descriptor-globals
@@ -117335,11 +117390,11 @@
                 representations)
               (opt-call-memory-element-kind-data-slot)]
             [else 0])]
-        ;; The data pointer read out of a slot address, or out of the var or
-        ;; global whose word 0 the slot is.
+        ;; The data pointer safe code read out of a slot address, or out of the
+        ;; var or global whose word 0 the slot is.
         [(Load _ src ty)
           (if (and
-            (opt-licm-data-pointer-type? (& ty))
+            (opt-safe-data-pointer-type? (& ty))
             (opt-call-memory-element-data-slot?
               type-segment-bases
               descriptor-globals
@@ -119769,7 +119824,7 @@
 ;; own object" and "every write goes into element storage" -- which are the same
 ;; verdict about global cells and OPPOSITE verdicts about the descriptor header
 ;; words a caller can reach: a parameter-rooted write may land on the very
-;; descriptor the caller handed over, while an element write provably cannot
+;; descriptor the caller handed over, while a safe element write cannot
 ;; (the buffer a data slot names is a different allocation from the descriptor
 ;; that names it -- see opt-call-memory-element-bit for that layering argument).
 ;; Bit 2 is set only for the second reason, so a reader asking "can this callee
@@ -121164,7 +121219,7 @@
 ;; of a cell load and the cell promotion ask, and deliberately does NOT refine the
 ;; object/descriptor question the header-load proofs ask; those keep the
 ;; loop-wide opt-licm-store-summary-header-load-safe? gate, whose argument
-;; (element storage is disjoint from every descriptor header word) needs no
+;; (safe element stores change no descriptor header word) needs no
 ;; per-global distinctness.
 ;;
 ;; WHAT CAN WRITE A CELL, exhaustively.
@@ -128231,7 +128286,7 @@
 ;;   3 = by-value native Slice / String parameter whose buffer is header-free
 ;;   4 = Word result extracted from a Slice / String (code 3 or 7)
 ;;   5 = unstable-seen (AddrOf taken before def)
-;;   6 = header var whose element buffer is provably header-free
+;;   6 = header var whose element buffer is header-free by its type
 ;;   7 = by-value native Slice parameter whose buffer may contain headers
 (defenum OptLoadStructMasks
   (OptLoadStructMasksNone i64)
@@ -129085,8 +129140,8 @@
 ;; it dies only when its var (or a referenced base var) is redefined.
 (defenum OptLoadLocKind
   (OptLoadLocUnknown)
-  ;; `header-free?` is true only when the element buffer provably cannot hold
-  ;; inline 16B DynArray descriptors (so element stores cannot alias header loads).
+  ;; `header-free?` is true only for a safe data pointer whose element type holds no
+  ;; inline 16B DynArray descriptor (so element stores cannot alias header loads).
   (OptLoadLocElement bool)
   (OptLoadLocField i64 i64 i64 bool)
   ;; A variable-index element pointer: base var, index var, element width,
@@ -129924,6 +129979,8 @@
           (let
             ;; 0 = not header word 0, 1 = header word 0 (may hold headers),
             ;; 2 = header word 0 (provably header-free buffer).
+            ;; A raw data pointer never proves 2.
+            [safe? : bool (opt-safe-data-pointer-type? ty)]
             [header-word0-code : i64
               (match (opt-load-kinds-lookup (& run.work) (& (deref kinds)) p)
                 [(OptLoadLocField b0 off _ header?)
@@ -129951,7 +130008,7 @@
                 run
                 kinds
                 dst
-                (OptLoadLocElement (= header-word0-code 2)))))]
+                (OptLoadLocElement (and safe? (= header-word0-code 2))))))]
         [_ unit])]
     [(Word dst src index ty)
       (match src
@@ -129962,9 +130019,10 @@
               (= (opt-load-loc-type-size type-segment-bases ty) 8)
               (opt-load-slice-var? hs source-var))
             (let
+              [safe? : bool (opt-safe-data-pointer-type? ty)]
               [kind : OptLoadLocKind
                 (OptLoadLocElement
-                  (opt-load-slice-header-free-var? hs source-var))]
+                  (and safe? (opt-load-slice-header-free-var? hs source-var)))]
               (opt-load-canon-note-slice-word!
                 canon
                 sources
@@ -130295,8 +130353,8 @@
           [(None) unit]))]))
 
 ;; How a classified store writes memory (Unknown clears the whole table).
-;; `OptLoadStoreElement header-free?`: `header-free?` is true only when the
-;; destination element buffer provably cannot hold inline 16B DynArray headers.
+;; `OptLoadStoreElement header-free?`: `header-free?` is true only for a
+;; safe store whose element type holds no inline 16B DynArray header.
 ;; `OptLoadStoreElementAt base index scale off width header-free?` is an
 ;; Element store whose exact location is known: `width` bytes at
 ;; base + index * scale + off, the address a ScaledField key names. It aliases
@@ -130972,6 +131030,24 @@
         [(or (ScaledField _ _ _ _ _ _) (GlobalField _ _ _)) false])]
     [(or (OptLoadStoreObject) (OptLoadStoreUnknown)) false]))
 
+;; An element store leaves an array header alone that a reference parameter reads
+;; again: see `opt-licm-store-summary-at`.
+(define (opt-load-entry-in-use-header?
+  [facts : (& OptAliasFacts)]
+  [class : (& OptLoadStoreClass)]
+  [entry : (& OptLoadEntry)]) : bool
+  (match class
+    [(or (OptLoadStoreElement _) (OptLoadStoreElementAt _ _ _ _ _ _))
+      (match (& entry.key)
+        [(Field base _ _ header?)
+          (and
+            header?
+            (match (opt-alias-root-of-var facts base)
+              [(Shared _) true]
+              [_ false]))]
+        [_ false])]
+    [_ false]))
+
 (define (opt-load-entry-precedes-fresh-alloc?
   [store-root : OptAliasRoot]
   [entry : (& entry OptLoadEntry)]) : bool
@@ -131066,6 +131142,7 @@
           store-root
           (opt-load-key-alias-root facts (& entry.key)))
         (opt-load-entry-precedes-fresh-alloc? store-root entry)
+        (opt-load-entry-in-use-header? facts class entry)
         (opt-load-entry-survives-store-location? type-segment-bases class entry))
       (opt-load-table-remove! table row))))
 
@@ -131230,7 +131307,7 @@
           [(OptLoadLocElement header-free?) (OptLoadStoreElement header-free?)]
           ;; A scaled element store writes data-buffer memory (base is the
           ;; loaded data pointer), exactly like an Element store: descriptor
-          ;; fields are provably outside it only when the buffer is header-free.
+          ;; fields are outside it only when the store is safe and the buffer header-free.
           ;; A scaled store off an ordinary object base writes that object at
           ;; an offset nothing bounds.
           [(OptLoadLocScaledField base index scale _)

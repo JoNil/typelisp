@@ -25864,6 +25864,8 @@ dirty.reach.done:
   elem-ptr-and-u64-optimize-alike
   (let
     [source : String (elem-ptr-twin-source)]
+    ;; Otherwise the `u64` program would count every store as raw.
+    (optimize.opt-test-u64-is-elem-ptr! true)
     (for [level (iterator.range 0 4)]
       (let
         [named-count : i64 0]
@@ -25883,7 +25885,8 @@ dirty.reach.done:
         (test.assert-string-eq
           named
           plain
-          "a pass treats ElemPtr differently from u64")))))
+          "a pass treats ElemPtr differently from u64")))
+    (optimize.opt-test-u64-is-elem-ptr! false)))
 
 ;; --- `ElemPtr` in packed arguments -------------------------------------------
 ;; `ping` and `pong` call each other with every view unchanged, so both take them
