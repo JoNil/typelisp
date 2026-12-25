@@ -1,2 +1,2 @@
 path	required	advisory	reason
-src/compiler_opt_counted_loop.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_opt_counted_loop.tl	stage2-selfhost-compile-manifest,linux-instruction-count-baseline	@compiler	Direct tracked input named by its owning verifier or compile manifest; counted-loop optimization affects instruction counts.

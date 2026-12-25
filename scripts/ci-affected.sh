@@ -19,6 +19,10 @@ Print the required local minimum gate IDs using scripts/ci-affected-paths.d/*.ts
 --tier advisory prints a conservative superset for planning additional checks.
 --base compares the merge base of REF and HEAD with the working tree, including
 staged, unstaged, deleted, renamed (both paths) and nonignored untracked files.
+Newly added src/*.tl, src/tests/*.tl, stdlib/*.tl (outside stdlib/tests/*),
+scripts/*.sh and tools/*.tl files without an exact path row or intentional
+subdirectory-owned glob fail before running and print the TSV row template to
+add under scripts/ci-affected-paths.d/.
 Unknown paths select the full host table. Invalid refs/maps fail before running.
 --run executes the selected tier through ci-verify.sh, up to --jobs N gates at
 once (1-16, default min(4, nproc/2)) within --memory-mib MIB of gate memory
@@ -237,6 +241,9 @@ if [ -n "$base" ]; then
     # names are unmapped and safely force the full table, never split records.
     git -c core.quotePath=true diff --no-relative --no-ext-diff --no-textconv --name-only --no-renames "$merge_base" -- > "$paths"
     git -c core.quotePath=true ls-files --others --exclude-standard >> "$paths"
+    git -c core.quotePath=true diff --no-relative --no-ext-diff --no-textconv --name-only --no-renames --diff-filter=A "$merge_base" -- > "$work/added-paths.raw"
+    git -c core.quotePath=true ls-files --others --exclude-standard >> "$work/added-paths.raw"
+    LC_ALL=C sort -u "$work/added-paths.raw" > "$work/added-paths.txt"
     echo "[ci-affected] tier=$tier base=$base_oid merge-base=$merge_base head=$(git rev-parse HEAD); paths=$paths" >&2
 fi
 if [ -n "$batch" ]; then
@@ -245,6 +252,80 @@ else
     [ -r "$paths" ] && { [ -f "$paths" ] || [ -p "$paths" ]; } ||
         fail "unreadable path inventory: $paths"
 fi
+
+# Reject newly added source/script files that only fall through to catch-all
+# umbrella globs (src/*.tl, src/**.tl, src/compiler_*, stdlib/*.tl) or have no
+# owning row yet, while allowing intentional subdirectory-owned globs
+# (e.g. stdlib/tests/*, tools/stdlib-safety-audit/*, scripts/ci-gates.d/*).
+check_added_paths() {
+    [ -s "$work/added-paths.txt" ] || return 0
+    awk -F '\t' '
+        function is_dir_glob(pat) {
+            return (pat ~ /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+\/(\*|\*\.[A-Za-z0-9_-]+)$/)
+        }
+        function guarded_new_path(p) {
+            if (p ~ /^src\/.*\.tl$/) return 1
+            if (p ~ /^stdlib\/.*\.tl$/) return 1
+            if (p ~ /^scripts\/[^/]+\.sh$/) return 1
+            if (p ~ /^tools\/.*\.tl$/) return 1
+            return 0
+        }
+        function suggest_row(p,   dir) {
+            if (p ~ /^src\/.*_tests\.tl$/)
+                return p "\tstage2-inline-typelisp-tests\t@compiler\tUnit tests exercised by the inline test suite."
+            if (p ~ /^src\/tests\/.*\.tl$/)
+                return p "\tstage2-native-integration-corpus,stage2-inline-typelisp-tests\t@compiler\tSmoke/integration test source owned by its verifier."
+            if (p ~ /^src\/.*\.tl$/)
+                return p "\tstage2-selfhost-compile-manifest\t@compiler\tReplace with the gates that verify this compiler module."
+            if (p ~ /^stdlib\/.*\.tl$/)
+                return p "\tstage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier\t@stdlib\tReplace with the gates that verify this stdlib module."
+            if (p ~ /^scripts\/[^/]+\.sh$/)
+                return p "\t<owning-gate-id>\t-\tReplace with the gate(s) that invoke this script."
+            if (p ~ /^tools\/[^/]+\/.*\.tl$/) {
+                dir = p
+                sub(/\/[^/]+$/, "/*", dir)
+                return dir "\t<owning-gate-id>\t@corpus\tReplace with the gate(s) that verify this tool."
+            }
+            return p "\t<owning-gate-id>\t@corpus\tReplace with the gate(s) that verify this tool."
+        }
+        FILENAME == ARGV[1] {
+            sub(/\r$/, "")
+            if ($1 == "@always" || $2 == "-") next
+            if ($1 !~ /\*/) {
+                exact[$1] = 1
+            } else if (is_dir_glob($1)) {
+                rx = "^" $1 "$"
+                gsub(/\./, "\\.", rx)
+                gsub(/\*/, ".*", rx)
+                dir_globs[++dir_glob_count] = rx
+            }
+            next
+        }
+        {
+            sub(/\r$/, "")
+            if ($0 == "" || !guarded_new_path($0)) next
+            if ($0 in exact) next
+            owned = 0
+            for (i = 1; i <= dir_glob_count; i++) {
+                if ($0 ~ dir_globs[i]) { owned = 1; break }
+            }
+            if (!owned) missing[++missing_count] = $0
+        }
+        END {
+            if (missing_count == 0) exit 0
+            print "[ci-affected] newly added source/script path(s) have no dedicated owning row in scripts/ci-affected-paths.d/*.tsv:" > "/dev/stderr"
+            for (i = 1; i <= missing_count; i++)
+                print "  " missing[i] > "/dev/stderr"
+            print "[ci-affected] add a new fragment scripts/ci-affected-paths.d/<slug>.tsv with:" > "/dev/stderr"
+            print "path\trequired\tadvisory\treason" > "/dev/stderr"
+            for (i = 1; i <= missing_count; i++) {
+                row = suggest_row(missing[i])
+                if (!seen_row[row]++) print row > "/dev/stderr"
+            }
+            exit 2
+        }
+    ' "$work/affected-paths.tsv" "$work/added-paths.txt"
+}
 
 # Replays a query stream: a "@@" header (host, tier, output file; tab
 # separated) followed by that record's path inventory, one path per line. Each
@@ -442,6 +523,9 @@ if [ -n "$batch" ]; then
 else
     inventory "$host" "$work/inventory.$host"
     expand_map "$tier" "$work/map.$tier"
+    if [ -n "$base" ]; then
+        check_added_paths || { rc=$?; rm -rf -- "$work"; exit "$rc"; }
+    fi
     { printf '@@\t%s\t%s\t-\n' "$host" "$tier"; cat "$paths"; } > "$work/query"
     match_queries < "$work/query" > "$work/jobs"
     resolve_plans "$work/jobs" "$work/plans"
