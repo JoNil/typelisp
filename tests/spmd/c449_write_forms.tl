@@ -322,9 +322,8 @@
       unit)
     (let
       [t (&mut c.a)]
-      (let
-        [old (replace! (deref t) (__tl_make-array i64 4))]
-        (set! (array-ref t 1) (+ (array-ref old 1) 1))))))
+      [old (replace! (deref t) (__tl_make-array i64 4))]
+      (set! (array-ref t 1) (+ (array-ref old 1) 1)))))
 
 (define (write-array-set [_c : (&mut r N)] [k : i64])
   (:cold) : unit
@@ -468,7 +467,7 @@
       unit)
     (let
       [t c.c]
-      (set! t true))))
+      (set! t (not t)))))
 
 (define (write-copy-char [_c : (&mut r N)] [k : i64])
   (:cold) : unit
@@ -478,7 +477,11 @@
       unit)
     (let
       [t c.h]
-      (set! t 'b'))))
+      (set!
+        t
+        (if (= t 'a')
+          'b'
+          'a')))))
 
 (define (write-copy-float [_c : (&mut r N)] [k : i64])
   (:cold) : unit
@@ -574,9 +577,8 @@
       unit)
     (let
       [q (&mut c.n)]
-      (let
-        [t (deref q)]
-        (set! t (+ t 1))))))
+      [t (deref q)]
+      (set! t (+ t 1)))))
 
 (define (write-copy-bool-match [_c : (&mut r N)] [k : i64])
   (:cold) : unit
@@ -1167,7 +1169,7 @@
 
 (define (ok? [o : (&mut (__tl_dyn-array i64))] [z : (&mut N)] [want : i64])
   (:cold) : bool
-  (and (= (size z) want) (and (= (array-ref o 0) 1) (= (array-ref o 15) 7))))
+  (and (= (size z) want) (= (array-ref o 0) 1) (= (array-ref o 15) 7)))
 
 (define (main) : i64
   (let
