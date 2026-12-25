@@ -2,8 +2,6 @@
 # each fixture discards every marked type of its module, which is flagged,
 # and acknowledges the same results with underscore bindings and a match, and
 # discards the module's excluded observations, which are accepted.
-# cli-command-must-use-inventory in src/compiler_object_must_use_tests.tl
-# checks the marks themselves.
 do none
 target -
 opt -
