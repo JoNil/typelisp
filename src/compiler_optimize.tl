@@ -89456,8 +89456,9 @@
   (let
     [instr (ir.compiler-ir-instr-seq-borrow window.instrs index)]
     (match instr
-      [(Alloc _ _) false]
-      [(AddrOf _ _ _) true]
+      ;; An `alloc` here is of other storage: the slot's is in front of the call,
+      ;; and the destination's is too, or the callers move it there and skip it.
+      [(or (Alloc _ _) (AddrOf _ _ _)) true]
       [(or (Load _ ptr ty) (StorePtr ptr _ ty) (StoreOwned ptr _ ty))
         (opt-slot-fwd-access-misses?
           window

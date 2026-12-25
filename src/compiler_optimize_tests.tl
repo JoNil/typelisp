@@ -469,6 +469,11 @@
 ;; Modes 8..11 are negative soundness / SROA cases (8: arm ends in branch instead
 ;; of jump, 9: phi has second use, 10: arm passes destination as extra arg,
 ;; 11: <= 8-word local Alloc preserved for aggregate_split SROA).
+;; Modes 15..19 have an `alloc` between the call and the copy (15: two calls into
+;; two fields, both forwarded; 16: the slot and another object start again in
+;; every round of a loop; 17: the destination's address escaped before the call;
+;; 18: the destination's own `alloc`, its address stored before the copy; 19: the
+;; same `alloc` in a loop).
 (define (opt-slot-fwd-local-join-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
   (let
     [a9 "%33 = alloc i64\n%13 = addr_of %33 storage 9\n"]
@@ -644,6 +649,53 @@
               "copy_bytes %13, %7, 24\n%14 = load %13 : i64\nbranch %2, back, exit\n"
               "back:\n%20 = alloc i64\n%5 = addr_of %20 storage 3\n"
               "%6 = call make([sret arg 0] %5, %0) : u64\njump merge\nexit:\nreturn %14")))]
+      [(= mode 15)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (string.copy (& a9))
+            "%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (if fwd?
+              "%4 = call make(%13, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "%46 = alloc i64\n%5 = addr_of %46 storage 3\n"
+            (if fwd?
+              "%8 = gep %13, 24 : u8\n%6 = call make(%8, %0) : u64\n"
+              "%6 = call make([sret arg 0] %5, %0) : u64\ncopy_bytes %13, %3, 24\n%8 = gep %13, 24 : u8\ncopy_bytes %8, %5, 24\n")
+            "%14 = load %13 : i64\nreturn %14"))]
+      [(= mode 16)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (string.copy (& a9))
+            "jump body\nbody:\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            (if fwd?
+              "%4 = call make(%13, %0) : u64\n"
+              "%4 = call make([sret arg 0] %3, %0) : u64\n")
+            "%24 = alloc i64\n%5 = addr_of %24 storage 1\nstore_ptr %5, 7 : i64\n"
+            (if fwd?
+              ""
+              "copy_bytes %13, %3, 24\n")
+            "%14 = load %13 : i64\nbranch %2, body, exit\nexit:\nreturn %14"))]
+      [(= mode 17)
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\n"
+            (string.copy (& a9))
+            "store_ptr %0, %13 : u64\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\n%24 = alloc i64\n%5 = addr_of %24 storage 1\n"
+            "copy_bytes %13, %3, 24\n%14 = load %13 : i64\nreturn %14"))]
+      [(or (= mode 18) (= mode 19))
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:\njump body\nbody:\n%22 = alloc i64\n%3 = addr_of %22 storage 3\n"
+            "%4 = call make([sret arg 0] %3, %0) : u64\n"
+            (string.copy (& a9))
+            "store_ptr %0, %13 : u64\ncopy_bytes %13, %3, 24\n%14 = load %13 : i64\n"
+            (if (= mode 18)
+              "jump exit\n"
+              "branch %2, body, exit\n")
+            "exit:\nreturn %14"))]
       [else
         (irt.blocks
           (str_cat.str-cat
@@ -679,7 +731,7 @@
       (&mut clean)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "ptr_to_i64"))
       (opt.opt-direct-call-clean-memory-bit))
-    (while (<= mode 14)
+    (while (<= mode 19)
       (let
         [sret-mode? : bool (or (= mode 7) (= mode 10) (= mode 14))]
         [fwd? : bool
@@ -689,7 +741,9 @@
             (= mode 2)
             (= mode 6)
             (= mode 7)
-            (= mode 14))]
+            (= mode 14)
+            (= mode 15)
+            (= mode 16))]
         [params : ir.CompilerIrParamSeq
           (if sret-mode?
             (ir.compiler-ir-param-seq-prepend
