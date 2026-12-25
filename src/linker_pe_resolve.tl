@@ -428,22 +428,14 @@
     (try (rebind! g libs s node))
     (try (graph.flush-roots! g))
     ;; The archive index lists a weak external as a definition; a member
-    ;; extracted for it may bring only that alias.
+    ;; extracted for it (or for an alias target) may bring only an alias.
+    ;; Return without eagerly binding so `mark!` re-ranks `name` in archive
+    ;; order.
     (when
       (and
-        (>= hint.member 0)
         (< (graph.global g name) 0)
         (>= (rc.alias-of (& libs.policy) name) 0))
-      (try
-        (bind-alias!
-          g
-          libs
-          s
-          inspect
-          node
-          name
-          (rc.alias-of (& libs.policy) name)
-          depth)))
+      (return (Ok)))
     (when
       (< (graph.global g name) 0)
       (when
@@ -486,7 +478,8 @@
     (when
       (< id 0)
       (try (define! g libs s inspect node (& target) (+ depth 1)))
-      (set! id (alias-target g (& libs.policy) alias)))
+      (set! id (alias-target g (& libs.policy) alias))
+      (when (< id 0) (return (Ok))))
     (rc.bound! (&mut libs.policy) g.symbols.len alias)
     (graph.add-symbol!
       g
@@ -587,7 +580,8 @@
   [inspect : (&mut Inspection)]
   [name : (& str)]
   [reason : gc.Root]) : graph.Status
-  (when (< (graph.global g name) 0) (try (define! g libs s inspect -1 name 0)))
+  (while (< (graph.global g name) 0)
+    (try (define! g libs s inspect -1 name 0)))
   (root-defined! g libs s (graph.global g name) reason))
 
 ;; Marking drives archive extraction: an unresolved relocation loads its

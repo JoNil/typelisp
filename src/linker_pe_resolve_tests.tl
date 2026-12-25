@@ -778,3 +778,410 @@ ret
         (& two-inc-u1.graph)
         (array-ref two-inc-u1.graph.symbols.slots h-id).section)
       "included h section rooted live")))
+
+;; Minimal COFF object whose archive index advertises `weak-name` while the
+;; object itself brings only an undefined weak external `weak-name -> target`.
+(define (make-weak-ext-obj [weak-name : (& str)] [target-name : (& str)]) : summary.Object
+  (let
+    [out (buf_core.byte-buf-builder-new)]
+    (coff.compiler-object-coff-push-file-header! (&mut out) 1 61 3)
+    (coff.compiler-object-coff-push-section-header!
+      (&mut out)
+      ".text"
+      (& (coff.CoffSectionHeader 0 1 60 0 0 0x60100020)))
+    (layout.compiler-object-layout-push-u8! (&mut out) 0xc3)
+    ;; Slot 0: IMAGE_SYM_CLASS_WEAK_EXTERNAL (105) with 1 auxiliary record.
+    (coff.compiler-object-coff-push-name8! (&mut out) weak-name)
+    (layout.compiler-object-layout-push-u32! (&mut out) 0)
+    (layout.compiler-object-layout-push-u16! (&mut out) 0)
+    (layout.compiler-object-layout-push-u16! (&mut out) 0)
+    (layout.compiler-object-layout-push-u8! (&mut out) 105)
+    (layout.compiler-object-layout-push-u8! (&mut out) 1)
+    ;; Slot 1: WeakExternal aux pointing at slot 2, search mode 1.
+    (layout.compiler-object-layout-push-u32! (&mut out) 2)
+    (layout.compiler-object-layout-push-u32! (&mut out) 1)
+    (layout.compiler-object-layout-push-u32! (&mut out) 0)
+    (layout.compiler-object-layout-push-u32! (&mut out) 0)
+    (layout.compiler-object-layout-push-u16! (&mut out) 0)
+    ;; Slot 2: undefined EXTERNAL fallback tag `target-name`.
+    (coff.compiler-object-coff-push-name8! (&mut out) target-name)
+    (layout.compiler-object-layout-push-u32! (&mut out) 0)
+    (layout.compiler-object-layout-push-u16! (&mut out) 0)
+    (layout.compiler-object-layout-push-u16! (&mut out) 0)
+    (layout.compiler-object-layout-push-u8! (&mut out) 2)
+    (layout.compiler-object-layout-push-u8! (&mut out) 0)
+    ;; Empty COFF string table.
+    (layout.compiler-object-layout-push-u32! (&mut out) 4)
+    (let
+      [syms (exports.new)]
+      (exports.push-ref! (&mut syms) (summary.Export (string.copy weak-name) 0))
+      (summary.Object
+        (buf_core.byte-buf-builder-to-string (& out))
+        (summary.ExportSummary syms (string.string-length weak-name))))))
+
+(define (run-three-libs-policy
+  [primary-asm : (& str)]
+  [lib0-name : (& str)]
+  [lib0-bytes : String]
+  [lib1-name : (& str)]
+  [lib1-bytes : String]
+  [lib2-name : (& str)]
+  [lib2-bytes : String]
+  [weak-name : (& str)]
+  [weak-target : (& str)]
+  [alt0-from : (& str)]
+  [alt0-to : (& str)]
+  [alt1-from : (& str)]
+  [alt1-to : (& str)]) : Outcome
+  (let
+    [g (graph.new)]
+    [libs (resolve.new)]
+    [s (imp.new)]
+    [inspect (resolve.inspection false)]
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    (graph.discard! (&mut g) 0 (gc.NotAllocated))
+    (test.assert-string-eq
+      (& (status-text (resolve.add-archive! (&mut libs) lib0-name lib0-bytes)))
+      "ok"
+      "first archive indexed")
+    (test.assert-string-eq
+      (& (status-text (resolve.add-archive! (&mut libs) lib1-name lib1-bytes)))
+      "ok"
+      "second archive indexed")
+    (test.assert-string-eq
+      (& (status-text (resolve.add-archive! (&mut libs) lib2-name lib2-bytes)))
+      "ok"
+      "third archive indexed")
+    (explain.file! (&mut g.explain) lib0-name)
+    (explain.file! (&mut g.explain) lib1-name)
+    (explain.file! (&mut g.explain) lib2-name)
+    (when
+      (> (string.string-length weak-name) 0)
+      (rc.weak-reference! (&mut libs.policy) (& g) weak-name))
+    (test.assert-string-eq
+      (&
+        (status-text
+          (resolve.admit!
+            (&mut g)
+            (&mut libs.policy)
+            (&mut inspect)
+            (input.primary)
+            (object-bytes primary-asm))))
+      "ok"
+      "primary admitted")
+    (when
+      (> (string.string-length weak-name) 0)
+      (let
+        [tag g.symbols.len]
+        (test.assert-string-eq
+          (&
+            (status-text
+              (graph.add-symbol!
+                (&mut g)
+                (graph.LinkSymbol
+                  (string.copy weak-target)
+                  graph.undefined
+                  0
+                  true
+                  false
+                  false
+                  false
+                  0
+                  0
+                  0))))
+          "ok"
+          "weak tag added")
+        (test.assert-string-eq
+          (&
+            (status-text
+              (rc.weak-alias! (&mut libs.policy) (&mut g) weak-name tag 1)))
+          "ok"
+          "weak alias registered")))
+    (when
+      (> (string.string-length alt0-from) 0)
+      (test.assert-string-eq
+        (&
+          (status-text
+            (rc.alternate! (&mut libs.policy) (&mut g) alt0-from alt0-to 1)))
+        "ok"
+        "alt0 registered"))
+    (when
+      (> (string.string-length alt1-from) 0)
+      (test.assert-string-eq
+        (&
+          (status-text
+            (rc.alternate! (&mut libs.policy) (&mut g) alt1-from alt1-to 1)))
+        "ok"
+        "alt1 registered"))
+    (let
+      [status
+        (status-text
+          (resolve.select! (&mut g) (&mut libs) (&mut s) (&mut inspect)))]
+      [loaded : i64 0]
+      (for [i (iterator.range 0 libs.members.len)]
+        (when (array-ref libs.members.slots i).loaded (+= loaded 1)))
+      (Outcome
+        status
+        (match (& g.failure)
+          [(DuplicateSymbol) true]
+          [_ false])
+        loaded
+        g
+        s))))
+
+(define (assert-dup-k-u1-u2 [o : (& Outcome)] [label : (& str)]) : unit
+  (test.assert-true o.duplicate (string.copy label))
+  (test.assert-true
+    (string.contains (& o.status) "duplicate symbol: k")
+    (string.copy (& o.status)))
+  (test.assert-true
+    (string.contains (& o.status) "u1.lib")
+    (string.copy (& o.status)))
+  (test.assert-true
+    (string.contains (& o.status) "u2.lib")
+    (string.copy (& o.status))))
+
+;; When an archive member extracted for `w` brings only a weak external `w -> h`,
+;; `define!` must yield back to `mark!` so `w` re-ranks behind earlier `u1(k)`
+;; instead of eagerly extracting `u2(h, k)`.
+(test
+  pe-archive-order-weak-member-reranks
+  (let
+    [primary ".text\n.globl _tl_start\n_tl_start: call w\ncall k\nret\n"]
+    [u0-weak (make-lib-obj "m0.obj" (make-weak-ext-obj "w" "h"))]
+    [u1-k (make-lib "u1.obj" (& u0-asm))]
+    [u2-hk (make-lib "u2.obj" (& u1-asm))]
+    [u1-first
+      (run-three-libs-policy
+        (& primary)
+        "u0.lib"
+        (string.copy (& u0-weak))
+        "u1.lib"
+        (string.copy (& u1-k))
+        "u2.lib"
+        (string.copy (& u2-hk))
+        ""
+        ""
+        ""
+        ""
+        ""
+        "")]
+    [u2-first
+      (run-three-libs-policy
+        (& primary)
+        "u0.lib"
+        u0-weak
+        "u2.lib"
+        u2-hk
+        "u1.lib"
+        u1-k
+        ""
+        ""
+        ""
+        ""
+        ""
+        "")]
+    (assert-dup-k-u1-u2
+      (& u1-first)
+      "weak member w->h re-ranks behind u1(k) and rejects duplicate k")
+    (test.assert-string-eq (& u2-first.status) "ok" "u0 u2 u1 links")
+    (test.assert-i64-eq u2-first.loaded-files 2 "u0 u2 u1 loads u0 and u2")
+    (test.assert-true
+      (>= (graph.global (& u2-first.graph) "w") 0)
+      "w bound to h")))
+
+;; Alias chains (`a -> w`) where `m0` brings only weak `w -> h` also yield back
+;; to `mark!` without prematurely extracting `u2(h, k)` or indexing `-1`.
+(test
+  pe-archive-order-weak-member-chain
+  (let
+    [u0-weak (make-lib-obj "m0.obj" (make-weak-ext-obj "w" "h"))]
+    [u1-k (make-lib "u1.obj" (& u0-asm))]
+    [u2-hk (make-lib "u2.obj" (& u1-asm))]
+    [alt-direct-u1
+      (run-three-libs-policy
+        ".text\n.globl _tl_start\n_tl_start: call a\ncall k\nret\n"
+        "u0.lib"
+        (string.copy (& u0-weak))
+        "u1.lib"
+        (string.copy (& u1-k))
+        "u2.lib"
+        (string.copy (& u2-hk))
+        ""
+        ""
+        "a"
+        "w"
+        ""
+        "")]
+    [alt-direct-u2
+      (run-three-libs-policy
+        ".text\n.globl _tl_start\n_tl_start: call a\ncall k\nret\n"
+        "u0.lib"
+        (string.copy (& u0-weak))
+        "u2.lib"
+        (string.copy (& u2-hk))
+        "u1.lib"
+        (string.copy (& u1-k))
+        ""
+        ""
+        "a"
+        "w"
+        ""
+        "")]
+    [alt-pair-u1
+      (run-three-libs-policy
+        ".text\n.globl _tl_start\n_tl_start: call a\ncall c\nret\n"
+        "u0.lib"
+        (string.copy (& u0-weak))
+        "u1.lib"
+        (string.copy (& u1-k))
+        "u2.lib"
+        (string.copy (& u2-hk))
+        ""
+        ""
+        "a"
+        "w"
+        "c"
+        "k")]
+    [weak-chain-u1
+      (run-three-libs-policy
+        ".text\n.globl _tl_start\n_tl_start: call a\ncall k\nret\n"
+        "u0.lib"
+        u0-weak
+        "u1.lib"
+        u1-k
+        "u2.lib"
+        u2-hk
+        "a"
+        "w"
+        ""
+        ""
+        ""
+        "")]
+    (assert-dup-k-u1-u2
+      (& alt-direct-u1)
+      "alt a=w + call k u0 u1 u2 rejects duplicate k")
+    (test.assert-string-eq
+      (& alt-direct-u2.status)
+      "ok"
+      "alt a=w + call k u0 u2 u1 links")
+    (test.assert-i64-eq
+      alt-direct-u2.loaded-files
+      2
+      "alt a=w + call k u0 u2 u1 loads u0 and u2")
+    (test.assert-true
+      (>= (graph.global (& alt-direct-u2.graph) "a") 0)
+      "a bound through w->h")
+    (assert-dup-k-u1-u2
+      (& alt-pair-u1)
+      "alt a=w + alt c=k re-ranks behind u1(k) and rejects duplicate k")
+    (assert-dup-k-u1-u2
+      (& weak-chain-u1)
+      "weak a->w + call k re-ranks behind u1(k) and rejects duplicate k")))
+
+;; Cyclic aliases (via `mark!` and via `root!`) terminate with the depth error,
+;; and `root!` resolves an archive-introduced weak external across iterations.
+(test
+  pe-archive-order-cyclic-alias-and-root
+  (let
+    [mark-cycle
+      (run-one-lib
+        ".text\n.globl _tl_start\n_tl_start: call a\nret\n"
+        "u0.lib"
+        (make-lib-obj "m0.obj" (make-weak-ext-obj "w" "a"))
+        "a"
+        "w")]
+    (test.assert-true
+      (string.contains (& mark-cycle.status) "is cyclic or deeper than")
+      (string.copy (& mark-cycle.status))))
+  (let
+    [g (graph.new)]
+    [libs (resolve.new)]
+    [s (imp.new)]
+    [inspect (resolve.inspection false)]
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    (graph.discard! (&mut g) 0 (gc.NotAllocated))
+    (test.assert-string-eq
+      (&
+        (status-text
+          (resolve.add-archive!
+            (&mut libs)
+            "u0.lib"
+            (make-lib-obj "m0.obj" (make-weak-ext-obj "w" "h")))))
+      "ok"
+      "root weak archive indexed")
+    (test.assert-string-eq
+      (&
+        (status-text
+          (resolve.add-archive!
+            (&mut libs)
+            "u1.lib"
+            (make-lib "u1.obj" (& u1-asm)))))
+      "ok"
+      "root target archive indexed")
+    (explain.file! (&mut g.explain) "u0.lib")
+    (explain.file! (&mut g.explain) "u1.lib")
+    (test.assert-string-eq
+      (&
+        (status-text
+          (resolve.root!
+            (&mut g)
+            (&mut libs)
+            (&mut s)
+            (&mut inspect)
+            "w"
+            (gc.Exported))))
+      "ok"
+      "root! resolves archive weak external")
+    (let
+      [w-id (graph.global (& g) "w")]
+      (test.assert-true (>= w-id 0) "rooted w defined")
+      (test.assert-true
+        (graph.live? (& g) (array-ref g.symbols.slots w-id).section)
+        "rooted w section live")))
+  (let
+    [g (graph.new)]
+    [libs (resolve.new)]
+    [s (imp.new)]
+    [inspect (resolve.inspection false)]
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
+    (graph.discard! (&mut g) 0 (gc.NotAllocated))
+    (test.assert-string-eq
+      (&
+        (status-text
+          (resolve.add-archive!
+            (&mut libs)
+            "u0.lib"
+            (make-lib-obj "m0.obj" (make-weak-ext-obj "w" "x")))))
+      "ok"
+      "cycle u0 indexed")
+    (test.assert-string-eq
+      (&
+        (status-text
+          (resolve.add-archive!
+            (&mut libs)
+            "u1.lib"
+            (make-lib-obj "m1.obj" (make-weak-ext-obj "x" "w")))))
+      "ok"
+      "cycle u1 indexed")
+    (explain.file! (&mut g.explain) "u0.lib")
+    (explain.file! (&mut g.explain) "u1.lib")
+    (let
+      [status
+        (status-text
+          (resolve.root!
+            (&mut g)
+            (&mut libs)
+            (&mut s)
+            (&mut inspect)
+            "w"
+            (gc.Exported)))]
+      (test.assert-true
+        (string.contains (& status) "is cyclic or deeper than")
+        status))))
