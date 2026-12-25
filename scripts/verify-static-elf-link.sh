@@ -1259,6 +1259,51 @@ grep -Fq 'duplicate symbol: __tl_pkg_id_demo' "$RUN/c460-eager.err"
 grep -Fq 'duplicate symbol: __tl_pkg_id_demo' "$RUN/c460-live.err"
 test ! -e "$RUN/c460-eager.internal"
 test ! -e "$RUN/c460-live.internal"
+
+# Live-only mode: (1) primary COMMON with no archive override drains cleanly;
+# (2) watched archive COMMON overridden by a queued strong member leaves the
+# overridden COMMON .bss unreached and retains only the strong section.
+cat > "$RUN/live-comm-main.s" <<'ASM'
+.comm buf, 16, 8
+.text
+.globl _tl_start
+_tl_start:
+  movq $42, buf+8(%rip)
+  mov buf+8(%rip), %edi
+  mov $60, %eax
+  syscall
+ASM
+printf '.text\n.globl live_comm_unused\nlive_comm_unused: ret\n' |
+    as -mx86-used-note=no -o "$RUN/live-comm-unused.o"
+as -mx86-used-note=no "$RUN/live-comm-main.s" -o "$RUN/live-comm-main.o"
+ar crs "$RUN/live-comm-unused.a" "$RUN/live-comm-unused.o"
+ld -static -e _tl_start --gc-sections "$RUN/live-comm-main.o" "$RUN/live-comm-unused.a" -o "$RUN/live-comm.gnu"
+"$RUN/driver" "$RUN/live-comm-main.o" "$RUN/live-comm-unused.a" "$RUN/live-comm" live
+capture "$RUN/live-comm-gnu" "$RUN/live-comm.gnu"
+capture "$RUN/live-comm-run" "$RUN/live-comm"
+test "$(cat "$RUN/live-comm-run.status")" = 42
+cmp "$RUN/live-comm-gnu.status" "$RUN/live-comm-run.status"
+readelf -WS "$RUN/live-comm" | grep -Eq ' \.bss +NOBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000010 '
+
+printf '.text\n.globl _tl_start\n_tl_start: mov x(%%rip), %%edi\nmov $60, %%eax\nsyscall\n' |
+    as -mx86-used-note=no -o "$RUN/live-comm-ov-main.o"
+printf '.comm x, 64, 16\n' | as -mx86-used-note=no -o "$RUN/live-comm-m1.o"
+printf '.data\n.balign 16\n.globl x\n.type x, @object\nx: .long 42\n' |
+    as -mx86-used-note=no -o "$RUN/live-comm-m2.o"
+ar crs "$RUN/live-comm-ov.a" "$RUN/live-comm-m1.o" "$RUN/live-comm-m2.o"
+ld -static -e _tl_start --gc-sections "$RUN/live-comm-ov-main.o" "$RUN/live-comm-ov.a" -o "$RUN/live-comm-ov.gnu"
+"$RUN/driver" "$RUN/live-comm-ov-main.o" "$RUN/live-comm-ov.a" "$RUN/live-comm-ov" live
+capture "$RUN/live-comm-ov-gnu" "$RUN/live-comm-ov.gnu"
+capture "$RUN/live-comm-ov-run" "$RUN/live-comm-ov"
+test "$(cat "$RUN/live-comm-ov-run.status")" = 42
+cmp "$RUN/live-comm-ov-gnu.status" "$RUN/live-comm-ov-run.status"
+readelf -WS "$RUN/live-comm-ov" | grep -Eq ' \.bss +NOBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000000 '
+readelf -WS "$RUN/live-comm-ov" | grep -Eq ' \.data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000004 '
+ar crs "$RUN/live-comm-m1-only.a" "$RUN/live-comm-m1.o"
+"$RUN/driver" "$RUN/live-comm-ov-main.o" "$RUN/live-comm-m1-only.a" "$RUN/live-comm-m1-only" live
+capture "$RUN/live-comm-m1-only-run" "$RUN/live-comm-m1-only"
+test "$(cat "$RUN/live-comm-m1-only-run.status")" = 0
+readelf -WS "$RUN/live-comm-m1-only" | grep -Eq ' \.bss +NOBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000040 '
 # Referenced boundaries of empty arrays are equal; unreferenced ones are
 # absent. Legacy .ctors/.dtors are diagnosed rather than linked as data.
 printf '.text\n.globl _tl_start\n_tl_start: mov $__init_array_end, %%edi\nsub $__init_array_start, %%edi\nadd $7, %%edi\nmov $60, %%eax\nsyscall\n' |

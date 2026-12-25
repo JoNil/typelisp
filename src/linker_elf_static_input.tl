@@ -1191,16 +1191,15 @@
     ;; Schedule C460 `.rodata.tl_pkg_ref` guards without rooting them.
     (for [i (iterator.range live.sections-seen g.sections.len)]
       (let
-        [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+        [s (& (array-ref g.sections.slots i))]
         (when
           (and (> s.class 0) (string.eq (& s.name) ".rodata.tl_pkg_ref"))
           (let
-            [e : i64 s.first-edge]
+            [e s.first-edge]
             (while (>= e 0)
               (let
-                [id : i64 (array-ref g.edges.slots e).symbol]
-                [sym : (& g graph.LinkSymbol)
-                  (& (array-ref g.symbols.slots id))]
+                [id (array-ref g.edges.slots e).symbol]
+                [sym (& (array-ref g.symbols.slots id))]
                 (when
                   (and sym.global (demand? g (graph.winner g id)))
                   (schedule-name! q lib bytes (& sym.name) cursor)))
@@ -1223,35 +1222,28 @@
                 -2)]
             (when
               (>= src -1)
-              (try (follow-sec! g src (array-ref g.symbols.slots i).section)))))))
+              (if (array-ref g.symbols.slots i).common
+                (let
+                  [nm (& (array-ref g.symbols.slots i).name)]
+                  (ints.push-ref! (&mut live.common) src)
+                  (ints.push-ref! (&mut live.common) i)
+                  (schedule-name! q lib bytes nm cursor))
+                (try (follow-sec! g src (array-ref g.symbols.slots i).section))))))))
     (set! live.symbols-seen g.symbols.len))
   (unless
     live.entry-rooted
     (when (> q.len 0) (return (Ok)))
     (let
-      [entry : i64 (graph.global g "_tl_start")]
+      [entry (graph.global g "_tl_start")]
       (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
       (let
-        [sec : i64 (array-ref g.symbols.slots entry).section]
+        [sec (array-ref g.symbols.slots entry).section]
         (unless (>= sec 0) (return (Err "invalid ELF entry symbol")))
         (graph.root! g sec (gc.Entry))
         (when
           (array-ref g.symbols.slots entry).weak
           (names.insert-ref! (&mut live.watched) "_tl_start" -1))
         (set! live.entry-rooted true))))
-  (when
-    (and (= q.len 0) (> live.common.len 0))
-    (for [k (iterator.range 0 (/ live.common.len 2))]
-      (let
-        [w (graph.winner g (array-ref live.common.slots (+ (* k 2) 1)))]
-        (when
-          (and (>= w 0) (array-ref g.symbols.slots w).common)
-          (try
-            (follow-sec!
-              g
-              (array-ref live.common.slots (* k 2))
-              (array-ref g.symbols.slots w).section)))))
-    (set! live.common.len 0))
   (try (graph.flush-roots! g))
   (let
     [at (gc.next! (&mut g.gc))]
@@ -1284,26 +1276,34 @@
                     (< w 0)
                     (array-ref g.symbols.slots w).weak
                     (array-ref g.symbols.slots w).common))
-                (watch!
-                  (&mut live.watched)
-                  (& (array-ref g.symbols.slots id).name)
-                  at)
-                (when
-                  (and (>= w 0) (array-ref g.symbols.slots w).common)
-                  (ints.push-ref! (&mut live.common) at)
-                  (ints.push-ref! (&mut live.common) id)))
-              (if (and glob (demand? g w))
-                (schedule-name!
-                  q
-                  lib
-                  bytes
-                  (& (array-ref g.symbols.slots id).name)
-                  cursor)
-                (when
-                  (>= w 0)
-                  (try (follow-sec! g at (array-ref g.symbols.slots w).section)))))
+                (let
+                  [nm (& (array-ref g.symbols.slots id).name)]
+                  (watch! (&mut live.watched) nm at)
+                  (when
+                    (and (>= w 0) (array-ref g.symbols.slots w).common)
+                    (ints.push-ref! (&mut live.common) at)
+                    (ints.push-ref! (&mut live.common) id))
+                  (when (demand? g w) (schedule-name! q lib bytes nm cursor))))
+              (when
+                (and (>= w 0) (not (and glob (demand? g w))))
+                (try (follow-sec! g at (array-ref g.symbols.slots w).section))))
             (set! e (array-ref g.edges.slots e).next))))
       (set! at (gc.next! (&mut g.gc)))))
+  (when
+    (and (= q.len 0) (> live.common.len 0))
+    (for [k (iterator.range 0 (/ live.common.len 2))]
+      (let
+        [w (graph.winner g (array-ref live.common.slots (+ (* k 2) 1)))]
+        (when
+          (and (>= w 0) (array-ref g.symbols.slots w).common)
+          (try
+            (follow-sec!
+              g
+              (array-ref live.common.slots (* k 2))
+              (array-ref g.symbols.slots w).section)))))
+    (set! live.common.len 0)
+    (try (graph.flush-roots! g))
+    (try (graph.gc-status (gc.drain! (&mut g.gc)))))
   (Ok))
 
 (defstruct MemberState
