@@ -22,13 +22,16 @@ file borrow_place.tl
     [z4 : i64 (deref (& (begin (array-ref arr 0))))]
     [z5 : i64 (deref (& (begin (tuple-ref tup 0))))]
     [plain : i64 (begin 1)]
-    (+ (+ z1 z2) (+ (+ z3 z4) (+ z5 plain)))))
+    [non_place : i64 (deref (& (begin (+ 1 2))))]
+    (+ (+ z1 z2) (+ (+ z3 z4) (+ z5 (+ plain non_place))))))
 end-file
 step lint
 run lint "{{dir}}/borrow_place.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains borrow_place.tl:14:18: single begin: begin with one expression is redundant
-stdout contains lint: 1 finding(s)
+stdout contains borrow_place.tl:15:32: single begin: begin with one expression is redundant
+stdout contains lint: 2 finding(s)
+stdout not-contains :0:0:
 stdout not-contains borrow_place.tl:9:
 stdout not-contains borrow_place.tl:10:
 stdout not-contains borrow_place.tl:11:

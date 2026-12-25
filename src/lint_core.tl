@@ -9049,29 +9049,31 @@
   (match expr
     [(Spanned inner-box _)
       (lint-borrow-place-expr? (& (ast.ast-node-get inner-box)))]
-    [(or (Var _) (StructGet _ _) (ArrayRef _ _) (TupleRef _ _) (BoxGet _)) true]
+    [(or (Var _) (StructGet _ _) (ArrayRef _ _) (TupleRef _ _) (BoxGet _)
+         (BoxTake _))
+      true]
     [_ false]))
 
 (define (lint-walk-borrow-target
   [expr : (& ast.AstExpr)]
+  [span : ast.AstSourceSpan]
   [threshold : i64]
   [acc : LintFindings]) : LintFindings
   (match expr
-    [(Spanned inner-box _)
-      (let
-        [inner : ast.AstExpr (ast.ast-node-get inner-box)]
-        (match (& inner)
-          [(or (Spanned _ _) (Begin _))
-            (lint-walk-borrow-target (& inner) threshold acc)]
-          [_ (lint-walk-expr expr threshold acc)]))]
+    [(Spanned inner-box inner-span)
+      (lint-walk-borrow-target
+        (& (ast.ast-node-get inner-box))
+        inner-span
+        threshold
+        acc)]
     [(Begin exprs)
       (if (and
         (= exprs.len 1)
         (lint-borrow-place-expr?
           (& (ast.ast-node-get (ast.ast-expr-list-get exprs 0 0)))))
         (lint-walk-sequence exprs false true threshold acc false 0)
-        (lint-walk-expr expr threshold acc))]
-    [_ (lint-walk-expr expr threshold acc)]))
+        (lint-walk-spanned-form expr span false threshold acc))]
+    [_ (lint-walk-spanned-form expr span false threshold acc)]))
 
 ;: Walk `expr`, collecting active lint findings while recursing into all
 ;: sub-expressions. Spanned expressions pass their wrapper span to rules that
@@ -9094,7 +9096,11 @@
     [(or (If _ _ _) (Let _) (Call _ _) (Begin _))
       (lint-walk-spanned-form expr (lint-no-span) false threshold acc)]
     [(Borrow _ _ target-id)
-      (lint-walk-borrow-target (& (ast.ast-node-get target-id)) threshold acc)]
+      (lint-walk-borrow-target
+        (& (ast.ast-node-get target-id))
+        (lint-no-span)
+        threshold
+        acc)]
     [(ForOwnedState payload)
       (lint-walk-expr
         (& (ast.ast-node-get (ast.ast-for-owned-state-body payload)))
