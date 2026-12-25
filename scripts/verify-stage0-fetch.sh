@@ -132,11 +132,6 @@ function Invoke-WebRequest {
         } elseif ($Entry -and $Entry.Value.PSObject.Properties['headers'] -and $Entry.Value.headers) {
             $HdrObj = $Entry.Value.headers
         }
-        if ($HdrObj) {
-            foreach ($Prop in $HdrObj.PSObject.Properties) {
-                $null = $Response.Headers.TryAddWithoutValidation($Prop.Name, [string] $Prop.Value)
-            }
-        }
         $ErrBody = $null
         if ($Entry -and $CallCount -eq 1 -and $Entry.Value.PSObject.Properties['firstBody'] -and $null -ne $Entry.Value.firstBody) {
             $ErrBody = [string] $Entry.Value.firstBody
@@ -145,6 +140,14 @@ function Invoke-WebRequest {
         }
         if ($null -ne $ErrBody) {
             $Response.Content = [System.Net.Http.StringContent]::new($ErrBody)
+        }
+        if ($HdrObj) {
+            foreach ($Prop in $HdrObj.PSObject.Properties) {
+                if (-not $Response.Headers.TryAddWithoutValidation($Prop.Name, [string] $Prop.Value) -and $Response.Content) {
+                    $null = $Response.Content.Headers.Remove($Prop.Name)
+                    $null = $Response.Content.Headers.TryAddWithoutValidation($Prop.Name, [string] $Prop.Value)
+                }
+            }
         }
         throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('fixture HTTP failure', $Response)
     }
@@ -200,7 +203,7 @@ printf 'interface\n' > "$work/$tli_asset"
 printf 'archive\n' > "$work/$lib_asset"
 printf 'size archive\n' > "$work/$size_lib_asset"
 for fetcher in $fetchers; do
-    scenarios='public missing draft pagination full-page dangling-tag no-release bad-checksum fallback-bad-checksum repeated-bad-checksum repeated-bad-checksum-fallback-bad repeated-bad-checksum-explicit fallback-non-sticky widening-backoff widening-backoff-explicit rate-limit-403-retry rate-limit-429-retry-after rate-limit-403-reset sysroot-tli-429-retry-after sysroot-old-release sysroot-size-lib sysroot-size-lib-404 sysroot-size-lib-corrupt sysroot-size-lib-only permission-403-fail-fast stage0-latest-403-fallback no-sums explicit-tag explicit-no-sums case-variant alias-retry api-failure compare-failure moved-tag empty-asset'
+    scenarios='public missing draft pagination full-page dangling-tag no-release bad-checksum fallback-bad-checksum repeated-bad-checksum repeated-bad-checksum-fallback-bad repeated-bad-checksum-explicit fallback-non-sticky widening-backoff widening-backoff-explicit rate-limit-403-retry html-403-retry rate-limit-429-retry-after rate-limit-403-reset sysroot-tli-429-retry-after sysroot-old-release sysroot-size-lib sysroot-size-lib-404 sysroot-size-lib-corrupt sysroot-size-lib-only permission-403-fail-fast stage0-latest-403-fallback no-sums explicit-tag explicit-no-sums case-variant alias-retry api-failure compare-failure moved-tag empty-asset'
     case "$(uname -s)" in
         Linux*) scenarios="$scenarios bundle-404-no-leak bundle-404-retry-ok" ;;
     esac
@@ -232,7 +235,7 @@ for fetcher in $fetchers; do
             status=200
             if [ "$tag" = stage0-latest ]; then
                 case "$scenario" in
-                    public|bad-checksum|repeated-bad-checksum|repeated-bad-checksum-fallback-bad|fallback-non-sticky|widening-backoff|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|permission-403-fail-fast|stage0-latest-403-fallback|alias-retry|bundle-404-no-leak|bundle-404-retry-ok) ;;
+                    public|bad-checksum|repeated-bad-checksum|repeated-bad-checksum-fallback-bad|fallback-non-sticky|widening-backoff|widening-backoff-explicit|rate-limit-403-retry|html-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|permission-403-fail-fast|stage0-latest-403-fallback|alias-retry|bundle-404-no-leak|bundle-404-retry-ok) ;;
                     *) status=404 ;;
                 esac
             fi
@@ -277,6 +280,9 @@ for fetcher in $fetchers; do
                 mv "$work/next.json" "$work/responses.json" ;;
             rate-limit-403-retry)
                 jq 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.firstStatus=403 | .value.firstBody="{\"message\":\"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\"}" else . end)' "$work/responses.json" > "$work/next.json"
+                mv "$work/next.json" "$work/responses.json" ;;
+            html-403-retry)
+                jq 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.firstStatus=403 | .value.firstHeaders={"Content-Type":"text/html; charset=utf-8"} | .value.firstBody="<!DOCTYPE html>\n<html>\n  <head>\n    <meta content=\"origin\" name=\"referrer\">\n    <title>Forbidden &middot; GitHub</title>\n    <style type=\"text/css\" media=\"screen\"></style>\n  </head>\n  <body>Forbidden</body>\n</html>" else . end)' "$work/responses.json" > "$work/next.json"
                 mv "$work/next.json" "$work/responses.json" ;;
             rate-limit-429-retry-after)
                 jq 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.firstStatus=429 | .value.firstHeaders={"Retry-After":"17"} | .value.firstBody="{\"message\":\"API rate limit exceeded\"}" else . end)' "$work/responses.json" > "$work/next.json"
@@ -333,7 +339,7 @@ for fetcher in $fetchers; do
             alias-retry|fallback-non-sticky|repeated-bad-checksum-fallback-bad|repeated-bad-checksum-explicit|bundle-404-retry-ok) attempts=2 ;;
             repeated-bad-checksum) attempts=3 ;;
             widening-backoff|widening-backoff-explicit) attempts=5; retry_delay=5 ;;
-            rate-limit-403-retry) attempts=2; retry_delay=3 ;;
+            rate-limit-403-retry|html-403-retry) attempts=2; retry_delay=3 ;;
             rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|stage0-latest-403-fallback) attempts=2; retry_delay=2 ;;
             permission-403-fail-fast) attempts=3; retry_delay=5 ;;
         esac
@@ -352,14 +358,14 @@ for fetcher in $fetchers; do
                 pwsh -NoProfile -File "$work/fetch.ps1" "$ROOT/scripts/fetch-stage0.ps1" "$tag" "$out" > "$work/result.log" 2>&1 || status=$?
         fi
         case "$scenario" in
-            public|missing|draft|pagination|full-page|dangling-tag|explicit-no-sums|alias-retry|fallback-non-sticky|repeated-bad-checksum|widening-backoff|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib|stage0-latest-403-fallback|bundle-404-retry-ok|crlf-candidates|crlf-pagination)
+            public|missing|draft|pagination|full-page|dangling-tag|explicit-no-sums|alias-retry|fallback-non-sticky|repeated-bad-checksum|widening-backoff|rate-limit-403-retry|html-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib|stage0-latest-403-fallback|bundle-404-retry-ok|crlf-candidates|crlf-pagination)
                 if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$output"; then
                     cat "$work/result.log" >&2
                     echo "stage0 fetch $fetcher/$scenario failed" >&2
                     exit 1
                 fi
                 case "$scenario" in
-                    public|explicit-no-sums|alias-retry|fallback-non-sticky|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib|bundle-404-retry-ok) : ;;
+                    public|explicit-no-sums|alias-retry|fallback-non-sticky|rate-limit-403-retry|html-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib|bundle-404-retry-ok) : ;;
                     *) grep -F "falling back to $repo@$good" "$work/result.log" >/dev/null ;;
                 esac
                 ;;
@@ -412,6 +418,19 @@ for fetcher in $fetchers; do
                 cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario sleep mismatch" >&2; exit 1; }
                 grep -F 'HTTP 403' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 403" >&2; exit 1; }
                 ! grep -F 'likely a republish' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario misattributed 403 to republish" >&2; exit 1; } ;;
+            html-403-retry)
+                printf '3\n' > "$work/expected-sleeps"
+                cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario sleep mismatch" >&2; exit 1; }
+                case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) check_asset=typelisp-stage0-windows.exe ;; *) check_asset=typelisp-stage0-linux ;; esac
+                html_calls=$(grep -Fxc "$base/stage0-latest/$check_asset" "$work/calls" || true)
+                if [ "$html_calls" -ne 2 ]; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/$scenario expected 2 asset calls (got $html_calls)" >&2
+                    exit 1
+                fi
+                grep -F 'HTTP 403' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 403" >&2; exit 1; }
+                grep -F 'transient HTML error' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log transient HTML error" >&2; exit 1; }
+                ! grep -F 'likely a republish' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario misattributed HTML 403 to republish" >&2; exit 1; } ;;
             rate-limit-429-retry-after)
                 printf '17\n' > "$work/expected-sleeps"
                 cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario did not honor Retry-After: 17" >&2; exit 1; }
@@ -470,7 +489,7 @@ for fetcher in $fetchers; do
                 fi ;;
         esac
         case "$scenario" in
-            public|bad-checksum|repeated-bad-checksum-explicit|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib*|permission-403-fail-fast|bundle-404-no-leak|bundle-404-retry-ok|explicit-tag|explicit-no-sums|case-variant)
+            public|bad-checksum|repeated-bad-checksum-explicit|widening-backoff-explicit|rate-limit-403-retry|html-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|sysroot-old-release|sysroot-size-lib*|permission-403-fail-fast|bundle-404-no-leak|bundle-404-retry-ok|explicit-tag|explicit-no-sums|case-variant)
                 if grep -F api.github.com "$work/calls" >/dev/null; then
                     echo "stage0 fetch $fetcher/$scenario unexpectedly selected another release" >&2
                     exit 1

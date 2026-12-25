@@ -188,7 +188,10 @@ function ConvertFrom-Stage0RateLimitReset {
 }
 
 function Get-Stage0HttpFailureInfo {
-    param($Failure)
+    param(
+        $Failure,
+        [switch] $AllowHtml403Retry
+    )
     $ResponseProp = $Failure.Exception.PSObject.Properties['Response']
     $Response = if ($ResponseProp) { $ResponseProp.Value } else { $null }
     if (-not $Response) {
@@ -239,6 +242,25 @@ function Get-Stage0HttpFailureInfo {
                 AuthFailure   = $false
                 TransientHttp = $true
                 NotFound      = $false
+            }
+        }
+        if ($AllowHtml403Retry) {
+            $ContentType = Get-Stage0ResponseHeader -Response $Response -Name 'Content-Type'
+            $IsHtmlContentType = $ContentType -and ($ContentType -imatch '^text/html(\s*;|$)')
+            $IsJsonContentType = $ContentType -and ($ContentType -imatch '^application/json(\s*;|$)')
+            $BodyPrefix = if ($Body.Length -gt 4096) { $Body.Substring(0, 4096) } else { $Body }
+            $IsHtmlBody = (-not $IsJsonContentType) -and ($BodyPrefix -imatch '^\s*(<!doctype\s+html|<html(\s|>|$))')
+            if ($IsHtmlContentType -or $IsHtmlBody) {
+                $Hint = ConvertFrom-Stage0RetryAfter -RawValue $RetryAfterRaw
+                return [pscustomobject] @{
+                    StatusCode    = 403
+                    Reason        = if ($Detail) { "HTTP 403 (transient HTML error: $Detail)" } else { "HTTP 403 (transient HTML error)" }
+                    Retryable     = $true
+                    RetryAfter    = $Hint
+                    AuthFailure   = $false
+                    TransientHttp = $true
+                    NotFound      = $false
+                }
             }
         }
         return [pscustomobject] @{
@@ -496,7 +518,7 @@ try {
             if ($_.Exception.Message -like "downloaded stage0 asset is empty:*") {
                 throw
             }
-            $Info = Get-Stage0HttpFailureInfo -Failure $_
+            $Info = Get-Stage0HttpFailureInfo -Failure $_ -AllowHtml403Retry
             Record-Stage0HttpFailure -Info $Info -MarkMissing $MarkMissing
             throw "could not download $($script:BaseUrl)/$AssetName ($($Info.Reason))"
         }
@@ -518,7 +540,7 @@ try {
             if ($_.Exception.Message -like "downloaded optional asset is empty:*") {
                 throw
             }
-            $Info = Get-Stage0HttpFailureInfo -Failure $_
+            $Info = Get-Stage0HttpFailureInfo -Failure $_ -AllowHtml403Retry
             if ($Info.NotFound) { return $null }
             Record-Stage0HttpFailure -Info $Info -MarkMissing $false
             throw "could not download optional asset $($script:BaseUrl)/$AssetName ($($Info.Reason))"
@@ -592,7 +614,7 @@ try {
             $HaveSums = $true
         } catch {
             Remove-Item -LiteralPath $SumsTmp -Force -ErrorAction SilentlyContinue
-            $Info = Get-Stage0HttpFailureInfo -Failure $_
+            $Info = Get-Stage0HttpFailureInfo -Failure $_ -AllowHtml403Retry
             if ($Info.AuthFailure) {
                 Record-Stage0HttpFailure -Info $Info -MarkMissing $false
                 throw "could not download $($script:BaseUrl)/SHA256SUMS ($($Info.Reason))"
