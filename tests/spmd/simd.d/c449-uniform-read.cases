@@ -28,6 +28,15 @@ file read.tl
     (fill (&mut o) 16) (cfg (any after global no-argument) (array-ref g (cfg after 1 5)) (array-ref o 5))))
 end-file
 
+# A lane identity needs a gang, so the loop cannot run in scalar order.
+file identity.tl
+(define (at [x : (& (__tl_dyn-array i64))] [k : i64]) (:cold) : i64 (begin (while (< k 0) unit) (array-ref x k)))
+(define (fill [o : (&mut (__tl_dyn-array i64))] [x : (& (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (let [v (+ (at x 4) (program-index))] (if (> i 0) (set! (array-ref o i) v) (set! (array-ref o i) 0)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 32)] [x : (__tl_dyn-array i64) (__tl_make-array i64 32)] (fill (&mut o) (& x) 16) (array-ref o 0)))
+end-file
+
 file element.tl
 (defmacro (define-for [Elem : type]) : Decls
   `(begin
@@ -83,3 +92,12 @@ mode avx2 avx512
 do compile
 in fn _tl_numbers_run
 match [yz]mm
+
+case c449-read-identity
+source {{work}}/identity.tl
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
+contains which has an effect or may read what the loop stores

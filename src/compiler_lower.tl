@@ -67312,7 +67312,7 @@
             ctx
             log.effect
             (DependentStores)
-            "lower: each iteration must repeat this call's effect, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
+            "lower: each iteration must make this call, which has an effect or may read what the loop stores, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
     (when
       (match (& plan)
         [(Rejected _ _) true]

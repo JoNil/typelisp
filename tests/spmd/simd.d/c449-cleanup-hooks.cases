@@ -109,14 +109,14 @@ do link-run
 args --cfg deep --cfg {{each}}
 exit 16
 
-# A value without a hook keeps the loop's gangs.
+# A value without a hook has no effect, but the call reads it through a reference (#12964).
 case c449-hook-none
 source {{work}}/hook.tl
 mode sse2 avx2 avx512
 do compile
 args --cfg temp-pure-type
 in fn _tl_hook_run
-contains foreach_avx512_mask_body
+not-contains foreach_avx512_mask_body
 
 case c449-hook-grow
 source {{work}}/grow.tl

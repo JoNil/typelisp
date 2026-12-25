@@ -138,7 +138,7 @@ args --cfg {{each}}
 exit 1
 in stderr
 contains error[E0711]
-contains each iteration must repeat this call's effect
+contains each iteration must make this call
 
 case c446-pure-{{each}}
 each in-size in-own in-numbers in-down in-checked in-put

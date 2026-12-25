@@ -84,8 +84,8 @@ do link-run
 exit 16
 
 # A helper of this package calls one of another package, whose body the compiler does not
-# have. `half` only computes, which the package's metadata says, so `run-pure` keeps its
-# gangs. Exits 42, or with the number of the first wrong loop.
+# have. `half` only computes, but the package's metadata allows a read of a global array,
+# so `run-pure` runs in scalar order (#12964). Exits 42, or with the number of the first wrong loop.
 case c449-package
 file provider/typelisp.pkg
 (package (name "provider") (version "1.0.0") (kind "staticlib"))
@@ -143,7 +143,7 @@ do none
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
 exit 0
 sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
-sh test {{mode}} = scalar || awk '/^[^.].*run-pure.*:|^[^.].*run_pure.*:/{p=1;next} /^_tl/{p=0} p&&/foreach_avx512_mask_body/{f=1} END{exit !f}' "{{dir}}"/app/target/dev/app.s
+sh test {{mode}} = scalar || awk '/^[^.].*run-pure.*:|^[^.].*run_pure.*:/{p=1;next} /^_tl/{p=0} p&&/foreach_avx512_mask_body/{f=1} END{exit f}' "{{dir}}"/app/target/dev/app.s
 
 # A `:spmd-callable` helper of another package that a helper of this package calls, with
 # the same argument in every lane and with the index. Nothing the caller has proves that
