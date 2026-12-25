@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c466-12732-dep-global-lambda.cases	stage2-c466-12732-dep-global-lambda	@corpus	Dependency global lambda lowering across source and prebuilt stdlib routes (#12732).

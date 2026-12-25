@@ -66824,8 +66824,6 @@
               (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
                 [(F64) (tc-infer-comptime-value-type ctx (F64 0.0) expected)]
                 [(F32) (tc-infer-comptime-value-type ctx (F32 0.0) expected)]
-                [(or (I8) (I16) (I32) (I64) (U8) (U16) (U32) (U64))
-                  (tc-infer-comptime-value-type ctx (I64 0) expected)]
                 [_ (Ok ty)])]))
         (tc-ctfe-env-for-comptime ctx (& inner)))]
     (set! ctfe-env.int-kinds check.kinds)
@@ -66834,6 +66832,13 @@
       ctfe-env
       (ctfe_support.ctfe-fuel-limit)
       (& expected))
+      [(Ok (I64 _) _)
+        (match check.ty
+          [(Some ty)
+            (if (tc-integer-type? (tc-resolve-type-ref ctx (& ty)))
+              (Ok ty)
+              (tc-infer-comptime-value-type ctx (I64 0) expected))]
+          [(No) (tc-infer-comptime-value-type ctx (I64 0) expected)])]
       [(Ok value _) (tc-infer-comptime-value-type ctx value expected)]
       [(Err diag)
         (if (let
@@ -158683,6 +158688,15 @@
           fields
           0))]
     [(Unsafe inner-box)
+      (match (& (deref inner-box))
+        [(DefFn _ name _ _ _ _)
+          (when
+            (= name cbi.compiler-builtin-id-fix-main)
+            (return
+              (tc-err-unit
+                (UnsafeContext)
+                "typecheck: `main` cannot be declared `unsafe`; wrap only the unsafe part inside `main`'s body in `(unsafe ...)`")))]
+        [_ unit])
       (let
         [tile (tc-norm-tile-new ctx global-env 0)]
         (tc-check-decl-with-global-env

@@ -36011,83 +36011,20 @@
   [result-ty : (& ast.AstType)]) : LowerExpr
   (lower-emit-pack state (ir.compiler-ir-value-seq2 ptr len-value) result-ty))
 
-(defstruct LowerSliceViewBranches
-  (fail-label i64)
-  (copy-label i64))
-
-(define (lower-slice-view-finish-after-len-check
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [len-ok-var : i64]
-  [branches : LowerSliceViewBranches]
-  [elem-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit
-          state
-          (Branch (Var len-ok-var) branches.copy-label branches.fail-label))
-        branches.fail-label)]
-    [copy-start : LowerState
-      (lower-state-finish-block
-        (lower-oob-abort fail-start)
-        branches.copy-label)]
-    [checked-start : LowerState
-      (lower-state-record-latest-bounds-check
-        copy-start
-        "slice_view_ok"
-        (& (lower-expression-id-location ctx copy-start origin)))]
-    (if (= (lower-type-size ctx elem-ty) 0)
-      (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
-      (match (lower-emit-elem-addr-gep
+(define (lower-slice-view-fail-located
+  [ctx : (& tc_core.TcContext)]
+  [s : LowerState]
+  [idx : ir.CompilerIrValue]
+  [lim : ir.CompilerIrValue]
+  [next : i64]
+  [origin : i64]) : LowerState
+  (lower-state-finish-block
+    (lower-oob-abort
+      (lower-state-record-latest-bounds-check-at-id
         ctx
-        checked-start
-        src-ptr
-        start-value
-        elem-ty)
-        [(Expr ptr-state ptr _)
-          (Ok (lower-slice-view-pack ptr-state ptr len-value result-ty))]))))
-
-(define (lower-slice-view-check-len
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [branches : LowerSliceViewBranches]
-  [elem-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  ;; Once start <= source length holds, subtract in signed space and compare
-  ;; the requested length as unsigned.  This avoids overflow from `start+len`
-  ;; while still rejecting negative inputs through the unsigned comparisons.
-  (match (lower-emit-binop-borrowed state Sub src-len (& start-value) (& (I64)))
-    [(Expr rem-state remaining _)
-      (match (lower-cast-value rem-state remaining (& (I64)) (U64))
-        [(Expr rem-u-state remaining-u _)
-          (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
-            [(Expr len-u-state len-u _)
-              (match (lower-state-alloc-var len-u-state)
-                [(Alloc len-ok-alloc len-ok-var)
-                  (lower-slice-view-finish-after-len-check
-                    ctx
-                    (lower-state-emit
-                      len-ok-alloc
-                      (ir.ir-binop len-ok-var Le len-u remaining-u (U64)))
-                    src-ptr
-                    start-value
-                    len-value
-                    len-ok-var
-                    branches
-                    elem-ty
-                    result-ty
-                    origin)])])])]))
+        (lower-emit-bounds-check s idx lim)
+        origin))
+    next))
 
 ;; The first half of a view's range check: branch to PREFIX_bounds_fail unless
 ;; start <= source length, as unsigned. Checked carries the state in the
@@ -36146,23 +36083,71 @@
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-range-start-checked
-    state
-    (& src-len)
-    (& start-value)
-    "slice_view")
-    [(Checked rem-start fail-label copy-label)
-      (lower-slice-view-check-len
+  (let
+    [located? : bool
+      (or
+        (not (lower-state-current-decl-generated? state))
+        (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info))]
+    [checked-start : LowerState
+      (match (lower-range-start-checked
+        state
+        (& src-len)
+        (& start-value)
+        "slice_view")
+        [(Checked rem-start fail-label copy-label)
+          (match (lower-emit-binop-borrowed
+            rem-start
+            Sub
+            src-len
+            (& start-value)
+            (& (I64)))
+            [(Expr rs rem _)
+              (match (lower-cast-value rs rem (& (I64)) (U64))
+                [(Expr ru rem-u _)
+                  (match (lower-cast-value ru (& len-value) (& (I64)) (U64))
+                    [(Expr lu len-u _)
+                      (match (lower-state-alloc-var lu)
+                        [(Alloc la lv)
+                          (let
+                            [fail-len : i64
+                              (if located?
+                                (lower-fresh-label-id la "slice_view_len_fail")
+                                fail-label)]
+                            [fs : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  (lower-state-emit
+                                    la
+                                    (ir.ir-binop lv Le len-u rem-u (U64)))
+                                  (Branch (Var lv) copy-label fail-len))
+                                fail-label)]
+                            (if located?
+                              (lower-slice-view-fail-located
+                                (& ctx)
+                                (lower-slice-view-fail-located
+                                  (& ctx)
+                                  fs
+                                  start-value
+                                  src-len
+                                  fail-len
+                                  origin)
+                                len-value
+                                rem
+                                copy-label
+                                origin)
+                              (lower-state-finish-block
+                                (lower-oob-abort fs)
+                                copy-label)))])])])])])]
+    (if (= (lower-type-size ctx elem-ty) 0)
+      (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
+      (match (lower-emit-elem-addr-gep
         ctx
-        rem-start
+        checked-start
         src-ptr
-        src-len
         start-value
-        len-value
-        (LowerSliceViewBranches fail-label copy-label)
-        elem-ty
-        result-ty
-        origin)]))
+        elem-ty)
+        [(Expr ptr-state ptr _)
+          (Ok (lower-slice-view-pack ptr-state ptr len-value result-ty))]))))
 
 (define (lower-slice-view-call
   [scope : LowerExprScope]
@@ -81128,7 +81113,10 @@
                                         cell-ty
                                         (ir.compiler-ir-global-storage-clone
                                           storage)
-                                        false)]))
+                                        false)
+                                      (lower-decl-index-builder-push!
+                                        (&mut eager-decl-indices)
+                                        cursor.index)]))
                                 (lower-module-ownership-record-global-id!
                                   lower-state
                                   global-symbol
@@ -81412,7 +81400,10 @@
                                                     ret))))
                                             (ir.CompilerIrGlobalStorage.Word)
                                             (ast.ast-decl-meta-cold?
-                                              (& decl-meta))))
+                                              (& decl-meta)))
+                                          (lower-decl-index-builder-push!
+                                            (&mut eager-decl-indices)
+                                            cursor.index))
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& lowered-functions)

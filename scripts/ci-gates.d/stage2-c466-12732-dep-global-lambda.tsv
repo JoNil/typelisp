@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-c466-12732-dep-global-lambda	4	linux	stage2 dep global lambda extern lowering	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/c466-12732-dep-global-lambda.cases	linux-1	-	compiler,stdlib,corpus	Checks that calling a staticlib dependency's global lambda builds and runs on both source and prebuilt stdlib routes at O0 and O2 without aborting in lower-merge-extern-builders! (#12732).
