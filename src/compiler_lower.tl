@@ -20542,9 +20542,54 @@
         exprs.len))
     (lower-string-concat-exprs-batched scope state (& exprs) 0 (No))))
 
+;; Memoize value (`ref? = 0`, key `2*id`) and referent (`ref? = 1`, key
+;; `2*id + 1`) walks only when `stack.len = 0`: non-empty stacks bypass `memo`.
+(define (lower-ref-id-memo?
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [ref? : i64]
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
+  (let
+    [empty? : bool (= stack.len 0)]
+    [key : i64 (+ (* id 2) ref?)]
+    (when
+      empty?
+      (if (< (deref visits) 64)
+        (set! (deref visits) (+ (deref visits) 1))
+        (match (lower_i64_i64_map.get memo key)
+          [(LookupFound v) (return (= v 1))]
+          [(LookupMissing) unit])))
+    (let
+      [ty : ast.AstType (tc_core.tc-context-type-get ctx id)]
+      [ans : bool
+        (if (= ref? 1)
+          (lower-ref-referent-memo? ctx ty memo visits)
+          (lower-ref-type-memo? ctx ty stack memo visits))]
+      (when
+        (and empty? (>= (deref visits) 64))
+        (lower_i64_i64_map.insert-ref!
+          memo
+          key
+          (if ans
+            1
+            0)))
+      ans)))
+
 (define (lower-supported-reference-referent-type?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
+  (let
+    [memo : lower_i64_i64_map.Map (lower-id-set-empty-fallback)]
+    [visits : i64 0]
+    (lower-ref-referent-memo? ctx ty (&mut memo) (&mut visits))))
+
+(define (lower-ref-referent-memo?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   (match (& ty)
     [(or (Ptr _) (MutPtr _)) (return true)]
     [_ unit])
@@ -20566,10 +20611,7 @@
         (& (lower-id-set-empty)))]
     [(CFunc _ _) true]
     [(Tuple elems)
-      (lower-supported-reference-type-list-with-stack?
-        ctx
-        elems
-        (& (lower-id-set-empty)))]
+      (lower-ref-list-memo? ctx elems (& (lower-id-set-empty)) memo visits)]
     ;; A fixed array stores its elements inline, so it is borrowable whenever
     ;; one element is a lowerable value: reference-bearing elements (shared
     ;; `str`/scalar views, lifetime-parameterized records) keep the layout they
@@ -20630,26 +20672,16 @@
           true]
         [_ false]))))
 
-(define (lower-supported-reference-type-list-with-stack?
+(define (lower-ref-list-memo?
   [ctx : tc_core.TcContext]
   [types : i64]
-  [stack : (& LowerIdSet)]) : bool
-  (lower-supported-reference-type-list-with-stack-at? ctx types stack))
-
-(define (lower-supported-reference-type-list-with-stack-at?
-  [ctx : tc_core.TcContext]
-  [types : i64]
-  [stack : (& LowerIdSet)]) : bool
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   (for [index (iterator.range 0 (tc_core.tc-context-type-list-len ctx types))]
-    (unless
-      (lower-supported-reference-type-with-stack?
-        ctx
-        (tc_core.tc-context-type-get
-          ctx
-          (tc_core.tc-context-type-list-get ctx types index))
-        stack)
-      (return false))
-    unit)
+    (let
+      [id : i64 (tc_core.tc-context-type-list-get ctx types index)]
+      (unless (lower-ref-id-memo? ctx id 0 stack memo visits) (return false))))
   true)
 
 (define (lower-supported-reference-type-list-subst-with-stack?
@@ -20792,6 +20824,17 @@
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]
   [stack : (& LowerIdSet)]) : bool
+  (let
+    [memo : lower_i64_i64_map.Map (lower-id-set-empty-fallback)]
+    [visits : i64 0]
+    (lower-ref-type-memo? ctx ty stack (&mut memo) (&mut visits))))
+
+(define (lower-ref-type-memo?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   ;; A primitive leaf resolves to itself and holds no reference.
   (when (> (lower-leaf-type-tag (& ty)) 0) (return true))
   (let
@@ -20806,11 +20849,14 @@
           true
           (match (tc_core.tc-canonicalize-inferred-type ctx resolved)
             [(or (Ref _ inner) (MutRef _ inner))
-              (lower-supported-reference-referent-type?
+              (lower-ref-id-memo?
                 ctx
-                (tc_core.tc-context-type-get ctx inner))]
-            [(Tuple elems)
-              (lower-supported-reference-type-list-with-stack? ctx elems stack)]
+                inner
+                1
+                (& (lower-id-set-empty))
+                memo
+                visits)]
+            [(Tuple elems) (lower-ref-list-memo? ctx elems stack memo visits)]
             [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem))
               (lower-supported-reference-type-with-stack?
                 ctx
@@ -20818,10 +20864,7 @@
                 stack)]
             [(Func params ret)
               (and
-                (lower-supported-reference-type-list-with-stack?
-                  ctx
-                  params
-                  stack)
+                (lower-ref-list-memo? ctx params stack memo visits)
                 (lower-supported-reference-type-with-stack?
                   ctx
                   (tc_core.tc-context-type-get ctx ret)
@@ -54671,7 +54714,8 @@
 ;; the gang width of its stores, or 1 if it does not observe the gang. ONE-GANG is a form
 ;; that needs a gang plan, or -1: E0711 unless LANES is 1. USED has the marks of what the
 ;; cross-lane forms read, and CHANGES those of what the body changes. EFFECT is a call
-;; that may change more than elements at the loop's index, which a gang may make once.
+;; that may change more than elements at the loop's index, or may read what the loop
+;; stores, and that a gang may make once.
 (defstruct LowerSpmdAccessLog
   (fn-state CompilerLowerFunctionState)
   (items (__tl_dyn-array LowerSpmdAccess))
@@ -55189,6 +55233,15 @@
           (& (lower-id-set-empty))
           (& (lower-context-expr-get ctx func)))
         (Err ""))]
+    ;; An intrinsic, or a bit cast of `stdlib.math`.
+    [intrinsic? : bool
+      (match (& name)
+        [(Ok text _)
+          (or
+            (cbi.compiler-builtin-private-intrinsic-id?
+              (ci.intern (string.copy text)))
+            (lower-float-bitcast-public-target? ctx text))]
+        [(Err _) false])]
     ;; An intrinsic, or an import whose metadata proves that it only computes.
     [safe? : bool
       (match (& name)
@@ -55204,7 +55257,7 @@
                   (not (lower-spmd-helper-symbol-callable? handle))))
               (return 0))
             (or
-              (cbi.compiler-builtin-private-intrinsic-id? builtin)
+              intrinsic?
               (!=
                 (bit-and
                   (tc_core.tc-spmd-imported-proof-flags
@@ -55261,22 +55314,53 @@
                 (lower-spmd-helper-body-id ctx handle)
                 log))))
         (compiler-lower-function-state-inline-helper-stack-set! fn-state stack)]
-      [(Ok (Scalar)) unit]
+      ;; Any other one may read a global array.
+      [(Ok (Scalar))
+        (when
+          (or
+            intrinsic?
+            (lower-spmd-float-sqrt-callee?
+              ctx
+              (lower-spmd-scope-type-env s)
+              (& (lower-context-expr-get ctx func))))
+          (set! marks 18))]
       [(Ok (Imported _ _ _ _ _))
         (if (and (< call 0) (>= reads lower-spmd-any))
           (set! log.imported true)
           (unless safe? (set! log.effect log.call)))
         (set! log.changes 47)]
       [_
-        ;; The walk that a recursive call is part of sees its effects.
-        (when
-          (match (& helper)
-            [(Err _) false]
-            [_ (not safe?)])
-          (set! log.effect log.call))
-        (set! marks 63)
+        ;; The walk that a recursive call is part of sees its effects and its reads.
+        (match (& helper)
+          [(Err _) (set! marks 18)]
+          [_
+            (set!
+              marks
+              (if intrinsic?
+                18
+                63))
+            (unless safe? (set! log.effect log.call))])
         (set! log.changes 47)
         (set! log.one-gang id)])
+    ;; A gang makes a call with uniform arguments before its lanes store. Only one that
+    ;; reads no more than numbers can't tell. In a helper, a varying parameter has no mark.
+    (when
+      (and
+        (< reads lower-spmd-any)
+        (or
+          (!= (bit-and (bit-or reads marks) 45) 0)
+          (let
+            [numbers? : bool true]
+            (for [i (iterator.range 0 args.len)]
+              (unless
+                (tc_core.tc-spmd-plain-lane-type?
+                  (lower-spmd-type
+                    ctx
+                    (lower-spmd-scope-type-env s)
+                    (ast.ast-expr-list-get args i 0)))
+                (set! numbers? false)))
+            (not numbers?))))
+      (set! log.effect log.call))
     (set! log.call call)
     marks))
 
@@ -61937,6 +62021,28 @@
         (Expr mask-state mask (Bool))
         (lower-emit-mask-not mask-state (& mask) lanes))]))
 
+;; A value that is the same in every lane, for masked code: a vector, a lane mask for
+;; `bool`, or no value.
+(define (lower-emit-uniform-lanes
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : LowerExpr
+  (match (tc_core.tc-type-without-regions (deref ty))
+    [(Bool) unit]
+    [(Unit) (return (Expr state Unit (Unit)))]
+    [_ (return (lower-emit-splat state value lanes ty))])
+  (let
+    [word-ty (lower-enum-mask-lane-type (lower-state-mode state) lanes)]
+    [word
+      (lower-built-value
+        (lower-emit-cast state value (& (Bool)) (deref (& word-ty))))]
+    [splat
+      (lower-built-value (lower-emit-splat state (& word) lanes (& word-ty)))]
+    [zero
+      (lower-built-value (lower-emit-splat state (& (I64 0)) lanes (& word-ty)))]
+    (lower-emit-vector-compare state (Ne) (& splat) zero lanes (& word-ty))))
+
 (define (lower-avx512-masked-var
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -61973,35 +62079,13 @@
             (when lane-local? (return (Ok (Expr state (Var var-id) lane-ty))))
             (when
               (lower-type-bool? (& lane-ty))
-              (let
-                [word-ty
-                  (lower-enum-mask-lane-type (lower-state-mode state) lanes)]
-                [word
-                  (lower-built-value
-                    (lower-emit-cast
-                      state
-                      (& (Var var-id))
-                      (& (Bool))
-                      (deref (& word-ty))))]
-                [value
-                  (lower-built-value
-                    (lower-emit-splat state (& word) lanes (& word-ty)))]
-                [zero
-                  (lower-built-value
-                    (lower-emit-splat
-                      state
-                      (& (I64 0))
-                      lanes
-                      (& (deref (& word-ty)))))]
-                (return
-                  (Ok
-                    (lower-emit-vector-compare
-                      state
-                      (Ne)
-                      (& value)
-                      zero
-                      lanes
-                      (& word-ty))))))
+              (return
+                (Ok
+                  (lower-emit-uniform-lanes
+                    state
+                    (& (Var var-id))
+                    lanes
+                    (& (Bool))))))
             (if (>
               (lower-simd-lanes-for-elem-type
                 (lower-state-mode state)
@@ -63269,25 +63353,20 @@
             expr-id
             "lower: unsupported SIMD varying enum match pattern"))])))
 
-;; A payload too wide for one register at this lane count may be bound as long
-;; as the arm does not read it. Such a payload is not loaded: no vector could
-;; hold it.
+;; A payload the arm does not read is not loaded: at this lane count its lanes may
+;; be too wide for one register, or too narrow to fill it.
 (define (lower-avx2-enum-field-skipped?
   [ctx : tc_core.TcContext]
   [body-id : i64]
-  [name-id : i64]
-  [bytes : i64]
-  [vector-bytes : i64]) : bool
+  [name-id : i64]) : bool
   (let
     [expr-bases : i64 (tc_core.tc-context-expr-bases ctx)]
-    (and
-      (> bytes vector-bytes)
-      (not
-        (tc_core.tc-expr-uses-free-name?
-          expr-bases
-          (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
-          (tc_core.tc-env-key-name-text name-id)
-          Nil)))))
+    (not
+      (tc_core.tc-expr-uses-free-name?
+        expr-bases
+        (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
+        (tc_core.tc-env-key-name-text name-id)
+        Nil))))
 
 (define (lower-avx2-enum-bind-pattern
   [m : (& LowerMaskedEmitCtx)]
@@ -63399,11 +63478,7 @@
                             (lower-avx2-enum-field-skipped?
                               ctx
                               body-id
-                              bind-name
-                              (*
-                                (lower-type-size ctx (& field-ty))
-                                m.site.lanes)
-                              (lower-simd-vector-bytes (lower-state-mode s)))
+                              bind-name)
                             (match (lower-avx2-enum-field-vector
                               s
                               base
@@ -65048,7 +65123,10 @@
             (& helper-m.index)
             body-id).effect
           0)
-          (lower-avx512-masked-unsupported ctx body-id "a call with an effect")
+          (lower-avx512-masked-unsupported
+            ctx
+            body-id
+            "a call that has an effect or may read what a loop stores")
           (lower-avx512-masked-expr-expected
             (& helper-m)
             state
@@ -65463,7 +65541,11 @@
           [_ false]))
         (Ok (Expr call-state (Var result-var) result-ty))
         (Ok
-          (lower-emit-splat call-state (& (Var result-var)) lanes (& result-ty)))))))
+          (lower-emit-uniform-lanes
+            call-state
+            (& (Var result-var))
+            lanes
+            (& result-ty)))))))
 
 (defenum LowerPreparedSpmdCall
   (:must-use)
@@ -65494,6 +65576,42 @@
         expr-id
         origin)]))
 
+;; A call that is the same in every lane, made once, and only if a lane is active: it
+;; may trap, or not end (#12925). Its value is a zero that no lane reads otherwise.
+(define (lower-masked-uniform-call
+  [m : (& LowerMaskedEmitCtx)]
+  [state : LowerState]
+  [func : ast.AstExpr]
+  [func-id : i64]
+  [args : ast.AstExprList]
+  [result-ty : ast.AstType]
+  [expr-id : i64]) : ResultLowerExpr
+  (let
+    [ctx : tc_core.TcContext (lower-mctx-ctx m)]
+    [scope : LowerExprScope
+      (LowerExprScope ctx (lower-mctx-env m) (lower-mctx-type-env m))]
+    [any : ir.CompilerIrValue
+      (match (lower-mctx-mask m)
+        [(No)
+          (return (lower-call scope state func func-id args result-ty expr-id))]
+        [(Some mask)
+          (lower-built-value
+            (lower-emit-mask-reduce state (Any) (& mask) m.site.lanes))])]
+    [skip : i64 (lower-state-current-label state)]
+    [yes : i64 (lower-fresh-block-id state "spmd_call")]
+    [end : i64 (lower-fresh-block-id state "spmd_call_end")]
+    [s : LowerState (lower-spmd-branch-to-body state any yes end)]
+    (match (try (lower-call scope s func func-id args result-ty expr-id))
+      [(Expr s value ty)
+        (let
+          [zero : ir.CompilerIrValue
+            (match (& ty)
+              [(Unit) (return (lower-if-single-merge s value end ty))]
+              [(or (F32) (F64)) (F64 (cast 0 : u64))]
+              [(Bool) (Bool false)]
+              [_ (I64 0)])]
+          (lower-if-merge ctx s zero skip value end ty))])))
+
 (define (lower-spmd-prepare-masked-call
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -65514,24 +65632,18 @@
         (& (lower-mctx-bound m))
         (& args))
       0)
-      (match (lower-call
-        (LowerExprScope ctx (lower-mctx-env m) (lower-mctx-type-env m))
-        state
-        func
-        func-id
-        args
-        (deref result-ty)
-        expr-id)
-        [(Err diagnostic) (Done (Err diagnostic))]
-        [(Ok lowered)
-          (match (& lowered)
-            [(Expr call-state call-value call-ty)
-              (Done
-                (if (or
-                  (tc_core.tc-type-eq call-ty (Unit))
-                  (lower-type-bool? call-ty))
-                  (Ok lowered)
-                  (Ok (lower-emit-splat call-state call-value lanes call-ty))))])])
+      (Done
+        (match (lower-masked-uniform-call
+          m
+          state
+          func
+          func-id
+          args
+          (deref result-ty)
+          expr-id)
+          [(Ok (Expr s value ty))
+            (Ok (lower-emit-uniform-lanes s (& value) lanes (& ty)))]
+          [(Err diagnostic) (Err diagnostic)]))
       (match (lower-avx512-spmd-call-args m state params (& args))
         [(Err diagnostic) (Done (Err diagnostic))]
         [(Ok args-state call-args varying?)
@@ -67283,7 +67395,7 @@
             ctx
             log.effect
             (DependentStores)
-            "lower: each iteration must repeat this call's effect, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
+            "lower: each iteration must make this call, which has an effect or may read what the loop stores, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
     (when
       (match (& plan)
         [(Rejected _ _) true]
@@ -82590,6 +82702,8 @@
   (let
     [prev-provider : i64 (tc_core.tc-context-provider-id ctx)]
     [prev-prov-id : i64 (tc_core.tc-context-provider-provenance-id ctx)]
+    [walk-binding : tc_core.TcTypeWalkBinding
+      (tc_core.tc-type-walk-bind! (tc_core.tc-context-job-state ctx))]
     ;; Lowering re-reads code typecheck admitted (#8733).
     (tc_core.tc-context-with-admitted-provider! ctx)
     ;; Checked typechecking can probe aggregate layout with helper contexts
@@ -82671,6 +82785,7 @@
                       (& proof-request)
                       "pointer proof: requested lowering did not complete"))
                   (Err message)]))])]
+      (tc_core.tc-type-walk-restore! walk-binding)
       (tc_core.tc-context-restore-provider! ctx prev-provider prev-prov-id)
       result)))
 

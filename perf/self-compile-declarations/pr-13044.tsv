@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-4053.435	The marks of address-taken locals and the scans that computed them are deleted: 3,570 net lines less source to compile and no marking pass in the optimizer; CI own cost -412,116,121 Ir (M(T) 101,258,731,295 vs M(B) 101,670,847,416 from reference run 51817494778 attempt 1); no work skipped

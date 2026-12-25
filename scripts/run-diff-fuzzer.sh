@@ -9,6 +9,7 @@ SCRIPT_PATH="$ROOT/scripts/$(basename -- "$0")"
 # shellcheck source=scripts/lib-linux-entry.sh
 . "$ROOT/scripts/lib-linux-entry.sh"
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-simd-execution.sh"
 
 # Seeds divisible by this must compile to the same output without --verify-ir.
 # It is coprime to the generator's cycles of 4, 9 and 13, so no kind is missed.
@@ -21,12 +22,18 @@ usage: scripts/run-diff-fuzzer.sh [options]
 Options:
   --seeds N           Number of seeds to run (default: 500)
   --seed-start N      Starting seed integer (default: 1)
-  --compiler PATH     Path to typelisp compiler (default: target/stage0/typelisp)
+  --compiler PATH     Path to typelisp compiler (default: TYPELISP_BIN, else
+                      target/stage0/typelisp, for vector target/bootstrap-fixpoint/stage3)
   --jobs N            Parallel worker count (default: auto)
   --verify-ir         Enable --verify-ir checks (default)
   --no-verify-ir      Disable --verify-ir checks
   --out-dir DIR       Disposable output directory (default: target/exp/diff-fuzzer)
-  --campaign NAME     classic|valid|fill|neg|all (default: all)
+  --campaign NAME     classic|valid|fill|neg|all|vector (default: all)
+  --target TARGET     vector: linux-x86_64 or windows-x86_64 (default: the host's)
+  --runner COMMAND    vector: runs programs of another target, e.g. wine. Without
+                      it they are only compiled
+  --levels "LIST"     vector: optimization levels (default: "0 1 2 s")
+  --write-expected    vector: regenerate tools/diff-fuzzer/vector.d for both targets
   -h, --help          Show this help
 EOF
 }
@@ -51,7 +58,7 @@ host_has_avx2() {
 
 run_with_timeout() {
     if command -v timeout >/dev/null 2>&1; then
-        timeout 15s "$@"
+        timeout "${RUN_SECONDS:-15}s" "$@"
     else
         "$@"
     fi
@@ -79,6 +86,301 @@ assemble_and_link_verify_asm() {
     else
         ld -static -e "$_alv_entry" "$_alv_obj" -o "$_alv_bin" \
             2>>"$_alv_err" || return $?
+    fi
+}
+
+# ---- vector campaign ---------------------------------------------------------
+# One unit is a program (seed), a backend mode and a target. The checked-in list
+# tools/diff-fuzzer/vector.d/<family>.tsv has the rows `item modes targets levels
+# reason` of everything that does not reach typed MIR as vector code:
+#   precheck:* or lower:*  the reason in TYPELISP_MIR_ROUTE_REPORT
+#   no-vector-ir           compiled, but without the item's vector operations
+#   E0711 or backend       the mode rejects the item, levels is `-`
+VECTOR_LIST="$ROOT/tools/diff-fuzzer/vector.d"
+VECTOR_FAMILIES=6
+
+# vector_cells FAMILY...: the listed rows as one `item mode target level reason` each.
+vector_cells() {
+    for _vc_family in "$@"; do
+        [ -f "$VECTOR_LIST/$_vc_family.tsv" ] || continue
+        awk -F '\t' '/^#/ || NF == 0 { next }
+            NF != 5 { print "malformed row: " $0 > "/dev/stderr"; exit 1 }
+            {
+                sub(/\r$/, "")
+                m = split($2, mode, ","); t = split($3, target, ","); l = split($4, level, ",")
+                for (i = 1; i <= m; i++) for (j = 1; j <= t; j++) for (k = 1; k <= l; k++)
+                    print $1 "\t" mode[i] "\t" target[j] "\t" level[k] "\t" $5
+            }' "$VECTOR_LIST/$_vc_family.tsv" || return 1
+    done
+}
+
+# vector_compact: the inverse of vector_cells, for the cells on stdin.
+vector_compact() {
+    LC_ALL=C sort -u | awk -F '\t' -v OFS='\t' '
+        function add(list, x) { return list == "" ? x : list "," x }
+        { key = $1 OFS $5; if (!(key in seen)) { seen[key] = 1; keys[++n] = key }
+          cell[key, $2, $3, $4] = 1 }
+        END {
+            nm = split("scalar sse2 avx2 avx512", mode, " ")
+            nt = split("linux windows", target, " ")
+            nl = split("- 0 1 2 s", level, " ")
+            for (i = 1; i <= n; i++) {
+                split(keys[i], part, OFS); delete modes; count = 0
+                for (m = 1; m <= nm; m++) {
+                    delete targets; kinds = 0
+                    for (t = 1; t <= nt; t++) {
+                        levels = ""
+                        for (l = 1; l <= nl; l++)
+                            if ((keys[i], mode[m], target[t], level[l]) in cell) levels = add(levels, level[l])
+                        if (levels == "") continue
+                        if (!(levels in targets)) order[++kinds] = levels
+                        targets[levels] = add(targets[levels], target[t])
+                    }
+                    for (k = 1; k <= kinds; k++) {
+                        shape = targets[order[k]] OFS order[k]
+                        if (!(shape in modes)) shapes[++count] = shape
+                        modes[shape] = add(modes[shape], mode[m])
+                    }
+                }
+                for (k = 1; k <= count; k++) print part[1], modes[shapes[k]], shapes[k], part[2]
+            }
+        }' | LC_ALL=C sort
+}
+
+# vector_same_list ACTUAL_CELLS EXPECTED_CELLS: 1 and a report unless both hold the same rows.
+vector_same_list() {
+    LC_ALL=C sort -u "$1" > "$1.sorted"
+    LC_ALL=C sort -u "$2" > "$2.sorted"
+    cmp -s "$1.sorted" "$2.sorted" && return 0
+    LC_ALL=C comm -23 "$1.sorted" "$2.sorted" | sed 's/^/not listed: /'
+    LC_ALL=C comm -13 "$1.sorted" "$2.sorted" | sed 's/^/listed, but did not happen: /'
+    return 1
+}
+
+vector_path() {
+    if command -v cygpath >/dev/null 2>&1; then cygpath -am "$1"; else printf '%s\n' "$1"; fi
+}
+
+# vector_compile SOURCE LEVEL OUTPUT
+#   One compiler run writes the program, the route report to VECTOR_REPORT and
+#   the IR, verified, to VECTOR_IR. An empty name is not written. All of them
+#   are names in WORK, which the compiler sees as HOST_WORK.
+vector_compile() {
+    _vk_source=$1
+    _vk_level=$2
+    _vk_output=$3
+    set -- "$HOST_WORK/$_vk_source" --target "$VECTOR_TARGET" --backend-mode "$MODE" \
+        --opt-level "$_vk_level" --stdlib-root "$STDLIB_ROOT" -o "$HOST_WORK/$_vk_output"
+    if [ "$VECTOR_RUN" -eq 1 ]; then
+        set -- build "$@"
+    else
+        set -- compile "$@" --cfg closed-executable-image ${VECTOR_IR:+--verify-ir}
+    fi
+    TYPELISP_MIR_ROUTE_REPORT=${VECTOR_REPORT:+$HOST_WORK/$VECTOR_REPORT} \
+        TYPELISP_IR_REPORT=${VECTOR_IR:+$HOST_WORK/$VECTOR_IR} "$COMPILER" "$@"
+}
+
+# vector_reject LEVEL SOURCE: sets VECTOR_CODE to how the compiler rejects it, or to nothing.
+vector_reject() {
+    VECTOR_CODE=
+    _vj_rc=0
+    vector_compile "$2" "$1" one/out > "$WORK/one.log" 2>&1 || _vj_rc=$?
+    [ "$_vj_rc" -ne 0 ] || return 0
+    [ "$_vj_rc" -eq 1 ] || { VECTOR_CODE=crash-$_vj_rc; return 0; }
+    VECTOR_CODE=backend
+    while read -r _vj_line; do
+        case $_vj_line in
+            "error["E[0-9]*"]"*) VECTOR_CODE=${_vj_line#error?}; VECTOR_CODE=${VECTOR_CODE%%]*}; return 0 ;;
+        esac
+    done < "$WORK/one.log"
+}
+
+# vector_rejects LEVEL FILE: `item reason` for each item of FILE that does not
+# compile, found by halving a program that does not.
+vector_rejects() {
+    cp "$2" "$WORK/part.0"
+    _vp_top=0
+    while [ "$_vp_top" -ge 0 ]; do
+        _vp_count=$(wc -l < "$WORK/part.$_vp_top" | tr -d ' ')
+        VECTOR_CODE=
+        if [ "$_vp_count" -ne 0 ]; then
+            "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/one/part" none " $(tr '\n' ' ' < "$WORK/part.$_vp_top")" > /dev/null
+            vector_reject "$1" one/part.tl
+        fi
+        if [ -z "$VECTOR_CODE" ]; then
+            _vp_top=$((_vp_top - 1))
+        elif [ "$_vp_count" -eq 1 ]; then
+            printf '%s\t%s\n' "$(cat "$WORK/part.$_vp_top")" "$VECTOR_CODE"
+            _vp_top=$((_vp_top - 1))
+        else
+            head -n $((_vp_count / 2)) "$WORK/part.$_vp_top" > "$WORK/part.$((_vp_top + 1))"
+            sed "1,$((_vp_count / 2))d" "$WORK/part.$_vp_top" > "$WORK/half"
+            mv "$WORK/half" "$WORK/part.$_vp_top"
+            _vp_top=$((_vp_top + 1))
+        fi
+    done
+}
+
+# The rows of one compiled cell, and an error for an item missing from the
+# report or the IR. Reads the items, the route report and the IR dump.
+VECTOR_CELL_AWK='
+    BEGIN { FS = "\t" }
+    { sub(/\r$/, "") }
+    FILENAME == ARGV[1] { id[++n] = $1; bytes[$1] = $2; witness[$1] = $3; next }
+    FILENAME == ARGV[2] {
+        if ($1 != "fn" || $2 == "symbol") next
+        name = index($2, prefix) == 1 ? substr($2, length(prefix) + 1) : ""; sub(/__.*/, "", name)
+        if (!(name in bytes)) {
+            if ($3 != "mir") { print "no kernel, but " $3 ": " $2 > "/dev/stderr"; bad = 1 }
+            next
+        }
+        routed[name] = 1
+        if ($3 == "fallback") print name, mode, target, level, $4
+        else if ($3 != "mir") { print "unknown route " $3 " of " name > "/dev/stderr"; bad = 1 }
+        next
+    }
+    /^function @/ {
+        name = $0; sub(/\(.*/, "", name); sub(/.*::/, "", name); sub(/__.*/, "", name)
+        name = substr(name, 1, 2) == "v_" ? substr(name, 3) : ""
+        if (name in bytes) dumped[name] = 1; else name = ""
+        next
+    }
+    /^}/ { name = ""; next }
+    name != "" && match($0, / lanes [0-9]+( : [a-z0-9]+)?$/) {
+        split(substr($0, RSTART + 7), shape, " ")
+        op = $0; sub(/^ */, "", op); sub(/^%[0-9]+ = /, "", op); sub(/ .*/, "", op)
+        found[name, op (shape[3] == "" ? "" : ":" shape[3]), shape[1]] = 1
+    }
+    END {
+        width = mode == "sse2" ? 16 : mode == "avx2" ? 32 : 64
+        for (i = 1; i <= n; i++) {
+            if (!(id[i] in routed)) { print "no route for " id[i] > "/dev/stderr"; bad = 1 }
+            if (ARGC < 4) continue
+            if (!(id[i] in dumped)) { print "no IR for " id[i] > "/dev/stderr"; bad = 1; continue }
+            count = split(witness[id[i]], ops, ","); missing = 0
+            for (k = 1; k <= count; k++)
+                if (!((id[i], ops[k], width / bytes[id[i]]) in found)) missing = 1
+            if (missing) print id[i], mode, target, level, "no-vector-ir"
+        }
+        exit bad
+    }'
+
+vector_worker() {
+    _vw_start=$(date +%s)
+    PROGRAM=${SEED%%.*}
+    MODE=$CODES
+    VECTOR_TARGET=$EXPECT
+    _vw_target=${VECTOR_TARGET%%-*}
+    VECTOR_GEN=$SRC
+    VECTOR_REPORT=
+    VECTOR_IR=
+    VECTOR_RUN=1
+    # SDE is slower than any native run.
+    RUN_SECONDS=60
+    _vw_exe=
+    case $_vw_target in windows) _vw_exe=.exe ;; esac
+    simd_execution_mode "$MODE" || VECTOR_RUN=0
+    # SDE runs only this host's programs.
+    if [ "$VECTOR_TARGET" != "$VECTOR_HOST" ] && { [ -z "$VECTOR_RUNNER" ] || [ "$SIMDEX_MODE" = sde ]; }; then
+        VECTOR_RUN=0
+    fi
+    CELLS="$OUT_DIR/cells/$SEED"
+    UNFLAGGED_REPRO=
+    mkdir -p "$WORK/all" "$WORK/one" "$WORK/tmp" "$OUT_DIR/cells"
+    # Builds keep their objects here, not in a /tmp that other jobs can fill.
+    TMPDIR=$(CDPATH= cd -- "$WORK/tmp" && pwd)
+    export TMPDIR
+    : > "$CELLS"
+    HOST_WORK=$(vector_path "$WORK")
+    SRC="$WORK/all/seed_$PROGRAM.tl"
+    "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" none > /dev/null
+    cp "$WORK/all/seed_$PROGRAM.items" "$WORK/items"
+
+    # Rejected items stay out of the program. A listed one is compiled alone.
+    : > "$WORK/rejected"
+    if [ "$MODE" != scalar ] && [ "$VECTOR_WRITE" -eq 1 ]; then
+        cut -f 1 "$WORK/items" > "$WORK/all.ids"
+        vector_rejects 0 "$WORK/all.ids" > "$WORK/rejected"
+    elif [ "$MODE" != scalar ]; then
+        vector_cells "${KIND#vector.}" > "$WORK/listed" || save_failure vector-list "$KIND"
+        awk -F '\t' -v m="$MODE" -v t="$_vw_target" '$2 == m && $3 == t && $4 == "-" { print $1 }' \
+            "$WORK/listed" > "$WORK/candidates"
+        [ ! -s "$WORK/candidates" ] ||
+            "$VECTOR_GEN" --vector-each "$PROGRAM" "$WORK/one/" none " $(tr '\n' ' ' < "$WORK/candidates")" > /dev/null
+        while read -r _vw_id; do
+            # An item that no longer exists has no program, so its row is stale.
+            VECTOR_CODE=
+            [ ! -f "$WORK/one/$_vw_id.tl" ] || vector_reject 0 "one/$_vw_id.tl" < /dev/null
+            printf '%s\t%s\n' "$_vw_id" "$VECTOR_CODE"
+        done < "$WORK/candidates" > "$WORK/rejected"
+    fi
+    ! grep "$(printf '\t')crash-" "$WORK/rejected" > "$WORK/crash" ||
+        save_failure compiler-crash "$(head -n 1 "$WORK/crash" | tr '\t' ,)"
+    awk -F '\t' -v OFS='\t' -v mode="$MODE" -v target="$_vw_target" \
+        '$2 != "" { print $1, mode, target, "-", $2 }' "$WORK/rejected" >> "$CELLS"
+    awk -F '\t' 'FILENAME == ARGV[1] { out[$1] = 1; next } !($1 in out) { print $1 }' \
+        "$WORK/rejected" "$WORK/items" > "$WORK/chosen"
+    if [ -s "$WORK/rejected" ] || [ "$VECTOR_MUTATION" != none ]; then
+        "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" "$VECTOR_MUTATION" \
+            " $(tr '\n' ' ' < "$WORK/chosen")" > /dev/null
+    fi
+
+    for _vw_level in $VECTOR_LEVELS; do
+        _vw_at="$WORK/$_vw_level"
+        _vw_rc=0
+        [ "$VECTOR_CONTROL" = no-report ] || VECTOR_REPORT=$_vw_level.report
+        # Lowering vectorizes, so the form is the same at every level: -O0 shows
+        # it, and -O2 that the optimizer kept it.
+        _vw_ir=
+        case $MODE:$_vw_level in
+            scalar:* | *:1 | *:s) ;;
+            *) _vw_ir="$_vw_at.ir"; VECTOR_IR=$_vw_level.ir ;;
+        esac
+        vector_compile "all/seed_$PROGRAM.tl" "$_vw_level" "$_vw_level$_vw_exe" > "$_vw_at.err" 2>&1 || _vw_rc=$?
+        VECTOR_REPORT=
+        VECTOR_IR=
+        if [ "$_vw_rc" -ne 0 ]; then
+            ! grep -q 'IR verification failed: ' "$_vw_at.err" || save_failure verify-ir-fail "O$_vw_level"
+            # One item stops the whole program: name every item that does.
+            vector_rejects "$_vw_level" "$WORK/chosen" > "$WORK/culprits"
+            save_failure vector-compile "O$_vw_level,rc=$_vw_rc,$(tr '\t\n' ': ' < "$WORK/culprits")"
+        fi
+        [ -s "$_vw_at.report" ] || save_failure vector-no-report "O$_vw_level"
+        if [ "$VECTOR_CONTROL" = fallback ]; then
+            awk -F '\t' -v OFS='\t' '$2 ~ /_v_/ { $3 = "fallback"; $4 = "control" } { print }' "$_vw_at.report" > "$_vw_at.edited"
+            mv "$_vw_at.edited" "$_vw_at.report"
+        fi
+        awk -v OFS='\t' -v mode="$MODE" -v target="$_vw_target" -v level="$_vw_level" \
+            -v prefix="_tl_seed_${PROGRAM}_v_" "$VECTOR_CELL_AWK" \
+            "$WORK/all/seed_$PROGRAM.items" "$_vw_at.report" ${_vw_ir:+"$_vw_ir"} \
+            >> "$CELLS" 2> "$_vw_at.err" ||
+            save_failure vector-lost-item "O$_vw_level,$(head -n 3 "$_vw_at.err" | tr '\n' ',')"
+        if [ "$VECTOR_RUN" -eq 1 ]; then
+            _vw_rc=0
+            if [ "$VECTOR_TARGET" = "$VECTOR_HOST" ]; then
+                run_with_timeout_simd "$_vw_at$_vw_exe" > "$_vw_at.out" 2> "$_vw_at.err" || _vw_rc=$?
+            else
+                run_with_timeout "$VECTOR_RUNNER" "$_vw_at$_vw_exe" > "$_vw_at.out" 2> "$_vw_at.err" || _vw_rc=$?
+            fi
+            [ "$_vw_rc" -eq 0 ] || save_failure runtime-crash "O$_vw_level,rc=$_vw_rc"
+            cmp -s "$_vw_at.out" "$WORK/all/seed_$PROGRAM.expect" ||
+                save_failure vector-wrong-result "O$_vw_level,$(grep -v '^ok ' "$_vw_at.out" | head -n 1)"
+        fi
+    done
+    _vw_ran=compiled
+    [ "$VECTOR_RUN" -eq 0 ] || _vw_ran=$SIMDEX_MODE
+    printf '%s\t%s\t%s\t%s\tpass\t%s\titems=%s\t%s\n' "$SEED" "$KIND" "$HAS_ARENA" "$HAS_SPMD" "$_vw_ran" \
+        "$(wc -l < "$WORK/items" | tr -d ' ')" "$(($(date +%s) - _vw_start))" > "$RES"
+    rm -rf "$WORK"
+    exit 0
+}
+
+# Runs PROGRAM as the last simd_execution_mode decided.
+run_with_timeout_simd() {
+    if [ "$SIMDEX_MODE" = sde ]; then
+        run_with_timeout "$SIMDEX_SDE_BIN" -spr -- "$1"
+    else
+        run_with_timeout "$1"
     fi
 }
 
@@ -121,6 +423,8 @@ if [ "${1:-}" = "--_worker" ]; then
         rm -rf "$WORK"
         exit 0
     }
+
+    case $KIND in vector.*) vector_worker ;; esac
 
     # Compare $WORK/NAME.s ($1) if the seed is in the unflagged share.
     require_unflagged_same() {
@@ -351,10 +655,15 @@ if [ "${1:-}" = "--_worker" ]; then
     exit 0
 fi
 
-SEEDS=500
-SEED_START=1
-COMPILER=${TYPELISP_BIN:-"$ROOT/target/stage0/typelisp"}
-JOBS=$(detect_jobs)
+SEEDS=
+SEED_START=
+VECTOR_HOST=
+VECTOR_TARGET=
+VECTOR_RUNNER=
+VECTOR_LEVELS="0 1 2 s"
+VECTOR_WRITE=0
+COMPILER=${TYPELISP_BIN:-}
+JOBS=
 VERIFY_IR=1
 OUT_DIR="$ROOT/target/exp/diff-fuzzer"
 CAMPAIGN=all
@@ -393,6 +702,22 @@ while [ "$#" -gt 0 ]; do
             CAMPAIGN=${2:?missing value for --campaign}
             shift 2
             ;;
+        --target)
+            VECTOR_TARGET=${2:?missing value for --target}
+            shift 2
+            ;;
+        --runner)
+            VECTOR_RUNNER=${2:?missing value for --runner}
+            shift 2
+            ;;
+        --levels)
+            VECTOR_LEVELS=${2:?missing value for --levels}
+            shift 2
+            ;;
+        --write-expected)
+            VECTOR_WRITE=1
+            shift
+            ;;
         -h | --help)
             usage
             exit 0
@@ -405,10 +730,23 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# The vector campaign's seeds start with one program per form family. Its lists
+# describe this checkout's compiler, not the published stage0.
+if [ "$CAMPAIGN" = vector ]; then
+    : "${COMPILER:=$ROOT/target/bootstrap-fixpoint/stage3}"
+    : "${SEEDS:=$VECTOR_FAMILIES}" "${SEED_START:=0}"
+else
+    : "${COMPILER:=$ROOT/target/stage0/typelisp}"
+    : "${SEEDS:=500}" "${SEED_START:=1}"
+fi
+
+# TYPELISP_DIFF_FUZZER_WORKERS sets the workers where the command line does not.
+: "${JOBS:=${TYPELISP_DIFF_FUZZER_WORKERS:-$(detect_jobs)}}"
+
 case "$SEEDS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --seeds must be a positive integer" >&2; exit 2 ;; esac
 case "$SEED_START" in '' | *[!0-9]*) echo "diff-fuzzer: --seed-start must be a non-negative integer" >&2; exit 2 ;; esac
 case "$JOBS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --jobs must be a positive integer" >&2; exit 2 ;; esac
-case "$CAMPAIGN" in classic | valid | fill | neg | all) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, fill, neg or all" >&2; exit 2 ;; esac
+case "$CAMPAIGN" in classic | valid | fill | neg | all | vector) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, fill, neg, all or vector" >&2; exit 2 ;; esac
 
 case "$COMPILER" in
     /*) ;;
@@ -425,23 +763,150 @@ if host_has_avx2; then
     HAS_AVX2=1
 fi
 
+# vector_units DIR SEED... -- MODE...: the units of every VECTOR_TARGETS target.
+vector_units() {
+    _vu_dir=$1
+    shift
+    _vu_seeds=
+    while [ "$1" != -- ]; do _vu_seeds="$_vu_seeds $1"; shift; done
+    shift
+    mkdir -p "$_vu_dir/cases" "$_vu_dir/work" "$_vu_dir/results" "$_vu_dir/failures" "$_vu_dir/cells"
+    for _vu_target in $VECTOR_TARGETS; do
+        for _vu_seed in $_vu_seeds; do
+            _vu_label=$("$GEN_BIN" --vector "$_vu_seed" "$_vu_dir/cases/seed_$_vu_seed" none)
+            for _vu_mode in "$@"; do
+                printf '%s.%s.%s\t%s\t0\t1\t%s\t%s\t%s\n' "$_vu_seed" "$_vu_mode" "${_vu_target%%-*}" \
+                    "$_vu_label" "$_vu_target" "$_vu_mode" "$GEN_BIN"
+            done
+        done
+    done > "$_vu_dir/cases/manifest.tsv"
+}
+
+vector_prepare() {
+    simd_execution_init
+    case "$(uname -s)" in
+        Linux*) VECTOR_HOST=linux-x86_64 ;;
+        *) VECTOR_HOST=windows-x86_64 ;;
+    esac
+    VECTOR_TARGETS=${VECTOR_TARGET:-$VECTOR_HOST}
+    VECTOR_CONTROL=
+    VECTOR_MUTATION=none
+    if [ "$VECTOR_WRITE" -eq 1 ]; then
+        VECTOR_TARGETS="linux-x86_64 windows-x86_64"
+        VECTOR_LEVELS="0 1 2 s"
+        SEED_START=0
+        SEEDS=$VECTOR_FAMILIES
+    fi
+    export VECTOR_HOST VECTOR_RUNNER VECTOR_LEVELS VECTOR_WRITE VECTOR_CONTROL VECTOR_MUTATION
+    export SIMDEX_NATIVE_ISAS SIMDEX_SDE_BIN SIMDEX_POLICY
+    # shellcheck disable=SC2046
+    vector_units "$OUT_DIR" $(awk -v a="$SEED_START" -v n="$SEEDS" 'BEGIN { for (i = 0; i < n; i++) print a + i }') \
+        -- scalar sse2 avx2 avx512
+}
+
+# Compare what happened with the list, or write the list, then prove that each
+# check can fail.
+vector_finish() {
+    cat "$OUT_DIR"/cells/* > "$OUT_DIR/actual.cells"
+    _vf_families=$(cut -f 2 "$OUT_DIR/cases/manifest.tsv" | sed 's/^vector[.]//' | sort -u)
+    if grep -q "$(printf '\tfail\t')" "$OUT_DIR"/results/*; then
+        echo "diff-fuzzer: vector list not compared, a unit failed"
+        return 1
+    fi
+    if [ "$VECTOR_WRITE" -eq 1 ]; then
+        # shellcheck disable=SC2086
+        vector_cells $_vf_families > "$OUT_DIR/previous.cells" 2>/dev/null ||
+            echo "diff-fuzzer: the previous lists do not parse, so changed rows are not complete"
+        vector_same_list "$OUT_DIR/actual.cells" "$OUT_DIR/previous.cells" > "$OUT_DIR/changed-rows" || :
+        mkdir -p "$VECTOR_LIST"
+        for _vf_family in $_vf_families; do
+            {
+                echo "# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with"
+                echo "# scripts/run-diff-fuzzer.sh --campaign vector --write-expected"
+                awk -F '\t' -v family="$_vf_family" 'FILENAME == ARGV[1] { if ($2 == "vector." family) units[$1] = 1; next }
+                    { unit = FILENAME; sub(/.*\//, "", unit); if (unit in units) print }' \
+                    "$OUT_DIR/cases/manifest.tsv" "$OUT_DIR"/cells/* | vector_compact
+            } > "$VECTOR_LIST/$_vf_family.tsv"
+        done
+        echo "diff-fuzzer: wrote $VECTOR_LIST: $(grep -c '^listed' "$OUT_DIR/changed-rows") cells gone," \
+            "$(grep -c '^not listed' "$OUT_DIR/changed-rows") new, check each in $OUT_DIR/changed-rows"
+    fi
+    # shellcheck disable=SC2086
+    vector_cells $_vf_families > "$OUT_DIR/listed.cells" || return 1
+    awk -F '\t' -v targets=" $VECTOR_TARGETS " -v levels=" - $VECTOR_LEVELS " \
+        'index(targets, " " $3 "-") && index(levels, " " $4 " ")' "$OUT_DIR/listed.cells" > "$OUT_DIR/expected.cells"
+    vector_same_list "$OUT_DIR/actual.cells" "$OUT_DIR/expected.cells" > "$OUT_DIR/list-difference" || {
+        head -n 40 "$OUT_DIR/list-difference"
+        echo "diff-fuzzer: FAIL $(wc -l < "$OUT_DIR/list-difference" | tr -d ' ') rows differ from $VECTOR_LIST" \
+            "(item, mode, target, level, reason), all in $OUT_DIR/list-difference"
+        echo "diff-fuzzer: if your change explains every row, rewrite the lists in the same pull request:"
+        echo "  scripts/run-diff-fuzzer.sh --campaign vector --write-expected"
+        return 1
+    }
+    echo "diff-fuzzer: vector cells off typed MIR vector code, all listed=$(wc -l < "$OUT_DIR/actual.cells" | tr -d ' ')"
+    [ "$VECTOR_WRITE" -eq 1 ] || vector_controls
+}
+
+# vector_control NAME MUTATION MODE WANTED: one unit with a defect has to fail as WANTED.
+vector_control() {
+    VECTOR_CONTROL=$1
+    VECTOR_MUTATION=$2
+    _vt_dir="$OUT_DIR/control-$1"
+    vector_units "$_vt_dir" 0 -- "$3"
+    run_workers "$_vt_dir"
+    if [ "$1" = fallback ] && ! grep -q "$(printf '\tfail\t')" "$_vt_dir"/results/*; then
+        : > "$_vt_dir/none"
+        vector_same_list "$_vt_dir/cells/$(ls "$_vt_dir/cells" | head -n 1)" "$_vt_dir/none" > "$_vt_dir/verdict" ||
+            sed -n 's/^not listed: .*\tcontrol$/list-differs/p' "$_vt_dir/verdict" | head -n 1 > "$_vt_dir/reason"
+    else
+        awk -F '\t' '$5 == "fail" { print $6 }' "$_vt_dir"/results/* > "$_vt_dir/reason"
+    fi
+    _vt_got=$(cat "$_vt_dir/reason" 2>/dev/null || :)
+    if [ "$_vt_got" != "$4" ]; then
+        echo "diff-fuzzer: FAIL negative control $1: wanted $4, got '${_vt_got:-pass}'"
+        return 1
+    fi
+    echo "diff-fuzzer: negative control $1 fails with $4"
+}
+
+vector_controls() {
+    VECTOR_LEVELS=0
+    VECTOR_TARGETS=$VECTOR_HOST
+    vector_control wrong-value wrong sse2 vector-wrong-result &&
+        vector_control removed-kernel drop sse2 vector-lost-item &&
+        vector_control no-report none scalar vector-no-report &&
+        vector_control fallback none scalar list-differs
+}
+
 START_TS=$(date +%s)
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/cases" "$OUT_DIR/work" "$OUT_DIR/results" "$OUT_DIR/failures"
 
 GEN_BIN="$OUT_DIR/diff-fuzzer-gen"
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) GEN_BIN=$GEN_BIN.exe ;; esac
 "$COMPILER" build "$ROOT/tools/diff-fuzzer/main.tl" \
     --opt-level 1 \
     --stdlib-root "$ROOT/stdlib" \
     -o "$GEN_BIN"
 
-"$GEN_BIN" --batch "$SEED_START" "$SEEDS" "$OUT_DIR/cases" "$CAMPAIGN"
+run_workers() {
+    xargs -P "$JOBS" -n 7 sh "$SCRIPT_PATH" --_worker \
+        "$COMPILER" "$ROOT/stdlib" "$1" "$VERIFY_IR" "$HAS_AVX2" \
+        < "$1/cases/manifest.tsv"
+}
 
 export CAMPAIGN
-xargs -P "$JOBS" -n 7 sh "$SCRIPT_PATH" --_worker \
-    "$COMPILER" "$ROOT/stdlib" "$OUT_DIR" "$VERIFY_IR" "$HAS_AVX2" \
-    < "$OUT_DIR/cases/manifest.tsv"
+if [ "$CAMPAIGN" = vector ]; then
+    vector_prepare
+else
+    "$GEN_BIN" --batch "$SEED_START" "$SEEDS" "$OUT_DIR/cases" "$CAMPAIGN"
+fi
+run_workers "$OUT_DIR"
+VECTOR_FAILED=0
+IN_CI=0
+case "${CI:-}" in 1 | true) IN_CI=1 ;; esac
+[ "$CAMPAIGN" != vector ] || vector_finish || VECTOR_FAILED=1
 
 END_TS=$(date +%s)
 ELAPSED=$((END_TS - START_TS))
@@ -450,7 +915,9 @@ SUMMARY="$OUT_DIR/summary.tsv"
 find "$OUT_DIR/results" -type f -name 'seed_*.tsv' | LC_ALL=C sort | xargs cat > "$SUMMARY"
 
 awk -F '\t' -v elapsed="$ELAPSED" -v verify_ir="$VERIFY_IR" -v has_avx2="$HAS_AVX2" \
-    -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" -v share="$UNFLAGGED_SHARE" '
+    -v compiler="$COMPILER" -v out_dir="$OUT_DIR" -v campaign="$CAMPAIGN" -v share="$UNFLAGGED_SHARE" \
+    -v vector_failed="$VECTOR_FAILED" -v host="${VECTOR_HOST%%-*}" \
+    -v ci="$IN_CI" '
 BEGIN {
     total = 0; pass = 0; invalid = 0; fail = 0;
     mutants = 0; rejected = 0; accepted = 0; mutant_fail = 0;
@@ -466,7 +933,17 @@ BEGIN {
     if ($4 == "1") spmd_total++
     if ($2 == "fill.miss") fill_misses++
     if ($2 == "fill.hit" && status == "pass" && verify_ir) fill_hits++
-    if (verify_ir && $1 % share == 0 && (status == "pass" || status == "rejected")) compared++
+    if ($2 ~ /^vector/) {
+        if ($6 == "compiled") {
+            split($1, unit, ".")
+            if (!((unit[2], unit[3]) in unrun)) unrun_kinds[++unrun_count] = unit[2] SUBSEP unit[3]
+            unrun[unit[2], unit[3]]++
+        }
+        vector[$6]++
+        if (!($2 in spent)) families[++family_count] = $2
+        spent[$2] += $8
+    }
+    else if (verify_ir && $1 % share == 0 && (status == "pass" || status == "rejected")) compared++
     if (status == "pass") pass++
     else if (status == "invalid") invalid++
     else if (status == "rejected") rejected++
@@ -493,6 +970,12 @@ END {
     printf "diff-fuzzer: arena-seeds=%d spmd-seeds=%d\n", arena_total, spmd_total
     printf "diff-fuzzer: zero-fills rewritten=%d near-misses=%d\n", fill_hits, fill_misses
     printf "diff-fuzzer: seeds with equal output with and without --verify-ir=%d\n", compared
+    if (campaign == "vector") {
+        printf "diff-fuzzer: vector units native=%d sde=%d compiled-only=%d\n", vector["native"], vector["sde"], vector["compiled"]
+        printf "diff-fuzzer: worker seconds"
+        for (i = 1; i <= family_count; i++) printf " %s=%d", substr(families[i], 8), spent[families[i]]
+        printf "\n"
+    }
     if (fail > 0) {
         printf "diff-fuzzer: failure-breakdown:\n"
         for (r in reasons) {
@@ -508,8 +991,20 @@ END {
         printf "diff-fuzzer: FAIL invalid-seed rate %.2f%% >= 5.00%%\n", invalid_pct
         exit 1
     }
-    if (fail > 0) {
+    for (i = 1; i <= unrun_count; i++) {
+        split(unrun_kinds[i], kind, SUBSEP)
+        printf "diff-fuzzer: WARNING: %s %s RESULTS NOT CHECKED: %d programs were compiled, NONE RAN (%s)\n",
+            kind[2], kind[1], unrun[unrun_kinds[i]], kind[2] == host ? \
+            "no native " kind[1] (kind[1] == "avx512" ? " and no TYPELISP_SDE_BIN, see scripts/fetch-sde.sh" : "") : "see --runner"
+    }
+    if (unrun_count && ci) {
+        printf "diff-fuzzer: FAIL CI has to run every program\n"
         exit 1
     }
+    if (fail > 0 || vector_failed) {
+        exit 1
+    }
+    # ci-verify has no status between PASS and FAIL.
+    if (unrun_count) printf "diff-fuzzer: INCOMPLETE: a PASS after this line does not cover the results above that were not checked\n"
 }
 ' "$SUMMARY"

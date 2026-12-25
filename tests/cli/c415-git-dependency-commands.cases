@@ -423,4 +423,4 @@ step invalidates-on-update-lock
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
 exit 43
 sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"

@@ -157,7 +157,7 @@ sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
 sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
@@ -327,7 +327,7 @@ sh sed 's/(context normal)/(context test)/' "{{dir}}/fixed" > "{{dir}}/inactive"
 same "{{dir}}/inactive" "{{dir}}/q/typelisp.lock"
 test ! -d "{{dir}}/q/target/typelisp/cache/packages"
 test ! -f "{{dir}}/git.log"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case pp3

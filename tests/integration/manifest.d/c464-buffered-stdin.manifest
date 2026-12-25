@@ -1,0 +1,4 @@
+# Buffered stdin reader (stdlib.io.buffered.stdin-reader) sharing stdlib.io's locked stdin buffer.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+buffered_stdin|all|0,2|tests/integration/buffered_stdin.tl|42|-|-|stdlib/io/buffered.tl|-

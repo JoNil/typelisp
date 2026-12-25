@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/tests/mir_wrapped_scalars.tl	stage2-native-integration-corpus,stage2-inline-typelisp-tests	@compiler	Inline test of a typed MIR type function.

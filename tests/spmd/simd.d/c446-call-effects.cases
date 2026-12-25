@@ -138,7 +138,7 @@ args --cfg {{each}}
 exit 1
 in stderr
 contains error[E0711]
-contains each iteration must repeat this call's effect
+contains each iteration must make this call
 
 case c446-pure-{{each}}
 each in-size in-own in-numbers in-down in-checked in-put
@@ -165,7 +165,7 @@ contains array index out of bounds: index=5 length=4
 
 # `own` writes an array, so its loop runs in scalar order.
 case c446-pure-gangs-{{each}}
-each in-size in-numbers in-down in-put
+each in-numbers in-down in-put
 source {{work}}/pure.tl
 mode sse2 avx2 avx512
 do compile
@@ -173,13 +173,15 @@ args --cfg {{each}}
 in fn _tl_pure_run
 contains foreach_avx512_mask_body
 
-case c446-pure-gangs-checked
+# `size` takes the array that the loop stores to, and `checked` reads an array (#12964).
+case c446-reading-scalar-order-{{each}}
+each in-size in-checked
 source {{work}}/pure.tl
 mode avx2 avx512
 do compile
-args --cfg in-checked
+args --cfg {{each}}
 in fn _tl_pure_run
-contains foreach_avx512_mask_body
+not-contains foreach_avx512_mask_body
 
 # The compiler does not have the body of another package's helper: with the same
 # argument in every lane its call runs in scalar order.
@@ -234,4 +236,4 @@ do none
 run build --manifest-path "{{dir}}/provider/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
 exit 1
 in stderr
-contains does not support a call with an effect
+contains does not support a call that has an effect or may read what a loop stores

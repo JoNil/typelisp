@@ -20,7 +20,7 @@ Options:
 - `--jobs N` (parallel workers; auto-detected by default)
 - `--verify-ir` / `--no-verify-ir` (IR verification enabled by default)
 - `--out-dir <dir>` (default `target/exp/diff-fuzzer`)
-- `--campaign <classic|valid|neg|all>` (default `all`): `classic` is the
+- `--campaign <classic|valid|neg|all|vector>` (default `all`): `classic` is the
   original nine-profile seed mapping (seed `N` generates exactly the program it
   generated before the negative mode existed), `valid` cycles all twelve valid
   profiles, `neg` mutates every seed, and `all` mutates every fourth seed and
@@ -100,6 +100,71 @@ finding; a crash, a non-1 exit, a `check`/`build` disagreement or a rejection
 with another code (`reject-wrong-code`, such as a parse or type error) also
 fails. A rejected control (`control-invalid`) means the mutation template
 itself is wrong and fails its seed.
+
+### Vector campaign
+
+`--campaign vector` (CI gate `generated-vector-sweep`) generates one program
+per form family: `memory`, `arith`, `bits`, `compare`, `select` and `mask`
+(`vector_sweep.tl`). An item is one form for one lane type, such as
+`shl_u16`. It has a `foreach` kernel, the same body in a scalar loop, and a
+table of results from the generator's model of SPEC 5.4, 5.5 and 5.15. The model
+works on bit patterns, so no compiler output decides what is right. Operands
+include the integer limits of each width, NaN, both zeros and both infinities on
+either side. Every kernel runs at the lengths 0, 1, width-1, width and width+1
+of all three vector widths and at 150, a masked one with no, all and some lanes
+selected, and the elements around the written range must keep their fill.
+
+Each program is built in every backend mode at every level. One compiler run
+gives the program, the route report (`TYPELISP_MIR_ROUTE_REPORT`) and the IR
+(`TYPELISP_IR_REPORT`). What the check needs around the kernels works on bit
+patterns and is compiled once per program; each lane type adds one small driver,
+and each item only its two kernels. Keep it so: the gate builds every program
+sixteen times. For each item:
+
+1. The route report must list the kernel.
+2. The verified IR of the kernel must hold the item's vector
+   operations with the right lane type and the full lane count (SIMD modes, at
+   -O0 and -O2: lowering decides the form, before any optimization).
+3. The program must print the model's results. Without AVX-512, set
+   `TYPELISP_SDE_BIN` (`scripts/fetch-sde.sh`) to run the avx512 programs under
+   Intel SDE. A mode the host cannot execute is only compiled; the run then ends
+   with a warning that its results are not checked, and fails in CI.
+
+What does not reach typed MIR as vector code is listed in
+`vector.d/<family>.tsv`, one row `item modes targets levels reason`. The
+reason is the one of the route report, `no-vector-ir` for a kernel without the
+vector operations, or the error code (`backend` without one) if the mode
+rejects the item; then the levels are `-`. The `E0711` rows are valid programs
+that the compiler rejects today: a vector mode has no lowering for that form,
+and the row has to go when it gets one. The list is exact in both
+directions: a new row, a stale row and a changed reason all fail. A wrong
+result is never listed.
+
+**Who regenerates the lists, and when:** the author of a compiler change that adds,
+removes or renames a row, in the same pull request. If two such changes are open
+at once, whoever lands second rebases on `main`, takes either side of a conflict
+in `vector.d` and regenerates. Build this checkout's compiler with
+`scripts/ci-verify.sh --gates bootstrap-fixpoint`, then run
+
+```sh
+scripts/run-diff-fuzzer.sh --campaign vector --write-expected
+```
+
+It writes the lists of both targets with `target/bootstrap-fixpoint/stage3` and
+lists each cell that is gone or new in `target/exp/diff-fuzzer/changed-rows`. The
+change has to explain every one of them. The gate's own failure is not a reason
+to regenerate: a new fallback nobody can explain is a regression, and with a
+wrong result nothing is written.
+
+A normal run never writes the lists. It ends with four
+negative controls: a wrong expected value, a removed kernel, a missing route
+report and a forced fallback each have to fail.
+
+A failing unit is named `SEED.MODE.TARGET`; its program and logs are in
+`<out-dir>/failures`. Seeds 0 to 5 are the six families and further seeds repeat
+them with random integer operands. From Linux, `--target windows-x86_64
+--runner wine` runs the Win64 programs; without `--runner` they are compiled
+and checked but not run.
 
 ## Optional local rustc differential oracle
 

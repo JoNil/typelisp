@@ -13169,27 +13169,37 @@
     (let
       [id : i64 (array-ref types.slots position)]
       (unless
-        (or
-          (and (> position 0) (= id (array-ref types.slots (- position 1))))
-          (ir_i64_i64_map.contains? (& walked) id))
-        (match (ast.ast-type-segment-bases-get type-segment-bases id)
-          [(Tuple items)
-            (if (< (deref visits) compiler-ir-representation-tuple-walk-budget)
-              (set! (deref visits) (+ (deref visits) 1))
-              (ir_i64_i64_map.insert-ref! walked id 1))
-            (compiler-ir-representation-collect-one-tuple-items!
-              type-segment-bases
-              walked
-              visits
-              require-layout
-              index
-              (& (ast.ast-type-list-from-store type-segment-bases items)))]
-          [_
-            (compiler-ir-representation-collect-one-type!
-              type-segment-bases
-              require-layout
-              index
-              (& (ast.ast-type-segment-bases-get type-segment-bases id)))])))))
+        (and (> position 0) (= id (array-ref types.slots (- position 1))))
+        (let
+          [cur : i64
+            (match (ast.ast-type-segment-bases-get type-segment-bases id)
+              [(Ref _ elem)
+                (if require-layout
+                  -1
+                  elem)]
+              [_ id])]
+          (unless
+            (or (< cur 0) (ir_i64_i64_map.contains? walked cur))
+            (match (ast.ast-type-segment-bases-get type-segment-bases cur)
+              [(Tuple items)
+                (if (<
+                  (deref visits)
+                  compiler-ir-representation-tuple-walk-budget)
+                  (set! (deref visits) (+ (deref visits) 1))
+                  (ir_i64_i64_map.insert-ref! walked cur 1))
+                (compiler-ir-representation-collect-one-tuple-items!
+                  type-segment-bases
+                  walked
+                  visits
+                  require-layout
+                  index
+                  (& (ast.ast-type-list-from-store type-segment-bases items)))]
+              [_
+                (compiler-ir-representation-collect-one-type!
+                  type-segment-bases
+                  require-layout
+                  index
+                  (& (ast.ast-type-segment-bases-get type-segment-bases cur)))])))))))
 
 (define (compiler-ir-representation-collect-one-type!
   [type-segment-bases : i64]

@@ -1805,30 +1805,18 @@ f2:
     (assert-formals! (& mir) (& legacy) "count" "vvvvvvv")
     (assert-formals! (& mir) (& legacy) "__tl_lambda_main_0" "hv")))
 
-;; The bits of `f64` lanes still go through legacy text: one object describes both.
+;; Typed MIR refuses a plain function with a vector helper's name: one object
+;; describes it, in legacy text, and the others.
 (test
   mir-debug-o0-unit-mixes-mir-and-text
   (let
     [src
-      "(import stdlib.math)
-(define (scale
-  [xs : (& a (__tl_dyn-array f64))]
-  [out : (&mut out (__tl_dyn-array u64))]
-  [n : i64]
-  [k : u64]) : unit
-  (foreach
-    ([i : i64 0 n])
-    (set!
-      (array-ref out i)
-      (+ (math.f64-to-bits (array-ref xs i)) k))))
+      "(define (__tl_spmd_ret_uniform_scale [n : i64] [k : i64]) : i64
+  (+ (* n k) 1))
 (define (plain [a : i64] [b : i64]) : i64
   (+ (* a 3) b))
 (define (main) : i64
-  (let
-    [xs : (__tl_dyn-array f64) (__tl_make-array f64 9)]
-    [ys : (__tl_dyn-array u64) (__tl_make-array u64 9)]
-    (scale (& xs) (&mut ys) 9 (cast 2 : u64))
-    (plain (cast (array-ref ys 8) : i64) 5)))
+  (plain (__tl_spmd_ret_uniform_scale 9 2) 5))
 "]
     [fallbacks : names.Vec (names.new)]
     [mir
@@ -1850,15 +1838,15 @@ f2:
         (be_state.CompilerBackendMode.Sse2)
         false
         (&mut fallbacks))]
-    (test.assert-i64-eq fallbacks.len 1 "only the kernel falls back")
+    (test.assert-i64-eq fallbacks.len 1 "only the helper name falls back")
     (test.assert-true
-      (string.contains (& (names.get (& fallbacks) 0 "")) "scale")
-      "the kernel falls back")
-    (assert-formals! (& mir) (& legacy-sse2) "debug_homes.tl::plain" "vv")
+      (string.eq (& (names.get (& fallbacks) 0 "")) "_tl_f0")
+      "the helper, the first function, falls back")
+    (assert-formals! (& mir) (& legacy-sse2) "plain" "vv")
     (test.assert-true
       (string.eq
-        (& (dwarf-fn-text (& mir) "debug_homes.tl::scale"))
-        (& (dwarf-fn-text (& legacy) "debug_homes.tl::scale")))
+        (& (dwarf-fn-text (& mir) "__tl_spmd_ret_uniform_scale"))
+        (& (dwarf-fn-text (& legacy) "__tl_spmd_ret_uniform_scale")))
       "the fallback keeps its legacy subprogram")
     (test.assert-i64-eq
       (count-text (& mir) ".tl_dwarf_function ")

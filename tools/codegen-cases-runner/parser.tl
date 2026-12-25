@@ -1235,8 +1235,102 @@
           ps.cases
           (bbc.byte-buf-builder-finish-string (& ps.fixtures-buf)))))))
 
+;; True only for pure `do compile` cases with zero execution rows or plugins.
+;; Used by `--exec-only` in forced-SDE shards so `do none`, `do link-run`,
+;; `do build-run`, and any `do compile` with run/exec/sh/check/setup always run.
+(define (case-is-pure-compile? [cdef : (& cdef CaseDef)]) : bool
+  (unless (string.eq (& cdef.do-action) "compile") (return false))
+  (when (> (svec.len (& cdef.setups)) 0) (return false))
+  (let
+    [rows : (& cdef (Slice CaseRow)) (rowvec.view (& cdef.rows))]
+    [n : i64 (array-length rows)]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [k : i64 (array-ref rows i).kind]
+        (when
+          (or (= k rk-run) (= k rk-exec) (= k rk-sh) (= k rk-check))
+          (return false)))
+      (+= i 1)))
+  true)
+
+(define (text-references-compile-output? [text : (& text str)]) : bool
+  (or
+    (string.contains text "out.s")
+    (string.contains text "{{asm}}")
+    (string.contains text "CV_ASM")
+    (string.contains text "compile.stdout")
+    (string.contains text "compile.stderr")
+    (string.contains text "compile.exit")
+    (string.contains text "compile-exit")
+    (string.contains text "compile-out")
+    (string.contains text "compile-err")))
+
+;; Conservative static check for whether a `do link-run` case on Windows needs
+;; the initial `do-compile!` step (Linux ELF `.s` output and compile step files)
+;; before `do-compiler-run!`. Returns true for any asm/fn inspection, plugin,
+;; shell/exec/run/test/same step, setup, compile-output reference, or any
+;; subject-consuming assertion not preceded by an unconditional non-asm `in`.
+(define (case-needs-compile-step? [cdef : (& cdef CaseDef)]) : bool
+  (when
+    (or
+      cdef.assemble
+      cdef.repeatable
+      (> (svec.len (& cdef.setups)) 0)
+      (text-references-compile-output? (& cdef.source))
+      (text-references-compile-output? (& cdef.args)))
+    (return true))
+  (let
+    [rows : (& cdef (Slice CaseRow)) (rowvec.view (& cdef.rows))]
+    [n : i64 (array-length rows)]
+    [depth : i64 0]
+    [has-non-asm-subject : bool false]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [r : (& cdef CaseRow) (& (array-ref rows i))]
+        (when
+          (or
+            (text-references-compile-output? (& r.a))
+            (text-references-compile-output? (& r.b))
+            (text-references-compile-output? (& r.c)))
+          (return true))
+        (cond
+          [(or (= r.kind rk-if-fn) (= r.kind rk-if-no-fn)) (return true)]
+          [(or (= r.kind rk-if-mode) (= r.kind rk-if-host) (= r.kind rk-if-isa))
+            (+= depth 1)]
+          [(= r.kind rk-end-if) (-= depth 1)]
+          [(or
+              (= r.kind rk-else)
+              (= r.kind rk-exit)
+              (= r.kind rk-cwd)
+              (= r.kind rk-step)
+              (= r.kind rk-file))
+            unit]
+          [(or
+              (= r.kind rk-run)
+              (= r.kind rk-exec)
+              (= r.kind rk-sh)
+              (= r.kind rk-test)
+              (= r.kind rk-same)
+              (= r.kind rk-check))
+            (return true)]
+          [(= r.kind rk-in)
+            (if (or
+              (string.eq (& r.a) "stdout")
+              (string.eq (& r.a) "stderr")
+              (string.eq (& r.a) "file"))
+              (when (= depth 0) (set! has-non-asm-subject true))
+              (return true))]
+          [else (when (not has-non-asm-subject) (return true))]))
+      (+= i 1)))
+  false)
+
 ;; Render --list lines for one ParsedFile (exact format parity with verify-codegen-cases.sh).
-(define (render-list [pf : (& pf ParsedFile)]) : String
+(define (render-list
+  [pf : (& pf ParsedFile)]
+  [shard-index : i64]
+  [shard-total : i64]) : String
   (let
     [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
     [cases-view : (& pf (Slice CaseDef)) (casevec.view (& pf.cases))]
@@ -1245,57 +1339,70 @@
     (while (< ci nc)
       (let
         [c : (& pf CaseDef) (& (array-ref cases-view ci))]
-        [ts : svec.Vec (util.split-words-blank (& c.target))]
-        [os : svec.Vec (util.split-words-blank (& c.opt))]
-        [ms : svec.Vec (util.split-words-blank (& c.mode))]
-        [es : svec.Vec (util.split-words-blank (& c.each))]
-        [nt : i64 (svec.len (& ts))]
-        [no : i64 (svec.len (& os))]
-        [nm : i64 (svec.len (& ms))]
-        [ne : i64 (svec.len (& es))]
-        [ti : i64 0]
-        (while (< ti nt)
+        (when
+          (util.shard-selected? (& c.id) shard-index shard-total)
           (let
-            [t : String (svec.get (& ts) ti "")]
-            [oi : i64 0]
-            (while (< oi no)
+            [ts : svec.Vec (util.split-words-blank (& c.target))]
+            [os : svec.Vec (util.split-words-blank (& c.opt))]
+            [ms : svec.Vec (util.split-words-blank (& c.mode))]
+            [es : svec.Vec (util.split-words-blank (& c.each))]
+            [nt : i64 (svec.len (& ts))]
+            [no : i64 (svec.len (& os))]
+            [nm : i64 (svec.len (& ms))]
+            [ne : i64 (svec.len (& es))]
+            [ti : i64 0]
+            (while (< ti nt)
               (let
-                [o : String (svec.get (& os) oi "")]
-                [mi : i64 0]
-                (while (< mi nm)
+                [t : String (svec.get (& ts) ti "")]
+                [oi : i64 0]
+                (while (< oi no)
                   (let
-                    [m : String (svec.get (& ms) mi "")]
-                    [ei : i64 0]
-                    (while (< ei ne)
+                    [o : String (svec.get (& os) oi "")]
+                    [mi : i64 0]
+                    (while (< mi nm)
                       (let
-                        [e : String (svec.get (& es) ei "")]
-                        (bbc.byte-buf-builder-append-string
-                          (&mut out)
-                          (string.copy (& pf.file-path)))
-                        (bbc.byte-buf-builder-push (&mut out) (cast 32 : u8))
-                        (bbc.byte-buf-builder-append-string
-                          (&mut out)
-                          (string.copy (& c.id)))
-                        (bbc.byte-buf-builder-append-string (&mut out) " [")
-                        (bbc.byte-buf-builder-append-string
-                          (&mut out)
-                          (string.copy (& t)))
-                        (bbc.byte-buf-builder-push (&mut out) (cast 32 : u8))
-                        (bbc.byte-buf-builder-append-string
-                          (&mut out)
-                          (string.copy (& o)))
-                        (bbc.byte-buf-builder-push (&mut out) (cast 32 : u8))
-                        (bbc.byte-buf-builder-append-string
-                          (&mut out)
-                          (string.copy (& m)))
-                        (when
-                          (not (string.eq (& e) "-"))
-                          (bbc.byte-buf-builder-push (&mut out) (cast 32 : u8))
-                          (bbc.byte-buf-builder-append-string (&mut out) e))
-                        (bbc.byte-buf-builder-append-string (&mut out) "]\n"))
-                      (+= ei 1)))
-                  (+= mi 1)))
-              (+= oi 1)))
-          (+= ti 1)))
+                        [m : String (svec.get (& ms) mi "")]
+                        [ei : i64 0]
+                        (while (< ei ne)
+                          (let
+                            [e : String (svec.get (& es) ei "")]
+                            (bbc.byte-buf-builder-append-string
+                              (&mut out)
+                              (string.copy (& pf.file-path)))
+                            (bbc.byte-buf-builder-push
+                              (&mut out)
+                              (cast 32 : u8))
+                            (bbc.byte-buf-builder-append-string
+                              (&mut out)
+                              (string.copy (& c.id)))
+                            (bbc.byte-buf-builder-append-string (&mut out) " [")
+                            (bbc.byte-buf-builder-append-string
+                              (&mut out)
+                              (string.copy (& t)))
+                            (bbc.byte-buf-builder-push
+                              (&mut out)
+                              (cast 32 : u8))
+                            (bbc.byte-buf-builder-append-string
+                              (&mut out)
+                              (string.copy (& o)))
+                            (bbc.byte-buf-builder-push
+                              (&mut out)
+                              (cast 32 : u8))
+                            (bbc.byte-buf-builder-append-string
+                              (&mut out)
+                              (string.copy (& m)))
+                            (when
+                              (not (string.eq (& e) "-"))
+                              (bbc.byte-buf-builder-push
+                                (&mut out)
+                                (cast 32 : u8))
+                              (bbc.byte-buf-builder-append-string (&mut out) e))
+                            (bbc.byte-buf-builder-append-string
+                              (&mut out)
+                              "]\n"))
+                          (+= ei 1)))
+                      (+= mi 1)))
+                  (+= oi 1)))
+              (+= ti 1)))))
       (+= ci 1))
     (bbc.byte-buf-builder-finish-string (& out))))

@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-spmd-simd-shapes-2	1070	all	stage2 SPMD SIMD shapes shard 2/2	bootstrap-compiler	stage2	768	-	env TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 CODEGEN_CASES_WORKDIR=target/spmd-simd-shapes-2 scripts/verify-codegen-cases.sh --shard 2/2 tests/spmd/simd.d	linux-2	windows-2	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.

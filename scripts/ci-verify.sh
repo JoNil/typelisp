@@ -639,6 +639,16 @@ gate_sde_fallback_spmd_simd() {
         'scripts/verify-spmd-simd.sh'
 }
 
+gate_sde_fallback_spmd_simd_shapes_1() {
+    ci_sde_fallback_run sde-fallback-spmd-simd-shapes-1 target/sde-fallback-spmd-simd-shapes-1.memory \
+        'env TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 CODEGEN_CASES_WORKDIR=target/spmd-simd-shapes-1-sde scripts/verify-codegen-cases.sh --exec-only --shard 1/2 tests/spmd/simd.d'
+}
+
+gate_sde_fallback_spmd_simd_shapes_2() {
+    ci_sde_fallback_run sde-fallback-spmd-simd-shapes-2 target/sde-fallback-spmd-simd-shapes-2.memory \
+        'env TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 CODEGEN_CASES_WORKDIR=target/spmd-simd-shapes-2-sde scripts/verify-codegen-cases.sh --exec-only --shard 2/2 tests/spmd/simd.d'
+}
+
 gate_sde_fallback_gang_width() {
     ci_sde_fallback_run sde-fallback-gang-width target/sde-fallback-gang-width.memory \
         'scripts/verify-codegen-cases.sh tests/spmd/gang-width.cases'
