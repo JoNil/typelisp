@@ -18,15 +18,27 @@ linux_entry_symbol_for_asm() {
     printf '%s\n' _tl_start
 }
 
+# Map an optimization level (`s`, `-Os`, or anything else) to its sysroot
+# archive basename. Sets STDLIB_ARCHIVE_NAME.
+stdlib_archive_name_for_opt() {
+    case "${1:-}" in
+        s | -Os) STDLIB_ARCHIVE_NAME=libstdlib-s.a ;;
+        *) STDLIB_ARCHIVE_NAME=libstdlib.a ;;
+    esac
+}
+
 # Resolve the sysroot static stdlib archive for triple `$1` beside compiler `$2`
-# (defaulting to $COMPILER) into STDLIB_ARCHIVE_PATH, empty when none exists.
-# The answer is cached per triple, compiler and TYPELISP_SYSROOT, so a script
-# that resolves once in its own shell pays the directory probe once per run;
-# command-substitution callers then inherit the cached answer.
+# (defaulting to $COMPILER) and optimization level `$3` (`s`/`-Os` selects
+# libstdlib-s.a, anything else selects libstdlib.a) into STDLIB_ARCHIVE_PATH,
+# empty when none exists. The answer is cached per triple, compiler,
+# TYPELISP_SYSROOT and selected archive name, so a script that resolves once in
+# its own shell pays the directory probe once per run; command-substitution
+# callers then inherit the cached answer.
 stdlib_archive_resolve_triple() {
     _ls_triple=$1
     _ls_compiler=${2:-${COMPILER:-}}
-    _ls_key="$_ls_triple|$_ls_compiler|${TYPELISP_SYSROOT:-}"
+    stdlib_archive_name_for_opt "${3:-}"
+    _ls_key="$_ls_triple|$_ls_compiler|${TYPELISP_SYSROOT:-}|$STDLIB_ARCHIVE_NAME"
     if [ "$_ls_key" = "${_LS_ARCHIVE_KEY_1:-}" ]; then
         STDLIB_ARCHIVE_PATH=$_LS_ARCHIVE_PATH_1
         return 0
@@ -38,16 +50,18 @@ stdlib_archive_resolve_triple() {
     STDLIB_ARCHIVE_PATH=""
     if [ "${TYPELISP_SYSROOT:-}" = "none" ]; then
         :
-    elif [ -n "${TYPELISP_SYSROOT:-}" ] && [ -f "$TYPELISP_SYSROOT/lib/$_ls_triple/libstdlib.a" ]; then
-        STDLIB_ARCHIVE_PATH="$TYPELISP_SYSROOT/lib/$_ls_triple/libstdlib.a"
+    elif [ -n "${TYPELISP_SYSROOT:-}" ]; then
+        if [ -f "$TYPELISP_SYSROOT/lib/$_ls_triple/$STDLIB_ARCHIVE_NAME" ]; then
+            STDLIB_ARCHIVE_PATH="$TYPELISP_SYSROOT/lib/$_ls_triple/$STDLIB_ARCHIVE_NAME"
+        fi
     elif [ -n "$_ls_compiler" ]; then
         case $_ls_compiler in
             */*) _ls_cdir=${_ls_compiler%/*} ;;
             *) _ls_cdir=. ;;
         esac
         _ls_cdir=$(CDPATH= cd -- "${_ls_cdir:-/}" 2>/dev/null && pwd) || _ls_cdir=""
-        if [ -n "$_ls_cdir" ] && [ -f "$_ls_cdir/lib/$_ls_triple/libstdlib.a" ]; then
-            STDLIB_ARCHIVE_PATH="$_ls_cdir/lib/$_ls_triple/libstdlib.a"
+        if [ -n "$_ls_cdir" ] && [ -f "$_ls_cdir/lib/$_ls_triple/$STDLIB_ARCHIVE_NAME" ]; then
+            STDLIB_ARCHIVE_PATH="$_ls_cdir/lib/$_ls_triple/$STDLIB_ARCHIVE_NAME"
         fi
     fi
     _LS_ARCHIVE_KEY_2=${_LS_ARCHIVE_KEY_1:-}
@@ -69,8 +83,11 @@ stdlib_archive_needed() {
 # Print the sysroot static stdlib archive path when `$1` (assembly) references
 # prebuilt stdlib/archive-runtime symbols and the matching sysroot archive
 # exists for triple `$2` beside `$3` (compiler binary, defaulting to
-# $COMPILER). Returns empty without running grep when no archive is present,
-# preserving entry-caller test traces.
+# $COMPILER) for optimization level `$4` (`s`/`-Os` selects libstdlib-s.a,
+# anything else selects libstdlib.a). Returns empty without running grep when
+# no sysroot is present, preserving entry-caller test traces; fails loudly
+# when a sysroot is present and the required archive for the assembly is
+# missing.
 #
 # Callers that link the archive also pass `-z noexecstack`: the archive's
 # members carry .note.GNU-stack, while `compile` assembly put through a bare
@@ -79,9 +96,36 @@ stdlib_archive_needed() {
 # note to Linux assembly.
 stdlib_archive_for_asm_triple() {
     _ls_asm=$1
+    _ls_triple=$2
+    _ls_compiler=${3:-${COMPILER:-}}
+    _ls_opt=${4:-}
     [ "${TYPELISP_SYSROOT:-}" = "none" ] && return 0
-    stdlib_archive_resolve_triple "$2" "${3:-${COMPILER:-}}"
-    [ -n "$STDLIB_ARCHIVE_PATH" ] || return 0
+    stdlib_archive_resolve_triple "$_ls_triple" "$_ls_compiler" "$_ls_opt"
+    if [ -z "$STDLIB_ARCHIVE_PATH" ]; then
+        _ls_expected_root=${TYPELISP_SYSROOT:-}
+        if [ -z "$_ls_expected_root" ] && [ -n "$_ls_compiler" ]; then
+            case $_ls_compiler in
+                */*) _ls_cdir=${_ls_compiler%/*} ;;
+                *) _ls_cdir=. ;;
+            esac
+            _ls_cdir=$(CDPATH= cd -- "${_ls_cdir:-/}" 2>/dev/null && pwd) || _ls_cdir=""
+            if [ -n "$_ls_cdir" ] && {
+                [ -f "$_ls_cdir/lib/$_ls_triple/stdlib.tli" ] ||
+                [ -f "$_ls_cdir/lib/$_ls_triple/libstdlib.a" ] ||
+                [ -f "$_ls_cdir/lib/$_ls_triple/libstdlib-s.a" ];
+            }; then
+                _ls_expected_root=$_ls_cdir
+            fi
+        fi
+        # Preserve entry-caller test traces: skip grep when no sysroot exists.
+        [ -n "$_ls_expected_root" ] || return 0
+        [ -n "$_ls_asm" ] && [ -f "$_ls_asm" ] || return 0
+        if stdlib_archive_needed "$_ls_asm"; then
+            echo "missing required prebuilt stdlib archive: $_ls_expected_root/lib/$_ls_triple/$STDLIB_ARCHIVE_NAME" >&2
+            return 1
+        fi
+        return 0
+    fi
     [ -n "$_ls_asm" ] && [ -f "$_ls_asm" ] || return 0
     if stdlib_archive_needed "$_ls_asm"; then
         printf '%s\n' "$STDLIB_ARCHIVE_PATH"
@@ -90,9 +134,9 @@ stdlib_archive_for_asm_triple() {
 }
 
 linux_stdlib_archive_for_asm() {
-    stdlib_archive_for_asm_triple "$1" "x86_64-unknown-linux-gnu" "${2:-${COMPILER:-}}"
+    stdlib_archive_for_asm_triple "$1" "x86_64-unknown-linux-gnu" "${2:-${COMPILER:-}}" "${3:-}"
 }
 
 windows_stdlib_archive_for_asm() {
-    stdlib_archive_for_asm_triple "$1" "x86_64-pc-windows-msvc" "${2:-${COMPILER:-}}"
+    stdlib_archive_for_asm_triple "$1" "x86_64-pc-windows-msvc" "${2:-${COMPILER:-}}" "${3:-}"
 }

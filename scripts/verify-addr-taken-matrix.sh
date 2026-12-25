@@ -83,7 +83,7 @@ run_program() {
         fi
         unflagged_same "$_asm" "$@" >&2 ||
             fail "$_source: opt$_level differs without --verify-ir"
-        if ! assemble_and_link "$COMPILER" "$_name.opt$_level" "$_asm" "$_obj" "$_bin" \
+        if ! assemble_and_link "$COMPILER" "$_name.opt$_level" "$_asm" "$_obj" "$_bin" "$_level" \
             >> "$_log" 2>&1; then
             tail -n 5 "$_log" 2>/dev/null | sed 's/^/  /' >&2 || true
             fail "$_source: opt$_level assemble/link failed (log: $_log)"
