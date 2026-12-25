@@ -1,0 +1,43 @@
+# C449: integer lanes of every width, bool lanes and lane identities in typed
+# MIR.
+
+case c449-lane-types-run
+source tests/spmd/c449_lane_types.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+# `.Lmir_fn_end` is only in typed MIR.
+case c449-lane-types-typed
+source tests/spmd/c449_lane_types.tl
+opt 0 1 2 s
+mode sse2 avx2 avx512
+args --debug
+in fn _tl_c449_lane_types_arith_i8
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_arith_u16
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_masked_i16
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_masked_u64
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_bools
+contains .Lmir_fn_end
+in fn _tl_c449_lane_types_lanes
+contains .Lmir_fn_end
+
+# The mask of a full gang has constant bounds, so the loop takes it from an
+# immediate; only the tail reads the mask table.
+case c449-constant-tail-mask
+source tests/spmd/bool_lanes.tl
+opt 2
+mode avx512
+in fn _tl_bool_lanes_fill_bool_copy_foreach
+count = 1 ^[[:space:]]+movq [$]-1, %r[a-z0-9]+$
+count = 2 kmovq
+count = 1 [.]L_tl_tail_mask_bytes
+count = 3 vpcmpub
