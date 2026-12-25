@@ -33,7 +33,8 @@ Options:
   --runner COMMAND    vector: runs programs of another target, e.g. wine. Without
                       it they are only compiled
   --levels "LIST"     vector: optimization levels (default: "0 1 2 s")
-  --write-expected    vector: regenerate tools/diff-fuzzer/vector.d for both targets
+  --write-expected    vector: regenerate tools/diff-fuzzer/vector.d for both targets,
+                      only the families of --seeds and --seed-start if given
   -h, --help          Show this help
 EOF
 }
@@ -94,10 +95,12 @@ assemble_and_link_verify_asm() {
 # tools/diff-fuzzer/vector.d/<family>.tsv has the rows `item modes targets levels
 # reason` of everything that does not reach typed MIR as vector code:
 #   precheck:* or lower:*  the reason in TYPELISP_MIR_ROUTE_REPORT
-#   no-vector-ir           compiled, but without the item's vector operations
+#   no-vector-ir           compiled, but without the item's vector operations or
+#                          private SPMD call
 #   E0711 or backend       the mode rejects the item, levels is `-`
+# The item is `NAME/helper` for the private SPMD helpers of kernel NAME.
 VECTOR_LIST="$ROOT/tools/diff-fuzzer/vector.d"
-VECTOR_FAMILIES=6
+VECTOR_FAMILIES=13
 
 # vector_cells FAMILY...: the listed rows as one `item mode target level reason` each.
 vector_cells() {
@@ -204,7 +207,7 @@ vector_rejects() {
         _vp_count=$(wc -l < "$WORK/part.$_vp_top" | tr -d ' ')
         VECTOR_CODE=
         if [ "$_vp_count" -ne 0 ]; then
-            "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/one/part" none " $(tr '\n' ' ' < "$WORK/part.$_vp_top")" > /dev/null
+            "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/one/part" none "$MODE" " $(tr '\n' ' ' < "$WORK/part.$_vp_top")" > /dev/null
             vector_reject "$1" one/part.tl
         fi
         if [ -z "$VECTOR_CODE" ]; then
@@ -224,12 +227,24 @@ vector_rejects() {
 # The rows of one compiled cell, and an error for an item missing from the
 # report or the IR. Reads the items, the route report and the IR dump.
 VECTOR_CELL_AWK='
+    function type_bytes(type) { return type == "bool" ? 1 : substr(type, 2) / 8 }
     BEGIN { FS = "\t" }
     { sub(/\r$/, "") }
     FILENAME == ARGV[1] { id[++n] = $1; bytes[$1] = $2; witness[$1] = $3; next }
     FILENAME == ARGV[2] {
         if ($1 != "fn" || $2 == "symbol") next
         name = index($2, prefix) == 1 ? substr($2, length(prefix) + 1) : ""; sub(/__.*/, "", name)
+        # The private helper of a call in the kernel, or in such a helper: the
+        # name of the kernel, then ordinals.
+        at = index($2, "__tl_lambda_" substr(prefix, 5))
+        if (at) {
+            name = substr($2, at + length(prefix) + 8); sub(/__.*/, "", name); sub(/(_[0-9]+)+$/, "", name)
+            if (name in bytes) {
+                helper[name] = 1
+                if ($3 == "fallback") print name "/helper", mode, target, level, $4
+                next
+            }
+        }
         if (!(name in bytes)) {
             if ($3 != "mir") { print "no kernel, but " $3 ": " $2 > "/dev/stderr"; bad = 1 }
             next
@@ -246,6 +261,16 @@ VECTOR_CELL_AWK='
         next
     }
     /^}/ { name = ""; next }
+    name != "" && match($0, /spmd_call .* lanes [0-9]+ mask /) {
+        sub(/.* lanes /, ""); sub(/ .*/, "")
+        found[name, "spmd_call", $0] = 1
+        next
+    }
+    name != "" && match($0, / = lane_id [0-9]+ : [a-z0-9]+$/) {
+        split(substr($0, RSTART), shape, " ")
+        found[name, "lane_id:" shape[5], shape[3]] = 1
+        next
+    }
     name != "" && match($0, / lanes [0-9]+( : [a-z0-9]+)?$/) {
         split(substr($0, RSTART + 7), shape, " ")
         op = $0; sub(/^ */, "", op); sub(/^%[0-9]+ = /, "", op); sub(/ .*/, "", op)
@@ -258,8 +283,14 @@ VECTOR_CELL_AWK='
             if (ARGC < 4) continue
             if (!(id[i] in dumped)) { print "no IR for " id[i] > "/dev/stderr"; bad = 1; continue }
             count = split(witness[id[i]], ops, ","); missing = 0
-            for (k = 1; k <= count; k++)
-                if (!((id[i], ops[k], width / bytes[id[i]]) in found)) missing = 1
+            for (k = 1; k <= count; k++) {
+                # An operation without a lane type has as many lanes as the item.
+                size = split(ops[k], typed, ":") == 2 ? type_bytes(typed[2]) : bytes[id[i]]
+                if (!((id[i], ops[k], mode == "scalar" ? 1 : width / size) in found)) missing = 1
+            }
+            if (!missing && ops[1] == "spmd_call" && !(id[i] in helper)) {
+                print "no route for the helper of " id[i] > "/dev/stderr"; bad = 1
+            }
             if (missing) print id[i], mode, target, level, "no-vector-ir"
         }
         exit bad
@@ -293,35 +324,39 @@ vector_worker() {
     : > "$CELLS"
     HOST_WORK=$(vector_path "$WORK")
     SRC="$WORK/all/seed_$PROGRAM.tl"
-    "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" none > /dev/null
+    "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" none "$MODE" > /dev/null
     cp "$WORK/all/seed_$PROGRAM.items" "$WORK/items"
 
     # Rejected items stay out of the program. A listed one is compiled alone.
     : > "$WORK/rejected"
-    if [ "$MODE" != scalar ] && [ "$VECTOR_WRITE" -eq 1 ]; then
-        cut -f 1 "$WORK/items" > "$WORK/all.ids"
-        vector_rejects 0 "$WORK/all.ids" > "$WORK/rejected"
-    elif [ "$MODE" != scalar ]; then
+    if [ "$MODE" != scalar ]; then
         vector_cells "${KIND#vector.}" > "$WORK/listed" || save_failure vector-list "$KIND"
         awk -F '\t' -v m="$MODE" -v t="$_vw_target" '$2 == m && $3 == t && $4 == "-" { print $1 }' \
             "$WORK/listed" > "$WORK/candidates"
         [ ! -s "$WORK/candidates" ] ||
-            "$VECTOR_GEN" --vector-each "$PROGRAM" "$WORK/one/" none " $(tr '\n' ' ' < "$WORK/candidates")" > /dev/null
+            "$VECTOR_GEN" --vector-each "$PROGRAM" "$WORK/one/" none "$MODE" " $(tr '\n' ' ' < "$WORK/candidates")" > /dev/null
         while read -r _vw_id; do
             # An item that no longer exists has no program, so its row is stale.
             VECTOR_CODE=
             [ ! -f "$WORK/one/$_vw_id.tl" ] || vector_reject 0 "one/$_vw_id.tl" < /dev/null
             printf '%s\t%s\n' "$_vw_id" "$VECTOR_CODE"
         done < "$WORK/candidates" > "$WORK/rejected"
+        if [ "$VECTOR_WRITE" -eq 1 ]; then
+            # Whatever else does not compile is new.
+            awk -F '\t' 'FILENAME == ARGV[1] { known[$1] = 1; next } !($1 in known) { print $1 }' \
+                "$WORK/candidates" "$WORK/items" > "$WORK/all.ids"
+            vector_rejects 0 "$WORK/all.ids" >> "$WORK/rejected"
+        fi
     fi
     ! grep "$(printf '\t')crash-" "$WORK/rejected" > "$WORK/crash" ||
         save_failure compiler-crash "$(head -n 1 "$WORK/crash" | tr '\t' ,)"
     awk -F '\t' -v OFS='\t' -v mode="$MODE" -v target="$_vw_target" \
         '$2 != "" { print $1, mode, target, "-", $2 }' "$WORK/rejected" >> "$CELLS"
-    awk -F '\t' 'FILENAME == ARGV[1] { out[$1] = 1; next } !($1 in out) { print $1 }' \
+    # A listed item that compiles after all belongs in the program.
+    awk -F '\t' 'FILENAME == ARGV[1] { if ($2 != "") out[$1] = 1; next } !($1 in out) { print $1 }' \
         "$WORK/rejected" "$WORK/items" > "$WORK/chosen"
     if [ -s "$WORK/rejected" ] || [ "$VECTOR_MUTATION" != none ]; then
-        "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" "$VECTOR_MUTATION" \
+        "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" "$VECTOR_MUTATION" "$MODE" \
             " $(tr '\n' ' ' < "$WORK/chosen")" > /dev/null
     fi
 
@@ -332,9 +367,10 @@ vector_worker() {
         # Lowering vectorizes, so the form is the same at every level: -O0 shows
         # it, and -O2 that the optimizer kept it.
         _vw_ir=
-        case $MODE:$_vw_level in
-            scalar:* | *:1 | *:s) ;;
-            *) _vw_ir="$_vw_at.ir"; VECTOR_IR=$_vw_level.ir ;;
+        # Only calls have a form of their own in scalar mode.
+        case $KIND:$MODE:$_vw_level in
+            *:1 | *:s) ;;
+            vector.call:* | *:sse2:* | *:avx2:* | *:avx512:*) _vw_ir="$_vw_at.ir"; VECTOR_IR=$_vw_level.ir ;;
         esac
         vector_compile "all/seed_$PROGRAM.tl" "$_vw_level" "$_vw_level$_vw_exe" > "$_vw_at.err" 2>&1 || _vw_rc=$?
         VECTOR_REPORT=
@@ -773,7 +809,7 @@ vector_units() {
     mkdir -p "$_vu_dir/cases" "$_vu_dir/work" "$_vu_dir/results" "$_vu_dir/failures" "$_vu_dir/cells"
     for _vu_target in $VECTOR_TARGETS; do
         for _vu_seed in $_vu_seeds; do
-            _vu_label=$("$GEN_BIN" --vector "$_vu_seed" "$_vu_dir/cases/seed_$_vu_seed" none)
+            _vu_label=$("$GEN_BIN" --vector "$_vu_seed" "$_vu_dir/cases/seed_$_vu_seed" none scalar)
             for _vu_mode in "$@"; do
                 printf '%s.%s.%s\t%s\t0\t1\t%s\t%s\t%s\n' "$_vu_seed" "$_vu_mode" "${_vu_target%%-*}" \
                     "$_vu_label" "$_vu_target" "$_vu_mode" "$GEN_BIN"
@@ -794,8 +830,6 @@ vector_prepare() {
     if [ "$VECTOR_WRITE" -eq 1 ]; then
         VECTOR_TARGETS="linux-x86_64 windows-x86_64"
         VECTOR_LEVELS="0 1 2 s"
-        SEED_START=0
-        SEEDS=$VECTOR_FAMILIES
     fi
     export VECTOR_HOST VECTOR_RUNNER VECTOR_LEVELS VECTOR_WRITE VECTOR_CONTROL VECTOR_MUTATION
     export SIMDEX_NATIVE_ISAS SIMDEX_SDE_BIN SIMDEX_POLICY

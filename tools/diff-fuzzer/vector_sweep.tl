@@ -9,6 +9,8 @@
 ;; Every kernel runs at the lengths 0, 1, width-1, width, width+1 of all three
 ;; vector widths and at one longer length; a masked one with no, every and some
 ;; lanes selected. Elements outside the written range must keep their fill.
+(import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.random)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -25,7 +27,7 @@
   (items String))
 
 (define family-count : i64
-  6)
+  13)
 
 (define (family-name [family : i64]) : String
   (cond
@@ -34,7 +36,14 @@
     [(= family 2) "bits"]
     [(= family 3) "compare"]
     [(= family 4) "select"]
-    [else "mask"]))
+    [(= family 5) "mask"]
+    [(= family 6) "call"]
+    [(= family 7) "lane"]
+    [(= family 8) "maskreduce"]
+    [(= family 9) "fold"]
+    [(= family 10) "gather"]
+    [(= family 11) "shuffle"]
+    [else "domain"]))
 
 ;; ---- lane types -------------------------------------------------------------
 ;; 0..7 are i8 u8 i16 u16 i32 u32 i64 u64, then f32, f64 and bool.
@@ -428,8 +437,55 @@
 ;; Reads at `i + 1` and writes at `i + 3`.
 (define op-if-offset : i64
   57)
+
+;; Calls of helpers too large to inline, through the private SPMD ABI.
+;; Varying and uniform arguments, a call under a mask and in both arms:
+(define op-call : i64
+  60)
+(define op-call-uniform : i64
+  61)
+(define op-call-if : i64
+  62)
+(define op-call-else : i64
+  63)
+
+;; A helper that compares, one that returns a mask, one that stores:
+(define op-call-pick : i64
+  64)
+(define op-call-bool : i64
+  65)
+(define op-call-store : i64
+  66)
+
+;; Values and a mask live across the call, a call of a call's result, a call in
+;; a helper's tail, and one with the helper's own values live across it:
+(define op-call-live : i64
+  67)
+(define op-call-twice : i64
+  68)
+(define op-call-tail : i64
+  69)
+(define op-call-nested : i64
+  70)
+
+;; Arguments on the stack: ten uniform ones, eight varying ones (all AVX-512
+;; passes) and nine, three masks and six (one too many for AVX-512).
+(define op-call-uniforms : i64
+  71)
+(define op-call-varying8 : i64
+  72)
+(define op-call-varying9 : i64
+  73)
+(define op-call-masks3 : i64
+  74)
+(define op-call-masks6 : i64
+  75)
+
+;; A left operand live across the call:
+(define op-call-across : i64
+  76)
 (define op-count : i64
-  58)
+  (+ op-form form-count))
 
 (define (compare-spelling [c : i64]) : String
   (cond
@@ -451,6 +507,10 @@
 
 (define (op-name [op : i64]) : String
   (cond
+    [(>= op op-form)
+      (let
+        [f : Form (form-of op)]
+        (string.copy (& f.name)))]
     [(= op op-copy) "copy"]
     [(= op op-splat) "splat"]
     [(= op op-load-off) "load_off"]
@@ -482,14 +542,41 @@
     [(= op op-if-or) "if_or"]
     [(= op op-if-not) "if_not"]
     [(= op op-if-offset) "if_offset"]
-    [(>= op op-select)
+    [(= op op-call) "call"]
+    [(= op op-call-uniform) "call_uniform"]
+    [(= op op-call-if) "call_if"]
+    [(= op op-call-else) "call_else"]
+    [(= op op-call-pick) "call_pick"]
+    [(= op op-call-bool) "call_bool"]
+    [(= op op-call-store) "call_store"]
+    [(= op op-call-live) "call_live"]
+    [(= op op-call-twice) "call_twice"]
+    [(= op op-call-tail) "call_tail"]
+    [(= op op-call-nested) "call_nested"]
+    [(= op op-call-uniforms) "call_uniforms"]
+    [(= op op-call-varying8) "call_varying8"]
+    [(= op op-call-varying9) "call_varying9"]
+    [(= op op-call-masks3) "call_masks3"]
+    [(= op op-call-masks6) "call_masks6"]
+    [(= op op-call-across) "call_across"]
+    [(and (>= op op-select) (< op (+ op-select 6)))
       (str_cat.str-cat "select_" (compare-name (- op op-select)))]
-    [else (str_cat.str-cat "compare_" (compare-name (- op op-compare)))]))
+    [(and (>= op op-compare) (< op (+ op-compare 6)))
+      (str_cat.str-cat "compare_" (compare-name (- op op-compare)))]
+    [else (io.panic "vector sweep: a family has an unused op number")]))
 
 ;; The IR operations that prove the item was vectorized; `$T` is the lane type.
 ;; Bool lanes are bytes, which always move under a mask.
 (define (op-witness [op : i64] [t : i64]) : String
   (cond
+    [(>= op op-form)
+      (let
+        [f : Form (form-of op)]
+        (subst
+          (string.copy (& f.witness))
+          "$M"
+          (& (type-name (* 2 (type-log (type-bits t)))))))]
+    [(>= op op-call) "spmd_call"]
     [(= t type-bool)
       (cond
         [(= op op-splat) "splat:i8,predicated_store:$T"]
@@ -532,9 +619,14 @@
   (>= op op-store-if))
 
 (define (result-type [op : i64] [t : i64]) : i64
-  (if (and (>= op op-compare) (< op op-select))
-    type-bool
-    t))
+  (cond
+    [(>= op op-form)
+      (let
+        [f : Form (form-of op)]
+        (form-result (& f) t))]
+    [(or (= op op-call-bool) (and (>= op op-compare) (< op op-select)))
+      type-bool]
+    [else t]))
 
 (define (in-family? [family : i64] [op : i64] [t : i64]) : bool
   (cond
@@ -552,7 +644,23 @@
       (and (>= op op-compare) (< op (+ op-compare 6)) (!= t type-bool))]
     [(= family 4)
       (and (>= op op-select) (< op (+ op-select 6)) (!= t type-bool))]
-    [else (and (>= op op-store-if) (<= op op-if-offset))]))
+    [(= family 5) (and (>= op op-store-if) (<= op op-if-offset))]
+    ;; Signed and unsigned lanes cross a call alike.
+    [(= family 6)
+      (and (>= op op-call) (<= op op-call-across) (or (float? t) (signed? t)))]
+    [(< op op-form) false]
+    [else
+      (let
+        [f : Form (form-of op)]
+        (and
+          (= f.family family)
+          (string.contains
+            (& f.types)
+            (& (str_cat.str-cat " " (type-name t) " ")))))]))
+
+;; 0 to 3 for lanes of 8 to 64 bits.
+(define (type-log [bits : i64]) : i64
+  (cond [(= bits 8) 0] [(= bits 16) 1] [(= bits 32) 2] [else 3]))
 
 ;; ---- model ------------------------------------------------------------------
 (define fill-byte : i64
@@ -592,6 +700,151 @@
     (any-nan t)
     x))
 
+;; Read a float back from its bits: exact, for every value the model makes.
+(define (float-of [t : i64] [x : i64]) : Float
+  (let
+    [frac : i64
+      (if (= t type-f64)
+        52
+        23)]
+    [top : i64 (- (type-bits t) 1)]
+    [minus : bool (= (bit-and (shr x top) 1) 1)]
+    [mant : i64 (low-bits x frac)]
+    [exp : i64 (low-bits (shr x frac) (- top frac))]
+    [bias : i64 (- (shl 1 (- (- top frac) 1)) 1)]
+    (cond
+      [(and (= exp (+ (* 2 bias) 1)) (!= mant 0)) (Nan)]
+      [(= exp (+ (* 2 bias) 1)) (Inf minus)]
+      [(= exp 0) (Fin minus 0)]
+      [else (Fin minus (shr (+ mant (shl 1 frac)) (- (- frac 8) (- exp bias))))])))
+
+(define (add-bits [t : i64] [a : i64] [b : i64]) : i64
+  (if (float? t)
+    (float-bits t (float-add (float-of t a) (float-of t b)))
+    (low-bits (+ a b) (type-bits t))))
+
+(define (sub-bits [t : i64] [a : i64] [b : i64]) : i64
+  (if (float? t)
+    (float-bits t (float-add (float-of t a) (float-neg (float-of t b))))
+    (low-bits (- a b) (type-bits t))))
+
+(define (order-bits [t : i64] [a : i64] [b : i64]) : i64
+  (if (float? t)
+    (float-order (float-of t a) (float-of t b))
+    (order t a b)))
+
+(define (small-bits [t : i64] [n : i64]) : i64
+  (if (float? t)
+    (float-bits t (Fin false (* n 256)))
+    n))
+
+;; What the helper `h` of most call items returns.
+(define (sum-bits [t : i64] [x : i64] [y : i64]) : i64
+  (let
+    [a : i64 (add-bits t (add-bits t x y) y)]
+    (add-bits t (add-bits t (add-bits t (add-bits t a x) x) y) x)))
+
+;; 2 * acc - x: a chain of these weighs every argument differently, so two
+;; swapped ones show.
+(define (weigh [t : i64] [acc : i64] [x : i64]) : i64
+  (sub-bits t (add-bits t acc acc) x))
+
+(define (expected-call
+  [op : i64]
+  [t : i64]
+  [a : i64]
+  [b : i64]
+  [u : i64]
+  [picked : bool]) : i64
+  (let
+    [ab : i64 (order-bits t a b)]
+    [au : i64 (order-bits t a u)]
+    [bu : i64 (order-bits t b u)]
+    [none : i64 (fill-bits t)]
+    (cond
+      [(= op op-call) (sum-bits t a b)]
+      [(= op op-call-uniform) (sum-bits t a u)]
+      [(or (= op op-call-if) (= op op-call-store))
+        (if picked
+          (sum-bits t a b)
+          none)]
+      [(= op op-call-else)
+        (if picked
+          (sum-bits t a b)
+          (sum-bits t b a))]
+      [(= op op-call-pick)
+        (cond
+          [(and (= ab -1) (= au 0)) b]
+          [(and (= ab -1) (= bu 0)) u]
+          [(= ab -1) a]
+          [(= bu 0) a]
+          [(!= au 0) b]
+          [else u])]
+      [(= op op-call-bool)
+        (if (cond [(= ab -1) (= au 0)] [(= bu 0) (!= au 0)] [else (= ab 0)])
+          1
+          0)]
+      [(= op op-call-live)
+        (if (= ab 0)
+          (add-bits t (sum-bits t a b) a)
+          (sub-bits t (sum-bits t a b) b))]
+      [(= op op-call-across) (sub-bits t (add-bits t a (sum-bits t a b)) b)]
+      [(= op op-call-twice) (sum-bits t (sum-bits t a b) b)]
+      [(or (= op op-call-tail) (= op op-call-nested))
+        (let
+          [z : i64
+            (add-bits t (add-bits t (add-bits t (add-bits t a b) b) a) b)]
+          (if (= op op-call-tail)
+            (sum-bits t b z)
+            (sub-bits t (sum-bits t a b) z)))]
+      [(= op op-call-uniforms)
+        (let
+          [acc : i64 (weigh t a u)]
+          [k : i64 1]
+          (while (<= k 9)
+            (set! acc (weigh t acc (small-bits t k)))
+            (+= k 1))
+          (weigh t acc b))]
+      [(or (= op op-call-varying8) (= op op-call-varying9))
+        (let
+          [acc : i64 (weigh t a b)]
+          (set! acc (weigh t acc (add-bits t a b)))
+          (set! acc (weigh t acc (sub-bits t a b)))
+          (set! acc (weigh t acc (add-bits t a u)))
+          (set! acc (weigh t acc (sub-bits t b u)))
+          (set! acc (weigh t acc (add-bits t b b)))
+          (set! acc (weigh t acc (sub-bits t u a)))
+          (if (= op op-call-varying9)
+            (weigh t acc (sub-bits t b a))
+            acc))]
+      [else
+        (let
+          [acc : i64 (either picked a b)]
+          (set! acc (weigh t acc (either (= ab 0) a b)))
+          (set! acc (weigh t acc (either (= au 0) a b)))
+          (when
+            (= op op-call-masks6)
+            (set! acc (weigh t acc (either (= bu 0) a b)))
+            (set! acc (weigh t acc (either (= ab -1) a b)))
+            (set! acc (weigh t acc (either (= au -1) a b))))
+          acc)])))
+
+(define (either [c : bool] [x : i64] [y : i64]) : i64
+  (if c
+    x
+    y))
+
+;; A NaN that only moved is any NaN.
+(define (moved [t : i64] [r : i64] [x : i64]) : i64
+  (let
+    [inf : i64 (float-bits t (Inf false))]
+    (if (and
+      (float? r)
+      (float? t)
+      (> (bit-and x (- (min-bits (type-bits t)) 1)) inf))
+      (any-nan t)
+      x)))
+
 ;; The result of lane pair `j`; `picked` is the lane's selector.
 (define (expected
   [op : i64]
@@ -614,6 +867,17 @@
         (order t a b))]
     [none : i64 (fill-bits t)]
     (cond
+      [(>= op op-call)
+        (moved
+          t
+          (result-type op t)
+          (expected-call
+            op
+            t
+            a
+            b
+            (operand t (uniform-operand t) variant false)
+            picked))]
       [(or (= op op-copy) (= op op-store-off)) ca]
       [(= op op-splat)
         (copied t 5 (operand t (uniform-operand t) variant false))]
@@ -700,6 +964,1655 @@
       [(signed? t) (low-bits (shr (sign-extend a bits) count) bits)]
       [(= count 0) a]
       [else (bit-and (shr a count) (- (shl 1 (- 64 count)) 1))])))
+
+;; ---- gang forms -------------------------------------------------------------
+;; The forms whose result depends on more than one pair of operands: on the
+;; index, the gang, the length or other elements. Ops from `op-form` on index
+;; this table.
+(define op-form : i64
+  100)
+
+(defstruct Form
+  (family i64)
+  (name String)
+  ;; The lane types, and the IR operations as in `op-witness`.
+  (types String)
+  (witness String)
+  ;; `each` is a `foreach`, `grid` a rank-2 one, `fold` an `spmd-reduce` from
+  ;; `q` on, `fold0` one from 0 on, `scan` an `spmd-scan`; `bound` is a
+  ;; `foreach` from `q` on, and `rows` a whole kernel that runs `q` rows.
+  (kind String)
+  ;; `sum`, `min`, `max`, `all` or `any`, for a fold or a scan.
+  (operator String)
+  ;; What array `a` holds: see `form-data`.
+  (data i64)
+  ;; Runs with no, all and some selectors `s` set.
+  (masked bool)
+  ;; The result at a position depends on the length too.
+  (per-length bool)
+  (body String)
+  ;; The scalar loop's body, where the lane identity in `body` is not all that
+  ;; differs.
+  (twin String))
+
+(define (types-int) : String
+  " i8 u8 i16 u16 i32 u32 i64 u64 ")
+
+(define (types-number) : String
+  " i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ")
+
+(define (types-all) : String
+  " i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 bool ")
+
+;; One type for each lane width and register class.
+(define (types-kind) : String
+  " i8 i16 i32 i64 f32 f64 ")
+
+(define (types-kind-bool) : String
+  " i8 i16 i32 i64 f32 f64 bool ")
+
+;; Lanes a shuffle and a gather take, lanes a sum takes and lanes min, max and
+;; the scans take.
+(define (types-wide) : String
+  " i32 u32 i64 u64 f32 f64 ")
+
+(define (types-sum) : String
+  " i32 i64 f32 f64 ")
+
+(define (types-order) : String
+  " i32 i64 ")
+
+(define data-operands : i64
+  0)
+
+;; Distinct finite numbers, those with both infinities, with a NaN, and only
+;; negative zeros.
+(define data-spread : i64
+  1)
+(define data-infinite : i64
+  2)
+(define data-nan : i64
+  3)
+(define data-negative-zero : i64
+  4)
+
+;; Bools that are all true but one, or all false but one: element 63, the last
+;; lane of a gang of any width, which a prefix hands on. The least and greatest
+;; integers of `data-spread` are at 31 and 15 for the same reason.
+(define data-rare-false : i64
+  5)
+(define data-rare-true : i64
+  6)
+
+(define (each-form
+  [family : i64]
+  [name : String]
+  [types : String]
+  [witness : String]
+  [masked : bool]
+  [per-length : bool]
+  [body : String]) : Form
+  (Form
+    family
+    name
+    types
+    witness
+    "each"
+    ""
+    data-operands
+    masked
+    per-length
+    body
+    ""))
+
+(define (grid-form
+  [name : String]
+  [types : String]
+  [witness : String]
+  [masked : bool]
+  [per-length : bool]
+  [body : String]) : Form
+  (Form 12 name types witness "grid" "" data-operands masked per-length body ""))
+
+(define (rows-form
+  [name : String]
+  [witness : String]
+  [per-length : bool]
+  [body : String]
+  [twin : String]) : Form
+  (Form
+    12
+    name
+    (types-kind)
+    witness
+    "rows"
+    ""
+    data-operands
+    false
+    per-length
+    body
+    twin))
+
+(define (fold-form
+  [family : i64]
+  [name : String]
+  [types : String]
+  [witness : String]
+  [operator : String]
+  [data : i64]
+  [masked : bool]
+  [value : String]) : Form
+  (Form family name types witness "fold" operator data masked true value ""))
+
+(define (scan-form
+  [family : i64]
+  [name : String]
+  [types : String]
+  [witness : String]
+  [operator : String]
+  [data : i64]
+  [masked : bool]
+  [value : String]) : Form
+  (Form family name types witness "scan" operator data masked false value ""))
+
+(define form-count : i64
+  74)
+
+(define (form-at [index : i64]) : Form
+  (match index
+    ;; The index and the lane identity as values and in conditions.
+    [0
+      (each-form
+        7
+        "index"
+        (types-number)
+        "vector_store:$T"
+        false
+        false
+        "(set! $O (cast i : $T))")]
+    [1
+      (each-form
+        7
+        "index_add"
+        (types-number)
+        "vector_add:$T"
+        false
+        false
+        "(set! $O (+ $B (cast i : $T)))")]
+    [2
+      (each-form
+        7
+        "index_if"
+        (types-all)
+        "lane_id:i64,predicated_store:$T"
+        false
+        false
+        "(when (< i 70) (set! $O $B))")]
+    [3
+      (each-form
+        7
+        "index_select"
+        (types-kind-bool)
+        "lane_id:i64,predicated_load:$T"
+        false
+        false
+        "(set! $O (if (< i 70) $A $B))")]
+    [4
+      (each-form
+        7
+        "index_and"
+        (types-kind-bool)
+        "lane_id:i64,mask_and"
+        true
+        false
+        "(when (and $S (> i 5)) (set! $O $B))")]
+    [5
+      (each-form
+        7
+        "index_mod"
+        (types-kind-bool)
+        "lane_id:i64,predicated_store:$T"
+        false
+        false
+        "(when (= (% i 3) 1) (set! $O $B))")]
+    [6
+      (each-form
+        7
+        "lane"
+        (types-number)
+        "lane_id:i64,vector_store:$T"
+        false
+        false
+        "(set! $O (cast (program-index) : $T))")]
+    [7
+      (each-form
+        7
+        "lane_if"
+        (types-kind)
+        "lane_id:i64,predicated_store:$T"
+        false
+        false
+        "(when (= (program-index) 1) (set! $O $B))")]
+    [8
+      (each-form
+        7
+        "lane_select"
+        (types-kind)
+        "lane_id:i64,predicated_load:$T"
+        false
+        false
+        "(set! $O (if (= (program-index) 1) $A $B))")]
+    [9
+      (each-form
+        7
+        "lane_count"
+        (types-number)
+        "splat:$T,vector_store:$T"
+        false
+        false
+        "(set! $O (cast (program-count) : $T))")]
+    [10
+      (each-form
+        7
+        "lane_and_count"
+        " i64 "
+        "lane_id:i64,vector_add:$T"
+        false
+        false
+        "(set! $O (+ (program-index) (* 100 (program-count))))")]
+    ;; Enum lanes: the payload load numbers the lanes in the payload's width.
+    [11
+      (each-form
+        7
+        "match"
+        (types-all)
+        "lane_id:$M,mask_reduce_any"
+        true
+        false
+        "(set! $O (match (array-ref e i) [N_$T u] [(P_$T x) x] [(Q_$T x y) y]))")]
+    ;; Whether any lane is active: loops, shift count checks, uniform calls.
+    [12
+      (each-form
+        8
+        "while_max"
+        (types-number)
+        "mask_reduce_any,predicated_store:$T"
+        false
+        false
+        "(begin (set! $O $A) (while (< $O $B) (set! $O $B)))")]
+    [13
+      (each-form
+        8
+        "while_step"
+        (types-number)
+        "mask_reduce_any,predicated_store:$T"
+        false
+        false
+        "(begin (set! $O $B) (while (and (> $O $2) (< $O $120)) (set! $O (- $O $7))))")]
+    [14
+      (each-form
+        8
+        "while_if"
+        (types-kind)
+        "mask_reduce_any,predicated_store:$T"
+        true
+        false
+        "(when $S (set! $O $A) (while (< $O $B) (set! $O $B)))")]
+    [15
+      (each-form
+        8
+        "while_nested"
+        (types-kind)
+        "mask_reduce_any,predicated_store:$T"
+        false
+        false
+        "(begin (set! $O $A) (while (and (> $O $2) (< $O $120)) (set! $O (- $O $7)) (while (= $O $2) (set! $O $1))))")]
+    [16
+      (each-form
+        8
+        "while_bool"
+        " bool "
+        "mask_reduce_any,predicated_store:$T"
+        false
+        false
+        "(begin (set! $O $A) (while (and $O $B) (set! $O false)))")]
+    [17
+      (each-form
+        8
+        "shift_if"
+        (types-int)
+        "mask_reduce_any,vector_shl:$T"
+        true
+        false
+        "(let [c : $T (if $S $B 127)] (when $S (set! $O (shl $A c))))")]
+    [18
+      (each-form
+        8
+        "uniform_call"
+        (types-kind)
+        "mask_reduce_any,predicated_store:$T"
+        false
+        true
+        "(when (h_$ID u v u) (set! $O $B))")]
+    ;; Reductions.
+    [19
+      (fold-form
+        9
+        "reduce_sum"
+        (types-sum)
+        "vector_reduce_sum:$T"
+        "sum"
+        data-spread
+        false
+        "$A")]
+    [20
+      (fold-form
+        9
+        "reduce_sum_inf"
+        " f32 f64 "
+        "vector_reduce_sum:$T"
+        "sum"
+        data-infinite
+        false
+        "$A")]
+    [21
+      (fold-form
+        9
+        "reduce_sum_nan"
+        " f32 f64 "
+        "vector_reduce_sum:$T"
+        "sum"
+        data-nan
+        false
+        "$A")]
+    [22
+      (fold-form
+        9
+        "reduce_sum_zero"
+        " f32 f64 "
+        "vector_reduce_sum:$T"
+        "sum"
+        data-negative-zero
+        false
+        "$A")]
+    [23
+      (fold-form
+        9
+        "reduce_sum_mul"
+        (types-sum)
+        "vector_reduce_sum:$T,vector_mul:$T"
+        "sum"
+        data-spread
+        false
+        "(* $A $A)")]
+    [24
+      (fold-form
+        9
+        "reduce_lane"
+        " i64 "
+        "vector_reduce_sum:$T,lane_id:i64"
+        "sum"
+        data-operands
+        false
+        "(program-index)")]
+    [25
+      (fold-form
+        9
+        "reduce_min"
+        (types-order)
+        "vector_reduce_min:$T"
+        "min"
+        data-spread
+        false
+        "$A")]
+    [26
+      (fold-form
+        9
+        "reduce_max"
+        (types-order)
+        "vector_reduce_max:$T"
+        "max"
+        data-spread
+        false
+        "$A")]
+    [27
+      (fold-form
+        9
+        "reduce_all"
+        " bool "
+        "mask_reduce_all"
+        "all"
+        data-operands
+        true
+        "$S")]
+    [28
+      (fold-form
+        9
+        "reduce_any"
+        " bool "
+        "mask_reduce_any"
+        "any"
+        data-operands
+        true
+        "$S")]
+    [29
+      (fold-form
+        9
+        "reduce_all_rare"
+        " bool "
+        "mask_reduce_all"
+        "all"
+        data-rare-false
+        false
+        "$A")]
+    [30
+      (fold-form
+        9
+        "reduce_any_rare"
+        " bool "
+        "mask_reduce_any"
+        "any"
+        data-rare-true
+        false
+        "$A")]
+    [31
+      (fold-form
+        9
+        "reduce_all_ne"
+        (types-kind)
+        "mask_reduce_all"
+        "all"
+        data-operands
+        false
+        "(!= $A $B)")]
+    [32
+      (fold-form
+        9
+        "reduce_any_eq"
+        (types-kind)
+        "mask_reduce_any"
+        "any"
+        data-operands
+        false
+        "(= $A $B)")]
+    ;; `(or $S $A)` and `(and $S $A)` as reduced values belong here once they
+    ;; compile: E0214 today, #12812.
+    ;; Prefixes.
+    [33
+      (scan-form
+        9
+        "scan_sum"
+        (types-order)
+        "vector_prefix_sum:$T"
+        "sum"
+        data-spread
+        false
+        "$A")]
+    [34
+      (scan-form
+        9
+        "scan_min"
+        (types-order)
+        "vector_prefix_min:$T"
+        "min"
+        data-spread
+        false
+        "$A")]
+    [35
+      (scan-form
+        9
+        "scan_max"
+        (types-order)
+        "vector_prefix_max:$T"
+        "max"
+        data-spread
+        false
+        "$A")]
+    [36
+      (scan-form
+        9
+        "scan_all"
+        " bool "
+        "vector_prefix_all:$T"
+        "all"
+        data-operands
+        true
+        "$S")]
+    [37
+      (scan-form
+        9
+        "scan_any"
+        " bool "
+        "vector_prefix_any:$T"
+        "any"
+        data-operands
+        true
+        "$S")]
+    [38
+      (scan-form
+        9
+        "scan_all_rare"
+        " bool "
+        "vector_prefix_all:$T"
+        "all"
+        data-rare-false
+        false
+        "$A")]
+    [39
+      (scan-form
+        9
+        "scan_any_rare"
+        " bool "
+        "vector_prefix_any:$T"
+        "any"
+        data-rare-true
+        false
+        "$A")]
+    [40
+      (scan-form
+        9
+        "scan_sum_mul"
+        (types-order)
+        "vector_prefix_sum:$T"
+        "sum"
+        data-spread
+        false
+        "(* $A $A)")]
+    ;; Gathers through an index array and through offsets of the lanes.
+    [41
+      (each-form
+        10
+        "gather"
+        (types-all)
+        "gather_load:$T"
+        false
+        false
+        "(set! $O (array-ref b (array-ref ix i)))")]
+    [42
+      (each-form
+        10
+        "gather_offset"
+        (types-number)
+        "gather_load:$T"
+        false
+        false
+        "(set! $O (array-ref b (+ i (array-ref ix (program-index)))))")]
+    [43
+      (each-form
+        10
+        "gather_add"
+        (types-wide)
+        "gather_load:$T,vector_add:$T"
+        false
+        false
+        "(set! $O (+ $A (array-ref b (+ (array-ref ix i) 1))))")]
+    [44
+      (fold-form
+        10
+        "gather_sum"
+        (types-sum)
+        "gather_load:$T,vector_reduce_sum:$T"
+        "sum"
+        data-spread
+        false
+        "(array-ref a (array-ref ix i))")]
+    [45
+      (fold-form
+        10
+        "gather_offset_sum"
+        (types-sum)
+        "gather_load:$T,vector_reduce_sum:$T"
+        "sum"
+        data-spread
+        false
+        "(array-ref a (+ i (array-ref ix (program-index))))")]
+    [46
+      (fold-form
+        10
+        "gather_min"
+        (types-order)
+        "gather_load:$T,vector_reduce_min:$T"
+        "min"
+        data-spread
+        false
+        "(array-ref a (array-ref ix i))")]
+    [47
+      (fold-form
+        10
+        "gather_max"
+        (types-order)
+        "gather_load:$T,vector_reduce_max:$T"
+        "max"
+        data-spread
+        false
+        "(array-ref a (array-ref ix i))")]
+    [48
+      (fold-form
+        10
+        "gather_all"
+        " bool "
+        "gather_load:$T,mask_reduce_all"
+        "all"
+        data-rare-false
+        false
+        "(array-ref a (array-ref ix i))")]
+    [49
+      (fold-form
+        10
+        "gather_any"
+        " bool "
+        "gather_load:$T,mask_reduce_any"
+        "any"
+        data-rare-true
+        false
+        "(array-ref a (array-ref ix i))")]
+    ;; Shuffles and broadcasts.
+    [50
+      (cross-form
+        "shuffle"
+        (types-wide)
+        "vector_shuffle:$T"
+        "(set! $O (spmd-shuffle $B (array-ref ix i)))"
+        "(set! $O (array-ref b (+ (- i (% i $W)) (array-ref ix i))))")]
+    [51
+      (cross-form
+        "shuffle_add"
+        (types-sum)
+        "vector_shuffle:$T,vector_add:$T"
+        "(set! $O (spmd-shuffle (+ $A $B) (array-ref ix i)))"
+        "(let [f : i64 (+ (- i (% i $W)) (array-ref ix i))] (set! $O (+ (array-ref a f) (array-ref b f))))")]
+    [52
+      (cross-form
+        "shuffle_self"
+        (types-wide)
+        "vector_load:$T,vector_store:$T"
+        "(set! $O (spmd-shuffle $B (program-index)))"
+        "(set! $O $B)")]
+    [53
+      (cross-form
+        "shuffle_first"
+        (types-wide)
+        "vector_shuffle:$T"
+        "(set! $O (spmd-shuffle $B 0))"
+        "(set! $O (array-ref b (- i (% i $W))))")]
+    [54
+      (cross-fold
+        "shuffle_sum"
+        "vector_shuffle:$T,vector_reduce_sum:$T"
+        "(spmd-shuffle $A (array-ref ix i))"
+        "(array-ref a (+ (- i (% i $W)) (array-ref ix i)))")]
+    [55
+      (cross-form
+        "broadcast"
+        (types-wide)
+        "splat:$T,vector_store:$T"
+        "(set! $O (spmd-broadcast $B 0))"
+        "(set! $O (array-ref b (- i (% i $W))))")]
+    [56
+      (cross-form
+        "broadcast_last"
+        (types-sum)
+        "splat:$T,vector_add:$T"
+        "(set! $O (+ $A (spmd-broadcast $B q)))"
+        "(set! $O (+ $A (array-ref b (+ (- i (% i $W)) q))))")]
+    [57
+      (cross-fold
+        "broadcast_sum"
+        "splat:$T,vector_reduce_sum:$T"
+        "(spmd-broadcast $A q)"
+        "(array-ref a (+ (- i (% i $W)) q))")]
+    ;; Rank-2 domains.
+    [58
+      (grid-form
+        "grid_copy"
+        (types-all)
+        "vector_load:$T,vector_store:$T"
+        false
+        false
+        "(set! $O $B)")]
+    [59
+      (grid-form
+        "grid_if"
+        (types-kind-bool)
+        "predicated_load:$T,predicated_store:$T,mask_and"
+        true
+        false
+        "(when $S (set! $O $B))")]
+    [60
+      (grid-form
+        "grid_add"
+        (types-kind)
+        "vector_add:$T"
+        false
+        false
+        "(set! $O (+ $A $B))")]
+    [61
+      (grid-form
+        "grid_index"
+        (types-kind)
+        "vector_store:$T"
+        false
+        true
+        "(set! $O (cast (+ (* y 100) x) : $T))")]
+    [62
+      (grid-form
+        "grid_index_if"
+        (types-kind-bool)
+        "lane_id:i64,predicated_store:$T"
+        false
+        true
+        "(when (< x 5) (set! $O $B))")]
+    [63
+      (grid-form
+        "grid_lane"
+        " i64 "
+        "lane_id:i64,vector_add:$T"
+        false
+        true
+        "(set! $O (+ $B (program-index)))")]
+    [64
+      (grid-form
+        "grid_lane_if"
+        " i64 u64 f64 "
+        "lane_id:i64,predicated_store:$T"
+        false
+        true
+        "(when (= (program-index) 1) (set! $O $B))")]
+    [65
+      (grid-form
+        "grid_gather"
+        (types-wide)
+        "gather_load:$T"
+        false
+        false
+        "(set! $O (array-ref b (array-ref ix $@)))")]
+    ;; A `foreach` in a loop: over a view of each row, at an offset and once more
+    ;; over the same elements.
+    [66
+      (rows-form
+        "loop_row"
+        "vector_load:$T,vector_store:$T"
+        false
+        "(let [r : i64 0] (while (< r q) (let [f : i64 (* r n)] [d (slice-mut-view o f n)] [c (slice-view b f n)] (foreach ([i : i64 0 n]) (set! (array-ref d i) (array-ref c i)))) (+= r 1)))"
+        "(let [r : i64 0] (while (< r q) (let [i : i64 0] (while (< i n) (set! (array-ref o (+ (* r n) i)) (array-ref b (+ (* r n) i))) (+= i 1))) (+= r 1)))")]
+    [67
+      (rows-form
+        "loop_offset"
+        "vector_load:$T,vector_store:$T"
+        false
+        "(let [r : i64 0] (while (< r q) (let [f : i64 (* r n)] (foreach ([i : i64 0 n]) (set! (array-ref o (+ f i)) (array-ref b (+ f i))))) (+= r 1)))"
+        "(let [r : i64 0] (while (< r q) (let [i : i64 0] (while (< i n) (set! (array-ref o (+ (* r n) i)) (array-ref b (+ (* r n) i))) (+= i 1))) (+= r 1)))")]
+    [68
+      (rows-form
+        "loop_add"
+        "vector_load:$T,vector_add:$T"
+        true
+        "(begin (foreach ([i : i64 0 n]) (set! $O $A)) (let [r : i64 0] (while (< r q) (foreach ([i : i64 0 n]) (set! $O (+ $O $B))) (+= r 1))))"
+        "(let [i : i64 0] (while (< i n) (set! $O $A) (let [r : i64 0] (while (< r q) (set! $O (+ $O $B)) (+= r 1))) (+= i 1)))")]
+    ;; Bounds that are the bare names of globals (#12817).
+    [69
+      (Form
+        12
+        "bound_copy"
+        (types-all)
+        "vector_load:$T,vector_store:$T"
+        "bound"
+        ""
+        data-operands
+        false
+        true
+        "(set! $O $B)"
+        "")]
+    [70
+      (Form
+        12
+        "bound_index"
+        (types-kind)
+        "vector_store:$T"
+        "bound"
+        ""
+        data-operands
+        false
+        true
+        "(set! $O (cast i : $T))"
+        "")]
+    [71
+      (fold-form
+        12
+        "bound_sum"
+        (types-sum)
+        "vector_reduce_sum:$T"
+        "sum"
+        data-spread
+        false
+        "$A")]
+    [72
+      (scan-form
+        12
+        "bound_scan"
+        (types-order)
+        "vector_prefix_sum:$T"
+        "sum"
+        data-spread
+        false
+        "$A")]
+    [73
+      (grid-form
+        "bound_grid"
+        (types-kind)
+        "vector_load:$T,vector_store:$T"
+        false
+        false
+        "(set! $O $B)")]
+    [_ (each-form -1 "" "" "" false false "")]))
+
+(define (cross-form
+  [name : String]
+  [types : String]
+  [witness : String]
+  [body : String]
+  [twin : String]) : Form
+  (Form 11 name types witness "each" "" data-operands false true body twin))
+
+(define (cross-fold
+  [name : String]
+  [witness : String]
+  [value : String]
+  [twin : String]) : Form
+  (Form
+    11
+    name
+    (types-sum)
+    witness
+    "fold0"
+    "sum"
+    data-spread
+    false
+    true
+    value
+    twin))
+
+(define (form-of [op : i64]) : Form
+  (form-at (- op op-form)))
+
+(define (kind? [f : (& Form)] [kind : (& str)]) : bool
+  (string.eq (& f.kind) kind))
+
+(define (form-fold? [f : (& Form)]) : bool
+  (or (kind? f "fold") (kind? f "fold0")))
+
+(define (form-grid? [f : (& Form)]) : bool
+  (or (kind? f "grid") (kind? f "rows")))
+
+(define (form-result [f : (& Form)] [t : i64]) : i64
+  (if (or (string.eq (& f.operator) "all") (string.eq (& f.operator) "any"))
+    type-bool
+    t))
+
+;; ---- gang form model --------------------------------------------------------
+;; The lengths, starts and rows of `form-length` and `form-second` in the
+;; program.
+(define (long-fold? [t : i64]) : bool
+  (>= (type-bits t) 32))
+
+(define (form-lengths [f : (& Form)] [t : i64]) : i64
+  (cond [(not (form-fold? f)) 12] [(long-fold? t) 48] [else 80]))
+
+(define (form-length [f : (& Form)] [t : i64] [k : i64]) : i64
+  (cond
+    [(and (form-fold? f) (long-fold? t))
+      (if (= k 47)
+        140
+        k)]
+    [(> k 11) 64]
+    [(= k 11)
+      (cond
+        [(or (form-fold? f) (kind? f "bound")) 140]
+        [(form-grid? f) 50]
+        [else 150])]
+    [(< k 2) k]
+    [else
+      (+ (/ (shl 16 (/ (- k 2) 3)) (/ (type-bits t) 8)) (- (% (- k 2) 3) 1))]))
+
+;; Where a `fold` starts: gangs then begin at every distance from the one
+;; element that decides `reduce_min`, `reduce_max` and the rare bools.
+(define (form-start [t : i64] [k : i64]) : i64
+  (cond [(long-fold? t) (% k 16)] [(< k 12) k] [else (- k 12)]))
+
+(define (form-rows [k : i64]) : i64
+  (cond [(= k 1) 0] [(or (< k 8) (= k 11)) 3] [else 2]))
+
+;; How many elements a kernel writes.
+(define (form-owned [f : (& Form)] [n : i64] [k : i64]) : i64
+  (cond
+    [(form-fold? f) 1]
+    [(string.eq (& f.name) "loop_add") n]
+    [(form-grid? f) (* n (form-rows k))]
+    [else n]))
+
+(define (picks? [p : i64] [j : i64]) : bool
+  (cond [(= p 0) false] [(= p 1) true] [else (= (% (+ (* j 5) (/ j 3)) 2) 0)]))
+
+;; Element `j` of the arrays `b` and `a`.
+(define (element-b [t : i64] [j : i64] [variant : i64]) : i64
+  (operand t (pair-operand t j true) variant false))
+
+(define (element-a [data : i64] [t : i64] [j : i64] [variant : i64]) : i64
+  (let
+    [spread : i64 (- (% (* j 53) 151) 75)]
+    (cond
+      [(= data data-operands)
+        (operand t (pair-operand t j false) variant false)]
+      [(= data data-rare-false)
+        (if (= j 63)
+          0
+          1)]
+      [(= data data-rare-true)
+        (if (= j 63)
+          1
+          0)]
+      [(= data data-negative-zero) (float-bits t (Fin true 0))]
+      [(and (= data data-infinite) (= j 9)) (float-bits t (Inf false))]
+      [(and (= data data-infinite) (= j 30)) (float-bits t (Inf true))]
+      [(and (= data data-nan) (= j 12)) (any-nan t)]
+      [(float? t)
+        (float-bits
+          t
+          (Fin
+            (< spread 0)
+            (*
+              64
+              (if (< spread 0)
+                (neg spread)
+                spread))))]
+      [(> variant 0) (int-operand (type-bits t) 8 (+ (* variant 1000) j))]
+      [(= j 31) (min-bits (type-bits t))]
+      [(= j 15) (- (min-bits (type-bits t)) 1)]
+      [else (low-bits (* spread 0x1020305) (type-bits t))])))
+
+;; `index-at` in the program: a scattered index, a small offset for each lane,
+;; and a selector among the active lanes of the gang.
+(define (scattered [j : i64]) : i64
+  (% (+ (* j 37) 11) 159))
+
+(define (lane-offset [slot : i64]) : i64
+  (% (+ (* slot 3) 1) 5))
+
+(define (selector [slot : i64] [active : i64] [k : i64]) : i64
+  (if (= (% k 2) 0)
+    (- (- active 1) slot)
+    (% (+ (* slot 5) 3) active)))
+
+(define (least [a : i64] [b : i64]) : i64
+  (if (< a b)
+    a
+    b))
+
+(define (last-lane [n : i64] [lanes : i64]) : i64
+  (if (= (% n lanes) 0)
+    (- lanes 1)
+    (- (% n lanes) 1)))
+
+(define (mul-bits [t : i64] [a : i64] [b : i64]) : i64
+  (if (float? t)
+    (float-bits t (float-mul (float-of t a) (float-of t b)))
+    (low-bits (* a b) (type-bits t))))
+
+(define (bool-bit [x : bool]) : i64
+  (if x
+    1
+    0))
+
+;; What one step of a fold or a scan does. `order` is the lane type's.
+(define (fold-step [operator : (& str)] [t : i64] [acc : i64] [x : i64]) : i64
+  (cond
+    [(string.eq operator "sum") (add-bits t acc x)]
+    [(string.eq operator "min")
+      (if (= (order t x acc) -1)
+        x
+        acc)]
+    [(string.eq operator "max")
+      (if (= (order t x acc) 1)
+        x
+        acc)]
+    [(string.eq operator "all") (bit-and acc x)]
+    [else (bit-or acc x)]))
+
+(define (fold-seed [f : (& Form)] [t : i64] [variant : i64]) : i64
+  (cond
+    [(string.eq (& f.operator) "all") 1]
+    [(string.eq (& f.operator) "any") 0]
+    [else (element-b t (seed-operand f) variant)]))
+
+;; The operand a fold or scan starts from: one whose multiples differ, so that
+;; a start value counted once per lane shows, or a negative zero.
+(define (seed-operand [f : (& Form)]) : i64
+  (if (= f.data data-negative-zero)
+    5
+    7))
+
+;; `begins` is where the first gang starts.
+(define (form-value
+  [f : (& Form)]
+  [t : i64]
+  [lanes : i64]
+  [variant : i64]
+  [p : i64]
+  [i : i64]
+  [begins : i64]
+  [n : i64]
+  [k : i64]) : i64
+  (let
+    [name (& f.name)]
+    [slot : i64 (% (- i begins) lanes)]
+    [gang : i64 (- i slot)]
+    [x : i64 (element-a f.data t i variant)]
+    (cond
+      [(string.eq name "reduce_lane") slot]
+      [(or (string.eq name "reduce_sum_mul") (string.eq name "scan_sum_mul"))
+        (mul-bits t x x)]
+      [(string.eq name "reduce_all_ne")
+        (bool-bit (!= (order-bits t x (element-b t i variant)) 0))]
+      [(string.eq name "reduce_any_eq")
+        (bool-bit (= (order-bits t x (element-b t i variant)) 0))]
+      [f.masked (bool-bit (picks? p i))]
+      [(string.eq name "gather_offset_sum")
+        (element-a f.data t (+ i (lane-offset slot)) variant)]
+      [(= f.family 10) (element-a f.data t (scattered i) variant)]
+      [(string.eq name "shuffle_sum")
+        (element-a
+          f.data
+          t
+          (+ gang (selector slot (least lanes (- n gang)) k))
+          variant)]
+      [(string.eq name "broadcast_sum")
+        (element-a f.data t (+ gang (last-lane n lanes)) variant)]
+      [else x])))
+
+(define (form-fold
+  [f : (& Form)]
+  [t : i64]
+  [lanes : i64]
+  [variant : i64]
+  [p : i64]
+  [n : i64]
+  [k : i64]) : i64
+  (let
+    [begins : i64
+      (if (kind? f "fold")
+        (form-start t k)
+        0)]
+    [acc : i64 (fold-seed f t variant)]
+    [i : i64 begins]
+    (while (< i (+ begins n))
+      (set!
+        acc
+        (fold-step
+          (& f.operator)
+          t
+          acc
+          (form-value f t lanes variant p i begins n k)))
+      (+= i 1))
+    acc))
+
+;; Steps of 7 down from between 2 and 120; `nested` turns a 2 into a 1.
+(define (step-down [t : i64] [from : i64] [nested : bool]) : i64
+  (let
+    [x : i64 from]
+    (while (and
+      (= (order-bits t x (small-bits t 2)) 1)
+      (= (order-bits t x (small-bits t 120)) -1))
+      (set! x (sub-bits t x (small-bits t 7)))
+      (when
+        (and nested (= (order-bits t x (small-bits t 2)) 0))
+        (set! x (small-bits t 1))))
+    x))
+
+;; Element `j` of what an `each`, `grid` or `rows` kernel writes.
+(define (form-element
+  [f : (& Form)]
+  [t : i64]
+  [lanes : i64]
+  [variant : i64]
+  [p : i64]
+  [j : i64]
+  [n : i64]
+  [k : i64]) : i64
+  (let
+    [name (& f.name)]
+    [none : i64 (fill-bits t)]
+    [a : i64 (element-a f.data t j variant)]
+    [b : i64 (element-b t j variant)]
+    [picked : bool (picks? p j)]
+    [slot : i64 (% j lanes)]
+    [gang : i64 (- j slot)]
+    [column : i64
+      (if (and (form-grid? f) (> n 0))
+        (% j n)
+        0)]
+    (cond
+      [(string.eq name "index") (small-bits t (index-low t j))]
+      [(string.eq name "index_add")
+        (add-bits t b (small-bits t (index-low t j)))]
+      [(string.eq name "index_if") (either (< j 70) b none)]
+      [(string.eq name "index_select") (either (< j 70) a b)]
+      [(string.eq name "index_and") (either (and picked (> j 5)) b none)]
+      [(string.eq name "index_mod") (either (= (% j 3) 1) b none)]
+      [(string.eq name "lane") (small-bits t slot)]
+      [(string.eq name "lane_if") (either (= slot 1) b none)]
+      [(string.eq name "lane_select") (either (= slot 1) a b)]
+      [(string.eq name "lane_count") (small-bits t lanes)]
+      [(string.eq name "lane_and_count") (+ slot (* 100 lanes))]
+      [(string.eq name "match")
+        (cond
+          [picked a]
+          [(= (order-bits t a b) 0) (element-b t 5 variant)]
+          [else b])]
+      [(or (string.eq name "while_max") (string.eq name "while_if"))
+        (either
+          (or picked (not f.masked))
+          (either (= (order-bits t a b) -1) b a)
+          none)]
+      [(string.eq name "while_step") (step-down t b false)]
+      [(string.eq name "while_nested") (step-down t a true)]
+      [(string.eq name "while_bool") (bit-and a (- 1 b))]
+      [(string.eq name "shift_if")
+        (either
+          picked
+          (low-bits
+            (shl a (operand t (pair-operand t j true) variant true))
+            (type-bits t))
+          none)]
+      [(string.eq name "uniform_call")
+        (either
+          (=
+            (order-bits t (element-b t 5 variant) (element-b t (% n 9) variant))
+            -1)
+          b
+          none)]
+      [(string.eq name "gather") (element-b t (scattered j) variant)]
+      [(string.eq name "grid_gather") (element-b t (scattered j) variant)]
+      [(string.eq name "gather_offset")
+        (element-b t (+ j (lane-offset slot)) variant)]
+      [(string.eq name "gather_add")
+        (add-bits t a (element-b t (+ (scattered j) 1) variant))]
+      [(or (string.eq name "shuffle") (string.eq name "shuffle_add"))
+        (let
+          [from : i64 (+ gang (selector slot (least lanes (- n gang)) k))]
+          [y : i64 (element-b t from variant)]
+          (if (string.eq name "shuffle")
+            y
+            (add-bits t (element-a f.data t from variant) y)))]
+      [(or (string.eq name "shuffle_first") (string.eq name "broadcast"))
+        (element-b t gang variant)]
+      [(string.eq name "broadcast_last")
+        (add-bits t a (element-b t (+ gang (last-lane n lanes)) variant))]
+      [(string.eq name "grid_if") (either picked b none)]
+      [(string.eq name "grid_add") (add-bits t a b)]
+      [(string.eq name "grid_index")
+        (small-bits t (index-low t (+ (* (+ (/ j n) 1) 100) (+ column 2))))]
+      [(string.eq name "grid_index_if") (either (< column 3) b none)]
+      [(string.eq name "grid_lane") (add-bits t b (% column lanes))]
+      [(string.eq name "grid_lane_if") (either (= (% column lanes) 1) b none)]
+      [(string.eq name "loop_add")
+        (let
+          [acc : i64 a]
+          [r : i64 0]
+          (while (< r (form-rows k))
+            (set! acc (add-bits t acc b))
+            (+= r 1))
+          acc)]
+      [(string.eq name "bound_copy")
+        (element-b t (+ j (form-start t k)) variant)]
+      [(string.eq name "bound_index")
+        (small-bits t (index-low t (+ j (form-start t k))))]
+      ;; `shuffle_self`, `grid_copy`, `bound_grid`, `loop_row` and `loop_offset`
+      ;; copy.
+      [else b])))
+
+;; The index `j` as `small-bits` takes it.
+(define (index-low [t : i64] [j : i64]) : i64
+  (if (float? t)
+    j
+    (low-bits j (type-bits t))))
+
+;; The results for mask pattern `p`: one after another for each length, or one
+;; row for all lengths.
+(define (form-table
+  [f : (& Form)]
+  [t : i64]
+  [lanes : i64]
+  [variant : i64]
+  [p : i64]) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [r : i64 (form-result f t)]
+    [k : i64
+      (if f.per-length
+        0
+        (- (form-lengths f t) 1))]
+    [acc : i64 (fold-seed f t variant)]
+    (while (< k (form-lengths f t))
+      (let
+        [n : i64 (form-length f t k)]
+        [j : i64 0]
+        (while (< j (form-owned f n k))
+          (let
+            [value : i64
+              (cond
+                [(form-fold? f) (form-fold f t lanes variant p n k)]
+                [(kind? f "scan")
+                  (begin
+                    (set!
+                      acc
+                      (fold-step
+                        (& f.operator)
+                        t
+                        acc
+                        (form-value f t lanes variant p j 0 n k)))
+                    acc)]
+                [else (form-element f t lanes variant p j n k)])]
+            (text_buf.append! out (hex (moved t r value) (hex-digits r))))
+          (+= j 1)))
+      (+= k 1))
+    (text_buf.render out)))
+
+(define (form-data [f : (& Form)] [t : i64] [variant : i64]) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [j : i64 0]
+    (while (< j 160)
+      (text_buf.append! out (hex (element-a f.data t j variant) (hex-digits t)))
+      (+= j 1))
+    (text_buf.render out)))
+
+;; ---- gang form text ---------------------------------------------------------
+(define gang-helpers : String
+  "(define low : i64 0)
+(define high : i64 0)
+;; Length `k` of a form of `shape`: 0 a `foreach`, 1 a grid, 2 rows over the same elements,
+;; 3 a fold from its start on, 4 one from 0 on, 5 a `foreach` from its start on.
+(define (form-length [shape : i64] [k : i64] [lane : i64]) (:cold) : i64
+  (let [fold : bool (or (= shape 3) (= shape 4))]
+    (cond [(and fold (>= lane 4)) (if (= k 47) 140 k)]
+      [(> k 11) 64]
+      [(= k 11) (cond [fold 140] [(= shape 5) 140] [(or (= shape 1) (= shape 2)) 50] [else 150])]
+      [else (length-at k lane)])))
+;; The kernel's `q`: a start, the rows, or the last lane of the last gang.
+(define (form-second [shape : i64] [k : i64] [lane : i64] [n : i64] [lanes : i64]) (:cold) : i64
+  (cond [(or (= shape 1) (= shape 2)) (cond [(= k 1) 0] [(or (< k 8) (= k 11)) 3] [else 2])]
+    [(or (= shape 3) (= shape 5)) (if (>= lane 4) (% k 16) (if (< k 12) k (- k 12)))]
+    [(= (% n lanes) 0) (- lanes 1)]
+    [else (- (% n lanes) 1)]))
+;; Scattered indexes, an offset for each lane, or selectors among the active
+;; lanes of each gang.
+(define (index-at [kind : i64] [j : i64] [n : i64] [k : i64] [lanes : i64]) (:cold) : i64
+  (let [slot : i64 (% j lanes)] [left : i64 (- n (- j slot))] [active : i64 (if (< left lanes) left lanes)]
+    (cond [(= kind 0) (% (+ (* j 37) 11) 159)]
+      [(= kind 1) (% (+ (* j 3) 1) 5)]
+      [(>= j n) -1]
+      [(= (% k 2) 0) (- (- active 1) slot)]
+      [else (% (+ (* slot 5) 3) active)])))
+")
+
+;; The driver of the gang forms. `$X` texts are for the enum lanes of `match`,
+;; which only its family has.
+(define form-driver-text : String
+  "
+$XTYPE
+(define (forms_$T_$R! [id : (& id str)]
+    [foreach-kernel : (-> (&mut (Slice $R)) (& (Slice $T)) (& (Slice $T)) (& (Slice $T)) (& (Slice i64))$XSLICE i64 i64 $T unit)]
+    [loop-kernel : (-> (&mut (Slice $R)) (& (Slice $T)) (& (Slice $T)) (& (Slice $T)) (& (Slice i64))$XSLICE i64 i64 $T unit)]
+    [text-a : (& str)] [text-b : (& str)] [text-0 : (& str)] [text-1 : (& str)] [text-2 : (& str)]
+    [p0 : i64] [shape : i64] [count : i64] [kind : i64] [lanes : i64] [per-length : bool]) (:cold) : unit
+  (let [a (make-array $T 160)] [b (make-array $T 160)] [c (make-array $T 160)] [ix (make-array i64 160)]$XARRAY
+    [o (make-array $R 180)] [want (make-array i64 1000)] [got (make-array i64 180)] [bad : i64 0]
+    (for [j (iterator.range 0 160)]
+      (let [v : i64 (word text-a $DIGITS j)] (set! (array-ref a j) $FROM))
+      (let [v : i64 (word text-b $DIGITS j)] (set! (array-ref b j) $FROM)))
+    (for [p (iterator.range p0 3)]
+      (for [j (iterator.range 0 160)]
+        (let [v : i64 (if (picks? p j) $ONE 0)] (set! (array-ref c j) $FROM))$XFILL)
+      (for [j (iterator.range 0 1000)]
+        (set! (array-ref want j) (cond [(= p 0) (word text-0 $RDIGITS j)] [(= p 1) (word text-1 $RDIGITS j)] [else (word text-2 $RDIGITS j)])))
+      (let [at : i64 0]
+        (for [k (iterator.range 0 count)]
+          (let [n : i64 (form-length shape k $LANE)] [q : i64 (form-second shape k $LANE n lanes)]
+            [owned : i64 (cond [(or (= shape 3) (= shape 4)) 1] [(= shape 1) (* n q)] [else n])]
+            (for [j (iterator.range 0 160)] (set! (array-ref ix j) (index-at kind j n k lanes)))
+            (for [side (iterator.range 0 2)]
+              (let [v : i64 $RFILL] (for [j (iterator.range 0 180)] (set! (array-ref o j) $RFROM)))
+              (if (= side 0)
+                (foreach-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) (& ix)$XARG n q (array-ref b 5))
+                (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) (& ix)$XARG n q (array-ref b 5)))
+              (for [j (iterator.range 0 180)]
+                (let [x : $R (array-ref o j)] (set! (array-ref got j) $RTO)))
+              (let [w (slice-view want at (- 1000 at))]
+                (+= bad (wrong id side n owned (if (= shape 5) (+ 8 q) 8) p $RFILL $RNAN (& got) w w))))
+            (when per-length (+= at owned))))))
+    (finish id bad)))
+")
+(define form-text : String
+  "
+$HELPERS
+(define (v_$ID [o : (&mut (Slice $R))] [a : (& (Slice $T))] [b : (& (Slice $T))] [s : (& (Slice $T))] [ix : (& (Slice i64))]$XPARAM [n : i64] [q : i64] [u : $T]) (:cold) : unit
+  $KERNEL)
+(define (s_$ID [o : (&mut (Slice $R))] [a : (& (Slice $T))] [b : (& (Slice $T))] [s : (& (Slice $T))] [ix : (& (Slice i64))]$XPARAM [n : i64] [q : i64] [u : $T]) (:cold) : unit
+  $LOOP)
+")
+
+;; `text` with the parts for enum lanes, or without them.
+(define (fill-enum [text : String] [enum : bool]) : String
+  (let
+    [out : String text]
+    (for [k (iterator.range 0 6)]
+      (let
+        [name : String
+          (match k
+            [0 "$XTYPE"]
+            [1 "$XSLICE"]
+            [2 "$XARRAY"]
+            [3 "$XFILL"]
+            [4 "$XARG"]
+            [_ "$XPARAM"])]
+        [value : String
+          (match k
+            [0
+              "(defenum E_$T (N_$T) (P_$T $T) (Q_$T $T $T))
+(define (e_$T [x : $T] [y : $T] [s : bool]) : E_$T (if s (P_$T x) (if (= x y) N_$T (Q_$T x y))))"]
+            [1 " (& (Slice E_$T))"]
+            [2 " [e (make-array E_$T 160)]"]
+            [3
+              "
+        (set! (array-ref e j) (e_$T (array-ref a j) (array-ref b j) (picks? p j)))"]
+            [4 " (& e)"]
+            [_ " [e : (& (Slice E_$T))]"])]
+        (set!
+          out
+          (subst
+            out
+            (& name)
+            (&
+              (if enum
+                value
+                ""))))))
+    out))
+
+;; `text` with the operands and numbers of lane type `t` filled in; `index` is
+;; the element's index and `lanes` the gang width.
+(define (fill-body [text : String] [t : i64] [index : (& str)] [lanes : i64]) : String
+  (let
+    [out : String text]
+    (for [n (iterator.range 0 4)]
+      (let
+        [digits : String
+          (match n
+            [0 "120"]
+            [1 "1"]
+            [2 "2"]
+            [_ "7"])]
+        [name : String (str_cat.str-cat "$" (string.copy (& digits)))]
+        [value : String
+          (if (float? t)
+            (str_cat.str-cat digits ".0")
+            digits)]
+        (set! out (subst out (& name) (& value)))))
+    (set! out (subst out "$S" (& (picked-text t))))
+    (set! out (subst out "$O" "(array-ref o $@)"))
+    (set! out (subst out "$A" "(array-ref a $@)"))
+    (set! out (subst out "$B" "(array-ref b $@)"))
+    (set! out (subst out "$@" index))
+    (subst out "$W" (& (string.int->string lanes)))))
+
+(define grid-index : String
+  "(+ (* (- y 1) (- x1 2)) (- x 2))")
+
+;; The kernel (`scalar` false) or its scalar loop.
+(define (form-kernel [f : (& Form)] [t : i64] [lanes : i64] [scalar : bool]) : String
+  (let
+    [width : String (string.int->string lanes)]
+    [lane : String
+      (str_cat.str-cat
+        "(% "
+        (cond
+          [(kind? f "grid") "(- x 2)"]
+          [(kind? f "fold") "(- i q)"]
+          [else "i"])
+        " "
+        (string.copy (& width))
+        ")")]
+    [text : String
+      (if (and scalar (> (string.string-length (& f.twin)) 0))
+        (string.copy (& f.twin))
+        (string.copy (& f.body)))]
+    [seed : String
+      (cond
+        [(string.eq (& f.operator) "all") "true"]
+        [(string.eq (& f.operator) "any") "false"]
+        [else
+          (str_cat.str-cat
+            "(array-ref b "
+            (string.int->string (seed-operand f))
+            ")")])]
+    ;; A global's bare name as a bound.
+    [global : bool (string.contains (& f.name) "bound_")]
+    [range : String
+      (cond [global "low high"] [(kind? f "fold") "q (+ q n)"] [else "0 n"])]
+    [operator : String (string.copy (& f.operator))]
+    (when
+      scalar
+      (set! text (subst text "(program-index)" (& lane)))
+      (set! text (subst text "(program-count)" (& width))))
+    (set!
+      text
+      (fill-body
+        text
+        t
+        (&
+          (if (kind? f "grid")
+            (string.copy (& grid-index))
+            "i"))
+        lanes))
+    (cond
+      [(kind? f "rows") text]
+      [(kind? f "bound")
+        (if scalar
+          (str_cat.str-cat
+            "(let [i : i64 q] (while (< i (+ q n)) "
+            text
+            " (+= i 1)))")
+          (str_cat.str-cat
+            "(begin (set! low q) (set! high (+ q n)) (foreach ([i : i64 low high]) "
+            text
+            "))"))]
+      [(kind? f "each")
+        (if scalar
+          (str_cat.str-cat
+            "(let [i : i64 0] (while (< i n) "
+            text
+            " (+= i 1)))")
+          (str_cat.str-cat "(foreach ([i : i64 0 n]) " text ")"))]
+      [(kind? f "grid")
+        (if scalar
+          (str_cat.str-cat
+            "(let [x1 : i64 (+ 2 n)] [y : i64 1] (while (< y (+ 1 q)) (let [x : i64 2] (while (< x x1) "
+            text
+            " (+= x 1))) (+= y 1)))")
+          (str_cat.str-cat
+            "(let [x1 : i64 (+ 2 n)] "
+            (if global
+              "(set! high (+ 1 q)) (foreach ([y : i64 1 high] [x : i64 2 x1]) "
+              "(foreach ([y : i64 1 (+ 1 q)] [x : i64 2 x1]) ")
+            text
+            "))"))]
+      [scalar
+        (let
+          [step : String
+            (cond
+              [(string.eq (& operator) "sum") "(+ z v)"]
+              [(string.eq (& operator) "min") "(if (< v z) v z)"]
+              [(string.eq (& operator) "max") "(if (> v z) v z)"]
+              [(string.eq (& operator) "all") "(and z v)"]
+              [else "(or z v)"])]
+          [begins : String
+            (if (kind? f "fold")
+              "q"
+              "0")]
+          [ends : String
+            (if (kind? f "fold")
+              "(+ q n)"
+              "n")]
+          (str_cat.str-cat
+            "(let [i : i64 "
+            begins
+            "] [z : $R "
+            seed
+            "] (while (< i "
+            ends
+            ") (let [v : $R "
+            text
+            "] (set! z "
+            step
+            "))"
+            (if (kind? f "scan")
+              " (set! (array-ref o i) z)"
+              "")
+            " (+= i 1))"
+            (if (kind? f "scan")
+              ""
+              " (set! (array-ref o 0) z)")
+            ")"))]
+      [(kind? f "scan")
+        (str_cat.str-cat
+          (if global
+            "(begin (set! low 0) (set! high n) (spmd-scan "
+            "(begin (spmd-scan ")
+          operator
+          " ([i : i64 "
+          range
+          "] [z : $R "
+          seed
+          "]) "
+          text
+          " (set! (array-ref o i) z)))")]
+      [else
+        (str_cat.str-cat
+          (if global
+            "(begin (set! low q) (set! high (+ q n)) (set! (array-ref o 0) (spmd-reduce "
+            "(begin (set! (array-ref o 0) (spmd-reduce ")
+          operator
+          " ([i : i64 "
+          range
+          "]) "
+          seed
+          " "
+          text
+          ")))")])))
+
+(define (form-source [op : i64] [t : i64] [vector-bytes : i64]) : String
+  (let
+    [f : Form (form-of op)]
+    [lanes : i64 (gang-lanes t vector-bytes)]
+    [call : bool (string.eq (& f.name) "uniform_call")]
+    [kernel : String (form-kernel (& f) t lanes false)]
+    [loop : String (form-kernel (& f) t lanes true)]
+    [text : String
+      (subst
+        (string.copy (& form-text))
+        "$HELPERS"
+        (&
+          (if call
+            (item-helpers op-call-bool)
+            "")))]
+    ;; The uniform operand of the call is read before the loop.
+    (when
+      call
+      (set!
+        kernel
+        (str_cat.str-cat "(let [v : $T (array-ref b (% n 9))] " kernel ")"))
+      (set!
+        loop
+        (str_cat.str-cat "(let [v : $T (array-ref b (% n 9))] " loop ")")))
+    (set! text (subst text "$KERNEL" (& kernel)))
+    (set! text (subst text "$LOOP" (& loop)))
+    (set! text (fill-enum text (= f.family 7)))
+    (set! text (subst text "$ID" (& (item-id op t))))
+    (for-types text t (form-result (& f) t))))
+
+;; The call that checks a gang form.
+(define (form-check [op : i64] [t : i64] [vector-bytes : i64] [variant : i64]) : String
+  (let
+    [f : Form (form-of op)]
+    [lanes : i64 (gang-lanes t vector-bytes)]
+    [name : String (type-name t)]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (text_buf.append!
+      out
+      (subst
+        (for-types
+          "  (forms_$T_$R! \"$ID\" v_$ID s_$ID "
+          t
+          (form-result (& f) t))
+        "$ID"
+        (& (item-id op t))))
+    (text_buf.append!
+      out
+      (if (= f.data data-operands)
+        (str_cat.str-cat "text_a_" (string.copy (& name)))
+        (str_cat.str-cat "\"" (form-data (& f) t variant) "\"")))
+    (text_buf.append!
+      out
+      (str_cat.str-cat
+        (if (string.eq (& f.name) "shift_if")
+          " text_counts_"
+          " text_b_")
+        name))
+    (for [p (iterator.range 0 3)]
+      (text_buf.append!
+        out
+        (str_cat.str-cat
+          " \""
+          (if (or f.masked (= p 2))
+            (form-table (& f) t lanes variant p)
+            "")
+          "\"")))
+    (for [k (iterator.range 0 5)]
+      (text_buf.append!
+        out
+        (str_cat.str-cat
+          " "
+          (string.int->string
+            (match k
+              [0
+                (if f.masked
+                  0
+                  2)]
+              [1
+                (cond
+                  [(string.eq (& f.name) "loop_add") 2]
+                  [(form-grid? (& f)) 1]
+                  [(kind? (& f) "fold") 3]
+                  [(kind? (& f) "fold0") 4]
+                  [(kind? (& f) "bound") 5]
+                  [else 0])]
+              [2 (form-lengths (& f) t)]
+              [3
+                (cond
+                  [(= f.family 11) 2]
+                  [(string.contains (& f.name) "offset") 1]
+                  [else 0])]
+              [_ lanes])))))
+    (text_buf.append!
+      out
+      (if f.per-length
+        " true)\n"
+        " false)\n"))
+    (text_buf.render out)))
+
+(define (gang-lanes [t : i64] [vector-bytes : i64]) : i64
+  (if (= vector-bytes 0)
+    1
+    (/ vector-bytes (/ (type-bits t) 8))))
 
 ;; ---- program text -----------------------------------------------------------
 (define (hex-digit [v : i64]) : String
@@ -813,12 +2726,12 @@
     [else (> (bit-and x 0x7fffffffffffffff) 0x7ff0000000000000)]))
 ;; Elements of `o` that differ from `w1` (selected lanes), `w0` (the others) or, outside the
 ;; range the kernel owns, from the fill.
-(define (wrong [id : (& id str)] [side : i64] [n : i64] [first : i64] [p : i64] [fill : i64]
+(define (wrong [id : (& id str)] [side : i64] [n : i64] [owned : i64] [first : i64] [p : i64] [fill : i64]
     [nan : i64] [o : (& (Slice i64))] [w0 : (& (Slice i64))] [w1 : (& (Slice i64))]) (:cold) : i64
   (let [bad : i64 0]
     (for [e (iterator.range 0 (array-length o))]
       (let [j : i64 (- e first)] [x : i64 (array-ref o e)]
-        [w : i64 (cond [(or (< j 0) (>= j n)) fill] [(picks? p j) (array-ref w1 j)] [else (array-ref w0 j)])]
+        [w : i64 (cond [(or (< j 0) (>= j owned)) fill] [(picks? p j) (array-ref w1 j)] [else (array-ref w0 j)])]
         (unless (or (= x w) (and (= w nan) (nan? x nan)))
           (when (= bad 0)
             (io.print-format \"wrong {} {} length={} mask={} lane={} got={} want={}\\n\"
@@ -855,18 +2768,21 @@
             (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b 5)))
           (for [j (iterator.range 0 180)]
             (let [x : $R (array-ref o j)] (set! (array-ref got j) $RTO)))
-          (+= bad (wrong id side n first p $RFILL $RNAN (& got) (& w0) (& w1))))))
+          (+= bad (wrong id side n n first p $RFILL $RNAN (& got) (& w0) (& w1))))))
     (finish id bad)))
 ")
+
+;; Whether the selector of the element at index `$@` is set.
+(define (picked-text [t : i64]) : String
+  (cond
+    [(= t type-bool) "(array-ref s $@)"]
+    [(float? t) "(= (array-ref s $@) 1.0)"]
+    [else "(= (array-ref s $@) 1)"]))
 
 ;; The kernel body over `i`, reading `a`, `b`, the selectors `s` and `u`.
 (define (kernel-body [op : i64] [t : i64]) : String
   (let
-    [picked : String
-      (cond
-        [(= t type-bool) "(array-ref s i)"]
-        [(float? t) "(= (array-ref s i) 1.0)"]
-        [else "(= (array-ref s i) 1)"])]
+    [picked : String (subst (picked-text t) "$@" "i")]
     [text : String
       (cond
         [(= op op-copy) "(set! $O $A)"]
@@ -902,22 +2818,151 @@
         [(= op op-if-and) "(when (and $S (= $A $B)) (set! $O $A))"]
         [(= op op-if-or) "(when (or $S (= $A $B)) (set! $O $A))"]
         [(= op op-if-not) "(when (not $S) (set! $O $A))"]
-        [else "(when $S (set! (array-ref o (+ i 3)) (array-ref a (+ i 1))))"])]
+        [(= op op-if-offset)
+          "(when $S (set! (array-ref o (+ i 3)) (array-ref a (+ i 1))))"]
+        [(= op op-call-uniform) "(set! $O (h_$ID $A u))"]
+        [(= op op-call-if) "(when $S (set! $O (h_$ID $A $B)))"]
+        [(= op op-call-else)
+          "(if $S (set! $O (h_$ID $A $B)) (set! $O (h_$ID $B $A)))"]
+        [(or (= op op-call-pick) (= op op-call-bool))
+          "(set! $O (h_$ID $A $B u))"]
+        [(= op op-call-store) "(when $S (h_$ID o i $A $B))"]
+        [(= op op-call-live)
+          "(let [x : $T $A] [y : $T $B] [m : bool (= x y)] [r : $T (h_$ID x y)] (set! $O (if m (+ r x) (- r y))))"]
+        [(= op op-call-across) "(set! $O (- (+ $A (h_$ID $A $B)) $B))"]
+        [(= op op-call-twice) "(set! $O (h_$ID (h_$ID $A $B) $B))"]
+        [(or (= op op-call-tail) (= op op-call-nested))
+          "(set! $O (g_$ID $A $B))"]
+        [(= op op-call-uniforms)
+          "(set! $O (h_$ID $A u $1 $2 $3 $4 $5 $6 $7 $8 $9 $B))"]
+        [(= op op-call-varying8)
+          "(set! $O (h_$ID $A $B (+ $A $B) (- $A $B) (+ $A u) (- $B u) (+ $B $B) (- u $A)))"]
+        [(= op op-call-varying9)
+          "(set! $O (h_$ID $A $B (+ $A $B) (- $A $B) (+ $A u) (- $B u) (+ $B $B) (- u $A) (- $B $A)))"]
+        [(= op op-call-masks3)
+          "(let [x : $T $A] [y : $T $B] (set! $O (h_$ID x y $S (= x y) (= x u))))"]
+        [(= op op-call-masks6)
+          "(let [x : $T $A] [y : $T $B] (set! $O (h_$ID x y $S (= x y) (= x u) (= y u) (< x y) (< x u))))"]
+        [else "(set! $O (h_$ID $A $B))"])]
     [compare : i64
       (cond
         [(and (>= op op-select) (< op op-store-if)) (- op op-select)]
         [(and (>= op op-compare) (< op op-select)) (- op op-compare)]
         [else 0])]
+    (when
+      (= op op-call-uniforms)
+      (let
+        [k : i64 1]
+        (while (<= k 9)
+          (let
+            [digit : String (string.int->string k)]
+            [name : String (str_cat.str-cat "$" (string.copy (& digit)))]
+            [value : String
+              (if (float? t)
+                (str_cat.str-cat digit ".0")
+                digit)]
+            (set! text (subst text (& name) (& value))))
+          (+= k 1))))
     (set! text (subst text "$S" (& picked)))
     (set! text (subst text "$C" (& (compare-spelling compare))))
     (set! text (subst text "$O" "(array-ref o i)"))
     (set! text (subst text "$A" "(array-ref a i)"))
     (subst text "$B" "(array-ref b i)")))
 
-;; One item: the kernel `v_` and its scalar loop `s_`, and the call that checks
-;; them.
+;; The helpers a call item needs. Lowering inlines up to 12 nodes, so each is
+;; larger.
+(define (item-helpers [op : i64]) : String
+  (let
+    [sum : String "(+ (+ (+ (+ (+ (+ x y) y) x) x) y) x)"]
+    [head : String "(define (h_$ID [x : $T] [y : $T]) : $T "]
+    (cond
+      [(< op op-call) ""]
+      [(= op op-call-pick)
+        "(define (h_$ID [x : $T] [y : $T] [u : $T]) : $T (if (< x y) (if (= x u) y (if (= y u) u x)) (if (= y u) x (if (!= x u) y u))))"]
+      [(= op op-call-bool)
+        "(define (h_$ID [x : $T] [y : $T] [u : $T]) : bool (if (< x y) (= x u) (if (= y u) (!= x u) (= x y))))"]
+      [(= op op-call-store)
+        (str_cat.str-cat
+          "(define (h_$ID [o : (&mut (Slice $T))] [i : i64] [x : $T] [y : $T]) : unit (set! (array-ref o i) "
+          sum
+          "))")]
+      [(= op op-call-tail)
+        (str_cat.str-cat
+          head
+          sum
+          ")\n(define (g_$ID [x : $T] [y : $T]) : $T (let [z : $T (+ (+ (+ (+ x y) y) x) y)] (h_$ID y z)))")]
+      [(= op op-call-nested)
+        (str_cat.str-cat
+          head
+          sum
+          ")\n(define (g_$ID [x : $T] [y : $T]) : $T (- (h_$ID x y) (+ (+ (+ (+ x y) y) x) y)))")]
+      [(= op op-call-uniforms) (chain-helper 12 "")]
+      [(= op op-call-varying8) (chain-helper 8 "")]
+      [(= op op-call-varying9) (chain-helper 9 "")]
+      [(= op op-call-masks3) (chain-helper 3 "bool")]
+      [(= op op-call-masks6) (chain-helper 6 "bool")]
+      [else (str_cat.str-cat head sum ")")])))
+
+;; A helper of `count` arguments `x0`.. that weighs them, or of `x`, `y` and
+;; `count` masks `x0`.. that weighs what they pick.
+(define (chain-helper [count : i64] [mask : (& str)]) : String
+  (let
+    [masks : bool (> (string.string-length mask) 0)]
+    [params : text_buf.TextBuf (text_buf.empty)]
+    [steps : text_buf.TextBuf (text_buf.empty)]
+    [k : i64 0]
+    (while (< k count)
+      (let
+        [name : String (str_cat.str-cat "x" (string.int->string k))]
+        [value : String
+          (if masks
+            (str_cat.str-cat "(if " (string.copy (& name)) " x y)")
+            (string.copy (& name)))]
+        (text_buf.append!
+          params
+          (str_cat.str-cat
+            " ["
+            name
+            (if masks
+              " : bool]"
+              " : $T]")))
+        (text_buf.append!
+          steps
+          (str_cat.str-cat
+            " [r"
+            (string.int->string k)
+            " : $T "
+            (if (= k 0)
+              value
+              (let
+                [last : String
+                  (str_cat.str-cat "r" (string.int->string (- k 1)))]
+                (str_cat.str-cat
+                  "(- (+ "
+                  (string.copy (& last))
+                  " "
+                  last
+                  ") "
+                  value
+                  ")")))
+            "]")))
+      (+= k 1))
+    (str_cat.str-cat
+      "(define (h_$ID"
+      (if masks
+        " [x : $T] [y : $T]"
+        "")
+      (text_buf.render params)
+      ") : $T (let"
+      (text_buf.render steps)
+      " r"
+      (string.int->string (- count 1))
+      "))")))
+
+;; One item: its helpers, the kernel `v_`, its scalar loop `s_` and the test `t_`.
 (define item-text : String
   "
+$HELPERS
 (define (v_$ID [o : (&mut (Slice $R))] [a : (& (Slice $T))] [b : (& (Slice $T))] [s : (& (Slice $T))] [n : i64] [u : $T]) (:cold) : unit
   (foreach ([i : i64 0 n]) $BODY))
 (define (s_$ID [o : (&mut (Slice $R))] [a : (& (Slice $T))] [b : (& (Slice $T))] [s : (& (Slice $T))] [n : i64] [u : $T]) (:cold) : unit
@@ -969,7 +3014,10 @@
 (define (item-source [op : i64] [t : i64]) : String
   (for-types
     (subst
-      (subst (string.copy (& item-text)) "$BODY" (& (kernel-body op t)))
+      (subst
+        (subst (string.copy (& item-text)) "$HELPERS" (& (item-helpers op)))
+        "$BODY"
+        (& (kernel-body op t)))
       "$ID"
       (& (item-id op t)))
     t
@@ -1015,13 +3063,15 @@
       (= (string.string-length chosen) 0)
       (string.contains chosen (& (str_cat.str-cat " " (item-id op t) " "))))))
 
-;; Whether a chosen item reads or writes lanes of type `t`.
-(define (type-used? [family : i64] [t : i64] [chosen : (& str)]) : bool
+;; Whether a chosen item reads lanes of type `t` and writes lanes of type `r`.
+(define (types-used? [family : i64] [t : i64] [r : i64] [chosen : (& str)]) : bool
   (let
     [op : i64 0]
     [used : bool false]
     (while (< op op-count)
-      (when (chosen? family op t chosen) (set! used true))
+      (when
+        (and (chosen? family op t chosen) (= (result-type op t) r))
+        (set! used true))
       (+= op 1))
     used))
 
@@ -1041,12 +3091,26 @@
       (+= t 1))
     ids))
 
+(define (driver-source [family : i64] [t : i64] [r : i64]) : String
+  (for-types
+    (if (> family 6)
+      (fill-enum (string.copy (& form-driver-text)) (= family 7))
+      (string.copy (& driver-text)))
+    t
+    r))
+
 ;; Every program of the campaign: seed modulo the families, and a later variant
 ;; of the integer operands for each further round. `mutation` is the driver's
 ;; negative control: `wrong` breaks one expected value, `drop` one kernel.
 ;; Only items whose id is one of the words of `chosen` are generated, unless
 ;; `chosen` is empty.
-(define (generate [seed : i64] [mutation : (& str)] [chosen : (& str)]) : Program
+;; The results of gang forms are those for vectors of `vector-bytes` bytes, 0 in
+;; scalar mode.
+(define (generate
+  [seed : i64]
+  [mutation : (& str)]
+  [vector-bytes : i64]
+  [chosen : (& str)]) : Program
   (let
     [family : i64 (% seed family-count)]
     [variant : i64 (/ seed family-count)]
@@ -1057,31 +3121,30 @@
     [count : i64 0]
     [t : i64 0]
     (text_buf.append! body (string.copy (& prologue)))
+    (when (> family 6) (text_buf.append! body (string.copy (& gang-helpers))))
     (while (<= t type-bool)
-      (when
-        (type-used? family t chosen)
-        (text_buf.append!
-          body
-          (for-types
-            (string.copy (& driver-text))
-            t
-            (if (= family 3)
-              type-bool
-              t)))
-        (let
-          [name : String (type-name t)]
-          [k : i64 0]
-          (while (< k 3)
-            (text_buf.append!
-              body
-              (str_cat.str-cat
-                "(define text_"
-                (cond [(= k 0) "a_"] [(= k 1) "b_"] [else "counts_"])
-                (string.copy (& name))
-                " : String \""
-                (operand-text t (> k 0) (= k 2) variant)
-                "\")\n"))
-            (+= k 1))))
+      (let
+        [same : bool (types-used? family t t chosen)]
+        [bools : bool
+          (and (!= t type-bool) (types-used? family t type-bool chosen))]
+        (when same (text_buf.append! body (driver-source family t t)))
+        (when bools (text_buf.append! body (driver-source family t type-bool)))
+        (when
+          (or same bools)
+          (let
+            [name : String (type-name t)]
+            [k : i64 0]
+            (while (< k 3)
+              (text_buf.append!
+                body
+                (str_cat.str-cat
+                  "(define text_"
+                  (cond [(= k 0) "a_"] [(= k 1) "b_"] [else "counts_"])
+                  (string.copy (& name))
+                  " : String \""
+                  (operand-text t (> k 0) (= k 2) variant)
+                  "\")\n"))
+              (+= k 1)))))
       (+= t 1))
     (set! t 0)
     (while (<= t type-bool)
@@ -1108,14 +3171,20 @@
                 (str_cat.str-cat "ok " (string.copy (& id)) "\n"))
               (unless
                 (and first? (string.eq mutation "drop"))
-                (text_buf.append! body (item-source op t))
+                (text_buf.append!
+                  body
+                  (if (>= op op-form)
+                    (form-source op t vector-bytes)
+                    (item-source op t)))
                 (text_buf.append!
                   calls
-                  (item-check
-                    op
-                    t
-                    variant
-                    (and first? (string.eq mutation "wrong")))))))
+                  (if (>= op op-form)
+                    (form-check op t vector-bytes variant)
+                    (item-check
+                      op
+                      t
+                      variant
+                      (and first? (string.eq mutation "wrong"))))))))
           (+= op 1)))
       (+= t 1))
     (let

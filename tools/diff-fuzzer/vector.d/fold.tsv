@@ -1,0 +1,26 @@
+# item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
+# scripts/run-diff-fuzzer.sh --campaign vector --write-expected
+reduce_all_ne_f32	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_all_ne_f64	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_all_ne_i16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_all_ne_i32	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_all_ne_i64	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_all_ne_i8	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_any_eq_f32	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_any_eq_f64	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_any_eq_i16	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_any_eq_i32	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_any_eq_i64	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+reduce_any_eq_i8	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+scan_all_bool	sse2	linux,windows	0,2	no-vector-ir
+scan_all_rare_bool	sse2	linux,windows	0,2	no-vector-ir
+scan_any_bool	sse2	linux,windows	0,2	no-vector-ir
+scan_any_rare_bool	sse2	linux,windows	0,2	no-vector-ir
+scan_max_i32	sse2	linux,windows	0,2	no-vector-ir
+scan_max_i64	sse2	linux,windows	0,2	no-vector-ir
+scan_min_i32	sse2	linux,windows	0,2	no-vector-ir
+scan_min_i64	sse2	linux,windows	0,2	no-vector-ir
+scan_sum_i32	sse2	linux,windows	0,2	no-vector-ir
+scan_sum_i64	sse2	linux,windows	0,2	no-vector-ir
+scan_sum_mul_i32	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
+scan_sum_mul_i64	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
