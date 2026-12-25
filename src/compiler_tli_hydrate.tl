@@ -1202,6 +1202,13 @@
   (No)
   (Some tli.TliDecodeFailure))
 
+(defstruct TliHydratedGenerated
+  (digest i64)
+  ;; The source that generated it.
+  (place-id i64))
+
+(import (vector.vector TliHydratedGenerated core) as generated_vec)
+
 (defstruct TliHydratedFacts
   ;; End of the `startup-order` prefix whose modules may defer; -2 awaits the
   ;; entry's imports.
@@ -1251,7 +1258,54 @@
   ;; Every projected record's `global-write-sets`, each symbol interned once,
   ;; and the slot of row 0 of the record being projected.
   (write-sets write_set_vec.Vec)
-  (write-set-base i64))
+  (write-set-base i64)
+  ;; Every projected record's `generated`, and (module, name) -> its slot.
+  (generated generated_vec.Vec)
+  (generated-slots tli_i64_map.Map))
+
+;: The slot in `facts.generated` of what an interface generated as NAME-ID in
+;: the module, or -1.
+(define (tli-hydrated-generated-slot
+  [facts : (& TliHydratedFacts)]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (tli_i64_map.get-value-or
+    (& facts.generated-slots)
+    (tli-generated-key module-id name-id)
+    -1))
+
+(define (tli-generated-key [module-id : i64] [name-id : i64]) : i64
+  (intern_state.intern-structural-key-raw
+    (intern_state.intern-structural-session-composite-pair-key
+      (tli-template-structural-session)
+      module-id
+      name-id)))
+
+(define (tli-hydrate-generated!
+  [facts : (&mut TliHydratedFacts)]
+  [record : (& tli.TliModuleRecord)]
+  [place-id : i64]) : unit
+  (for [i (iterator.range 0 (array-length record.generated))]
+    (let
+      [row (& (array-ref record.generated i))]
+      [key : i64
+        (tli-generated-key
+          (tli-hydrate-name (& row.module-name))
+          (tli-hydrate-name (& row.name)))]
+      [slot : i64 (tli_i64_map.get-value-or (& facts.generated-slots) key -1)]
+      (if (< slot 0)
+        (begin
+          (tli_i64_map.insert-ref!
+            (&mut facts.generated-slots)
+            key
+            facts.generated.len)
+          (generated_vec.push-ref!
+            (&mut facts.generated)
+            (TliHydratedGenerated row.digest place-id)))
+        ;; Two libraries that disagree: nothing here is the same as both.
+        (when
+          (!= (array-ref facts.generated.slots slot).digest row.digest)
+          (set! (array-ref facts.generated.slots slot).digest 0))))))
 
 (define (tli-hydrated-facts-new [module-count : i64]) : TliHydratedFacts
   (TliHydratedFacts
@@ -1286,7 +1340,9 @@
     (tli_i64_vec.new)
     (tli_i64_vec.new)
     (write_set_vec.new)
-    0))
+    0
+    (generated_vec.new)
+    (tli_i64_map.with-capacity 0)))
 
 (define (tli-link-slot [facts : (& TliHydratedFacts)] [link-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.fn-summary-by-link-slots) link-id -1))
@@ -3064,7 +3120,8 @@
       (unsafe
         (arena.from-raw-handle facts.owner-arena))
       (tli_i64_map.insert-ref! (&mut facts.hydrated-modules) mod-id prov-id)
-      (tli-hydrate-record-call-sets! facts record))
+      (tli-hydrate-record-call-sets! facts record)
+      (tli-hydrate-generated! facts record prov-id))
     (tli-hydrate-push-decl!
       decls
       paths

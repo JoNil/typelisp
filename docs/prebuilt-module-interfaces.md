@@ -80,7 +80,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `27` and there is no compatibility reader, so a newer
+  `schema_version` is `28` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -90,7 +90,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v27 wire format
+## `.tli` v28 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -101,7 +101,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `27` |
+| `[4..8]` | `schema_version: u32` | `28` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -169,6 +169,7 @@ list<t:Func> arena_call_types list<list<u32>> arena_call_sets
 u32 assumed_call_set
 list<u32> borrowed_calls
 list<list<(s:global_symbol, u8 access)>> global_write_sets
+list<(s:module, s:row, u64 digest)> generated
 [blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
 
@@ -403,6 +404,15 @@ g) `dispatches` (`TliDispatchDecl`): `s:name`, `s:module`, `s:link_symbol`,
    body: `HAS_INLINE_IR`, `SPMD_INLINEABLE`, `SPMD_SCALAR` and `SPMD_LANE_SAFE` are rejected,
    `call_memory` is `-1`, and the inline-IR slice and digest are zero. O2
    external summaries cover a dispatch's archive symbol like a function's.
+h) `generated` (`TliGeneratedRow`): the content of every named declaration and
+   import that a `: Module` macro of the producer generated, as
+   `src/compiler_decl_digest.tl` computes it when the macro returns, before the
+   bodies expand further. `row` is the declaration's name, `import` and the
+   alias, or for an import without one `import` and the digest. A consumer that
+   generates the same module compares its own digests with these: equal content
+   is shared, different content is E0503 (SPEC 3.7.1). `module` is the record's
+   own, or one that another interface owns, such as the stdlib's: what a
+   library generates into that module goes to the records that import it.
 
 ### `TliType` tags
 

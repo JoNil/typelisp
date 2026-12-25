@@ -877,6 +877,13 @@
   (tli-write-u32! ctx (array-length row.global-write-sets))
   (for [index (iterator.range 0 (array-length row.global-write-sets))]
     (tli-write-global-writes! ctx (& (array-ref row.global-write-sets index))))
+  (tli-write-u32! ctx (array-length row.generated))
+  (for [index (iterator.range 0 (array-length row.generated))]
+    (let
+      [item (& (array-ref row.generated index))]
+      (tli-write-name! ctx (& item.module-name))
+      (tli-write-name! ctx (& item.name))
+      (tli-write-u64! ctx item.digest)))
   (when
     (!= (bit-and row.flags tli.tli-module-has-templates) 0)
     (tli-write-blob! ctx (& row.templates.identity))
@@ -3794,6 +3801,14 @@
             (__tl_dyn-array tli.TliGlobalWrite)
             9
             (tli-read-global-write-set! rd pool))
+          (read-counted!
+            rd
+            tli.TliGeneratedRow
+            16
+            (tli.TliGeneratedRow
+              (tli-read-name! rd pool)
+              (tli-read-name! rd pool)
+              (tli-read-u64! rd)))
           (tli-read-template-payload! rd flags directory.flags))]
       (tli-check-arena-call-sets! rd (& record))
       (tli-check-global-write-sets! rd (& record))

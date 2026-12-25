@@ -140,8 +140,6 @@
         (TypecheckMacroMustUseDecision "MacroTliFallbackBody" true)
         ;; Cache lookups and replay classifications
         (TypecheckMacroMustUseDecision "MacroSurfaceCallDeclCacheLookup" false)
-        (TypecheckMacroMustUseDecision "MacroGeneratedTargetReplayScan" false)
-        (TypecheckMacroMustUseDecision "MacroGeneratedTargetReplay" false)
         ;; Absence observations
         (TypecheckMacroMustUseDecision "MacroMaybeDecl" false)
         (TypecheckMacroMustUseDecision "TcMaybeMacroCallHead" false)
@@ -150,8 +148,6 @@
           false)
         (TypecheckMacroMustUseDecision "MacroMaybeDeclList" false)
         (TypecheckMacroMustUseDecision "MacroMaybeHygieneName" false)
-        (TypecheckMacroMustUseDecision "MacroMaybeAstDecl" false)
-        (TypecheckMacroMustUseDecision "MacroMaybeSpliceDecls" false)
         (TypecheckMacroMustUseDecision "MacroMaybeGeneratedNormalImport" false)
         ;; Hygiene rewrites, names and guards
         (TypecheckMacroMustUseDecision "TcHygieneGlobalName" false)
