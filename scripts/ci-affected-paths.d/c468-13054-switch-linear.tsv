@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/manifest.d/c468-13054-switch-linear.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	C468 #13054 regression test for linear opt-switch on 4096-arm chains.
