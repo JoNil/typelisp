@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c466-tools-scripts.cases	stage2-c466-tools-scripts	@corpus	Focused regressions for lint single-begin borrow suppression (#12629) and test main-symbol claims (#12761).
