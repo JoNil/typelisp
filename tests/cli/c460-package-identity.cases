@@ -1,0 +1,445 @@
+# Two staticlib archives with the same package name, or two source-stdlib
+# archives built from different --stdlib-roots, must fail to link with a
+# duplicate identity symbol in both link orders instead of silently running the
+# first library's code (#12553). Controls (single library, same archive twice,
+# same --stdlib-root in #12598 b->a order, distinct escaped package names) must
+# link cleanly.
+do none
+target -
+opt 0 2
+
+# #12553: two "core" packages with util.f returning 11 vs 22.
+case c460-same-package-name
+hosts linux
+file c1/typelisp.pkg
+(package (name "core") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file c1/src/util.tl
+(define (f) : i64 11)
+end-file
+file c1/src/lib.tl
+(import util)
+(define (a) (:export-symbol "lib_a") : i64 (util.f))
+end-file
+file c2/typelisp.pkg
+(package (name "core") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file c2/src/util.tl
+(define (f) : i64 22)
+end-file
+file c2/src/lib.tl
+(import util)
+(define (b) (:export-symbol "lib_b") : i64 (util.f))
+end-file
+file main_ab.c
+extern long long lib_a(void), lib_b(void);
+int main(void) { return (int)(lib_a() + lib_b()); }
+end-file
+file main_a.c
+extern long long lib_a(void);
+int main(void) { return (int)lib_a(); }
+end-file
+file win_ab.s
+.text
+.globl entry
+entry:
+    subq $40, %rsp
+    call lib_a
+    movq %rax, %rbx
+    call lib_b
+    addq %rbx, %rax
+    addq $40, %rsp
+    ret
+end-file
+file win_a.s
+.text
+.globl entry
+entry:
+    subq $40, %rsp
+    call lib_a
+    addq $40, %rsp
+    ret
+end-file
+file pe_app.tl
+(extern (lib_a) : i64)
+(extern (lib_b) : i64)
+(define (main) : i64 (+ (lib_a) (lib_b)))
+end-file
+file shared_ab.c
+extern long long lib_a(void), lib_b(void);
+long long shared_ab(void) { return lib_a() + lib_b(); }
+end-file
+file shared_a.c
+extern long long lib_a(void);
+long long shared_a(void) { return lib_a(); }
+end-file
+file call_so.c
+extern long long shared_a(void);
+int main(void) { return (int)shared_a(); }
+end-file
+file check.sh
+set -eu
+dir=$1 comp=$2
+for flags in "" "-no-pie" "-Wl,--gc-sections"; do
+  for pair in "c1 c2" "c2 c1"; do
+    set -- $pair
+    if cc $flags "$dir/main_ab.c" "$dir/$1/target/dev/libcore.a" "$dir/$2/target/dev/libcore.a" -o "$dir/bad" 2>"$dir/err"; then
+      echo "unexpected linux link success ($flags $pair)" >&2; exit 1
+    fi
+    grep -Fq "__tl_pkg_id_core" "$dir/err" || { cat "$dir/err" >&2; exit 1; }
+    grep -Fq "$1/target/dev/libcore.a" "$dir/err" || { cat "$dir/err" >&2; exit 1; }
+    grep -Fq "$2/target/dev/libcore.a" "$dir/err" || { cat "$dir/err" >&2; exit 1; }
+  done
+done
+for pair in "c1 c2" "c2 c1"; do
+  set -- $pair
+  if cc -shared -fPIC "$dir/shared_ab.c" "$dir/$1/target/dev/libcore.a" "$dir/$2/target/dev/libcore.a" -o "$dir/libbad.so" 2>"$dir/soerr"; then
+    echo "unexpected -shared link success ($pair)" >&2; exit 1
+  fi
+  grep -Fq "__tl_pkg_id_core" "$dir/soerr" || { cat "$dir/soerr" >&2; exit 1; }
+done
+cc "$dir/main_a.c" "$dir/c1/target/dev/libcore.a" -o "$dir/one"
+rc=0; "$dir/one" || rc=$?; [ "$rc" = 11 ]
+for flags in "" "-no-pie" "-Wl,--gc-sections"; do
+  cc $flags "$dir/main_a.c" "$dir/c1/target/dev/libcore.a" "$dir/c1/target/dev/libcore.a" -o "$dir/twice"
+  rc=0; "$dir/twice" || rc=$?; [ "$rc" = 11 ]
+done
+cc -shared -fPIC -Wl,--exclude-libs,ALL "$dir/shared_a.c" "$dir/c1/target/dev/libcore.a" -o "$dir/libone.so"
+cc "$dir/call_so.c" "$dir/libone.so" -Wl,-rpath,"$dir" -o "$dir/call_so"
+rc=0; "$dir/call_so" || rc=$?; [ "$rc" = 11 ]
+
+# GNU ar-repacked single archive links cleanly; ar-merged conflicting archives fail.
+mkdir -p "$dir/repack"
+(cd "$dir/repack" && ar x "$dir/c1/target/dev/libcore.a" && ar rcs "$dir/repacked.a" *.o)
+cc "$dir/main_a.c" "$dir/repacked.a" -o "$dir/repacked_ok"
+rc=0; "$dir/repacked_ok" || rc=$?; [ "$rc" = 11 ]
+printf "CREATE %s/merged.a\nADDLIB %s/c1/target/dev/libcore.a\nADDLIB %s/c2/target/dev/libcore.a\nSAVE\nEND\n" "$dir" "$dir" "$dir" | ar -M
+if cc "$dir/main_ab.c" "$dir/merged.a" -o "$dir/merged_bad" 2>"$dir/merr"; then
+  echo "unexpected ar-merged link success" >&2; exit 1
+fi
+grep -Fq "__tl_pkg_id_core" "$dir/merr" || { cat "$dir/merr" >&2; exit 1; }
+
+mkdir -p "$dir/libs"
+cp "$dir/c1/target/dev/libcore.a" "$dir/libs/libcore1.a"
+cp "$dir/c2/target/dev/libcore.a" "$dir/libs/libcore2.a"
+for pair in "core1 core2" "core2 core1"; do
+  set -- $pair
+  if "$comp" build "$dir/pe_app.tl" --target linux-x86_64 --link-search "$dir/libs" --link-lib "$1" --link-lib "$2" -o "$dir/elfbad" 2>"$dir/elferr"; then
+    echo "unexpected internal ELF success ($pair)" >&2; exit 1
+  fi
+  grep -Fq "__tl_pkg_id_core" "$dir/elferr" || { cat "$dir/elferr" >&2; exit 1; }
+  grep -Fq "lib$1.a" "$dir/elferr" || { cat "$dir/elferr" >&2; exit 1; }
+  grep -Fq "lib$2.a" "$dir/elferr" || { cat "$dir/elferr" >&2; exit 1; }
+done
+cp "$dir/c1/target/dev/core.lib" "$dir/libs/core1.lib"
+cp "$dir/c2/target/dev/core.lib" "$dir/libs/core2.lib"
+"$comp" assemble "$dir/win_ab.s" -o "$dir/win_ab.obj" --target windows-x86_64
+"$comp" assemble "$dir/win_a.s" -o "$dir/win_a.obj" --target windows-x86_64
+if command -v lld-link >/dev/null 2>&1; then
+  for optflag in "" "/opt:ref"; do
+    for pair in "core1 core2" "core2 core1"; do
+      set -- $pair
+      if lld-link /nologo /nodefaultlib $optflag /entry:entry /subsystem:console "/out:$dir/wbad.exe" "$dir/win_ab.obj" "$dir/libs/$1.lib" "$dir/libs/$2.lib" 2>"$dir/werr"; then
+        echo "unexpected lld-link success ($optflag $pair)" >&2; exit 1
+      fi
+      grep -Fq "__tl_pkg_id_core" "$dir/werr" || { cat "$dir/werr" >&2; exit 1; }
+      grep -Fq "$1.lib" "$dir/werr" || { cat "$dir/werr" >&2; exit 1; }
+      grep -Fq "$2.lib" "$dir/werr" || { cat "$dir/werr" >&2; exit 1; }
+    done
+  done
+  lld-link /nologo /nodefaultlib /entry:entry /subsystem:console "/out:$dir/wone.exe" "$dir/win_a.obj" "$dir/libs/core1.lib"
+  lld-link /nologo /nodefaultlib /entry:entry /subsystem:console "/out:$dir/wtwice.exe" "$dir/win_a.obj" "$dir/libs/core1.lib" "$dir/libs/core1.lib"
+fi
+for pair in "core1 core2" "core2 core1"; do
+  set -- $pair
+  if "$comp" build "$dir/pe_app.tl" --target windows-x86_64 --no-prebuilt-stdlib --link-search "$dir/libs" --link-lib "$1" --link-lib "$2" -o "$dir/pebad.exe" 2>"$dir/peerr"; then
+    echo "unexpected internal PE success ($pair)" >&2; exit 1
+  fi
+  grep -Fq "__tl_pkg_id_core" "$dir/peerr" || { cat "$dir/peerr" >&2; exit 1; }
+  grep -Fq "$1.lib" "$dir/peerr" || { cat "$dir/peerr" >&2; exit 1; }
+  grep -Fq "$2.lib" "$dir/peerr" || { cat "$dir/peerr" >&2; exit 1; }
+done
+end-file
+step build-c1-linux
+run build --manifest-path "{{dir}}/c1/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}}
+stdout contains Built
+step build-c2-linux
+run build --manifest-path "{{dir}}/c2/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}}
+stdout contains Built
+step build-c1-windows
+run build --manifest-path "{{dir}}/c1/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step build-c2-windows
+run build --manifest-path "{{dir}}/c2/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step verify
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+
+# #12553 source-stdlib clash + #12598 same-stdlib b->a control.
+case c460-source-stdlib-identity
+hosts linux
+file s1/stdlib/variant.tl
+(define (val) : i64 11)
+end-file
+file s2/stdlib/variant.tl
+(define (val) : i64 22)
+end-file
+file a/typelisp.pkg
+(package (name "a") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file a/src/lib.tl
+(import stdlib.variant)
+(define (f) (:export-symbol "lib_a") : i64 (variant.val))
+end-file
+file b/typelisp.pkg
+(package (name "b") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file b/src/lib.tl
+(import stdlib.variant)
+(define (f) (:export-symbol "lib_b") : i64 (variant.val))
+end-file
+file same_a/typelisp.pkg
+(package (name "sa") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file same_a/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "f_a") : bool (string.eq "x" "y"))
+end-file
+file same_b/typelisp.pkg
+(package (name "sb") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file same_b/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "f_b") : bool
+  (and (string.eq "x" "x") (string.is-string-prefix-at "xy" "y" 1)))
+end-file
+file main_ab.c
+extern long long lib_a(void), lib_b(void);
+int main(void) { return (int)(lib_a() + lib_b()); }
+end-file
+file main_same.c
+#include <stdbool.h>
+bool f_a(void), f_b(void);
+int main(void) { return !f_a() && f_b() ? 42 : 1; }
+end-file
+file win_ab.s
+.text
+.globl entry
+entry:
+    subq $40, %rsp
+    call lib_a
+    movq %rax, %rbx
+    call lib_b
+    addq %rbx, %rax
+    addq $40, %rsp
+    ret
+end-file
+file pe_app.tl
+(extern (lib_a) : i64)
+(extern (lib_b) : i64)
+(define (main) : i64 (+ (lib_a) (lib_b)))
+end-file
+file check.sh
+set -eu
+dir=$1 comp=$2
+for flags in "" "-no-pie" "-Wl,--gc-sections"; do
+  for pair in "a/target/dev/liba.a b/target/dev/libb.a" "b/target/dev/libb.a a/target/dev/liba.a"; do
+    set -- $pair
+    if cc $flags "$dir/main_ab.c" "$dir/$1" "$dir/$2" -o "$dir/sbad" 2>"$dir/serr"; then
+      echo "unexpected diff-stdlib link success ($flags $pair)" >&2; exit 1
+    fi
+    grep -Fq "__tl_stdlib_id_" "$dir/serr" || { cat "$dir/serr" >&2; exit 1; }
+    grep -Fq "$1" "$dir/serr" || { cat "$dir/serr" >&2; exit 1; }
+    grep -Fq "$2" "$dir/serr" || { cat "$dir/serr" >&2; exit 1; }
+  done
+done
+syslib="$(dirname "$comp")/lib/x86_64-unknown-linux-gnu/libstdlib.a"
+for flags in "" "-Wl,--gc-sections"; do
+  cc -no-pie $flags "$dir/main_same.c" "$dir/same_b/target/dev/libsb.a" "$dir/same_a/target/dev/libsa.a" "$syslib" -o "$dir/same"
+  rc=0; "$dir/same" || rc=$?; [ "$rc" = 42 ]
+done
+
+mkdir -p "$dir/libs"
+cp "$dir/a/target/dev/a.lib" "$dir/libs/a.lib"
+cp "$dir/b/target/dev/b.lib" "$dir/libs/b.lib"
+"$comp" assemble "$dir/win_ab.s" -o "$dir/win_ab.obj" --target windows-x86_64
+if command -v lld-link >/dev/null 2>&1; then
+  for pair in "a b" "b a"; do
+    set -- $pair
+    if lld-link /nologo /nodefaultlib /entry:entry /subsystem:console "/out:$dir/wsbad.exe" "$dir/win_ab.obj" "$dir/libs/$1.lib" "$dir/libs/$2.lib" 2>"$dir/wserr"; then
+      echo "unexpected win diff-stdlib lld-link success ($pair)" >&2; exit 1
+    fi
+    grep -Fq "__tl_stdlib_id_" "$dir/wserr" || { cat "$dir/wserr" >&2; exit 1; }
+    grep -Fq "$1.lib" "$dir/wserr" || { cat "$dir/wserr" >&2; exit 1; }
+    grep -Fq "$2.lib" "$dir/wserr" || { cat "$dir/wserr" >&2; exit 1; }
+  done
+fi
+for pair in "a b" "b a"; do
+  set -- $pair
+  if "$comp" build "$dir/pe_app.tl" --target windows-x86_64 --no-prebuilt-stdlib --link-search "$dir/libs" --link-lib "$1" --link-lib "$2" -o "$dir/pesbad.exe" 2>"$dir/peserr"; then
+    echo "unexpected win diff-stdlib internal PE success ($pair)" >&2; exit 1
+  fi
+  grep -Fq "__tl_stdlib_id_" "$dir/peserr" || { cat "$dir/peserr" >&2; exit 1; }
+  grep -Fq "$1.lib" "$dir/peserr" || { cat "$dir/peserr" >&2; exit 1; }
+  grep -Fq "$2.lib" "$dir/peserr" || { cat "$dir/peserr" >&2; exit 1; }
+done
+end-file
+step build-a-linux
+run build --manifest-path "{{dir}}/a/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --stdlib-root "{{dir}}/s1/stdlib" --opt-level {{opt}}
+stdout contains Built
+step build-b-linux
+run build --manifest-path "{{dir}}/b/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --stdlib-root "{{dir}}/s2/stdlib" --opt-level {{opt}}
+stdout contains Built
+step build-a-windows
+run build --manifest-path "{{dir}}/a/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib --stdlib-root "{{dir}}/s1/stdlib" --opt-level {{opt}}
+stdout contains Built
+step build-b-windows
+run build --manifest-path "{{dir}}/b/typelisp.pkg" --target windows-x86_64 --no-prebuilt-stdlib --stdlib-root "{{dir}}/s2/stdlib" --opt-level {{opt}}
+stdout contains Built
+step build-same-a
+run build --manifest-path "{{dir}}/same_a/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step build-same-b
+run build --manifest-path "{{dir}}/same_b/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step verify
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}"
+
+# Injective package-name escaping: "my-pkg" and "my_pkg" are distinct packages.
+case c460-injective-escape
+hosts linux
+file dash/typelisp.pkg
+(package (name "my-pkg") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file dash/src/lib.tl
+(define (f) (:export-symbol "from_dash") : i64 20)
+end-file
+file under/typelisp.pkg
+(package (name "my_pkg") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file under/src/lib.tl
+(define (f) (:export-symbol "from_under") : i64 22)
+end-file
+file main.c
+extern long long from_dash(void), from_under(void);
+int main(void) { return (int)(from_dash() + from_under()); }
+end-file
+step build-dash
+run build --manifest-path "{{dir}}/dash/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}}
+stdout contains Built
+step build-under
+run build --manifest-path "{{dir}}/under/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}}
+stdout contains Built
+step link
+exec cc "{{dir}}/main.c" "{{dir}}/dash/target/dev/libmy-pkg.a" "{{dir}}/under/target/dev/libmy_pkg.a" -o "{{dir}}/prog"
+step run
+exec "{{dir}}/prog"
+exit 42
+step merge-distinct
+exec sh -eu -c 'printf "CREATE %s/merged_ok.a\nADDLIB %s/dash/target/dev/libmy-pkg.a\nADDLIB %s/under/target/dev/libmy_pkg.a\nSAVE\nEND\n" "$1" "$1" "$1" | ar -M && cc "$1/main.c" "$1/merged_ok.a" -o "$1/prog_merged"' _ "{{dir}}"
+step run-merged
+exec "{{dir}}/prog_merged"
+exit 42
+
+# Same package built from two different directories (identical asm => identical
+# identity hash => links cleanly), library without stdlib + library with stdlib
+# in both orders, and incremental rebuilds (fresh cache hit + updated hash).
+case c460-edge-controls
+hosts linux
+file d1/core/typelisp.pkg
+(package (name "core") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file d1/core/src/util.tl
+(define (f) : i64 11)
+end-file
+file d1/core/src/lib.tl
+(import util)
+(define (a) (:export-symbol "lib_a") : i64 (util.f))
+end-file
+file d2/core/typelisp.pkg
+(package (name "core") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file d2/core/src/util.tl
+(define (f) : i64 11)
+end-file
+file d2/core/src/lib.tl
+(import util)
+(define (a) (:export-symbol "lib_a") : i64 (util.f))
+end-file
+file nostd/typelisp.pkg
+(package (name "nostd") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file nostd/src/lib.tl
+(define (f) (:export-symbol "no_std_fn") : i64 20)
+end-file
+file withstd/typelisp.pkg
+(package (name "withstd") (version "1") (kind staticlib) (entry "src/lib.tl"))
+end-file
+file withstd/src/lib.tl
+(import stdlib.string)
+(define (f) (:export-symbol "with_std_fn") : i64 (if (string.eq "ab" "ab") 22 0))
+end-file
+file main_a.c
+extern long long lib_a(void);
+int main(void) { return (int)lib_a(); }
+end-file
+file main_ab.c
+extern long long lib_a(void), lib_b(void);
+int main(void) { return (int)(lib_a() + lib_b()); }
+end-file
+file main_std.c
+extern long long no_std_fn(void), with_std_fn(void);
+int main(void) { return (int)(no_std_fn() + with_std_fn()); }
+end-file
+file check.sh
+set -eu
+dir=$1 comp=$2 opt=$3
+syslib="$(dirname "$comp")/lib/x86_64-unknown-linux-gnu/libstdlib.a"
+
+# 1. Same package built from two directories produces identical identity hash.
+h1=$(nm "$dir/d1/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { print $NF; exit }')
+h2=$(nm "$dir/d2/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { print $NF; exit }')
+[ -n "$h1" ] && [ "$h1" = "$h2" ] || { echo "expected equal hashes: $h1 vs $h2" >&2; exit 1; }
+cc "$dir/main_a.c" "$dir/d1/core/target/dev/libcore.a" "$dir/d2/core/target/dev/libcore.a" -o "$dir/diff_dirs"
+rc=0; "$dir/diff_dirs" || rc=$?; [ "$rc" = 11 ]
+
+# 2. Library without stdlib linked with library using stdlib in both orders.
+for pair in "nostd/target/dev/libnostd.a withstd/target/dev/libwithstd.a" "withstd/target/dev/libwithstd.a nostd/target/dev/libnostd.a"; do
+  set -- $pair
+  cc -no-pie "$dir/main_std.c" "$dir/$1" "$dir/$2" "$syslib" -o "$dir/std_mix"
+  rc=0; "$dir/std_mix" || rc=$?; [ "$rc" = 42 ]
+done
+
+# 3. Incremental rebuild: unchanged hits cache; editing util.tl updates hash.
+cp "$dir/d1/core/target/dev/libcore.a" "$dir/core_v1.a"
+fresh_out=$("$comp" build --manifest-path "$dir/d1/core/typelisp.pkg" --target linux-x86_64 --opt-level "$opt")
+printf '%s\n' "$fresh_out" | grep -Fq "Fresh" || { echo "expected Fresh: $fresh_out" >&2; exit 1; }
+printf '(define (f) : i64 33)\n' > "$dir/d1/core/src/util.tl"
+util_out=$("$comp" build --manifest-path "$dir/d1/core/typelisp.pkg" --target linux-x86_64 --opt-level "$opt")
+printf '%s\n' "$util_out" | grep -Fq "Built" || { echo "expected Built after util.tl edit: $util_out" >&2; exit 1; }
+h_util=$(nm "$dir/d1/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { print $NF; exit }')
+[ -n "$h_util" ] && [ "$h_util" != "$h1" ] || { echo "expected updated hash after util.tl edit: $h1 vs $h_util" >&2; exit 1; }
+printf '(import util)\n(define (b) (:export-symbol "lib_b") : i64 (util.f))\n' > "$dir/d1/core/src/lib.tl"
+rebuilt_out=$("$comp" build --manifest-path "$dir/d1/core/typelisp.pkg" --target linux-x86_64 --opt-level "$opt")
+printf '%s\n' "$rebuilt_out" | grep -Fq "Built" || { echo "expected Built: $rebuilt_out" >&2; exit 1; }
+h3=$(nm "$dir/d1/core/target/dev/libcore.a" | awk '/__tl_pkg_build_core_/ { print $NF; exit }')
+[ -n "$h3" ] && [ "$h3" != "$h1" ] && [ "$h3" != "$h_util" ] || { echo "expected updated hash: $h1 vs $h_util vs $h3" >&2; exit 1; }
+if cc "$dir/main_ab.c" "$dir/core_v1.a" "$dir/d1/core/target/dev/libcore.a" -o "$dir/stale_mix" 2>"$dir/serr"; then
+  echo "unexpected stale+rebuilt link success" >&2; exit 1
+fi
+grep -Fq "__tl_pkg_id_core" "$dir/serr" || { cat "$dir/serr" >&2; exit 1; }
+end-file
+step build-d1
+run build --manifest-path "{{dir}}/d1/core/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}}
+stdout contains Built
+step build-d2
+run build --manifest-path "{{dir}}/d2/core/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}}
+stdout contains Built
+step build-nostd
+run build --manifest-path "{{dir}}/nostd/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step build-withstd
+run build --manifest-path "{{dir}}/withstd/typelisp.pkg" --target linux-x86_64 --no-prebuilt-stdlib --opt-level {{opt}}
+stdout contains Built
+step verify
+exec sh "{{dir}}/check.sh" "{{dir}}" "{{compiler}}" "{{opt}}"

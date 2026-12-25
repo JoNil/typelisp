@@ -2445,10 +2445,11 @@
               (source-tool-target-name target)
               reason))))]))
 
-(define (source-tool-assemble-archive-member
+(define (source-tool-assemble-archive-member-with-suffix
   [target : be_state.CompilerBackendTarget]
   [name : String]
-  [asm-path : (& str)])
+  [asm-path : (& str)]
+  [asm-suffix : (& str)])
   (:cold) : archive_object.ResultMember
   (with-scratch
     (match (io.try-read-file asm-path)
@@ -2466,7 +2467,17 @@
           target
           name
           asm-path
-          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))])))
+          (&
+            (str_cat.str-cat
+              (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))
+              asm-suffix)))])))
+
+(define (source-tool-assemble-archive-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm-path : (& str)])
+  (:cold) : archive_object.ResultMember
+  (source-tool-assemble-archive-member-with-suffix target name asm-path ""))
 
 ;; The members an archive's manifest lists, in its order.
 (define (source-tool-lower-archive!
@@ -2555,24 +2566,44 @@
       obj-path
       archive-path)))
 
-(define (source-tool-assemble-module-member
-  [target : be_state.CompilerBackendTarget]
-  [name : String]
-  [path : (& str)]
-  [bytes-left : i64]
-  [symbols-left : i64]
-  [names-left : i64])
-  (:cold) : archive_object.ResultMember
+;; 64-bit SHA-256 hex prefix length for staticlib identity guard symbols.
+(define source-tool-identity-digest-chars : i64
+  16)
+
+;; Encode one identity guard entry as "<name>:<16-hex-digest>".
+(define (source-tool-identity-entry [name : (& str)] [sha256-hex : (& str)]) : String
+  (str_cat.str-cat
+    name
+    ":"
+    (string.substring sha256-hex 0 source-tool-identity-digest-chars)))
+
+;; Injective escaping so distinct names ("my-pkg" vs "my_pkg") never collide.
+(define (source-tool-identity-escape [name : (& str)]) : String
   (let
-    [member (try (source-tool-assemble-archive-member target name path))]
-    (when
-      (or
-        (> (string.string-length (& member.object.bytes)) bytes-left)
-        (> member.object.exports.symbols.len symbols-left)
-        (> member.object.exports.name-bytes names-left))
-      (return
-        (Err "Error: combined archive objects exceed archive resource limits")))
-    (Ok member)))
+    [escaped ""]
+    (for [idx (iterator.range 0 (string.string-length name))]
+      (let
+        [ch (string.string-ref name idx)]
+        [safe?
+          (and (be_state.compiler-backend-symbol-safe-char? ch) (!= ch '_'))]
+        (set!
+          escaped
+          (str_cat.str-cat
+            escaped
+            (cond
+              [safe? (string.substring name idx 1)]
+              [else
+                (str_cat.str-cat
+                  "_"
+                  (be_state.compiler-backend-hex-byte
+                    (bit-and (cast ch : i64) 255)))])))))
+    escaped))
+
+;; Define one hidden (on ELF) global byte symbol for an identity guard.
+(define (source-tool-identity-sym-def [windows? : bool] [sym : (& str)]) : String
+  (let
+    [vis (cond [windows? ""] [else (str_cat.str-cat ".hidden " sym "\n")])]
+    (str_cat.str-cat vis ".globl " sym "\n" sym ":\n.byte 0\n")))
 
 (defenum ResultSourceToolArchiveMembers
   (:must-use)
@@ -2590,23 +2621,79 @@
   [asm-dir : (& dir str)]
   [asm-files : (& files (__tl_dyn-array String))]
   [empty-name : String]
-  [archive-path : (& path str)])
+  [archive-path : (& path str)]
+  [identity-entries : (& cli_svec.Vec)])
   (:cold) : ResultSourceToolArchiveMembers
   (let
     [count (array-length asm-files)]
+    [id-count (cond [(= count 0) 0] [else (cli_svec.len identity-entries)])]
+    [member-count (cond [(= count 0) 1] [else (+ count id-count)])]
     (when
-      (> count native_lower.max-members)
+      (> member-count native_lower.max-members)
       (return (Err "Error: cannot archive: more than 8192 archive members")))
     (let
-      [members
-        (__tl_make-array
-          archive_object.Member
-          (if (= count 0)
-            1
-            count))]
+      [members (__tl_make-array archive_object.Member member-count)]
       [bytes-left archive.max-archive-bytes]
       [symbols-left archive_object.max-symbols]
       [names-left archive_object.max-name-bytes]
+      [windows? (be_facts.compiler-backend-target-windows? target)]
+      [digest-len source-tool-identity-digest-chars]
+      [guard-sec
+        (cond
+          [windows? ".section .rdata,\"dr\"\n"]
+          [else ".section .rodata.tl_pkg_id,\"a\",@progbits\n"])]
+      [guard-tail
+        (cond
+          [windows? ""]
+          [else "\n.section .note.GNU-stack,\"\",@progbits\n"])]
+      [ref-head
+        (cond
+          [windows? "\n.section .drectve,\"yn\"\n.ascii \" /INCLUDE:"]
+          [else
+            "\n.section .rodata.tl_pkg_ref,\"a\",@progbits\n.balign 4\n.long "])]
+      [ref-tail (cond [windows? " \"\n"] [else "-.\n"])]
+      [pkg-ref-suffix ""]
+      [stdlib-refs ""]
+      ;; Entries are "<name>:<16-hex-digest>", stdlib modules then package last.
+      (for [id-index (iterator.range 0 id-count)]
+        (let
+          [is-pkg? (= id-index (- id-count 1))]
+          [entry-spec (cli_svec.get identity-entries id-index "")]
+          [name-end (- (string.string-length (& entry-spec)) (+ digest-len 1))]
+          [escaped
+            (source-tool-identity-escape
+              (& (string.substring (& entry-spec) 0 name-end)))]
+          [digest (string.substring (& entry-spec) (+ name-end 1) digest-len)]
+          [prefix (cond [is-pkg? "__tl_pkg_"] [else "__tl_stdlib_"])]
+          [id-sym (str_cat.str-cat prefix "id_" (& escaped))]
+          [build-sym
+            (str_cat.str-cat prefix "build_" (& escaped) "_" (& digest))]
+          [asm-name
+            (cond
+              [is-pkg? "zzz_package_id.s"]
+              [else (str_cat.str-cat "zzz_stdlib_id_" (& escaped) ".s")])]
+          [id-def (source-tool-identity-sym-def windows? (& id-sym))]
+          [build-def (source-tool-identity-sym-def windows? (& build-sym))]
+          [extra-refs (cond [is-pkg? (string.copy (& stdlib-refs))] [else ""])]
+          [guard-asm
+            (str_cat.str-cat
+              (& guard-sec)
+              id-def
+              build-def
+              extra-refs
+              (& guard-tail))]
+          [ref-asm (str_cat.str-cat (& ref-head) (& build-sym) (& ref-tail))]
+          (set!
+            (array-ref members (+ count id-index))
+            (try
+              (source-tool-assemble-archive-member-text
+                target
+                (source-tool-archive-member-name (& asm-name) target)
+                (& asm-name)
+                (& guard-asm))))
+          (cond
+            [is-pkg? (set! pkg-ref-suffix ref-asm)]
+            [else (set! stdlib-refs (str_cat.str-cat stdlib-refs ref-asm))])))
       (if (= count 0)
         (set!
           (array-ref members 0)
@@ -2620,26 +2707,28 @@
           (let
             [asm-name : (& files str) (& (array-ref asm-files i))]
             [path (fs.path-join asm-dir asm-name)]
-            [member
+            (set!
+              (array-ref members i)
               (try
-                (with-scratch
-                  (source-tool-assemble-module-member
-                    target
-                    (source-tool-archive-member-name asm-name target)
-                    (& path)
-                    bytes-left
-                    symbols-left
-                    names-left)))]
+                (source-tool-assemble-archive-member-with-suffix
+                  target
+                  (source-tool-archive-member-name asm-name target)
+                  (& path)
+                  (& pkg-ref-suffix)))))))
+      (let
+        [names : cli_svec.Vec (cli_svec.with-capacity member-count)]
+        (for [i (iterator.range 0 member-count)]
+          (let
+            [member (& (array-ref members i))]
             (-= bytes-left (string.string-length (& member.object.bytes)))
             (-= symbols-left member.object.exports.symbols.len)
             (-= names-left member.object.exports.name-bytes)
-            (set! (array-ref members i) member))))
-      (let
-        [names : cli_svec.Vec (cli_svec.with-capacity (array-length members))]
-        (for [i (iterator.range 0 (array-length members))]
-          (cli_svec.push-ref!
-            (&mut names)
-            (string.copy (& (array-ref members i).name))))
+            (cli_svec.push-ref! (&mut names) (string.copy (& member.name)))))
+        (when
+          (or (< bytes-left 0) (< symbols-left 0) (< names-left 0))
+          (return
+            (Err
+              "Error: combined archive objects exceed archive resource limits")))
         (try (source-tool-write-owned-archive target members archive-path))
         (Ok names)))))
 
@@ -2648,7 +2737,8 @@
   [asm-dir : (& dir str)]
   [asm-files : (& files (__tl_dyn-array String))]
   [empty-name : String]
-  [archive-path : (& path str)])
+  [archive-path : (& path str)]
+  [identity-entries : (& cli_svec.Vec)])
   (:cold) : ResultSourceToolArchiveMembers
   (with-scratch
     (source-tool-assemble-module-archive-staged
@@ -2656,7 +2746,8 @@
       asm-dir
       asm-files
       empty-name
-      archive-path)))
+      archive-path
+      identity-entries)))
 
 ;; --- One link route ----------------------------------------------------------
 ;;

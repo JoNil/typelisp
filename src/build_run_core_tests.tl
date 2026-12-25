@@ -539,7 +539,8 @@
     asm-dir
     asm-files
     (string.copy empty-name)
-    archive-path)
+    archive-path
+    (& (cli_svec.new)))
     [(Ok names) names]
     [(Err message) (io.panic message)]))
 
@@ -556,7 +557,8 @@
       "missing"
       (& files)
       "empty.s"
-      "missing.a")
+      "missing.a"
+      (& (cli_svec.new)))
       [(Ok _) (test.assert-true false "one member too many")]
       [(Err why)
         (test.assert-true
