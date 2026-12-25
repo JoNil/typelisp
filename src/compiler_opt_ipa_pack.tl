@@ -450,7 +450,8 @@
   [slot : i64]
   [arg : (& ir.CompilerIrValue)]
   [lane : i64]
-  [ty : ast.AstType]) : unit
+  [ty : ast.AstType]
+  [store-ty : ast.AstType]) : unit
   (when
     (>= slot 0)
     (let
@@ -458,7 +459,13 @@
       (ir.compiler-ir-instr-builder-push!
         out
         (ir.CompilerIrInstr.Word w (deref arg) lane (deref (& ty))))
-      (ipa-emit-store-slot! out nv ctx-addr slot (ir.CompilerIrValue.Var w) ty))))
+      (ipa-emit-store-slot!
+        out
+        nv
+        ctx-addr
+        slot
+        (ir.CompilerIrValue.Var w)
+        store-ty))))
 
 ;; ---------------------------------------------------------------------------
 ;; Phase 1: SCCs over eligible functions (0..ecount-1). The direct-call graph
@@ -577,8 +584,7 @@
   (param-word-only (__tl_dyn-array bool))
   ;; What the callee's reads say of word 0: `ipa-elem-size-join`.
   (param-elem-size (__tl_dyn-array i64))
-  ;; `(Ptr u8)`, for word 0 of the others. Not `U64`: a caller can put a pointer
-  ;; there that an `ElemPtr` read gave, and no `u64` load may take that.
+  ;; `(Ptr u8)`, for the store of the others (`ipa-slot-store-type`).
   (raw-ty ast.AstType)
   (packed-count i64))
 
@@ -610,7 +616,7 @@
     [else ipa-elem-size-raw]))
 
 ;; The type of word `lane` of packed parameter `p`: for the `word` that takes it from
-;; the argument, for its store in the context and for every load from there.
+;; the argument and for every load from the context. `ipa-slot-store-type` follows it.
 (define (ipa-slot-type
   [plan : (& IpaPackPlan)]
   [f : i64]
@@ -618,7 +624,21 @@
   [lane : i64]) : ast.AstType
   (let
     [size : i64 (array-ref plan.param-elem-size (+ (ipa-plan-base plan f) p))]
-    (cond [(!= lane 0) (I64)] [(>= size 0) (ElemPtr size)] [else plan.raw-ty])))
+    (cond [(!= lane 0) (I64)] [(>= size 0) (ElemPtr size)] [else (U64)])))
+
+;; The type the caller stores the word as. A raw word can still be a pointer that an
+;; `ElemPtr` read gave, so its store differs: a `u64` store could be handed to a `u64`
+;; load. Both types come from one recorded size, so they agree on what is marked.
+(define (ipa-slot-store-type
+  [plan : (& IpaPackPlan)]
+  [f : i64]
+  [p : i64]
+  [lane : i64]) : ast.AstType
+  (if (and
+    (= lane 0)
+    (< (array-ref plan.param-elem-size (+ (ipa-plan-base plan f) p)) 0))
+    plan.raw-ty
+    (ipa-slot-type plan f p lane)))
 
 (defstruct IpaParamUses
   (use-any (__tl_dyn-array bool))
@@ -2828,7 +2848,8 @@
                       s0
                       (& arg)
                       0
-                      (ipa-slot-type plan callee p 0))
+                      (ipa-slot-type plan callee p 0)
+                      (ipa-slot-store-type plan callee p 0))
                     (ipa-emit-fat-word-store!
                       out
                       nv
@@ -2836,7 +2857,8 @@
                       s1
                       (& arg)
                       1
-                      (ipa-slot-type plan callee p 1))]
+                      (ipa-slot-type plan callee p 1)
+                      (ipa-slot-store-type plan callee p 1))]
                   [else unit]))]))))))
 
 (define (ipa-build-scc-wrapper
