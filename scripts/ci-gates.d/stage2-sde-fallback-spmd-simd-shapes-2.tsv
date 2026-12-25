@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-sde-fallback-spmd-simd-shapes-2	66	all	stage2 forced-SDE AVX-512 SPMD shapes shard 2/2	bootstrap-compiler,stage2-spmd-simd-shapes-2	stage2	1024	-	gate_sde_fallback_spmd_simd_shapes_2	linux-2	windows-2	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.

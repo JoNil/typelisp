@@ -1,6 +1,6 @@
 path	required	advisory	reason
-tests/integration/c449_entry_params.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	The SPMD cases also run this program at -Os.
-tests/integration/c449_live_floats.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	The SPMD cases also run this program at -Os.
-tests/integration/c449_live_values.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	The SPMD cases also run this program at -Os.
-tests/integration/c449_memory_compares.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	The SPMD cases also run this program at -Os.
-tests/integration/c449_memory_params.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	The SPMD cases also run this program at -Os.
+tests/integration/c449_entry_params.tl	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	The SPMD cases also run this program at -Os.
+tests/integration/c449_live_floats.tl	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	The SPMD cases also run this program at -Os.
+tests/integration/c449_live_values.tl	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	The SPMD cases also run this program at -Os.
+tests/integration/c449_memory_compares.tl	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	The SPMD cases also run this program at -Os.
+tests/integration/c449_memory_params.tl	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	The SPMD cases also run this program at -Os.
