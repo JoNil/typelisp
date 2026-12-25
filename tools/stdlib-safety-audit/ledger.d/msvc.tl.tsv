@@ -44,6 +44,7 @@ blocked-call-closure	function:stdlib.msvc/test-make-toolset-version	unknown
 blocked-call-closure	function:stdlib.msvc/test-mkdir	unknown
 blocked-call-closure	function:stdlib.msvc/test-mkdir-sdk-version-roots	unknown
 blocked-call-closure	function:stdlib.msvc/test-mkdir-toolset-bin	unknown
+blocked-call-closure	function:stdlib.msvc/test-remove-tree	unknown
 blocked-call-closure	function:stdlib.msvc/test-sdk-scan-main	unknown
 blocked-call-closure	function:stdlib.msvc/test-toolset-find-main	unknown
 blocked-call-closure	function:stdlib.msvc/test-toolset-fixture-main	unknown
@@ -214,11 +215,24 @@ call	function:stdlib.msvc/test-mkdir-sdk-version-roots	function:stdlib.string/co
 call	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.msvc/path-join
 call	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.msvc/test-mkdir
 call	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.string/copy
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/path-join
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/string-vector-get
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/string-vector-len
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-file-kind-no-follow
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-read-dir
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-remove-dir-if-exists
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-remove-file-if-exists
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.io/error-not-found?
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-assert-ok-unit
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-fail
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-remove-tree
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.string/eq
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.fs/try-create-temp-dir
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/path-join
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-assert-sdk-scan
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-expect-ok-string
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.fs/try-create-temp-dir
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/find-toolset-in-parent
@@ -229,6 +243,7 @@ call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-expec
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-fail
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.string/eq
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.fs/try-create-temp-dir
@@ -236,6 +251,7 @@ call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/path-jo
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-expect-ok-string
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.fs/string-vector-contains?
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.fs/try-create-temp-dir
@@ -246,6 +262,7 @@ call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-e
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-fail
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.fs/try-create-temp-dir
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.fs/try-read-dir-vec
@@ -256,6 +273,7 @@ call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/te
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-fail
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/toolset-scan-entries
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.string/eq
@@ -358,21 +376,22 @@ decl	function:stdlib.msvc/supported-target?	function	stdlib/msvc.tl	133	1	ordina
 decl	function:stdlib.msvc/test-assert	function	stdlib/msvc.tl	776	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-assert-i64-eq	function	stdlib/msvc.tl	782	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-assert-ok-unit	function	stdlib/msvc.tl	796	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	878	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	915	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-assert-string-eq	function	stdlib/msvc.tl	786	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	889	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	926	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-expect-ok-string	function	stdlib/msvc.tl	790	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-fail	function	stdlib/msvc.tl	771	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	859	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	822	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	896	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	859	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-mkdir	function	stdlib/msvc.tl	802	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	837	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	811	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	976	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	907	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	895	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	928	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	945	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	874	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	848	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-remove-tree	function	stdlib/msvc.tl	811	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	1016	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	944	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	932	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	966	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	984	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-write	function	stdlib/msvc.tl	806	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-executable	function	stdlib/msvc.tl	79	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-include	function	stdlib/msvc.tl	91	1	ordinary	-	-	-
@@ -433,6 +452,11 @@ operation	function:stdlib.msvc/test-make-toolset-version	surface:begin
 operation	function:stdlib.msvc/test-make-toolset-version	surface:if
 operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:begin
 operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:begin
+operation	function:stdlib.msvc/test-remove-tree	surface:+
+operation	function:stdlib.msvc/test-remove-tree	surface:<
+operation	function:stdlib.msvc/test-remove-tree	surface:begin
+operation	function:stdlib.msvc/test-remove-tree	surface:if
+operation	function:stdlib.msvc/test-remove-tree	surface:while
 operation	function:stdlib.msvc/test-sdk-scan-main	surface:begin
 operation	function:stdlib.msvc/test-toolset-find-main	surface:begin
 operation	function:stdlib.msvc/test-toolset-find-main	surface:not
@@ -2062,6 +2086,43 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:syscall
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:while
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:!=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:+
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:-
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:/
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:<
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:<=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:>
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:>=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_array-data
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_box-take
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_make-array
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_string_length
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:array-length
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:array-ref
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:begin
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:cast
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:if
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:not
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr->int
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-cast
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-offset
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-read
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-write!
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:return
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:shl
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:shr
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-data
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-from-bytes
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-length
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-ref
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:syscall
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:unsafe
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:while
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:*
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:+
@@ -2124,6 +2185,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:array-leng
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:array-ref
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:if
@@ -2147,6 +2209,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:syscall
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:while
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:*
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:+
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:-
@@ -2158,10 +2221,14 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:>
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:>=
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_string_length
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:array-length
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:array-ref
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:if
@@ -2176,6 +2243,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:ptr-off
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:ptr-read
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:ptr-write!
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:return
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:shl
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:shr
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:string-data
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:string-from-bytes
@@ -2204,6 +2272,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:array-
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:array-ref
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:if
@@ -2246,6 +2315,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:ar
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:array-ref
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:if
@@ -2628,6 +2698,7 @@ scc	function:stdlib.msvc/test-make-toolset-version	function:stdlib.msvc/test-mak
 scc	function:stdlib.msvc/test-mkdir	function:stdlib.msvc/test-mkdir
 scc	function:stdlib.msvc/test-mkdir-sdk-version-roots	function:stdlib.msvc/test-mkdir-sdk-version-roots
 scc	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.msvc/test-mkdir-toolset-bin
+scc	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-remove-tree
 scc	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-sdk-scan-main
 scc	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-toolset-find-main
 scc	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-toolset-fixture-main
@@ -2709,6 +2780,7 @@ unsafe-declaration-path	function:stdlib.msvc/test-make-toolset-version	present
 unsafe-declaration-path	function:stdlib.msvc/test-mkdir	present
 unsafe-declaration-path	function:stdlib.msvc/test-mkdir-sdk-version-roots	present
 unsafe-declaration-path	function:stdlib.msvc/test-mkdir-toolset-bin	present
+unsafe-declaration-path	function:stdlib.msvc/test-remove-tree	present
 unsafe-declaration-path	function:stdlib.msvc/test-sdk-scan-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-toolset-find-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-toolset-fixture-main	present
@@ -2771,6 +2843,7 @@ blocked-call-closure	function:stdlib.msvc/test-make-toolset-version	unknown
 blocked-call-closure	function:stdlib.msvc/test-mkdir	unknown
 blocked-call-closure	function:stdlib.msvc/test-mkdir-sdk-version-roots	unknown
 blocked-call-closure	function:stdlib.msvc/test-mkdir-toolset-bin	unknown
+blocked-call-closure	function:stdlib.msvc/test-remove-tree	unknown
 blocked-call-closure	function:stdlib.msvc/test-sdk-scan-main	unknown
 blocked-call-closure	function:stdlib.msvc/test-toolset-find-main	unknown
 blocked-call-closure	function:stdlib.msvc/test-toolset-fixture-main	unknown
@@ -2941,11 +3014,24 @@ call	function:stdlib.msvc/test-mkdir-sdk-version-roots	function:stdlib.string/co
 call	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.msvc/path-join
 call	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.msvc/test-mkdir
 call	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.string/copy
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/path-join
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/string-vector-get
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/string-vector-len
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-file-kind-no-follow
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-read-dir
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-remove-dir-if-exists
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.fs/try-remove-file-if-exists
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.io/error-not-found?
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-assert-ok-unit
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-fail
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-remove-tree
+call	function:stdlib.msvc/test-remove-tree	function:stdlib.string/eq
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.fs/try-create-temp-dir
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/path-join
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-assert-sdk-scan
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-expect-ok-string
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.fs/try-create-temp-dir
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/find-toolset-in-parent
@@ -2956,6 +3042,7 @@ call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-expec
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-fail
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-find-main	function:stdlib.string/eq
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.fs/try-create-temp-dir
@@ -2963,6 +3050,7 @@ call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/path-jo
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-expect-ok-string
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.fs/string-vector-contains?
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.fs/try-create-temp-dir
@@ -2973,6 +3061,7 @@ call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-e
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-fail
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-read-dir-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.fs/try-create-temp-dir
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.fs/try-read-dir-vec
@@ -2983,6 +3072,7 @@ call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/te
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-fail
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-make-toolset-version
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-mkdir
+call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/test-remove-tree
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.msvc/toolset-scan-entries
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.string/copy
 call	function:stdlib.msvc/test-toolset-scan-entries-main	function:stdlib.string/eq
@@ -3085,21 +3175,22 @@ decl	function:stdlib.msvc/supported-target?	function	stdlib/msvc.tl	133	1	ordina
 decl	function:stdlib.msvc/test-assert	function	stdlib/msvc.tl	776	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-assert-i64-eq	function	stdlib/msvc.tl	782	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-assert-ok-unit	function	stdlib/msvc.tl	796	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	878	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-assert-sdk-scan	function	stdlib/msvc.tl	915	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-assert-string-eq	function	stdlib/msvc.tl	786	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	889	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-candidates-main	function	stdlib/msvc.tl	926	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-expect-ok-string	function	stdlib/msvc.tl	790	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-fail	function	stdlib/msvc.tl	771	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	859	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	822	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-sdk-version	function	stdlib/msvc.tl	896	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-make-toolset-version	function	stdlib/msvc.tl	859	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-mkdir	function	stdlib/msvc.tl	802	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	837	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	811	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	976	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	907	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	895	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	928	1	ordinary	-	-	-
-decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	945	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-sdk-version-roots	function	stdlib/msvc.tl	874	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-mkdir-toolset-bin	function	stdlib/msvc.tl	848	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-remove-tree	function	stdlib/msvc.tl	811	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-sdk-scan-main	function	stdlib/msvc.tl	1016	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-find-main	function	stdlib/msvc.tl	944	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-fixture-main	function	stdlib/msvc.tl	932	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-read-dir-main	function	stdlib/msvc.tl	966	1	ordinary	-	-	-
+decl	function:stdlib.msvc/test-toolset-scan-entries-main	function	stdlib/msvc.tl	984	1	ordinary	-	-	-
 decl	function:stdlib.msvc/test-write	function	stdlib/msvc.tl	806	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-executable	function	stdlib/msvc.tl	79	1	ordinary	-	-	-
 decl	function:stdlib.msvc/tool-include	function	stdlib/msvc.tl	91	1	ordinary	-	-	-
@@ -3160,6 +3251,11 @@ operation	function:stdlib.msvc/test-make-toolset-version	surface:begin
 operation	function:stdlib.msvc/test-make-toolset-version	surface:if
 operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:begin
 operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:begin
+operation	function:stdlib.msvc/test-remove-tree	surface:+
+operation	function:stdlib.msvc/test-remove-tree	surface:<
+operation	function:stdlib.msvc/test-remove-tree	surface:begin
+operation	function:stdlib.msvc/test-remove-tree	surface:if
+operation	function:stdlib.msvc/test-remove-tree	surface:while
 operation	function:stdlib.msvc/test-sdk-scan-main	surface:begin
 operation	function:stdlib.msvc/test-toolset-find-main	surface:begin
 operation	function:stdlib.msvc/test-toolset-find-main	surface:not
@@ -4899,6 +4995,50 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:string-len
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:while
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:!=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:*
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:+
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:-
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:/
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:<
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:<=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:>
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:>=
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_array-data
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_box-take
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_make-array
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:__tl_string_length
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:array
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:array-length
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:array-ref
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:atomic-cas!
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:atomic-load
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:atomic-store!
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:begin
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:bit-and
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:break
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:cast
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:if
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:int->ptr
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:not
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr->int
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-addr-of
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-cast
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-offset
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-read
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:ptr-write!
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:return
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:shl
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:shr
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-data
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-from-bytes
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-length
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:string-ref
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:unsafe
+reaches-operation	function:stdlib.msvc/test-remove-tree	surface:while
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:*
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:+
@@ -4923,6 +5063,7 @@ reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:atomic-store!
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:break
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:if
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:int->ptr
@@ -4967,6 +5108,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:atomic-sto
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:break
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:int->ptr
@@ -4979,6 +5121,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:ptr-offset
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:ptr-read
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:ptr-write!
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:return
+reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:shl
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:shr
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:string-data
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:string-from-bytes
@@ -4998,6 +5141,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:>
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:>=
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_array-set!
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_box-take
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:array
@@ -5009,6 +5153,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:atomic-
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:break
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:int->ptr
@@ -5021,6 +5166,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:ptr-off
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:ptr-read
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:ptr-write!
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:return
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:shl
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:shr
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:string-data
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:string-from-bytes
@@ -5053,6 +5199,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:atomic
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:break
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:int->ptr
@@ -5065,6 +5212,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:ptr-of
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:ptr-read
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:ptr-write!
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:return
+reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:shl
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:shr
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:string-data
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:string-from-bytes
@@ -5096,6 +5244,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:at
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:begin
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:bit-and
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:bit-or
+reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:break
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:int->ptr
@@ -5108,6 +5257,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:pt
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:ptr-read
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:ptr-write!
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:return
+reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:shl
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:shr
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:string-data
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:string-from-bytes
@@ -5496,6 +5646,7 @@ scc	function:stdlib.msvc/test-make-toolset-version	function:stdlib.msvc/test-mak
 scc	function:stdlib.msvc/test-mkdir	function:stdlib.msvc/test-mkdir
 scc	function:stdlib.msvc/test-mkdir-sdk-version-roots	function:stdlib.msvc/test-mkdir-sdk-version-roots
 scc	function:stdlib.msvc/test-mkdir-toolset-bin	function:stdlib.msvc/test-mkdir-toolset-bin
+scc	function:stdlib.msvc/test-remove-tree	function:stdlib.msvc/test-remove-tree
 scc	function:stdlib.msvc/test-sdk-scan-main	function:stdlib.msvc/test-sdk-scan-main
 scc	function:stdlib.msvc/test-toolset-find-main	function:stdlib.msvc/test-toolset-find-main
 scc	function:stdlib.msvc/test-toolset-fixture-main	function:stdlib.msvc/test-toolset-fixture-main
@@ -5577,6 +5728,7 @@ unsafe-declaration-path	function:stdlib.msvc/test-make-toolset-version	present
 unsafe-declaration-path	function:stdlib.msvc/test-mkdir	present
 unsafe-declaration-path	function:stdlib.msvc/test-mkdir-sdk-version-roots	present
 unsafe-declaration-path	function:stdlib.msvc/test-mkdir-toolset-bin	present
+unsafe-declaration-path	function:stdlib.msvc/test-remove-tree	present
 unsafe-declaration-path	function:stdlib.msvc/test-sdk-scan-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-toolset-find-main	present
 unsafe-declaration-path	function:stdlib.msvc/test-toolset-fixture-main	present

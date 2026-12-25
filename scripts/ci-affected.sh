@@ -600,14 +600,49 @@ else
             fi
         fi
 
+        snapshot_tmp_entries() {
+            _tmp_dir=$1
+            _tmp_out=$2
+            : > "$_tmp_out"
+            [ -d "$_tmp_dir" ] || return 0
+            _tmp_uid=
+            if [ "$host" = linux ]; then
+                _tmp_uid=$(id -u 2>/dev/null || :)
+                case "$_tmp_uid" in '' | *[!0-9]*) _tmp_uid= ;; esac
+            fi
+            if [ -n "$_tmp_uid" ]; then
+                find -H -- "$_tmp_dir" -mindepth 1 -maxdepth 1 -user "$_tmp_uid" -print 2>/dev/null
+            else
+                find -H -- "$_tmp_dir" -mindepth 1 -maxdepth 1 -print 2>/dev/null
+            fi | LC_ALL=C sort -u > "$_tmp_out" || :
+        }
+
+        tmp_root=${TMPDIR:-/tmp}
+        tmp_before="$work/tmp-before.txt"
+        tmp_after="$work/tmp-after.txt"
+        tmp_leftovers="$work/tmp-leftovers.txt"
+        snapshot_tmp_entries "$tmp_root" "$tmp_before"
+
         # A full selection uses the original full invocation, with no subset flag.
         all_ids=$(sed '1d' "$work/inventory.$host" | cut -f 1)
+        rc=0
         if [ "$selected" = "$all_ids" ]; then
             echo '[ci-affected] running the full host table through ci-verify.sh' >&2
-            exec "$ROOT/scripts/ci-verify.sh" "$@"
+            "$ROOT/scripts/ci-verify.sh" "$@" || rc=$?
+        else
+            echo '[ci-affected] running a partial local preflight; full hosted CI remains required' >&2
+            "$ROOT/scripts/ci-verify.sh" --gates "$csv" "$@" || rc=$?
         fi
-        echo '[ci-affected] running a partial local preflight; full hosted CI remains required' >&2
-        exec "$ROOT/scripts/ci-verify.sh" --gates "$csv" "$@"
+        snapshot_tmp_entries "$tmp_root" "$tmp_after"
+        if [ -s "$tmp_after" ]; then
+            LC_ALL=C comm -13 "$tmp_before" "$tmp_after" > "$tmp_leftovers" || :
+            if [ -s "$tmp_leftovers" ]; then
+                echo "[ci-affected] leftover temp entries in $tmp_root:" >&2
+                sed 's/^/  /' "$tmp_leftovers" >&2
+            fi
+        fi
+        [ -n "$base" ] || rm -rf -- "$work"
+        exit "$rc"
     fi
 fi
 [ -n "$base" ] || rm -rf -- "$work"

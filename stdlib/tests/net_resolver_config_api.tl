@@ -684,6 +684,50 @@
       (test.assert-i64-eq error.host-code 5 "close failure rejects replacement")])
   (test.assert-i64-eq short-read-close-count 1 "close failure closes once"))
 
+(define (remove-temp-tree [path : (& str)]) : unit
+  (match (fs.try-file-kind-no-follow path)
+    [(ErrFsFileKind error)
+      (if (io.error-not-found? error)
+        unit
+        (match (fs.try-remove-dir-if-exists path)
+          [(OkIoUnit) unit]
+          [(ErrIoUnit rm-error) (io.panic (& (io.error-message rm-error)))]))]
+    [(OkFsFileKind kind)
+      (match kind
+        [(FsFileDirectory)
+          (match (fs.try-read-dir path)
+            [(OkIoStringVector entries)
+              (let
+                [count : i64 (fs.string-vector-len (& entries))]
+                [index : i64 0]
+                (while (< index count)
+                  (let
+                    [name : String (fs.string-vector-get (& entries) index "")]
+                    (unless
+                      (or
+                        (string.eq (& name) "")
+                        (string.eq (& name) ".")
+                        (string.eq (& name) ".."))
+                      (let
+                        [child : String (fs.path-join path (& name))]
+                        (remove-temp-tree (& child)))))
+                  (set! index (+ index 1))))]
+            [(ErrIoStringVector error) (io.panic (& (io.error-message error)))])
+          (match (fs.try-remove-dir-if-exists path)
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (& (io.error-message error)))])]
+        [(FsFileOther)
+          (match (fs.try-remove-file-if-exists path)
+            [(OkIoUnit) unit]
+            [(ErrIoUnit _)
+              (match (fs.try-remove-dir-if-exists path)
+                [(OkIoUnit) unit]
+                [(ErrIoUnit error) (io.panic (& (io.error-message error)))])])]
+        [(FsFileRegular)
+          (match (fs.try-remove-file-if-exists path)
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (io.panic (& (io.error-message error)))])])]))
+
 (define (loader-checks) : unit
   (match (linux.load-with-source fake-source)
     [(ResolverConfigErr _) (io.panic "injected loader")]
@@ -731,7 +775,8 @@
               "bounded reader overflow")])
         (match (linux.read-source-path (ConfigHosts) (& directory))
           [(ConfigBytesOk _) (io.panic "directory read")]
-          [(ConfigBytesErr _) unit]))]))
+          [(ConfigBytesErr _) unit])
+        (remove-temp-tree (& directory)))]))
 
 ;: Fixture paths for the system open path; a byte source is a plain function.
 (define open-fixture-hosts : String
@@ -773,7 +818,8 @@
             "hosts line with my_host")
           (match (native.open (ResolverConfigOk snapshot))
             [(Opened _) unit]
-            [(OpenFailed _) (io.panic "fixture resolver open")])])]))
+            [(OpenFailed _) (io.panic "fixture resolver open")])])
+      (remove-temp-tree (& directory))]))
 
 (define (prepare-snapshot) : config.ResolverConfigResult
   (let
