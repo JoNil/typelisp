@@ -18,6 +18,7 @@
 (import (vector.vector String) as lint_svec)
 (import (hashmap.hashmap String i64) as lint_str_i64_map)
 (import cli_option_core as cli_option)
+(import compiler_allocation_profile as allocation_profile)
 (import compiler_ast_types as ast)
 (import compiler_build_identity as build_id)
 (import compiler_intern as ci)
@@ -897,8 +898,16 @@ end
         1))))
 
 (define (selfhost-lint-package-dead-import-closure-fixture-ok?) : bool
+  ;; Seed persistent intern arena bump bytes before the dead-code scan; checking
+  ;; bump-byte reclamation instead of raw arena handle inequality avoids OS
+  ;; VirtualAlloc/mmap ABA address reuse across multiple resets.
+  (for [_ (iterator.range 0 1024)]
+    (ci.intern-persistent-copy
+      "lint_dead_closure_arena_probe_0123456789abcdef0123456789abcdef"))
   (let
-    [arena-before : i64 (ci.intern-persistent-arena-handle)]
+    [bump-before : i64
+      (allocation_profile.compiler-allocation-profile-arena-bump-bytes
+        (ci.intern-persistent-arena-handle))]
     [root : String "target/lint_dead_root_import_closure"]
     [src-dir : String
       (compiler_load.compiler-load-join-root-path (& root) "src")]
@@ -977,6 +986,9 @@ end
                   (& (lint_driver.selfhost-lint-default-invocation true)))
                   [(Ok decls) decls]
                   [(Err _) (return false)])]
+              [bump-after : i64
+                (allocation_profile.compiler-allocation-profile-arena-bump-bytes
+                  (ci.intern-persistent-arena-handle))]
               [core-count : i64
                 (selfhost-lint-package-dead-count-for-source
                   (compiler_load.compiler-load-normalize-path core-path)
@@ -986,7 +998,7 @@ end
                 (lint_svec.contains?
                   (& roots)
                   (compiler_load.compiler-load-normalize-path src-dir))
-                (!= (ci.intern-persistent-arena-handle) arena-before)
+                (< bump-after bump-before)
                 (= source-count 4)
                 (= core-count 1)))])])))
 
