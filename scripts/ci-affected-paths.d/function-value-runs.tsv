@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/fn_value_aggregate_args.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os run is asm-shape.d/function-value-runs.cases.
