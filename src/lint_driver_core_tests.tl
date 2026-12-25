@@ -16,6 +16,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as lint_svec)
 (import compiler_ast_types as ast)
+(import compiler_intern as ci)
 (import compiler_load)
 (import compiler_parse_core as parser)
 (import compiler_target_cfg_core as target_cfg)
@@ -768,8 +769,126 @@ end
         (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
+(define (selfhost-lint-dead-index-semantics-fixture-ok?) : bool
+  (let
+    [inv : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [src-a : String
+      "(module dup_a)
+(define (shared) : i64 1)
+(define (root-dup) : i64 2)
+(define (scoped-dup) : i64 3)
+(define (dead-a) : i64 4)"]
+    [src-b : String
+      "(module dup_b)
+(define (shared) : i64 10)
+(define (root-dup) : i64 20)
+(define (scoped-dup) : i64 30)"]
+    [src-entry : String "(module entry)
+(define (main) : i64 (shared))"]
+    [scan0 : lint_driver.SelfhostLintDeadScan
+      (lint_driver.SelfhostLintDeadScan
+        false
+        (lint_driver.selfhost-lint-dead-decls-empty)
+        (lint_svec.new))]
+    [scan1 : lint_driver.SelfhostLintDeadScan
+      (lint_driver.selfhost-lint-dead-scan-source
+        scan0
+        "pkg/dup_a.tl"
+        (string.copy (& src-a))
+        false
+        true
+        (& inv))]
+    [scan2 : lint_driver.SelfhostLintDeadScan
+      (lint_driver.selfhost-lint-dead-scan-source
+        scan1
+        "pkg/dup_b.tl"
+        (string.copy (& src-b))
+        false
+        true
+        (& inv))]
+    [scan2b : lint_driver.SelfhostLintDeadScan
+      (lint_driver.selfhost-lint-dead-scan-source
+        scan2
+        "pkg/entry.tl"
+        (string.copy (& src-entry))
+        false
+        true
+        (& inv))]
+    [scan3 : lint_driver.SelfhostLintDeadScan
+      (lint_driver.selfhost-lint-dead-scan-add-root
+        (lint_driver.selfhost-lint-dead-scan-add-root
+          (lint_driver.selfhost-lint-package-dead-add-kind-roots
+            scan2b
+            (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))
+          "root-dup")
+        (lint_driver.selfhost-lint-dead-source-root "pkg/dup_b.tl" "scoped-dup"))]
+    [decls : lint_driver.SelfhostLintDeadDecls
+      (lint_driver.selfhost-lint-dead-mark-roots-from scan3.decls scan3.roots 0)]
+    [first-shared : i64
+      (lint_driver.selfhost-lint-dead-decls-index-of (& decls) "shared")]
+    [key-b-shared : i64
+      (lint_driver.selfhost-lint-dead-decls-index-of-key
+        (& decls)
+        "dup_b/shared")]
+    [key-a-root : i64
+      (lint_driver.selfhost-lint-dead-decls-index-of-key
+        (& decls)
+        "dup_a/root-dup")]
+    [key-b-root : i64
+      (lint_driver.selfhost-lint-dead-decls-index-of-key
+        (& decls)
+        "dup_b/root-dup")]
+    [key-a-scoped : i64
+      (lint_driver.selfhost-lint-dead-decls-index-of-key
+        (& decls)
+        "dup_a/scoped-dup")]
+    [key-b-scoped : i64
+      (lint_driver.selfhost-lint-dead-decls-index-of-key
+        (& decls)
+        "dup_b/scoped-dup")]
+    ;; Unqualified `shared` marks only the first match (dup_a); `root-dup` marks
+    ;; all matches (both files); source-root `scoped-dup` marks only dup_b.
+    (and
+      decls.indexed
+      (= first-shared 0)
+      (> key-b-shared first-shared)
+      (__tl-project-field
+        (lint_driver.selfhost-lint-dead-decls-ref (& decls) first-shared)
+        root)
+      (not
+        (__tl-project-field
+          (lint_driver.selfhost-lint-dead-decls-ref (& decls) key-b-shared)
+          root))
+      (__tl-project-field
+        (lint_driver.selfhost-lint-dead-decls-ref (& decls) key-a-root)
+        root)
+      (__tl-project-field
+        (lint_driver.selfhost-lint-dead-decls-ref (& decls) key-b-root)
+        root)
+      (not
+        (__tl-project-field
+          (lint_driver.selfhost-lint-dead-decls-ref (& decls) key-a-scoped)
+          root))
+      (__tl-project-field
+        (lint_driver.selfhost-lint-dead-decls-ref (& decls) key-b-scoped)
+        root)
+      (=
+        (selfhost-lint-package-dead-count-for-source
+          "pkg/dup_a.tl"
+          src-a
+          (& decls))
+        2)
+      (=
+        (selfhost-lint-package-dead-count-for-source
+          "pkg/dup_b.tl"
+          src-b
+          (& decls))
+        1))))
+
 (define (selfhost-lint-package-dead-import-closure-fixture-ok?) : bool
   (let
+    [arena-before : i64 (ci.intern-persistent-arena-handle)]
     [root : String "target/lint_dead_root_import_closure"]
     [src-dir : String
       (compiler_load.compiler-load-join-root-path (& root) "src")]
@@ -832,6 +951,7 @@ end
           [(Err _) false]
           [(Ok dead-source-set)
             (let
+              [source-count : i64 (lint_svec.len (& dead-source-set.sources))]
               [roots : lint_svec.Vec
                 (lint_driver.selfhost-lint-package-import-roots
                   (&
@@ -856,6 +976,8 @@ end
                 (lint_svec.contains?
                   (& roots)
                   (compiler_load.compiler-load-normalize-path src-dir))
+                (!= (ci.intern-persistent-arena-handle) arena-before)
+                (= source-count 4)
                 (= core-count 1)))])])))
 
 (define (selfhost-lint-package-dead-code-self-test) : i64
@@ -1020,6 +1142,7 @@ end
             root))
         68]
       [(not (selfhost-lint-package-dead-import-closure-fixture-ok?)) 58]
+      [(not (selfhost-lint-dead-index-semantics-fixture-ok?)) 69]
       [(!= qualified-left-count 1) 59]
       [(!= qualified-right-count 0) 60]
       ;; Moduleless dotted imports use their path-derived default aliases.
