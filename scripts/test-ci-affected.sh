@@ -353,6 +353,24 @@ for malformed in empty missing-source unsupported; do
         fail "$malformed fixture inventory accepted"
     fi
 done
+# Verify deterministic --shard K/N partitioning on tests/spmd/simd.d:
+# shards 1/2 and 2/2 must be non-empty, strictly disjoint, and their sorted
+# union must equal the unsharded --list output, while invalid specs fail.
+CODEGEN_CASES_WORKDIR="$work/shard-list" "$ROOT/scripts/verify-codegen-cases.sh" --list tests/spmd/simd.d | LC_ALL=C sort > "$work/shard-full.list" ||
+    fail 'unsharded simd.d --list failed'
+CODEGEN_CASES_WORKDIR="$work/shard-list" "$ROOT/scripts/verify-codegen-cases.sh" --list --shard 1/2 tests/spmd/simd.d | LC_ALL=C sort > "$work/shard-1.list" ||
+    fail 'shard 1/2 simd.d --list failed'
+CODEGEN_CASES_WORKDIR="$work/shard-list" "$ROOT/scripts/verify-codegen-cases.sh" --list --shard 2/2 tests/spmd/simd.d | LC_ALL=C sort > "$work/shard-2.list" ||
+    fail 'shard 2/2 simd.d --list failed'
+[ -s "$work/shard-1.list" ] && [ -s "$work/shard-2.list" ] || fail 'simd.d sharding produced an empty shard'
+[ -z "$(LC_ALL=C comm -12 "$work/shard-1.list" "$work/shard-2.list")" ] || fail 'simd.d shards 1/2 and 2/2 overlap'
+cat "$work/shard-1.list" "$work/shard-2.list" | LC_ALL=C sort > "$work/shard-union.list"
+cmp "$work/shard-full.list" "$work/shard-union.list" || fail 'simd.d shards 1/2 + 2/2 do not equal full --list'
+for bad_shard in 0/2 3/2 1/0 1/2/3 bad; do
+    if CODEGEN_CASES_WORKDIR="$work/shard-list" "$ROOT/scripts/verify-codegen-cases.sh" --list --shard "$bad_shard" tests/spmd/simd.d > "$work/bad-shard.out" 2> "$work/bad-shard.err"; then
+        fail "invalid --shard $bad_shard accepted"
+    fi
+done
 for manifest_dir in tests/integration/manifest.d src/compile_manifest.d tests/safety/manifest.d; do
     manifest_list_dir "$ROOT/$manifest_dir" > "$work/manifest-fragments" || fail "manifest list failed: $manifest_dir"
     sed "s#^$ROOT/##" "$work/manifest-fragments"
@@ -499,7 +517,7 @@ for bench_tl in benchmarks/*/bench.tl; do
         printf "$bench_tl\t%s\n" stage2-optimization-corpus-correctness stage2-optimization-corpus-opt2-runtime-correctness
     ! grep -qF "$bench_tl" tests/codegen/asm-shape.d/*.cases || printf '%s\tstage2-regalloc-backend-asm-shape-gates\n' "$bench_tl"
     ! grep -qF "$bench_tl" tests/spmd/simd.d/*.cases ||
-        printf "$bench_tl\t%s\n" stage2-spmd-simd-comparison stage2-sde-fallback-spmd-simd
+        printf "$bench_tl\t%s\n" stage2-spmd-simd-shapes-1 stage2-spmd-simd-shapes-2 stage2-sde-fallback-spmd-simd-shapes-1 stage2-sde-fallback-spmd-simd-shapes-2
 done > "$work/bench-gates.tsv"
 cat "$work/bench-readers.tsv" >> "$work/bench-gates.tsv"
 

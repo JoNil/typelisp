@@ -505,7 +505,7 @@ global reads are materialized before an effectful right operand. Short-circuit
 operators consume their condition before entering the right branch. Array
 assignment captures its receiver before index and value effects and its index
 before value effects. A descriptor snapshot retains its array type so the
-existing memory summary can distinguish element writes from header writes.
+existing memory summary can distinguish safe element writes from header writes.
 The value runs before checking and addressing the logical element in the
 selected array's current buffer, so RHS growth does not strand the store in
 an old buffer. Direct constructors retain a deferred destination until their
@@ -529,8 +529,8 @@ and a branch arm publishing its place. An element step whose receiver still
 owes a check, and a merge of such places, are internal errors rather than
 dropped checks. A dynamic place's base is its descriptor's address, and
 its length and buffer reads are the typed descriptor words that
-`lower-array-element-addr` uses, so the optimizer keeps distinguishing element
-stores from header loads. Dynamic and pending places evaluate the value first;
+`lower-array-element-addr` uses, so the optimizer keeps distinguishing safe
+element stores from header loads. Dynamic and pending places evaluate the value first;
 a direct constructor builds into them through a deferred
 `LowerStoreDestination.Place`.
 
@@ -1982,7 +1982,7 @@ existing scratch arena. That analysis may forward immediately to distinguish a
 descriptor projection from an escape. Only the resulting length maps are
 cloned out; optimizer-input bodies and the checked inline price remain intact.
 The constant-length rewrite follows a direct capture of a proven immutable
-global descriptor using the same definition and address-taken guards as literal
+global descriptor using the same single-definition guard as literal
 captures. The walker excludes global captures in initializers, because a global
 may not yet have its final descriptor.
 
@@ -2153,8 +2153,7 @@ optimizer looks up the physical parameter at the function’s declared
 `ReturnStorage.index` before recognizing its caller-owned `$__sret` slot.
 Ordinary parameters can carry the same display text. A global initializer’s
 declared slot carries `$__sret_cell` because `&@g` also reaches the cell. Every phi/select input must prove
-storage, and an address-taken pointer variable cannot supply that proof. The
-definition index reads the current body even when a pass reuses CFG topology.
+storage. The definition index reads the current body even when a pass reuses CFG topology.
 Memoized provenance stays in the verification call's scratch lifetime. This
 storage-origin check does not establish the callee's return convention or the
 output extent; [#7738](https://github.com/JoNil-Botta/typelisp/issues/7738) owns
@@ -2242,9 +2241,10 @@ function's calls says more: `d` is in its own frame.
 
 The allocator gives `v` a home in memory and nothing copies it.
 
-The rules below predate this. They read the marks of `addr_of` sources, which now
-are storage and never an operand; hand-written IR in tests can still contain what
-they guard.
+So a pass never asks whether an operand's address is taken. Only the `alloc`
+itself needs care: from there on its storage holds nothing, as after a store to
+all of it. A pass may forward a known value past an `alloc`. It moves no memory
+read past one, and no write to its storage across it.
 
 The data pointer of a dynamic array or slice that safe code reads has the IR type
 `(ElemPtr SIZE)`: the word a `load` takes from the header, or word 0 of a slice,
@@ -2269,7 +2269,9 @@ any word, also an array header that someone placed in the buffer (#12934).
   - the load table's key holds the type, so the two never match;
   - aggregate splitting keeps an object in memory when a word of it is stored as
     `(ElemPtr SIZE)` and also loaded or stored as `u64` or stored with another SIZE
-    (`opt-split-mark-word!`), and writes such a word out under its own type;
+    (`opt-split-mark-word!`), and writes such a word out under its own type. It
+    loads a word from outside as `(ElemPtr SIZE)` only if every access of the word
+    names that type and no other split object shares it by a copy (`word-elem`);
   - loop promotion takes no `ElemPtr` lane;
   - `--verify-ir` rejects a `u64` store of a value that an `ElemPtr` read gave, since
     a later `u64` load would take it from the load table. It follows `mov` only, not
@@ -2293,41 +2295,13 @@ any word, also an array header that someone placed in the buffer (#12934).
   it `U64` (`compiler-backend-erase-elem-ptrs!`), so from the allocator on nothing
   tells a raw access from a checked one.
 
-A local whose address is taken (`addr_of v` anywhere in the function) is
-memory, not a value: a store or call through the exposed address redefines it
-without naming it. No pass that forwards values by definition records a copy or
-constant fact naming such a var, as destination or source.
-- Global copy/CSE and affine folding read the marks of `opt-addr-taken-vars`.
-- `bounds_dom` (and its late `bounds_dom_le` slot) reads the same marks through
-  `opt-bounds-dom-sources`, which counts an address-taken var as
-  multiply-defined. So no copy, comparison fact or checked index/length pair
-  holds it (#8672).
-- LICM and the block-local `fold` pipeline read the installed per-function set
-  `opt-function-addr-taken`. Each installs it before rewriting a function:
-  LICM once it has found a loop, and `optimize-block-list-for-function-pass`
-  before its block walk. `fold` keeps it out of its constant environments and
-  its copy environment (#7973).
-- Code motion treats an operand naming such a var as a load of its storage
-  (`opt-addr-taken-operand?`) and a def of one as a store
-  (`opt-addr-taken-write?`). Successor sinking and store address sinking move
-  such a read only past instructions a load may cross: no store, call or def
-  of an address-taken var. Successor sinking never rematerializes a read or a
-  def of one in the target, guard sinking and gep splitting never move or
-  re-evaluate such a read, and load sinking stops a moving load at such a def.
-  The passes install the function's set or, for gep splitting, collect local
-  marks over the whole function before filtering candidates (#8913). Standalone
-  collectors borrow instructions and keep functions without `addr_of`
-  allocation-free; integrated pass walks collect the same marks in place (#9436).
-- One scan builds the marks, and allocates nothing for a function without an
-  `addr_of`. The loop call cache keeps a separate scan.
-- Stack-only and scalar register plans both use
-  `compiler-reg-ineligible-memory`: the operand of a `Lend` keeps a private frame
-  slot despite its direct-use interval ending. Inline `Alloc` ranges retain
-  the separate storage-lifetime proof used by inline-storage coloring.
+Stack-only and scalar register plans both use
+`compiler-reg-ineligible-memory`: the operand of a `Lend` keeps a private frame
+slot despite its direct-use interval ending. Inline `Alloc` ranges retain
+the separate storage-lifetime proof used by inline-storage coloring.
 
-#8190 tracks making this one pass-wide rule with an adversarial matrix:
-`tests/addr-taken-matrix/` holds the programs and the
-`stage2-addr-taken-matrix` gate runs each at opt0, opt1 and opt2.
+`tests/addr-taken-matrix/` holds programs that take the address of a local, and the
+`stage2-addr-taken-matrix` gate runs each at opt0, opt1, opt2 and opts (#8190).
 
 Aggregate declaration markers live in `AstDeclMeta` in
 [`compiler_ast_types.tl`](../src/compiler_ast_types.tl), separate from runtime

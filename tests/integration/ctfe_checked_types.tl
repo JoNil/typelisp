@@ -1044,7 +1044,7 @@
         0))
     (agree-fallback
       "nested comptime ann u8 in-context fallback"
-      256
+      0
       (+ (comptime (ann 255 : u8)) 1))))
 
 (define (check-pr-r1-regressions) : i64
@@ -1599,7 +1599,9 @@
           (io.print "r3 spliced shl lit: ct {} rt {}\n" ct rt)
           1)))
     (let
-      [ct (comptime (splice-r3-shl-ann (comptime (shl (ann 16 : u8) y))))]
+      [ct
+        (comptime
+          (splice-r3-shl-ann (cast (comptime (shl (ann 16 : u8) y)) : i64)))]
       [rt
         (+
           (cast
@@ -1621,10 +1623,12 @@
       [ct
         (comptime
           (splice-r3-shl-ann
-            (comptime
-              (let
-                [z (shl 16 y)]
-                z))))]
+            (cast
+              (comptime
+                (let
+                  [z (shl 16 y)]
+                  z))
+              : i64)))]
       [rt
         (+
           (cast
@@ -1645,7 +1649,7 @@
           (io.print "r3 spliced shl let: ct {} rt {}\n" ct rt)
           1)))
     (let
-      [ct (comptime (splice-r3-zero-ann (comptime (bit-not y))))]
+      [ct (comptime (splice-r3-zero-ann (cast (comptime (bit-not y)) : i64)))]
       [rt
         (+
           (cast
@@ -1698,7 +1702,7 @@
           (io.print "r3 spliced float let f32 ctx: ct {} rt {}\n" ct rt)
           1)))
     (let
-      [ct (comptime (twice-r3 (comptime (+ 1 (ann 255 : u8)))))]
+      [ct (comptime (twice-r3 (cast (comptime (+ 1 (ann 255 : u8))) : i64)))]
       [rt (twice-r3 (cast (+ 1 (ann 255 : u8)) : i64))]
       (if (and (= ct 0) (= rt 0))
         0
@@ -1712,17 +1716,17 @@
             (comptime
               (cast
                 (if true
-                  256
+                  255
                   (comptime (ann 1 : u8)))
                 : i64))))]
       [rt
         (twice-r3
           (cast
             (if true
-              256
+              255
               (comptime (ann 1 : u8)))
             : i64))]
-      (if (and (= ct 512) (= rt 512))
+      (if (and (= ct 510) (= rt 510))
         0
         (begin
           (io.print "r3 twice nested comptime in if: ct {} rt {}\n" ct rt)
@@ -1734,25 +1738,25 @@
             (comptime
               (cast
                 (match 0
-                  [0 256]
+                  [0 255]
                   [_ (comptime (ann 1 : u8))])
                 : i64))))]
       [rt
         (twice-r3
           (cast
             (match 0
-              [0 256]
+              [0 255]
               [_ (comptime (ann 1 : u8))])
             : i64))]
-      (if (and (= ct 512) (= rt 512))
+      (if (and (= ct 510) (= rt 510))
         0
         (begin
           (io.print "r3 twice nested comptime in match: ct {} rt {}\n" ct rt)
           1)))
     (let
-      [ct (comptime (twice-r3 (comptime (+ 256 (comptime (ann 1 : u8))))))]
-      [rt (twice-r3 (+ 256 (comptime (ann 1 : u8))))]
-      (if (and (= ct 514) (= rt 514))
+      [ct (comptime (twice-r3 (comptime (+ 255 (comptime (ann 1 : u8))))))]
+      [rt (twice-r3 (+ 255 (comptime (ann 1 : u8))))]
+      (if (and (= ct 0) (= rt 0))
         0
         (begin
           (io.print "r3 twice nested comptime in add: ct {} rt {}\n" ct rt)
@@ -1770,7 +1774,7 @@
           (let
             [z (comptime (ann 1 : u8))]
             (+ z 255)))]
-      (if (and (= ct 512) (= rt 512))
+      (if (and (= ct 0) (= rt 0))
         0
         (begin
           (io.print "r3 twice nested comptime in let: ct {} rt {}\n" ct rt)
@@ -1802,9 +1806,9 @@
   (let
     [direct-11846-a : i64
       (let
-        [ct : i64 (comptime (ann (shl 3 (ann 15 : i16)) : i32))]
+        [ct : i32 (comptime (ann (shl 3 (ann 15 : i16)) : i32))]
         [rt : i32 (shift-i16 15)]
-        (if (and (= ct (cast rt : i64)) (= rt 98304))
+        (if (and (= ct rt) (= rt 98304))
           0
           1))]
     [direct-11846-b : i64

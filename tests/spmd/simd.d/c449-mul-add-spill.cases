@@ -1,0 +1,22 @@
+# C449: scalar mul-adds with spilled operands, beside vector code.
+
+case c449-mul-add-spill
+source tests/spmd/c449_mul_add_spill.tl
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+case c449-mul-add-spill-operands
+source tests/spmd/c449_mul_add_spill.tl
+opt 2
+mode avx2 avx512
+in fn _tl_c449_mul_add_spill_fused64
+match ^[[:space:]]+vfmadd231sd -?[0-9]+\(%r[sb]p\), %xmm[0-9]+, %xmm[0-9]+$
+in fn _tl_c449_mul_add_spill_fused32
+match ^[[:space:]]+vfmadd231ss -?[0-9]+\(%r[sb]p\), %xmm[0-9]+, %xmm[0-9]+$
+in fn _tl_c449_mul_add_spill_horner
+match ^[[:space:]]+vfmadd213sd

@@ -818,28 +818,6 @@
   (Ok inv.GitCheckoutInventory String)
   (Err Error))
 
-(define (source-lookup
-  [store : (& pack.GitPackStore)]
-  [format : git.GitObjectFormat]
-  [hex : (& str)]
-  [ceiling : i64]) : plan.SourceResult
-  (match (git.git-object-id-from-hex format hex)
-    [(Err _) (Missing)]
-    [(Ok id)
-      (match (pack.lookup-id store (& id))
-        [(Missing) (Missing)]
-        [(Found row)
-          (let
-            [size (string.string-length (& row.content))]
-            (if (> size ceiling)
-              (OverLimit)
-              (Object
-                (git.GitObjectRecord
-                  id
-                  (pack.entry-kind (pack.kind-code (& row.kind)))
-                  (string.copy (& row.content)))
-                size)))])]))
-
 ;; Plan the verified commit's tree from its own pack and write it through the
 ;; one `stage` owner. The stage is never published or removed here.
 (define (materialize!
@@ -867,18 +845,20 @@
       (lambda ([hex : String] [ceiling : i64]) : plan.SourceResult
         (when (cancel checkout.Polled) (return (Cancelled)))
         (let
-          [found
-            (unsafe
-              (source-lookup
+          [found : plan.SourceResult
+            (match (unsafe
+              (pack.lookup-verified
                 (ptr-read
                   (ptr-cast
                     (ptr-addr-of address)
                     : (Ptr (& source pack.GitPackStore))))
-                format
                 (& hex)
-                ceiling))]
+                ceiling))
+              [(Verified obj) (plan.SourceResult.Verified obj)]
+              [(OverLimit) (plan.SourceResult.OverLimit)]
+              [(Missing) (plan.SourceResult.Missing)])]
           (match (& found)
-            [(Object _ _)
+            [(or (Object _ _) (Verified _))
               (when (cancel checkout.Advanced) (return (Cancelled)))]
             [_ unit])
           found))]

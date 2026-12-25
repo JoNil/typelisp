@@ -518,7 +518,7 @@ stderr empty
 sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["inactive","inactive","unverified"],["remote","verified","verified"]]) and .[-1].exit_code == 0' "{{dir}}/mixed" >/dev/null
 test ! -e "{{dir}}/git.log"
 sh rm -rf -- "{{short}}"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # Prune, restore and purge a real verified entry, refs #8343. The probe holds
@@ -798,5 +798,5 @@ exit 0
 test ! -e "{{dir}}/rm/tree"
 test -f "{{dir}}/outside-dir/sentinel"
 test -f "{{dir}}/outside"
-sh native_kill "{{server}}" 2> /dev/null || :
+sh native_kill "{{server}}"
 sh ! grep -q UNEXPECTED "{{dir}}/requests"

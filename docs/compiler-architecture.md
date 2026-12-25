@@ -91,6 +91,11 @@ stack-entry markers or decrements requiring probe expansion. Keep
 variable-size frames on the function path.
 The output arena owns the appended bytes before emission scratch is released.
 
+`TYPELISP_IR_REPORT=<path>` writes the optimized IR of a `build` or `compile` in
+the text of `--dump-ir`, after the checks of `--verify-ir` for `build`. Together
+with the route report, one compiler run then gives the program, its IR and its
+routes.
+
 The embedded TLCI catalog decodes only the prelude surface or requested
 native macro images, sharing one immutable Huffman model. Multi-entry batches
 retain the surface in the driver arena under the
@@ -201,7 +206,11 @@ The [ELF linker](../src/linker_elf_static.tl) uses `typelisp-static-elf-v1`
 for closed Linux executables, debug or not, on either host. It admits an object
 and at most one indexed GNU archive. The driver admits a hydrated stdlib
 archive on both hosts and one package graph archive when cross-building
-from Windows. Declared native controls and other archive combinations use
+from Windows. For the verified prebuilt stdlib archive, the linker loads archive
+members on live-code demand (so faults in unused stdlib members are not
+reported, a missing `_tl_start` reports earlier, and dead `__start_`/`__stop_`
+references keep nothing); all other archives extract from all non-metadata
+sections. Declared native controls and other archive combinations use
 the external linker route. Both static routes
 assemble the target object in-process and publish through the normal build
 artifact transaction.

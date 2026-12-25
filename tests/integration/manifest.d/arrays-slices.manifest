@@ -26,7 +26,7 @@ array_set_zero_bounds_order|all|0,1,2|tests/integration/array_set_zero_bounds_or
 array_field_store_growth|all|0,1,2|tests/integration/array_field_store_growth.tl|42|-|-|stdlib/test.tl|-
 make_array_zero_aggregates|all|0,1,2|tests/integration/make_array_zero_aggregates.tl|42|-|-|-|-
 slice_borrowed_records|all|0,2|tests/integration/slice_borrowed_records.tl|42|-|-|stdlib/io.tl stdlib/profile.tl stdlib/string.tl|-
-slice_borrowed_records_trap|all|0,2|tests/integration/slice_borrowed_records.tl|134|-|1|stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: array index out of bounds\n
+slice_borrowed_records_trap|all|0,2|tests/integration/slice_borrowed_records.tl|134|-|1|stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: $SRC:73:13: array index out of bounds: index=2 length=1\n
 make_array_negative_trap|all|-|tests/integration/make_array_negative_trap.tl|134|-|-|-|expected-stderr:tl: array index out of bounds\n
 make_array_overflow_trap|all|-|tests/integration/make_array_overflow_trap.tl|134|-|-|-|expected-stderr:tl: array index out of bounds\n
 make_array_init|all|-|tests/integration/make_array_init.tl|42|-|-|stdlib/string.tl|-

@@ -1059,8 +1059,8 @@
         [(env.EnvNoString) ""])]
     (resolve-executable-in-path name (& path-val))))
 
-;; FNV-1a 64-bit hex hash (replaces cksum for compile cache keys).
-(define (fnv1a-hex [text : (& text str)]) : String
+;; FNV-1a 64-bit hash (used for compile cache keys and deterministic case sharding).
+(define (fnv1a-u64 [text : (& text str)]) : u64
   (let
     [n : i64 (string.string-length text)]
     [h : u64 (cast 14695981039346656037 : u64)]
@@ -1069,19 +1069,61 @@
     (while (< i n)
       (set! h (* (bit-xor h (cast (byte-at text i) : u64)) prime))
       (+= i 1))
-    (let
-      [hex : String "0123456789abcdef"]
-      [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-with-capacity 16)]
-      [shift : i64 60]
-      (while (>= shift 0)
-        (let
-          [nib : i64
-            (cast (bit-and (shr h (cast shift : u64)) (cast 15 : u64)) : i64)]
-          (bbc.byte-buf-builder-push
-            (&mut out)
-            (cast (byte-at (& hex) nib) : u8)))
-        (-= shift 4))
-      (bbc.byte-buf-builder-finish-string (& out)))))
+    h))
+
+(define (fnv1a-hex [text : (& text str)]) : String
+  (let
+    [h : u64 (fnv1a-u64 text)]
+    [hex : String "0123456789abcdef"]
+    [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-with-capacity 16)]
+    [shift : i64 60]
+    (while (>= shift 0)
+      (let
+        [nib : i64
+          (cast (bit-and (shr h (cast shift : u64)) (cast 15 : u64)) : i64)]
+        (bbc.byte-buf-builder-push (&mut out) (cast (byte-at (& hex) nib) : u8)))
+      (-= shift 4))
+    (bbc.byte-buf-builder-finish-string (& out))))
+
+(defstruct ParsedShard
+  (ok bool)
+  (index i64)
+  (total i64))
+
+;; Parse `--shard K/N` requiring positive integers with 1 <= K <= N.
+(define (parse-shard-spec [spec : (& spec str)]) : ParsedShard
+  (let
+    [slash : i64 (index-of-byte-from spec 0 47)]
+    [n : i64 (string.string-length spec)]
+    (if (or (<= slash 0) (>= (+ slash 1) n))
+      (ParsedShard false 0 0)
+      (let
+        [left : String (string.substring spec 0 slash)]
+        [right : String (string.substring spec (+ slash 1) (- n (+ slash 1)))]
+        [pk : ParsedI64 (parse-u64-strict (& left))]
+        [pn : ParsedI64 (parse-u64-strict (& right))]
+        (if (and
+          (!= (byte-at (& left) 0) 48)
+          (!= (byte-at (& right) 0) 48)
+          pk.ok
+          pn.ok
+          (>= pk.value 1)
+          (>= pn.value 1)
+          (<= pk.value pn.value))
+          (ParsedShard true pk.value pn.value)
+          (ParsedShard false 0 0))))))
+
+;; Deterministic FNV-1a 64-bit sharding on case ID: adding new .cases files
+;; never shifts unrelated cases across shards.
+(define (shard-selected?
+  [case-id : (& case-id str)]
+  [shard-index : i64]
+  [shard-total : i64]) : bool
+  (if (<= shard-total 1)
+    true
+    (=
+      (cast (% (fnv1a-u64 case-id) (cast shard-total : u64)) : i64)
+      (- shard-index 1))))
 
 ;; VarTable: CCV_* variable store with '-' normalized to '_'.
 (define (normalize-var-name [name : (& name str)]) : String

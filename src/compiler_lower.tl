@@ -20542,9 +20542,54 @@
         exprs.len))
     (lower-string-concat-exprs-batched scope state (& exprs) 0 (No))))
 
+;; Memoize value (`ref? = 0`, key `2*id`) and referent (`ref? = 1`, key
+;; `2*id + 1`) walks only when `stack.len = 0`: non-empty stacks bypass `memo`.
+(define (lower-ref-id-memo?
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [ref? : i64]
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
+  (let
+    [empty? : bool (= stack.len 0)]
+    [key : i64 (+ (* id 2) ref?)]
+    (when
+      empty?
+      (if (< (deref visits) 64)
+        (set! (deref visits) (+ (deref visits) 1))
+        (match (lower_i64_i64_map.get memo key)
+          [(LookupFound v) (return (= v 1))]
+          [(LookupMissing) unit])))
+    (let
+      [ty : ast.AstType (tc_core.tc-context-type-get ctx id)]
+      [ans : bool
+        (if (= ref? 1)
+          (lower-ref-referent-memo? ctx ty memo visits)
+          (lower-ref-type-memo? ctx ty stack memo visits))]
+      (when
+        (and empty? (>= (deref visits) 64))
+        (lower_i64_i64_map.insert-ref!
+          memo
+          key
+          (if ans
+            1
+            0)))
+      ans)))
+
 (define (lower-supported-reference-referent-type?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
+  (let
+    [memo : lower_i64_i64_map.Map (lower-id-set-empty-fallback)]
+    [visits : i64 0]
+    (lower-ref-referent-memo? ctx ty (&mut memo) (&mut visits))))
+
+(define (lower-ref-referent-memo?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   (match (& ty)
     [(or (Ptr _) (MutPtr _)) (return true)]
     [_ unit])
@@ -20566,10 +20611,7 @@
         (& (lower-id-set-empty)))]
     [(CFunc _ _) true]
     [(Tuple elems)
-      (lower-supported-reference-type-list-with-stack?
-        ctx
-        elems
-        (& (lower-id-set-empty)))]
+      (lower-ref-list-memo? ctx elems (& (lower-id-set-empty)) memo visits)]
     ;; A fixed array stores its elements inline, so it is borrowable whenever
     ;; one element is a lowerable value: reference-bearing elements (shared
     ;; `str`/scalar views, lifetime-parameterized records) keep the layout they
@@ -20630,26 +20672,16 @@
           true]
         [_ false]))))
 
-(define (lower-supported-reference-type-list-with-stack?
+(define (lower-ref-list-memo?
   [ctx : tc_core.TcContext]
   [types : i64]
-  [stack : (& LowerIdSet)]) : bool
-  (lower-supported-reference-type-list-with-stack-at? ctx types stack))
-
-(define (lower-supported-reference-type-list-with-stack-at?
-  [ctx : tc_core.TcContext]
-  [types : i64]
-  [stack : (& LowerIdSet)]) : bool
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   (for [index (iterator.range 0 (tc_core.tc-context-type-list-len ctx types))]
-    (unless
-      (lower-supported-reference-type-with-stack?
-        ctx
-        (tc_core.tc-context-type-get
-          ctx
-          (tc_core.tc-context-type-list-get ctx types index))
-        stack)
-      (return false))
-    unit)
+    (let
+      [id : i64 (tc_core.tc-context-type-list-get ctx types index)]
+      (unless (lower-ref-id-memo? ctx id 0 stack memo visits) (return false))))
   true)
 
 (define (lower-supported-reference-type-list-subst-with-stack?
@@ -20792,6 +20824,17 @@
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]
   [stack : (& LowerIdSet)]) : bool
+  (let
+    [memo : lower_i64_i64_map.Map (lower-id-set-empty-fallback)]
+    [visits : i64 0]
+    (lower-ref-type-memo? ctx ty stack (&mut memo) (&mut visits))))
+
+(define (lower-ref-type-memo?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [stack : (& LowerIdSet)]
+  [memo : (&mut lower_i64_i64_map.Map)]
+  [visits : (&mut i64)]) : bool
   ;; A primitive leaf resolves to itself and holds no reference.
   (when (> (lower-leaf-type-tag (& ty)) 0) (return true))
   (let
@@ -20806,11 +20849,14 @@
           true
           (match (tc_core.tc-canonicalize-inferred-type ctx resolved)
             [(or (Ref _ inner) (MutRef _ inner))
-              (lower-supported-reference-referent-type?
+              (lower-ref-id-memo?
                 ctx
-                (tc_core.tc-context-type-get ctx inner))]
-            [(Tuple elems)
-              (lower-supported-reference-type-list-with-stack? ctx elems stack)]
+                inner
+                1
+                (& (lower-id-set-empty))
+                memo
+                visits)]
+            [(Tuple elems) (lower-ref-list-memo? ctx elems stack memo visits)]
             [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem))
               (lower-supported-reference-type-with-stack?
                 ctx
@@ -20818,10 +20864,7 @@
                 stack)]
             [(Func params ret)
               (and
-                (lower-supported-reference-type-list-with-stack?
-                  ctx
-                  params
-                  stack)
+                (lower-ref-list-memo? ctx params stack memo visits)
                 (lower-supported-reference-type-with-stack?
                   ctx
                   (tc_core.tc-context-type-get ctx ret)
@@ -35968,83 +36011,20 @@
   [result-ty : (& ast.AstType)]) : LowerExpr
   (lower-emit-pack state (ir.compiler-ir-value-seq2 ptr len-value) result-ty))
 
-(defstruct LowerSliceViewBranches
-  (fail-label i64)
-  (copy-label i64))
-
-(define (lower-slice-view-finish-after-len-check
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [len-ok-var : i64]
-  [branches : LowerSliceViewBranches]
-  [elem-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit
-          state
-          (Branch (Var len-ok-var) branches.copy-label branches.fail-label))
-        branches.fail-label)]
-    [copy-start : LowerState
-      (lower-state-finish-block
-        (lower-oob-abort fail-start)
-        branches.copy-label)]
-    [checked-start : LowerState
-      (lower-state-record-latest-bounds-check
-        copy-start
-        "slice_view_ok"
-        (& (lower-expression-id-location ctx copy-start origin)))]
-    (if (= (lower-type-size ctx elem-ty) 0)
-      (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
-      (match (lower-emit-elem-addr-gep
+(define (lower-slice-view-fail-located
+  [ctx : (& tc_core.TcContext)]
+  [s : LowerState]
+  [idx : ir.CompilerIrValue]
+  [lim : ir.CompilerIrValue]
+  [next : i64]
+  [origin : i64]) : LowerState
+  (lower-state-finish-block
+    (lower-oob-abort
+      (lower-state-record-latest-bounds-check-at-id
         ctx
-        checked-start
-        src-ptr
-        start-value
-        elem-ty)
-        [(Expr ptr-state ptr _)
-          (Ok (lower-slice-view-pack ptr-state ptr len-value result-ty))]))))
-
-(define (lower-slice-view-check-len
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [branches : LowerSliceViewBranches]
-  [elem-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  ;; Once start <= source length holds, subtract in signed space and compare
-  ;; the requested length as unsigned.  This avoids overflow from `start+len`
-  ;; while still rejecting negative inputs through the unsigned comparisons.
-  (match (lower-emit-binop-borrowed state Sub src-len (& start-value) (& (I64)))
-    [(Expr rem-state remaining _)
-      (match (lower-cast-value rem-state remaining (& (I64)) (U64))
-        [(Expr rem-u-state remaining-u _)
-          (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
-            [(Expr len-u-state len-u _)
-              (match (lower-state-alloc-var len-u-state)
-                [(Alloc len-ok-alloc len-ok-var)
-                  (lower-slice-view-finish-after-len-check
-                    ctx
-                    (lower-state-emit
-                      len-ok-alloc
-                      (ir.ir-binop len-ok-var Le len-u remaining-u (U64)))
-                    src-ptr
-                    start-value
-                    len-value
-                    len-ok-var
-                    branches
-                    elem-ty
-                    result-ty
-                    origin)])])])]))
+        (lower-emit-bounds-check s idx lim)
+        origin))
+    next))
 
 ;; The first half of a view's range check: branch to PREFIX_bounds_fail unless
 ;; start <= source length, as unsigned. Checked carries the state in the
@@ -36103,23 +36083,71 @@
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-range-start-checked
-    state
-    (& src-len)
-    (& start-value)
-    "slice_view")
-    [(Checked rem-start fail-label copy-label)
-      (lower-slice-view-check-len
+  (let
+    [located? : bool
+      (or
+        (not (lower-state-current-decl-generated? state))
+        (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info))]
+    [checked-start : LowerState
+      (match (lower-range-start-checked
+        state
+        (& src-len)
+        (& start-value)
+        "slice_view")
+        [(Checked rem-start fail-label copy-label)
+          (match (lower-emit-binop-borrowed
+            rem-start
+            Sub
+            src-len
+            (& start-value)
+            (& (I64)))
+            [(Expr rs rem _)
+              (match (lower-cast-value rs rem (& (I64)) (U64))
+                [(Expr ru rem-u _)
+                  (match (lower-cast-value ru (& len-value) (& (I64)) (U64))
+                    [(Expr lu len-u _)
+                      (match (lower-state-alloc-var lu)
+                        [(Alloc la lv)
+                          (let
+                            [fail-len : i64
+                              (if located?
+                                (lower-fresh-label-id la "slice_view_len_fail")
+                                fail-label)]
+                            [fs : LowerState
+                              (lower-state-finish-block
+                                (lower-state-emit
+                                  (lower-state-emit
+                                    la
+                                    (ir.ir-binop lv Le len-u rem-u (U64)))
+                                  (Branch (Var lv) copy-label fail-len))
+                                fail-label)]
+                            (if located?
+                              (lower-slice-view-fail-located
+                                (& ctx)
+                                (lower-slice-view-fail-located
+                                  (& ctx)
+                                  fs
+                                  start-value
+                                  src-len
+                                  fail-len
+                                  origin)
+                                len-value
+                                rem
+                                copy-label
+                                origin)
+                              (lower-state-finish-block
+                                (lower-oob-abort fs)
+                                copy-label)))])])])])])]
+    (if (= (lower-type-size ctx elem-ty) 0)
+      (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
+      (match (lower-emit-elem-addr-gep
         ctx
-        rem-start
+        checked-start
         src-ptr
-        src-len
         start-value
-        len-value
-        (LowerSliceViewBranches fail-label copy-label)
-        elem-ty
-        result-ty
-        origin)]))
+        elem-ty)
+        [(Expr ptr-state ptr _)
+          (Ok (lower-slice-view-pack ptr-state ptr len-value result-ty))]))))
 
 (define (lower-slice-view-call
   [scope : LowerExprScope]
@@ -61978,6 +62006,28 @@
         (Expr mask-state mask (Bool))
         (lower-emit-mask-not mask-state (& mask) lanes))]))
 
+;; A value that is the same in every lane, for masked code: a vector, a lane mask for
+;; `bool`, or no value.
+(define (lower-emit-uniform-lanes
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : LowerExpr
+  (match (tc_core.tc-type-without-regions (deref ty))
+    [(Bool) unit]
+    [(Unit) (return (Expr state Unit (Unit)))]
+    [_ (return (lower-emit-splat state value lanes ty))])
+  (let
+    [word-ty (lower-enum-mask-lane-type (lower-state-mode state) lanes)]
+    [word
+      (lower-built-value
+        (lower-emit-cast state value (& (Bool)) (deref (& word-ty))))]
+    [splat
+      (lower-built-value (lower-emit-splat state (& word) lanes (& word-ty)))]
+    [zero
+      (lower-built-value (lower-emit-splat state (& (I64 0)) lanes (& word-ty)))]
+    (lower-emit-vector-compare state (Ne) (& splat) zero lanes (& word-ty))))
+
 (define (lower-avx512-masked-var
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -62014,35 +62064,13 @@
             (when lane-local? (return (Ok (Expr state (Var var-id) lane-ty))))
             (when
               (lower-type-bool? (& lane-ty))
-              (let
-                [word-ty
-                  (lower-enum-mask-lane-type (lower-state-mode state) lanes)]
-                [word
-                  (lower-built-value
-                    (lower-emit-cast
-                      state
-                      (& (Var var-id))
-                      (& (Bool))
-                      (deref (& word-ty))))]
-                [value
-                  (lower-built-value
-                    (lower-emit-splat state (& word) lanes (& word-ty)))]
-                [zero
-                  (lower-built-value
-                    (lower-emit-splat
-                      state
-                      (& (I64 0))
-                      lanes
-                      (& (deref (& word-ty)))))]
-                (return
-                  (Ok
-                    (lower-emit-vector-compare
-                      state
-                      (Ne)
-                      (& value)
-                      zero
-                      lanes
-                      (& word-ty))))))
+              (return
+                (Ok
+                  (lower-emit-uniform-lanes
+                    state
+                    (& (Var var-id))
+                    lanes
+                    (& (Bool))))))
             (if (>
               (lower-simd-lanes-for-elem-type
                 (lower-state-mode state)
@@ -63310,25 +63338,20 @@
             expr-id
             "lower: unsupported SIMD varying enum match pattern"))])))
 
-;; A payload too wide for one register at this lane count may be bound as long
-;; as the arm does not read it. Such a payload is not loaded: no vector could
-;; hold it.
+;; A payload the arm does not read is not loaded: at this lane count its lanes may
+;; be too wide for one register, or too narrow to fill it.
 (define (lower-avx2-enum-field-skipped?
   [ctx : tc_core.TcContext]
   [body-id : i64]
-  [name-id : i64]
-  [bytes : i64]
-  [vector-bytes : i64]) : bool
+  [name-id : i64]) : bool
   (let
     [expr-bases : i64 (tc_core.tc-context-expr-bases ctx)]
-    (and
-      (> bytes vector-bytes)
-      (not
-        (tc_core.tc-expr-uses-free-name?
-          expr-bases
-          (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
-          (tc_core.tc-env-key-name-text name-id)
-          Nil)))))
+    (not
+      (tc_core.tc-expr-uses-free-name?
+        expr-bases
+        (& (tc_core.tc-expr-get-unspanned-bases expr-bases body-id))
+        (tc_core.tc-env-key-name-text name-id)
+        Nil))))
 
 (define (lower-avx2-enum-bind-pattern
   [m : (& LowerMaskedEmitCtx)]
@@ -63440,11 +63463,7 @@
                             (lower-avx2-enum-field-skipped?
                               ctx
                               body-id
-                              bind-name
-                              (*
-                                (lower-type-size ctx (& field-ty))
-                                m.site.lanes)
-                              (lower-simd-vector-bytes (lower-state-mode s)))
+                              bind-name)
                             (match (lower-avx2-enum-field-vector
                               s
                               base
@@ -65507,7 +65526,11 @@
           [_ false]))
         (Ok (Expr call-state (Var result-var) result-ty))
         (Ok
-          (lower-emit-splat call-state (& (Var result-var)) lanes (& result-ty)))))))
+          (lower-emit-uniform-lanes
+            call-state
+            (& (Var result-var))
+            lanes
+            (& result-ty)))))))
 
 (defenum LowerPreparedSpmdCall
   (:must-use)
@@ -65538,6 +65561,42 @@
         expr-id
         origin)]))
 
+;; A call that is the same in every lane, made once, and only if a lane is active: it
+;; may trap, or not end (#12925). Its value is a zero that no lane reads otherwise.
+(define (lower-masked-uniform-call
+  [m : (& LowerMaskedEmitCtx)]
+  [state : LowerState]
+  [func : ast.AstExpr]
+  [func-id : i64]
+  [args : ast.AstExprList]
+  [result-ty : ast.AstType]
+  [expr-id : i64]) : ResultLowerExpr
+  (let
+    [ctx : tc_core.TcContext (lower-mctx-ctx m)]
+    [scope : LowerExprScope
+      (LowerExprScope ctx (lower-mctx-env m) (lower-mctx-type-env m))]
+    [any : ir.CompilerIrValue
+      (match (lower-mctx-mask m)
+        [(No)
+          (return (lower-call scope state func func-id args result-ty expr-id))]
+        [(Some mask)
+          (lower-built-value
+            (lower-emit-mask-reduce state (Any) (& mask) m.site.lanes))])]
+    [skip : i64 (lower-state-current-label state)]
+    [yes : i64 (lower-fresh-block-id state "spmd_call")]
+    [end : i64 (lower-fresh-block-id state "spmd_call_end")]
+    [s : LowerState (lower-spmd-branch-to-body state any yes end)]
+    (match (try (lower-call scope s func func-id args result-ty expr-id))
+      [(Expr s value ty)
+        (let
+          [zero : ir.CompilerIrValue
+            (match (& ty)
+              [(Unit) (return (lower-if-single-merge s value end ty))]
+              [(or (F32) (F64)) (F64 (cast 0 : u64))]
+              [(Bool) (Bool false)]
+              [_ (I64 0)])]
+          (lower-if-merge ctx s zero skip value end ty))])))
+
 (define (lower-spmd-prepare-masked-call
   [m : (& LowerMaskedEmitCtx)]
   [state : LowerState]
@@ -65558,24 +65617,18 @@
         (& (lower-mctx-bound m))
         (& args))
       0)
-      (match (lower-call
-        (LowerExprScope ctx (lower-mctx-env m) (lower-mctx-type-env m))
-        state
-        func
-        func-id
-        args
-        (deref result-ty)
-        expr-id)
-        [(Err diagnostic) (Done (Err diagnostic))]
-        [(Ok lowered)
-          (match (& lowered)
-            [(Expr call-state call-value call-ty)
-              (Done
-                (if (or
-                  (tc_core.tc-type-eq call-ty (Unit))
-                  (lower-type-bool? call-ty))
-                  (Ok lowered)
-                  (Ok (lower-emit-splat call-state call-value lanes call-ty))))])])
+      (Done
+        (match (lower-masked-uniform-call
+          m
+          state
+          func
+          func-id
+          args
+          (deref result-ty)
+          expr-id)
+          [(Ok (Expr s value ty))
+            (Ok (lower-emit-uniform-lanes s (& value) lanes (& ty)))]
+          [(Err diagnostic) (Err diagnostic)]))
       (match (lower-avx512-spmd-call-args m state params (& args))
         [(Err diagnostic) (Done (Err diagnostic))]
         [(Ok args-state call-args varying?)
@@ -81060,7 +81113,10 @@
                                         cell-ty
                                         (ir.compiler-ir-global-storage-clone
                                           storage)
-                                        false)]))
+                                        false)
+                                      (lower-decl-index-builder-push!
+                                        (&mut eager-decl-indices)
+                                        cursor.index)]))
                                 (lower-module-ownership-record-global-id!
                                   lower-state
                                   global-symbol
@@ -81344,7 +81400,10 @@
                                                     ret))))
                                             (ir.CompilerIrGlobalStorage.Word)
                                             (ast.ast-decl-meta-cold?
-                                              (& decl-meta))))
+                                              (& decl-meta)))
+                                          (lower-decl-index-builder-push!
+                                            (&mut eager-decl-indices)
+                                            cursor.index))
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& lowered-functions)
@@ -82634,6 +82693,8 @@
   (let
     [prev-provider : i64 (tc_core.tc-context-provider-id ctx)]
     [prev-prov-id : i64 (tc_core.tc-context-provider-provenance-id ctx)]
+    [walk-binding : tc_core.TcTypeWalkBinding
+      (tc_core.tc-type-walk-bind! (tc_core.tc-context-job-state ctx))]
     ;; Lowering re-reads code typecheck admitted (#8733).
     (tc_core.tc-context-with-admitted-provider! ctx)
     ;; Checked typechecking can probe aggregate layout with helper contexts
@@ -82715,6 +82776,7 @@
                       (& proof-request)
                       "pointer proof: requested lowering did not complete"))
                   (Err message)]))])]
+      (tc_core.tc-type-walk-restore! walk-binding)
       (tc_core.tc-context-restore-provider! ctx prev-provider prev-prov-id)
       result)))
 

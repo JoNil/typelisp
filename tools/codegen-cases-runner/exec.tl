@@ -875,8 +875,13 @@
         (string.eq (& cdef.do-action) "build")
         (string.eq (& cdef.do-action) "build-run"))
       (let
-        [bin : String (str_cat.str-cat (string.copy (& st.dir)) "/program")]
-        [bin-exe : String (str_cat.str-cat (string.copy (& bin)) ".exe")]
+        [bin : String
+          (str_cat.str-cat
+            (string.copy (& st.dir))
+            "/program"
+            (string.copy (& cfg.exe-ext)))]
+        [bin-exe : String
+          (str_cat.str-cat (string.copy (& st.dir)) "/program.exe")]
         [argv : svec.Vec (source-argv "build" st (& st.flags))]
         (log-err!
           st
@@ -912,62 +917,79 @@
                     (& bin-exe)))
                 true]))))]
     [(string.eq (& cdef.do-action) "link-run")
-      (do-compile! cfg st "")
-      (cond
-        [(not (require-step! st "compile")) false]
-        [(string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
-          (set! st.ran false)
-          (simd-record! cfg st)
-          true]
-        [(string.eq (& cfg.host) "linux")
-          (let
-            [obj : String (str_cat.str-cat (string.copy (& st.dir)) "/out.o")]
-            [bin : String (str_cat.str-cat (string.copy (& st.dir)) "/program")]
-            [as-argv : svec.Vec (svec.new)]
-            (svec.push-ref! (&mut as-argv) (string.copy (& st.asm-path)))
-            (svec.push-ref! (&mut as-argv) "-o")
-            (svec.push-ref! (&mut as-argv) (string.copy (& obj)))
-            (run-action-cmd! st "assemble" "as" (& as-argv))
-            (if (not (require-step! st "GNU as"))
-              false
+      (if (string.eq (& cfg.host) "windows")
+        (let
+          [exec-mode : String (simd-execution-mode cfg (& st.mode))]
+          (if (and
+            (not (string.eq (& exec-mode) "unavailable"))
+            (not (parser.case-needs-compile-step? cdef)))
+            ;; Windows `link-run` cases that do not inspect assembly or compile
+            ;; artifacts go straight to `typelisp run` / `typelisp build` + SDE
+            ;; instead of compiling twice.
+            (do-compiler-run! cfg st)
+            (begin
+              (do-compile! cfg st "")
+              (cond
+                [(not (require-step! st "compile")) false]
+                [(string.eq (& exec-mode) "unavailable")
+                  (set! st.ran false)
+                  (simd-record! cfg st)
+                  true]
+                [else (do-compiler-run! cfg st)]))))
+        (begin
+          (do-compile! cfg st "")
+          (cond
+            [(not (require-step! st "compile")) false]
+            [(string.eq (simd-execution-mode cfg (& st.mode)) "unavailable")
+              (set! st.ran false)
+              (simd-record! cfg st)
+              true]
+            [(string.eq (& cfg.host) "linux")
               (let
-                [entry : String (linux-entry-symbol (& st.asm-text))]
-                [archive-res : StdlibArchiveResult
-                  (linux-stdlib-archive cfg (& st.flags) (& st.asm-text))]
-                (if (not archive-res.ok)
-                  (begin
-                    (record-fail! st st.case-line (& archive-res.error))
-                    false)
+                [obj : String
+                  (str_cat.str-cat (string.copy (& st.dir)) "/out.o")]
+                [bin : String
+                  (str_cat.str-cat (string.copy (& st.dir)) "/program")]
+                [as-argv : svec.Vec (svec.new)]
+                (svec.push-ref! (&mut as-argv) (string.copy (& st.asm-path)))
+                (svec.push-ref! (&mut as-argv) "-o")
+                (svec.push-ref! (&mut as-argv) (string.copy (& obj)))
+                (run-action-cmd! st "assemble" "as" (& as-argv))
+                (if (not (require-step! st "GNU as"))
+                  false
                   (let
-                    [ld-argv : svec.Vec (svec.new)]
-                    (svec.push-ref! (&mut ld-argv) obj)
-                    (svec.push-ref! (&mut ld-argv) "-o")
-                    (svec.push-ref! (&mut ld-argv) (string.copy (& bin)))
-                    (svec.push-ref! (&mut ld-argv) "-static")
-                    (when
-                      (> (string.string-length (& archive-res.path)) 0)
-                      (svec.push-ref! (&mut ld-argv) "-z")
-                      (svec.push-ref! (&mut ld-argv) "noexecstack")
-                      (svec.push-ref! (&mut ld-argv) "--gc-sections")
-                      (svec.push-ref! (&mut ld-argv) "-z")
-                      (svec.push-ref! (&mut ld-argv) "start-stop-gc")
-                      (svec.push-ref! (&mut ld-argv) "--start-group")
-                      (svec.push-ref! (&mut ld-argv) archive-res.path)
-                      (svec.push-ref! (&mut ld-argv) "--end-group"))
-                    (svec.push-ref! (&mut ld-argv) "-e")
-                    (svec.push-ref! (&mut ld-argv) entry)
-                    (run-action-cmd! st "link" "ld" (& ld-argv))
-                    (if (not (require-step! st "GNU ld"))
-                      false
+                    [entry : String (linux-entry-symbol (& st.asm-text))]
+                    [archive-res : StdlibArchiveResult
+                      (linux-stdlib-archive cfg (& st.flags) (& st.asm-text))]
+                    (if (not archive-res.ok)
                       (begin
-                        (execute-program! cfg st (& bin))
-                        true)))))))]
-        [else
-          ;; Windows: `typelisp compile` with `target -` emits Linux ELF assembly
-          ;; for asm-shape checks, while Windows execution uses `typelisp run`
-          ;; (or `typelisp build` + SDE) so MSVC/Windows SDK discovery and
-          ;; host-target codegen match the compiler contract.
-          (do-compiler-run! cfg st)])]
+                        (record-fail! st st.case-line (& archive-res.error))
+                        false)
+                      (let
+                        [ld-argv : svec.Vec (svec.new)]
+                        (svec.push-ref! (&mut ld-argv) obj)
+                        (svec.push-ref! (&mut ld-argv) "-o")
+                        (svec.push-ref! (&mut ld-argv) (string.copy (& bin)))
+                        (svec.push-ref! (&mut ld-argv) "-static")
+                        (when
+                          (> (string.string-length (& archive-res.path)) 0)
+                          (svec.push-ref! (&mut ld-argv) "-z")
+                          (svec.push-ref! (&mut ld-argv) "noexecstack")
+                          (svec.push-ref! (&mut ld-argv) "--gc-sections")
+                          (svec.push-ref! (&mut ld-argv) "-z")
+                          (svec.push-ref! (&mut ld-argv) "start-stop-gc")
+                          (svec.push-ref! (&mut ld-argv) "--start-group")
+                          (svec.push-ref! (&mut ld-argv) archive-res.path)
+                          (svec.push-ref! (&mut ld-argv) "--end-group"))
+                        (svec.push-ref! (&mut ld-argv) "-e")
+                        (svec.push-ref! (&mut ld-argv) entry)
+                        (run-action-cmd! st "link" "ld" (& ld-argv))
+                        (if (not (require-step! st "GNU ld"))
+                          false
+                          (begin
+                            (execute-program! cfg st (& bin))
+                            true)))))))]
+            [else (do-compiler-run! cfg st)])))]
     [else
       (record-fail!
         st

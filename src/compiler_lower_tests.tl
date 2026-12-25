@@ -533,8 +533,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (optimize.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (match (optimize.opt-licm-function-with-context-result-and-direct-call-clean
         type-segment-bases
         (& (optimize.opt-cfg-context-build-borrowed blocks))
@@ -1351,7 +1350,7 @@
   "(define (main) : i64 (comptime (if (< 1 2) (* 6 7) 0)))")
 
 (define (compiler-lower-comptime-let-source) : String
-  "(define (main) : i64 (comptime (let [x 40] (+ x 2))))")
+  "(define (main) : i64 (comptime (let [x : i64 40] (+ x 2))))")
 
 (define (compiler-lower-comptime-runtime-var-source) : String
   "(define (main [x : i64]) : i64 (comptime x))")
@@ -25864,6 +25863,8 @@ dirty.reach.done:
   elem-ptr-and-u64-optimize-alike
   (let
     [source : String (elem-ptr-twin-source)]
+    ;; Otherwise the `u64` program would count every store as raw.
+    (optimize.opt-test-u64-is-elem-ptr! true)
     (for [level (iterator.range 0 4)]
       (let
         [named-count : i64 0]
@@ -25883,7 +25884,8 @@ dirty.reach.done:
         (test.assert-string-eq
           named
           plain
-          "a pass treats ElemPtr differently from u64")))))
+          "a pass treats ElemPtr differently from u64")))
+    (optimize.opt-test-u64-is-elem-ptr! false)))
 
 ;; --- `ElemPtr` in packed arguments -------------------------------------------
 ;; `ping` and `pong` call each other with every view unchanged, so both take them
@@ -26075,6 +26077,86 @@ dirty.reach.done:
             (elem-ptr-param-size (& functions) "pull" 2)
             4
             "the source of a cast has its own element size")])]
+    [(Err diagnostic)
+      (test.assert-true
+        false
+        (cdiag.compiler-diagnostic-render (& (deref diagnostic))))]))
+
+;; --- The header of an array passed by value ----------------------------------
+;; `cursor` is passed by value, so its header is copied and then split into words. The
+;; stores through it stay checked ones: the loop reads the header of `targets` once and
+;; has a version without bounds checks (#12934).
+(define (elem-ptr-by-value-source) : String
+  "(import stdlib.iterator)
+(define (fill-pred!
+  [count : i64]
+  [succ-offsets : (& succ-offsets (__tl_dyn-array i64))]
+  [succ-targets : (& succ-targets (__tl_dyn-array i64))]
+  [pred-offsets : (&mut pred-offsets (__tl_dyn-array i64))]
+  [pred-sources : (&mut pred-sources (__tl_dyn-array i64))]
+  [cursor : (__tl_dyn-array i64)]) : unit
+  (let
+    [total : i64 0]
+    (for [edge (iterator.range 0 (array-ref succ-offsets count))]
+      (let
+        [target : i64 (array-ref succ-targets edge)]
+        (if (>= target 0)
+          (set! (array-ref cursor target) (+ (array-ref cursor target) 1))
+          unit)))
+    (for [block (iterator.range 0 count)]
+      (set! (array-ref pred-offsets block) total)
+      (+= total (array-ref cursor block))
+      (set! (array-ref cursor block) (array-ref pred-offsets block)))
+    (set! (array-ref pred-offsets count) total)
+    (for [block (iterator.range 0 count)]
+      (for [edge
+        (iterator.range
+          (array-ref succ-offsets block)
+          (array-ref succ-offsets (+ block 1)))]
+        (let
+          [target : i64 (array-ref succ-targets edge)]
+          (when
+            (>= target 0)
+            (set! (array-ref pred-sources (array-ref cursor target)) block)
+            (set! (array-ref cursor target) (+ (array-ref cursor target) 1))))))))
+(define (main) : i64
+  (let [a (__tl_make-array i64 9)] [b (__tl_make-array i64 9)] [c (__tl_make-array i64 9)] [d (__tl_make-array i64 9)] [e (__tl_make-array i64 9)]
+    (fill-pred! 8 (& a) (& b) (&mut c) (&mut d) e)
+    (array-ref c 3)))")
+
+(test
+  elem-ptr-by-value-header
+  (match (elem-ptr-lowered (& (elem-ptr-by-value-source)))
+    [(Ok program spans _)
+      (match (optimize.optimize-program-with-spans-and-level
+        (& program)
+        spans
+        2)
+        [(Program (Program _ functions _ _) _)
+          (let
+            [fast? : bool false]
+            (test.assert-i64-eq
+              (elem-ptr-raw-loads (& functions) "fill-pred!")
+              0
+              "no header is read raw")
+            (for [f (iterator.range 0 functions.len)]
+              (match (ir.compiler-ir-function-seq-borrow functions f)
+                [(Function name _ _ _ (Array seq) _ _)
+                  (when
+                    (string.contains
+                      (& (ir.compiler-ir-symbol-text name))
+                      "fill-pred!")
+                    (for [b (iterator.range 0 seq.len)]
+                      (match (ir.compiler-ir-block-seq-borrow seq b)
+                        [(Block label _)
+                          (when
+                            (string.contains
+                              (& (ir.compiler-ir-label-text label))
+                              "while_body.2__bce_fast")
+                            (set! fast? true))])))]))
+            (test.assert-true
+              fast?
+              "the loop that stores has a version without bounds checks"))])]
     [(Err diagnostic)
       (test.assert-true
         false

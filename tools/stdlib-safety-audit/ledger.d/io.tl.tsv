@@ -295,14 +295,16 @@ call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-fill-locked!
 call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-hold!
 call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-read-locked!
 call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-take-locked!
-call	function:stdlib.io/stdin-read-line	extern:stdlib.string/string-runtime-index-of-byte
-call	function:stdlib.io/stdin-read-line	function:stdlib.byte_buf/from-array
 call	function:stdlib.io/stdin-read-line	function:stdlib.io/panic
-call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-fill-locked!
-call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-hold!
-call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-take-locked!
+call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-read-until-status
 call	function:stdlib.io/stdin-read-locked!	function:stdlib.io/last-error-code
 call	function:stdlib.io/stdin-read-locked!	function:stdlib.io/platform-read
+call	function:stdlib.io/stdin-read-until-status	extern:stdlib.string/string-runtime-index-of-byte
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.byte_buf/from-array
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/last-error-code
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-fill-locked!
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-hold!
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-take-locked!
 call	function:stdlib.io/stdin-take-locked!	function:stdlib.byte_buf/reserve
 call	function:stdlib.io/stdin-take-locked!	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.io/stdout-flush	function:stdlib.io/flush-stdout
@@ -525,8 +527,8 @@ decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	2188	3	unsafe	
 decl	function:stdlib.io/read-file	function	stdlib/io.tl	2221	1	ordinary	-	-	-
 decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	3053	1	ordinary	-	-	-
 decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	2195	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	3356	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	3352	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	3386	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	3382	1	ordinary	-	-	-
 decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2560	1	ordinary	-	-	-
 decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2548	1	ordinary	-	-	-
 decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2554	1	ordinary	-	-	-
@@ -541,20 +543,21 @@ decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2504	1	ordina
 decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2498	1	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	674	1	ordinary	-	-	-
 decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2740	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3382	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3392	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3412	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3422	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3251	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-fill-locked!	function	stdlib/io.tl	3204	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-hold!	function	stdlib/io.tl	3172	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	3074	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3302	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3332	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	3078	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3268	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3321	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-read-locked!	function	stdlib/io.tl	3191	3	unsafe	-	-	-
+decl	function:stdlib.io/stdin-read-until-status	function	stdlib/io.tl	3268	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-take-locked!	function	stdlib/io.tl	3233	3	unsafe	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3378	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3360	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3370	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3408	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3390	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3400	1	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	554	1	ordinary	-	-	-
 decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3041	1	ordinary	-	-	-
 decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3023	1	ordinary	-	-	-
@@ -1033,20 +1036,11 @@ operation	function:stdlib.io/stdin-read-bytes	surface:ptr-offset
 operation	function:stdlib.io/stdin-read-bytes	surface:return
 operation	function:stdlib.io/stdin-read-bytes	surface:unsafe
 operation	function:stdlib.io/stdin-read-bytes	surface:while
-operation	function:stdlib.io/stdin-read-line	surface:+
-operation	function:stdlib.io/stdin-read-line	surface:<
-operation	function:stdlib.io/stdin-read-line	surface:<=
-operation	function:stdlib.io/stdin-read-line	surface:=
-operation	function:stdlib.io/stdin-read-line	surface:>=
-operation	function:stdlib.io/stdin-read-line	surface:__tl_make-array
+operation	function:stdlib.io/stdin-read-line	surface:!=
 operation	function:stdlib.io/stdin-read-line	surface:begin
-operation	function:stdlib.io/stdin-read-line	surface:cast
 operation	function:stdlib.io/stdin-read-line	surface:if
-operation	function:stdlib.io/stdin-read-line	surface:int->ptr
-operation	function:stdlib.io/stdin-read-line	surface:not
-operation	function:stdlib.io/stdin-read-line	surface:ptr-offset
+operation	function:stdlib.io/stdin-read-line	surface:ptr-addr-of
 operation	function:stdlib.io/stdin-read-line	surface:unsafe
-operation	function:stdlib.io/stdin-read-line	surface:while
 operation	function:stdlib.io/stdin-read-locked!	surface:<
 operation	function:stdlib.io/stdin-read-locked!	surface:=
 operation	function:stdlib.io/stdin-read-locked!	surface:atomic-store!
@@ -1055,6 +1049,22 @@ operation	function:stdlib.io/stdin-read-locked!	surface:if
 operation	function:stdlib.io/stdin-read-locked!	surface:ptr-addr-of
 operation	function:stdlib.io/stdin-read-locked!	surface:unsafe
 operation	function:stdlib.io/stdin-read-locked!	surface:while
+operation	function:stdlib.io/stdin-read-until-status	surface:+
+operation	function:stdlib.io/stdin-read-until-status	surface:-
+operation	function:stdlib.io/stdin-read-until-status	surface:<
+operation	function:stdlib.io/stdin-read-until-status	surface:<=
+operation	function:stdlib.io/stdin-read-until-status	surface:=
+operation	function:stdlib.io/stdin-read-until-status	surface:>=
+operation	function:stdlib.io/stdin-read-until-status	surface:__tl_make-array
+operation	function:stdlib.io/stdin-read-until-status	surface:begin
+operation	function:stdlib.io/stdin-read-until-status	surface:cast
+operation	function:stdlib.io/stdin-read-until-status	surface:if
+operation	function:stdlib.io/stdin-read-until-status	surface:int->ptr
+operation	function:stdlib.io/stdin-read-until-status	surface:not
+operation	function:stdlib.io/stdin-read-until-status	surface:ptr-offset
+operation	function:stdlib.io/stdin-read-until-status	surface:ptr-write!
+operation	function:stdlib.io/stdin-read-until-status	surface:unsafe
+operation	function:stdlib.io/stdin-read-until-status	surface:while
 operation	function:stdlib.io/stdin-take-locked!	surface:+
 operation	function:stdlib.io/stdin-take-locked!	surface:__tl_array-data
 operation	function:stdlib.io/stdin-take-locked!	surface:begin
@@ -2823,6 +2833,36 @@ reaches-operation	function:stdlib.io/stdin-read-locked!	surface:ptr-write!
 reaches-operation	function:stdlib.io/stdin-read-locked!	surface:syscall
 reaches-operation	function:stdlib.io/stdin-read-locked!	surface:unsafe
 reaches-operation	function:stdlib.io/stdin-read-locked!	surface:while
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:!=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:+
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:-
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:<
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:<=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:>
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:>=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:__tl_array-data
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:__tl_box-take
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:__tl_make-array
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:array-length
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-cas!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-store!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:begin
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:cast
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:if
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:int->ptr
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:not
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr->int
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-cast
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-offset
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-read
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-write!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:return
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:syscall
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:unsafe
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:while
 reaches-operation	function:stdlib.io/stdin-take-locked!	surface:+
 reaches-operation	function:stdlib.io/stdin-take-locked!	surface:-
 reaches-operation	function:stdlib.io/stdin-take-locked!	surface:<
@@ -3662,6 +3702,7 @@ scc	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-read-bytes
 scc	function:stdlib.io/stdin-read-eof?	function:stdlib.io/stdin-read-eof?
 scc	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-read-line
 scc	function:stdlib.io/stdin-read-locked!	function:stdlib.io/stdin-read-locked!
+scc	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-read-until-status
 scc	function:stdlib.io/stdin-take-locked!	function:stdlib.io/stdin-take-locked!
 scc	function:stdlib.io/stdout-flush	function:stdlib.io/stdout-flush
 scc	function:stdlib.io/stdout-write	function:stdlib.io/stdout-write
@@ -3802,6 +3843,7 @@ unsafe-declaration-path	function:stdlib.io/stdin-hold!	present
 unsafe-declaration-path	function:stdlib.io/stdin-read-bytes	present
 unsafe-declaration-path	function:stdlib.io/stdin-read-line	present
 unsafe-declaration-path	function:stdlib.io/stdin-read-locked!	present
+unsafe-declaration-path	function:stdlib.io/stdin-read-until-status	present
 unsafe-declaration-path	function:stdlib.io/stdin-take-locked!	present
 unsafe-declaration-path	function:stdlib.io/stdout-write	present
 unsafe-declaration-path	function:stdlib.io/stdout-write-line	present
@@ -3865,6 +3907,7 @@ blocked-call-closure	function:stdlib.io/stdin-at-eof?	unknown
 blocked-call-closure	function:stdlib.io/stdin-hold!	unknown
 blocked-call-closure	function:stdlib.io/stdin-read-bytes	unknown
 blocked-call-closure	function:stdlib.io/stdin-read-line	unknown
+blocked-call-closure	function:stdlib.io/stdin-read-until-status	unknown
 blocked-call-closure	function:stdlib.io/stdout-write	unknown
 blocked-call-closure	function:stdlib.io/stdout-write-line	unknown
 blocked-call-closure	function:stdlib.io/try-append-file	unknown
@@ -4167,13 +4210,15 @@ call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-fill-locked!
 call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-hold!
 call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-read-locked!
 call	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-take-locked!
-call	function:stdlib.io/stdin-read-line	extern:stdlib.string/string-runtime-index-of-byte
-call	function:stdlib.io/stdin-read-line	function:stdlib.byte_buf/from-array
 call	function:stdlib.io/stdin-read-line	function:stdlib.io/panic
-call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-fill-locked!
-call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-hold!
-call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-take-locked!
+call	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-read-until-status
 call	function:stdlib.io/stdin-read-locked!	function:stdlib.io/platform-read
+call	function:stdlib.io/stdin-read-until-status	extern:stdlib.string/string-runtime-index-of-byte
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.byte_buf/from-array
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/last-error-code
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-fill-locked!
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-hold!
+call	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-take-locked!
 call	function:stdlib.io/stdin-take-locked!	function:stdlib.byte_buf/reserve
 call	function:stdlib.io/stdin-take-locked!	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.io/stdout-flush	function:stdlib.io/flush-stdout
@@ -4440,8 +4485,8 @@ decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	2188	3	unsafe	
 decl	function:stdlib.io/read-file	function	stdlib/io.tl	2221	1	ordinary	-	-	-
 decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	3053	1	ordinary	-	-	-
 decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	2195	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	3356	1	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	3352	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	3386	1	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	3382	1	ordinary	-	-	-
 decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2560	1	ordinary	-	-	-
 decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2548	1	ordinary	-	-	-
 decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2554	1	ordinary	-	-	-
@@ -4456,20 +4501,21 @@ decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2504	1	ordina
 decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2498	1	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	674	1	ordinary	-	-	-
 decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2740	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3382	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3392	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3412	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3422	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3251	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-fill-locked!	function	stdlib/io.tl	3204	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-hold!	function	stdlib/io.tl	3172	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	3074	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3302	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	3332	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	3078	1	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3268	1	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3321	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-read-locked!	function	stdlib/io.tl	3191	3	unsafe	-	-	-
+decl	function:stdlib.io/stdin-read-until-status	function	stdlib/io.tl	3268	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-take-locked!	function	stdlib/io.tl	3233	3	unsafe	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3378	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3360	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3370	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3408	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3390	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3400	1	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	554	1	ordinary	-	-	-
 decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3041	1	ordinary	-	-	-
 decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3023	1	ordinary	-	-	-
@@ -5057,20 +5103,11 @@ operation	function:stdlib.io/stdin-read-bytes	surface:ptr-offset
 operation	function:stdlib.io/stdin-read-bytes	surface:return
 operation	function:stdlib.io/stdin-read-bytes	surface:unsafe
 operation	function:stdlib.io/stdin-read-bytes	surface:while
-operation	function:stdlib.io/stdin-read-line	surface:+
-operation	function:stdlib.io/stdin-read-line	surface:<
-operation	function:stdlib.io/stdin-read-line	surface:<=
-operation	function:stdlib.io/stdin-read-line	surface:=
-operation	function:stdlib.io/stdin-read-line	surface:>=
-operation	function:stdlib.io/stdin-read-line	surface:__tl_make-array
+operation	function:stdlib.io/stdin-read-line	surface:!=
 operation	function:stdlib.io/stdin-read-line	surface:begin
-operation	function:stdlib.io/stdin-read-line	surface:cast
 operation	function:stdlib.io/stdin-read-line	surface:if
-operation	function:stdlib.io/stdin-read-line	surface:int->ptr
-operation	function:stdlib.io/stdin-read-line	surface:not
-operation	function:stdlib.io/stdin-read-line	surface:ptr-offset
+operation	function:stdlib.io/stdin-read-line	surface:ptr-addr-of
 operation	function:stdlib.io/stdin-read-line	surface:unsafe
-operation	function:stdlib.io/stdin-read-line	surface:while
 operation	function:stdlib.io/stdin-read-locked!	surface:<
 operation	function:stdlib.io/stdin-read-locked!	surface:=
 operation	function:stdlib.io/stdin-read-locked!	surface:atomic-store!
@@ -5079,6 +5116,22 @@ operation	function:stdlib.io/stdin-read-locked!	surface:if
 operation	function:stdlib.io/stdin-read-locked!	surface:ptr-addr-of
 operation	function:stdlib.io/stdin-read-locked!	surface:unsafe
 operation	function:stdlib.io/stdin-read-locked!	surface:while
+operation	function:stdlib.io/stdin-read-until-status	surface:+
+operation	function:stdlib.io/stdin-read-until-status	surface:-
+operation	function:stdlib.io/stdin-read-until-status	surface:<
+operation	function:stdlib.io/stdin-read-until-status	surface:<=
+operation	function:stdlib.io/stdin-read-until-status	surface:=
+operation	function:stdlib.io/stdin-read-until-status	surface:>=
+operation	function:stdlib.io/stdin-read-until-status	surface:__tl_make-array
+operation	function:stdlib.io/stdin-read-until-status	surface:begin
+operation	function:stdlib.io/stdin-read-until-status	surface:cast
+operation	function:stdlib.io/stdin-read-until-status	surface:if
+operation	function:stdlib.io/stdin-read-until-status	surface:int->ptr
+operation	function:stdlib.io/stdin-read-until-status	surface:not
+operation	function:stdlib.io/stdin-read-until-status	surface:ptr-offset
+operation	function:stdlib.io/stdin-read-until-status	surface:ptr-write!
+operation	function:stdlib.io/stdin-read-until-status	surface:unsafe
+operation	function:stdlib.io/stdin-read-until-status	surface:while
 operation	function:stdlib.io/stdin-take-locked!	surface:+
 operation	function:stdlib.io/stdin-take-locked!	surface:__tl_array-data
 operation	function:stdlib.io/stdin-take-locked!	surface:begin
@@ -7033,6 +7086,7 @@ reaches-operation	function:stdlib.io/read-stdin-line	surface:ptr->int
 reaches-operation	function:stdlib.io/read-stdin-line	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/read-stdin-line	surface:ptr-cast
 reaches-operation	function:stdlib.io/read-stdin-line	surface:ptr-offset
+reaches-operation	function:stdlib.io/read-stdin-line	surface:ptr-write!
 reaches-operation	function:stdlib.io/read-stdin-line	surface:return
 reaches-operation	function:stdlib.io/read-stdin-line	surface:string-data
 reaches-operation	function:stdlib.io/read-stdin-line	surface:string-length
@@ -7232,6 +7286,7 @@ reaches-operation	function:stdlib.io/stdin-read-line	surface:ptr->int
 reaches-operation	function:stdlib.io/stdin-read-line	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/stdin-read-line	surface:ptr-cast
 reaches-operation	function:stdlib.io/stdin-read-line	surface:ptr-offset
+reaches-operation	function:stdlib.io/stdin-read-line	surface:ptr-write!
 reaches-operation	function:stdlib.io/stdin-read-line	surface:return
 reaches-operation	function:stdlib.io/stdin-read-line	surface:string-data
 reaches-operation	function:stdlib.io/stdin-read-line	surface:string-length
@@ -7257,6 +7312,38 @@ reaches-operation	function:stdlib.io/stdin-read-locked!	surface:ptr-cast
 reaches-operation	function:stdlib.io/stdin-read-locked!	surface:return
 reaches-operation	function:stdlib.io/stdin-read-locked!	surface:unsafe
 reaches-operation	function:stdlib.io/stdin-read-locked!	surface:while
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:!=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:+
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:-
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:<
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:<=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:>
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:>=
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:__tl_array-data
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:__tl_box-take
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:__tl_make-array
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:array-length
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:array-ref
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-cas!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-load
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:atomic-store!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:begin
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:cast
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:if
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:int->ptr
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:not
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr->int
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-cast
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-offset
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:ptr-write!
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:return
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:string-data
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:string-length
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:unsafe
+reaches-operation	function:stdlib.io/stdin-read-until-status	surface:while
 reaches-operation	function:stdlib.io/stdin-take-locked!	surface:+
 reaches-operation	function:stdlib.io/stdin-take-locked!	surface:-
 reaches-operation	function:stdlib.io/stdin-take-locked!	surface:<
@@ -8320,6 +8407,7 @@ scc	function:stdlib.io/stdin-read-bytes	function:stdlib.io/stdin-read-bytes
 scc	function:stdlib.io/stdin-read-eof?	function:stdlib.io/stdin-read-eof?
 scc	function:stdlib.io/stdin-read-line	function:stdlib.io/stdin-read-line
 scc	function:stdlib.io/stdin-read-locked!	function:stdlib.io/stdin-read-locked!
+scc	function:stdlib.io/stdin-read-until-status	function:stdlib.io/stdin-read-until-status
 scc	function:stdlib.io/stdin-take-locked!	function:stdlib.io/stdin-take-locked!
 scc	function:stdlib.io/stdout-flush	function:stdlib.io/stdout-flush
 scc	function:stdlib.io/stdout-write	function:stdlib.io/stdout-write
@@ -8490,6 +8578,7 @@ unsafe-declaration-path	function:stdlib.io/stdin-hold!	present
 unsafe-declaration-path	function:stdlib.io/stdin-read-bytes	present
 unsafe-declaration-path	function:stdlib.io/stdin-read-line	present
 unsafe-declaration-path	function:stdlib.io/stdin-read-locked!	present
+unsafe-declaration-path	function:stdlib.io/stdin-read-until-status	present
 unsafe-declaration-path	function:stdlib.io/stdin-take-locked!	present
 unsafe-declaration-path	function:stdlib.io/stdout-write	present
 unsafe-declaration-path	function:stdlib.io/stdout-write-line	present

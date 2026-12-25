@@ -250,6 +250,7 @@
         (linker.compiler-link-origins)
         (linker.RequireDwarf)
         false
+        false
         false).result
         [(Linked) (graph.Status.Ok)]
         [(Failed failure) (graph.Status.Err failure.message)])]
@@ -271,7 +272,8 @@
         (cli-origins)
         (linker.Preserve)
         (compact-argument? 4)
-        false).result
+        false
+        (and (> (io.arg-count) 4) (string.eq (io.arg 4) "live"))).result
         [(Linked) (graph.Status.Ok)]
         [(Failed failure) (graph.Status.Err failure.message)])])
     [(Ok) 0]

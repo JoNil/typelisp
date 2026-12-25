@@ -8,7 +8,11 @@
   (Big 1 2 3 4))
 
 (define (local-loop) : unit
-  (foreach ([g : i64 0 2]) (set! g (+ g 1))))
+  (foreach
+    ([g : i64 0 2])
+    (let
+      [g : i64 g]
+      (set! g (+ g 1)))))
 
 (define (read-after [r : (& r Big)]) : i64
   (begin

@@ -14,7 +14,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 |---|---|
 | Source language and standard library | See the source-operation and wrapper inventories below for the available dispositions, source reachability and missing inputs. |
 | Arena invalidation (#6450, #6670, #6671) | Final arena dispositions require checked owner, borrow, mark/reset and escape evidence. |
-| [Optimizer and IR contracts (#7274)](https://github.com/JoNil-Botta/typelisp/issues/7274) | Partial. The address-taken, effect and fault classifiers below are available. Complete per-transform assumptions, invalidation, witnesses and target coverage still need a disposition. |
+| [Optimizer and IR contracts (#7274)](https://github.com/JoNil-Botta/typelisp/issues/7274) | Partial. The address-taken rule and the effect and fault classifiers below are available. Complete per-transform assumptions, invalidation, witnesses and target coverage still need a disposition. |
 | Release evidence | Unassessed. Release review still needs exact-revision proof results and Linux and Windows gate receipts. |
 
 ## Safe-code contract
@@ -4888,79 +4888,7 @@ Effect classification distinguishes reads, writes, control flow and calls. The f
 
 ### Address-taken locals
 
-A stage can use the installed set, invalidate the set, or justify why the set is unobservable. The test build checks stage declarations against the transformed IR. See [`opt-addr-taken-check-stage!`](../src/compiler_optimize.tl) and [`opt-addr-taken-check-stage-catches-contract-breaks`](../src/compiler_optimize_tests.tl).
-
-[`opt-addr-taken-contract`](../src/compiler_optimize.tl)
-
-```lisp
-(define (opt-addr-taken-contract [pass : (& pass str)]) : OptAddrTakenContract
-    (cond
-      [(string.eq pass "fold") (Effect)]
-      [(string.eq pass "affine") (Shared)]
-      [(string.eq pass "ctor_fwd") (Effect)]
-      [(string.eq pass "slot_fwd") (Effect)]
-      [(string.eq pass "copy_fwd") (Effect)]
-      [(string.eq pass "nrvo") (Effect)]
-      [(string.eq pass "group_addrof") (Effect)]
-      [(string.eq pass "aggregate_split") (Effect)]
-      [(string.eq pass "str_view_scalarize") (Effect)]
-      [(string.eq pass "loop_promote")
-        (NotObservable "moves array lanes to vars, never an addr_of")]
-      [(string.eq pass "counter_sink") (Shared)]
-      [(string.eq pass "bounds_bypass") (Shared)]
-      [(string.eq pass "rotation") (Shared)]
-      [(string.eq pass "group_split")
-        (NotObservable
-          "splits group defs; an addr_of source is not a group def")]
-      [(string.eq pass "ssa")
-        (NotObservable "renames values, never an addr_of source")]
-      [(string.eq pass "global_entry_loads") (Shared)]
-      [(string.eq pass "gvn") (Shared)]
-      [(string.eq pass "bounds_dom") (Shared)]
-      [(string.eq pass "bounds_narrow") (Shared)]
-      [(string.eq pass "cvp_range") (Shared)]
-      [(string.eq pass "sccp") (NotObservable "folds constants and phis")]
-      [(string.eq pass "bool_branch")
-        (NotObservable "rewrites branch conditions")]
-      [(string.eq pass "thread_branch") (Shared)]
-      [(string.eq pass "cfg") (Effect)]
-      [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
-      [(string.eq pass "switch") (Shared)]
-      [(string.eq pass "cast_hoist") (Shared)]
-      [(string.eq pass "preheaders")
-        (NotObservable "splits edges, moves instructions")]
-      [(string.eq pass "rotate_ssa") (Shared)]
-      [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
-      [(string.eq pass "induction") (Shared)]
-      [(string.eq pass "counted_version") (Shared)]
-      [(string.eq pass "flag_exit") (Shared)]
-      [(string.eq pass "fill_call") (Shared)]
-      [(string.eq pass "copy_call") (Shared)]
-      [(string.eq pass "unroll") (Shared)]
-      [(string.eq pass "load_combine") (Shared)]
-      [(string.eq pass "lftr") (Shared)]
-      [(string.eq pass "post_lftr_licm") (Shared)]
-      [(string.eq pass "licm_unswitch") (Effect)]
-      [(string.eq pass "licm") (Shared)]
-      [(string.eq pass "pre_induction_sink") (Shared)]
-      [(string.eq pass "bounds_dom_le") (Shared)]
-      [(string.eq pass "mul_shift") (Shared)]
-      [(string.eq pass "gep_offset") (Shared)]
-      [(string.eq pass "phi_pre") (Shared)]
-      [(string.eq pass "global_gvn") (Shared)]
-      [(string.eq pass "bit_length")
-        (NotObservable "rewrites bit length idioms")]
-      [(string.eq pass "gep_split") (Shared)]
-      [(string.eq pass "cmp_sink") (NotObservable "sinks compares")]
-      [(string.eq pass "successor_sink") (Shared)]
-      [(string.eq pass "bool_branch_late") (Shared)]
-      [(string.eq pass "bitfold")
-        (NotObservable "rewrites bitwise trees, never an addr_of")]
-      [(string.eq pass "dce") (Effect)]
-      [(string.eq pass "commute_order") (Shared)]
-      [(string.eq pass "load_sink") (Shared)]
-      [else (Missing)]))
-```
+A local whose address is taken is storage and never an operand: one `alloc` defines it and only `addr_of` names it. Every other operand is a value that no store can change. `--verify-ir` checks this after lowering and after each pass. See [`opt-verify-address-taken`](../src/compiler_optimize.tl), [`opt-verify-address-taken-storage`](../src/compiler_optimize_tests.tl) and [`opt-verify-address-taken-extent`](../src/compiler_optimize_tests.tl).
 
 The bounded LICM field-range proof uses [`opt-load-ranges-disjoint?`](../src/compiler_optimize.tl). See [`licm-disjoint-field`](../src/tests/compiler_optimize_smoke.tl) and [`licm-disjoint-field-pipeline`](../src/tests/compiler_optimize_smoke.tl). Transitive managed-fatal capability remains a separate [#7608 obligation](https://github.com/JoNil-Botta/typelisp/issues/7608).
 

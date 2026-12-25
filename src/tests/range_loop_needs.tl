@@ -41,8 +41,6 @@
   (match func
     [(Function _ params _ frame blocks _ _)
       (let
-        [_addr-taken : unit
-          (opt.opt-function-addr-taken-install! frame (& blocks))]
         [ctx : opt.OptCfgContext (opt.opt-cfg-context-build (& blocks))]
         (match (opt.opt-cvp-range-blocks-with-context
           (ast.ast-node-pool-reader-type-segment-bases)

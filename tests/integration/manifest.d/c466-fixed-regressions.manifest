@@ -1,0 +1,7 @@
+# C466 regression tests for already-fixed issues (#8290, #10932).
+# Format: id|platform|opts|source|expected-exit|expected-stdout|args|extra-files|tags
+
+c466_8290_with_if_then_arith|all|0,2|tests/integration/c466_8290_with_if_then_arith.tl|42|-|-|-|-
+c466_8290_with_if_else_arith|all|0,2|tests/integration/c466_8290_with_if_else_arith.tl|42|-|-|-|-
+c466_8290_with_if_nested|all|0,2|tests/integration/c466_8290_with_if_nested.tl|42|-|-|-|-
+c466_10932_slice_view_arith_len|all|0,2|tests/integration/c466_10932_slice_view_arith_len.tl|6|-|-|-|-
