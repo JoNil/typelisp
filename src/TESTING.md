@@ -207,29 +207,14 @@ child output. Windows startup must decode the same
 rules, preserving program-name quoting separately; update their existing
 executable-template payload and ordered-event identities together.
 
-`cse-block-tables-keep-the-first-walk-state` installs address-taken facts for
-its own blocks before the raw CSE walks. A retired preceding function's facts
-must not be read. Keep the empty-state, generation and repeated-expression
-assertions when changing this fixture's setup.
-
 `sink_addr_taken_ptr_write.tl` is #8913's reproducer and
 `sink_addr_taken_local.tl` its variants: a read of an address-taken local, or a
 copy of one, before a store through its address, a callee store or a
 loop-carried store, used in one arm, and an element address formed from the
 local on both sides of such a store, and a read through its address before a
 direct def. Both run at opt0/1/2 on both hosts. The
-`single-predecessor-successor-sink` smoke keeps the successor-sink IR half:
-such a read, a rematerialized read and a rematerialized def stay above the
-store, and a load stays above a def of an address-taken var; each has a sinking
-control. `guard-first-dominator-sinking`, `gep-split-addr-taken-capture`,
-`store-addr-sink-next-to-store` and `load-sink-to-alu-consumer` pin the same
-rule for guard sinking, gep splitting, store address sinking and load sinking,
-each against a control whose address is not taken.
-
-`borrowed-address-collector-matches-visitor` compares the standalone borrowed
-collector with the original visitor on empty sets, late-block addresses,
-duplicates, encounter order and frame bounds. Keep that differential control
-alongside the #8913/#9420 gate and stale-state mutants when changing collection.
+`single-predecessor-successor-sink` smoke keeps the controls: the copy of a var
+that is only lent sinks, and so does a load placed after its definition.
 
 `bce_addr_taken_bound.tl` and `unroll_addr_taken_bound.tl` are #9420's bounds-
 versioning and trip-count reproducers: a `ptr-write!` raises the loop bound

@@ -10,8 +10,7 @@
 
 (define (versioned [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (opt.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (match (opt.opt-counted-version-function
         (&mut (opt.opt-clone-spans-empty))
         0
