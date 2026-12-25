@@ -141,14 +141,14 @@ contains addss
 not-contains vgather
 end-if
 if-mode avx2
-contains vgatherqps
-contains vpaddq
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
+contains vpblendd
 contains vaddps
 end-if
 if-mode avx512
-contains vgatherqps
-contains vpaddq
-contains vextractf32x8
+match ^[[:space:]]+vpbroadcastd [0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,4\), %ymm
+contains vpblendd
+contains vinserti64x4
 end-if
 
 # The gathered reduction's out-of-range index is an ordinary bounds trap.

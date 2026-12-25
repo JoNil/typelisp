@@ -1716,6 +1716,27 @@
           [(or (Eq) (Ne)) true]
           [_
             (and (!= (elem-of (& p.ty)) el-bool) (>= (compare-code (& p.op)) 0))]))]
+    [(GatherLoad p)
+      (and
+        (var-ok? p.dst vars)
+        (>= (elem-bytes (elem-of (& p.ty))) 4)
+        (ty-vw? (vec-ty p.lanes (& p.ty)))
+        (ptr-ok? (& p.base) vars)
+        (not (lit-val? (& p.base)))
+        (vec-index-ok? (& p.index-base) (& p.index) vars))]
+    [(VectorShuffle p)
+      (and
+        (var-ok? p.dst vars)
+        (>= (elem-bytes (elem-of (& p.ty))) 4)
+        (ty-vw? (vec-ty p.lanes (& p.ty)))
+        (var-val? (& p.source) vars)
+        (var-val? (& p.selector-low) vars)
+        ;; One vector of `i64` selectors for each half of 32-bit lanes.
+        (match (& p.selector-high)
+          [(Some v)
+            (and (var-val? v vars) (= (elem-bytes (elem-of (& p.ty))) 4))]
+          [(No) (= (elem-bytes (elem-of (& p.ty))) 8)])
+        (gp-arg-ok? (& p.active-lanes) vars))]
     [(LaneId d _ ty) (and (var-ok? d vars) (el-in? (elem-of ty) el-int))]
     [(or (MaskNot d v _) (MaskReduce d _ v _))
       (and (var-ok? d vars) (var-val? v vars))]
@@ -2106,7 +2127,7 @@
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _))
       (set! (deref vec?) true)
       (not last?)]
     [_ false]))
@@ -2124,6 +2145,8 @@
     [(VectorPrefix p) (vec-ty p.lanes (& p.ty))]
     [(VectorCompare p) (val-ty p.lanes (& p.ty) vw)]
     [(PredicatedLoad p) (val-ty p.lanes (& p.ty) vw)]
+    [(GatherLoad p) (vec-ty p.lanes (& p.ty))]
+    [(VectorShuffle p) (vec-ty p.lanes (& p.ty))]
     [(PredicatedStore p) (val-ty p.lanes (& p.ty) vw)]
     [(Select p) (val-ty p.lanes (& p.ty) vw)]
     [(or (MaskBinOp _ _ _ _ lanes) (TailMask _ _ _ lanes) (MaskNot _ _ lanes)
@@ -2158,7 +2181,7 @@
          (VectorUnOp _) (VectorReduce _ _ _ _ _) (VectorCompare _)
          (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
          (PredicatedLoad _) (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _))
       true]
     [(Select sp) (> sp.lanes 0)]
     [(SpmdCall p) (not (spmd-scalar? p))]
@@ -3000,6 +3023,8 @@
                   [(VectorLoad d _ _ lanes ty)
                     (array d (vec-ty lanes (& (ir-ty ty))))]
                   [(VectorBinOp p) (array p.dst (vec-ty p.lanes (& p.ty)))]
+                  [(GatherLoad p) (array p.dst (vec-ty p.lanes (& p.ty)))]
+                  [(VectorShuffle p) (array p.dst (vec-ty p.lanes (& p.ty)))]
                   [(VectorUnOp p) (array p.dst (vec-ty p.lanes (& p.ty)))]
                   [(VectorPrefix p) (array p.dst (vec-ty p.lanes (& p.ty)))]
                   [(VectorCompare p) (array p.dst (mask-ty p.lanes vw))]
@@ -3144,6 +3169,22 @@
   (match instr
     [(Splat _ v _ _) (= (vec-of vt v) 0)]
     [(LaneId _ _ _) true]
+    [(GatherLoad p)
+      (and
+        (= (vec-of vt (& p.base)) 0)
+        (= (vec-of vt (& p.index-base)) 0)
+        (= (vec-of vt (& p.index)) 0))]
+    [(VectorShuffle p)
+      (let
+        [t : i64 (vec-ty p.lanes (& p.ty))]
+        [st : i64 (bit-or ty-vi (bit-and t (bit-or ty-vy ty-vz)))]
+        (and
+          (= (vec-of vt (& p.source)) t)
+          (= (vec-of vt (& p.selector-low)) st)
+          (match (& p.selector-high)
+            [(Some v) (= (vec-of vt v) st)]
+            [(No) true])
+          (= (vec-of vt (& p.active-lanes)) 0)))]
     [(VectorLoad _ base idx _ _)
       (and (= (vec-of vt base) 0) (= (vec-of vt idx) 0))]
     [(VectorStore p)
@@ -3838,7 +3879,8 @@
                       (set! ok false)))]
                 [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
                      (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (TailMask _ _ _ _)
-                     (PredicatedLoad _) (VectorPrefix _))
+                     (PredicatedLoad _) (VectorPrefix _) (GatherLoad _)
+                     (VectorShuffle _))
                   (let
                     [ins : (& fn ir.CompilerIrInstr)
                       (& (array-ref instrs.slots ii))]
@@ -4440,6 +4482,14 @@
       [(PredicatedStore pp)
         (when (var-is? (& pp.index) d) (return -1))
         (when (var-is? (& pp.base) d) (+= is-d 1))]
+      [(GatherLoad gp)
+        (when
+          (or
+            (var-is? (& gp.base) d)
+            (var-is? (& gp.index-base) d)
+            (var-is? (& gp.index) d))
+          (return -1))]
+      [(VectorShuffle sp) (when (var-is? (& sp.active-lanes) d) (return -1))]
       [(Splat _ v _ _) (when (var-is? v d) (return -1))]
       [(or (VectorBinOp _) (VectorUnOp _) (VectorCompare _)
            (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (VectorPrefix _)
@@ -12357,6 +12407,7 @@
   [ins : (& ir.CompilerIrInstr)]) : i64
   (match ins
     [(BoundsCheck _ _ l) (* l 2)]
+    [(VectorShuffle p) (+ (* p.dst 2) 1)]
     [(BinOp d (or (Div) (Mod)) _ _ _) (+ (* d 2) 1)]
     [(BinOp d _ _ (I64 _) _)
       (pick (const-shift-traps? bases ins) (+ (* d 2) 1) -1)]
@@ -12718,7 +12769,7 @@
         [key : i64 (abort-site-key ctx.bases pi.backend-state ins)]
         [kind : i64
           (match ins
-            [(BoundsCheck _ _ _) 1]
+            [(or (BoundsCheck _ _ _) (VectorShuffle _)) 1]
             [(BinOp _ op _ _ _)
               (if (ir.compiler-ir-binop-shift? op)
                 4
@@ -12738,6 +12789,10 @@
             (bsc.compiler-backend-check-bounds-record!
               label
               (earlier-count (& ctx.earlier) key earlier))]
+          ;; As in scalar mode, the message has no position and no selector.
+          [(VectorShuffle _)
+            (emit-abort-call! b ctx pi -1 kind)
+            (return true)]
           [_ unit])
         (when
           (or rerun? (>= site 0))
@@ -15926,6 +15981,14 @@
             [(VectorBinOp _) true]
             [_ false])
           (vec-binop! b ctx ins dx)]
+        [(match ins
+            [(GatherLoad _) true]
+            [_ false])
+          (vec-gather! b ctx pi ins dx)]
+        [(match ins
+            [(VectorShuffle _) true]
+            [_ false])
+          (vec-shuffle! b ctx ins dx)]
         [(and
             (< ctx.vw 64)
             (match ins
@@ -16371,6 +16434,240 @@
     (br! b mo.mir-op-jcc-local 4 skip)
     skip))
 
+;; Lower the `GatherLoad` `ins` into `d`: one load for each lane, blended into
+;; its half of the result by scratch XMM1. The bounds checks of all lanes come
+;; before it in the IR. With the address of the indexes and the element pointer
+;; both spilled, each lane reloads the two.
+(define (vec-gather!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [ins : (& c ir.CompilerIrInstr)]
+  [d : i64]) : bool
+  (match ins
+    [(GatherLoad p)
+      (let
+        [r : i64 ctx.s1]
+        [size : i64 (elem-bytes (elem-of (& p.ty)))]
+        [half : i64 (/ 32 size)]
+        [elems : i64 (load-ptr! b ctx pi (& p.base) -1)]
+        [at : MirAddr (no-addr)]
+        (when (or (< d 0) (< r 0)) (return false))
+        ;; `at` stays the address of the first index when both fit.
+        (when
+          (or (>= elems 0) (gather-homed? ctx p))
+          (set! at (gather-indexes! b ctx pi p))
+          (unless at.ok (return false))
+          (when
+            (any? [x (array at.base at.idx)]
+              (and (>= x 0) (or (= x r) (= x ctx.s2))))
+            (when (< ctx.s2 0) (return false))
+            (lea-addr! b ctx.s2 at)
+            (set! at (MirAddr (>= elems 0) false ctx.s2 no-reg 0 0)))
+          (when
+            (and at.ok (< elems 0))
+            (set! elems (load-ptr! b ctx pi (& p.base) ctx.s2))
+            (when (< elems 0) (return false))))
+        (for [lane (it.range 0 p.lanes)]
+          (let
+            [from : MirAddr at]
+            [into : i64 (pick (< lane half) d 0)]
+            [k : i64 (% lane half)]
+            (unless
+              at.ok
+              (set! from (gather-indexes! b ctx pi p))
+              (unless from.ok (return false)))
+            (+= from.disp (* 8 lane))
+            (load8! b r from)
+            (when
+              p.lane-offset
+              (unless (gather-logical! b ctx p r) (return false)))
+            (let
+              [base : i64
+                (if at.ok
+                  elems
+                  (load-ptr! b ctx pi (& p.base) ctx.s2))]
+              (when (< base 0) (return false))
+              (vec-mem!
+                b
+                32
+                (pick (= size 4) vf.vpbroadcastd vf.vpbroadcastq)
+                (pick (= k 0) into 1)
+                0
+                (MirAddr
+                  true
+                  false
+                  base
+                  r
+                  (log2 size)
+                  (pick p.lane-offset (* lane size) 0))))
+            (when
+              (> k 0)
+              (vec-ins!
+                b
+                32
+                vf.vpblendd-i
+                into
+                into
+                1
+                (if (= size 4)
+                  (shl 1 k)
+                  (shl 3 (* 2 k)))))))
+        (when
+          (> p.lanes half)
+          (vec-ins! b mo.mir-fp-evex-width vf.vinserti64x4-z-i d d 0 1))
+        true)]
+    [_ false]))
+
+;; The address of the first index of the gather `p`: its table's first element
+;; when the elements are lane offsets, else the one at the logical index.
+(define (gather-indexes!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [p : (& c ir.CompilerIrInstrGatherLoadPayload)]) : MirAddr
+  (let
+    [first : ir.CompilerIrValue
+      (if p.lane-offset
+        (ir.CompilerIrValue.I64 0)
+        (copy-val (& p.index)))]
+    (vec-addr! b ctx pi (& p.index-base) (& first) (& (ast.AstType.I64)))))
+
+;; Whether the address of the gather's indexes needs no scratch register.
+(define (gather-homed?
+  [ctx : (& c LeafCtx)]
+  [p : (& c ir.CompilerIrInstrGatherLoadPayload)]) : bool
+  (and
+    (>= (gp-of ctx (& p.index-base)) 0)
+    (or
+      p.lane-offset
+      (>= (gp-of ctx (& p.index)) 0)
+      (match (const-val (resolve-val ctx (& p.index)))
+        [(Some _) true]
+        [(None) false]))))
+
+;; Add the gang's first logical index to the lane offset in `r`.
+(define (gather-logical!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [p : (& c ir.CompilerIrInstrGatherLoadPayload)]
+  [r : i64]) : bool
+  (let
+    [g : i64 (gp-of ctx (& p.index))]
+    [slot : i64 (spill-slot ctx (& p.index))]
+    (cond
+      [(>= g 0) (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add r g 0)]
+      [(!= slot no-slot) (rsp-alu-rm! b 8 mo.mir-alu-add r slot)]
+      [else
+        (match (const-val (resolve-val ctx (& p.index)))
+          [(Some n)
+            (when (not (imm32? n)) (return false))
+            (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-add r 0 n)]
+          [(None) (return false)])])
+    true))
+
+;; Abort unless every selector of the shuffle `ins` names an active lane. An
+;; inactive lane's selector is zero.
+(define (shuffle-check!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [tramps : (&mut phi_tramps.Vec)]
+  [ins : (& c ir.CompilerIrInstr)]
+  [cur : i64]
+  [ii : i64]) : bool
+  (match ins
+    [(VectorShuffle p)
+      (let
+        [r : i64 ctx.s1]
+        [z? : bool (= ctx.vw 64)]
+        [low : i64 (vin! b ctx ins (& p.selector-low))]
+        [high : i64
+          (match (& p.selector-high)
+            [(Some v) (vin! b ctx ins v)]
+            [(No) low])]
+        (when (or (< r 0) (< low 0) (< high 0)) (return false))
+        ;; The last active lane, in every lane of XMM0.
+        (match (const-val (resolve-val ctx (& p.active-lanes)))
+          [(Some n) (mir-mov-ri! b 8 r (- n 1))]
+          [(None)
+            (let
+              [a : i64 (load-ptr! b ctx pi (& p.active-lanes) r)]
+              (when (< a 0) (return false))
+              (lea-addr! b r (MirAddr true false a no-reg 0 -1)))])
+        (if z?
+          (begin
+            (zop! b vf.vpbroadcastq-z-g 0 r 0)
+            (vec-ins! b 64 vf.vpcmpuq-z 0 low 0 6)
+            (when (!= high low) (vec-ins! b 64 vf.vpcmpuq-z 7 high 0 6))
+            (zop! b vf.kortestb (pick (= high low) 0 7) 0 0))
+          (begin
+            (yg2x! b 0 r)
+            (yop! b vf.vpbroadcastq 0 0 0)
+            ;; `(last - s) | s` is negative just for a selector out of range.
+            (yop! b vf.vpsubq 1 0 low)
+            (yop! b vf.vpor 1 1 low)
+            (when
+              (!= high low)
+              (yop! b vf.vpsubq 0 0 high)
+              (yop! b vf.vpor 0 0 high)
+              (yop! b vf.vpor 1 1 0))
+            (yop! b vf.vpmovmskb r 1 0)
+            (cmp! b mo.mir-op-test-ri 4 r 0 -2139062144)))
+        (jcc-abort! b ctx tramps 5 cur ii 0)
+        true)]
+    [_ false]))
+
+;; Lower the `VectorShuffle` `ins`, whose selectors `shuffle-check!` accepted,
+;; into `d`: narrow them to a lane number for each lane of `vpermd`, or for each
+;; 64-bit lane of AVX2 the numbers of its two halves.
+(define (vec-shuffle!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstr)]
+  [d : i64]) : bool
+  (match ins
+    [(VectorShuffle p)
+      (let
+        [z? : bool (= ctx.vw 64)]
+        [low : i64 (vin! b ctx ins (& p.selector-low))]
+        [index : i64 0]
+        (when (< low 0) (return false))
+        (match (& p.selector-high)
+          [(Some v)
+            (let
+              [high : i64 (vin! b ctx ins v)]
+              (when (< high 0) (return false))
+              (if z?
+                (begin
+                  (zop! b vf.vpmovqd-z 0 low 0)
+                  (zop! b vf.vpmovqd-z 1 high 0)
+                  (vec-ins! b mo.mir-fp-evex-width vf.vinserti64x4-z-i 0 0 1 1))
+                (begin
+                  (vec-ins! b 32 vf.vshufps-i 0 low high 136)
+                  (yimm! b vf.vpermq-i 0 0 216))))]
+          [(No)
+            (if z?
+              (set! index low)
+              (begin
+                (yop! b vf.vpaddq 0 low low)
+                (yimm! b vf.vpshufd-i 0 0 160)
+                (yop! b vf.vpcmpeqd 1 1 1)
+                (yimm! b vf.vpsllq-i 1 1 32)
+                (yop! b vf.vpsubd 0 0 1)))])
+        (vec-op-in!
+          b
+          ctx
+          (array-ref ctx.tys p.dst)
+          (cond
+            [(not z?) vf.vpermd]
+            [(= (elem-bytes (elem-of (& p.ty))) 4) vf.vpermd-z]
+            [else vf.vpermq-z])
+          d
+          index
+          (& p.source)))]
+    [_ false]))
+
 (define (lower-ins!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -16396,8 +16693,21 @@
          (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
          (MaskNot _ _ _) (TailMask _ _ _ _) (PredicatedLoad _)
          (PredicatedStore _) (VectorPrefix _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _))
+         (MaskReduce _ _ _ _) (GatherLoad _))
       (ok-next (lower-vec! b ctx pi instrs ii) ii)]
+    [(VectorShuffle _)
+      (ok-next
+        (and
+          (shuffle-check!
+            b
+            ctx
+            pi
+            tramps
+            (& (array-ref instrs.slots ii))
+            cur
+            ii)
+          (lower-vec! b ctx pi instrs ii))
+        ii)]
     [(or (AddrOf dst src _) (Lend dst (Var src) _))
       (let
         [soff : i64 (array-ref ctx.slots src)]
@@ -18277,6 +18587,14 @@
         [(MaskBinOp _ _ l _ _) (pick (var-is? l id) 0 1)]
         [(PredicatedStore p) (pick (var-is? (& p.value) id) 0 1)]
         [(PredicatedLoad _) 1]
+        [(VectorShuffle p)
+          (cond
+            [(var-is? (& p.selector-low) id) 0]
+            [(match (& p.selector-high)
+                [(Some h) (var-is? h id)]
+                [(No) false])
+              1]
+            [else 2])]
         [(VectorUnOp p) (pick (var-is? (& p.src) id) 0 1)]
         [(VectorPrefix p) (pick (var-is? (& p.src) id) 0 1)]
         [(Select p)
@@ -21399,7 +21717,7 @@
          (CallIndirectC _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (SpmdCall _) (Syscall _ _)
          (CpuId _ _ _ _) (Xgetbv _ _) (CopyBytes _ _ _) (Alloc _ _)
-         (AddrOf _ _ _) (Lend _ _ _) (BoundsCheck _ _ _))
+         (AddrOf _ _ _) (Lend _ _ _) (BoundsCheck _ _ _) (VectorShuffle _))
       true]
     [(TailCall name args _)
       (let
@@ -21784,7 +22102,7 @@
          (StorePtr _ _ _) (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (CopyBytes _ _ _) (BoundsCheck _ _ _) (VectorLoad _ _ _ _ _)
          (VectorStore _) (Splat _ _ _ _) (TailMask _ _ _ _) (LaneId _ _ _)
-         (MaskReduce _ _ _ _))
+         (MaskReduce _ _ _ _) (GatherLoad _) (VectorShuffle _))
       true]
     ;; Not while its lane buffer is the emergency bytes.
     [(or (PredicatedLoad _) (PredicatedStore _))
@@ -22228,7 +22546,7 @@
                            (CallIndirectCAbiStoreResult _) (SpmdCall _)
                            (Syscall _ _) (CpuId _ _ _ _) (Xgetbv _ _)
                            (BoundsCheck _ _ _) (CopyBytes _ _ _) (Alloc _ _)
-                           (AddrOf _ _ _) (Lend _ _ _))
+                           (AddrOf _ _ _) (Lend _ _ _) (VectorShuffle _))
                         true]
                       [_ false])
                     (set! ok? false)

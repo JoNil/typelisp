@@ -832,6 +832,11 @@
         "vextracti64x4 $156, %zmm10, %ymm9"
         "6253fd483bd19c")
       (NamedRow
+        forms.vinserti64x4-z-i
+        64
+        "vinserti64x4 $156, %ymm3, %zmm10, %zmm9"
+        "6273ad483acb9c")
+      (NamedRow
         forms.vmaskmovps-load
         32
         "vmaskmovps 448(%r13,%r14,8), %ymm10, %ymm9"
@@ -917,6 +922,11 @@
       (NamedRow forms.vpaddw-z 64 "vpaddw %zmm3, %zmm10, %zmm9" "62712d48fdcb")
       (NamedRow forms.vpand 32 "vpand %ymm3, %ymm10, %ymm9" "c52ddbcb")
       (NamedRow forms.vpandq-z 64 "vpandq %zmm3, %zmm10, %zmm9" "6271ad48dbcb")
+      (NamedRow
+        forms.vpblendd-i
+        32
+        "vpblendd $156, %ymm3, %ymm10, %ymm9"
+        "c4632d02cb9c")
       (NamedRow
         forms.vpblendvb
         32
@@ -1019,7 +1029,10 @@
         32
         "vperm2i128 $156, %ymm3, %ymm10, %ymm9"
         "c4632d46cb9c")
+      (NamedRow forms.vpermd 32 "vpermd %ymm3, %ymm10, %ymm9" "c4622d36cb")
+      (NamedRow forms.vpermd-z 64 "vpermd %zmm3, %zmm10, %zmm9" "62722d4836cb")
       (NamedRow forms.vpermq-i 32 "vpermq $156, %ymm10, %ymm9" "c443fd00ca9c")
+      (NamedRow forms.vpermq-z 64 "vpermq %zmm3, %zmm10, %zmm9" "6272ad4836cb")
       (NamedRow
         forms.vpmaskmovq-load
         32
@@ -1031,6 +1044,7 @@
         "vpmaskmovq %ymm9, %ymm10, 448(%r13,%r14,8)"
         "c402ad8e8cf5c0010000")
       (NamedRow forms.vpmovmskb 32 "vpmovmskb %ymm10, %r9d" "c4417dd7ca")
+      (NamedRow forms.vpmovqd-z 64 "vpmovqd %zmm10, %ymm9" "62527e4835d1")
       (NamedRow forms.vpmulld 32 "vpmulld %ymm3, %ymm10, %ymm9" "c4622d40cb")
       (NamedRow
         forms.vpmulld-z
@@ -1051,6 +1065,7 @@
       (NamedRow forms.vpmuludq 32 "vpmuludq %ymm3, %ymm10, %ymm9" "c52df4cb")
       (NamedRow forms.vpor 32 "vpor %ymm3, %ymm10, %ymm9" "c52debcb")
       (NamedRow forms.vporq-z 64 "vporq %zmm3, %zmm10, %zmm9" "6271ad48ebcb")
+      (NamedRow forms.vpshufd-i 32 "vpshufd $156, %ymm10, %ymm9" "c4417d70ca9c")
       (NamedRow forms.vpslld-i 32 "vpslld $156, %ymm10, %ymm9" "c4c13572f29c")
       (NamedRow
         forms.vpslld-z-i
@@ -1160,6 +1175,11 @@
       (NamedRow forms.vpxor 32 "vpxor %ymm3, %ymm10, %ymm9" "c52defcb")
       (NamedRow forms.vpxord-z 64 "vpxord %zmm3, %zmm10, %zmm9" "62712d48efcb")
       (NamedRow forms.vpxorq-z 64 "vpxorq %zmm3, %zmm10, %zmm9" "6271ad48efcb")
+      (NamedRow
+        forms.vshufps-i
+        32
+        "vshufps $156, %ymm3, %ymm10, %ymm9"
+        "c52cc6cb9c")
       (NamedRow forms.vsqrtpd 32 "vsqrtpd %ymm10, %ymm9" "c4417d51ca")
       (NamedRow forms.vsqrtpd-z 64 "vsqrtpd %zmm10, %zmm9" "6251fd4851ca")
       (NamedRow forms.vsqrtps 32 "vsqrtps %ymm10, %ymm9" "c4417c51ca")
@@ -1312,7 +1332,7 @@
               (set! report (str_cat.str-cat report r1 r2 r3)))))))
     (arena.destroy-safe! scratch)
     (test.assert-i64-eq (string.string-length (& report)) 0 report)
-    (test.assert-i64-eq accepted 7084 "vector table forms accepted")))
+    (test.assert-i64-eq accepted 7108 "vector table forms accepted")))
 
 (test
   x64-mir-vector-memory-operands-match-text-encoder

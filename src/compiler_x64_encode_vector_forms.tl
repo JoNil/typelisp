@@ -38,7 +38,7 @@
   (opcode u8)
   (fields Fields))
 
-(define vector-forms : (Array VectorForm 489)
+(define vector-forms : (Array VectorForm 491)
   (array
     (VectorForm "addpd" "mx xx" (Legacy) 1 1 0 0x58 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "addps" "mx xx" (Legacy) 1 0 0 0x58 (Fields 1 0 -1 -1 0 1 0))
@@ -719,6 +719,15 @@
       0
       0x93
       (Fields 1 0 -1 -1 -1 4 3))
+    (VectorForm
+      "vinserti64x4"
+      "imzz iyzz"
+      (Evex)
+      3
+      1
+      1
+      0x3a
+      (Fields 3 1 2 0 -1 32 2))
     (VectorForm "vmaskmovdqu" "xx" (Vex) 1 1 0 0xf7 (Fields 1 0 -1 -1 -1 1 0))
     (VectorForm
       "vmaskmovpd"
@@ -1743,6 +1752,7 @@
       0
       0xd7
       (Fields 1 0 -1 -1 -1 1 0))
+    (VectorForm "vpmovqd" "zy" (Evex) 2 2 0 0x35 (Fields 0 1 -1 -1 -1 1 2))
     (VectorForm
       "vpmovsxbd"
       "mx my xx xy"
@@ -2666,245 +2676,261 @@
   226)
 (define vextracti64x4-z : i64
   230)
+(define vinserti64x4-z-i : i64
+  247)
 (define vmaskmovps-load : i64
-  250)
-(define vmaskmovps-store : i64
   251)
+(define vmaskmovps-store : i64
+  252)
 (define vmovdqu-load : i64
-  263)
-(define vmovdqu-store : i64
   264)
-(define vmovdqu16-z-load : i64
+(define vmovdqu-store : i64
   265)
-(define vmovdqu16-z-store : i64
+(define vmovdqu16-z-load : i64
   266)
+(define vmovdqu16-z-store : i64
+  267)
 (define vmovdqu64-z-load : i64
-  269)
-(define vmovdqu64-z-store : i64
   270)
-(define vmovdqu8-z-load : i64
+(define vmovdqu64-z-store : i64
   271)
-(define vmovdqu8-z-store : i64
+(define vmovdqu8-z-load : i64
   272)
+(define vmovdqu8-z-store : i64
+  273)
 (define vmovups-load : i64
-  284)
-(define vmovups-store : i64
   285)
-(define vmovups-z-load : i64
+(define vmovups-store : i64
   286)
-(define vmovups-z-store : i64
+(define vmovups-z-load : i64
   287)
-(define vmulpd : i64
+(define vmovups-z-store : i64
   288)
-(define vmulpd-z : i64
+(define vmulpd : i64
   289)
-(define vmulps : i64
+(define vmulpd-z : i64
   290)
-(define vmulps-z : i64
+(define vmulps : i64
   291)
+(define vmulps-z : i64
+  292)
 (define vpabsb-z : i64
-  293)
+  294)
 (define vpackuswb : i64
-  296)
+  297)
 (define vpaddb : i64
-  298)
-(define vpaddb-z : i64
   299)
-(define vpaddd : i64
+(define vpaddb-z : i64
   300)
-(define vpaddd-z : i64
+(define vpaddd : i64
   301)
-(define vpaddq : i64
+(define vpaddd-z : i64
   302)
-(define vpaddq-z : i64
+(define vpaddq : i64
   303)
-(define vpaddw : i64
+(define vpaddq-z : i64
   304)
-(define vpaddw-z : i64
+(define vpaddw : i64
   305)
-(define vpand : i64
+(define vpaddw-z : i64
   306)
+(define vpand : i64
+  307)
 (define vpandq-z : i64
-  311)
-(define vpblendvb : i64
+  312)
+(define vpblendd-i : i64
   313)
-(define vpbroadcastb : i64
+(define vpblendvb : i64
   314)
-(define vpbroadcastb-z : i64
+(define vpbroadcastb : i64
   315)
-(define vpbroadcastb-z-g : i64
+(define vpbroadcastb-z : i64
   316)
-(define vpbroadcastd : i64
+(define vpbroadcastb-z-g : i64
   317)
-(define vpbroadcastd-z : i64
+(define vpbroadcastd : i64
   318)
-(define vpbroadcastd-z-g : i64
+(define vpbroadcastd-z : i64
   319)
-(define vpbroadcastq : i64
+(define vpbroadcastd-z-g : i64
   320)
-(define vpbroadcastq-z : i64
+(define vpbroadcastq : i64
   321)
-(define vpbroadcastq-z-g : i64
+(define vpbroadcastq-z : i64
   322)
-(define vpbroadcastw : i64
+(define vpbroadcastq-z-g : i64
   323)
-(define vpbroadcastw-z : i64
+(define vpbroadcastw : i64
   324)
-(define vpbroadcastw-z-g : i64
+(define vpbroadcastw-z : i64
   325)
-(define vpcmpb-z : i64
+(define vpbroadcastw-z-g : i64
   326)
-(define vpcmpd-z : i64
+(define vpcmpb-z : i64
   327)
-(define vpcmpeqb : i64
+(define vpcmpd-z : i64
   328)
+(define vpcmpeqb : i64
+  329)
 (define vpcmpeqd : i64
-  330)
+  331)
 (define vpcmpeqq : i64
-  332)
+  333)
 (define vpcmpeqw : i64
-  334)
+  335)
 (define vpcmpgtb : i64
-  336)
+  337)
 (define vpcmpgtd : i64
-  338)
+  339)
 (define vpcmpgtq : i64
-  340)
+  341)
 (define vpcmpgtw : i64
-  342)
+  343)
 (define vpcmpq-z : i64
-  344)
-(define vpcmpub-z : i64
   345)
-(define vpcmpud-z : i64
+(define vpcmpub-z : i64
   346)
-(define vpcmpuq-z : i64
+(define vpcmpud-z : i64
   347)
-(define vpcmpuw-z : i64
+(define vpcmpuq-z : i64
   348)
-(define vpcmpw-z : i64
+(define vpcmpuw-z : i64
   349)
-(define vperm2i128 : i64
+(define vpcmpw-z : i64
   350)
-(define vpermq-i : i64
+(define vperm2i128 : i64
+  351)
+(define vpermd : i64
+  352)
+(define vpermd-z : i64
   353)
+(define vpermq-i : i64
+  354)
+(define vpermq-z : i64
+  355)
 (define vpmaskmovq-load : i64
-  366)
-(define vpmaskmovq-store : i64
   367)
+(define vpmaskmovq-store : i64
+  368)
 (define vpmovmskb : i64
-  382)
+  383)
+(define vpmovqd-z : i64
+  384)
 (define vpmulld : i64
-  399)
-(define vpmulld-z : i64
-  400)
-(define vpmullq-z : i64
   401)
-(define vpmullw : i64
+(define vpmulld-z : i64
   402)
-(define vpmullw-z : i64
+(define vpmullq-z : i64
   403)
-(define vpmuludq : i64
+(define vpmullw : i64
   404)
-(define vpor : i64
+(define vpmullw-z : i64
+  405)
+(define vpmuludq : i64
   406)
-(define vporq-z : i64
+(define vpor : i64
   408)
-(define vpslld-i : i64
+(define vporq-z : i64
+  410)
+(define vpshufd-i : i64
   413)
-(define vpslld-z-i : i64
+(define vpslld-i : i64
   415)
+(define vpslld-z-i : i64
+  417)
 (define vpslldq-i : i64
-  418)
-(define vpsllq-i : i64
   420)
-(define vpsllq-z-i : i64
+(define vpsllq-i : i64
   422)
+(define vpsllq-z-i : i64
+  424)
 (define vpsllvd : i64
-  425)
-(define vpsllvd-z : i64
-  426)
-(define vpsllvq : i64
   427)
-(define vpsllvq-z : i64
+(define vpsllvd-z : i64
   428)
-(define vpsllvw-z : i64
+(define vpsllvq : i64
   429)
-(define vpsllw-i : i64
+(define vpsllvq-z : i64
   430)
-(define vpsllw-z-i : i64
+(define vpsllvw-z : i64
+  431)
+(define vpsllw-i : i64
   432)
+(define vpsllw-z-i : i64
+  434)
 (define vpsravd : i64
-  435)
-(define vpsravd-z : i64
-  436)
-(define vpsravq-z : i64
   437)
-(define vpsravw-z : i64
+(define vpsravd-z : i64
   438)
-(define vpsrld-i : i64
+(define vpsravq-z : i64
   439)
-(define vpsrld-z-i : i64
+(define vpsravw-z : i64
+  440)
+(define vpsrld-i : i64
   441)
+(define vpsrld-z-i : i64
+  443)
 (define vpsrldq-i : i64
-  444)
-(define vpsrlq-i : i64
   446)
-(define vpsrlq-z-i : i64
+(define vpsrlq-i : i64
   448)
+(define vpsrlq-z-i : i64
+  450)
 (define vpsrlvd : i64
-  451)
-(define vpsrlvd-z : i64
-  452)
-(define vpsrlvq : i64
   453)
-(define vpsrlvq-z : i64
+(define vpsrlvd-z : i64
   454)
-(define vpsrlvw-z : i64
+(define vpsrlvq : i64
   455)
-(define vpsrlw-i : i64
+(define vpsrlvq-z : i64
   456)
-(define vpsrlw-z-i : i64
+(define vpsrlvw-z : i64
+  457)
+(define vpsrlw-i : i64
   458)
+(define vpsrlw-z-i : i64
+  460)
 (define vpsubb : i64
-  461)
-(define vpsubb-z : i64
-  462)
-(define vpsubd : i64
   463)
-(define vpsubd-z : i64
+(define vpsubb-z : i64
   464)
-(define vpsubq : i64
+(define vpsubd : i64
   465)
-(define vpsubq-z : i64
+(define vpsubd-z : i64
   466)
-(define vpsubw : i64
+(define vpsubq : i64
   467)
-(define vpsubw-z : i64
+(define vpsubq-z : i64
   468)
-(define vpternlogd-z : i64
+(define vpsubw : i64
   469)
-(define vpunpckhqdq : i64
+(define vpsubw-z : i64
   470)
-(define vpxor : i64
+(define vpternlogd-z : i64
+  471)
+(define vpunpckhqdq : i64
   472)
-(define vpxord-z : i64
-  473)
-(define vpxorq-z : i64
+(define vpxor : i64
   474)
-(define vsqrtpd : i64
+(define vpxord-z : i64
+  475)
+(define vpxorq-z : i64
+  476)
+(define vshufps-i : i64
   477)
-(define vsqrtpd-z : i64
-  478)
-(define vsqrtps : i64
+(define vsqrtpd : i64
   479)
-(define vsqrtps-z : i64
+(define vsqrtpd-z : i64
   480)
-(define vsubpd : i64
+(define vsqrtps : i64
   481)
-(define vsubpd-z : i64
+(define vsqrtps-z : i64
   482)
-(define vsubps : i64
+(define vsubpd : i64
   483)
-(define vsubps-z : i64
+(define vsubpd-z : i64
   484)
+(define vsubps : i64
+  485)
+(define vsubps-z : i64
+  486)
