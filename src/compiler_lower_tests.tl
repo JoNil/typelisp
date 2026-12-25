@@ -26082,10 +26082,12 @@ dirty.reach.done:
 
 ;; --- A raw read of a view's data word ----------------------------------------
 ;; Aggregate splitting must not give `d` the value that `r` got from `q`, nor the
-;; load table the word that safe code read: a store through `d` would then lead back
+;; load table the word that safe code read or a split object wrote: a store through
+;; `d` would then lead back
 ;; to the `ElemPtr` and pass for a checked one.
 (define (elem-ptr-raw-read-source) : String
-  "(define (raw-word [q : (& (Slice f64))] [v : i64]) (:cold) : unit
+  "(import stdlib.string)
+(define (raw-word [q : (& (Slice f64))] [v : i64]) (:cold) : unit
   (let [r q] [d : u64 (unsafe (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr u64))))]
     (unsafe (ptr-write! (ptr-offset (int->ptr d : (MutPtr i64)) 1) v))))
 (defstruct O (a (__tl_dyn-array f64)) (n i64))
@@ -26094,8 +26096,17 @@ dirty.reach.done:
   (let [o : O (O (__tl_make-array f64 6) 1)] [n : i64 (touch (& o))] [z : f64 (array-ref o.a 2)]
     (unsafe (ptr-write! (ptr-offset (int->ptr (ptr-read (ptr-cast (ptr-addr-of o.a) : (Ptr u64))) : (MutPtr i64)) n) v))
     (+ z (array-ref o.a 3))))
+(defstruct W (:lifetimes l) (n i64) (view (& l (Slice f64))))
+(define (keep [w : (& (W l))] [k : i64]) (:cold) : i64 (if (> k 0) (+ 1 (* 2 (keep w (- k 1)))) w.n))
+(define (bytes-view [b : (& (__tl_dyn-array u8))]) (:cold) : i64 (string.string-length (__tl_bytes-view (deref b) 0 2)))
+(define (raw-copy [q : (& z (Slice f64))] [v : i64]) (:cold) : i64
+  (let [s : (W z) (W 5 q)] [copy : (W z) s]
+    (set! s.n (+ s.n v))
+    (let [d : u64 (unsafe (ptr-read (ptr-offset (ptr-cast (ptr-addr-of copy) : (Ptr u64)) 1)))]
+      (unsafe (ptr-write! (ptr-offset (int->ptr d : (MutPtr i64)) 1) v)))
+    (+ s.n (keep (& copy) 2))))
 (define (main) : i64
-  (let [q : (__tl_dyn-array f64) (__tl_make-array f64 4)] (raw-word (slice-view q 0 4) 7) (cast (raw-head 7) : i64)))")
+  (let [q : (__tl_dyn-array f64) (__tl_make-array f64 4)] (raw-word (slice-view q 0 4) 7) (raw-copy (slice-view q 0 4) 7) (bytes-view (& (__tl_make-array u8 4))) (cast (raw-head 7) : i64)))")
 
 (test
   elem-ptr-raw-read-stays-raw
@@ -26116,7 +26127,15 @@ dirty.reach.done:
                 (test.assert-i64-eq
                   (elem-ptr-raw-loads (& functions) "raw-head")
                   1
-                  "right after safe code read the header too")])])]
+                  "right after safe code read the header too")
+                (test.assert-i64-eq
+                  (elem-ptr-raw-loads (& functions) "raw-copy")
+                  1
+                  "and from a copy that a split object wrote")
+                (test.assert-i64-eq
+                  (elem-ptr-count (& functions) "bytes-view" 1 false)
+                  0
+                  "a bytes view takes the array's pointer as a raw one")])])]
       [(Err diagnostic)
         (test.assert-true
           false

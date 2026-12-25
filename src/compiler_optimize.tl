@@ -6278,7 +6278,8 @@
   (word-ty (__tl_dyn-array ast.AstType))
   (word-set (__tl_dyn-array i64))
   (word-lanes (__tl_dyn-array i64))
-  ;; 1: loaded as `U64`, 2: stored as `ElemPtr` (`opt-split-keep-raw-reads!`)
+  ;; What `opt-split-mark-word!` knows of a word. 1: loaded as `U64`, 2: stored as
+  ;; `U64`, and 4 * (SIZE + 1) for stores as `(ElemPtr SIZE)`.
   (word-marks (__tl_dyn-array i64))
   (word-var (__tl_dyn-array i64))
   (ptr (__tl_dyn-array i64))
@@ -6485,18 +6486,30 @@
 
 ;; A `U64` load of a word that an `ElemPtr` store wrote is a raw read of a safe
 ;; array's data pointer. As a value it would lead back to the `ElemPtr`, and an
-;; access through it would pass for a checked one, so the object stays in memory.
-;; The word can come from another object, by a copy.
-(define (opt-split-keep-raw-reads!
+;; access through it would pass for a checked one. So an object with a word that is
+;; an `ElemPtr` of one SIZE here and anything else there stays in memory.
+(define (opt-split-mark-word!
+  [plan : (&mut plan OptSplitPlan)]
+  [c : i64]
+  [slot : i64]
+  [mark : i64]) : unit
+  (let
+    [before : i64 (array-ref plan.word-marks slot)]
+    [both : i64 (bit-or before mark)]
+    (if (and (> both 3) (!= before 0) (!= mark 0) (!= before mark))
+      (opt-split-refuse! (&mut plan.cand) c 33)
+      (set! (array-ref plan.word-marks slot) both))))
+
+;; A copy brings the marks of its source along. A copy from memory outside loads its
+;; words as `U64`; one that named an `ElemPtr` would have to mark a store here too.
+(define (opt-split-mark-copies!
   [plan : (&mut plan OptSplitPlan)]
   [flat : (& flat (OptSplitFlat blocks))]) : unit
   (let
-    [marks : i64 0]
     [limit : i64 (opt-aggregate-split-word-limit)]
     [again? : bool false]
     (for [mark (& plan.word-marks)]
-      (set! marks (bit-or marks (deref mark))))
-    (set! again? (= marks 3))
+      (when (> (deref mark) 3) (set! again? true)))
     (while again?
       (set! again? false)
       (for [at (iterator.range 0 flat.count)]
@@ -6509,22 +6522,17 @@
                 (and (>= to 0) (>= from 0))
                 (for [w (iterator.range 0 limit)]
                   (let
-                    [mark : i64 (array-ref plan.word-marks (+ (* to limit) w))]
+                    [slot : i64 (opt-split-widx to w)]
+                    [mark : i64
+                      (array-ref plan.word-marks (opt-split-widx from w))]
                     (when
                       (and
-                        (< mark 2)
-                        (>= (array-ref plan.word-marks (+ (* from limit) w)) 2))
-                      (set!
-                        (array-ref plan.word-marks (+ (* to limit) w))
-                        (+ mark 2))
+                        (> mark 3)
+                        (not (opt-split-refused? plan.cand to))
+                        (!= (array-ref plan.word-marks slot) mark))
+                      (opt-split-mark-word! plan to slot mark)
                       (set! again? true))))))]
-          [_ unit])))
-    (when
-      (= marks 3)
-      (for [slot (iterator.range 0 (array-length plan.word-marks))]
-        (when
-          (= (array-ref plan.word-marks slot) 3)
-          (opt-split-refuse! (&mut plan.cand) (/ slot limit) 33))))))
+          [_ unit])))))
 
 (define (opt-split-classify!
   [tsb : i64]
@@ -6571,19 +6579,17 @@
                 c
                 (opt-split-ptr-offset plan.ptr v)
                 ty)
-              (let
-                [slot : i64
-                  (opt-split-widx c (/ (opt-split-ptr-offset plan.ptr v) 8))]
-                [mark : i64
+              (unless
+                (opt-split-refused? plan.cand c)
+                (opt-split-mark-word!
+                  plan
+                  c
+                  (opt-split-widx c (/ (opt-split-ptr-offset plan.ptr v) 8))
                   (match (opt-aggregate-split-at flat idx)
                     [(Load _ _ (U64)) 1]
-                    [(StorePtr _ _ (ElemPtr _)) 2]
-                    [_ 0])]
-                (when
-                  (and (> mark 0) (not (opt-split-refused? plan.cand c)))
-                  (set!
-                    (array-ref plan.word-marks slot)
-                    (bit-or (array-ref plan.word-marks slot) mark)))))))]
+                    [(StorePtr _ _ (U64)) 2]
+                    [(StorePtr _ _ (ElemPtr size)) (* 4 (+ size 1))]
+                    [_ 0]))))))]
       [(CopyBytes dst src sz)
         (let
           [di : i64 (opt-split-value-cand plan.ptr dst)]
@@ -6673,11 +6679,18 @@
             (Var fv)))]
       [wv : i64 (opt-split-word-var plan idx w)]
       [wt : ast.AstType (opt-split-word-ty plan idx w)]
+      [mark : i64 (array-ref plan.word-marks (opt-split-widx idx w))]
       (ir.compiler-ir-instr-builder-push!
         bldr
         (if load?
           (ir.CompilerIrInstr.Load wv place wt)
-          (ir.CompilerIrInstr.StorePtr place (Var wv) wt))))))
+          ;; A `U64` load of `place` must not take this word for a raw one.
+          (ir.CompilerIrInstr.StorePtr
+            place
+            (Var wv)
+            (if (> mark 3)
+              (ElemPtr (- (shr mark 2) 1))
+              wt)))))))
 
 (define (opt-split-accepted? [plan : (& plan OptSplitPlan)] [i : i64]) : bool
   (and (>= i 0) (not (opt-split-refused? plan.cand i))))
@@ -7077,7 +7090,7 @@
             (match (ir.compiler-ir-param-seq-borrow (& params) i)
               [(Param _ _ v) (opt-split-inc! (&mut plan.def-count) v)]))
           (opt-split-classify! tsb (&mut plan) flat)
-          (opt-split-keep-raw-reads! (&mut plan) flat)
+          (opt-split-mark-copies! (&mut plan) flat)
           (for [i (iterator.range 0 plan.count)]
             (unless
               (opt-split-refused? plan.cand i)
@@ -14238,17 +14251,25 @@
 ;; `mov` or `phi` is `u64` whatever it carries, since a pass can replace what it
 ;; reads without looking at it. So where paths meet nothing is known: raw wins.
 ;; The rule `instr` breaks, or "". `length` marks the addresses of array lengths,
-;; `empty` those in an array whose elements have no bytes.
+;; `empty` those in an array whose elements have no bytes, `safe` the values that an
+;; `ElemPtr` read gave.
 (define (opt-elem-ptr-misplaced
   [bases : i64]
   [length : (& (__tl_dyn-array bool))]
   [empty : (& (__tl_dyn-array bool))]
+  [safe : (& (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : String
   (match instr
     [(or (Load _ (Var address) ty) (StorePtr (Var address) _ ty))
       (when
         (and (array-ref empty address) (> (opt-load-loc-type-size bases ty) 0))
         (return "an array of empty elements has no bytes to access"))]
+    [_ unit])
+  (match instr
+    [(StorePtr _ (Var value) (U64))
+      (when
+        (array-ref safe value)
+        (return "a u64 store would hide it from the load that reads the word"))]
     [_ unit])
   (match instr
     [(Word _ _ index (ElemPtr _))
@@ -14285,11 +14306,20 @@
   [header : (&mut (__tl_dyn-array bool))]
   [length : (&mut (__tl_dyn-array bool))]
   [empty : (&mut (__tl_dyn-array bool))]
+  [safe : (&mut (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(or (Load dst _ (ElemPtr _)) (Word dst _ _ (ElemPtr _)))
+      (set! (array-ref safe dst) true)]
+    [(Mov dst (Var from) _)
+      (when (array-ref safe from) (set! (array-ref safe dst) true))]
+    [_ unit])
   (match instr
     [(or (Load dst _ (ElemPtr 0)) (Word dst _ _ (ElemPtr 0)))
       (set! (array-ref empty dst) true)]
-    [(or (Gep dst (Var base) _ _) (Mov dst (Var base) _))
+    ;; An empty element can hold an array of longer ones: its accesses are dead, the
+    ;; check of the inner index always fails, but they are there.
+    [(or (Mov dst (Var base) _) (Gep dst (Var base) (I64 0) _))
       (when (array-ref empty base) (set! (array-ref empty dst) true))]
     [_ unit])
   (match (ir.compiler-ir-instr-dst-type-borrowed instr)
@@ -14315,6 +14345,7 @@
         [header : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         [length : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         [empty : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        [safe : (__tl_dyn-array bool) (__tl_make-array bool frame)]
         (for [at (iterator.range 0 params.len)]
           (match (ir.compiler-ir-param-seq-borrow params at)
             [(Param _ (ElemPtr _) _)
@@ -14337,6 +14368,7 @@
                         (&mut header)
                         (&mut length)
                         (&mut empty)
+                        (&mut safe)
                         instr)
                       (let
                         [reason : String
@@ -14344,6 +14376,7 @@
                             bases
                             (& length)
                             (& empty)
+                            (& safe)
                             instr)]
                         (when
                           (> (string.string-length reason) 0)
@@ -21996,9 +22029,8 @@
     [(U32) 66]
     [(I64) 129]
     [(U64) 130]
-    ;; Not `U64`: a lane that is read raw and written as an array's data pointer has
-    ;; two codes, and stays in memory.
-    [(ElemPtr _) 131]
+    ;; No `ElemPtr`: the lane is written back as this type says, and a `U64` load
+    ;; could then take a safe array's data pointer for a raw word.
     [_ 0]))
 
 (define (opt-loop-promote-type-size [code : i64]) : i64

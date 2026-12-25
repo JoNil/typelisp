@@ -577,6 +577,9 @@
   (param-word-only (__tl_dyn-array bool))
   ;; What the callee's reads say of word 0: `ipa-elem-size-join`.
   (param-elem-size (__tl_dyn-array i64))
+  ;; `(Ptr u8)`, for word 0 of the others. Not `U64`: a caller can put a pointer
+  ;; there that an `ElemPtr` read gave, and no `u64` load may take that.
+  (raw-ty ast.AstType)
   (packed-count i64))
 
 (define (ipa-plan-base [plan : (& IpaPackPlan)] [f : i64]) : i64
@@ -615,7 +618,7 @@
   [lane : i64]) : ast.AstType
   (let
     [size : i64 (array-ref plan.param-elem-size (+ (ipa-plan-base plan f) p))]
-    (cond [(!= lane 0) (I64)] [(>= size 0) (ElemPtr size)] [else (U64)])))
+    (cond [(!= lane 0) (I64)] [(>= size 0) (ElemPtr size)] [else plan.raw-ty])))
 
 (defstruct IpaParamUses
   (use-any (__tl_dyn-array bool))
@@ -3404,6 +3407,7 @@
           (ipa-make-filled-i64 ptlen -1)
           (__tl_make-array bool ptlen)
           (ipa-make-filled-i64 ptlen ipa-elem-size-none)
+          (ast.ast-ty-ptr-with-pools pools (& (ast.AstType.U8)))
           0)]
       ;; 3. Phase 1: Tarjan SCC over eligible functions with O(ecount) bucketing.
       (let

@@ -35868,6 +35868,7 @@
   [source-value : ir.CompilerIrValue]
   [source-ty : ast.AstType]
   [referent : ast.AstType]
+  [raw? : bool]
   [source-id : i64]) : ResultLowerSliceViewSourceFields
   (match referent
     [(Array elem count)
@@ -35884,14 +35885,28 @@
           source-state
           source-value
           elem-ty
-          (lower-elem-ptr-type ctx (& elem-ty))))]
+          (if raw?
+            (U64)
+            (lower-elem-ptr-type ctx (& elem-ty)))))]
     [(Slice elem)
-      (lower-slice-view-reference-slice-fields
-        ctx
-        source-state
-        source-value
-        source-ty
-        (& (tc_core.tc-context-type-get ctx elem)))]
+      (match (try
+        (lower-slice-view-reference-slice-fields
+          ctx
+          source-state
+          source-value
+          source-ty
+          (& (tc_core.tc-context-type-get ctx elem))))
+        [(Fields state ptr len elem-ty)
+          (if raw?
+            ;; The word can be folded to the marked pointer the slice was made of.
+            ;; The cast ends the trail.
+            (match (lower-emit-cast
+              state
+              (& ptr)
+              (& (U64))
+              (Ptr (ast.ty-node-push (& (U8)))))
+              [(Expr cast-state raw _) (Ok (Fields cast-state raw len elem-ty))])
+            (Ok (Fields state ptr len elem-ty)))])]
     ;; A `str` reference points at its `{data_ptr, length}` record, laid out
     ;; like a dynamic-array descriptor; `bytes` is a two-word view like Slice.
     [(Str)
@@ -35909,9 +35924,12 @@
         (& (U8)))]
     [_ (lower-slice-view-invalid-source ctx source-id)]))
 
+;; `raw?` for a `bytes` view: it names no `ElemPtr`, and `string-data` takes a raw
+;; pointer from it, which must not lead back to a checked one.
 (define (lower-slice-view-source-fields
   [scope : LowerExprScope]
   [state : LowerState]
+  [raw? : bool]
   [source-id : i64]) : ResultLowerSliceViewSourceFields
   (match (try (lower-expr-id scope state source-id))
     [(Expr source-state source-value source-ty)
@@ -35927,6 +35945,7 @@
               source-value
               source-ty
               resolved
+              raw?
               source-id)]
           [(or (Ref _ inner) (MutRef _ inner))
             (lower-slice-view-referent-fields
@@ -35938,6 +35957,7 @@
                 (tc_core.tc-resolve-type
                   scope.ctx
                   (tc_core.tc-context-type-get scope.ctx inner)))
+              raw?
               source-id)]
           [_ (lower-slice-view-invalid-source scope.ctx source-id)]))]))
 
@@ -36112,7 +36132,13 @@
       [source-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
       [start-id : i64 (ast.ast-expr-list-get (& args) 1 0)]
       [len-id : i64 (ast.ast-expr-list-get (& args) 2 0)]
-      [fields (try (lower-slice-view-source-fields scope state source-id))]
+      [fields
+        (try
+          (lower-slice-view-source-fields
+            scope
+            state
+            (lower-bytes-ref-type? scope.ctx (& result-ty))
+            source-id))]
       (match fields
         [(Fields source-state src-ptr src-len elem-ty)
           (match (try
@@ -36295,7 +36321,8 @@
     (let
       [source-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
       [mid-id : i64 (ast.ast-expr-list-get (& args) 1 0)]
-      [fields (try (lower-slice-view-source-fields scope state source-id))]
+      [fields
+        (try (lower-slice-view-source-fields scope state false source-id))]
       (match fields
         [(Fields source-state src-ptr src-len elem-ty)
           (match (try
@@ -51637,6 +51664,7 @@
           (lower-spmd-scope-env scope)
           (lower-spmd-scope-type-env scope))
         s
+        false
         (ast.ast-node-pool-context-expr-push pools (Var name))))
       [(Fields fields-state ptr len _)
         (set!

@@ -2263,14 +2263,19 @@ is raw.
 - A `u64` load of a view's data word is a raw read: an access through it is not
   checked. No pass may give it the value of an `ElemPtr` read, or the raw access
   would lead back to a checked one. An `ElemPtr` load may take a word that a `u64`
-  store left; raw wins. So a raw read of a
-  header that safe code just read loads the word again. What keeps this:
+  store left; raw wins. So a raw read of a header that safe code just read loads the
+  word again. What keeps this:
   - the load table's key holds the type, so the two never match;
-  - aggregate splitting keeps an object in memory when one word of it has a `u64`
-    load and an `ElemPtr` store (`opt-split-keep-raw-reads!`), and loop promotion
-    gives the two types two codes, so such a lane is refused;
-  - a register group never holds such a word: a struct with a view or an array
-    header lives in memory, so no fold of `word` over a `pack` meets a raw read;
+  - aggregate splitting keeps an object in memory when a word of it is stored as
+    `(ElemPtr SIZE)` and also loaded or stored as `u64` or stored with another SIZE
+    (`opt-split-mark-word!`), and writes such a word out under its own type;
+  - loop promotion takes no `ElemPtr` lane;
+  - `--verify-ir` rejects a `u64` store of a value that an `ElemPtr` read gave, since
+    a later `u64` load would take it from the load table. It follows `mov` only, not
+    a `gep`, `phi`, `pack` or call argument;
+  - a register group holds such a word only in a slice or `bytes` view. A slice's
+    word is named `ElemPtr`, or `Ptr` in a packed argument that its reader knows no
+    SIZE of; a `bytes` view is built from the pointer as `u64`, or behind a cast;
   - a promoted global cell holds an array's handle, not its data word;
   - constructor, slot and copy forwarding move the memory and leave each load its
     type; `ipa-slot-type` makes a slot raw for all when one read of it is raw.

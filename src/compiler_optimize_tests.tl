@@ -33270,9 +33270,9 @@ tailcall pos_other() : i64"))]
     "where paths meet the word is u64")
   (test.assert-string-eq
     (opt-verify-elem-ptr-test
-      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 8 : u8\nreturn 0\n")
+      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 0 : u8\n%12 = gep %11, %2 : i64\n%13 = load %12 : i64\nreturn %13\n")
     ""
-    "the pointer of an array of empty elements"))
+    "a dead access to an empty array inside an empty element"))
 
 (test
   opt-verify-elem-ptr-refuses
@@ -33312,7 +33312,7 @@ tailcall pos_other() : i64"))]
     "a lend")
   (test.assert-string-eq
     (opt-verify-elem-ptr-test
-      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, %2 : i64\n%12 = load %11 : i64\nreturn %12\n")
+      "%10 = load %0 : (ElemPtr 0)\n%11 = gep %10, 0 : u8\n%12 = load %11 : i64\nreturn %12\n")
     "block entry instruction 2: optimizer verify: misplaced ElemPtr: an array of empty elements has no bytes to access"
     "a load of an empty element: its size was not known")
   (test.assert-string-eq
@@ -33320,6 +33320,11 @@ tailcall pos_other() : i64"))]
       "%10 = word %1, 0 : (ElemPtr 0)\nstore_ptr %10, %2 : i64\nreturn 0\n")
     "block entry instruction 1: optimizer verify: misplaced ElemPtr: an array of empty elements has no bytes to access"
     "a store in an empty element")
+  (test.assert-string-eq
+    (opt-verify-elem-ptr-test
+      "%10 = load %0 : (ElemPtr 8)\n%11 = mov %10 : u64\nstore_ptr %4, %11 : u64\nreturn 0\n")
+    "block entry instruction 2: optimizer verify: misplaced ElemPtr: a u64 store would hide it from the load that reads the word"
+    "a store that gives it away as a raw word")
   (test.assert-string-eq
     (opt-verify-elem-ptr-test
       "%10 = load %0 : (ElemPtr 8)\nbranch %3, left, right\nleft:\njump join\nright:\njump join\njoin:\n%12 = phi [%10, left], [%4, right] : (ElemPtr 8)\nreturn 0\n")
@@ -33391,10 +33396,10 @@ tailcall pos_other() : i64"))]
       "opt-int-width"
       (opt.opt-int-width (& elem))
       (opt.opt-int-width (& word)))
-    (width
-      "opt-loop-promote-type-size"
-      (opt.opt-loop-promote-type-size (opt.opt-loop-promote-type-code (& elem)))
-      (opt.opt-loop-promote-type-size (opt.opt-loop-promote-type-code (& word))))
+    (test.assert-i64-eq
+      (opt.opt-loop-promote-type-code (& elem))
+      0
+      "loop promotion would write the lane back as u64")
     (width
       "opt-ctor-fwd-store-byte-size"
       (opt.opt-ctor-fwd-store-byte-size (& elem))
