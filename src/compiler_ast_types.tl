@@ -7125,26 +7125,6 @@
       (set! (array-ref kinds.slots index) kind)
       unit)))
 
-(define (ast-macro-type-kind-list-eq-at?
-  [a : (& a AstMacroTypeKindList)]
-  [b : (& b AstMacroTypeKindList)]
-  [index : i64]) : bool
-  (if (not
-    (= (ast-macro-type-kind-list-len a) (ast-macro-type-kind-list-len b)))
-    false
-    (if (>= index (ast-macro-type-kind-list-len a))
-      true
-      (and
-        (=
-          (ast-macro-type-kind-list-get a index 0)
-          (ast-macro-type-kind-list-get b index 0))
-        (ast-macro-type-kind-list-eq-at? a b (+ index 1))))))
-
-(define (ast-macro-type-kind-list-eq?
-  [a : (& a AstMacroTypeKindList)]
-  [b : (& b AstMacroTypeKindList)]) : bool
-  (ast-macro-type-kind-list-eq-at? a b 0))
-
 (define (ast-macro-type-kind-list-copy-from
   [source : (& source AstMacroTypeKindList)]
   [out : (&mut out AstMacroTypeKindList)]
@@ -13746,17 +13726,6 @@
   (match abi
     [(CVarargsTyped ty) ty]
     [_ (Unit)]))
-
-(define (ast-lifetime-list-eq-at?
-  [a : (& a AstLifetimeList)]
-  [b : (& b AstLifetimeList)]
-  [len : i64]) : bool
-  (for [index (iterator.range 0 len)]
-    (unless
-      (= (array-ref a.slots index) (array-ref b.slots index))
-      (return false))
-    unit)
-  true)
 
 (define (ast-type-eq? [a : AstType] [b : AstType]) : bool
   (ast-type-children-eq?

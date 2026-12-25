@@ -5763,15 +5763,6 @@
         (string.int->string (ast.ast-type-list-store-len bases lifetimes)))
       (ctfe-lifetime-list-key-at session bases lifetimes 0))))
 
-(define (ctfe-lifetime-list-eq
-  [a : (& ast.AstLifetimeList)]
-  [b : (& ast.AstLifetimeList)]) : bool
-  (let
-    [len : i64 (ast.ast-lifetime-list-len a)]
-    (and
-      (= len (ast.ast-lifetime-list-len b))
-      (ast.ast-lifetime-list-eq-at? a b len))))
-
 (define (ctfe-type-key-with-reflections-and-pools
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
@@ -15493,24 +15484,6 @@
     [(Region _ inner)
       (ctfe-value-to-literal-for-type value (& (ast.ty-node-get inner)))]
     [_ (ctfe-value-to-literal value)]))
-
-(define (ctfe-type-list-eq-in-env
-  [env : (& env CtfeEnv)]
-  [a : (& ast.AstTypeList)]
-  [b : (& ast.AstTypeList)]) : bool
-  (let
-    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
-    [seg-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
-    [len : i64 (ast.ast-type-list-len a)]
-    (unless (= len (ast.ast-type-list-len b)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (ast.ast-type-seg-ids-eq?
-          seg-bases
-          (ast.ast-type-list-get a index (ast.ast-type-id-fallback))
-          (ast.ast-type-list-get b index (ast.ast-type-id-fallback)))
-        (return false)))
-    true))
 
 (define (ctfe-type-eq-in-env
   [env : (& env CtfeEnv)]

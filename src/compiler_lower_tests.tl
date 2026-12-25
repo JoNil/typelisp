@@ -20841,6 +20841,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -20886,6 +20887,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -23958,6 +23960,7 @@
     -1
     (__tl_make-array i64 0)
     (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+    (__tl_make-array tli.TliGeneratedRow 0)
     (tli.tli-template-payload-empty)))
 
 (define (lower-test-hydrated-export-ownership-wire

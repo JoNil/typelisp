@@ -11415,22 +11415,20 @@
   (indices (__tl_dyn-array i64))
   (next (__tl_dyn-array i64)))
 
-;; Bijective 64-bit finalizer: odd multiplies and logical xor-shifts preserve
-;; full pair equality while spreading source bits into the map's low buckets.
-(define (normalize-transfer-key [source : i64] [target : i64] [places : i64]) : i64
+;; Bijective 64-bit finalizer (SplitMix64's): odd multiplies and logical
+;; xor-shifts preserve equality while spreading every bit over the word.
+(define (mix64 [key : u64]) : u64
   (let
-    [key : u64 (cast (+ (* source places) target) : u64)]
-    (set!
-      key
+    [a : u64
       (*
         (bit-xor key (shr key (cast 30 : u64)))
-        (cast 0xbf58476d1ce4e5b9 : u64)))
-    (set!
-      key
-      (*
-        (bit-xor key (shr key (cast 27 : u64)))
-        (cast 0x94d049bb133111eb : u64)))
-    (cast (bit-xor key (shr key (cast 31 : u64))) : i64)))
+        (cast 0xbf58476d1ce4e5b9 : u64))]
+    [b : u64
+      (* (bit-xor a (shr a (cast 27 : u64))) (cast 0x94d049bb133111eb : u64))]
+    (bit-xor b (shr b (cast 31 : u64)))))
+
+(define (normalize-transfer-key [source : i64] [target : i64] [places : i64]) : i64
+  (cast (mix64 (cast (+ (* source places) target) : u64)) : i64))
 
 (define (normalize-transfer-index
   [body : (& body own.OwnershipBody)]

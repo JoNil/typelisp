@@ -1225,7 +1225,7 @@
         (= (ast.ast-macro-type-kind-list-get (& copied) 0 0) 11)
         (= (ast.ast-macro-type-kind-list-get (& copied) 1 0) 22)
         (= (ast.ast-macro-type-kind-list-get (& copied) 2 0) 33)
-        (not (ast.ast-macro-type-kind-list-eq? (& source) (& copied)))))))
+        (= (ast.ast-macro-type-kind-list-get (& source) 0 0) 99)))))
 
 (define (compiler-ast-program-copy-append-smoke?) : bool
   (let
