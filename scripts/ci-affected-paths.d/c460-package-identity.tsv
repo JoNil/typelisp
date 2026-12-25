@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/c460-package-identity.cases	stage2-c460-package-identity	@corpus	Staticlib package and source-stdlib identity guards (#12553).

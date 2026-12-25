@@ -6980,27 +6980,59 @@
 ;; paths from an old fingerprint cannot reveal new, higher-priority matches.
 (define (build-package-lib-source-transcript
   [base : (& str)]
-  [ledger : (& source_overlay.CompilerSourceLedger)]) : String
+  [ledger : (& source_overlay.CompilerSourceLedger)]
+  [load-state : (& load.CompilerLoadSessionState)]
+  [cwd : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)]
+  [std-ids : (&mut cli_svec.Vec)]) : String
   (if (source_overlay.compiler-source-ledger-failed? ledger)
     ""
     (let
       [buf : text_buf.TextBuf
         (text_buf.append (text_buf.empty) (string.copy base))]
+      [seen-std : cli_svec.Vec (cli_svec.new)]
       (for [i
         (iterator.range 0 (source_overlay.compiler-source-ledger-count ledger))]
         (let
           [entry : source_overlay.CompilerSourceLedgerEntry
             (source_overlay.compiler-source-ledger-get ledger i)]
-          (match entry.class
-            [(Disk)
-              (set!
-                buf
-                (text_buf.append
+          [owned : String
+            (match entry.class
+              [(Disk)
+                (set!
                   buf
-                  (build-package-transcript-field
-                    (str_cat.str-cat "resolved-source-sha256:" entry.path)
-                    entry.content.sha256)))]
-            [_ unit])))
+                  (text_buf.append
+                    buf
+                    (build-package-transcript-field
+                      (str_cat.str-cat "resolved-source-sha256:" (& entry.path))
+                      (string.copy (& entry.content.sha256)))))
+                (let
+                  [sid : i64
+                    (load.compiler-load-session-state-stdlib-suffix-id
+                      load-state
+                      (& entry.path))]
+                  (cond
+                    [(>= sid 0) (str_cat.str-cat "stdlib/" (ci.intern-str sid))]
+                    [else
+                      (load.compiler-load-stdlib-owned-path-at
+                        load-state
+                        cwd
+                        (string.copy (& entry.path))
+                        stdlib-roots)]))]
+              [_ (string.copy (& entry.logical-path))])]
+          [norm : String (load.compiler-load-normalize-path (& owned))]
+          (when
+            (load.compiler-load-stdlib-import? (& norm))
+            (let
+              [rel : String (load.compiler-load-stdlib-suffix (& norm))]
+              (unless
+                (cli_svec.contains? (& seen-std) (& rel))
+                (cli_svec.push-ref! (&mut seen-std) (string.copy (& rel)))
+                (cli_svec.push-ref!
+                  std-ids
+                  (build_run_core.source-tool-identity-entry
+                    (& rel)
+                    (& entry.content.sha256))))))))
       (text_buf.render buf))))
 
 (define (build-package-lib-member-transcript [members : (& cli_svec.Vec)])
@@ -9347,6 +9379,7 @@
     [stage : BuildPackageStagePaths]
     [mods-dir : String]
     [emitted : tli_extract.TliPartitionedEmitResult]
+    [identity-entries : cli_svec.Vec]
     [target : be_state.CompilerBackendTarget]
     [fingerprint-path : String]
     [tlci-text : String]
@@ -9377,6 +9410,14 @@
                 (return 1)]))))
       (let
         [asm-text : String (text_buf.render combined-asm)]
+        [asm-count : i64 (array-length emitted.asm-files)]
+        [providers? : bool false]
+        [hash-buf : text_buf.TextBuf
+          (text_buf.append
+            (text_buf.empty)
+            (str_cat.str-cat (& request.manifest.name) "\n"))]
+        [len : i64 (string.string-length (& asm-text))]
+        [pos : i64 0]
         (match (build_run_core.source-tool-write-file
           (& stage.asm)
           (& asm-text)
@@ -9386,7 +9427,44 @@
             (build-package-lib-clean-mods-dir! (& mods-dir))
             (build-package-clean-stage (& stage))
             (events.report-error message)
-            (return 1)])))
+            (return 1)])
+        (when
+          (and request.embed-providers (> asm-count 0))
+          (let
+            [last-asm (& (array-ref emitted.asm-files (- asm-count 1)))]
+            [plen : i64 (- (string.string-length last-asm) 19)]
+            (when
+              (and
+                (> plen 0)
+                (string.is-string-prefix-at last-asm "_stdlib-providers.s" plen))
+              (set! providers? true)
+              (for [i (iterator.range 0 plen)]
+                (let
+                  [ch : char (string.string-ref last-asm i)]
+                  (unless (and (>= ch '0') (<= ch '9')) (set! providers? false)))))))
+        (unless providers? (set! identity-entries (cli_svec.new)))
+        (while (< pos len)
+          (let
+            [nl : i64 (string.index-of-byte (& asm-text) pos (cast 10 : u8))]
+            [end : i64 (cond [(< nl 0) len] [else (+ nl 1)])]
+            [line (string.substring-view (& asm-text) pos (- end pos))]
+            [trim (string.trim-view line)]
+            (unless
+              (or
+                (string.is-string-prefix-at trim ".file " 0)
+                (string.is-string-prefix-at trim ".cv_file " 0))
+              (set! hash-buf (text_buf.append hash-buf (string.copy line))))
+            (set! pos end)))
+        (let
+          [hash-input : String (text_buf.render hash-buf)]
+          (match (sha256.digest (byte_buf.str-as-bytes (& hash-input)))
+            [(Sha256FinalizeOk digest)
+              (cli_svec.push-ref!
+                (&mut identity-entries)
+                (build_run_core.source-tool-identity-entry
+                  (& request.manifest.name)
+                  (& (sha256.to-hex (& digest)))))]
+            [_ unit]))))
     (match (build_run_core.source-tool-assemble-module-archive
       target
       (& mods-dir)
@@ -9396,7 +9474,8 @@
         (tli_extract.tli-partition-sanitize-module-filename
           (& request.manifest.name))
         ".s")
-      (& stage.artifact))
+      (& stage.artifact)
+      (& identity-entries))
       [(Err message)
         (build-package-lib-clean-mods-dir! (& mods-dir))
         (build-package-clean-stage (& stage))
@@ -9422,6 +9501,7 @@
     [request : (& BuildPackageEmitRequest)]
     [session : (&mut BuildPackageLintSession)]
     [input-transcript : String]
+    [stdlib-ids : cli_svec.Vec]
     [decls : ast.AstDeclList]
     [raw-paths : ast.AstDeclPathList]
     [owned-paths : ast.AstDeclPathList]
@@ -9806,6 +9886,7 @@
                               stage
                               mods-dir
                               emitted
+                              stdlib-ids
                               target
                               fingerprint-path
                               tlci-text
@@ -10415,6 +10496,7 @@
               (cfg_core.compiler-cfg-remove-id
                 load-cfgs
                 (ci.intern "compiler-backtrace"))))]
+        [stdlib-ids : cli_svec.Vec (cli_svec.new)]
         [input-transcript : String
           (if capture-inputs
             (let
@@ -10427,7 +10509,11 @@
                     (string.copy (& request.lib-input-transcript))
                     (build-package-stdlib-transcript
                       (& scope.state.load-session))))
-                (& ledger)))
+                (& ledger)
+                (& scope.state.load-session)
+                (& request.invocation.cwd)
+                (& request.resolved.stdlib-bindings)
+                (&mut stdlib-ids)))
             "")]
         [verify-lib-deps? : bool
           (cfg
@@ -10580,6 +10666,7 @@
                       request
                       session
                       input-transcript
+                      stdlib-ids
                       decls
                       paths
                       owned-paths

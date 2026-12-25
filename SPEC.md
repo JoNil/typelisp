@@ -5208,7 +5208,12 @@ Example:
   Long names share a first-use name table. GNU represents zero members by
   the archive signature, while COFF emits both empty linker members. A package
   with no emitted module objects uses one logical placeholder object with an
-  empty export inventory. The in-process assemblers supply the resolved
+  empty export inventory. A non-empty `staticlib` archive also emits a package
+  identity guard defining `__tl_pkg_id_<package>` (and `__tl_stdlib_id_<module>`
+  for embedded source-stdlib providers), so linking two distinct builds of one
+  package name fails with a duplicate symbol instead of silently mixing
+  modules; rename one package in `typelisp.pkg` and rebuild to link both. The
+  in-process assemblers supply the resolved
   external definitions, including COFF COMDAT keys. Package runtime freshness
   includes the target, archive profile and route, and a digest of the archive
   bytes. Foreign archives pass through as final-link inputs. Library packages
