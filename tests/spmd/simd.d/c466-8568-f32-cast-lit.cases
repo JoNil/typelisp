@@ -93,10 +93,18 @@ file store_f32.tl
       (cast (array-ref out 0) : i64))))
 end-file
 
+case c466-8568-f32-cast-lit-ir
+source {{work}}/{{each}}.tl
+each bin_f32 bin_f64 cmp_f32 cond_f32 store_f32
+args --verify-ir
+do compile
+exit 0
+in stderr
+empty
+
 case c466-8568-f32-cast-lit-42
 source {{work}}/{{each}}.tl
 each bin_f32 bin_f64 cmp_f32 cond_f32
-args --verify-ir
 do link-run
 exit 42
 in stderr
@@ -104,7 +112,6 @@ empty
 
 case c466-8568-f32-cast-lit-store
 source {{work}}/store_f32.tl
-args --verify-ir
 do link-run
 exit 3
 in stderr

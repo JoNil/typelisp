@@ -33,10 +33,18 @@ file inplace_f32_fixed.tl
       1)))
 end-file
 
-case c466-10617-f32-inplace
+case c466-10617-f32-inplace-ir
 source {{work}}/{{each}}.tl
 each inplace_f32_slice inplace_f32_fixed
 args --verify-ir
+do compile
+exit 0
+in stderr
+empty
+
+case c466-10617-f32-inplace
+source {{work}}/{{each}}.tl
+each inplace_f32_slice inplace_f32_fixed
 do link-run
 exit 0
 in stderr
