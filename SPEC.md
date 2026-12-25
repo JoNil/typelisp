@@ -7056,7 +7056,10 @@ Semantics:
   before the loop; if
   `end <= start`, the loop has zero logical iterations.
 - In rank-1 `foreach`, `spmd-reduce`, and `spmd-scan`, the index and both
-  bounds have type `i64`; a body that needs another type casts the index.
+  bounds have type `i64`; a body that needs another type casts the index. SPMD
+  loop index bindings (including rank-2 coordinates) are read-only: `set!`,
+  `replace!`, `&mut` borrows, and `ptr-addr-of` targeting them are rejected,
+  while a shadowing local `let` binding remains mutable.
 - `body` must have type `unit`; the `foreach` expression has type `unit`.
 - `replace!` is rejected in every SPMD expression context; no lane-wise
   replacement or silent scalarization is defined.
