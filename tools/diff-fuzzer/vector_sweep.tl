@@ -13,6 +13,8 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.text_buf)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
 
 (defstruct Program
   (label String)
@@ -550,10 +552,10 @@
 (define fill-byte : i64
   0x6d6d6d6d6d6d6d6d)
 
-;; What an unwritten element holds.
+;; What an unwritten element holds. For bool, the value `splat` does not write.
 (define (fill-bits [t : i64]) : i64
   (if (= t type-bool)
-    1
+    0
     (low-bits fill-byte (type-bits t))))
 
 (define (order [t : i64] [a : i64] [b : i64]) : i64
@@ -716,93 +718,139 @@
       (set! out (string.replace out (string.copy old) (string.copy new))))
     out))
 
-;; `text` with the lane type `t` for each `$T` and its other spellings filled in.
-(define (for-type [text : String] [t : i64]) : String
+;; `text` with the type `t` for each `name` and its other spellings, which start
+;; with `prefix`, filled in.
+(define (fill-type
+  [text : String]
+  [prefix : (& str)]
+  [name : (& str)]
+  [t : i64]) : String
   (let
-    [name : String (type-name t)]
-    [from-bits : String
-      (cond
-        [(= t type-f32) "(math.f32-from-bits (cast v : u32))"]
-        [(= t type-f64) "(math.f64-from-bits (cast v : u64))"]
-        [(= t type-bool) "(!= v 0)"]
-        [else (str_cat.str-cat "(cast v : " (string.copy (& name)) ")")])]
-    [to-bits : String
-      (cond
-        [(= t type-f32) "(cast (math.f32-to-bits x) : i64)"]
-        [(= t type-f64) "(cast (math.f64-to-bits x) : i64)"]
-        [(= t type-bool) "(if x 1 0)"]
-        [else
-          (str_cat.str-cat
-            "(cast (cast x : "
-            (type-name (bit-or t 1))
-            ") : i64)")])]
-    [any : String
-      (if (float? t)
-        (str_cat.str-cat
-          "(and (= w "
-          (string.int->string (any-nan t))
-          ") (!= x x))")
-        "false")]
-    [one : String
-      (cond
-        [(= t type-f32) "0x3f800000"]
-        [(= t type-f64) "0x3ff0000000000000"]
-        [else "1"])]
-    [filled : String (subst text "$FROM" (& from-bits))]
-    (set! filled (subst filled "$ONE" (& one)))
-    (set! filled (subst filled "$TO" (& to-bits)))
-    (set! filled (subst filled "$ANY" (& any)))
-    (set! filled (subst filled "$FILL" (& (string.int->string (fill-bits t)))))
-    (set!
-      filled
-      (subst filled "$DIGITS" (& (string.int->string (hex-digits t)))))
-    (subst filled "$T" (& name))))
+    [out : String text]
+    [k : i64 0]
+    (while (< k 7)
+      (let
+        [key : String
+          (cond
+            [(= k 0) "FROM"]
+            [(= k 1) "TO"]
+            [(= k 2) "ONE"]
+            [(= k 3) "NAN"]
+            [(= k 4) "FILL"]
+            [(= k 5) "DIGITS"]
+            [else "LANE"])]
+        [value : String
+          (cond
+            [(= k 0)
+              (cond
+                [(= t type-f32) "(math.f32-from-bits (cast v : u32))"]
+                [(= t type-f64) "(math.f64-from-bits (cast v : u64))"]
+                [(= t type-bool) "(!= v 0)"]
+                [else (str_cat.str-cat "(cast v : " (type-name t) ")")])]
+            [(= k 1)
+              (cond
+                [(= t type-f32) "(cast (math.f32-to-bits x) : i64)"]
+                [(= t type-f64) "(cast (math.f64-to-bits x) : i64)"]
+                [(= t type-bool) "(if x 1 0)"]
+                [else
+                  (str_cat.str-cat
+                    "(cast (cast x : "
+                    (type-name (bit-or t 1))
+                    ") : i64)")])]
+            [(= k 2)
+              (cond
+                [(= t type-f32) "0x3f800000"]
+                [(= t type-f64) "0x3ff0000000000000"]
+                [else "1"])]
+            [(= k 3)
+              (string.int->string
+                (if (float? t)
+                  (any-nan t)
+                  0))]
+            [(= k 4) (string.int->string (fill-bits t))]
+            [(= k 5) (string.int->string (hex-digits t))]
+            [else (string.int->string (/ (type-bits t) 8))])]
+        (set!
+          out
+          (subst out (& (str_cat.str-cat (string.copy prefix) key)) (& value)))
+        (+= k 1)))
+    (subst out name (& (type-name t)))))
 
+;; `text` for the lane type `t` and the result type `r`.
+(define (for-types [text : String] [t : i64] [r : i64]) : String
+  (fill-type (fill-type text "$R" "$R" r) "$" "$T" t))
+
+;; Everything about the check that no lane type changes. Values are bit patterns.
 (define prologue : String
   "(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.math)
 (import stdlib.string)
-(define (hex [c : char]) : i64
-  (let [v : i64 (cast c : i64)] (if (< v 97) (- v 48) (- v 87))))
-(define (report-wrong [id : (& id str)] [side : (& side str)] [n : i64] [p : i64] [j : i64] [got : i64] [want : i64]) (:cold) : unit
-  (io.print-format \"wrong {} {} length={} mask={} lane={} got={} want={}\\n\" id side n p j got want))
+;; Value `j` of `text`, which holds one number of `digits` hex digits per lane pair and repeats.
+(define (word [text : (& str)] [digits : i64] [j : i64]) (:cold) : i64
+  (let [at : i64 (* (% j (/ (string.string-length text) digits)) digits)] [v : i64 0]
+    (for [k (iterator.range at (+ at digits))]
+      (let [c : i64 (cast (string.string-ref text k) : i64)]
+        (set! v (bit-or (shl v 4) (if (< c 97) (- c 48) (- c 87))))))
+    v))
 ;; Whether mask pattern `p` selects lane `j`: none, all, or a mix.
-(define (picks? [p : i64] [j : i64]) : bool
+(define (picks? [p : i64] [j : i64]) (:cold) : bool
   (cond [(= p 0) false] [(= p 1) true] [else (= (% (+ (* j 5) (/ j 3)) 2) 0)]))
 ;; Lengths around all three vector widths for `lane` bytes, then a long one.
 (define (length-at [k : i64] [lane : i64]) (:cold) : i64
   (cond [(< k 2) k] [(= k 11) 150]
     [else (+ (/ (shl 16 (/ (- k 2) 3)) lane) (- (% (- k 2) 3) 1))]))
-")
-(define type-helpers : String
-  ";; `text` holds one hex number per lane pair, repeated over the array.
-(define (load_$T! [d : (&mut (Slice $T))] [text : (& str)]) (:cold) : unit
-  (let [m : i64 (/ (string.string-length text) $DIGITS)]
-    (for [j (iterator.range 0 (array-length d))]
-      (let [v : i64 0]
-        (for [k (iterator.range 0 $DIGITS)]
-          (set! v (bit-or (shl v 4) (hex (string.string-ref text (+ (* (% j m) $DIGITS) k))))))
-        (set! (array-ref d j) $FROM)))))
-(define (fill_$T! [d : (&mut (Slice $T))]) (:cold) : unit
-  (let [v : i64 $FILL] (for [j (iterator.range 0 (array-length d))] (set! (array-ref d j) $FROM))))
-(define (pick_$T! [d : (&mut (Slice $T))] [p : i64]) (:cold) : unit
-  (for [j (iterator.range 0 (array-length d))]
-    (let [v : i64 (if (picks? p j) $ONE 0)] (set! (array-ref d j) $FROM))))
-(define (bits_$T [x : $T]) : i64 $TO)
+;; Whether `x` is some NaN of the type whose NaN is `nan`, 0 for a type without one.
+(define (nan? [x : i64] [nan : i64]) (:cold) : bool
+  (cond [(= nan 0) false]
+    [(= nan 2143289344) (> (bit-and x 0x7fffffff) 0x7f800000)]
+    [else (> (bit-and x 0x7fffffffffffffff) 0x7ff0000000000000)]))
 ;; Elements of `o` that differ from `w1` (selected lanes), `w0` (the others) or, outside the
 ;; range the kernel owns, from the fill.
-(define (wrong_$T [id : (& id str)] [side : (& side str)] [n : i64] [first : i64] [p : i64]
-    [o : (& (Slice $T))] [w0 : (& (Slice $T))] [w1 : (& (Slice $T))]) (:cold) : i64
+(define (wrong [id : (& id str)] [side : i64] [n : i64] [first : i64] [p : i64] [fill : i64]
+    [nan : i64] [o : (& (Slice i64))] [w0 : (& (Slice i64))] [w1 : (& (Slice i64))]) (:cold) : i64
   (let [bad : i64 0]
     (for [e (iterator.range 0 (array-length o))]
-      (let [j : i64 (- e first)] [x : $T (array-ref o e)]
-        [w : i64 (cond [(or (< j 0) (>= j n)) $FILL] [(picks? p j) (bits_$T (array-ref w1 j))] [else (bits_$T (array-ref w0 j))])]
-        (unless (or (= (bits_$T x) w) $ANY)
+      (let [j : i64 (- e first)] [x : i64 (array-ref o e)]
+        [w : i64 (cond [(or (< j 0) (>= j n)) fill] [(picks? p j) (array-ref w1 j)] [else (array-ref w0 j)])]
+        (unless (or (= x w) (and (= w nan) (nan? x nan)))
           (when (= bad 0)
-            (io.print-format \"wrong {} {} length={} mask={} lane={} got={} want={}\\n\" id side n p j (bits_$T x) w))
+            (io.print-format \"wrong {} {} length={} mask={} lane={} got={} want={}\\n\"
+              id (if (= side 0) \"foreach\" \"loop\") n p j x w))
           (+= bad 1))))
     bad))
+(define (finish [id : (& id str)] [bad : i64]) (:cold) : unit
+  (when (= bad 0) (io.print-format \"ok {}\\n\" id)))
+")
+
+;; One driver per lane type `$T` and result type `$R`. It only converts and
+;; calls: each line here is compiled once per type.
+(define driver-text : String
+  "
+(define (run_$T_$R! [id : (& id str)]
+    [foreach-kernel : (-> (&mut (Slice $R)) (& (Slice $T)) (& (Slice $T)) (& (Slice $T)) i64 $T unit)]
+    [loop-kernel : (-> (&mut (Slice $R)) (& (Slice $T)) (& (Slice $T)) (& (Slice $T)) i64 $T unit)]
+    [text-b : (& str)] [text-w0 : (& str)] [text-w1 : (& str)] [p0 : i64] [first : i64]) (:cold) : unit
+  (let [a (make-array $T 160)] [b (make-array $T 160)] [c (make-array $T 160)] [o (make-array $R 180)]
+    [w0 (make-array i64 160)] [w1 (make-array i64 160)] [got (make-array i64 180)] [bad : i64 0]
+    (for [j (iterator.range 0 160)]
+      (let [v : i64 (word text_a_$T $DIGITS j)] (set! (array-ref a j) $FROM))
+      (let [v : i64 (word text-b $DIGITS j)] (set! (array-ref b j) $FROM))
+      (set! (array-ref w0 j) (word text-w0 $RDIGITS j))
+      (set! (array-ref w1 j) (word text-w1 $RDIGITS j)))
+    (for [p (iterator.range p0 3)]
+      (for [j (iterator.range 0 160)]
+        (let [v : i64 (if (picks? p j) $ONE 0)] (set! (array-ref c j) $FROM)))
+      (for [run (iterator.range 0 24)]
+        (let [side : i64 (% run 2)] [n : i64 (length-at (/ run 2) $LANE)]
+          (let [v : i64 $RFILL] (for [j (iterator.range 0 180)] (set! (array-ref o j) $RFROM)))
+          (if (= side 0)
+            (foreach-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b 5))
+            (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b 5)))
+          (for [j (iterator.range 0 180)]
+            (let [x : $R (array-ref o j)] (set! (array-ref got j) $RTO)))
+          (+= bad (wrong id side n first p $RFILL $RNAN (& got) (& w0) (& w1))))))
+    (finish id bad)))
 ")
 
 ;; The kernel body over `i`, reading `a`, `b`, the selectors `s` and `u`.
@@ -860,31 +908,17 @@
     (set! text (subst text "$A" "(array-ref a i)"))
     (subst text "$B" "(array-ref b i)")))
 
-;; One item: the kernel `v_`, its scalar loop `s_` and the test `t_`.
+;; One item: the kernel `v_` and its scalar loop `s_`, and the call that checks
+;; them.
 (define item-text : String
   "
 (define (v_$ID [o : (&mut (Slice $R))] [a : (& (Slice $T))] [b : (& (Slice $T))] [s : (& (Slice $T))] [n : i64] [u : $T]) (:cold) : unit
   (foreach ([i : i64 0 n]) $BODY))
 (define (s_$ID [o : (&mut (Slice $R))] [a : (& (Slice $T))] [b : (& (Slice $T))] [s : (& (Slice $T))] [n : i64] [u : $T]) (:cold) : unit
   (let [i : i64 0] (while (< i n) $BODY (+= i 1))))
-(define (t_$ID) (:cold) : unit
-  (let [a (make-array $T 160)] [b (make-array $T 160)] [s (make-array $T 160)]
-    [w0 (make-array $R 160)] [w1 (make-array $R 160)] [o (make-array $R 180)] [bad : i64 0]
-    (load_$T! (&mut a) text_a_$T)
-    (load_$T! (&mut b) $TEXTB)
-    (load_$R! (&mut w0) \"$W0\")
-    (load_$R! (&mut w1) \"$W1\")
-    (for [p (iterator.range $P0 3)]
-      (pick_$T! (&mut s) p)
-      (for [k (iterator.range 0 12)]
-        (let [n : i64 (length-at k $LANE)] [u : $T (array-ref b 5)]
-          (fill_$R! (&mut o))
-          (v_$ID (slice-mut-view o 8 164) (& a) (& b) (& s) n u)
-          (+= bad (wrong_$R \"$ID\" \"foreach\" n $FIRST p (& o) (& w0) (& w1)))
-          (fill_$R! (&mut o))
-          (s_$ID (slice-mut-view o 8 164) (& a) (& b) (& s) n u)
-          (+= bad (wrong_$R \"$ID\" \"loop\" n $FIRST p (& o) (& w0) (& w1))))))
-    (when (= bad 0) (io.print-format \"ok $ID\\n\"))))
+")
+(define check-text : String
+  "  (run_$T_$R! \"$ID\" v_$ID s_$ID $TEXTB \"$W0\" \"$W1\" $P0 $FIRST)
 ")
 
 (define (operand-text [t : i64] [second : bool] [counts : bool] [variant : i64]) : String
@@ -926,12 +960,19 @@
 (define (item-id [op : i64] [t : i64]) : String
   (str_cat.str-cat (op-name op) "_" (type-name t)))
 
-(define (item-source [op : i64] [t : i64] [variant : i64] [wrong : bool]) : String
+(define (item-source [op : i64] [t : i64]) : String
+  (for-types
+    (subst
+      (subst (string.copy (& item-text)) "$BODY" (& (kernel-body op t)))
+      "$ID"
+      (& (item-id op t)))
+    t
+    (result-type op t)))
+
+(define (item-check [op : i64] [t : i64] [variant : i64] [wrong : bool]) : String
   (let
-    [r : i64 (result-type op t)]
     [counts : bool (or (= op op-shl) (= op op-shr))]
-    [text : String (string.copy (& item-text))]
-    (set! text (subst text "$BODY" (& (kernel-body op t))))
+    [text : String (string.copy (& check-text))]
     (set! text (subst text "$W0" (& (expected-text op t false variant wrong))))
     (set! text (subst text "$W1" (& (expected-text op t true variant wrong))))
     (set!
@@ -958,12 +999,8 @@
         (if (or (= op op-store-off) (= op op-if-offset))
           "11"
           "8")))
-    (set!
-      text
-      (subst text "$LANE" (& (string.int->string (/ (type-bits t) 8)))))
     (set! text (subst text "$ID" (& (item-id op t))))
-    (set! text (subst text "$R" (& (type-name r))))
-    (for-type text t)))
+    (for-types text t (result-type op t))))
 
 (define (chosen? [family : i64] [op : i64] [t : i64] [chosen : (& str)]) : bool
   (and
@@ -976,11 +1013,27 @@
 (define (type-used? [family : i64] [t : i64] [chosen : (& str)]) : bool
   (let
     [op : i64 0]
-    [used : bool (and (= t type-bool) (= family 3))]
+    [used : bool false]
     (while (< op op-count)
       (when (chosen? family op t chosen) (set! used true))
       (+= op 1))
     used))
+
+;; The ids of `chosen` that program `seed` has.
+(define (chosen-ids [seed : i64] [chosen : (& str)]) : svec.Vec
+  (let
+    [ids : svec.Vec (svec.new)]
+    [t : i64 0]
+    (while (<= t type-bool)
+      (let
+        [op : i64 0]
+        (while (< op op-count)
+          (when
+            (chosen? (% seed family-count) op t chosen)
+            (svec.push-ref! (&mut ids) (item-id op t)))
+          (+= op 1)))
+      (+= t 1))
+    ids))
 
 ;; Every program of the campaign: seed modulo the families, and a later variant
 ;; of the integer operands for each further round. `mutation` is the driver's
@@ -1001,7 +1054,14 @@
     (while (<= t type-bool)
       (when
         (type-used? family t chosen)
-        (text_buf.append! body (for-type (string.copy (& type-helpers)) t))
+        (text_buf.append!
+          body
+          (for-types
+            (string.copy (& driver-text))
+            t
+            (if (= family 3)
+              type-bool
+              t)))
         (let
           [name : String (type-name t)]
           [k : i64 0]
@@ -1042,14 +1102,14 @@
                 (str_cat.str-cat "ok " (string.copy (& id)) "\n"))
               (unless
                 (and first? (string.eq mutation "drop"))
+                (text_buf.append! body (item-source op t))
                 (text_buf.append!
-                  body
-                  (item-source
+                  calls
+                  (item-check
                     op
                     t
                     variant
-                    (and first? (string.eq mutation "wrong"))))
-                (text_buf.append! calls (str_cat.str-cat "  (t_" id ")\n")))))
+                    (and first? (string.eq mutation "wrong")))))))
           (+= op 1)))
       (+= t 1))
     (let

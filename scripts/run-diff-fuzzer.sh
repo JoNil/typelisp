@@ -161,35 +161,38 @@ vector_path() {
     if command -v cygpath >/dev/null 2>&1; then cygpath -am "$1"; else printf '%s\n' "$1"; fi
 }
 
-# vector_compile build|dump SOURCE LEVEL OUTPUT
-#   A build writes the route report to VECTOR_REPORT, if it is set.
+# vector_compile SOURCE LEVEL OUTPUT
+#   One compiler run writes the program, the route report to VECTOR_REPORT and
+#   the IR, verified, to VECTOR_IR. An empty name is not written. All of them
+#   are names in WORK, which the compiler sees as HOST_WORK.
 vector_compile() {
-    _vk_kind=$1
-    _vk_source=$2
-    _vk_level=$3
-    _vk_output=$4
-    set -- "$(vector_path "$_vk_source")" --target "$VECTOR_TARGET" --backend-mode "$MODE" \
-        --opt-level "$_vk_level" --stdlib-root "$STDLIB_ROOT" -o "$(vector_path "$_vk_output")"
-    if [ "$_vk_kind" = dump ]; then
-        "$COMPILER" compile "$@" --dump-ir --verify-ir
-    elif [ "$VECTOR_RUN" -eq 1 ]; then
-        TYPELISP_MIR_ROUTE_REPORT=$VECTOR_REPORT "$COMPILER" build "$@"
+    _vk_source=$1
+    _vk_level=$2
+    _vk_output=$3
+    set -- "$HOST_WORK/$_vk_source" --target "$VECTOR_TARGET" --backend-mode "$MODE" \
+        --opt-level "$_vk_level" --stdlib-root "$STDLIB_ROOT" -o "$HOST_WORK/$_vk_output"
+    if [ "$VECTOR_RUN" -eq 1 ]; then
+        set -- build "$@"
     else
-        TYPELISP_MIR_ROUTE_REPORT=$VECTOR_REPORT "$COMPILER" compile "$@" --cfg closed-executable-image
+        set -- compile "$@" --cfg closed-executable-image ${VECTOR_IR:+--verify-ir}
     fi
+    TYPELISP_MIR_ROUTE_REPORT=${VECTOR_REPORT:+$HOST_WORK/$VECTOR_REPORT} \
+        TYPELISP_IR_REPORT=${VECTOR_IR:+$HOST_WORK/$VECTOR_IR} "$COMPILER" "$@"
 }
 
-# vector_reject LEVEL ID...: how the compiler rejects these items, or nothing.
+# vector_reject LEVEL SOURCE: sets VECTOR_CODE to how the compiler rejects it, or to nothing.
 vector_reject() {
-    _vj_level=$1
-    shift
-    "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/one/seed_$PROGRAM" none " $* " > /dev/null
+    VECTOR_CODE=
     _vj_rc=0
-    vector_compile build "$WORK/one/seed_$PROGRAM.tl" "$_vj_level" "$WORK/one/out" > "$WORK/one.log" 2>&1 || _vj_rc=$?
+    vector_compile "$2" "$1" one/out > "$WORK/one.log" 2>&1 || _vj_rc=$?
     [ "$_vj_rc" -ne 0 ] || return 0
-    [ "$_vj_rc" -eq 1 ] || { echo "crash-$_vj_rc"; return 0; }
-    _vj_code=$(sed -n 's/^error\[\(E[0-9]*\)\].*/\1/p' "$WORK/one.log" | head -n 1)
-    echo "${_vj_code:-backend}"
+    [ "$_vj_rc" -eq 1 ] || { VECTOR_CODE=crash-$_vj_rc; return 0; }
+    VECTOR_CODE=backend
+    while read -r _vj_line; do
+        case $_vj_line in
+            "error["E[0-9]*"]"*) VECTOR_CODE=${_vj_line#error?}; VECTOR_CODE=${VECTOR_CODE%%]*}; return 0 ;;
+        esac
+    done < "$WORK/one.log"
 }
 
 # vector_rejects LEVEL FILE: `item reason` for each item of FILE that does not
@@ -199,12 +202,15 @@ vector_rejects() {
     _vp_top=0
     while [ "$_vp_top" -ge 0 ]; do
         _vp_count=$(wc -l < "$WORK/part.$_vp_top" | tr -d ' ')
-        # shellcheck disable=SC2046
-        _vp_code=$([ "$_vp_count" -eq 0 ] || vector_reject "$1" $(cat "$WORK/part.$_vp_top"))
-        if [ -z "$_vp_code" ]; then
+        VECTOR_CODE=
+        if [ "$_vp_count" -ne 0 ]; then
+            "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/one/part" none " $(tr '\n' ' ' < "$WORK/part.$_vp_top")" > /dev/null
+            vector_reject "$1" one/part.tl
+        fi
+        if [ -z "$VECTOR_CODE" ]; then
             _vp_top=$((_vp_top - 1))
         elif [ "$_vp_count" -eq 1 ]; then
-            printf '%s\t%s\n' "$(cat "$WORK/part.$_vp_top")" "$_vp_code"
+            printf '%s\t%s\n' "$(cat "$WORK/part.$_vp_top")" "$VECTOR_CODE"
             _vp_top=$((_vp_top - 1))
         else
             head -n $((_vp_count / 2)) "$WORK/part.$_vp_top" > "$WORK/part.$((_vp_top + 1))"
@@ -267,6 +273,7 @@ vector_worker() {
     _vw_target=${VECTOR_TARGET%%-*}
     VECTOR_GEN=$SRC
     VECTOR_REPORT=
+    VECTOR_IR=
     VECTOR_RUN=1
     # SDE is slower than any native run.
     RUN_SECONDS=60
@@ -284,6 +291,7 @@ vector_worker() {
     TMPDIR=$(CDPATH= cd -- "$WORK/tmp" && pwd)
     export TMPDIR
     : > "$CELLS"
+    HOST_WORK=$(vector_path "$WORK")
     SRC="$WORK/all/seed_$PROGRAM.tl"
     "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" none > /dev/null
     cp "$WORK/all/seed_$PROGRAM.items" "$WORK/items"
@@ -297,8 +305,13 @@ vector_worker() {
         vector_cells "${KIND#vector.}" > "$WORK/listed" || save_failure vector-list "$KIND"
         awk -F '\t' -v m="$MODE" -v t="$_vw_target" '$2 == m && $3 == t && $4 == "-" { print $1 }' \
             "$WORK/listed" > "$WORK/candidates"
+        [ ! -s "$WORK/candidates" ] ||
+            "$VECTOR_GEN" --vector-each "$PROGRAM" "$WORK/one/" none " $(tr '\n' ' ' < "$WORK/candidates")" > /dev/null
         while read -r _vw_id; do
-            printf '%s\t%s\n' "$_vw_id" "$(vector_reject 0 "$_vw_id")"
+            # An item that no longer exists has no program, so its row is stale.
+            VECTOR_CODE=
+            [ ! -f "$WORK/one/$_vw_id.tl" ] || vector_reject 0 "one/$_vw_id.tl" < /dev/null
+            printf '%s\t%s\n' "$_vw_id" "$VECTOR_CODE"
         done < "$WORK/candidates" > "$WORK/rejected"
     fi
     ! grep "$(printf '\t')crash-" "$WORK/rejected" > "$WORK/crash" ||
@@ -307,17 +320,27 @@ vector_worker() {
         '$2 != "" { print $1, mode, target, "-", $2 }' "$WORK/rejected" >> "$CELLS"
     awk -F '\t' 'FILENAME == ARGV[1] { out[$1] = 1; next } !($1 in out) { print $1 }' \
         "$WORK/rejected" "$WORK/items" > "$WORK/chosen"
-    "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" "$VECTOR_MUTATION" \
-        " $(tr '\n' ' ' < "$WORK/chosen")" > /dev/null
+    if [ -s "$WORK/rejected" ] || [ "$VECTOR_MUTATION" != none ]; then
+        "$VECTOR_GEN" --vector "$PROGRAM" "$WORK/all/seed_$PROGRAM" "$VECTOR_MUTATION" \
+            " $(tr '\n' ' ' < "$WORK/chosen")" > /dev/null
+    fi
 
     for _vw_level in $VECTOR_LEVELS; do
         _vw_at="$WORK/$_vw_level"
-        rm -f "$_vw_at.report"
         _vw_rc=0
-        [ "$VECTOR_CONTROL" = no-report ] || VECTOR_REPORT=$(vector_path "$_vw_at.report")
-        vector_compile build "$SRC" "$_vw_level" "$_vw_at$_vw_exe" > "$_vw_at.err" 2>&1 || _vw_rc=$?
+        [ "$VECTOR_CONTROL" = no-report ] || VECTOR_REPORT=$_vw_level.report
+        # Lowering vectorizes, so the form is the same at every level: -O0 shows
+        # it, and -O2 that the optimizer kept it.
+        _vw_ir=
+        case $MODE:$_vw_level in
+            scalar:* | *:1 | *:s) ;;
+            *) _vw_ir="$_vw_at.ir"; VECTOR_IR=$_vw_level.ir ;;
+        esac
+        vector_compile "all/seed_$PROGRAM.tl" "$_vw_level" "$_vw_level$_vw_exe" > "$_vw_at.err" 2>&1 || _vw_rc=$?
         VECTOR_REPORT=
+        VECTOR_IR=
         if [ "$_vw_rc" -ne 0 ]; then
+            ! grep -q 'IR verification failed: ' "$_vw_at.err" || save_failure verify-ir-fail "O$_vw_level"
             # One item stops the whole program: name every item that does.
             vector_rejects "$_vw_level" "$WORK/chosen" > "$WORK/culprits"
             save_failure vector-compile "O$_vw_level,rc=$_vw_rc,$(tr '\t\n' ': ' < "$WORK/culprits")"
@@ -327,14 +350,6 @@ vector_worker() {
             awk -F '\t' -v OFS='\t' '$2 ~ /_v_/ { $3 = "fallback"; $4 = "control" } { print }' "$_vw_at.report" > "$_vw_at.edited"
             mv "$_vw_at.edited" "$_vw_at.report"
         fi
-        # Lowering vectorizes, so the form is the same at every level: -O0 shows
-        # it, and -O2 that the optimizer kept it.
-        _vw_ir=
-        case $MODE:$_vw_level in scalar:* | *:1 | *:s) ;; *) _vw_ir="$_vw_at.ir" ;; esac
-        if [ -n "$_vw_ir" ]; then
-            vector_compile dump "$SRC" "$_vw_level" "$_vw_ir" > "$_vw_at.err" 2>&1 ||
-                save_failure verify-ir-fail "O$_vw_level"
-        fi
         awk -v OFS='\t' -v mode="$MODE" -v target="$_vw_target" -v level="$_vw_level" \
             -v prefix="_tl_seed_${PROGRAM}_v_" "$VECTOR_CELL_AWK" \
             "$WORK/all/seed_$PROGRAM.items" "$_vw_at.report" ${_vw_ir:+"$_vw_ir"} \
@@ -343,11 +358,10 @@ vector_worker() {
         if [ "$VECTOR_RUN" -eq 1 ]; then
             _vw_rc=0
             if [ "$VECTOR_TARGET" = "$VECTOR_HOST" ]; then
-                run_with_timeout_simd "$_vw_at$_vw_exe" > "$_vw_at.raw" 2> "$_vw_at.err" || _vw_rc=$?
+                run_with_timeout_simd "$_vw_at$_vw_exe" > "$_vw_at.out" 2> "$_vw_at.err" || _vw_rc=$?
             else
-                run_with_timeout "$VECTOR_RUNNER" "$_vw_at$_vw_exe" > "$_vw_at.raw" 2> "$_vw_at.err" || _vw_rc=$?
+                run_with_timeout "$VECTOR_RUNNER" "$_vw_at$_vw_exe" > "$_vw_at.out" 2> "$_vw_at.err" || _vw_rc=$?
             fi
-            tr -d '\r' < "$_vw_at.raw" > "$_vw_at.out"
             [ "$_vw_rc" -eq 0 ] || save_failure runtime-crash "O$_vw_level,rc=$_vw_rc"
             cmp -s "$_vw_at.out" "$WORK/all/seed_$PROGRAM.expect" ||
                 save_failure vector-wrong-result "O$_vw_level,$(grep -v '^ok ' "$_vw_at.out" | head -n 1)"

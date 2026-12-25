@@ -25,6 +25,7 @@
 ;; program without the violation and must be accepted.
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.random)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -2836,7 +2837,7 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> [\" id... \"]\n")
+    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n  diff-fuzzer --vector <seed> <stem> <none|wrong|drop> [\" id... \"]\n  diff-fuzzer --vector-each <seed> <stem> none \" id... \"\n")
   2)
 
 ;; Write program `seed` of the vector campaign as `stem`.tl, .expect and .items
@@ -2856,6 +2857,25 @@
     (write-text (& expect) (& program.expect))
     (write-text (& items) (& program.items))
     (io.print-format "{}\n" program.label)
+    0))
+
+;; Write each chosen item of program `seed` as a program of its own, `stem`ID.tl.
+(define (run-vector-each
+  [seed : i64]
+  [stem : (& stem str)]
+  [chosen : (& chosen str)]) : i64
+  (let
+    [ids : svec.Vec (vector_sweep.chosen-ids seed chosen)]
+    (for [i (iterator.range 0 (svec.len (& ids)))]
+      (let
+        [id : String (svec.get (& ids) i "")]
+        [program : vector_sweep.Program
+          (vector_sweep.generate
+            seed
+            "none"
+            (& (str_cat.str-cat " " (string.copy (& id)) " ")))]
+        [path : String (str_cat.str-cat (string.copy stem) id ".tl")]
+        (write-text (& path) (& program.source))))
     0))
 
 (define (write-text [path : (& path str)] [text : (& text str)]) : unit
@@ -2938,6 +2958,14 @@
               (io.arg 3)
               (& mutation)
               (& chosen))
+            (usage)))]
+      [(and (= argc 6) (string.eq (& (io.arg 1)) "--vector-each"))
+        (let
+          [seed-s : String (io.arg 2)]
+          [stem : String (io.arg 3)]
+          [chosen : String (io.arg 5)]
+          (if (is-decimal-int? (& seed-s))
+            (run-vector-each (string.>int (& seed-s)) (& stem) (& chosen))
             (usage)))]
       [(or (= argc 5) (= argc 6))
         (let

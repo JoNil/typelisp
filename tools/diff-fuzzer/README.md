@@ -114,10 +114,15 @@ either side. Every kernel runs at the lengths 0, 1, width-1, width and width+1
 of all three vector widths and at 150, a masked one with no, all and some lanes
 selected, and the elements around the written range must keep their fill.
 
-Each program is built in every backend mode at every level. For each item:
+Each program is built in every backend mode at every level. One compiler run
+gives the program, the route report (`TYPELISP_MIR_ROUTE_REPORT`) and the IR
+(`TYPELISP_IR_REPORT`). What the check needs around the kernels works on bit
+patterns and is compiled once per program; each lane type adds one small driver,
+and each item only its two kernels. Keep it so: the gate builds every program
+sixteen times. For each item:
 
 1. The route report must list the kernel.
-2. The `--dump-ir --verify-ir` output of the kernel must hold the item's vector
+2. The verified IR of the kernel must hold the item's vector
    operations with the right lane type and the full lane count (SIMD modes, at
    -O0 and -O2: lowering decides the form, before any optimization).
 3. The program must print the model's results. Without AVX-512, set
