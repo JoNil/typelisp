@@ -283,6 +283,11 @@ any gate starts. The seed is resolved only when the closure contains
 ends with `CI verification partial: ...`: it records no verification-complete
 timing row and never prints the success message.
 
+A gate that cannot check everything on this host (the vector sweep without an
+AVX-512 runner) writes why to `$TYPELISP_GATE_INCOMPLETE_FILE` and succeeds.
+The run then reports it as `INCOMPLETE`, not `PASS`, and ends without the
+success message.
+
 `needs` is `-` or a comma-separated list of earlier gates whose outputs the
 gate uses (a compiler, an assembly reference, a work directory). `id@linux` /
 `id@windows` limits an edge to one host. A need must name an earlier gate that

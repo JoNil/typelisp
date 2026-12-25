@@ -908,8 +908,13 @@ run_gate() {
     fi
 }
 
+# A gate that could not check everything here writes why to the file named by
+# TYPELISP_GATE_INCOMPLETE_FILE. It succeeds, but is not reported as a PASS.
+#   gate_verdict LABEL STATUS SECONDS ID
 gate_verdict() {
-    if [ "$2" -eq 0 ]; then
+    if [ "$2" -eq 0 ] && [ -s "$CI_VERIFY_POOL/incomplete/$4" ]; then
+        echo "[ci-verify] INCOMPLETE $1 (${3}s): $(cat "$CI_VERIFY_POOL/incomplete/$4")"
+    elif [ "$2" -eq 0 ]; then
         echo "[ci-verify] PASS $1 (${3}s)"
     else
         echo "[ci-verify] FAIL $1 (${3}s, exit $2)"
@@ -947,7 +952,7 @@ if [ "$CI_VERIFY_JOBS" -gt 1 ]; then
     echo "[ci-verify] $CI_VERIFY_SELECTED_COUNT gates, up to $CI_VERIFY_JOBS at once within $CI_VERIFY_BUDGET_MIB MiB of reservations"
 fi
 bounded_pool_init "$CI_VERIFY_POOL" "$CI_VERIFY_BUDGET_MIB" "$CI_VERIFY_QUEUE" || exit 1
-mkdir -p "$CI_VERIFY_POOL/logs" "$CI_VERIFY_POOL/timing" "$CI_VERIFY_POOL/elapsed"
+mkdir -p "$CI_VERIFY_POOL/logs" "$CI_VERIFY_POOL/timing" "$CI_VERIFY_POOL/elapsed" "$CI_VERIFY_POOL/incomplete"
 CI_VERIFY_TIMING_FILE=${TYPELISP_CI_TIMING_FILE:-}
 
 # The pool's job callback. Workers are background subshells, so gates read
@@ -964,11 +969,13 @@ bounded_pool_run_job() {
         TYPELISP_CI_TIMING_FILE="$CI_VERIFY_POOL/timing/$1.tsv"
         export TYPELISP_CI_TIMING_FILE
     fi
+    TYPELISP_GATE_INCOMPLETE_FILE="$CI_VERIFY_POOL/incomplete/$1"
+    export TYPELISP_GATE_INCOMPLETE_FILE
     if [ "$CI_VERIFY_JOBS" -eq 1 ]; then
         echo
         echo "[ci-verify] START $job_label"
         run_gate "$job_label" "$job_needs" "$job_compiler_kind" "$job_command"
-        gate_verdict "$job_label" "$GATE_STATUS" "$GATE_ELAPSED"
+        gate_verdict "$job_label" "$GATE_STATUS" "$GATE_ELAPSED" "$1"
     else
         run_gate "$job_label" "$job_needs" "$job_compiler_kind" "$job_command" \
             > "$CI_VERIFY_POOL/logs/$1.log" 2>&1
@@ -999,7 +1006,7 @@ ci_verify_report() {
         echo
         echo "[ci-verify] OUTPUT $report_label"
         cat "$CI_VERIFY_POOL/logs/$report_id.log" 2>/dev/null || true
-        gate_verdict "$report_label" "$report_status" "$report_elapsed"
+        gate_verdict "$report_label" "$report_status" "$report_elapsed" "$report_id"
     done < "$CI_VERIFY_PLAN_FILE"
 }
 
@@ -1030,6 +1037,11 @@ if ci_timing_enabled; then
             cat "$CI_VERIFY_POOL/timing/$merge_id.tsv" >> "$TYPELISP_CI_TIMING_FILE"
     done < "$CI_VERIFY_PLAN_FILE"
 fi
+
+CI_VERIFY_INCOMPLETE=
+for ci_verify_note in "$CI_VERIFY_POOL"/incomplete/*; do
+    [ ! -s "$ci_verify_note" ] || CI_VERIFY_INCOMPLETE="$CI_VERIFY_INCOMPLETE ${ci_verify_note##*/}"
+done
 
 # Every planned gate's outcome, in table order: its exit status, or
 # unfinished/not-started. A CI lane seals it into its envelope receipt.
@@ -1092,7 +1104,13 @@ if [ "$CI_VERIFY_COMPLETE" != 1 ]; then
         ci_timing_record_elapsed all partial-verification "$((CI_TIMING_NOW_MS - CI_VERIFY_STARTED_MS))" 0
     fi
     echo
-    echo "CI verification partial: $CI_VERIFY_SELECTED_COUNT of $CI_VERIFY_HOST_COUNT $HOST_OS gates passed; this is not a complete verification"
+    echo "CI verification partial: $CI_VERIFY_SELECTED_COUNT of $CI_VERIFY_HOST_COUNT $HOST_OS gates passed; this is not a complete verification${CI_VERIFY_INCOMPLETE:+; INCOMPLETE:$CI_VERIFY_INCOMPLETE}"
+    exit 0
+fi
+
+if [ -n "$CI_VERIFY_INCOMPLETE" ]; then
+    echo
+    echo "CI verification INCOMPLETE:$CI_VERIFY_INCOMPLETE did not check everything"
     exit 0
 fi
 

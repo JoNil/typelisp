@@ -993,6 +993,7 @@ END {
     }
     for (i = 1; i <= unrun_count; i++) {
         split(unrun_kinds[i], kind, SUBSEP)
+        unrun_total += unrun[unrun_kinds[i]]
         printf "diff-fuzzer: WARNING: %s %s RESULTS NOT CHECKED: %d programs were compiled, NONE RAN (%s)\n",
             kind[2], kind[1], unrun[unrun_kinds[i]], kind[2] == host ? \
             "no native " kind[1] (kind[1] == "avx512" ? " and no TYPELISP_SDE_BIN, see scripts/fetch-sde.sh" : "") : "see --runner"
@@ -1004,7 +1005,10 @@ END {
     if (fail > 0 || vector_failed) {
         exit 1
     }
-    # ci-verify has no status between PASS and FAIL.
-    if (unrun_count) printf "diff-fuzzer: INCOMPLETE: a PASS after this line does not cover the results above that were not checked\n"
+    if (unrun_count) {
+        printf "diff-fuzzer: INCOMPLETE: the results above that were not checked\n"
+        note = ENVIRON["TYPELISP_GATE_INCOMPLETE_FILE"]
+        if (note != "") printf "%d programs were compiled, but not run\n", unrun_total > note
+    }
 }
 ' "$SUMMARY"
