@@ -249,8 +249,7 @@
 ;; state choice at each call site: callers construct and configure the exact
 ;; job state before asking this helper to emit.
 ;; Checks that expect code typed MIR does not make yet stay on the text code
-;; generator (C449): a branch or an edge that reuses the flags of its compare,
-;; and a spilled load through a function's address.
+;; generator (C449): a branch or an edge that reuses the flags of its compare.
 (define (compiler-backend-test-emit-old-program-with-state
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
@@ -42587,6 +42586,193 @@ entry:
               "a scalar select of the raw address gets the admission diagnostic")])
         (backend.compiler-backend-state-release-final-arenas! state)))))
 
+;; Functions that read and write through the address of `subject` in every
+;; form the backend has: in a register, as an operand under pressure, narrow,
+;; float, compared, multiplied, indexed, stored, returned, called.
+(define (compiler-backend-local-over-extern-program
+  [extern-line : String]
+  [define? : bool]) : ir.CompilerIrProgram
+  (let
+    [text : String
+      (str_cat.str-cat
+        "global @saved : (Ptr u8) = &@subject\n"
+        extern-line
+        (if define?
+          "function @subject() -> i64 vars 0 {
+entry:
+  return 7
+}
+"
+          ""))]
+    (for [form (iterator.range 0 4)]
+      (let
+        [ty : String (cond [(= form 2) "f64"] [else "i64"])]
+        [op : String (cond [(= form 1) "mul"] [(= form 3) "sub"] [else "add"])]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "function @pressure"
+            (string.int->string form)
+            "() -> "
+            ty
+            " vars 39 {\nentry:\n"))
+        (for [v (iterator.range 0 20)]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "  %"
+              (string.int->string v)
+              " = load &@subject : "
+              ty
+              "\n")))
+        (for [v (iterator.range 20 39)]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "  %"
+              (string.int->string v)
+              " = "
+              op
+              " %"
+              ;; `sub` takes the word first, so it must come into a register.
+              (string.int->string
+                (cond [(= form 3) (- v 19)] [(= v 20) 0] [else (- v 1)]))
+              ", %"
+              (string.int->string
+                (cond [(!= form 3) (- v 19)] [(= v 20) 0] [else (- v 1)]))
+              " : "
+              ty
+              "\n")))
+        (set! text (str_cat.str-cat text "  return %38\n}\n"))))
+    (irt.program
+      (str_cat.str-cat
+        text
+        "function @byte() -> u8 vars 1 {
+entry:
+  %0 = load &@subject : u8
+  return %0
+}
+function @less(x=%0 : i64) -> bool vars 3 {
+entry:
+  %1 = load &@subject : i64
+  %2 = lt %0, %1 : i64
+  return %2
+}
+function @indexed(i=%0 : i64) -> i64 vars 3 {
+entry:
+  %1 = gep &@subject, %0 : i64
+  %2 = load %1 : i64
+  return %2
+}
+function @store-word(x=%0 : i64) -> unit vars 1 {
+entry:
+  store_ptr &@subject, %0 : i64
+  return
+}
+function @store-float(x=%0 : f64) -> unit vars 1 {
+entry:
+  store_ptr &@subject, %0 : f64
+  return
+}
+function @store-cell(x=%0 : i64) -> unit vars 1 {
+entry:
+  store @subject, %0 : i64
+  return
+}
+function @store-float-cell(x=%0 : f64) -> unit vars 1 {
+entry:
+  store @subject, %0 : f64
+  return
+}
+function @scale(x=%0 : f64) -> f64 vars 3 {
+entry:
+  %1 = load &@subject : f64
+  %2 = mul %0, %1 : f64
+  return %2
+}
+function @address() -> (Ptr u8) vars 0 {
+entry:
+  return &@subject
+}
+function @invoke() -> i64 vars 1 {
+entry:
+  %0 = call subject() : i64
+  return %0
+}"))))
+
+(test
+  backend-local-function-over-extern-of-its-name
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [define? (array true false)]
+    ;; A Linux executable, a Linux shared object, a Windows executable; then
+    ;; the same with every value in the frame.
+    (for [run (iterator.range 0 6)]
+      (let
+        [mode : i64 (% run 3)]
+        [program : ir.CompilerIrProgram
+          (compiler-backend-local-over-extern-program
+            "extern @subject symbol \"subject_word\" : (-> i64) abi c\n"
+            define?)]
+        [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        (be_state.compiler-backend-state-set-scalar-registers-enabled!
+          state
+          (< run 3))
+        (be_state.compiler-backend-state-set-shared-object-code-model!
+          state
+          (= mode 1))
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          (if (= mode 2)
+            (be_state.CompilerBackendTarget.Windows)
+            (be_state.CompilerBackendTarget.Linux))
+          (& program)
+          (& spans)
+          false)
+          [(Ok asm)
+            (if define?
+              (test.assert-true
+                (and
+                  (asm-has?
+                    asm
+                    "    .quad _tl_subject\n"
+                    "    leaq _tl_subject(%rip), "
+                    "    movq _tl_subject(%rip), "
+                    "    addq _tl_subject(%rip), "
+                    "    imulq _tl_subject(%rip), "
+                    "    movsd _tl_subject(%rip), "
+                    "    movzbl _tl_subject(%rip), "
+                    ", _tl_subject(%rip)\n")
+                  ;; Only the direct call names the extern, by its own rule.
+                  (=
+                    (backend.compiler-backend-string-count asm "subject_word")
+                    2)
+                  (asm-has?
+                    asm
+                    ".extern subject_word\n"
+                    "    call subject_word\n"))
+                "each read, write and address uses the function of the program")
+              (test.assert-true
+                (and
+                  (asm-lacks? asm "_tl_subject")
+                  (asm-has? asm "    .quad subject_word\n")
+                  (if (= mode 1)
+                    (and
+                      (asm-has? asm "    movq subject_word@GOTPCREL(%rip), ")
+                      (asm-lacks? asm "subject_word(%rip)"))
+                    (and
+                      (asm-has? asm "    addq subject_word(%rip), ")
+                      (asm-lacks? asm "GOTPCREL"))))
+                "an import keeps its own symbol, through the GOT in a shared object"))]
+          [(Err diag)
+            (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+        (backend.compiler-backend-state-release-final-arenas! state)))))
+
 (test
   backend-shared-object-thread-init-load
   (let
@@ -42702,7 +42888,7 @@ entry:
                   (test.assert-true
                     (and (> registers 0) (> reloads 0))
                     "register pressure must rematerialize a load through its original address"))]))
-          (match (compiler-backend-test-emit-old-program-with-state
+          (match (compiler-backend-test-emit-program-with-state
             state
             (be_state.CompilerBackendTarget.Linux)
             (& program)
@@ -42732,10 +42918,6 @@ entry:
                         (string.contains
                           (& asm)
                           (str_cat.str-cat "addq " operand))]
-                      [private-load?
-                        (string.contains
-                          (& asm)
-                          (str_cat.str-cat "leaq " operand))]
                       [else
                         (string.contains
                           (& asm)

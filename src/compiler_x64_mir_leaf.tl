@@ -4749,8 +4749,24 @@
     4
     8))
 
+;; Whether `g` names an import. A function this program defines wins over an
+;; extern of the same name, for the address of `g` and for every read and write
+;; through it, so all of them take their symbol from `global-sym!`.
+(define (import-global? [pi : bs.CompilerBackendProgramIndex] [g : i64]) : bool
+  (and
+    (bo.compiler-backend-index-extern-references? pi g)
+    (not (bo.compiler-backend-index-function-defines? pi g))))
+
+(define (global-sym!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [g : i64]) : i64
+  (mo.mir-fn-builder-intern-sym!
+    b
+    (& (bo.compiler-backend-function-or-global-addr-symbol pi g))))
+
 (define (global-addr-w [pi : bs.CompilerBackendProgramIndex] [g : i64]) : i64
-  (if (bo.compiler-backend-index-extern-references? pi g)
+  (if (import-global? pi g)
     8
     (literal-addr-w pi)))
 
@@ -4779,8 +4795,7 @@
 (define (extern-got-global? [pi : bs.CompilerBackendProgramIndex] [g : i64]) : bool
   (and
     (bs.compiler-backend-state-emission-target-policy pi.backend-state).shared-object
-    (not (bo.compiler-backend-index-function-defines? pi g))
-    (bo.compiler-backend-index-extern-references? pi g)))
+    (import-global? pi g)))
 
 ;; The global whose address `v` is, or -1.
 (define (addr-global [v : (& ir.CompilerIrValue)]) : i64
@@ -4805,25 +4820,20 @@
       (let
         [g : i64 (addr-global v)]
         (when (or (< g 0) (extern-got-global? pi g)) (return (no-addr)))
-        (sym-addr-ext!
-          b
-          (& (bo.compiler-backend-function-or-global-addr-symbol pi g))
-          (bo.compiler-backend-index-extern-references? pi g)))]))
+        (global-mem! b pi g))]))
 
-(define (sym-addr-ext!
-  [b : (&mut mo.MirFnBuilder)]
-  [sym : (& str)]
-  [extern? : bool]) : MirAddr
-  (MirAddr
-    true
-    extern?
-    mo.mir-rip-reg
-    no-reg
-    0
-    (shl (+ (mo.mir-fn-builder-intern-sym! b sym) 1) 32)))
+(define (sym-id-addr [sid : i64] [extern? : bool]) : MirAddr
+  (MirAddr true extern? mo.mir-rip-reg no-reg 0 (shl (+ sid 1) 32)))
 
 (define (sym-addr! [b : (&mut mo.MirFnBuilder)] [sym : (& str)]) : MirAddr
-  (sym-addr-ext! b sym false))
+  (sym-id-addr (mo.mir-fn-builder-intern-sym! b sym) false))
+
+;; The word at global `g`, as a memory operand; not for one behind the GOT.
+(define (global-mem!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [g : i64]) : MirAddr
+  (sym-id-addr (global-sym! b pi g) (import-global? pi g)))
 
 (define (wide-lit-sym!
   [b : (&mut mo.MirFnBuilder)]
@@ -4859,10 +4869,7 @@
     (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
     (extern-got-global? pi g))
     (no-addr)
-    (sym-addr-ext!
-      b
-      (& (bo.compiler-backend-global-symbol-index pi g))
-      (bo.compiler-backend-index-extern-references? pi g))))
+    (global-mem! b pi g)))
 
 ;; The spill slot that holds `v`, or the cell it reads, as a memory operand.
 (define (value-mem!
@@ -4914,8 +4921,7 @@
             [(= sr reg-remat-load)
               (let
                 [g : i64 (array-ref ctx.remat-loads id)]
-                [sym : String (bo.compiler-backend-global-symbol-index pi g)]
-                [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+                [sid : i64 (global-sym! b pi g)]
                 (if (extern-got-global? pi g)
                   (begin
                     (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
@@ -4924,18 +4930,15 @@
                 true)]
             [else false]))]
       [(GlobalAddr g)
-        (let
-          [sym : String
-            (bo.compiler-backend-function-or-global-addr-symbol pi g)]
-          (mov!
-            b
-            mo.mir-op-lea-sym
-            (global-addr-w pi g)
-            d
-            0
-            0
-            (mo.mir-fn-builder-intern-sym! b (& sym)))
-          true)]
+        (mov!
+          b
+          mo.mir-op-lea-sym
+          (global-addr-w pi g)
+          d
+          0
+          0
+          (global-sym! b pi g))
+        true]
       [(or (StrDesc _) (String _) (Bytes _) (Function _))
         (let
           [lbl : String (lit-sym pi (& v))]
@@ -4992,10 +4995,7 @@
               [g : i64 (array-ref ctx.remat-loads sid)]
               (if (extern-got-global? pi g)
                 (no-addr)
-                (sym-addr-ext!
-                  b
-                  (& (bo.compiler-backend-global-symbol-index pi g))
-                  (bo.compiler-backend-index-extern-references? pi g))))]
+                (global-mem! b pi g)))]
           [(= sr reg-remat)
             (fp-mem-operand! b ctx pi (& (array-ref ctx.remats sid)) w)]
           [else (no-addr)]))]
@@ -8048,20 +8048,15 @@
               true]
             [(cell-operand? ctx pi rreg rid mul? w)
               (unless (load! b ctx pi lhs t dr) (return false))
-              (let
-                [sym : String
-                  (bo.compiler-backend-global-symbol-index
-                    pi
-                    (array-ref ctx.remat-loads rid))]
-                (alu!
-                  b
-                  (pick mul? mo.mir-op-imul-rm-sym mo.mir-op-alu-rm-sym)
-                  w
-                  ak
-                  dr
-                  0
-                  (mo.mir-fn-builder-intern-sym! b (& sym)))
-                true)]
+              (alu!
+                b
+                (pick mul? mo.mir-op-imul-rm-sym mo.mir-op-alu-rm-sym)
+                w
+                ak
+                dr
+                0
+                (global-sym! b pi (array-ref ctx.remat-loads rid)))
+              true]
             [else
               (unless (load! b ctx pi lhs t dr) (return false))
               (when
@@ -8896,8 +8891,6 @@
       [else
         (let
           [g : i64 (- addr-slot-base pre)]
-          [sym : String
-            (bo.compiler-backend-function-or-global-addr-symbol pi g)]
           (mov!
             b
             mo.mir-op-lea-sym
@@ -8905,7 +8898,7 @@
             r.base
             0
             0
-            (mo.mir-fn-builder-intern-sym! b (& sym))))])
+            (global-sym! b pi g)))])
     (when (!= ipre no-slot) (rsp-load! b r.idx ipre))
     r))
 
@@ -17138,8 +17131,7 @@
           (extern-got-global? pi g)
           (when (< ctx.s1 0) (return -1))
           (let
-            [sym : String (bo.compiler-backend-global-symbol-index pi g)]
-            [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+            [sid : i64 (global-sym! b pi g)]
             (mov! b mo.mir-op-lea-sym 8 ctx.s1 0 0 sid)
             (return
               (ok-next
@@ -17154,15 +17146,10 @@
         (when
           (ty-f? t)
           (let
-            [a : MirAddr
-              (sym-addr-ext!
-                b
-                (& (bo.compiler-backend-global-symbol-index pi g))
-                (bo.compiler-backend-index-extern-references? pi g))]
+            [a : MirAddr (global-mem! b pi g)]
             (return (ok-next (emit-store-addr! b ctx pi a val ty) ii))))
         (let
-          [sym : String (bo.compiler-backend-global-symbol-index pi g)]
-          [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+          [sid : i64 (global-sym! b pi g)]
           [vr : i64
             (match (resolve-val ctx val)
               [(Var vid)
