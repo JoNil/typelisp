@@ -117,8 +117,32 @@ test_policy_snapshot() (
     cp "$graph" "$w/graph-original"
     printf 'decl\tfunction:alpha\tfunction\t%s\t1\t1\tordinary\tstdlib.beta/beta\t-\t-\n' "$tool/roots.tl" >> "$graph"
     expect_failure 'conflicting shard owner' check_join_fixture
+    cp "$w/graph-original" "$graph"
+    printf 'decl\tfunction:spoof\tfunction\troots.d/outside.tl\t1\t1\tordinary\t-\t-\t-\n' >> "$graph"
+    expect_failure 'production coverage owner outside the census' check_join_fixture
     mv "$w/graph-original" "$graph"
     check_join_fixture
+    # Verify template specialization scoping ($4 == root) and expected shard
+    # discovery for local (non-generated) declarations in coverage-templates.tl.
+    tpl_root=$tool/coverage-templates.tl
+    tpl_work=$w/tpl-fixture
+    mkdir -p "$tpl_work/pool"
+    cat > "$tpl_work/events" <<EOF
+decl	function:tpl_local	function	$tpl_root	1	1	ordinary	-	-	-
+decl	function:tpl_vec	function	$tpl_root	2	1	ordinary	stdlib.vector/vector	vec	spec_vec
+decl	function:std_gen	function	stdlib/other.tl	3	1	ordinary	stdlib.hash/hash	hash	spec_hash
+EOF
+    : > "$tpl_work/no-policy"
+    write_template_specializations "$tpl_work/events" linux "$tpl_root" > "$tpl_work/pool/linux-templates.generated-rows"
+    printf 'coverage-templates.d/stdlib.vector.tsv\tspecialization\tlinux\tstdlib.vector/vector\tspec_vec\n' > "$tpl_work/expected-gen"
+    cmp "$tpl_work/expected-gen" "$tpl_work/pool/linux-templates.generated-rows" || die 'template specializations included non-root or local decl'
+    write_coverage_slices "$tpl_work/events" "$tpl_work/no-policy" linux-templates "$tpl_work/slices" "$tpl_root" > "$tpl_work/pool/linux-templates.shard-rows"
+    printf 'stdlib/other.tl\n' > "$tpl_work/sources"
+    printf 'linux-templates|linux|%s|--eager\n' "$tpl_root" > "$tpl_work/pool/tasks"
+    write_coverage_expected_names "$tpl_work/sources" "$tpl_work/pool" > "$tpl_work/expected-names"
+    expect_row "$tpl_work/expected-names" 'coverage-templates.d/coverage-templates.tsv'
+    expect_row "$tpl_work/expected-names" 'coverage-templates.d/stdlib.vector.tsv'
+    reject_row "$tpl_work/expected-names" 'coverage-templates.d/stdlib.hash.tsv'
     cp "$rows/linux-0.rows" "$w/policy-original"
     for mutation in missing extra duplicate owner unowned; do
         message='boundary projection drift'

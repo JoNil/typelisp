@@ -61,7 +61,9 @@ write_coverage_slices() {
                 }
                 return stem ".d/" stem ".tsv"
             }
-            return path
+            if (substr(path, 1, 7) == "stdlib/") return substr(path, 8) ".tsv"
+            printf "proof-ledger: production coverage owner outside the census in %s: %s\n", group, path > "/dev/stderr"
+            exit 1
         }
         FNR == 1 { pass++ }
         pass == 1 {
@@ -103,12 +105,7 @@ write_coverage_slices() {
     ' "$4/sorted" || return 1
     [ -s "$4/map" ] || { echo "proof-ledger: empty production coverage group $3" >&2; return 1; }
     (cd "$4" && sha256sum -- [0-9]*) > "$4/digests" || return 1
-    awk -v OFS='\t' -v group="$3" -v root="$5" '
-        BEGIN {
-            root_dir = root
-            sub(/^.*\//, "", root_dir)
-            sub(/[.]tl$/, ".d/", root_dir)
-        }
+    awk -v OFS='\t' -v group="$3" '
         FILENAME ~ /digests$/ { sub(/^[*]/, "", $2); digest[$2] = $1; next }
         {
             split($0, f, "\t")
@@ -122,18 +119,11 @@ write_coverage_slices() {
                     print "authority.d/" group ".tsv", "authority", group, profile[owner]
                     continue
                 }
-                if (substr(owner, 1, length(root_dir)) == root_dir) {
-                    name = owner
-                } else if (substr(owner, 1, 7) == "stdlib/") name = substr(owner, 8) ".tsv"
-                else {
-                    printf "proof-ledger: production coverage owner outside the census in %s: %s\n", group, owner > "/dev/stderr"
-                    exit 1
-                }
                 if (!(owner in graph)) {
                     printf "proof-ledger: policy rows without a graph slice in %s: %s\n", group, owner > "/dev/stderr"
                     exit 1
                 }
-                print name, "group", group, graph[owner], (owner in profile ? profile[owner] : "-")
+                print owner, "group", group, graph[owner], (owner in profile ? profile[owner] : "-")
             }
         }
     ' "$4/digests" "$4/map" || return 1
@@ -163,6 +153,32 @@ check_coverage_allocation() {
     allocation_limit=$((coverage_group_mean_budget * $2))
     [ "$total_allocated" -le "$allocation_limit" ] ||
         die "$allocation_cap exceeded for $2 groups: $total_allocated bytes"
+}
+
+# Emit template specialization rows only for declarations owned by ROOT so
+# non-root stdlib generated declarations stay in their owning module shard.
+# Usage: write_template_specializations EVENTS PLATFORM ROOT
+write_template_specializations() {
+    awk -F '\t' -v key="$2" -v root="$3" '$1 == "decl" && $4 == root && $8 != "-" {
+        mod = $8
+        sub(/\/.*$/, "", mod)
+        shard = (mod ~ /^stdlib\./ ? "coverage-templates.d/" mod ".tsv" : "coverage-templates.d/coverage-templates.tsv")
+        print shard "\tspecialization\t" key "\t" $8 "\t" $10
+    }' "$1"
+}
+
+# Build the sorted set of expected production coverage shard paths.
+# Usage: write_coverage_expected_names SOURCE-PATHS POOL
+write_coverage_expected_names() {
+    {
+        sed 's|^stdlib/||; s|$|.tsv|' "$1"
+        awk -F '|' '$4 != "" { print "authority.d/" $1 ".tsv" }' "$2/tasks"
+        while IFS='|' read -r _exp_group _exp_platform _exp_input _exp_flag; do
+            [ "$_exp_flag" = --eager ] || continue
+            cut -f 1 "$2/$_exp_group.generated-rows"
+            awk -F '\t' '$1 ~ /^coverage-templates\.d\// { print $1 }' "$2/$_exp_group.shard-rows"
+        done < "$2/tasks" | sort -u
+    } | sort
 }
 
 # Run claimed groups. A worker leaves its outputs, cost rows and finally
@@ -196,12 +212,8 @@ coverage_worker() {
             awk -F '\t' -v key="$_pcw_platform" '$1 == "decl" {print key "\t" $0}' \
                 "$_pcw_out.events" > "$_pcw_out.declarations" || return 1
             if [ "$_pcw_flag" = --eager ]; then
-                awk -F '\t' -v key="$_pcw_platform" '$1 == "decl" && $8 != "-" {
-                    mod = $8
-                    sub(/\/.*$/, "", mod)
-                    shard = (mod ~ /^stdlib\./ ? "coverage-templates.d/" mod ".tsv" : "coverage-templates.d/coverage-templates.tsv")
-                    print shard "\tspecialization\t" key "\t" $8 "\t" $10
-                }' "$_pcw_out.events" > "$_pcw_out.generated" || return 1
+                write_template_specializations "$_pcw_out.events" "$_pcw_platform" "$_pcw_input" \
+                    > "$_pcw_out.generated" || return 1
             fi
             rm -rf "$_pcw_out.raw" "$_pcw_out.reach" "$_pcw_out.raw-policy" "$_pcw_out.policy-rows" "$_pcw_out.slices" || return 1
         fi
@@ -353,14 +365,7 @@ check_production_coverage() (
     awk -F '\t' '{ print substr($2, 8) ".tsv\t" $0 }' "$coverage/modules" >> "$coverage/rows"
     sort "$coverage/rows" > "$coverage/sorted-rows"
     cut -f 1 "$coverage/sorted-rows" | uniq > "$coverage/shard-names"
-    {
-        sed 's|^stdlib/||; s|$|.tsv|' "$w/source-paths"
-        awk -F '|' '$4 != "" { print "authority.d/" $1 ".tsv" }' "$pool/tasks"
-        while IFS='|' read -r _exp_group _exp_platform _exp_input _exp_flag; do
-            [ "$_exp_flag" = --eager ] || continue
-            cut -f 1 "$pool/$_exp_group.generated-rows"
-        done < "$pool/tasks" | sort -u
-    } | sort > "$coverage/expected-names"
+    write_coverage_expected_names "$w/source-paths" "$pool" > "$coverage/expected-names"
     rm -rf "$pool"
     diff -u "$coverage/expected-names" "$coverage/shard-names" >&2 ||
         die 'production coverage shards do not match the census'
