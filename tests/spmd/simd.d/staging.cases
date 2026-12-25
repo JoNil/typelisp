@@ -6,9 +6,10 @@ opt -
 
 # ------------------------------------------------------ SIMD staging region
 
+# Byte and word shifts need none (C449).
+#
 # #7497: the staged SIMD sequences address one per-function frame region
-# instead of moving %rsp: the variable-shift fallbacks, gather reassembly,
-# shuffle staging, and AVX2 predicated and tail-mask lane staging. The only
+# instead of moving %rsp: gather reassembly, shuffle staging, and AVX2 predicated and tail-mask lane staging. The only
 # `subq` of %rsp in these kernels is the prologue's, on both targets. The
 # rsp/FPO rebase rewrites the region with the rest of the frame.
 case simd-staging-byte-shift
@@ -17,7 +18,7 @@ target linux-x86_64 windows-x86_64
 mode avx2 avx512
 in fn _tl_byte_shift_value_types_run_direct_i8
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
-match ^[[:space:]]+vpmovzxbd [0-9]+\(%rsp\), %[yz]mm0$
+not-match ^[[:space:]]+vpmov[sz]xbd [0-9]+\(%rsp\)
 in fn _tl_byte_shift_value_types_run_masked_u8
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
 
@@ -27,7 +28,7 @@ target linux-x86_64 windows-x86_64
 mode avx2
 in fn _tl_word_shift_value_types_run_direct_i16
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
-match ^[[:space:]]+vpmovsxwd [0-9]+\(%rsp\), %ymm0$
+not-match ^[[:space:]]+vpmov[sz]xwd [0-9]+\(%rsp\)
 
 case simd-staging-gather
 source tests/integration/spmd_gather_read.tl
@@ -81,8 +82,8 @@ target linux-x86_64 windows-x86_64
 mode avx2
 in fn _tl_masked_if_i16_u16_fill_i16_foreach
 count <= 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
-contains _load_skip_
-contains _store_skip_
+match ^[[:space:]]+je [.]Lmir_l[0-9]+$
+match ^[[:space:]]+movzwl -?[0-9]+\(%rsp\), %
 
 # The AVX-512 bool store builds its row of 1 bytes in registers instead of
 # broadcasting a pushed immediate.

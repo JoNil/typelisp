@@ -71,19 +71,24 @@ test_census
 test_policy_snapshot() (
     pinned=$w/pinned-join; generated=$w/generated-join; rows=$w/join-fixture
     graph=$w/join-fixture.graph
-    mkdir -p "$pinned/profiles.d/nested" "$pinned/profiles.d/authority.d" "$rows"
+    mkdir -p "$pinned/profiles.d/nested" "$pinned/profiles.d/authority.d" "$pinned/profiles.d/roots.d" "$rows"
     printf 'decl\tfunction:%s\tfunction\t%s\t1\t1\tordinary\t-\t-\t-\n' \
         zero stdlib/zero.tl other stdlib/nested/other.tl root "$tool/roots.tl" > "$graph"
+    printf 'decl\tfunction:alpha\tfunction\t%s\t1\t1\tordinary\tstdlib.alpha/alpha\t-\t-\n' "$tool/roots.tl" >> "$graph"
+    printf 'decl\tfunction:beta\tfunction\t%s\t1\t1\tordinary\tstdlib.beta/beta\t-\t-\n' "$tool/roots.tl" >> "$graph"
     printf 'authority-columns\tid\tsafety\n' > "$rows/linux-0.rows"
     printf 'authority\tsurface:+\tsafe\noperation\tfunction:zero\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
     printf 'missing-policy\toperation\tfunction:zero\tsurface:missing\n' >> "$rows/linux-0.rows"
     printf 'operation\tfunction:other\tsurface:+\tsafe\noperation\tfunction:root\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
+    printf 'operation\tfunction:alpha\tsurface:+\tsafe\noperation\tfunction:beta\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
 
     # Precomputed from the literal LF slices, including their final newlines.
     printf 'profile\tlinux-0\t3182d372b3794f1fc47e8fa8164de3170c220f5cb31a80286c34edc3b7bb227a\n' > "$pinned/profiles.d/authority.d/linux-0.tsv"
     printf 'profile\tlinux-0\t74e7ccaf70d4d17a7d9af5946d385d079efaed89ecadc71695b2fc543228cea8\n' > "$pinned/profiles.d/zero.tl.tsv"
     printf 'profile\tlinux-0\te0c71de15edf1b5af9f6de882061c7fcc7e4234410fba02137337523874ccf0c\n' > "$pinned/profiles.d/nested/other.tl.tsv"
-    printf 'profile\tlinux-0\t90f5a7e569c98c3cfe4d5cc7eee5040cec944d1c8c07f6dfab0e4aa98a45af92\n' > "$pinned/profiles.d/roots.tsv"
+    printf 'profile\tlinux-0\t90f5a7e569c98c3cfe4d5cc7eee5040cec944d1c8c07f6dfab0e4aa98a45af92\n' > "$pinned/profiles.d/roots.d/roots.tsv"
+    printf 'profile\tlinux-0\t8bbd3772015e00a5be2d5d5fead6971a8b230e0d522d816f0259c3508d1bbefc\n' > "$pinned/profiles.d/roots.d/stdlib.alpha.tsv"
+    printf 'profile\tlinux-0\t5bd2cf6decff9f0e298309903bec1e27a9774f72656d4a432d36a934cbb69eca\n' > "$pinned/profiles.d/roots.d/stdlib.beta.tsv"
     printf 'authority\tsurface:+\tsafe\nauthority-columns\tid\tsafety\nmissing-id\tsurface:missing\n' > "$pinned/authority.tsv"
     check_join_fixture() {
         rm -rf "$generated" "$w/join-slices"
@@ -98,7 +103,7 @@ test_policy_snapshot() (
         check_policy_snapshot "$pinned" "$generated"
     }
     check_join_fixture
-    for shard in "$pinned/profiles.d/nested/other.tl.tsv" "$pinned/profiles.d/authority.d/linux-0.tsv"; do
+    for shard in "$pinned/profiles.d/nested/other.tl.tsv" "$pinned/profiles.d/authority.d/linux-0.tsv" "$pinned/profiles.d/roots.d/stdlib.alpha.tsv"; do
         mv "$shard" "$w/saved-commitment"
         expect_failure 'missing or orphan policy snapshot file' check_join_fixture
         cp "$w/saved-commitment" "${shard%/*}/orphan.tsv"
@@ -109,6 +114,35 @@ test_policy_snapshot() (
         mv "$w/saved-commitment" "$shard"
     done
     check_join_fixture
+    cp "$graph" "$w/graph-original"
+    printf 'decl\tfunction:alpha\tfunction\t%s\t1\t1\tordinary\tstdlib.beta/beta\t-\t-\n' "$tool/roots.tl" >> "$graph"
+    expect_failure 'conflicting shard owner' check_join_fixture
+    cp "$w/graph-original" "$graph"
+    printf 'decl\tfunction:spoof\tfunction\troots.d/outside.tl\t1\t1\tordinary\t-\t-\t-\n' >> "$graph"
+    expect_failure 'production coverage owner outside the census' check_join_fixture
+    mv "$w/graph-original" "$graph"
+    check_join_fixture
+    # Verify template specialization scoping ($4 == root) and expected shard
+    # discovery for local (non-generated) declarations in coverage-templates.tl.
+    tpl_root=$tool/coverage-templates.tl
+    tpl_work=$w/tpl-fixture
+    mkdir -p "$tpl_work/pool"
+    cat > "$tpl_work/events" <<EOF
+decl	function:tpl_local	function	$tpl_root	1	1	ordinary	-	-	-
+decl	function:tpl_vec	function	$tpl_root	2	1	ordinary	stdlib.vector/vector	vec	spec_vec
+decl	function:std_gen	function	stdlib/other.tl	3	1	ordinary	stdlib.hash/hash	hash	spec_hash
+EOF
+    : > "$tpl_work/no-policy"
+    write_template_specializations "$tpl_work/events" linux "$tpl_root" > "$tpl_work/pool/linux-templates.generated-rows"
+    printf 'coverage-templates.d/stdlib.vector.tsv\tspecialization\tlinux\tstdlib.vector/vector\tspec_vec\n' > "$tpl_work/expected-gen"
+    cmp "$tpl_work/expected-gen" "$tpl_work/pool/linux-templates.generated-rows" || die 'template specializations included non-root or local decl'
+    write_coverage_slices "$tpl_work/events" "$tpl_work/no-policy" linux-templates "$tpl_work/slices" "$tpl_root" > "$tpl_work/pool/linux-templates.shard-rows"
+    printf 'stdlib/other.tl\n' > "$tpl_work/sources"
+    printf 'linux-templates|linux|%s|--eager\n' "$tpl_root" > "$tpl_work/pool/tasks"
+    write_coverage_expected_names "$tpl_work/sources" "$tpl_work/pool" > "$tpl_work/expected-names"
+    expect_row "$tpl_work/expected-names" 'coverage-templates.d/coverage-templates.tsv'
+    expect_row "$tpl_work/expected-names" 'coverage-templates.d/stdlib.vector.tsv'
+    reject_row "$tpl_work/expected-names" 'coverage-templates.d/stdlib.hash.tsv'
     cp "$rows/linux-0.rows" "$w/policy-original"
     for mutation in missing extra duplicate owner unowned; do
         message='boundary projection drift'

@@ -639,34 +639,82 @@
         "_start"
         "_tl_start"))))
 
+(defstruct StdlibArchiveResult
+  (ok bool)
+  (path String)
+  (error String))
+
+(define (is-size-opt-flags? [flags : (& flags svec.Vec)]) : bool
+  (let
+    [size-opt : bool false]
+    [n : i64 (svec.len flags)]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [tok : String (svec.get flags i "")]
+        (cond
+          [(string.eq (& tok) "-Os") (set! size-opt true)]
+          [(string.eq (& tok) "--opt-level=s") (set! size-opt true)]
+          [(util.starts-with? (& tok) "--opt-level=") (set! size-opt false)]
+          [(and (string.eq (& tok) "--opt-level") (< (+ i 1) n))
+            (+= i 1)
+            (let
+              [val : String (svec.get flags i "")]
+              (set! size-opt (string.eq (& val) "s")))]
+          [else unit]))
+      (+= i 1))
+    size-opt))
+
 ;; A prebuilt-stdlib compile leaves the runtime helpers and stdlib code to the
-;; sysroot's libstdlib.a. Return that archive when the assembly needs it, as
-;; scripts/lib-linux-entry.sh `stdlib_archive_for_asm_triple` does for shells.
+;; sysroot's libstdlib.a (or libstdlib-s.a at -Os). Return that archive when
+;; the assembly needs it, as scripts/lib-linux-entry.sh
+;; `stdlib_archive_for_asm_triple` does for shells, failing loudly when the
+;; required archive is missing.
 (define (linux-stdlib-archive
   [cfg : (& cfg RunnerConfig)]
-  [asm-text : (& asm-text str)]) : String
+  [flags : (& flags svec.Vec)]
+  [asm-text : (& asm-text str)]) : StdlibArchiveResult
   (unless
     (and
       (string.contains asm-text " tl_oom_abort\n")
       (not (string.contains asm-text "\ntl_oom_abort:\n")))
-    (return ""))
+    (return (StdlibArchiveResult true "" "")))
   (let
     [sysroot : String
       (match (env.get "TYPELISP_SYSROOT")
         [(env.EnvSomeString value) value]
         [(env.EnvNoString) ""])]
-    [rel : String "lib/x86_64-unknown-linux-gnu/libstdlib.a"]
-    [from-sysroot : String (fs.path-join (& sysroot) (& rel))]
-    [from-compiler : String
-      (fs.path-join (& (util.path-dirname (& cfg.compiler))) (& rel))]
-    (cond
-      [(string.eq (& sysroot) "none") ""]
-      [(and
-          (not (string.eq (& sysroot) ""))
-          (util.is-regular-file? (& from-sysroot)))
-        from-sysroot]
-      [(util.is-regular-file? (& from-compiler)) from-compiler]
-      [else ""])))
+    [archive-name : String
+      (if (is-size-opt-flags? flags)
+        "libstdlib-s.a"
+        "libstdlib.a")]
+    [rel : String
+      (str_cat.str-cat "lib/x86_64-unknown-linux-gnu/" archive-name)]
+    (when
+      (string.eq (& sysroot) "none")
+      (return (StdlibArchiveResult true "" "")))
+    (if (not (string.eq (& sysroot) ""))
+      (let
+        [from-sysroot : String (fs.path-join (& sysroot) (& rel))]
+        (if (util.is-regular-file? (& from-sysroot))
+          (StdlibArchiveResult true from-sysroot "")
+          (StdlibArchiveResult
+            false
+            ""
+            (str_cat.str-cat
+              "missing required prebuilt stdlib archive: "
+              from-sysroot))))
+      (let
+        [from-compiler : String
+          (fs.path-join (& (util.path-dirname (& cfg.compiler))) (& rel))]
+        (if (util.is-regular-file? (& from-compiler))
+          (StdlibArchiveResult true from-compiler "")
+          (StdlibArchiveResult
+            false
+            ""
+            (str_cat.str-cat
+              "missing required prebuilt stdlib archive: "
+              from-compiler)))))))
 
 (define (do-assemble!
   [cfg : (& cfg RunnerConfig)]
@@ -884,30 +932,36 @@
               false
               (let
                 [entry : String (linux-entry-symbol (& st.asm-text))]
-                [archive : String (linux-stdlib-archive cfg (& st.asm-text))]
-                [ld-argv : svec.Vec (svec.new)]
-                (svec.push-ref! (&mut ld-argv) obj)
-                (svec.push-ref! (&mut ld-argv) "-o")
-                (svec.push-ref! (&mut ld-argv) (string.copy (& bin)))
-                (svec.push-ref! (&mut ld-argv) "-static")
-                (when
-                  (> (string.string-length (& archive)) 0)
-                  (svec.push-ref! (&mut ld-argv) "-z")
-                  (svec.push-ref! (&mut ld-argv) "noexecstack")
-                  (svec.push-ref! (&mut ld-argv) "--gc-sections")
-                  (svec.push-ref! (&mut ld-argv) "-z")
-                  (svec.push-ref! (&mut ld-argv) "start-stop-gc")
-                  (svec.push-ref! (&mut ld-argv) "--start-group")
-                  (svec.push-ref! (&mut ld-argv) archive)
-                  (svec.push-ref! (&mut ld-argv) "--end-group"))
-                (svec.push-ref! (&mut ld-argv) "-e")
-                (svec.push-ref! (&mut ld-argv) entry)
-                (run-action-cmd! st "link" "ld" (& ld-argv))
-                (if (not (require-step! st "GNU ld"))
-                  false
+                [archive-res : StdlibArchiveResult
+                  (linux-stdlib-archive cfg (& st.flags) (& st.asm-text))]
+                (if (not archive-res.ok)
                   (begin
-                    (execute-program! cfg st (& bin))
-                    true)))))]
+                    (record-fail! st st.case-line (& archive-res.error))
+                    false)
+                  (let
+                    [ld-argv : svec.Vec (svec.new)]
+                    (svec.push-ref! (&mut ld-argv) obj)
+                    (svec.push-ref! (&mut ld-argv) "-o")
+                    (svec.push-ref! (&mut ld-argv) (string.copy (& bin)))
+                    (svec.push-ref! (&mut ld-argv) "-static")
+                    (when
+                      (> (string.string-length (& archive-res.path)) 0)
+                      (svec.push-ref! (&mut ld-argv) "-z")
+                      (svec.push-ref! (&mut ld-argv) "noexecstack")
+                      (svec.push-ref! (&mut ld-argv) "--gc-sections")
+                      (svec.push-ref! (&mut ld-argv) "-z")
+                      (svec.push-ref! (&mut ld-argv) "start-stop-gc")
+                      (svec.push-ref! (&mut ld-argv) "--start-group")
+                      (svec.push-ref! (&mut ld-argv) archive-res.path)
+                      (svec.push-ref! (&mut ld-argv) "--end-group"))
+                    (svec.push-ref! (&mut ld-argv) "-e")
+                    (svec.push-ref! (&mut ld-argv) entry)
+                    (run-action-cmd! st "link" "ld" (& ld-argv))
+                    (if (not (require-step! st "GNU ld"))
+                      false
+                      (begin
+                        (execute-program! cfg st (& bin))
+                        true)))))))]
         [else
           ;; Windows: `typelisp compile` with `target -` emits Linux ELF assembly
           ;; for asm-shape checks, while Windows execution uses `typelisp run`
@@ -2082,40 +2136,54 @@
                         (let
                           [asm-read : util.ReadFileResult
                             (util.read-file-result (& asm))]
-                          [archive : String
+                          [archive-res : StdlibArchiveResult
                             (if asm-read.ok
-                              (linux-stdlib-archive cfg (& asm-read.text))
-                              "")]
-                          [ld-a : svec.Vec (svec.new)]
-                          (svec.push-ref! (&mut ld-a) obj)
-                          (svec.push-ref! (&mut ld-a) "-o")
-                          (svec.push-ref! (&mut ld-a) bin)
-                          (svec.push-ref! (&mut ld-a) "-static")
-                          (when
-                            (> (string.string-length (& archive)) 0)
-                            (svec.push-ref! (&mut ld-a) "-z")
-                            (svec.push-ref! (&mut ld-a) "noexecstack")
-                            (svec.push-ref! (&mut ld-a) "--gc-sections")
-                            (svec.push-ref! (&mut ld-a) "-z")
-                            (svec.push-ref! (&mut ld-a) "start-stop-gc")
-                            (svec.push-ref! (&mut ld-a) "--start-group")
-                            (svec.push-ref! (&mut ld-a) archive)
-                            (svec.push-ref! (&mut ld-a) "--end-group"))
-                          (svec.push-ref! (&mut ld-a) "-e")
-                          (svec.push-ref! (&mut ld-a) "_tl_start")
-                          (let
-                            [r2 : ProcResult
-                              (run-process-direct
-                                "ld"
-                                (& ld-a)
-                                ""
-                                (& (svec.new))
-                                (& (svec.new))
-                                false
-                                "")]
-                            (if (= r2.exit-code 0)
-                              0
-                              1)))))))]
+                              (linux-stdlib-archive
+                                cfg
+                                (& st.flags)
+                                (& asm-read.text))
+                              (StdlibArchiveResult true "" ""))]
+                          (if (not archive-res.ok)
+                            (begin
+                              (log-err!
+                                st
+                                (str_cat.str-cat
+                                  "  "
+                                  (string.copy (& archive-res.error))))
+                              1)
+                            (let
+                              [ld-a : svec.Vec (svec.new)]
+                              (svec.push-ref! (&mut ld-a) obj)
+                              (svec.push-ref! (&mut ld-a) "-o")
+                              (svec.push-ref! (&mut ld-a) bin)
+                              (svec.push-ref! (&mut ld-a) "-static")
+                              (when
+                                (>
+                                  (string.string-length (& archive-res.path))
+                                  0)
+                                (svec.push-ref! (&mut ld-a) "-z")
+                                (svec.push-ref! (&mut ld-a) "noexecstack")
+                                (svec.push-ref! (&mut ld-a) "--gc-sections")
+                                (svec.push-ref! (&mut ld-a) "-z")
+                                (svec.push-ref! (&mut ld-a) "start-stop-gc")
+                                (svec.push-ref! (&mut ld-a) "--start-group")
+                                (svec.push-ref! (&mut ld-a) archive-res.path)
+                                (svec.push-ref! (&mut ld-a) "--end-group"))
+                              (svec.push-ref! (&mut ld-a) "-e")
+                              (svec.push-ref! (&mut ld-a) "_tl_start")
+                              (let
+                                [r2 : ProcResult
+                                  (run-process-direct
+                                    "ld"
+                                    (& ld-a)
+                                    ""
+                                    (& (svec.new))
+                                    (& (svec.new))
+                                    false
+                                    "")]
+                                (if (= r2.exit-code 0)
+                                  0
+                                  1)))))))))]
               [(or (string.eq (& head) "git") (string.eq (& head) "as"))
                 (let
                   [args : svec.Vec (svec.new)]

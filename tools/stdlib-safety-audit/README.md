@@ -110,8 +110,10 @@ The LF-delimited index `ledger.tsv` holds the matrix, section headers, and
 proof dispositions. A `shared` section holds the sorted intersection for its
 target. A `profile` section holds the sorted remaining records for one
 representative. The graph rows live under `ledger.d/`, one file per source
-that declares their owner, at the census path with `.tsv` appended
-(`roots.tsv` for the checked root). Within a file, each section's rows follow
+that declares their owner, at the census path with `.tsv` appended.
+Declarations owned by the checked root (`roots.tl`) are sharded under
+`roots.d/` by their `stdlib.<mod>` generator (`roots.d/stdlib.<mod>.tsv`),
+with non-generated local declarations in `roots.d/roots.tsv`. Within a file, each section's rows follow
 its header from the index, in index order. Independent modules therefore
 change disjoint files. To recover a section, concatenate its rows from every
 file in C locale sort order. To recover a configuration, look up its profile
@@ -280,7 +282,8 @@ owner-to-operation row, its reported safety or missing status, and all
 referenced authority metadata. The body is split like a production coverage
 group: a row belongs to the source file that declares its first ID, and the
 authority rows stay together. `profiles.d/<source>.tsv`, at the source's
-stdlib-relative path (`roots.tsv` for the root program), holds one
+stdlib-relative path (or `profiles.d/roots.d/stdlib.<mod>.tsv` and
+`profiles.d/roots.d/roots.tsv` for the root program), holds one
 `profile<TAB>name<TAB>SHA-256` row for each profile with rows from that
 source. `profiles.d/authority.d/<profile>.tsv` commits that profile's
 authority rows.

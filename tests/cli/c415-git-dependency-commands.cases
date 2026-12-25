@@ -324,3 +324,103 @@ step expand-failure-keeps-its-code
 exec env XDG_CONFIG_HOME="{{native-dir}}" APPDATA="{{native-dir}}" "{{compiler}}" expand "{{native-dir}}/app/src/main.tl" --manifest-path "{{native-dir}}/app/typelisp.pkg" --dependency-macros-from-source --message-format json
 exit 1
 stdout contains "code":"E0406"
+
+# Repeated build, run, check and test on a git dependency reuse fresh archives
+# and lint stamps while preserving every invalidation trigger (#12801).
+case c462-git-dependency-freshness
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (lint (rule unused-variable deny)))
+end-file
+file lib/src/lib.tl
+(define (get) : i64 42)
+end-file
+sh git -C "{{dir}}/lib" init -q -b main && git -C "{{dir}}/lib" add . && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m first
+sh CCV_first=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh echo '(define (get) : i64 43)' > "{{dir}}/lib/src/lib.tl" && git -C "{{dir}}/lib" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -a -m moved
+sh CCV_moved=$(git -C "{{dir}}/lib" rev-parse HEAD)
+sh git -C "{{dir}}/lib" checkout -q -B main {{first}}
+sh printf '%s\t%s\n' "a/lib" "$(cc_native_path "{{dir}}/lib")" > "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib (github "a/lib" (branch "main")))))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib) (cfg test (import stdlib.test))
+(define (main) : i64 (lib.get))
+(test get (test.assert-i64-eq (lib.get) 42 "get"))
+end-file
+sh touch -t 202101010000 "{{dir}}/marker"
+step cold-build
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+stdout contains Built
+sh if [ -n "{{exe}}" ]; then CCV_lib_name=lib.lib; else CCV_lib_name=liblib.a; fi
+sh CCV_lib_a=$(find "{{dir}}/app/target" -name "$CCV_lib_name" | head -n 1) && test -n "$CCV_lib_a" && test -f "${CCV_lib_a}.runtime-inputs" && test -f "${CCV_lib_a}.lint"
+sh CCV_lib_src="$(dirname "$(dirname "$(dirname "$(dirname "$CCV_lib_a")")")")/src/lib.tl" && test -f "$CCV_lib_src"
+sh touch -t 202001010000 "{{lib_a}}"
+step warm-build-linted
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+step warm-run
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 42
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+step warm-check
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" check --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+step warm-test
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" test --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
+sh sed 's/^producer .*/producer 40:0000000000000000000000000000000000000000/' "{{lib_a}}.runtime-inputs" > "{{dir}}/ri.tmp" && mv "{{dir}}/ri.tmp" "{{lib_a}}.runtime-inputs"
+sh touch -t 202001010000 "{{lib_a}}"
+step invalidates-on-producer
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+sh test "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+step invalidates-on-stdlib
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+sh test "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+step warm-build-no-prebuilt-stdlib
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+exit 0
+stdout contains Fresh
+stdout not-contains Built
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+step invalidates-on-opt-level
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level 1
+exit 0
+sh test "{{lib_a}}" -nt "{{dir}}/marker"
+sh touch -t 202001010000 "{{lib_a}}"
+sh printf '(define (get) : i64 99)\n' > "{{lib_src}}"
+step offline-rejects-edited-checkout
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg" --offline
+exit 1
+stderr contains package cache entry is corrupt
+sh test ! "{{lib_a}}" -nt "{{dir}}/marker"
+step online-repairs-edited-checkout
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{native-dir}}/app/typelisp.pkg"
+exit 0
+stdout contains Built
+sh test "{{lib_a}}" -nt "{{dir}}/marker"
+sh grep -q '42' "{{lib_src}}"
+sh git -C "{{dir}}/lib" checkout -q -B main {{moved}}
+step invalidates-on-update-lock
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" run --manifest-path "{{native-dir}}/app/typelisp.pkg" --update-lock
+exit 43
+sh grep -q {{moved}} "{{dir}}/app/typelisp.lock"
+sh native_kill "{{server}}" 2> /dev/null || :

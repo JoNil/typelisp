@@ -1,0 +1,4 @@
+group	linux-templates	b55b9cd2a3e7fad6fcf92fc50afbcf6cf97a8b770a866e62af7f11c933657156	439bce3e13a4a6bebf3299032aaf871362354ec729412f65d019557f92f5bc75
+group	windows-templates	b55b9cd2a3e7fad6fcf92fc50afbcf6cf97a8b770a866e62af7f11c933657156	439bce3e13a4a6bebf3299032aaf871362354ec729412f65d019557f92f5bc75
+specialization	linux	stdlib.sort/vec	stdlib.sort:stdlib.sort/vec(type_i64)
+specialization	windows	stdlib.sort/vec	stdlib.sort:stdlib.sort/vec(type_i64)

@@ -1,4 +1,4 @@
 path	required	advisory	reason
-src/compiler_x64_mir_wrap.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests,stage2-static-elf-link,stage2-windows-coff-batch-plan,win64-seh-unwind-verifier,stage2-dwarf-parameters	@compiler	Prologue placement of typed MIR functions: which blocks run without the frame.
+src/compiler_x64_mir_wrap.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests,stage2-static-elf-link,stage2-windows-coff-batch-plan,win64-seh-unwind-verifier,stage2-dwarf-parameters,linux-instruction-count-baseline	@compiler	Prologue placement of typed MIR functions: which blocks run without the frame; directly affects instruction counts.
 src/compiler_x64_mir_wrap_tests.tl	stage2-inline-typelisp-tests	@compiler	Unit test for the parameter words the shrink-wrapping plan takes as still read.
 src/compile_manifest.d/c331-x64-mir-wrap.manifest	stage2-selfhost-compile-manifest	-	Selfhost compile manifest entry for compiler_x64_mir_wrap.

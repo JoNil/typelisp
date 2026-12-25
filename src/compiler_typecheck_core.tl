@@ -148472,6 +148472,23 @@
       (tc-context-expr-get ctx id)))
   (ast.ast-node-pool-context-expr-set! (tc-context-pools-live ctx) id (& node)))
 
+(define (macro-decl-output-settle-children
+  [ctx : TcContext]
+  [s : (& s (MacroDeclOutputScope k))]
+  [changed : (&mut bool)]
+  [id : i64]) : ast.AstExpr
+  (ast.ast-expr-map-children
+    (tc-context-expr-get ctx id)
+    ast.ast-child-keep
+    macro-decl-output-settle-type-id
+    macro-decl-output-settle-type
+    macro-decl-output-settle-pattern
+    ast.ast-child-keep
+    ast.ast-child-keep
+    ctx
+    s
+    changed))
+
 ;; An expression settles in place: its name, or the types and patterns it
 ;; embeds, then its children.
 (define (macro-decl-output-settle-expr!
@@ -148512,19 +148529,20 @@
           (when
             embeds
             (let
-              [node : ast.AstExpr
-                (ast.ast-expr-map-children
-                  (tc-context-expr-get ctx id)
-                  ast.ast-child-keep
-                  macro-decl-output-settle-type-id
-                  macro-decl-output-settle-type
-                  macro-decl-output-settle-pattern
-                  ast.ast-child-keep
-                  ast.ast-child-keep
-                  ctx
-                  s
-                  (&mut changed))]
-              (when changed (macro-decl-output-replace-expr! ctx id node))))
+              [_probe : ast.AstExpr
+                (macro-decl-output-settle-children ctx s (&mut changed) id)]
+              unit)
+            ;; The pool keeps a changed node past the pass scratch.
+            (when
+              changed
+              (macro-decl-output-replace-expr!
+                ctx
+                id
+                (in-arena
+                  (unsafe
+                    (arena.from-raw-handle
+                      (tc-macro-state-owner-arena (tc-context-macro-state ctx))))
+                  (macro-decl-output-settle-children ctx s (&mut changed) id)))))
           (for [index (iterator.range 0 children.len)]
             (macro-decl-output-settle-expr!
               ctx
