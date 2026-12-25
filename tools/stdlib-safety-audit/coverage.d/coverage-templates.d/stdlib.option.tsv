@@ -1,0 +1,4 @@
+group	linux-templates	fc4d52b9371537a13262176cd46115bb30d7316299b863ee02c720543fac6b0f	-
+group	windows-templates	fc4d52b9371537a13262176cd46115bb30d7316299b863ee02c720543fac6b0f	-
+specialization	linux	stdlib.option/option	stdlib.option:stdlib.option/option(type_i64)
+specialization	windows	stdlib.option/option	stdlib.option:stdlib.option/option(type_i64)
