@@ -21,7 +21,7 @@
 (import compiler_diagnostic_tests as cdiag_tests)
 (import compiler_typecheck_core as tc)
 (import compiler_parse_core)
-(import compiler_backend)
+(import tests.backend_mir_text as mir_text)
 (import compiler_ir_types)
 (import compiler_load)
 (import sym_i64_env)
@@ -455,7 +455,7 @@
 (define (lower-symbol-generated-lane-budget-ok?) : bool
   (let
     [emitted : bool
-      (match (compiler_backend.compiler-backend-emit-source
+      (match (mir_text.emit-source
         "(define (shared [x : i64]) : i64 (+ x 1))
 (define (first [x : i64]) : i64 (shared x))
 (define (second [x : i64]) : i64 (shared (first x)))
@@ -766,7 +766,7 @@
   [pools : ast.AstNodePoolContext]
   [program : compiler_ir_types.CompilerIrProgram]
   [spans : compiler_ir_types.CompilerSourceSpans]) : be_state.ResultCompilerBackend
-  (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+  (mir_text.emit-program-with-pools
     backend-state
     pools
     program

@@ -5,7 +5,7 @@
 (import stdlib.io)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
-(import compiler_backend)
+(import tests.backend_mir_text as mir_text)
 (import compiler_profile_state as profile_state)
 (import compiler_abi as abi)
 (import compiler_ir_types as ir)
@@ -177,7 +177,7 @@
       (be_state.compiler-backend-state-set-scalar-registers-enabled!
         backend-state
         true)]
-    (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+    (match (mir_text.emit-program-with-pools
       backend-state
       pools
       program
