@@ -9,6 +9,9 @@ rejected. This census records the remaining compiler-private
 
 - `stdlib/vector.tl` exposes generated vector modules whose reads take `&` and
   mutators take `&mut`; their backing storage is `__tl_dyn-array`.
+- `stdlib/soa.tl` exposes generated structure-of-arrays modules backed by one
+  `(__tl_dyn-array u64)` allocation with per-column `(__tl_dyn-array T)` views
+  hidden behind borrowed Slice views and checked record accessors.
 - Generated queue, hashmap, set, and text-buffer families expose wrapper, Vec,
   or Slice types and keep capacity storage private.
 - Argument parsing, weighted random selection, bulk String concatenation,

@@ -1,22 +1,22 @@
 ;# Generated structure-of-arrays storage for Copy records.
 ;#
 ;# `(soa.soa T)` takes a nominal Copy struct whose fields are all scalars and
-;# emits a module whose `Soa` keeps one contiguous core vector per field. The
-;# layout is plain SoA, independent of any SIMD gang width, so the same storage
-;# serves scalar code and every runtime SPMD dispatch target.
+;# emits a module whose `Soa` stores all columns in one contiguous `u64` backing
+;# buffer. Small tables (`<= 4096` raw bytes) and single-field records pack
+;# columns tightly at 8-byte offsets; larger multi-column tables 64-byte-align
+;# the base and stagger column offsets across distinct L1D cache sets.
 ;#
-;# Each field `f` gets `f-view` and `f-view-mut`, which return ordinary
-;# borrowed `Slice` views over the live prefix of that field. The views borrow
-;# the `Soa` owner, so `push!`, `set!`, or `extend-from-slice!` are rejected
-;# while a view is live, and `foreach` iterates a view exactly as it iterates a
-;# hand-written Slice.
+;# Each field `f` gets `f-view` and `f-view-mut`, returning borrowed `Slice`
+;# views over the live prefix of that field. Views borrow the `Soa` owner, so
+;# `push!`, `set!`, or `extend-from-slice!` are rejected while a view is live,
+;# and `foreach` iterates a view like any hand-written Slice. `capacity` returns
+;# the exact logical record capacity, excluding padding.
 ;#
 ;# `push!`, `set!`, and `extend-from-slice!` take a caller place and expand to
-;# explicit `&mut` calls to their `*-ref!` helpers. `get` and `set!` convert
-;# one logical record and trap on an out-of-range index before touching any
-;# field. `copy-to-slice!` writes every record into a caller-owned AoS Slice
-;# and traps unless its length equals `len`. Growth checks the new length and
-;# its total field bytes with `stdlib.checked_size` before any field grows.
+;# `&mut` calls to their `*-ref!` helpers. `get` and `set!` convert one record
+;# and trap on an out-of-range index. `copy-to-slice!` writes every record into
+;# an AoS Slice and traps unless its length equals `len`. Growth checks sizes
+;# with `stdlib.checked_size` before allocating a fresh staggered buffer.
 ;#
 ;# A record declared next to the import gets one view per field:
 ;#
@@ -92,12 +92,16 @@
       [extend-helper-name : Expr
         (comptime.expr-string
           (comptime.string-append module-name-text ".extend-from-slice-ref!"))]
-      [imports : comptime.ExprList (comptime.expr-list-empty)]
-      [seen-kinds : comptime.ExprList (comptime.expr-list-empty)]
-      [soa-fields : comptime.ExprList (comptime.expr-list-empty)]
-      [allocations : comptime.ExprList (comptime.expr-list-empty)]
-      [pushes : comptime.ExprList (comptime.expr-list-empty)]
+      [col-fields : comptime.ExprList (comptime.expr-list-empty)]
+      [offset-fields : comptime.ExprList (comptime.expr-list-empty)]
+      [stagger-places : comptime.ExprList (comptime.expr-list-empty)]
+      [tight-places : comptime.ExprList (comptime.expr-list-empty)]
+      [empty-cols : comptime.ExprList (comptime.expr-list-empty)]
+      [col-descriptors : comptime.ExprList (comptime.expr-list-empty)]
+      [copy-cols : comptime.ExprList (comptime.expr-list-empty)]
+      [replace-cols : comptime.ExprList (comptime.expr-list-empty)]
       [writes : comptime.ExprList (comptime.expr-list-empty)]
+      [extend-writes : comptime.ExprList (comptime.expr-list-empty)]
       [record-writes : comptime.ExprList (comptime.expr-list-empty)]
       [views : comptime.ExprList (comptime.expr-list-empty)]
       [shared-view-fields : comptime.ExprList (comptime.expr-list-empty)]
@@ -105,8 +109,8 @@
       [shared-view-args : comptime.ExprList (comptime.expr-list-empty)]
       [mut-view-args : comptime.ExprList (comptime.expr-list-empty)]
       [record-bytes : Expr `0]
-      ;; The loop ends on field 0, whose view length is the record count.
-      [first-view : Expr `unit]
+      ;; The loop ends on field 0, whose descriptor length is logical capacity.
+      [first-col : Expr `unit]
       [index : i64 (- count 1)]
       ;; Walk fields last to first so consing keeps declaration order.
       (while (>= index 0)
@@ -114,121 +118,23 @@
           [field-name : String (struct-field-name T index)]
           [field-type : Expr (struct-field-type T index)]
           [kind : String (type-kind field-type)]
-          ;; Each scalar kind has one literal core-vector import, shared by
-          ;; every field of that kind, and the literal alias spelling of its
-          ;; `Vec` type: a dotted type name built at comptime does not resolve.
-          ;; The last item is the kind's `size-of` in bytes, a literal so the
-          ;; template carries no type literal the native macro image rejects.
-          [kind-forms : Expr
+          ;; Each scalar kind maps to its exact byte width as a literal Expr
+          ;; so the macro stays on the native TLCI path; unsupported kinds are
+          ;; rejected here with the record and field named.
+          [elem-bytes-expr : Expr
             (match kind
-              ["i64"
-                `(begin
-                  (import (vector_mod.vector i64 core) as vec_i64)
-                  vec_i64.Vec
-                  vec_i64.with-capacity
-                  vec_i64.push-ref!
-                  vec_i64.view
-                  vec_i64.view-mut
-                  8)]
-              ["i32"
-                `(begin
-                  (import (vector_mod.vector i32 core) as vec_i32)
-                  vec_i32.Vec
-                  vec_i32.with-capacity
-                  vec_i32.push-ref!
-                  vec_i32.view
-                  vec_i32.view-mut
-                  4)]
-              ["i16"
-                `(begin
-                  (import (vector_mod.vector i16 core) as vec_i16)
-                  vec_i16.Vec
-                  vec_i16.with-capacity
-                  vec_i16.push-ref!
-                  vec_i16.view
-                  vec_i16.view-mut
-                  2)]
-              ["i8"
-                `(begin
-                  (import (vector_mod.vector i8 core) as vec_i8)
-                  vec_i8.Vec
-                  vec_i8.with-capacity
-                  vec_i8.push-ref!
-                  vec_i8.view
-                  vec_i8.view-mut
-                  1)]
-              ["u64"
-                `(begin
-                  (import (vector_mod.vector u64 core) as vec_u64)
-                  vec_u64.Vec
-                  vec_u64.with-capacity
-                  vec_u64.push-ref!
-                  vec_u64.view
-                  vec_u64.view-mut
-                  8)]
-              ["u32"
-                `(begin
-                  (import (vector_mod.vector u32 core) as vec_u32)
-                  vec_u32.Vec
-                  vec_u32.with-capacity
-                  vec_u32.push-ref!
-                  vec_u32.view
-                  vec_u32.view-mut
-                  4)]
-              ["u16"
-                `(begin
-                  (import (vector_mod.vector u16 core) as vec_u16)
-                  vec_u16.Vec
-                  vec_u16.with-capacity
-                  vec_u16.push-ref!
-                  vec_u16.view
-                  vec_u16.view-mut
-                  2)]
-              ["u8"
-                `(begin
-                  (import (vector_mod.vector u8 core) as vec_u8)
-                  vec_u8.Vec
-                  vec_u8.with-capacity
-                  vec_u8.push-ref!
-                  vec_u8.view
-                  vec_u8.view-mut
-                  1)]
-              ["f64"
-                `(begin
-                  (import (vector_mod.vector f64 core) as vec_f64)
-                  vec_f64.Vec
-                  vec_f64.with-capacity
-                  vec_f64.push-ref!
-                  vec_f64.view
-                  vec_f64.view-mut
-                  8)]
-              ["f32"
-                `(begin
-                  (import (vector_mod.vector f32 core) as vec_f32)
-                  vec_f32.Vec
-                  vec_f32.with-capacity
-                  vec_f32.push-ref!
-                  vec_f32.view
-                  vec_f32.view-mut
-                  4)]
-              ["bool"
-                `(begin
-                  (import (vector_mod.vector bool core) as vec_bool)
-                  vec_bool.Vec
-                  vec_bool.with-capacity
-                  vec_bool.push-ref!
-                  vec_bool.view
-                  vec_bool.view-mut
-                  1)]
-              ["char"
-                `(begin
-                  (import (vector_mod.vector char core) as vec_char)
-                  vec_char.Vec
-                  vec_char.with-capacity
-                  vec_char.push-ref!
-                  vec_char.view
-                  vec_char.view-mut
-                  1)]
+              ["i64" `8]
+              ["i32" `4]
+              ["i16" `2]
+              ["i8" `1]
+              ["u64" `8]
+              ["u32" `4]
+              ["u16" `2]
+              ["u8" `1]
+              ["f64" `8]
+              ["f32" `4]
+              ["bool" `1]
+              ["char" `1]
               [_
                 (comptime-error
                   (comptime.string-append
@@ -244,108 +150,129 @@
                             (comptime.string-append
                               kind
                               "`; generated SoA fields must be Copy scalars")))))))])]
-          [kind-items : comptime.ExprList
-            (match kind-forms
-              [(Expr.Begin items) items]
-              [_ (comptime-error "soa: internal field import shape")])]
-          [import-form : Expr (comptime.expr-list-nth kind-items 0)]
-          [vec-type : Expr (comptime.expr-list-nth kind-items 1)]
-          [vec-with-capacity : Expr (comptime.expr-list-nth kind-items 2)]
-          [vec-push : Expr (comptime.expr-list-nth kind-items 3)]
-          [vec-view : Expr (comptime.expr-list-nth kind-items 4)]
-          [vec-view-mut : Expr (comptime.expr-list-nth kind-items 5)]
-          [field-bytes : Expr (comptime.expr-list-nth kind-items 6)]
-          [import-seen? : bool false]
-          [seen-index : i64 0]
-          (while (< seen-index (comptime.expr-list-length seen-kinds))
-            (if (string-eq
-              kind
-              (comptime.expr-string-value
-                (comptime.expr-list-nth seen-kinds seen-index)))
-              (set! import-seen? true)
-              unit)
-            (set! seen-index (+ seen-index 1)))
-          (if import-seen?
-            unit
-            (begin
-              (set!
-                seen-kinds
-                (comptime.expr-list-cons (comptime.expr-string kind) seen-kinds))
-              (set! imports (comptime.expr-list-cons import-form imports))))
-          (let
-            [field : Expr (expr-var field-name)]
-            [soa-field : Expr (comptime.expr-struct-get `s field-name)]
-            [record-field : Expr (comptime.expr-struct-get `record field-name)]
-            [view-name : Expr
-              (expr-var (comptime.string-append field-name "-view"))]
-            [view-mut-name : Expr
-              (expr-var (comptime.string-append field-name "-view-mut"))]
-            (set!
-              soa-fields
-              (comptime.expr-list-cons `(,field ,vec-type) soa-fields))
-            (set!
-              allocations
+          [index-text : String (comptime.int->string index)]
+          [col-name : String (comptime.string-append "col-" index-text)]
+          [off-name : String (comptime.string-append "off-" index-text)]
+          [col-var : Expr (expr-var col-name)]
+          [off-var : Expr (expr-var off-name)]
+          [soa-col : Expr (comptime.expr-struct-get `s col-name)]
+          [next-col : Expr (comptime.expr-struct-get `next col-name)]
+          [off-field : Expr (comptime.expr-struct-get `offsets off-name)]
+          [field : Expr (expr-var field-name)]
+          [record-field : Expr (comptime.expr-struct-get `record field-name)]
+          [view-name : Expr
+            (expr-var (comptime.string-append field-name "-view"))]
+          [view-mut-name : Expr
+            (expr-var (comptime.string-append field-name "-view-mut"))]
+          (set!
+            col-fields
+            (comptime.expr-list-cons
+              `(,col-var (__tl_dyn-array ,field-type))
+              col-fields))
+          (set!
+            offset-fields
+            (comptime.expr-list-cons `(,off-var i64) offset-fields))
+          (set!
+            stagger-places
+            (comptime.expr-list-cons
+              `(set!
+                ,off-field
+                (place-staggered!
+                  (&mut st)
+                  (checked-bytes cap ,elem-bytes-expr)))
+              stagger-places))
+          (set!
+            tight-places
+            (comptime.expr-list-cons
+              `(set!
+                ,off-field
+                (place-tight! (&mut st) (checked-bytes cap ,elem-bytes-expr)))
+              tight-places))
+          (set!
+            empty-cols
+            (comptime.expr-list-cons `(__tl_make-array) empty-cols))
+          (set!
+            col-descriptors
+            (comptime.expr-list-cons
+              `(let
+                [words : (Array u64 2)
+                  (array (+ base (cast ,off-field : u64)) (cast cap : u64))]
+                (unsafe
+                  (ptr-read
+                    (ptr-cast
+                      (ptr-addr-of words)
+                      : (Ptr (__tl_dyn-array ,field-type))))))
+              col-descriptors))
+          (set!
+            copy-cols
+            (comptime.expr-list-cons
+              `(begin
+                (set! i 0)
+                (while (< i live)
+                  (set! (array-ref ,next-col i) (array-ref ,soa-col i))
+                  (set! i (+ i 1))))
+              copy-cols))
+          (set!
+            replace-cols
+            (comptime.expr-list-cons `(set! ,soa-col ,next-col) replace-cols))
+          (set!
+            writes
+            (comptime.expr-list-cons
+              `(set! (array-ref ,soa-col index) ,record-field)
+              writes))
+          (set!
+            extend-writes
+            (comptime.expr-list-cons
+              `(set! (array-ref ,soa-col dst) ,record-field)
+              extend-writes))
+          (set!
+            record-writes
+            (comptime.expr-list-cons
+              `(set! ,record-field (array-ref ,soa-col index))
+              record-writes))
+          (set!
+            shared-view-fields
+            (comptime.expr-list-cons
+              `(,field (& source (Slice ,field-type)))
+              shared-view-fields))
+          (set!
+            mut-view-fields
+            (comptime.expr-list-cons
+              `(,field (&mut source (Slice ,field-type)))
+              mut-view-fields))
+          (set!
+            shared-view-args
+            (comptime.expr-list-cons
+              `(slice-view (& ,soa-col) 0 count)
+              shared-view-args))
+          (set!
+            mut-view-args
+            (comptime.expr-list-cons
+              `(slice-mut-view (&mut ,soa-col) 0 count)
+              mut-view-args))
+          (set!
+            views
+            (comptime.expr-list-cons
+              `(define (,view-name [s : (& source Soa)]) : (&
+                  source
+                  (Slice ,field-type))
+                (slice-view (& ,soa-col) 0 s.len))
               (comptime.expr-list-cons
-                `(,vec-with-capacity capacity)
-                allocations))
-            (set!
-              pushes
-              (comptime.expr-list-cons
-                `(,vec-push (&mut ,soa-field) ,record-field)
-                pushes))
-            (set!
-              writes
-              (comptime.expr-list-cons
-                `(set!
-                  (array-ref (,vec-view-mut (&mut ,soa-field)) index)
-                  ,record-field)
-                writes))
-            (set!
-              record-writes
-              (comptime.expr-list-cons
-                `(set!
-                  ,record-field
-                  (array-ref (,vec-view (& ,soa-field)) index))
-                record-writes))
-            (set!
-              shared-view-fields
-              (comptime.expr-list-cons
-                `(,field (& source (Slice ,field-type)))
-                shared-view-fields))
-            (set!
-              mut-view-fields
-              (comptime.expr-list-cons
-                `(,field (&mut source (Slice ,field-type)))
-                mut-view-fields))
-            (set!
-              shared-view-args
-              (comptime.expr-list-cons
-                `(,vec-view (& ,soa-field))
-                shared-view-args))
-            (set!
-              mut-view-args
-              (comptime.expr-list-cons
-                `(,vec-view-mut (&mut ,soa-field))
-                mut-view-args))
-            (set!
-              views
-              (comptime.expr-list-cons
-                `(define (,view-name [s : (& source Soa)]) : (&
+                `(define (,view-mut-name [s : (&mut source Soa)]) : (&mut
                     source
                     (Slice ,field-type))
-                  (,vec-view (& ,soa-field)))
-                (comptime.expr-list-cons
-                  `(define (,view-mut-name [s : (&mut source Soa)]) : (&mut
-                      source
-                      (Slice ,field-type))
-                    (,vec-view-mut (&mut ,soa-field)))
-                  views)))
-            (set! record-bytes `(+ ,field-bytes ,record-bytes))
-            (set! first-view vec-view)
-            (set! index (- index 1)))))
+                  (let
+                    [count : i64 s.len]
+                    (slice-mut-view (&mut ,soa-col) 0 count)))
+                views)))
+          (set! record-bytes `(+ ,elem-bytes-expr ,record-bytes))
+          (set! first-col soa-col)
+          (set! index (- index 1))))
       (let
-        [first-field : Expr
-          (comptime.expr-struct-get `s (struct-field-name T 0))]
+        [multi-col-expr : Expr
+          (if (> count 1)
+            `true
+            `false)]
         ;; Every field is a scalar, so zeroed storage is a valid record and
         ;; no constructor lookup is needed in the generated module.
         [record-expr : Expr
@@ -356,52 +283,199 @@
         `(begin
           (module ,module-name)
           (import stdlib.checked_size as checked_size)
-          (import stdlib.vector as vector_mod)
-          ,@imports
+          ;; The fields stay public so code outside the module can zero-init
+          ;; `(make-array Soa 1)` and embed `Soa` (same ZII rule as non-cleanup
+          ;; `stdlib.vector.Vec`, #10945). Safe code cannot forge `(__tl_dyn-array T)`
+          ;; pointers, and every view, read, write, and growth step below stays
+          ;; safe and bounds-checked against each column's own length, never
+          ;; trusting `len` alone. `backing` stays owned directly on `Soa` so
+          ;; arena reclamation and region/escape checks track the allocated block.
           (defstruct Soa
-            ,@soa-fields)
-          ;; Bytes one record occupies across every field vector.
+            (backing (__tl_dyn-array u64))
+            ,@col-fields
+            (len i64))
+          (defstruct LayoutOffsets
+            (:opaque)
+            ,@offset-fields)
+          (defstruct LayoutState
+            (:opaque)
+            (off i64)
+            (used-sets u64))
+          ;; Bytes one record occupies across every field column.
           (define (record-bytes) : i64
             ,record-bytes)
-          ;; Abort unless `count` records fit every field's storage.
+          ;; Abort unless `count` records fit every column's raw byte span.
           (define (check-count [count : i64]) : i64
             (checked_size.elements count (record-bytes)))
-          (define (with-capacity [capacity : i64]) : Soa
-            (check-count capacity)
-            (Soa ,@allocations))
+          ;; Checked byte span for `count` elements of `elem-bytes` bytes.
+          (define (checked-bytes [count : i64] [elem-bytes : i64]) : i64
+            (* (checked_size.elements count elem-bytes) elem-bytes))
+          (define (round-up-8 [n : i64]) : i64
+            (cast
+              (bit-and
+                (cast (checked_size.add n 7) : u64)
+                (bit-not (cast 7 : u64)))
+              : i64))
+          (define (round-up-64 [n : i64]) : i64
+            (cast
+              (bit-and
+                (cast (checked_size.add n 63) : u64)
+                (bit-not (cast 63 : u64)))
+              : i64))
+          (define (place-tight! [st : (&mut st LayoutState)] [col-bytes : i64]) : i64
+            (let
+              [off : i64 (round-up-8 st.off)]
+              (set! st.off (checked_size.add off col-bytes))
+              off))
+          (define (place-staggered!
+            [st : (&mut st LayoutState)]
+            [col-bytes : i64]) : i64
+            (let
+              [off : i64 (round-up-64 st.off)]
+              [used : u64 st.used-sets]
+              [all-sets : u64 (bit-not (cast 0 : u64))]
+              (when (= used all-sets) (set! used (cast 0 : u64)))
+              (let
+                [set-idx : u64
+                  (bit-and (shr (cast off : u64) 6) (cast 63 : u64))]
+                (while (!=
+                  (bit-and used (shl (cast 1 : u64) set-idx))
+                  (cast 0 : u64))
+                  (set! off (checked_size.add off 64))
+                  (set!
+                    set-idx
+                    (bit-and (+ set-idx (cast 1 : u64)) (cast 63 : u64))))
+                (set! st.used-sets (bit-or used (shl (cast 1 : u64) set-idx)))
+                (set! st.off (checked_size.add off col-bytes))
+                off)))
+          ;; The only unsafe helper in the generated module: forms each column
+          ;; descriptor `(data = base + off_k, len = cap)` inside `backing` and
+          ;; keeps `backing` owned directly on the returned `Soa`.
+          (unsafe
+            (define (build-soa
+              [backing : (__tl_dyn-array u64)]
+              [cap : i64]
+              [align64 : bool]
+              [offsets : (& offsets LayoutOffsets)]) : Soa
+              (let
+                [raw : u64
+                  (unsafe
+                    (ptr->int (__tl_array-data backing)))]
+                [base : u64
+                  (if align64
+                    (bit-and (+ raw (cast 63 : u64)) (bit-not (cast 63 : u64)))
+                    raw)]
+                (Soa backing ,@col-descriptors 0))))
+          (define (with-capacity [cap : i64]) : Soa
+            (let
+              [total-raw : i64 (checked-bytes cap (record-bytes))]
+              (if (= cap 0)
+                (Soa (__tl_make-array) ,@empty-cols 0)
+                (let
+                  [stagger? : bool
+                    (if (> total-raw 4096)
+                      ,multi-col-expr
+                      false)]
+                  [st : LayoutState (LayoutState 0 (cast 0 : u64))]
+                  [offsets : LayoutOffsets
+                    (array-ref (make-array LayoutOffsets 1) 0)]
+                  (if stagger?
+                    (begin
+                      ,@stagger-places)
+                    (begin
+                      ,@tight-places))
+                  (let
+                    [backing-bytes : i64
+                      (if stagger?
+                        (checked_size.add st.off 56)
+                        st.off)]
+                    [words : i64 (/ (checked_size.add backing-bytes 7) 8)]
+                    [_checked : i64 (checked_size.elements words 8)]
+                    [backing : (__tl_dyn-array u64) (__tl_make-array u64 words)]
+                    (unsafe
+                      (build-soa backing cap stagger? (& offsets))))))))
           (define (new) : Soa
             (with-capacity 4))
-          ;; Every field vector holds the same number of records.
+          ;; Every field column holds the same live prefix `0..len`.
           (define (len [s : (& s Soa)]) : i64
-            (array-length (,first-view (& ,first-field))))
+            s.len)
+          ;; Logical record capacity, never including alignment or stagger padding.
+          (define (capacity [s : (& s Soa)]) : i64
+            (array-length ,first-col))
           (define (check-index [s : (& s Soa)] [index : i64]) : unit
             (when
-              (>= (cast index : u64) (cast (len s) : u64))
+              (>= (cast index : u64) (cast s.len : u64))
               (stdlib.soa.tl_oob_abort)))
+          ;; Grow safely into a fresh staggered allocation, doubling `0 -> 4`
+          ;; and `cap -> cap * 2` (or `min-cap` when a bulk reserve needs more).
+          (define (grow-to! [s : (&mut s Soa)] [min-cap : i64]) : unit
+            (let
+              [old-cap : i64 (array-length ,first-col)]
+              (when
+                (< old-cap min-cap)
+                (let
+                  [doubled : i64
+                    (if (< old-cap 1)
+                      4
+                      (checked_size.add old-cap old-cap))]
+                  [new-cap : i64
+                    (if (< doubled min-cap)
+                      min-cap
+                      doubled)]
+                  [live : i64 s.len]
+                  [next : Soa (with-capacity new-cap)]
+                  [i : i64 0]
+                  ,@copy-cols
+                  ;; The region checker sees the new allocation reach `s` here.
+                  (set! s.backing next.backing)
+                  ,@replace-cols))))
           (define (push-ref! [s : (&mut s Soa)] [record : ,T]) : unit
-            (check-count (checked_size.add (len s) 1))
-            ,@pushes)
+            (let
+              [index : i64 s.len]
+              [cap : i64 (array-length ,first-col)]
+              (when
+                (> (cast index : u64) (cast cap : u64))
+                (stdlib.soa.tl_oob_abort))
+              (let
+                [next-len : i64 (checked_size.add index 1)]
+                (check-count next-len)
+                (when (= index cap) (grow-to! s next-len))
+                ,@writes
+                (set! s.len next-len))))
           (define (get [s : (& s Soa)] [index : i64]) : ,T
             (check-index s index)
             ,record-expr)
           (define (set-ref! [s : (&mut s Soa)] [index : i64] [record : ,T]) : unit
             (check-index s index)
             ,@writes)
-          ;; Append AoS records after proving the final length is representable.
+          ;; Append AoS records after proving the final length is representable
+          ;; and reserving the required capacity once up front.
           (define (extend-from-slice-ref!
             [s : (&mut s Soa)]
             [records : (& records (Slice ,T))]) : unit
             (let
               [count : i64 (array-length records)]
-              [index : i64 0]
-              (check-count (checked_size.add (len s) count))
-              (while (< index count)
-                (push-ref! s (array-ref records index))
-                (set! index (+ index 1)))))
+              [start : i64 s.len]
+              [cap : i64 (array-length ,first-col)]
+              (when
+                (> (cast start : u64) (cast cap : u64))
+                (stdlib.soa.tl_oob_abort))
+              (let
+                [final-len : i64 (checked_size.add start count)]
+                [index : i64 0]
+                (check-count final-len)
+                (when (> final-len cap) (grow-to! s final-len))
+                (while (< index count)
+                  (let
+                    [record : ,T (array-ref records index)]
+                    [dst : i64 (+ start index)]
+                    ,@extend-writes)
+                  (set! index (+ index 1)))
+                (set! s.len final-len))))
           ;; Write every record into `out` only when it holds exactly `len`.
           (define (copy-to-slice! [s : (& s Soa)] [out : (&mut out (Slice ,T))]) : unit
             (let
-              [count : i64 (len s)]
+              [count : i64 s.len]
               [index : i64 0]
               (when (!= (array-length out) count) (stdlib.soa.tl_oob_abort))
               (while (< index count)
@@ -417,9 +491,13 @@
             (:lifetimes source)
             ,@mut-view-fields)
           (define (views [s : (& source Soa)]) : (Views source)
-            (Views ,@shared-view-args))
+            (let
+              [count : i64 s.len]
+              (Views ,@shared-view-args)))
           (define (views-mut [s : (&mut source Soa)]) : (ViewsMut source)
-            (ViewsMut ,@mut-view-args))
+            (let
+              [count : i64 s.len]
+              (ViewsMut ,@mut-view-args)))
           (defmacro (push! [place : Expr] [record : Expr]) : unit
             (expr-mut-call1 (expr-var ,push-helper-name) place record))
           (defmacro (,(comptime.expr-var "set!")
