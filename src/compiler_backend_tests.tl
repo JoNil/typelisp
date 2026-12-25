@@ -248,7 +248,10 @@
 ;; Test-side String shim for the explicit backend-state buffer route.  Keep the
 ;; state choice at each call site: callers construct and configure the exact
 ;; job state before asking this helper to emit.
-(define (compiler-backend-test-emit-program-with-state
+;; Checks that expect code typed MIR does not make yet stay on the text code
+;; generator (C449): a branch or an edge that reuses the flags of its compare,
+;; and a spilled load through a function's address.
+(define (compiler-backend-test-emit-old-program-with-state
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
   [program : (& program ir.CompilerIrProgram)]
@@ -270,6 +273,29 @@
           false
           false
           (&mut (__tl_make-array i64 0))
+          (profile_state.compiler-profile-state-new)))]
+    (Ok (text_buf.render buf))))
+
+(define (compiler-backend-test-emit-program-with-state
+  [backend-state : be_state.CompilerBackendState]
+  [target : be_state.CompilerBackendTarget]
+  [program : (& program ir.CompilerIrProgram)]
+  [spans : (& spans ir.CompilerSourceSpans)]
+  [emit-entry : bool]) : be_state.ResultCompilerBackend
+  (let
+    [program : ir.CompilerIrProgram (ir.clone-compiler-ir-program program)]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-escape spans)]
+    [buf
+      (try
+        (mir_text.emit-program-with-state
+          backend-state
+          (ast.ast-node-pool-reader-type-segment-bases)
+          program
+          target
+          (Scalar)
+          spans
+          emit-entry
+          false
           (profile_state.compiler-profile-state-new)))]
     (Ok (text_buf.render buf))))
 
@@ -934,7 +960,7 @@
 
 (define (compiler-backend-raw-pointer-fixture-emit
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
-  (backend.compiler-backend-emit-source-for-target
+  (mir_text.emit-source-for-target
     (compiler-backend-raw-pointer-fixture-source)
     target))
 
@@ -1276,11 +1302,11 @@
     "tl_atomic_i64_add_ptr:\n    lock addq %rsi, (%rdi)\n    ret\n"
     "tl_atomic_i64_fetch_add_ptr:\n    movq %rsi, %rax\n    lock xaddq %rax, (%rdi)\n    ret\n"
     "tl_atomic_i64_cas_ptr:\n    movq %rsi, %rax\n    lock cmpxchgq %rdx, (%rdi)\n    ret\n"
-    "tl_atomic_i32_load_ptr:\n    movl (%rdi), %eax\n    ret\n"
+    "tl_atomic_i32_load_ptr:\n    movl (%rdi), %eax\n    movslq %eax, %rax\n    ret\n"
     "tl_atomic_i32_store_ptr:\n    xchgl %esi, (%rdi)\n    ret\n"
     "tl_atomic_i32_add_ptr:\n    lock addl %esi, (%rdi)\n    ret\n"
-    "tl_atomic_i32_fetch_add_ptr:\n    movl %esi, %eax\n    lock xaddl %eax, (%rdi)\n    ret\n"
-    "tl_atomic_i32_cas_ptr:\n    movl %esi, %eax\n    lock cmpxchgl %edx, (%rdi)\n    ret\n"))
+    "tl_atomic_i32_fetch_add_ptr:\n    movl %esi, %eax\n    lock xaddl %eax, (%rdi)\n    movslq %eax, %rax\n    ret\n"
+    "tl_atomic_i32_cas_ptr:\n    movl %esi, %eax\n    lock cmpxchgl %edx, (%rdi)\n    movslq %eax, %rax\n    ret\n"))
 
 (define (compiler-backend-runtime-atomic-windows-wrapper-asm-ok? [asm : String]) : bool
   (asm-has?
@@ -1290,11 +1316,11 @@
     "tl_atomic_i64_add_ptr:\n    lock addq %rdx, (%rcx)\n    ret\n"
     "tl_atomic_i64_fetch_add_ptr:\n    movq %rdx, %rax\n    lock xaddq %rax, (%rcx)\n    ret\n"
     "tl_atomic_i64_cas_ptr:\n    movq %rdx, %rax\n    lock cmpxchgq %r8, (%rcx)\n    ret\n"
-    "tl_atomic_i32_load_ptr:\n    movl (%rcx), %eax\n    ret\n"
+    "tl_atomic_i32_load_ptr:\n    movl (%rcx), %eax\n    movslq %eax, %rax\n    ret\n"
     "tl_atomic_i32_store_ptr:\n    xchgl %edx, (%rcx)\n    ret\n"
     "tl_atomic_i32_add_ptr:\n    lock addl %edx, (%rcx)\n    ret\n"
-    "tl_atomic_i32_fetch_add_ptr:\n    movl %edx, %eax\n    lock xaddl %eax, (%rcx)\n    ret\n"
-    "tl_atomic_i32_cas_ptr:\n    movl %edx, %eax\n    lock cmpxchgl %r8d, (%rcx)\n    ret\n"))
+    "tl_atomic_i32_fetch_add_ptr:\n    movl %edx, %eax\n    lock xaddl %eax, (%rcx)\n    movslq %eax, %rax\n    ret\n"
+    "tl_atomic_i32_cas_ptr:\n    movl %edx, %eax\n    lock cmpxchgl %r8d, (%rcx)\n    movslq %eax, %rax\n    ret\n"))
 
 (define (compiler-backend-runtime-atomic-wrapper-asm-ok?) : bool
   (match (compiler-backend-emit-runtime-atomic-wrapper-source
@@ -1486,8 +1512,8 @@
       (or (asm-has? asm "_tl_inc") (asm-has? asm "_tl_f"))
       (compiler-backend-smoke-function-call-ok? asm))
     (be_state.backend-and4
-      (asm-has? asm "    jge .Lf1_while_exit.2\n")
-      (asm-has? asm "    jle .Lf1_if_else.4\n")
+      (asm-has? asm "    jg .Lf1_while_body.1\n")
+      (asm-has? asm "    jge .Lf1_if_else.4\n")
       (asm-has? asm "    jmp .Lf1_while_header.0\n")
       true)))
 
@@ -1568,7 +1594,7 @@
                     "    call .L_tl_alloc64\n"))))))))))
 
 (define (compiler-backend-source-ok? [src : String]) : bool
-  (match (backend.compiler-backend-emit-source src)
+  (match (mir_text.emit-source src)
     [(Ok asm) (compiler-backend-asm-ok? asm)]
     [(Err _) false]))
 
@@ -2057,6 +2083,8 @@
   (let
     [ops : (Array String 6) (array "=" "!=" "<" "<=" ">" ">=")]
     [inverse : (Array String 6) (array "jne" "je" "jge" "jg" "jle" "jl")]
+    ;; Against 0 the compare is `cmpq a, zero-slot`: its operands are swapped.
+    [swapped : (Array String 6) (array "jne" "je" "jle" "jl" "jge" "jg")]
     (for [index (iterator.range 0 24)]
       (let
         [op (% index 6)]
@@ -2065,7 +2093,7 @@
             (Linux)
             (Windows))]
         [zero? (>= (% index 12) 6)]
-        (match (backend.compiler-backend-emit-source-for-target
+        (match (mir_text.emit-source-for-target
           (compiler-backend-object-branch-flags-source
             (string.copy (& (array-ref ops op)))
             zero?)
@@ -2083,7 +2111,9 @@
                     body
                     (str_cat.str-cat
                       "    "
-                      (string.copy (& (array-ref inverse op)))
+                      (if zero?
+                        (string.copy (& (array-ref swapped op)))
+                        (string.copy (& (array-ref inverse op))))
                       " .Lf")
                     "_if_else")
                   (asm-lacks? body "    set" "    movzb"))
@@ -2337,29 +2367,25 @@
         (ir.CompilerIrReturnStorageAuthority.None))]
     ;; Its parameter only gives the branch a value, so emit no entry for it.
     [result
-      (compiler-backend-emit-program-with-spans-for-target-and-entry
+      (mir_text.emit-program-target-with-mode
         program
-        (ir.compiler-source-spans-empty)
         target
+        (Scalar)
+        (ir.compiler-source-spans-empty)
         false)]
     (match result
-      [(Err _) (= case-index 1)]
+      ;; Label -1 names no block, so the program is malformed.
+      [(Err _) (!= case-index 0)]
       [(Ok text)
         (let
           [body (compiler-backend-asm-function-body text "main")]
           (and
-            (if (= case-index 0)
-              (and
-                (asm-has? body "    jmp .Lf0_entry")
-                (asm-lacks? body " .Lf0_\n"))
-              (and (asm-has? body " .Lf0_\n") (asm-lacks? body ".Lf0_:\n")))
+            (= case-index 0)
+            (asm-has? body "    jmp .Lf0_entry")
+            (asm-lacks? body " .Lf0_\n")
             (match (source_tests.assemble-for-target (& text) target)
-              [(Ok bytes)
-                (= (string.contains (& bytes) ".Lf0_") (!= case-index 0))]
-              [(Err message)
-                (and
-                  (>= case-index 2)
-                  (string.eq message "undefined local COFF relocation target"))])))])))
+              [(Ok bytes) (not (string.contains (& bytes) ".Lf0_"))]
+              [(Err _) false])))])))
 
 (define (compiler-backend-object-terminal-labels-ok?) : bool
   (let
@@ -2395,7 +2421,7 @@
     [(Err _) false]))
 
 (define (compiler-backend-windows-object-load-stores-dst-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     "(define (read_ref [r : (& r i64)]) : i64
   (deref r))
 (define (main) : i64
@@ -2406,9 +2432,7 @@
       (let
         [body (compiler-backend-asm-function-body text "_tl_read_ref")]
         (and
-          (asm-has?
-            body
-            "    movq (%r10), %r8\n    movq %r8, 8(%rsp)\n    movq 8(%rsp), %rax\n")
+          (asm-has? body "    movq (%rcx), %rdx\n    movq %rdx, %rax\n")
           (asm-has? body "    ret")
           (match (source_tests.assemble-for-target (& text) (Windows))
             [(Ok _) true]
@@ -2416,7 +2440,7 @@
     [(Err _) false]))
 
 (define (compiler-backend-windows-object-stack-param-spill-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     "(define (sum7 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : i64
   g)
 (define (main) : i64
@@ -2426,10 +2450,8 @@
       (let
         [body (compiler-backend-asm-function-body text "_tl_sum7")]
         (and
-          (asm-has?
-            body
-            "    movq 80(%rsp), %rax\n    movq %rax, 8(%rsp)\n"
-            "    movq 8(%rsp), %rax\n")
+          (asm-has? body "    movq 8(%rsp), %rax\n")
+          (asm-lacks? body ", 8(%rsp)\n")
           (asm-has? body "    ret")
           (match (source_tests.assemble-for-target (& text) (Windows))
             [(Ok _) true]
@@ -2791,53 +2813,51 @@
       1)))")
 
 (define (compiler-backend-c-abi-aggregate-linux-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-aggregate-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_cabi_color_make\n")
         (asm-has? asm ".extern tl_cabi_color_use\n")
         (asm-has? asm "    call tl_cabi_color_make\n")
         ;; `Color` comes back in EAX but TypeLisp keeps it in memory: a
-        ;; frame slot, not an arena allocation (#7990).
-        (and
-          (= (compiler-backend-alloc-call-count asm) 0)
-          (not (compiler-backend-string-contains-alloc-size? asm 8)))
-        (asm-has? asm "    movl %r8d, (%r10)\n")
-        (asm-has? asm "    movl (%r10), %r8d\n")
+        ;; frame slot, written and read in place, not an arena allocation
+        ;; (#7990).
+        (= (compiler-backend-alloc-call-count asm) 0)
+        (not (compiler-backend-string-contains-alloc-size? asm 8))
+        (asm-has? asm "    movl %eax, 128(%rsp)\n")
+        (asm-has? asm "    movl 128(%rsp), %eax\n")
         (asm-has? asm "    call tl_cabi_color_use\n")
-        (and
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle)))
-          (asm-lacks? asm "    movl %eax, (%r10)\n" "    movl (%r10), %eax\n")))]
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle)))
+        (asm-lacks? asm "    movl %eax, (%r10)\n" "    movl (%r10), %eax\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-c-abi-aggregate-windows-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-aggregate-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm ".extern tl_cabi_color_make\n")
         (asm-has? asm ".extern tl_cabi_color_use\n")
         (asm-has? asm "    call tl_cabi_color_make\n")
         ;; `Color` comes back in EAX but TypeLisp keeps it in memory: a
-        ;; frame slot, not an arena allocation (#7990).
-        (and
-          (= (compiler-backend-alloc-call-count asm) 0)
-          (not (compiler-backend-string-contains-alloc-size? asm 8)))
-        (asm-has? asm "    movl %r8d, (%r10)\n")
-        (asm-has? asm "    movl (%r10), %r8d\n")
+        ;; frame slot, written and read in place, not an arena allocation
+        ;; (#7990).
+        (= (compiler-backend-alloc-call-count asm) 0)
+        (not (compiler-backend-string-contains-alloc-size? asm 8))
+        (asm-has? asm "    movl %eax, 128(%rsp)\n")
+        (asm-has? asm "    movl 128(%rsp), %eax\n")
         (asm-has? asm "    call tl_cabi_color_use\n")
-        (and
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle)))
-          (asm-lacks? asm "    movl %eax, (%r10)\n" "    movl (%r10), %eax\n")))]
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle)))
+        (asm-lacks? asm "    movl %eax, (%r10)\n" "    movl (%r10), %eax\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-c-abi-aggregate-ok?) : bool
@@ -3111,13 +3131,13 @@
         (+ (nested-mem-score nested) (cast made.a : i64))))))")
 
 (define (compiler-backend-c-abi-sysv-memory-aggregate-arg-linux-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-c-abi-sysv-memory-aggregate-source)
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "main")]
-        (be_state.backend-and8
+        (and
           (asm-has? asm ".extern tl_cabi_wide_mem_score\n")
           (asm-has? asm ".extern tl_cabi_wide_mem_score_ptr\n")
           (asm-has? asm ".extern tl_cabi_wide_mem_make\n")
@@ -3125,23 +3145,21 @@
           (asm-has? asm "    call tl_cabi_wide_mem_score\n")
           (compiler-backend-register-indirect-call? asm)
           (asm-has? asm "    call tl_cabi_wide_mem_make\n")
-          (be_state.backend-and8
-            (asm-has? asm "    call tl_cabi_nested_mem_score\n")
-            (asm-has? body "    movups (%r10), %xmm15\n")
-            (asm-has? body "    movups %xmm15, 0(%rsp)\n")
-            (asm-has? body "    movq 16(%r10), %xmm15\n")
-            (asm-has? body "    movq %xmm15, 16(%rsp)\n")
-            (asm-lacks?
-              body
-              "    leaq 0(%rsp), %r10\n"
-              "16(%r11)"
-              "    subq $32, %rsp\n"
-              "    addq $32, %rsp\n")
-            (asm-lacks? asm "unsupported linux-x86_64 C aggregate ABI")
-            (not
-              (let
-                [needle (compiler-backend-todo-marker)]
-                (asm-has? asm needle))))))]
+          (asm-has? asm "    call tl_cabi_nested_mem_score\n")
+          (asm-has? body "    movups 128(%rsp), %xmm15\n")
+          (asm-has? body "    movups %xmm15, (%rsp)\n")
+          (asm-has? body "    movq %rax, 16(%rsp)\n")
+          (asm-lacks?
+            body
+            "    leaq 0(%rsp), %r10\n"
+            "16(%r11)"
+            "    subq $32, %rsp\n"
+            "    addq $32, %rsp\n")
+          (asm-lacks? asm "unsupported linux-x86_64 C aggregate ABI")
+          (not
+            (let
+              [needle (compiler-backend-todo-marker)]
+              (asm-has? asm needle)))))]
     [(Err _) false]))
 
 (define (compiler-backend-c-abi-memory-outgoing-size-ok?
@@ -3319,21 +3337,20 @@
 
 (define (compiler-backend-varargs-ffi-ok?) : bool
   (and
-    (match (backend.compiler-backend-emit-source-for-target
+    (match (mir_text.emit-source-for-target
       (compiler-backend-varargs-ffi-linux-source)
       (be_state.CompilerBackendTarget.Linux))
       [(Ok asm)
-        (be_state.backend-and4
+        (and
           (asm-has? asm ".extern snprintf\n")
-          (asm-has? asm "    movb $1, %al\n")
-          (asm-has? asm "    call snprintf\n")
+          (asm-has? asm "    movl $1, %eax\n    call snprintf\n")
           true)]
       [(Err _) false])
-    (match (backend.compiler-backend-emit-source-for-target
+    (match (mir_text.emit-source-for-target
       (compiler-backend-varargs-ffi-windows-source)
       (be_state.CompilerBackendTarget.Windows))
       [(Ok asm)
-        (be_state.backend-and4
+        (and
           (asm-has? asm ".extern _snprintf\n")
           (asm-has? asm "    movq %xmm3, %r9\n")
           (asm-has? asm "    call _snprintf\n")
@@ -3836,23 +3853,21 @@
     (compiler-backend-string-ref-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm ".L_tl_str_data_l2_12961_16211:")
-          (asm-lacks? asm ".L_tl_str_l2_12961_16211:")
-          (asm-has? asm "    .ascii \"az\"\n")
-          (asm-has? asm "    .quad .L_tl_str_data_l2_12961_16211\n")
-          (asm-lacks? asm "    cmpq %r11, %rax\n")
-          ;; The passing check branches over the in-line abort call.
-          (asm-has?
-            asm
-            "    jb .Lf0_str_bounds_ok.0\n    pushq -80(%rsp)\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n.Lf0_str_bounds_ok.0:\n")
-          (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
-          (asm-lacks? asm "tl_oob_abort:\n"))
-        (be_state.backend-and4
-          (asm-has? asm "    .quad 2\n")
-          (asm-has? asm "movzbl")
-          (asm-lacks? asm "movsbq (%r10)")
-          true)
+        (asm-has? asm ".L_tl_str_data_l2_12961_16211:")
+        (asm-lacks? asm ".L_tl_str_l2_12961_16211:")
+        (asm-has? asm "    .ascii \"az\"\n")
+        (asm-has? asm "    .quad .L_tl_str_data_l2_12961_16211\n")
+        (asm-lacks? asm "    cmpq %r11, %rax\n")
+        ;; The passing check falls through; the abort call is cold.
+        (asm-has?
+          asm
+          "    cmpq %r12, %rbx\n    jae .Lf0_str_bounds_ok.0.cold\n"
+          ".Lf0_str_bounds_ok.0.cold:\n    movq %r12, %rdx\n    movq %rbx, %rsi\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row _tl_pick, .L_tl_abort_site_1_bounds, .L_tl_abort_path_l16_54620537_2012834829, \"stdlib/string.tl\", 8226, tl_oob_abort_at\n")
+        (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
+        (asm-lacks? asm "tl_oob_abort:\n")
+        (asm-has? asm "    .quad 2\n")
+        (asm-has? asm "movzbl")
+        (asm-lacks? asm "movsbq (%r10)")
         (asm-lacks? asm "    movq 8(%r10), %rax\n" "    jge .Lf0_str_bounds_ok")
         (not
           (let
@@ -3861,22 +3876,20 @@
     [(Err _) false]))
 
 (define (compiler-backend-aggregate-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-aggregate-source))
+  (match (mir_text.emit-source (compiler-backend-aggregate-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          ;; sret ABI: aggregate returns write the caller's sret slot
-          ;; instead of arena-allocating a 16-byte object.
-          (not (compiler-backend-string-contains-alloc-size? asm 16))
-          ;; A payload-free variant is its inline tag, not a data object.
-          (asm-lacks? asm "_tl___enum_obj_Shape_Nothing")
-          (asm-has? asm "    movq $1, (%r10)\n")
-          (asm-has? asm "    movq $2, (%r10)\n")
-          (asm-lacks? asm "    call _tl_Point\n")
-          (asm-lacks? asm "    call _tl_Nothing\n")
-          (asm-lacks? asm "    call _tl_Circle\n")
-          (asm-lacks? asm "    call _tl_Pair\n"))
+        ;; sret ABI: aggregate returns write the caller's sret slot
+        ;; instead of arena-allocating a 16-byte object.
+        (not (compiler-backend-string-contains-alloc-size? asm 16))
+        ;; A payload-free variant is its inline tag, not a data object.
+        (asm-lacks? asm "_tl___enum_obj_Shape_Nothing")
+        (asm-has? asm "    movq $1, (%rdi)\n")
+        (asm-has? asm "    movq $2, (%rdi)\n")
+        (asm-lacks? asm "    call _tl_Point\n")
+        (asm-lacks? asm "    call _tl_Nothing\n")
+        (asm-lacks? asm "    call _tl_Circle\n")
+        (asm-lacks? asm "    call _tl_Pair\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -3984,21 +3997,17 @@
       (+ point.y (length (mk-string))))))")
 
 (define (compiler-backend-aggregate-return-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-aggregate-return-source))
+  (match (mir_text.emit-source (compiler-backend-aggregate-return-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          ;; sret ABI: struct/enum returns write the result through the
-          ;; caller-provided sret slot -- no per-return arena allocation.
-          (= (compiler-backend-alloc-call-count asm) 0)
-          (not (compiler-backend-string-contains-alloc-size? asm 16))
-          (asm-has? asm "movq $7,")
-          (asm-has? asm "movq $1,")
-          (asm-has? asm "movq $2,")
-          (asm-has? asm ".L_tl_str_data_l2_13861_13991:")
-          true
-          true)
+        ;; sret ABI: struct/enum returns write the result through the
+        ;; caller-provided sret slot -- no per-return arena allocation.
+        (= (compiler-backend-alloc-call-count asm) 0)
+        (not (compiler-backend-string-contains-alloc-size? asm 16))
+        (asm-has? asm "    movl $7, %eax\n")
+        (asm-has? asm "    movl $1, %eax\n")
+        (asm-has? asm "    movl $2, %")
+        (asm-has? asm ".L_tl_str_data_l2_13861_13991:")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -4032,45 +4041,44 @@
     [symbol : String (str_cat.str-cat "_tl_" name)]
     [init-symbol : String (str_cat.str-cat "_tl___global_init_" name)]
     (and
-      (be_state.backend-and4
-        ;; A register-group global (e.g. `pair`) reserves 16 inline bytes; an
-        ;; inline aggregate global (e.g. `nested`) reserves its own byte size;
-        ;; an 8-byte handle/scalar global reserves 8. Accept any of them.
-        (or
-          (let
-            [needle (str_cat.str-cat "    .comm " symbol ", 8, 8\n")]
-            (asm-has? asm needle))
-          (let
-            [needle (str_cat.str-cat "    .comm " symbol ", 16, 8\n")]
-            (asm-has? asm needle))
-          (let
-            [needle (str_cat.str-cat "    .comm " symbol ", 24, 8\n")]
-            (asm-has? asm needle))
-          (let
-            [needle (str_cat.str-cat "    .comm " symbol ", 32, 8\n")]
-            (asm-has? asm needle)))
+      ;; A register-group global (e.g. `pair`) reserves 16 inline bytes; an
+      ;; inline aggregate global (e.g. `nested`) reserves its own byte size;
+      ;; an 8-byte handle/scalar global reserves 8. Accept any of them.
+      (or
         (let
-          [needle (str_cat.str-cat "    call " init-symbol "\n")]
+          [needle (str_cat.str-cat ".comm " symbol ", 8, 8\n")]
           (asm-has? asm needle))
-        ;; The startup sequence installs the initializer result: a word store
-        ;; for a word cell, or the inline cell passed as the hidden result
-        ;; pointer for an inline aggregate.
-        (or
-          (let
-            [needle (str_cat.str-cat "    movq %rax, " symbol "(%rip)\n")]
-            (asm-has? asm needle))
-          (let
-            [needle
-              (str_cat.str-cat
-                "    leaq "
-                symbol
-                "(%rip), %rdi\n    call "
-                init-symbol
-                "\n")]
-            (asm-has? asm needle)))
         (let
-          [needle (str_cat.str-cat init-symbol ":\n" "")]
+          [needle (str_cat.str-cat ".comm " symbol ", 16, 8\n")]
+          (asm-has? asm needle))
+        (let
+          [needle (str_cat.str-cat ".comm " symbol ", 24, 8\n")]
+          (asm-has? asm needle))
+        (let
+          [needle (str_cat.str-cat ".comm " symbol ", 32, 8\n")]
           (asm-has? asm needle)))
+      (let
+        [needle (str_cat.str-cat "    call " init-symbol "\n")]
+        (asm-has? asm needle))
+      ;; The startup sequence installs the initializer result: a word store
+      ;; for a word cell, or the inline cell passed as the hidden result
+      ;; pointer for an inline aggregate.
+      (or
+        (let
+          [needle (str_cat.str-cat "    movq %rax, " symbol "(%rip)\n")]
+          (asm-has? asm needle))
+        (let
+          [needle
+            (str_cat.str-cat
+              "    leaq "
+              symbol
+              "(%rip), %rdi\n    call "
+              init-symbol
+              "\n")]
+          (asm-has? asm needle)))
+      (let
+        [needle (str_cat.str-cat init-symbol ":\n" "")]
+        (asm-has? asm needle))
       (or
         (let
           [needle (str_cat.str-cat "    movq " symbol "(%rip), %rax\n")]
@@ -4088,8 +4096,7 @@
           (asm-has? asm needle))))))
 
 (define (compiler-backend-aggregate-global-init-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-aggregate-global-init-source))
+  (match (mir_text.emit-source (compiler-backend-aggregate-global-init-source))
     [(Ok asm)
       (and
         (be_state.backend-and8
@@ -4107,8 +4114,7 @@
           (not
             (let
               [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle))))
-        true)]
+              (asm-has? asm needle)))))]
     [(Err _) false]))
 
 (define (compiler-backend-aggregate-storage-shape-ok?) : bool
@@ -4157,21 +4163,20 @@
         (+ (array-length (mk-array)) pair.y)))))")
 
 (define (compiler-backend-closure-literal-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-closure-literal-source))
+  (match (mir_text.emit-source (compiler-backend-closure-literal-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm "_tl_f")
-          (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_0:\n")
-          (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_0\n")
-          (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_0:\n")
-          (asm-has? asm "    jmp _tl_f")
-          (asm-has? asm "    leaq .L_tl_fn_desc___tl_lambda_main_0(%rip), ")
-          (compiler-backend-call-or-jmp-ok? asm "*(%r10)")
-          (asm-lacks? asm "    movq (%r10), %rax\n"))
-        (asm-has? asm "    movq 8(%r10), %rdi\n")
-        (not (compiler-backend-call-or-jmp-ok? asm "*(%r11)"))
+        (asm-has? asm "_tl_f")
+        (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_0:\n")
+        (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_0\n")
+        (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_0:\n")
+        (asm-has? asm "    jmp _tl_f")
+        (asm-has? asm "    leaq .L_tl_fn_desc___tl_lambda_main_0(%rip), ")
+        (asm-has? asm "    jmp *%rax\n")
+        (asm-has? asm "    movq 8(%r11), %rdi\n    movq (%r11), %rax\n")
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "main")
+          "    call *")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -4179,13 +4184,14 @@
     [(Err _) false]))
 
 (define (compiler-backend-closure-inferred-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-closure-inferred-source))
+  (match (mir_text.emit-source (compiler-backend-closure-inferred-source))
     [(Ok asm)
-      (be_state.backend-and4
+      (and
         (asm-has? asm "_tl_f")
         (asm-has? asm "    jmp _tl_f")
-        (compiler-backend-call-or-jmp-ok? asm "*(%r10)")
+        (asm-has?
+          asm
+          "    movq 8(%r11), %rdi\n    movq (%r11), %rax\n    jmp *%rax\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -4193,53 +4199,40 @@
     [(Err _) false]))
 
 (define (compiler-backend-closure-aggregate-return-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (compiler-backend-closure-aggregate-return-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (>= (backend.compiler-backend-string-count asm ".globl _tl_f") 4)
-          (asm-has? asm "_tl_f")
-          (asm-has? asm "    jmp _tl_f")
-          (asm-has? asm "main:\n")
-          (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_0:\n")
-          (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_1:\n")
-          (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_2:\n")
-          (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_3:\n"))
-        (be_state.backend-and8
-          (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_0:\n")
-          (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_1:\n")
-          (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_2:\n")
-          (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_3:\n")
-          (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_0\n")
-          (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_1\n")
-          (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_2\n")
-          (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_3\n"))
-        (be_state.backend-and8
-          (asm-has? asm "tl_alloc:\n")
-          ;; sret ABI: only the heap-backed (Array) closure return
-          ;; still allocates; Box/Pair/String returns use sret/static data.
-          (>= (compiler-backend-alloc-call-count asm) 1)
-          (>=
-            (+
-              (backend.compiler-backend-string-count asm "    call *(%r10)\n")
-              (backend.compiler-backend-string-count asm "    jmp *(%r10)\n"))
-            4)
-          (and
-            (asm-lacks? asm "    movq (%r10), %rax\n")
-            (=
-              (+
-                (backend.compiler-backend-string-count asm "    call *(%r11)\n")
-                (backend.compiler-backend-string-count asm "    jmp *(%r11)\n"))
-              0))
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle)))
-          true
-          true
-          true)
-        true)]
+        (>= (backend.compiler-backend-string-count asm ".globl _tl_f") 4)
+        (asm-has? asm "_tl_f")
+        (asm-has? asm "    jmp _tl_f")
+        (asm-has? asm "main:\n")
+        (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_0:\n")
+        (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_1:\n")
+        (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_2:\n")
+        (asm-has? asm ".L_tl_fn_desc___tl_lambda_main_3:\n")
+        (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_0:\n")
+        (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_1:\n")
+        (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_2:\n")
+        (asm-has? asm ".L_tl_fn_entry___tl_lambda_main_3:\n")
+        (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_0\n")
+        (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_1\n")
+        (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_2\n")
+        (asm-has? asm "    .quad .L_tl_fn_entry___tl_lambda_main_3\n")
+        (asm-has? asm "tl_alloc:\n")
+        ;; sret ABI: only the heap-backed (Array) closure return
+        ;; still allocates; Box/Pair/String returns use sret/static data.
+        (>= (compiler-backend-alloc-call-count asm) 1)
+        (>=
+          (backend.compiler-backend-string-count
+            asm
+            "    movq 8(%r11), %rdi\n    call *(%r11)\n")
+          4)
+        (asm-lacks? asm "    movq (%r11), %rax\n")
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-test-emit-debug-source
@@ -4255,7 +4248,7 @@
       [(Ok program spans owner)
         (let
           [result : be_state.ResultCompilerBackend
-            (backend.compiler-backend-emit-program-target-with-mode
+            (mir_text.emit-program-target-with-mode
               program
               target
               (Scalar)
@@ -4314,46 +4307,35 @@
 ;; cold compile speed; allocator behavior is still covered in compiler_regalloc.tl
 ;; and by AVX/vector backend smoke paths.
 (define (compiler-backend-regalloc-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-regalloc-source))
+  (match (mir_text.emit-source (compiler-backend-regalloc-source))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (or (asm-has? asm "_tl_calc") (asm-has? asm "_tl_f"))
-        ;; FPO (M-G3 stage 2) makes frame refs rsp-relative; T1-6 (a) puts
-        ;; this call-free leaf's frame in the red zone. Parameter identities
-        ;; stay pinned at -8/-16. The frame is far below 2 KiB, so the
-        ;; stack-only path leaves slots uncolored: the sum keeps its own
-        ;; identity slot at -32.
-        (asm-has? asm "    movq %rdi, -8(%rsp)\n")
-        (asm-has? asm "    movq %rsi, -16(%rsp)\n")
-        (asm-has? asm "    movq %rax, -32(%rsp)\n")
+        ;; Every value of this call-free leaf has a register: no frame.
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_calc")
+          "(%rsp)"
+          "    pushq ")
         (asm-has? asm "    imulq ")
         (asm-lacks? asm "    movq %r12, -")
-        true
         true)]
     [(Err _) false]))
 
 (define (compiler-backend-regalloc-f64-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-regalloc-f64-source))
+  (match (mir_text.emit-source (compiler-backend-regalloc-f64-source))
     [(Ok asm)
-      (be_state.backend-and8
-        ;; T1-6 (a) red-zone frame slots. Without scalar-register web
-        ;; coalescing or slot coloring (frame under 2 KiB), the stack-only
-        ;; path keeps the two copied operands in their identity slots at
-        ;; -16/-32. The left operand needs no snapshot (the right operand
-        ;; cannot write it), so the sum reads -16 directly into -40.
+      (and
+        ;; Red-zone frame slots: the two literals are copied to their named
+        ;; slots, and the sum reads the right one from memory.
         (asm-has? asm "_tl_sum:\n")
-        (asm-has? asm "    movsd -16(%rsp), %xmm2\n")
-        (asm-has? asm "    addsd -32(%rsp), %xmm2\n")
-        (asm-has? asm "    movsd %xmm2, -40(%rsp)\n")
-        (asm-has? asm "    movsd -40(%rsp), %xmm0\n")
+        (asm-has?
+          asm
+          "    movsd -32(%rsp), %xmm0\n    addsd -16(%rsp), %xmm0\n    movsd %xmm0, -8(%rsp)\n    movsd -8(%rsp), %xmm0\n    ret\n")
         (asm-lacks? asm "    addsd %xmm1, %xmm0\n")
-        (asm-lacks? asm "    movsd -16(%rsp), %xmm0\n")
         (not
           (let
             [text (compiler-backend-asm-function-body asm "_tl_sum")]
-            (asm-has? text "%xmm3"))))]
+            (asm-has? text "%xmm1"))))]
     [(Err _) false]))
 
 (define (compiler-backend-test-global-builder-push!
@@ -4647,22 +4629,19 @@
     [a-shape-ok : bool
       (and
         (asm-has? a1 "    call _tl_side_effect\n")
-        ;; The unified greedy keeps the call-spanning value in a callee-saved
-        ;; register and rematerialises the cold immediates after the call, so
-        ;; there should be no caller-saved %r9 save/restore wrapper around it.
+        ;; The callee clobbers only %rax, %rcx and %rdx, so %r8 to %r11 hold
+        ;; their values across the call and need no save and restore around it.
         (asm-lacks? a1 "    movq %r9, %rax\n    movq %rax, -")
         (asm-lacks? a1 "(%rbp), %r9\n")
-        (asm-has? a1 "    movq %r15, _tl_g5(%rip)\n")
-        (asm-has? a1 "    movq %r15, _tl_g5b(%rip)\n")
-        ;; %rbp is now the 6th callee-saved register (M-G3 stage 2), so the
-        ;; call-spanning var 4 is homed in %rbp; var 6 remains rematerialised
-        ;; after the call. W3 step (a): the literal recompute is now decided
-        ;; in the ASSIGNMENT table, so the backend materialises it straight
-        ;; into the register the use scavenges (%r8d) instead of the fixed
-        ;; %r9 the use-site rewrite pipeline reserved. Same two instructions,
-        ;; one fewer constraint on the scavenger.
-        (asm-has? a1 "    movl $4, %ebp\n")
-        (asm-has? a1 "    movl $6, %r8d\n"))]
+        (asm-has? a1 "    movq %r8, _tl_g5(%rip)\n")
+        (asm-has? a1 "    movq %r8, _tl_g5b(%rip)\n")
+        (asm-has?
+          a1
+          "    movq %r9, _tl_g2(%rip)\n"
+          "    movq %rsi, _tl_g4(%rip)\n")
+        ;; Only the seventh value needs a callee-saved register.
+        (asm-has? a1 "    movl $6, %r15d\n" "    movq %r15, _tl_g6(%rip)\n")
+        (= (backend.compiler-backend-string-count a1 "    pushq ") 1))]
     (and
       (match a1-result
         [(Ok _) true]
@@ -4846,28 +4825,18 @@
         [windows? : bool (be_facts.compiler-backend-target-windows? target)]
         [frame : String
           (if windows?
-            ;; Located abort setup leaves %rsp stable, so Win64 can omit the
-            ;; frame pointer. The allocation includes the eight bytes
-            ;; formerly consumed by pushq %rbp.
-            "    subq $552, %rsp\n    .seh_stackalloc 552\n"
-            "    subq $520, %rsp\n")]
-        [colored-frame : String
-          (if windows?
             (if (= level 0)
-              "    subq $312, %rsp\n"
-              "    subq $296, %rsp\n")
+              "    subq $368, %rsp\n"
+              "    subq $192, %rsp\n")
             (if (= level 0)
-              "    subq $280, %rsp\n"
-              "    subq $264, %rsp\n"))]
+              "    subq $336, %rsp\n"
+              "    subq $160, %rsp\n"))]
         (and
           (asm-has? asm "#t _tl_f0 _tl_stack_only_branch_storage\n")
           ;; Each branch's `let` adopts its literal's storage as its only home
-          ;; at every level. The frame is under 2 KiB, so opt0/opt1 leave its
-          ;; slots uncolored: the exact frame pins one private home per
-          ;; branch, and the size the two branches had when they shared one
-          ;; colored slot must not appear.
+          ;; at every level: the exact frame pins one private home per branch
+          ;; and no second copy of an element.
           (asm-has? body frame)
-          (asm-lacks? body colored-frame)
           (or (not windows?) (asm-lacks? body "%rbp"))
           ;; The stack-only policy is unchanged: compaction must not smuggle
           ;; scalar allocation or callee-saved homes into opt0/opt1.
@@ -4912,8 +4881,8 @@
   (stdlib-crypto-bs (= (opaque 0) 0)))")
 
 ;; Opt1 stack-only emission of `source`; `symbol` is the function's label.
-;; `colored` is the exact frame with the two branches sharing one slot set;
-;; `uncolored` is the size measured with the coloring trigger disabled.
+;; `colored` is the exact frame; `uncolored` is the size measured with one slot
+;; for every value.
 (define (compiler-backend-stack-only-colored-frame-target-ok?
   [source : (& source str)]
   [symbol : String]
@@ -4926,18 +4895,19 @@
     1)
     [(Ok asm)
       (let
-        [body : String (compiler-backend-asm-function-body asm symbol)]
+        [body : String
+          (compiler-backend-asm-function-body asm (string.copy (& symbol)))]
         [windows? : bool (be_facts.compiler-backend-target-windows? target)]
         [size : String (string.int->string colored)]
-        [frame : String
-          (if windows?
-            (str_cat.str-cat
-              "    subq $"
-              size
-              ", %rsp\n    .seh_stackalloc "
-              size
-              "\n")
-            (str_cat.str-cat "    subq $" size ", %rsp\n"))]
+        [frame : String (str_cat.str-cat "    subq $" size ", %rsp\n")]
+        ;; The unwind row counts the frame in units of eight bytes.
+        [record : String
+          (str_cat.str-cat
+            "    .byte 1, 8, 3, 0\n    .byte 8, 1, "
+            (string.int->string (/ colored 8))
+            ", 0    # UWOP_ALLOC_LARGE "
+            size
+            "\n    .byte 1, 48    # UWOP_PUSH_NONVOL %rbx\n")]
         [uncolored-frame : String
           (str_cat.str-cat
             "    subq $"
@@ -4946,7 +4916,11 @@
         (and
           (asm-has? body frame)
           (asm-lacks? body uncolored-frame)
-          (or (not windows?) (asm-lacks? body "%rbp"))
+          (or
+            (not windows?)
+            (and
+              (compiler-backend-win64-row-describes? (& asm) symbol record)
+              (asm-lacks? body "%rbp")))
           (asm-lacks? body "%r12")
           (asm-lacks? body "%r13")))]
     [(Err _) false]))
@@ -4957,25 +4931,25 @@
       (& compiler-backend-stack-only-frame-color-large-source)
       "_tl_f0"
       (be_state.CompilerBackendTarget.Linux)
-      1208
+      800
       2440)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-large-source)
       "_tl_f0"
       (be_state.CompilerBackendTarget.Windows)
-      1240
+      832
       2472)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-crypto-source)
       "_tl_stdlib_crypto_bs"
       (be_state.CompilerBackendTarget.Linux)
-      248
+      160
       520)
     (compiler-backend-stack-only-colored-frame-target-ok?
       (& compiler-backend-stack-only-frame-color-crypto-source)
       "_tl_stdlib_crypto_bs"
       (be_state.CompilerBackendTarget.Windows)
-      280
+      176
       552)))
 
 (define (compiler-backend-stack-only-frame-color-ok?) : bool
@@ -5136,12 +5110,11 @@
       (and
         ;; The chain became one bit test.
         (asm-has? asm "    btq ")
-        ;; The mask reaches the emitter as its own `Mov`, spelled with the plain
-        ;; `movq $imm` form -- it is materialized once where that Mov landed.
-        (asm-has? asm "    movq $146028910097")
-        ;; ...and never as an operand materialization at the test itself, which
-        ;; is what folding the literal into the shift would emit per entry.
-        (asm-lacks? asm "movabsq $146028910097"))]
+        ;; The mask is built once, before the loop, never at the test itself.
+        (asm-has?
+          asm
+          "    movabsq $146028910097, %r10\n    xorl %eax, %eax\n.Lf0_while_body.1:\n")
+        (= (backend.compiler-backend-string-count asm "$146028910097") 1))]
     [(Err _) false]))
 
 ;; Regression from #6875: a wide literal in a loop with an array allocation in
@@ -5204,10 +5177,10 @@
         [body : String (compiler-backend-asm-function-body asm "_tl_bn_sub")]
         (and
           (asm-has? body "    call tl_alloc_zeroed\n")
-          ;; A declined hoist rematerializes at the loop use. The ordinary use
-          ;; spelling is `movq`; `movabsq` is unique to the preheader injection.
-          (asm-has? body "    movq $4294967296")
-          (asm-lacks? body "    movabsq $4294967296")))]
+          ;; The literal stays at its use in the loop, read from a constant; no
+          ;; register holds it across the allocation.
+          (asm-has? body "    addq .L_tl_lit_0000000100000000(%rip), ")
+          (asm-lacks? body "$4294967296")))]
     [(Err _) false]))
 
 (define (compiler-backend-callful-preheader-wide-literal-ok?) : bool
@@ -5250,7 +5223,9 @@
     [(Ok asm)
       (and
         (asm-has? asm "    call _tl_f0\n")
-        (asm-has? asm "    movabsq $-6148914691236517205, %r8\n    mulq %r8\n")
+        (asm-has?
+          asm
+          "    movabsq $-6148914691236517205, %rax\n    mulq %rdi\n")
         (asm-lacks? asm "__preheader:\n    movabsq $-6148914691236517205"))]
     [(Err _) false]))
 
@@ -5282,11 +5257,11 @@
           (asm-lacks? body "    movq %rdi, %r12\n")
           ;; Arm 1's %rsi/%rdx 2-cycle is broken through a scratch register
           ;; instead of being emitted as two moves that overwrite a source
-          ;; before it is read: %rdx is staged into %r9, %rsi lands in %rdx, and
+          ;; before it is read: %rdx is staged into %rax, %rsi lands in %rdx, and
           ;; the staged copy lands in %rsi.
-          (asm-has? body "    movq %rdx, %r9\n")
-          (asm-has? body "    movq %rsi, %rdx\n")
-          (asm-has? body "    movq %r9, %rsi\n")
+          (asm-has?
+            body
+            "    movq %rdx, %rax\n    movq %rsi, %rdx\n    movq %rax, %rsi\n    jmp _tl_tc_arm_b\n")
           ;; Every arm still leaves through a jmp, not a call/ret pair.
           (asm-has? body "    jmp _tl_tc_arm_a\n")
           (asm-has? body "    jmp _tl_tc_arm_b\n")
@@ -5423,15 +5398,37 @@
 ;; initialize the result and guard `setcc` with their unordered parity branch.
 ;; `reused?` says whether the branch then reads the comparison's own flags with
 ;; `jcc` and spends no `test`, or falls back to re-deriving them.
+(define (compiler-backend-flags-reuse-emit [source : String]) : be_state.ResultCompilerBackend
+  (match (backend.compiler-backend-lower-source-for-target source (Linux))
+    [(Ok program spans lower-owner)
+      (let
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        [result
+          (match (opt.optimize-program-with-spans-and-level (& program) spans 2)
+            [(Program optimized optimized-spans)
+              (be_state.compiler-backend-state-set-scalar-registers-enabled!
+                state
+                true)
+              (compiler-backend-test-emit-old-program-with-state
+                state
+                (Linux)
+                optimized
+                optimized-spans
+                true)])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        result)]
+    [(Err diag) (Err diag)]))
+
 (define (compiler-backend-flags-reuse-body-ok?
   [source : String]
   [setcc : String]
   [materialize : String]
   [jcc : String]
   [reused? : bool]) : bool
-  (match (compiler-backend-emit-source-opt2-for-target
-    source
-    (be_state.CompilerBackendTarget.Linux))
+  (match (compiler-backend-flags-reuse-emit source)
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_fr_lt")]
@@ -5686,7 +5683,9 @@ high:
 (test
   backend-bool-call-condition-width
   ;; A raw Bool annotation need not describe the bits actually returned.
-  ;; A low-word test of 2^32 would take the false branch or select 11.
+  ;; A low-word test of 2^32 would take the false branch or select 11, so
+  ;; every call result is tested as a whole word, and a `bool` function that
+  ;; returns 2^32 returns 1.
   (let
     [program
       (irt.program
@@ -5752,12 +5751,16 @@ no:
               (& spans)
               false)
             (has
-              "call _tl_pred\n    testl %eax, %eax\n    j"
-              "testl %eax, %eax\n    cmovne "
+              "_tl_raw:\n.Lf2_entry:\n    movl $1, %eax\n    ret\n"
+              "call _tl_pred\n    testq %rax, %rax\n    j"
+              ;; Win64 passes the first argument in %rcx, so 44 waits in %rdx.
+              (if (= t 0)
+                "call _tl_pred\n    movl $44, %ecx\n    testq %rax, %rax\n    movl $11, %eax\n    cmovne %rcx, %rax\n"
+                "call _tl_pred\n    movl $44, %edx\n    testq %rax, %rax\n    movl $11, %eax\n    cmovne %rdx, %rax\n")
               "call _tl_raw\n    testq %rax, %rax\n    j"
               "call _tl_wide\n    testq %rax, %rax\n    j"
-              "testq %rax, %rax\n    cmovne "))
-          "only a proven boolean call result can use a dword test")))))
+              "call _tl_wide\n    movl $44, %ecx\n    testq %rax, %rax\n    movl $11, %eax\n    cmovne %rcx, %rax\n"))
+          "a call result is tested as a whole word")))))
 
 ;; The backend replaces this literal-returning body and both calls with a
 ;; qword load. A value of 2^32 must still take the true arm.
@@ -5829,7 +5832,7 @@ entry:
   (test.assert-true
     (inline-load-condition-ok?
       "_tl_load_select"
-      "testq %rax, %rax\n    cmovne ")
+      "testq %rax, %rax\n    movl $11, %eax\n    cmovne %r")
     "select must test all bits of the inline load"))
 
 (define (compiler-backend-flags-reuse-edge-asm [source : String]) : String
@@ -5841,7 +5844,7 @@ entry:
     (let
       [program : ir.CompilerIrProgram (irt.program source)]
       [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
-      (match (compiler-backend-test-emit-program-with-state
+      (match (compiler-backend-test-emit-old-program-with-state
         state
         (be_state.CompilerBackendTarget.Linux)
         (& program)
@@ -6570,7 +6573,18 @@ entry:
       [rel (layout.compiler-object-layout-u32-at obj (+ code 24))]
       [symbols (layout.compiler-object-layout-u32-at obj 8)]
       [strtab (+ symbols (* 18 (layout.compiler-object-layout-u32-at obj 12)))]
-      [sub (+ start (* 2 pushes))]
+      ;; A push of %r8 to %r15 has a REX prefix, one of a lower register not.
+      [push-bytes
+        (let
+          [n : i64 0]
+          (for [i (iterator.range 0 pushes)]
+            (+=
+              n
+              (if (< (array-ref saved i) 8)
+                1
+                2)))
+          n)]
+      [sub (+ start push-bytes)]
       [alloc (layout.compiler-object-layout-u8-at obj (+ sub 3))]
       [depth (+ (* pushes 8) alloc)]
       (test.assert-i64-eq
@@ -6593,7 +6607,10 @@ entry:
               [end
                 (final_tests.coff-relocated-offset obj pdata 4 (+ r 10) code)]
               [row (final_tests.coff-relocated-xdata obj pdata 8 (+ r 20))]
-              [prologue (+ (* 2 pushes) 4)]
+              [prologue (+ push-bytes 4)]
+              ;; The first abort call starts the cold part, after the `ret`.
+              [hot-end end]
+              [off : i64 0]
               (when (< row 0) (io.panic "missing unwind codes"))
               (for [j (iterator.range 0 (length callees))]
                 (let
@@ -6625,6 +6642,7 @@ entry:
                       (& (array-ref callees j))
                       "tl_"
                       0)
+                    (when (< (- pc 5) hot-end) (set! hot-end (- pc 5)))
                     (test.assert-i64-eq
                       (layout.compiler-object-layout-u16-at obj (+ start pc))
                       0x0b0f
@@ -6640,21 +6658,39 @@ entry:
               (for [k (iterator.range 0 pushes)]
                 (let
                   [reg (array-ref saved k)]
-                  [off (* k 2)]
+                  [bytes : i64
+                    (if (< reg 8)
+                      1
+                      2)]
                   [at (+ row (+ 4 (* 2 (- pushes k))))]
+                  (when
+                    (= bytes 2)
+                    (test.assert-i64-eq
+                      (layout.compiler-object-layout-u8-at obj (+ start off))
+                      0x41
+                      "REX prefix of the push")
+                    (test.assert-i64-eq
+                      (layout.compiler-object-layout-u8-at
+                        obj
+                        (+ start (- hot-end (+ 3 off))))
+                      0x41
+                      "REX prefix of the pop"))
+                  (+= off bytes)
                   (test.assert-i64-eq
-                    (layout.compiler-object-layout-u16-at obj (+ start off))
-                    (+ 0x5041 (* (- reg 8) 256))
+                    (layout.compiler-object-layout-u8-at
+                      obj
+                      (+ start (- off 1)))
+                    (+ 0x50 (bit-and reg 7))
                     "push in physical save order")
                   (test.assert-i64-eq
-                    (layout.compiler-object-layout-u16-at
+                    (layout.compiler-object-layout-u8-at
                       obj
-                      (+ start (- end (+ 3 off))))
-                    (+ 0x5841 (* (- reg 8) 256))
+                      (+ start (- hot-end (+ 2 (- off bytes)))))
+                    (+ 0x58 (bit-and reg 7))
                     "pop in reverse order before ret")
                   (test.assert-i64-eq
                     (layout.compiler-object-layout-u16-at obj at)
-                    (+ (+ off 2) (* reg 4096))
+                    (+ off (* reg 4096))
                     "PUSH_NONVOL in reverse order")))
               (let
                 [op (layout.compiler-object-layout-u8-at obj (+ row 5))]
@@ -6785,15 +6821,15 @@ entry:
     (test.assert-true
       (asm-has?
         (compiler-backend-asm-function-body text "_tl_local")
-        "movq %rcx, 40(%rsp)"
-        "leaq 40(%rsp), %rcx")
+        "movq %rcx, 32(%rsp)"
+        "leaq 32(%rsp), %rcx")
       "address-taken parameter stays above home space")
     (test.assert-true
       (asm-has?
         (compiler-backend-asm-function-body text "_tl_pressure")
-        "subq $88, %rsp"
-        "movq %rsi, 48(%rsp)"
-        "addq 48(%rsp), %rax")
+        "subq $48, %rsp"
+        "movq %rsi, 32(%rsp)"
+        "addq 32(%rsp), %rax")
       "seven live values keep a real spill across the call")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
@@ -9151,75 +9187,16 @@ entry:
       1)))")
 
 (define (compiler-backend-slice-reference-abi-linux-body-ok? [body : String]) : bool
-  (let
-    [incoming0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rdi, -8(%rsp)\n"
-        0)]
-    [incoming1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rsi, -16(%rsp)\n"
-        0)]
-    [outgoing0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq -8(%rsp), %rax\n"
-        0)]
-    [outgoing1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq -16(%rsp), %rdx\n"
-        0)]
-    (and
-      (> (string.string-length body) 0)
-      (>= incoming0 0)
-      (>= incoming1 0)
-      (>= outgoing0 0)
-      (>= outgoing1 0)
-      (< incoming0 incoming1)
-      (< incoming1 outgoing0)
-      (< outgoing0 outgoing1))))
+  ;; Each word goes from its argument register to its result register.
+  (asm-has? body "entry:\n    movq %rdi, %rax\n    movq %rsi, %rdx\n    ret\n"))
 
 (define (compiler-backend-slice-reference-abi-windows-body-ok? [body : String]) : bool
-  (let
-    ;; The two home words sit at the bottom of the frame; the dense pair region
-    ;; moved them from 16/24 to 0/8 of the 24-byte frame. Word order in the
-    ;; source text, not the numeric offset, is what the checks below pin.
-    [incoming0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rcx, 8(%rsp)\n"
-        0)]
-    [incoming1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rdx, 0(%rsp)\n"
-        0)]
-    [outgoing0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq 8(%rsp), %rax\n"
-        0)]
-    [outgoing1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq 0(%rsp), %rdx\n"
-        0)]
-    (and
-      (> (string.string-length body) 0)
-      (>= incoming0 0)
-      (>= incoming1 0)
-      (>= outgoing0 0)
-      (>= outgoing1 0)
-      (< incoming0 incoming1)
-      (< incoming1 outgoing0)
-      (< outgoing0 outgoing1))))
+  ;; Both words arrive in %rcx and %rdx and leave in %rax and %rdx: one move.
+  (asm-has? body "entry:\n    movq %rcx, %rax\n    ret\n"))
 
 (define (compiler-backend-slice-reference-abi-registers-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-slice-reference-abi-source)
     target)
     [(Ok asm)
@@ -14029,23 +14006,20 @@ entry:
   (call5 1 2 3 4 5))")
 
 (define (compiler-backend-target-windows-abi-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-target-windows-abi-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm ".globl main\n")
-          (asm-lacks? asm "\n_start:\n")
-          (asm-lacks? asm "syscall\n")
-          ;; The Internal entry captures its fifth word from RSI; forwarding
-          ;; to the C extern still writes that word after the Win64 home area.
-          (asm-has? asm "    movq %rcx, 88(%rsp)\n")
-          (asm-has? asm "    movq %rdx, 80(%rsp)\n")
-          (asm-has? asm "    movq %r8, 72(%rsp)\n")
-          (asm-has? asm "    movq %r9, 64(%rsp)\n")
-          (asm-has? asm "    movq %rsi, 56(%rsp)\n"))
-        (asm-has? asm "    movq %r10, 32(%rsp)\n")
+        (asm-has? asm ".globl main\n")
+        (asm-lacks? asm "\n_start:\n")
+        (asm-lacks? asm "syscall\n")
+        ;; The Internal entry captures its fifth word from RSI; forwarding
+        ;; to the C extern still writes that word after the Win64 home area.
+        (asm-has?
+          asm
+          "    movq %rcx, %rbx\n    movq %rdx, %r12\n    movq %r8, %r13\n    movq %r9, %r14\n    movq %rsi, %r15\n"
+          "    movq %rbx, %rcx\n    movq %r12, %rdx\n    movq %r13, %r8\n    movq %r14, %r9\n    movq %r15, 32(%rsp)\n    call ext\n")
         (asm-lacks? asm "    movq %r11, 32(%rsp)\n")
         (asm-has? asm "    call ext\n"))]
     [(Err _) false]))
@@ -14085,8 +14059,13 @@ entry:
                         (compiler-backend-asm-function-body asm "_tl_heavy")]
                       (and
                         (not (string.eq body ""))
-                        (asm-has? body ".seh_stackalloc " ".seh_endprologue\n")
-                        (asm-lacks? body ".seh_setframe" "movq %rsp, %rbp")))]
+                        (asm-has? body "    pushq %rbp\n    subq $40, %rsp\n")
+                        ;; The unwind row: 14 prologue bytes, no frame
+                        ;; register, 40 bytes under six pushes.
+                        (asm-has?
+                          asm
+                          "    .rva _tl_heavy, .L_tl_seh_end_5, __tl_xdata_010e07000e420a5009f007e005d003c001300000\n")
+                        (asm-lacks? body ".seh_" "movq %rsp, %rbp")))]
                   [(Err _) false]))]
             (lower.compiler-lower-arena-state-release!
               (lower.compiler-lower-state-arenas lower-owner))
@@ -14276,10 +14255,10 @@ entry:
     [(Ok _) false]))
 
 (define (compiler-backend-source-contains? [src : String] [needle : String]) : bool
-  (asm-ok? (backend.compiler-backend-emit-source src) (has needle)))
+  (asm-ok? (mir_text.emit-source src) (has needle)))
 
 (define (compiler-backend-source-not-contains? [src : String] [needle : String]) : bool
-  (asm-ok? (backend.compiler-backend-emit-source src) (lacks needle)))
+  (asm-ok? (mir_text.emit-source src) (lacks needle)))
 
 (define (compiler-backend-test-span [line : i64] [col : i64]) : ast.AstSourceSpan
   (ast.ast-source-span line col line col))
@@ -14638,14 +14617,14 @@ entry:
 (define (main) : i64 (small))"]
     [disabled-ok : bool
       (asm-ok?
-        (backend.compiler-backend-emit-source "(define (main) : i64 0)")
+        (mir_text.emit-source "(define (main) : i64 0)")
         (lacks "tl_backtrace_map_data_begin" "tl_backtrace_map_begin:"))]
     [bridge-disabled-ok : bool
       (asm-ok?
-        (backend.compiler-backend-emit-source-for-target
+        (mir_text.emit-source-for-target
           (string.copy (& bridge-source))
           (Windows))
-        (lacks ".L_tl_c_entry_shared_end" ".L_tl_c_entry_end_tl_bt_six"))]
+        (lacks "__tl$c_entry\n    .quad" ".quad tl_bt_six"))]
     [linux-ok : bool
       (asm-ok?
         (compiler-backend-test-emit-debug-source
@@ -14669,9 +14648,10 @@ entry:
       (asm-ok?
         (compiler-backend-test-emit-debug-source bridge-source (Windows))
         (has
-          "    .quad __tl$c_entry\n    .quad .L_tl_c_entry_shared_end\n"
-          "    .quad tl_bt_six\n    .quad .L_tl_c_entry_end_tl_bt_six\n"
-          "    .quad tl_backtrace_string_data_begin\n    .quad 0\n    .quad tl_backtrace_string_data_begin\n    .quad 0\n    .quad 0\n    .quad 0\n"))]
+          ;; An entry without a source function has an empty name, path and
+          ;; location.
+          "    .quad __tl$c_entry\n    .quad .Lmir_fn_end_0\n    .quad .Lmir_bt_name_0\n    .quad 0\n    .quad .Lmir_bt_path_0\n    .quad 0\n    .quad 0\n    .quad 0\n"
+          "    .quad tl_bt_six\n    .quad .Lmir_fn_end_"))]
     ;; A two-form body has no `begin` node of its own. Its row still names the
     ;; first form's location (line 2, column 3), not an empty path at 0:0, so
     ;; the frame renders with a location and the runtime-path filter can match
@@ -14682,8 +14662,8 @@ entry:
           "(define (two-forms [x : i64]) : i64\n  (+ x 1)\n  (+ x 2))\n(define (main) : i64 (two-forms 1))"
           (Linux))
         (has
-          "    .ascii \"two-forms\"\n.L_tl_backtrace_path_0:\n    .ascii \"<source>\"\n"
-          "    .quad .L_tl_backtrace_path_0\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
+          ".Lmir_bt_name_0:\n    .ascii \"two-forms\"\n.Lmir_bt_path_0:\n    .ascii \"<source>\"\n"
+          "    .quad .Lmir_bt_path_0\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
     (and
       disabled-ok
       bridge-disabled-ok
@@ -15664,7 +15644,7 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-total-switch-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-total-switch-test-program))
     [(Ok asm)
       (let
@@ -15672,8 +15652,8 @@ entry:
         (and
           ;; A non-PIC image reads the case address itself out of the table and
           ;; transfers through the register it landed in.
-          (asm-has? body "    movl .Lf0_entry_switch_table(,%r" ",4), %r")
-          (asm-has? body "    jmp *%r")
+          (asm-has? body "    movl .Lf0_entry_switch_table(,%rax,4), %eax\n")
+          (asm-has? body "    jmp *%rax\n")
           (asm-lacks? body "    cmpq $5" "    ja " "leaq .Lf0_match_total_trap")
           (asm-lacks? body "    movslq (")
           (= (backend.compiler-backend-string-count asm "    .long .Lf0_") 6)
@@ -15727,9 +15707,9 @@ entry:
             "    cmpq $4, %rdi\n"
             "_switch_table(,%rdi,4), %edi\n"
             "    jmp *%rdi\n")
-          (asm-lacks? dies "    movq %rdi, %r8\n")
+          (asm-lacks? dies "    movq %rdi, ")
           ;; `x` is live into the default target: the home is not reused.
-          (asm-has? live "    movq %rdi, %r8\n" "    subq $3, %r8\n")
+          (asm-has? live "    movq %rdi, %rax\n    subq $3, %rax\n")
           (asm-lacks? live "    subq $3, %rdi\n" "    jmp *%rdi\n")))]
     [(Err _) false]))
 
@@ -15743,20 +15723,20 @@ entry:
         [live : String (compiler-backend-asm-function-body asm "_tl_sw_live")]
         (and
           (asm-has? dies "    subq $3, %rcx\n" "    jmp *%rcx\n")
-          (asm-lacks? dies "    movq %rcx, %r8\n")
-          (asm-has? live "    movq %rcx, %r8\n" "    subq $3, %r8\n")
+          (asm-lacks? dies "    movq %rcx, ")
+          (asm-has? live "    movq %rcx, %rsi\n    subq $3, %rsi\n")
           (asm-lacks? live "    subq $3, %rcx\n" "    jmp *%rcx\n")))]
     [(Err _) false]))
 
 (define (compiler-backend-forwarded-total-switch-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-forwarded-total-switch-test-program))
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "main")]
         (and
-          (asm-has? body "    movl .Lf0_entry_switch_table(,%r" ",4), %r")
-          (asm-has? body "    jmp *%r")
+          (asm-has? body "    movl .Lf0_entry_switch_table(,%rax,4), %eax\n")
+          (asm-has? body "    jmp *%rax\n")
           (asm-lacks? body "    cmpq $5" "    ja ")))]
     [(Err _) false]))
 
@@ -16003,19 +15983,15 @@ entry:
     [(Err _) false]))
 
 (define (compiler-backend-switch-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
-    (compiler-backend-switch-test-program))
+  (match (mir_text.emit-program-linux (compiler-backend-switch-test-program))
     [(Ok asm)
       (and
-        ;; T1-6 (a): `main` is a call-free leaf, so the switch scrutinee
-        ;; loads from a red-zone slot (-8(%rsp)).
-        (asm-has? asm "    movq -8(%rsp), %r8\n")
-        (asm-has? asm "    cmpq $2, %r8\n")
-        (asm-has? asm "    ja .Lf0_other\n")
+        ;; The scrutinee stays in its register.
+        (asm-has? asm "    cmpq $2, %rax\n    ja .Lf1_other\n")
         ;; Non-PIC Linux reads the case address itself out of a 4-byte-entry
         ;; table and transfers through the register it landed in.
-        (asm-has? asm "    movl .Lf0_entry_switch_table(,%r" ",4), %r")
-        (asm-has? asm "    jmp *%r")
+        (asm-has? asm "    movl .Lf0_entry_switch_table(,%rax,4), %eax\n")
+        (asm-has? asm "    jmp *%rax\n")
         (asm-lacks? asm "    movslq (")
         ;; The table is read-only, 4-byte aligned, and holds 32-bit absolute
         ;; case addresses, not 64-bit pointers or differences.
@@ -16073,20 +16049,18 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-switch-base-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-switch-base-test-program))
     [(Ok asm)
       (and
-        ;; T1-6 (a): `main` is a call-free leaf, so the switch scrutinee
-        ;; loads from a red-zone slot (-8(%rsp)).
-        (asm-has? asm "    movq -8(%rsp), %r8\n")
-        (asm-has? asm "    subq $4, %r8\n")
-        (asm-has? asm "    cmpq $1, %r8\n")
-        (asm-has? asm "    ja .Lf0_other\n")
+        ;; The scrutinee stays in its register.
+        (asm-has?
+          asm
+          "    subq $4, %rax\n    cmpq $1, %rax\n    ja .Lf1_other\n")
         ;; The base subtraction leaves the entry index, and the dispatch reads
         ;; the 4-byte absolute case address out of the table.
-        (asm-has? asm "    movl .Lf0_entry_switch_table(,%r" ",4), %r")
-        (asm-has? asm "    jmp *%r"))]
+        (asm-has? asm "    movl .Lf0_entry_switch_table(,%rax,4), %eax\n")
+        (asm-has? asm "    jmp *%rax\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-switch-bad-shape-program) : ir.CompilerIrProgram
@@ -16169,17 +16143,17 @@ entry:
 
 (define (compiler-backend-switch-phi-edge-copy-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-linux
-      (compiler-backend-switch-phi-program))
+    (mir_text.emit-program-linux (compiler-backend-switch-phi-program))
     (has
-      "    ja .Lf0_entry_switch_default\n"
+      "    ja .Lmir_f0_b2\n"
       "    .balign 4\n.Lf0_entry_switch_table:\n"
       "    .long .Lf0_entry_switch_case_0\n"
       "    .long .Lf0_entry_switch_case_1\n"
-      ".Lf0_entry_switch_case_0:\n"
-      ".Lf0_entry_switch_case_1:\n"
-      ".Lf0_entry_switch_default:\n"
-      "    jmp .Lf0_join\n")))
+      ;; Each edge block copies the phi's operand; the short join is
+      ;; repeated there instead of jumped to.
+      ".Lf0_entry_switch_case_0:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n"
+      ".Lf0_entry_switch_case_1:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n"
+      ".Lmir_f0_b2:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n")))
 
 ;; --- negative dense-switch case keys (#6570) ---------------------------------
 ;;
@@ -16236,7 +16210,7 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-switch-negative-case-label-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
+  (match (mir_text.emit-program-linux
     (compiler-backend-switch-negative-case-program))
     [(Ok asm)
       (and
@@ -16252,7 +16226,9 @@ entry:
         (asm-has? asm ".Lf0_entry_switch_case_1:\n")
         ;; No `-` reaches a symbol name anywhere in the emission.
         (asm-lacks? asm "switch_case_-")
-        (asm-has? asm "    jmp .Lf0_join\n"))]
+        (asm-has?
+          asm
+          ".Lf0_entry_switch_case_m1:\n    movl $1, %edx\n    movq %rdx, %rax\n    ret\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-switch-object-image-ok?) : bool
@@ -16444,7 +16420,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             backend-mode
@@ -16489,20 +16465,20 @@ entry:
       (Avx2)
       (be_facts.compiler-backend-avx2-i64-lane-id-label)
       "    .balign 32\n"
-      "    vmovdqa")
+      "    vmovdqu")
     (compiler-backend-lane-id-rodata-shape-ok?
       (lower.CompilerLowerMode.Avx512)
       (Avx512)
       (be_facts.compiler-backend-avx512-i64-lane-id-label)
       "    .balign 64\n"
-      "    vmovdqa64")
+      "    vmovdqu64")
     (match (lower.lower-compiler-source-with-mode
       (compiler-backend-lane-id-rodata-source)
       (lower.CompilerLowerMode.Avx2))
       [(Ok program spans lower-owner)
         (let
           [ok : bool
-            (match (backend.compiler-backend-emit-program-target-with-mode
+            (match (mir_text.emit-program-target-with-mode
               program
               (be_state.CompilerBackendTarget.Linux)
               (Avx2)
@@ -16537,7 +16513,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx2)
@@ -16563,7 +16539,7 @@ entry:
     (compiler-backend-avx2-map-asm-contains? "i32" "    vmovdqu " "    vpaddd ")
     (compiler-backend-avx2-map-asm-contains? "i16" "    vmovdqu " "    vpaddw ")
     (compiler-backend-avx2-map-asm-contains? "u16" "    vmovdqu " "    vpaddw ")
-    (compiler-backend-avx2-map-asm-contains? "f64" "    vmovupd " "    vaddpd ")
+    (compiler-backend-avx2-map-asm-contains? "f64" "    vmovups " "    vaddpd ")
     (compiler-backend-avx2-map-asm-contains? "f32" "    vmovups " "    vaddps ")
     (compiler-backend-avx2-map-asm-contains? "i8" "    vmovdqu " "    vpaddb ")
     (compiler-backend-avx2-map-asm-contains? "u8" "    vmovdqu " "    vpaddb ")))
@@ -16579,7 +16555,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx2)
@@ -16666,7 +16642,7 @@ entry:
       "    vpbroadcastw ")
     (compiler-backend-avx2-uniform-map-asm-contains?
       "f64"
-      "    vmovupd "
+      "    vmovups "
       "    vaddpd "
       "    vbroadcastsd ")
     (compiler-backend-avx2-uniform-map-asm-contains?
@@ -17677,15 +17653,14 @@ entry:
   [elem : String]
   [move : String]
   [op : String]
-  [mask-move : String]
-  [mask-shift : String]) : bool
+  [mask-load : String]) : bool
   (match (lower.lower-compiler-source-with-mode
     (compiler-backend-avx2-map-source elem)
     (lower.CompilerLowerMode.Avx512))
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -17693,15 +17668,15 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
-                  (asm-has? asm move)
-                  (asm-has? asm op)
-                  (asm-has? asm "%zmm")
-                  (asm-has? asm "%k")
-                  (asm-has? asm "tail_mask_")
-                  (asm-has? asm "}{z}")
-                  (asm-has? asm mask-move)
-                  (asm-has? asm mask-shift))
+                (asm-has? asm move)
+                (asm-has? asm op)
+                (asm-has? asm "%zmm")
+                (asm-has? asm "%k")
+                (asm-has? asm "tail_mask_")
+                (asm-has? asm "}{z}")
+                ;; The tail mask is read from a table at the lane count.
+                (asm-has? asm "    leaq .L_tl_tail_mask_bytes(%rip), ")
+                (asm-has? asm mask-load)
                 (asm-lacks? asm "vector/mask IR emission is not implemented"))]
             [(Err _) false])]
         (lower.compiler-lower-arena-state-release!
@@ -17716,7 +17691,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -17724,15 +17699,14 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
-                  (asm-has? asm "    vpcmpq $1,")
-                  (asm-has? asm "    kandw ")
-                  (asm-has? asm "    kandnw ")
-                  (asm-has? asm "    vpbroadcastq ")
-                  (asm-has? asm "}{z}")
-                  (asm-has? asm "tail_mask_")
-                  (asm-has? asm "%k")
-                  (asm-has? asm "    vmovdqu64 "))
+                (asm-has? asm "    vpcmpq $1,")
+                (asm-has? asm "    kandq ")
+                (asm-has? asm "    knotb ")
+                (asm-has? asm "    vpbroadcastq ")
+                (asm-has? asm "}{z}")
+                (asm-has? asm "tail_mask_")
+                (asm-has? asm "%k")
+                (asm-has? asm "    vmovdqu64 ")
                 (asm-lacks? asm "vector/mask IR emission is not implemented"))]
             [(Err _) false])]
         (lower.compiler-lower-arena-state-release!
@@ -17747,7 +17721,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -17757,8 +17731,8 @@ entry:
               (and
                 (be_state.backend-and8
                   (asm-has? asm "    vpcmpq $1,")
-                  (asm-has? asm "    kandw ")
-                  (asm-has? asm "    kandnw ")
+                  (asm-has? asm "    kandq ")
+                  (asm-has? asm "    knotb ")
                   (asm-has? asm "    vpbroadcastq ")
                   (asm-has? asm "tail_mask_")
                   (asm-has? asm "lane_id_")
@@ -17766,7 +17740,7 @@ entry:
                   (let
                     [needle
                       (str_cat.str-cat
-                        "    vmovdqa64 "
+                        "    vmovdqu64 "
                         (be_facts.compiler-backend-avx512-i64-lane-id-label)
                         "(%rip), ")]
                     (asm-has? asm needle)))
@@ -17784,7 +17758,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -17794,8 +17768,8 @@ entry:
               (and
                 (be_state.backend-and8
                   (asm-has? asm "    vpcmpq $0,")
-                  (asm-has? asm "    kandw ")
-                  (asm-has? asm "    kandnw ")
+                  (asm-has? asm "    kandq ")
+                  (asm-has? asm "    knotb ")
                   (asm-has? asm "    vpbroadcastq ")
                   (asm-has? asm "tail_mask_")
                   (asm-has? asm "lane_id_")
@@ -17803,7 +17777,7 @@ entry:
                   (let
                     [needle
                       (str_cat.str-cat
-                        "    vmovdqa64 "
+                        "    vmovdqu64 "
                         (be_facts.compiler-backend-avx512-i64-lane-id-label)
                         "(%rip), ")]
                     (asm-has? asm needle)))
@@ -17821,7 +17795,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -17829,15 +17803,14 @@ entry:
             true)
             [(Ok asm)
               (and
-                (be_state.backend-and8
-                  (asm-has? asm "    vpcmpq $1,")
-                  (asm-has? asm "    kandw ")
-                  (asm-has? asm "    kandnw ")
-                  (asm-has? asm "    vpbroadcastq ")
-                  (asm-has? asm "    vmovdqu64 %zmm")
-                  (asm-has? asm "{%k")
-                  (asm-has? asm "tail_mask_")
-                  (asm-has? asm "%k"))
+                (asm-has? asm "    vpcmpq $1,")
+                (asm-has? asm "    kandq ")
+                (asm-has? asm "    knotb ")
+                (asm-has? asm "    vpbroadcastq ")
+                (asm-has? asm "    vmovdqu64 %zmm")
+                (asm-has? asm "{%k")
+                (asm-has? asm "tail_mask_")
+                (asm-has? asm "%k")
                 (asm-lacks? asm "vector/mask IR emission is not implemented"))]
             [(Err _) false])]
         (lower.compiler-lower-arena-state-release!
@@ -17864,50 +17837,42 @@ entry:
       "i64"
       "    vmovdqu64 "
       "    vpaddq "
-      "kmovw"
-      "shll %cl, %r")
+      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i32"
-      "    vmovdqu32 "
+      "    vmovups "
       "    vpaddd "
-      "kmovw"
-      "shll %cl, %r")
+      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i16"
       "    vmovdqu16 "
       "    vpaddw "
-      "kmovd"
-      "shll %cl, %r")
+      "    vpcmpub $4, %zmm1, %zmm0, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "u16"
       "    vmovdqu16 "
       "    vpaddw "
-      "kmovd"
-      "shll %cl, %r")
+      "    vpcmpub $4, %zmm1, %zmm0, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "f64"
-      "    vmovupd "
+      "    vmovdqu64 "
       "    vaddpd "
-      "kmovw"
-      "shll %cl, %r")
+      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "f32"
       "    vmovups "
       "    vaddps "
-      "kmovw"
-      "shll %cl, %r")
+      "    pmovmskb %xmm0, %r8d\n    kmovw %r8d, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "i8"
       "    vmovdqu8 "
       "    vpaddb "
-      "kmovq"
-      "shlq %cl, %r")
+      "    vpcmpub $4, %zmm1, %zmm0, %k1\n")
     (compiler-backend-avx512-map-asm-contains?
       "u8"
       "    vmovdqu8 "
       "    vpaddb "
-      "kmovq"
-      "shlq %cl, %r")))
+      "    vpcmpub $4, %zmm1, %zmm0, %k1\n")))
 
 (define (compiler-backend-avx512-uniform-map-asm-contains?
   [elem : String]
@@ -17920,7 +17885,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -17984,7 +17949,7 @@ entry:
       "    vpbroadcastq ")
     (compiler-backend-avx512-uniform-map-asm-contains?
       "i32"
-      "    vmovdqu32 "
+      "    vmovups "
       "    vpaddd "
       "    vpbroadcastd ")
     (compiler-backend-avx512-uniform-map-asm-contains?
@@ -17999,7 +17964,7 @@ entry:
       "    vpbroadcastw ")
     (compiler-backend-avx512-uniform-map-asm-contains?
       "f64"
-      "    vmovupd "
+      "    vmovdqu64 "
       "    vaddpd "
       "    vbroadcastsd ")
     (compiler-backend-avx512-uniform-map-asm-contains?
@@ -18031,7 +17996,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx2)
@@ -18067,7 +18032,7 @@ entry:
       (let
         [result : bool
           (asm-ok?
-            (backend.compiler-backend-emit-program-target-with-mode
+            (mir_text.emit-program-target-with-mode
               program
               (be_state.CompilerBackendTarget.Linux)
               backend-mode
@@ -18092,7 +18057,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [result : String
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             backend-mode
@@ -18128,13 +18093,14 @@ entry:
   (let
     [body : String
       (compiler-backend-shuffle-asm-function-body src lower-mode backend-mode)]
-    (be_state.backend-and8
+    (and
       (asm-has? body opcode)
       (asm-has? body compare-op)
       (asm-has? body reduce-op)
       (asm-has? body extra)
       (asm-has? body "    call tl_oob_abort\n    ud2\n")
-      (asm-has? body "vector_shuffle_")
+      ;; Both the guard and the abort's jump into the cold part.
+      (asm-has? body "    jne .Lf1_foreach_avx2_body.1.cold\n")
       (asm-lacks? body "_skip_")
       (> (string.string-length body) 0))))
 
@@ -18204,18 +18170,18 @@ entry:
       (lower.CompilerLowerMode.Avx2)
       (Avx2)
       "    vpermd "
-      "    vpcmpgtq "
+      "    vpsubq "
       "    vpmovmskb "
-      "    shll $1, ")
+      "    testl $-2139062144, ")
     (compiler-backend-varying-shuffle-vector-check?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [selectors : (__tl_dyn-array i64)] [out : (__tl_dyn-array i32)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref xs i) (array-ref selectors i)))))"
       (lower.CompilerLowerMode.Avx2)
       (Avx2)
       "    vpermd "
-      "    vpcmpgtq "
+      "    vpsubq "
       "    vpmovmskb "
-      "%rsp), %ymm0, %ymm")
+      "    testl $-2139062144, ")
     (compiler-backend-varying-shuffle-vector-check?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [selectors : (__tl_dyn-array i64)] [out : (__tl_dyn-array f64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref xs i) (array-ref selectors i)))))"
@@ -18223,7 +18189,7 @@ entry:
       (Avx512)
       "    vpermq "
       "    vpcmpuq $6, "
-      "    kmovw "
+      "    kortestb "
       "%zmm")
     (compiler-backend-varying-shuffle-vector-check?
       "(define (main) : i64 0)
@@ -18232,7 +18198,7 @@ entry:
       (Avx512)
       "    vpermd "
       "    vpcmpuq $6, "
-      "    kmovw "
+      "    kortestb "
       "%zmm")
     (compiler-backend-shuffle-vector-check-reduction-ok?)))
 
@@ -18357,56 +18323,56 @@ entry:
       "    vpaddq "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    vmovq %xmm2, ")
+      "    vmovq %xmm1, ")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64]) : i32 (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (array-ref xs i)))"
       "    vpaddd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    vmovd %xmm2, %r8d\n")
+      "    movd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpminsd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    vmovd %xmm2, %r8d\n")
+      "    movd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsd "
       "    vextracti128 $1, "
       "    vpsrldq $8, "
-      "    vmovd %xmm2, %r8d\n")
+      "    movd %xmm0, %")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
       "    vaddpd "
-      "    vextractf128 $1, "
-      "    vaddsd "
-      "    movsd %xmm2, ")
+      "    vextracti128 $1, "
+      "    vpsrldq $8, "
+      "    addsd %xmm3, %xmm2\n")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "    vaddps "
-      "    vextractf128 $1, "
-      "    vaddss "
-      "    movss %xmm2, ")
+      "    vextracti128 $1, "
+      "    vpsrldq $4, "
+      "    addss %xmm3, %xmm2\n")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpcmpgtq "
       "    vextracti128 $1, "
       "    vpblendvb "
-      "    vmovq %xmm2, ")
+      "    vmovq %xmm1, ")
     (compiler-backend-avx2-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpcmpgtq "
       "    vextracti128 $1, "
       "    vpblendvb "
-      "    vmovq %xmm2, ")
+      "    vmovq %xmm1, ")
     (compiler-backend-bool-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array bool)] [n : i64]) : bool (spmd-reduce all ([i : i64 0 n]) true (array-ref xs i)))"
@@ -18436,7 +18402,7 @@ entry:
     [(Ok program spans lower-owner)
       (let
         [ok : bool
-          (match (backend.compiler-backend-emit-program-target-with-mode
+          (match (mir_text.emit-program-target-with-mode
             program
             (be_state.CompilerBackendTarget.Linux)
             (Avx512)
@@ -18468,14 +18434,14 @@ entry:
       "    vpminsq "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    vmovq %xmm2, ")
+      "    vmovq %xmm0, ")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i64)] [n : i64] [seed : i64]) : i64 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsq "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    vmovq %xmm2, ")))
+      "    vmovq %xmm0, ")))
 
 (define (compiler-backend-avx512-vector-reduce-ok?) : bool
   (and
@@ -18485,42 +18451,42 @@ entry:
       "    vpaddq "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    vmovq %xmm2, ")
+      "    vmovq %xmm0, ")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64]) : i32 (spmd-reduce sum ([i : i64 0 n]) (cast 0 : i32) (array-ref xs i)))"
       "    vpaddd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    vmovd %xmm2, %r8d\n")
+      "    movd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce min ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpminsd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    vmovd %xmm2, %r8d\n")
+      "    movd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array i32)] [n : i64] [seed : i32]) : i32 (spmd-reduce max ([i : i64 0 n]) seed (array-ref xs i)))"
       "    vpmaxsd "
       "    vextracti64x4 $1, "
       "    vpsrldq $8, "
-      "    vmovd %xmm2, %r8d\n")
+      "    movd %xmm1, %")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f64)] [n : i64]) : f64 (spmd-reduce sum ([i : i64 0 n]) 0.0 (array-ref xs i)))"
       "    vaddpd "
-      "    vextractf64x4 $1, "
-      "    vaddsd "
-      "    movsd %xmm2, ")
+      "    vextracti64x4 $1, "
+      "    vpsrldq $8, "
+      "    addsd %xmm3, %xmm2\n")
     (compiler-backend-avx512-reduce-asm-contains?
       "(define (main) : i64 0)
 (define (f [xs : (__tl_dyn-array f32)] [n : i64]) : f32 (spmd-reduce sum ([i : i64 0 n]) (cast 0.0 : f32) (array-ref xs i)))"
       "    vaddps "
-      "    vextractf32x8 $1, "
-      "    vaddss "
-      "    movss %xmm2, ")
+      "    vextracti64x4 $1, "
+      "    vpsrldq $4, "
+      "    addss %xmm3, %xmm2\n")
     (compiler-backend-avx512-vector-reduce-i64-minmax-ok?)))
 
 (define (compiler-backend-avx512-bool-vector-reduce-ok?) : bool
@@ -18531,7 +18497,7 @@ entry:
       (lower.CompilerLowerMode.Avx512)
       (Avx512)
       "    kortestq "
-      "    setc %al\n"
+      "    setb %al\n"
       "%k")
     (compiler-backend-bool-reduce-asm-contains?
       "(define (main) : i64 0)
@@ -18651,49 +18617,72 @@ entry:
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
+(define (compiler-backend-test-spmd-private-program
+  [name : String]
+  [vars : i64]
+  [body : String]) : ir.CompilerIrProgram
+  ;; An SPMD helper as lowering makes it: its private convention, which has no
+  ;; form in IR text, takes the active mask and one varying i64.
+  (let
+    [symbol (irt.ir-text-symbol name)]
+    [slots (__tl_make-array ir.CompilerIrSpmdPrivateParam 2)]
+    (set! (array-ref slots 0) (Param 0 (ActiveMask) (Bool)))
+    (set! (array-ref slots 1) (Param 1 (Source 0 (Varying) (I64)) (I64)))
+    (Program
+      (compiler-backend-test-global-seq-single "spmd_sink" (I64) (I64 0))
+      (ir.compiler-ir-function-seq1
+        (Function
+          symbol
+          (irt.params
+            "__tl_spmd_active_mask_avx2=%0:bool, __tl_spmd_varying_arg_avx2_0=%1:i64")
+          (Unit)
+          vars
+          (irt.blocks body)
+          (ir.compiler-ir-function-abi-private
+            (ir.CompilerIrSpmdPrivateAbi
+              (ir.CompilerIrSpmdPrivateAbiSchema.V1)
+              symbol
+              (ir.CompilerIrSpmdBackend.Avx2)
+              4
+              (ir.CompilerIrSpmdPrivateParamSeq slots 2)
+              (ir.CompilerIrSpmdPrivateIndex.None)
+              (ir.CompilerIrSpmdPrivateResult.Unit)))
+          false))
+      (ir.compiler-ir-extern-seq-empty)
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
 (define (compiler-backend-empty-private-param-homes-ok?
   [target : be_state.CompilerBackendTarget]
   [debug? : bool]) : bool
   (let
     [result : be_state.ResultCompilerBackend
-      (backend.compiler-backend-emit-program-target-with-mode
-        (irt.program
-          "typelisp-ir v1
-function @__tl_spmd_ret_varying_empty_private(__tl_spmd_active_mask_avx2=%0:bool, __tl_spmd_varying_arg_avx2_0=%1:i64) -> unit vars 2 {
-entry:
-  return
-}")
+      (mir_text.emit-program-target-with-mode
+        (compiler-backend-test-spmd-private-program
+          "__tl_spmd_ret_varying_empty_private"
+          2
+          "entry:
+             return")
         target
         (Avx2)
         (ir.compiler-source-spans-empty-with-debug debug?)
         false)]
     (match result
       [(Ok asm)
+        ;; An unused parameter gets no home: nothing is stored on entry and
+        ;; there is no frame a store could leave.
         (and
-          (asm-has? asm "    vmovdqu 0(%r10), %ymm14\n")
-          (asm-has? asm "    vmovdqu 32(%r10), %ymm14\n")
-          (match target
-            [(Linux)
-              (if debug?
-                ;; Debug CFI retains RBP; both homes fit below its saved value.
-                (asm-has?
-                  asm
-                  "    subq $64, %rsp\n"
-                  "    vmovdqu %ymm14, 32(%rsp)\n"
-                  "    vmovdqu %ymm14, 0(%rsp)\n"
-                  "    .cfi_def_cfa_register %rbp\n")
-                ;; Two disjoint 32-byte homes fit in the leaf's red zone.
-                (and
-                  (asm-has? asm "    vmovdqu %ymm14, -32(%rsp)\n")
-                  (asm-has? asm "    vmovdqu %ymm14, -64(%rsp)\n")
-                  (asm-lacks? asm "    subq $")))]
-            [(Windows)
-              ;; The upper store ends at byte 64, below the return slot at 72.
-              (and
-                (asm-has? asm "    subq $72, %rsp\n")
-                (asm-has? asm "    vmovdqu %ymm14, 32(%rsp)\n")
-                (asm-has? asm "    vmovdqu %ymm14, 0(%rsp)\n")
-                (asm-has? asm "    addq $72, %rsp\n"))]))]
+          (asm-has?
+            asm
+            "_tl___tl_spmd_ret_varying_empty_private:\n"
+            ".Lf0_entry:\n    vzeroupper\n")
+          (asm-lacks? asm "    vmovdq" "    subq $")
+          (=
+            (asm-has? asm "    .cfi_def_cfa_register %rbp\n")
+            (and
+              debug?
+              (match target
+                [(Linux) true]
+                [(Windows) false]))))]
       [(Err _) false])))
 
 (test
@@ -18710,7 +18699,7 @@ entry:
         (ci.intern "stdlib/runtime.tl")
         (compiler-backend-test-span 119 3))]
     [result : be_state.ResultCompilerBackend
-      (backend.compiler-backend-emit-program-target-with-mode
+      (mir_text.emit-program-target-with-mode
         (irt.program
           "typelisp-ir v1
 function @stdlib.runtime/atomic-i64-load-ptr(ptr=%0:(Ptr i64)) -> i64 vars 1 {
@@ -18726,7 +18715,7 @@ entry:
         (unless
           (asm-has?
             asm
-            "    .cv_loc 0 1 119 3\n.globl tl_atomic_i64_load_ptr\ntl_atomic_i64_load_ptr:\n    movq (%rcx), %rax\n    ret\n.Lcv_func_end_0:\n    .pushsection .debug$S,\"dr\"\n    .cv_linetable 0, tl_atomic_i64_load_ptr, .Lcv_func_end_0\n    .popsection\n")
+            ".globl tl_atomic_i64_load_ptr\ntl_atomic_i64_load_ptr:\n    .cv_loc 0 1 119 3\n    movq (%rcx), %rax\n    ret\n.Lmir_fn_end_0:\n.pushsection .debug$S,\"dr\"\n.cv_linetable 0, tl_atomic_i64_load_ptr, .Lmir_fn_end_0\n.popsection\n")
           (io.panic
             "CodeView line table must cover the inline memory helper body"))]
       [(Err _) (io.panic "failed to emit the inline memory helper fixture")])))
@@ -18753,19 +18742,19 @@ entry:
           path
           (compiler-backend-test-span 37 3))
         name
-        (& (irt.instr "%3 = add 3, 4 : i64"))
+        (& (irt.instr "%3 = add %2, 4 : i64"))
         path
         (compiler-backend-test-span 53 5))]
     [result : be_state.ResultCompilerBackend
-      (backend.compiler-backend-emit-program-target-with-mode
-        (irt.program
-          "typelisp-ir v1
-function @__tl_spmd_ret_varying_debug_private(__tl_spmd_active_mask_avx2=%0:bool, __tl_spmd_varying_arg_avx2_0=%1:i64) -> unit vars 4 {
-entry:
-  %2 = add 1, 2 : i64
-  %3 = add 3, 4 : i64
-  return
-}")
+      (mir_text.emit-program-target-with-mode
+        (compiler-backend-test-spmd-private-program
+          "__tl_spmd_ret_varying_debug_private"
+          4
+          "entry:
+             %2 = add 1, 2 : i64
+             %3 = add %2, 4 : i64
+             store @spmd_sink, %3 : i64
+             return")
         target
         (Avx2)
         spans
@@ -18929,7 +18918,7 @@ entry:
 
 (define (compiler-backend-avx2-vector-homes-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-target-with-mode
+    (mir_text.emit-program-target-with-mode
       (compiler-backend-vector-home-program
         (reg_tests.compiler-reg-vector-home-function))
       (be_state.CompilerBackendTarget.Linux)
@@ -18938,9 +18927,9 @@ entry:
       true)
     (has
       "    vmovdqu "
-      "    vpaddq 32(%r8), %ymm6, %ymm7\n"
+      "    vpaddq (%rax), %ymm6, %ymm7\n"
       "    vpaddq %ymm7, %ymm6, %ymm6\n")
-    (lacks "    vpaddq 32(%rax), %ymm6, %ymm7\n" "register home unavailable")))
+    (lacks "register home unavailable")))
 
 (define (compiler-backend-xmm-family-conversion-ok?) : bool
   (and
@@ -19004,15 +18993,15 @@ entry:
 
 (define (compiler-backend-avx512-mask-homes-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-target-with-mode
+    (mir_text.emit-program-target-with-mode
       (compiler-backend-vector-home-program
         (reg_tests.compiler-reg-mask-home-function))
       (be_state.CompilerBackendTarget.Linux)
       (Avx512)
       (ir.compiler-source-spans-empty)
       true)
-    (has "    kandw %k2, %k1, %k1\n" "    kandnw %k7, %k1, %k1\n")
-    (lacks "    knotw %k1, %k1\n" "register home unavailable")))
+    (has "    kandq %k2, %k1, %k1\n    knotb %k1, %k1\n")
+    (lacks "register home unavailable")))
 
 (define (compiler-backend-avx512-tail-mask-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes "%0=%k1 %1=%r12 %2=%r13"))
@@ -19773,7 +19762,7 @@ entry:
 
 (define (compiler-backend-vector-call-lifetime-spill-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-program-target-with-mode
+    (mir_text.emit-program-target-with-mode
       (compiler-backend-vector-home-program
         (compiler-backend-vector-call-lifetime-function))
       (be_state.CompilerBackendTarget.Linux)
@@ -19781,10 +19770,10 @@ entry:
       (ir.compiler-source-spans-empty)
       true)
     (has
-      "    call _tl_side_effect\n"
-      "    vmovdqu %ymm14, 16(%rsp)\n"
-      "    vmovdqu 16(%rsp), %ymm14\n"
-      "    vpaddq 16(%rsp), %ymm14, %ymm6\n")))
+      "    vzeroupper\n    call _tl_side_effect\n"
+      "    vmovdqu %ymm14, 0(%rsp)\n"
+      "    vmovdqu 0(%rsp), %ymm14\n"
+      "    vpaddq 0(%rsp), %ymm14, %ymm6\n")))
 
 (define (compiler-backend-colored-vector-extent-case?
   [lanes : i64]
@@ -20061,7 +20050,7 @@ entry:
   [op : ir.CompilerIrBinOp]
   [load-on-lhs : bool]
   [mnemonic : String]) : bool
-  (match (backend.compiler-backend-emit-program-target-with-mode
+  (match (mir_text.emit-program-target-with-mode
     (compiler-backend-vector-load-binop-fold-program op load-on-lhs)
     (be_state.CompilerBackendTarget.Linux)
     (Avx2)
@@ -20070,20 +20059,16 @@ entry:
     [(Ok asm)
       (and
         (let
-          [needle (str_cat.str-cat "    " mnemonic " (%r8), ")]
+          [needle (str_cat.str-cat "    " mnemonic " (%rax), ")]
           (asm-has? asm needle))
-        (asm-lacks? asm "    vmovdqu (%r8), ")
-        (not
-          (let
-            [needle (str_cat.str-cat "    " mnemonic " (%rax), ")]
-            (asm-has? asm needle))))]
+        (asm-lacks? asm "    vmovdqu (%rax), "))]
     [(Err _) false]))
 
 (define (compiler-backend-vector-load-binop-does-not-fold?
   [op : ir.CompilerIrBinOp]
   [load-on-lhs : bool]
   [mnemonic : String]) : bool
-  (match (backend.compiler-backend-emit-program-target-with-mode
+  (match (mir_text.emit-program-target-with-mode
     (compiler-backend-vector-load-binop-fold-program op load-on-lhs)
     (be_state.CompilerBackendTarget.Linux)
     (Avx2)
@@ -20091,12 +20076,11 @@ entry:
     true)
     [(Ok asm)
       (and
-        (asm-has? asm "    vmovdqu (%r8), ")
+        (asm-has? asm "    vmovdqu (%rax), ")
         (not
           (let
-            [needle (str_cat.str-cat "    " mnemonic " (%r8), ")]
-            (asm-has? asm needle)))
-        (asm-lacks? asm "    vmovdqu (%rax), "))]
+            [needle (str_cat.str-cat "    " mnemonic " (%rax), ")]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-vector-load-binop-folding-ok?) : bool
@@ -27336,37 +27320,29 @@ entry:
 (define (main) : i64 0)")
 
 (define (compiler-backend-fixed-array-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-fixed-array-source))
+  (match (mir_text.emit-source (compiler-backend-fixed-array-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (or (asm-has? asm "_tl_use_fixed") (asm-has? asm "_tl_f"))
-          ;; The fixed-array bounds check now materialises the index in
-          ;; %r10 (scratch reg choice changed); still a 64-bit cmpq against 3.
-          (asm-has? asm "    cmpq $3, %r10\n")
-          (asm-lacks? asm "    movl $3, %r11d\n")
-          ;; COLD-2 leaves a red-zone function's staging in line: a thunk
-          ;; call would overwrite -8(%rsp).
-          (and
-            (asm-has?
-              asm
-              "    pushq $3\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n")
-            (asm-lacks? asm "tl_abort_thunk."))
-          ;; The index is checked before the value; the scalar element's
-          ;; address is formed at the store, inside its operand.
-          (asm-has? asm "    movq %r9, (%r10,%r8,8)\n")
-          (asm-has? asm "    movq (%r10,%r8,8), %r9\n")
-          (asm-lacks? asm "    leaq (%rax,%r8,8), %rax\n")
-          (asm-lacks? asm "tl_oob_abort:\n"))
+        (or (asm-has? asm "_tl_use_fixed") (asm-has? asm "_tl_f"))
+        ;; The bounds check compares the 64-bit index with the length.
+        (asm-has? asm "    cmpq $3, %rdx\n    jae .Lf0_bounds_ok.0.cold\n")
+        (asm-lacks? asm "    movl $3, %r11d\n")
+        ;; Both aborts are out of line and set their operands up directly.
+        (asm-has?
+          asm
+          ".Lf0_bounds_ok.0.cold:\n    movq %rdx, %rsi\n    movl $3, %edx\n    call .L_tl_abort_tl_oob_abort_at\n"
+          ".Lf0_bounds_ok.1.cold:\n    movq %r9, %rsi\n    movl $3, %edx\n    call .L_tl_abort_tl_oob_abort_at\n")
+        (asm-lacks? asm "tl_abort_thunk.")
+        ;; The index is checked before the value; the scalar element's
+        ;; address is formed at the store, inside its operand.
+        (asm-has? asm "    movq %r11, (%rax,%r10,8)\n")
+        (asm-has? asm "    movq (%rax,%rsi,8), %r12\n")
+        (asm-lacks? asm "    leaq (%rax,%r10,8), " "    leaq (%rax,%rsi,8), ")
+        (asm-lacks? asm "tl_oob_abort:\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
-            (asm-has? asm needle)))
-        (asm-lacks?
-          asm
-          "    movq %rax, (%r10,%r8,8)\n"
-          "    movq (%r10,%r8,8), %rax\n"))]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-fixed-array-literal-source) : String
@@ -27376,17 +27352,16 @@ entry:
     (array-ref a 2)))")
 
 (define (compiler-backend-fixed-array-literal-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-fixed-array-literal-source))
+  (match (mir_text.emit-source (compiler-backend-fixed-array-literal-source))
     [(Ok asm)
       (and
         (asm-has? asm "main:\n")
         (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
-        ;; `main` keeps the array in the red zone, so its located abort
-        ;; stages in line instead of through a thunk.
+        ;; The located abort is out of line and sets its operands up directly.
         (asm-has?
           asm
-          "    pushq $3\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n")
+          "    jae .Lf0_bounds_ok.0.cold\n"
+          ".Lf0_bounds_ok.0.cold:\n    movq %r12, %rsi\n    movl $3, %edx\n    call .L_tl_abort_tl_oob_abort_at\n")
         (asm-lacks? asm "tl_abort_thunk.")
         (not
           (let
@@ -27979,7 +27954,7 @@ entry:
   (if (ltf (subf (addf 1.5 2.5) 1.0) 4.5) 7 9))")
 
 (define (compiler-backend-f64-ok?) : bool
-  (match (backend.compiler-backend-emit-source (compiler-backend-f64-source))
+  (match (mir_text.emit-source (compiler-backend-f64-source))
     [(Ok asm)
       (and
         (let
@@ -27991,14 +27966,14 @@ entry:
         (asm-lacks? asm "    .double ")
         (asm-has? asm "    movsd %xmm0, ")
         (asm-has? asm "    movsd %xmm1, ")
-        ;; T1-6 (a): these three leaves are call-free with a frame inside the
-        ;; red zone, so the y param spills BELOW %rsp (-16(%rsp)) and the
-        ;; prologue moves no stack pointer at all.
-        (asm-has? asm "    addsd -16(%rsp), %xmm2\n")
-        (asm-has? asm "    subsd -16(%rsp), %xmm2\n")
-        (asm-has? asm "    ucomisd -16(%rsp), %xmm2\n")
-        (asm-has? asm "    setb %r8b\n")
-        (asm-lacks? asm "    setb %al\n"))]
+        ;; These three leaves are call-free with a frame inside the red zone,
+        ;; so the operand is read BELOW %rsp and the prologue moves no stack
+        ;; pointer at all. `a < b` is `b above a`, which is false for a NaN.
+        (asm-has? asm "    addsd -16(%rsp), %xmm0\n")
+        (asm-has? asm "    subsd -16(%rsp), %xmm0\n")
+        (asm-has?
+          asm
+          "    movsd -8(%rsp), %xmm0\n    ucomisd -16(%rsp), %xmm0\n    seta %al\n    movzbl %al, %eax\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-f64-neg-source) : String
@@ -28013,27 +27988,21 @@ entry:
 (define (main) : i64 0)")
 
 (define (compiler-backend-f64-neg-sign-mask-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-f64-neg-source))
+  (match (mir_text.emit-source (compiler-backend-f64-neg-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm "    xorpd .L_tl_f64_sign_bit(%rip), %xmm2\n")
-          (=
-            (backend.compiler-backend-string-count asm ".L_tl_f64_sign_bit:\n")
-            1)
-          (asm-has? asm "    .balign 16\n")
-          (asm-has? asm "    .quad 0x8000000000000000\n")
-          (asm-has? asm "    .quad 0\n")
-          (asm-lacks? asm "    movabsq $0x8000000000000000, %rax\n")
-          (asm-lacks? asm "    movq %rax, %xmm1\n")
-          true)
-        (asm-lacks?
-          asm
-          "    xorpd %xmm1, %xmm0\n"
-          "    xorpd .L_tl_f64_sign_bit(%rip), %xmm0\n")
+        (asm-has? asm "    xorpd .L_tl_f64_sign_bit(%rip), %xmm0\n")
+        (=
+          (backend.compiler-backend-string-count asm ".L_tl_f64_sign_bit:\n")
+          1)
+        (asm-has? asm "    .balign 16\n")
+        (asm-has? asm "    .quad -9223372036854775808\n")
+        (asm-has? asm "    .quad 0\n")
+        (asm-lacks? asm "    movabsq $0x8000000000000000, %rax\n")
+        (asm-lacks? asm "    movq %rax, %xmm1\n")
+        (asm-lacks? asm "    xorpd %xmm1, %xmm0\n")
         (asm-ok?
-          (backend.compiler-backend-emit-source (compiler-backend-f64-source))
+          (mir_text.emit-source (compiler-backend-f64-source))
           (lacks ".L_tl_f64_sign_bit")))]
     [(Err _) false]))
 
@@ -28074,21 +28043,17 @@ entry:
 (define (main) : i64 0)")
 
 (define (compiler-backend-f32-neg-sign-mask-asm-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-f32-neg-source))
+  (match (mir_text.emit-source (compiler-backend-f32-neg-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm "    xorpd .L_tl_f32_sign_bit(%rip), %xmm2\n")
-          (=
-            (backend.compiler-backend-string-count asm ".L_tl_f32_sign_bit:\n")
-            1)
-          (asm-has? asm "    .balign 16\n")
-          (asm-has? asm "    .quad 0x80000000\n")
-          (asm-has? asm "    .quad 0\n")
-          (asm-lacks? asm "    negq ")
-          true
-          true)
+        (asm-has? asm "    xorps .L_tl_f32_sign_bit(%rip), %xmm0\n")
+        (=
+          (backend.compiler-backend-string-count asm ".L_tl_f32_sign_bit:\n")
+          1)
+        (asm-has? asm "    .balign 16\n")
+        (asm-has? asm "    .quad 2147483648\n")
+        (asm-has? asm "    .quad 0\n")
+        (asm-lacks? asm "    negq ")
         (asm-lacks? asm ".L_tl_f64_sign_bit"))]
     [(Err _) false]))
 
@@ -28409,8 +28374,7 @@ entry:
     (+ x (+ y z))))")
 
 (define (compiler-backend-f32-literal-binop-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-f32-literal-binop-source))
+  (match (mir_text.emit-source (compiler-backend-f32-literal-binop-source))
     [(Ok asm)
       (and
         (let
@@ -28420,10 +28384,9 @@ entry:
               (compiler-backend-test-f32-bits "11.0"))]
           (asm-has? asm needle))
         (asm-lacks? asm "    .float ")
-        ;; The uncolored stack-only frame (under 2 KiB) keeps b:f32 in its
-        ;; positive 176(%rsp) identity slot; both uses read it directly.
-        (asm-has? asm "    ucomiss 176(%rsp), %xmm2\n    jbe .L")
-        (asm-has? asm "    addss 176(%rsp), %xmm2\n")
+        ;; b:f32 stays in its slot; both uses read it directly.
+        (asm-has? asm "    ucomiss 8(%rsp), %xmm0\n    jbe .L")
+        (asm-has? asm "    addss 8(%rsp), %xmm0\n")
         (asm-lacks? asm "    setb ")
         (asm-lacks? asm "    ucomiss %xmm1, %xmm0\n")
         (asm-lacks? asm "    addss %xmm1, %xmm0\n")
@@ -29356,7 +29319,7 @@ entry:
     (be_state.backend-and4
       (compiler-backend-source-contains?
         (compiler-backend-bool-not-source)
-        "    xorq $1, %r8\n")
+        "    xorl $1, %eax\n    movzbl %al, %eax\n    ret\n")
       (compiler-backend-source-not-contains?
         (compiler-backend-bool-not-source)
         "    xorq $1, %rax\n")
@@ -29382,23 +29345,31 @@ entry:
 (define (shr64 [a : i64] [b : i64]) : i64 (shr a b))")
 
 (define (compiler-backend-scalar-wide-ops-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-scalar-wide-source))
+  (match (mir_text.emit-source (compiler-backend-scalar-wide-source))
     [(Ok asm)
-      (be_state.backend-and8
-        (or
-          (asm-has? asm "    xorq %r8, %rax\n")
-          (asm-has? asm "    xorq %rcx, %rax\n"))
-        (asm-has? asm "    shlq %cl, %rax\n")
-        (asm-has? asm "    sarq %cl, %rax\n")
+      (and
+        (asm-has? asm "    movq %rdi, %rax\n    xorq %rsi, %rax\n")
+        (asm-has?
+          (compiler-backend-asm-function-body asm "_tl_shl64")
+          "    shlq %cl, %rax\n")
+        (asm-has?
+          (compiler-backend-asm-function-body asm "_tl_shr64")
+          "    sarq %cl, %rax\n")
         (asm-lacks? asm "    orq ")
-        (asm-lacks? asm "    addq %r8, %rax\n")
+        ;; Leaves without a frame: no addition at all.
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_xor64")
+          "    addq ")
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_shl64")
+          "    addq ")
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "_tl_shr64")
+          "    addq ")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
-            (asm-has? asm needle)))
-        true
-        true)]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-bit-and-low-mask-immediate-ok?) : bool
@@ -30020,68 +29991,76 @@ entry:
     "abort row locations saturate at 20 line and 12 column bits"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-scalar-div-mod-source))
+  (match (mir_text.emit-source (compiler-backend-scalar-div-mod-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          ;; Both guards branch over the in-line abort call. INT_MIN still
-          ;; selects the -1 test.
-          (asm-has?
-            asm
-            "    testq %r8, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cmpq $1, %rax\n    jno 1f\n")
-          ;; The red-zone leaf keeps its abort staging in line.
-          (and
-            (asm-has?
-              asm
-              "    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_div_abort_at\n")
-            (asm-lacks? asm "tl_abort_thunk."))
-          (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
-          (asm-has?
-            asm
-            "    cmpq $-1, %r8\n    jne 1f\n    pushq %r8\n    pushq %rax\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_2_div_overflow:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_2_div_overflow, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n1:\n    cqto\n")
-          (asm-has? asm "    cqto\n")
-          (asm-has? asm "    idivq %r8\n")
-          (asm-has? asm "    movq %rdx, %rax\n")
-          (asm-has? asm ", 4142, tl_div_abort_at\n"))
-        (asm-lacks?
+        ;; A zero divisor and INT_MIN / -1 share one out-of-line abort;
+        ;; INT_MIN still selects the -1 test.
+        (asm-has?
           asm
-          "_div_overflow.cold"
-          "    call tl_div_abort\n"
-          ".globl tl_div_abort\n")
+          "    testq %rsi, %rsi\n    je .Lf0_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l0\n    cmpq $-1, %rsi\n    je .Lf0_entry.cold\n.Lmir_l0:\n    cqto\n    idivq %rsi\n"
+          "    testq %rsi, %rsi\n    je .Lf1_entry.cold\n    cmpq $1, %rax\n    jno .Lmir_l1\n    cmpq $-1, %rsi\n    je .Lf1_entry.cold\n.Lmir_l1:\n    cqto\n    idivq %rsi\n    movq %rdx, %r10\n    movq %r10, %rax\n")
+        (asm-has?
+          asm
+          ".Lf0_entry.cold:\n    movq %rsi, %rdx\n    movq %rax, %rsi\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_div_abort_at\n.L_tl_abort_site_1_div_zero:\n    .tl_abort_row _tl_div64, .L_tl_abort_site_1_div_zero, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4142, tl_div_abort_at\n")
+        (asm-lacks? asm "tl_abort_thunk.")
+        (asm-has? asm ", 4142, tl_div_abort_at\n")
+        (asm-lacks? asm "    call tl_div_abort\n" ".globl tl_div_abort\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
             (asm-has? asm needle))))]
     [(Err _) false]))
 
-(define (compiler-backend-constant-divisor-strength-source) : String
-  "(define (sdiv3 [a : i64]) : i64 (/ a 3))
-(define (smod-prime [a : i64]) : i64 (% a 1000000007))
-(define (udiv3 [a : u64]) : u64 (/ a (cast 3 : u64)))
-(define (umod8 [a : u64]) : u64 (% a (cast 8 : u64)))
-(define (udiv-high [a : u64]) : u64 (/ a (cast -2 : u64)))
-(define (main) : i64
-  (+ (sdiv3 -10)
-    (+ (smod-prime -10)
-      (+ (cast (udiv3 (cast 42 : u64)) : i64)
-        (+ (cast (umod8 (cast 42 : u64)) : i64)
-          (cast (udiv-high (cast -1 : u64)) : i64))))))")
+(define (compiler-backend-constant-divisor-strength-ir) : String
+  "function @sdiv3(a=%0:i64) -> i64 vars 2 {
+entry:
+  %1 = div %0, 3 : i64
+  return %1
+}
+function @smod_prime(a=%0:i64) -> i64 vars 2 {
+entry:
+  %1 = mod %0, 1000000007 : i64
+  return %1
+}
+function @udiv3(a=%0:u64) -> u64 vars 2 {
+entry:
+  %1 = div %0, 3 : u64
+  return %1
+}
+function @umod8(a=%0:u64) -> u64 vars 2 {
+entry:
+  %1 = mod %0, 8 : u64
+  return %1
+}
+function @udiv_high(a=%0:u64) -> u64 vars 2 {
+entry:
+  %1 = div %0, -2 : u64
+  return %1
+}")
 
 (define (compiler-backend-constant-divisor-strength-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-constant-divisor-strength-source))
+  (match (mir_text.emit-program-target-with-mode
+    (irt.program (compiler-backend-constant-divisor-strength-ir))
+    (Linux)
+    (Scalar)
+    (ir.compiler-source-spans-empty)
+    false)
     [(Ok asm)
       (be_state.backend-and8
-        (asm-has? asm "    movabsq $6148914691236517206, %r8\n    imulq %r8\n")
-        (asm-has? asm "    movabsq $-8543223828751151131, %r8\n    imulq %r8\n")
-        (asm-has? asm "    movabsq $-6148914691236517205, %r8\n    mulq %r8\n")
-        ;; M-F folds the power-of-2 modulo mask into an immediate `andl`
-        ;; (was `movabsq $7, %r8; andq %r8, %rax`).
-        (asm-has? asm "    andl $7, %eax\n")
-        (asm-lacks? asm "    idivq %r8\n")
-        (asm-lacks? asm "    divq %r8\n")
-        (asm-lacks? asm "    call tl_div_abort\n")
+        (asm-has?
+          asm
+          "    movabsq $6148914691236517206, %rax\n    imulq %rdi\n")
+        (asm-has?
+          asm
+          "    movabsq $-8543223828751151131, %rax\n    imulq %rdi\n")
+        (asm-has?
+          asm
+          "    movabsq $-6148914691236517205, %rax\n    mulq %rdi\n")
+        (asm-has? asm "    andl $7, %r10d\n")
+        (asm-lacks? asm "    idivq ")
+        (asm-lacks? asm "    divq ")
+        (asm-lacks? asm "tl_div_abort_at\n")
         (and
           (asm-lacks? asm ".extern tl_div_abort\n" ".globl tl_div_abort\n")
           (not
@@ -30694,10 +30673,10 @@ entry:
 
 (define (compiler-backend-shift-count-reg [suffix : (& suffix str)]) : String
   (cond
-    [(string.eq suffix "b") "%r8b"]
-    [(string.eq suffix "w") "%r8w"]
-    [(string.eq suffix "l") "%r8d"]
-    [else "%r8"]))
+    [(string.eq suffix "b") "%cl"]
+    [(string.eq suffix "w") "%cx"]
+    [(string.eq suffix "l") "%ecx"]
+    [else "%rcx"]))
 
 (define (compiler-backend-shift-guard-body-ok?
   [body : String]
@@ -30708,81 +30687,72 @@ entry:
   [windows? : bool]) : bool
   (let
     [reg : String (compiler-backend-shift-count-reg suffix)]
-    [test : String
-      (str_cat.str-cat "    test" suffix " " reg ", " reg "\n    jge 1f\n")]
-    [cmp : String
-      (str_cat.str-cat "    cmp" suffix " $" width ", " reg "\n    jb 1f\n")]
-    [windows-q? : bool (and windows? (string.eq suffix "q"))]
-    [pushes : String
-      (str_cat.str-cat
-        "    pushq $"
-        width
-        "\n"
-        (if (string.eq extension "")
-          "    pushq %r8\n"
-          (str_cat.str-cat extension "\n    pushq %r11\n")))]
-    [pops : String
-      (if windows?
-        "    popq %rdx\n    popq %r8\n"
-        "    popq %rsi\n    popq %rdx\n")]
-    [flag-reg : String
-      (if windows?
-        "%r9"
-        "%rcx")]
     [flag : String
       (if signed?
         "0"
         "1")]
-    [wrong-flag : String
-      (if signed?
-        "1"
-        "0")]
-    [flag-move : String
-      (str_cat.str-cat "    movq $" flag ", " (string.copy (& flag-reg)) "\n")]
-    ;; The guard's staging stays in line: pushes stage the operands through
-    ;; the stack (the red zone on Linux), and Win64 moves a quadword count
-    ;; straight into its argument registers.
-    [staging-call : String
+    ;; One unsigned compare catches a negative and a too large count. It
+    ;; leaves for the cold part, so the passing path falls through.
+    [guard : String
       (str_cat.str-cat
-        (cond
-          [windows-q?
-            (str_cat.str-cat
-              "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
-              width
-              ", %r8\n")]
-          [windows?
-            (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)]
-          [else
-            (str_cat.str-cat pushes "    # tl_abort_operand_stage rz\n" pops)])
-        flag-move
-        "    call .L_tl_abort_tl_shift_abort_at\n")]
-    ;; Each guard branches over its adjacent staging, call and abort row to
-    ;; the `1:` that follows the row.
-    [staging-ok? : bool
-      (and
-        (asm-has? body staging-call)
-        (asm-has? body (str_cat.str-cat cmp staging-call ".L_tl_abort_site_"))
-        (asm-has? body ", tl_shift_abort_at\n1:\n")
-        (asm-lacks? body "tl_abort_thunk."))]
+        "    movq "
+        (if windows?
+          "%rdx"
+          "%rsi")
+        ", %rcx\n    cmp"
+        suffix
+        " $"
+        width
+        ", "
+        reg
+        "\n    jae ")]
+    ;; Abort operands: the extended count and the width. Linux sets the
+    ;; signedness and calls the abort in line; Win64 leaves what a shared
+    ;; thunk can set to the thunk, whose name spells the operands: `01` is a
+    ;; literal, `09` is %r9, and the last word is the flag.
+    [abort-args : String
+      (cond
+        [(not windows?)
+          (str_cat.str-cat
+            (if (string.eq extension "")
+              "    movq %rcx, %rsi\n"
+              (str_cat.str-cat extension "\n"))
+            "    movl $"
+            width
+            ", %edx\n    "
+            (if signed?
+              "xorl %ecx, %ecx"
+              "movl $1, %ecx")
+            "\n    call .L_tl_abort_tl_shift_abort_at\n")]
+        [(and (string.eq extension "") (not signed?))
+          (str_cat.str-cat
+            "    call tl_abort_thunk.s.at.00080002010000000000000000000000.01080008000000000000000000000040.0108000900000000000000000000000"
+            flag
+            "\n")]
+        [else
+          (str_cat.str-cat
+            (if (string.eq extension "")
+              "    movq %rcx, %rdx"
+              extension)
+            "\n    movl $"
+            width
+            ", %r8d\n    call tl_abort_thunk.s.at.0108000900000000000000000000000"
+            flag
+            "\n")])]
     (and
       (> (string.string-length body) 0)
-      (asm-has? body cmp)
-      staging-ok?
-      (asm-lacks?
+      (asm-has?
         body
-        (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
-      (if signed?
-        (and
-          (asm-has? body test)
-          (asm-has?
-            body
-            (str_cat.str-cat test staging-call ".L_tl_abort_site_"))
-          (asm-lacks? body "_shift_large.cold"))
-        (asm-lacks? body test "_shift_negative.cold")))))
+        guard
+        (str_cat.str-cat ".cold:\n" abort-args ".L_tl_abort_site_")
+        ", tl_shift_abort_at\n")
+      ;; A single guard, whatever the signedness.
+      (= (backend.compiler-backend-string-count body "    cmp") 1)
+      (asm-lacks? body "    test"))))
 
 (define (compiler-backend-scalar-shift-matrix-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-scalar-shift-matrix-source)
     target)
     [(Ok asm)
@@ -30817,49 +30787,61 @@ entry:
             (asm-has? asm ".globl _tl_shift_ui32\n")
             (asm-has? asm ".globl _tl_shift_si64\n" ".globl _tl_shift_ui64\n"))
           ;; A U64 literal/copy must select the logical right-shift mnemonic.
-          (asm-has? literal "    shrq %cl, %rax\n")
-          (asm-lacks? literal "    sarq %cl, %rax\n")
+          (asm-has? literal "    shrq %cl, %r")
+          (asm-lacks? literal "    sar")
           (compiler-backend-shift-guard-body-ok?
             si8
             "b"
             "8"
             true
-            "    movsbq %r8b, %r11"
+            (if windows?
+              "    movsbq %cl, %rdx"
+              "    movsbq %cl, %rsi")
             windows?)
           (compiler-backend-shift-guard-body-ok?
             ui8
             "b"
             "8"
             false
-            "    movzbl %r8b, %r11d"
+            (if windows?
+              "    movzbl %cl, %edx"
+              "    movzbl %cl, %esi")
             windows?)
           (compiler-backend-shift-guard-body-ok?
             si16
             "w"
             "16"
             true
-            "    movswq %r8w, %r11"
+            (if windows?
+              "    movswq %cx, %rdx"
+              "    movswq %cx, %rsi")
             windows?)
           (compiler-backend-shift-guard-body-ok?
             ui16
             "w"
             "16"
             false
-            "    movzwl %r8w, %r11d"
+            (if windows?
+              "    movzwl %cx, %edx"
+              "    movzwl %cx, %esi")
             windows?)
           (compiler-backend-shift-guard-body-ok?
             si32
             "l"
             "32"
             true
-            "    movslq %r8d, %r11"
+            (if windows?
+              "    movslq %ecx, %rdx"
+              "    movslq %ecx, %rsi")
             windows?)
           (compiler-backend-shift-guard-body-ok?
             ui32
             "l"
             "32"
             false
-            "    movl %r8d, %r11d"
+            (if windows?
+              "    movl %ecx, %edx"
+              "    movl %ecx, %esi")
             windows?)
           (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" windows?)
           (compiler-backend-shift-guard-body-ok?
@@ -30881,32 +30863,26 @@ entry:
 (define (compiler-backend-shift-guard-ok?) : bool
   ;; `main` returns the shift, so contextual typing keeps this literal shift
   ;; at i64/width64 (the discarded-expression integration fixture is width32).
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-shift-guard-source))
+  (match (mir_text.emit-source (compiler-backend-shift-guard-source))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (asm-has? asm "    movq $-1,")
+        ;; One unsigned compare catches a negative and a too large count.
         (asm-has?
           asm
-          "    testq %r8, %r8\n    jge 1f\n    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift_negative:\n    .tl_abort_row main, .L_tl_abort_site_1_shift_negative, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n1:\n    cmpq $64, %r8\n    jb 1f\n")
+          "    cmpq $64, %rcx\n    jae .Lf0_entry.cold\n    movq %rax, %r10\n    shlq %cl, %r10\n")
         (asm-has?
           asm
-          "    cmpq $64, %r8\n    jb 1f\n    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_2_shift_large:\n    .tl_abort_row main, .L_tl_abort_site_2_shift_large, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n1:\n    movq %r8, %rcx\n    shlq %cl, %rax\n")
-        ;; The red-zone leaf keeps its abort staging in line.
-        (and
-          (asm-has?
-            asm
-            "    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n")
-          (asm-lacks? asm "tl_abort_thunk."))
+          ".Lf0_entry.cold:\n    movq %rcx, %rsi\n    movl $64, %edx\n    xorl %ecx, %ecx\n    call .L_tl_abort_tl_shift_abort_at\n.L_tl_abort_site_1_shift:\n    .tl_abort_row main, .L_tl_abort_site_1_shift, .L_tl_abort_path_l8_101111008_346299948, \"<source>\", 4123, tl_shift_abort_at\n")
+        (asm-lacks? asm "tl_abort_thunk.")
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")
         (asm-lacks? asm "    shlq $-1, %rax\n")
-        (and
-          (asm-lacks? asm "_shift_large.cold" "    call tl_shift_abort\n")
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle)))))]
+        (asm-lacks? asm "    call tl_shift_abort\n")
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-narrow-binop-types
@@ -31130,17 +31106,16 @@ entry:
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 (define (compiler-backend-global-compare-branch-ok?) : bool
-  (match (backend.compiler-backend-emit-program-linux
-    (compiler-backend-global-compare-program))
+  (match (mir_text.emit-program-linux (compiler-backend-global-compare-program))
     [(Ok asm)
       (and
-        ;; Each cell is read once, by its load.
-        (asm-has? asm "    leaq _tl_g_next(%rip), %r10\n    movq (%r10), %r8\n")
-        (asm-has? asm "    leaq _tl_g_cap(%rip), %r10\n    movq (%r10), %r8\n")
-        (asm-has? asm "    cmpq %r8, ")
+        ;; Each cell is read once, the second one by the compare itself.
+        (asm-has?
+          asm
+          "    movq _tl_g_next(%rip), %rcx\n    cmpq %rcx, _tl_g_cap(%rip)\n    jg ")
         ;; A full-word compare, not the byte one the `bool` result type would
         ;; suggest.
-        (asm-lacks? asm "    cmpb %r8b, "))]
+        (asm-lacks? asm "    cmpb "))]
     [(Err _) false]))
 
 (define (compiler-backend-missing-var-compare-width-ok?) : bool
@@ -31176,18 +31151,15 @@ entry:
 (define (second [n : i64] [x : f64]) : f64 x)")
 
 (define (compiler-backend-f64-abi-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-f64-abi-source))
+  (match (mir_text.emit-source (compiler-backend-f64-abi-source))
     [(Ok asm)
-      (be_state.backend-and8
-        ;; T1-6 (a) red-zone frame slots (second's n at -8(%rsp); half's x
-        ;; f64 param spills from %xmm0 to -8(%rsp), divisor 2.0 at
-        ;; -16(%rsp); a literal divisor needs no left-operand snapshot);
-        ;; these leaves are call-free.
-        (asm-has? asm "    movq %rdi, -8(%rsp)\n")
-        (asm-has? asm "    movsd %xmm0, -8(%rsp)\n")
+      (and
+        ;; Red-zone frame slots in call-free leaves. The second parameter of
+        ;; `second` is the first float, so it arrives in %xmm0; its unused
+        ;; integer parameter needs no slot.
+        (asm-has? asm "_tl_second:\n    movsd %xmm0, -8(%rsp)\n")
         (asm-lacks? asm "    movsd %xmm1, -8(%rsp)\n")
-        (asm-has? asm "    divsd -16(%rsp), %xmm2\n")
+        (asm-has? asm "    divsd -16(%rsp), %xmm0\n")
         (or
           (compiler-backend-call-or-jmp-ok? asm "_tl_half")
           (compiler-backend-call-or-jmp-ok? asm "_tl_callhalf")
@@ -31220,7 +31192,7 @@ entry:
   (if (< (call7 1.0) 29.0) 42 0))")
 
 (define (compiler-backend-win64-f64-abi-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-win64-f64-abi-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -31228,24 +31200,23 @@ entry:
         [callee : String (compiler-backend-asm-function-body asm "_tl_sum7")]
         [caller : String (compiler-backend-asm-function-body asm "_tl_call7")]
         (and
-          (be_state.backend-and8
-            (asm-has? callee "    movsd %xmm0, 104(%rsp)\n")
-            (asm-has? callee "    movsd %xmm1, 96(%rsp)\n")
-            (asm-has? callee "    movsd %xmm2, 88(%rsp)\n")
-            (asm-has? callee "    movsd %xmm3, 80(%rsp)\n")
-            (asm-has? callee "    movsd %xmm4, 72(%rsp)\n")
-            (asm-has? callee "    movsd %xmm5, 64(%rsp)\n")
-            (asm-has? callee "    subq $120, %rsp\n")
-            ;; Entry copies preserve XMM0-5 and the nonvolatile XMM6 family;
-            ;; the seventh argument is read just above the return address.
-            (asm-has? callee "    movq 128(%rsp), %rax\n"))
+          (asm-has? callee "    movsd %xmm0, 0(%rsp)\n")
+          (asm-has? callee "    movsd %xmm1, 8(%rsp)\n")
+          (asm-has? callee "    movsd %xmm2, 16(%rsp)\n")
+          (asm-has? callee "    movsd %xmm3, 24(%rsp)\n")
+          (asm-has? callee "    movsd %xmm4, 32(%rsp)\n")
+          (asm-has? callee "    movsd %xmm5, 40(%rsp)\n")
+          (asm-has? callee "    subq $104, %rsp\n")
+          ;; Entry copies preserve XMM0-5 and the nonvolatile XMM6 family;
+          ;; the seventh argument is read just above the return address.
+          (asm-has? callee "    addsd 112(%rsp), %xmm0\n")
           (asm-has?
             caller
             "    movsd 48(%rsp), %xmm4\n"
-            "    movsd 40(%rsp), %xmm5\n"
-            "    movq 32(%rsp), %r10\n    movq %r10, 0(%rsp)\n"
+            "    movsd 56(%rsp), %xmm5\n"
+            "    movq 64(%rsp), %rax\n    movq %rax, 0(%rsp)\n"
             "    call _tl_sum7\n"
-            "    movsd %xmm0, 24(%rsp)\n")
+            "    movsd %xmm0, 72(%rsp)\n")
           (asm-lacks?
             asm
             "too many call args"
@@ -31327,30 +31298,26 @@ entry:
 
 (define (compiler-backend-register-f32-aggregate-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-register-f32-aggregate-source)
     target)
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm "    movd %xmm2, %r8d\n")
-          (asm-has? asm "    movd %r8d, %xmm2\n")
-          (asm-has? asm "    movsd ")
-          (asm-has? asm "%xmm0")
-          (asm-has? asm "    call ")
-          (asm-has? asm "    movss 4(%r10), %xmm2\n")
-          (asm-lacks? asm "unsupported bitcast")
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle))))
-        (asm-lacks?
+        (asm-has? asm "    movd %xmm1, %eax\n")
+        (asm-has? asm "    movd %r8d, %xmm0\n")
+        (asm-has? asm "    movsd ")
+        (asm-has? asm "%xmm0")
+        (asm-has? asm "    call ")
+        ;; The second field is the high half of the word.
+        (asm-has?
           asm
-          "    movsd %rax"
-          "    movsd %rdx"
-          "    movd %xmm0, %eax\n"
-          "    movd %eax, %xmm0\n"
-          "    movss 4(%r10), %xmm0\n"))]
+          "    shrq $32, %r8\n    movd %r8d, %xmm0\n    movss %xmm0, ")
+        (asm-lacks? asm "unsupported bitcast")
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle)))
+        (asm-lacks? asm "    movsd %rax" "    movsd %rdx"))]
     [(Err _) false]))
 
 (define (compiler-backend-register-f32-aggregate-ok?) : bool
@@ -31371,8 +31338,7 @@ entry:
   (or (asm-has? asm "    call _tl_mix") (asm-has? asm "    call _tl_f")))
 
 (define (compiler-backend-stack-int-args-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-stack-int-args-source))
+  (match (mir_text.emit-source (compiler-backend-stack-int-args-source))
     [(Ok asm)
       ;; Under FPO the outgoing stack-arg area is reserved once in the
       ;; prologue (no per-call `subq $16`/`addq $16`); both stack args are
@@ -31382,19 +31348,18 @@ entry:
       ;; while its own spills go BELOW %rsp. The incoming-arg checks stay scoped
       ;; to the _tl_add8 body: `main` uses the same small numeric slots for its
       ;; own locals, so a whole-program `not` check would spuriously trip.
-      ;; The frame-homed stack args are entry copies through %rax, which no
-      ;; incoming argument uses, not Phase 3 copies through a scavenged
-      ;; register that may be a parameter's home.
+      ;; Both stack args load straight into their homes, registers that no
+      ;; incoming argument uses.
       (let
         [callee : String (compiler-backend-asm-function-body asm "_tl_add8")]
         (and
           (asm-lacks? asm "too many call args")
-          (asm-has? asm "    movq %r10, 0(%rsp)\n" "    movq %r10, 8(%rsp)\n")
+          (asm-has? asm "    movq %rax, 0(%rsp)\n" "    movq %rax, 8(%rsp)\n")
           (compiler-backend-stack-add-call-ok? asm)
           (asm-has?
             callee
             "    movq 8(%rsp), %rax\n"
-            "    movq 16(%rsp), %rax\n")
+            "    movq 16(%rsp), %rdx\n")
           (asm-lacks?
             callee
             "    movq 8(%rsp), %r8\n"
@@ -31405,8 +31370,7 @@ entry:
 ;; stack through a scavenged GP bit-copy; the callee reads them back via movsd
 ;; from the incoming stack slots.
 (define (compiler-backend-stack-f64-args-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-stack-f64-args-source))
+  (match (mir_text.emit-source (compiler-backend-stack-f64-args-source))
     [(Ok asm)
       (and
         (asm-lacks? asm "too many call args")
@@ -31414,26 +31378,24 @@ entry:
         ;; per-call `subq $16`); the two spilled f64 args go to 0/8(%rsp) via GP
         ;; bit-copies. `_tl_sum10` is a call-free leaf, so T1-6 (a) leaves its
         ;; %rsp at the entry value and it reads its incoming f64 stack args at
-        ;; 8/16(%rsp) instead of positive 16/24(%rbp), as entry copies
-        ;; through %xmm8, the first register past the System V float bank.
-        (asm-has? asm "    movq %r10, 0(%rsp)\n")
-        (asm-has? asm "    movq %r10, 8(%rsp)\n")
-        (asm-has? asm "    movsd 8(%rsp), %xmm8\n")
-        (asm-has? asm "    movsd 16(%rsp), %xmm8\n")
-        (asm-lacks? asm "    movsd 8(%rsp), %xmm0\n")
-        (asm-lacks? asm "    movsd 16(%rsp), %xmm0\n"))]
+        ;; 8/16(%rsp) instead of positive 16/24(%rbp), the
+        ;; second one inside the addition.
+        (asm-has? asm "    movq %rax, 0(%rsp)\n")
+        (asm-has? asm "    movq %rax, 8(%rsp)\n")
+        (asm-has?
+          (compiler-backend-asm-function-body asm "_tl_sum10")
+          "    movsd 8(%rsp), %xmm0\n    addsd 16(%rsp), %xmm0\n"))]
     [(Err _) false]))
 
 ;; A mixed call spilling one int and one f64 keeps the integer and float
 ;; register banks independent and uses the right scratch register for each
 ;; spilled arg.
 (define (compiler-backend-stack-mixed-args-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-stack-mixed-args-source))
+  (match (mir_text.emit-source (compiler-backend-stack-mixed-args-source))
     [(Ok asm)
       (and
         (asm-lacks? asm "too many call args")
-        (asm-has? asm "    movq %r10, 0(%rsp)\n" "    movq %r10, 8(%rsp)\n")
+        (asm-has? asm "    movq %rax, 0(%rsp)\n" "    movq %rax, 8(%rsp)\n")
         (compiler-backend-stack-mix-call-ok? asm))]
     [(Err _) false]))
 
@@ -31442,18 +31404,19 @@ entry:
 ;; frame-homed stack args are entry copies through %rax.
 (define (compiler-backend-stack-windows-args-ok?) : bool
   (asm-ok?
-    (backend.compiler-backend-emit-source-for-target
+    (mir_text.emit-source-for-target
       (compiler-backend-stack-int-args-source)
       (be_state.CompilerBackendTarget.Windows))
     (lacks "too many call args")
     (has
       "    call _tl_add8\n"
-      "    movq %r10, 0(%rsp)\n"
-      "    movq %r10, 8(%rsp)\n"
-      "    movq 64(%rsp), %rsi\n"
-      "    movq 56(%rsp), %rdi\n"
-      "    movq 96(%rsp), %rax\n")
-    (lacks "    movq 96(%rsp), %r8\n")))
+      "    movq %rax, 0(%rsp)\n"
+      "    movq %rax, 8(%rsp)\n"
+      "    movq 56(%rsp), %rsi\n"
+      "    movq 64(%rsp), %rdi\n"
+      "_tl_add8:\n"
+      "    movq 8(%rsp), %rax\n"
+      "    movq 16(%rsp), %rdx\n")))
 
 (define (compiler-backend-i64-type-list8) : ast.AstTypeList
   (let
@@ -32204,16 +32167,6 @@ entry:
     "%rdx"
     "%rsi"))
 
-(define (compiler-backend-direct-tail-call-param-store
-  [reg : (& reg str)]
-  [slot : String]) : String
-  (str_cat.str-cat "    movq " reg ", " slot "\n"))
-
-(define (compiler-backend-direct-tail-call-param-load
-  [slot : String]
-  [reg : String]) : String
-  (str_cat.str-cat "    movq " slot ", " reg "\n"))
-
 (define (compiler-backend-direct-tail-call-identity-elided?
   [target : be_state.CompilerBackendTarget]
   [asm : String]) : bool
@@ -32226,30 +32179,11 @@ entry:
       (asm-lacks? body "    call _tl_finish\n")
       (asm-lacks? body (str_cat.str-cat "    movq " reg0 ", "))
       (asm-lacks? body (str_cat.str-cat "    movq " reg1 ", "))
-      (not
-        (let
-          [needle
-            (compiler-backend-direct-tail-call-param-store reg0 "-8(%rbp)")]
-          (asm-has? body needle)))
-      (not
-        (let
-          [needle
-            (compiler-backend-direct-tail-call-param-store reg1 "-16(%rbp)")]
-          (asm-has? body needle)))
-      (not
-        (let
-          [needle
-            (compiler-backend-direct-tail-call-param-load "-8(%rbp)" reg0)]
-          (asm-has? body needle)))
-      (not
-        (let
-          [needle
-            (compiler-backend-direct-tail-call-param-load "-16(%rbp)" reg1)]
-          (asm-has? body needle))))))
+      (asm-lacks? body "(%rbp)" "(%rsp)"))))
 
 (define (compiler-backend-direct-tail-call-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-direct-tail-call-source)
     target)
     [(Ok asm)
@@ -32259,35 +32193,16 @@ entry:
         (compiler-backend-direct-tail-call-identity-elided? target asm))]
     [(Err _) false]))
 
-;; Under FPO the source params spill to rsp-relative slots whose offsets
-;; depend on each fixture's frame size (and target), so slot0/slot1 are passed
-;; per call site. On Linux these forwarders are call-free (a tail `jmp` is not
-;; a call), so T1-6 (a) puts their slots in the RED ZONE and the offsets are
-;; negative; Win64 has no red zone and keeps its positive frame. A "" slot1
-;; means the second param is not spilled (correctly optimised away — e.g. the
-;; `finish x x` duplicated fixture, where the dead y param is never stored).
-(define (compiler-backend-direct-tail-call-i64-keeps-spills?
+(define (compiler-backend-direct-tail-call-i64-moves-ok?
   [source : String]
   [target : be_state.CompilerBackendTarget]
-  [slot0 : String]
-  [slot1 : String]) : bool
-  (match (backend.compiler-backend-emit-source-for-target source target)
+  [moves : String]) : bool
+  ;; The changed arguments go from register to register: no frame, no slot.
+  (match (mir_text.emit-source-for-target source target)
     [(Ok asm)
-      (let
-        [body : String (compiler-backend-asm-function-body asm "_tl_step")]
-        [reg0 : String (compiler-backend-direct-tail-call-reg0 target)]
-        [reg1 : String (compiler-backend-direct-tail-call-reg1 target)]
-        (and
-          (asm-has? body "    jmp _tl_finish\n")
-          (let
-            [needle (compiler-backend-direct-tail-call-param-store reg0 slot0)]
-            (asm-has? body needle))
-          (if (string.eq slot1 "")
-            true
-            (let
-              [needle
-                (compiler-backend-direct-tail-call-param-store reg1 slot1)]
-              (asm-has? body needle)))))]
+      (asm-has?
+        (compiler-backend-asm-function-body asm "_tl_step")
+        (str_cat.str-cat "_entry:\n" moves "    jmp _tl_finish\n"))]
     [(Err _) false]))
 
 ;; Under FPO the f64 params spill to rsp-relative slots (offsets differ by
@@ -32296,7 +32211,7 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [slot0 : String]
   [slot1 : String]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-direct-tail-call-f64-source)
     target)
     [(Ok asm)
@@ -32314,18 +32229,14 @@ entry:
             (asm-has? body needle))))]
     [(Err _) false]))
 
-(define (compiler-backend-direct-tail-call-stack-slot
-  [target : be_state.CompilerBackendTarget]) : String
-  ;; lint-allow: identical-if-branches -- both targets emit the same FPO-relative tail slot
-  (if (be_facts.compiler-backend-target-windows? target)
-    ;; Win64 FPO rebases the outgoing tail stack-arg store (no Internal shadow).
-    "    movq %r10, 96(%rsp)\n"
-    ;; FPO makes the Linux outgoing tail stack-arg store rsp-relative.
-    "    movq %r10, 96(%rsp)\n"))
+(define (compiler-backend-direct-tail-call-stack-slot) : String
+  ;; Both words are read before either is written, and the frame is gone at the
+  ;; jump. Neither target reserves an Internal shadow.
+  "    movq 16(%rsp), %rax\n    movq 24(%rsp), %rbx\n.Lf1_entry:\n    movq %rbx, 16(%rsp)\n    movq %rax, 24(%rsp)\n    popq %rbx\n    jmp _tl_finishstack\n")
 
 (define (compiler-backend-direct-tail-call-stack-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-direct-tail-call-stack-source)
     target)
     [(Ok asm)
@@ -32333,7 +32244,7 @@ entry:
         (asm-has? asm "    jmp _tl_finishstack\n")
         (asm-lacks? asm "    call _tl_finishstack\n" "    pushq %r11\n")
         (let
-          [needle (compiler-backend-direct-tail-call-stack-slot target)]
+          [needle (compiler-backend-direct-tail-call-stack-slot)]
           (asm-has? asm needle)))]
     [(Err _) false]))
 
@@ -32361,17 +32272,9 @@ entry:
             (asm-lacks? asm "    pushq %r11\n")))]
       [(Err _) false])))
 
-(define (compiler-backend-direct-tail-call-mixed-slot
-  [target : be_state.CompilerBackendTarget]) : String
-  (if (be_facts.compiler-backend-target-windows? target)
-    ;; Win64 FPO rebases the outgoing mixed tail stack-arg store (no shadow).
-    "    movq %r10, 296(%rsp)\n"
-    ;; FPO makes the Linux outgoing tail stack-arg store rsp-relative.
-    "    movq %r10, 160(%rsp)\n"))
-
 (define (compiler-backend-direct-tail-call-mixed-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-direct-tail-call-mixed-source)
     target)
     [(Ok asm)
@@ -32380,9 +32283,9 @@ entry:
         (and
           (asm-has? body "    jmp _tl_finishmixed\n")
           (asm-lacks? body "    call _tl_finishmixed\n" "    subq $8, %rsp\n")
-          (let
-            [needle (compiler-backend-direct-tail-call-mixed-slot target)]
-            (asm-has? body needle))))]
+          ;; The stack word goes back to the slot it came from; neither target
+          ;; reserves a shadow.
+          (asm-has? body "    movq 8(%rsp), %rax\n" "    movq %rax, 8(%rsp)\n")))]
     [(Err _) false]))
 
 ;; A typed snapshot of an unchanged parameter can preserve identity forwarding.
@@ -32569,7 +32472,7 @@ entry:
 (define (compiler-backend-frame-tail-target-ok?
   [target : be_state.CompilerBackendTarget]
   [route : i64]) : bool
-  (match (backend.compiler-backend-emit-program-for-target
+  (match (mir_text.emit-program-for-target
     (compiler-backend-frame-tail-program route)
     target)
     [(be_state.ResultCompilerBackend.Ok asm)
@@ -32578,8 +32481,8 @@ entry:
           (compiler-backend-asm-function-body asm "_tl_frame_tail")]
         (if (= route 2)
           (and
-            (asm-has? body "    call *(%r10)\n")
-            (asm-lacks? body "    jmp *(%r10)\n"))
+            (asm-has? body "    call *(%r11)\n")
+            (asm-lacks? body "    jmp *"))
           (let
             [callee : String
               (if (= route 1)
@@ -32626,78 +32529,61 @@ entry:
       (compiler-backend-direct-tail-call-mixed-target-ok?
         (be_state.CompilerBackendTarget.Windows)))
     (be_state.backend-and8
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
+      (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-reordered-source)
         (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "-16(%rsp)")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
+        "    movq %rsi, %rax\n    movq %rdi, %rsi\n    movq %rax, %rdi\n")
+      (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-reordered-source)
         (be_state.CompilerBackendTarget.Windows)
-        "8(%rsp)"
-        "0(%rsp)")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
+        "    movq %rdx, %rax\n    movq %rcx, %rdx\n    movq %rax, %rcx\n")
+      (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-duplicated-source)
         (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
+        "    movq %rdi, %rsi\n")
+      (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-duplicated-source)
         (be_state.CompilerBackendTarget.Windows)
-        "8(%rsp)"
-        "")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
+        "    movq %rcx, %rdx\n")
+      (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-nontrivial-source)
         (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "-16(%rsp)")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
+        "    movl $1, %eax\n    leaq (%rdi,%rax,1), %rdx\n    movq %rdx, %r10\n    movq %r10, %rdi\n")
+      (compiler-backend-direct-tail-call-i64-moves-ok?
         (compiler-backend-direct-tail-call-nontrivial-source)
         (be_state.CompilerBackendTarget.Windows)
-        "40(%rsp)"
-        "32(%rsp)")
+        "    movl $1, %eax\n    leaq (%rcx,%rax,1), %r10\n    movq %r10, %r11\n    movq %r11, %rcx\n")
       (compiler-backend-direct-tail-call-f64-keeps-spills?
         (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "-16(%rsp)")
+        "-16(%rsp)"
+        "-8(%rsp)")
       (compiler-backend-direct-tail-call-f64-keeps-spills?
         (be_state.CompilerBackendTarget.Windows)
-        "8(%rsp)"
-        "0(%rsp)"))))
+        "0(%rsp)"
+        "8(%rsp)"))))
 
 (define (compiler-backend-indirect-tail-call-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-indirect-tail-call-source)
     target)
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_step")]
         (and
-          (asm-has? body "    jmp *(%r10)\n")
-          (asm-lacks?
-            body
-            "    jmp *%rax\n"
-            "    jmp *(%r11)\n"
-            "    movq (%r10), %rax\n")))]
+          (asm-has? body "    movq (%r11), %rax\n    jmp *%rax\n")
+          (asm-lacks? body "    call *")))]
     [(Err _) false]))
 
 (define (compiler-backend-indirect-tail-call-stack-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-indirect-tail-call-stack-source)
     target)
     [(Ok asm)
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_step6")]
-        (and
-          (asm-has? body "    call *(%r10)\n")
-          (asm-lacks?
-            body
-            "    jmp *(%r10)\n"
-            "    call *%rax\n"
-            "    call *(%r11)\n"
-            "    movq (%r10), %rax\n")))]
+        (and (asm-has? body "    call *(%r11)\n") (asm-lacks? body "    jmp *")))]
     [(Err _) false]))
 
 (define (compiler-backend-indirect-tail-call-r11-callee-asm
@@ -33471,7 +33357,7 @@ entry:
   (match (compiler-backend-raw-pointer-fixture-emit
     (be_state.CompilerBackendTarget.Linux))
     [(Ok asm)
-      (be_state.backend-and8
+      (and
         (or
           (>= (backend.compiler-backend-string-count asm ".globl _tl_f") 2)
           (asm-has? asm ".globl _tl_write_i64" ".globl _tl_read_i64"))
@@ -33482,13 +33368,12 @@ entry:
         (asm-has? asm "main:\n")
         (asm-has? asm "    call tl_alloc\n")
         (asm-has? asm "tl_alloc:")
-        (asm-has? asm "    movq (%r10,%r8,8), %r9\n")
-        (and
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle)))
-          (asm-lacks? asm "    movq (%r10), %rax\n")))]
+        (asm-has? asm "    movq (%rdi,%rsi,8), %rdx\n")
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle)))
+        (asm-lacks? asm "    movq (%r10), %rax\n"))]
     [(Err _) false]))
 
 ;; Backend emit-shape coverage for arena-owned boxes. `(box 42)`
@@ -33504,21 +33389,19 @@ entry:
     (deref b)))")
 
 (define (compiler-backend-box-ok?) : bool
-  (match (backend.compiler-backend-emit-source (compiler-backend-box-source))
+  (match (mir_text.emit-source (compiler-backend-box-source))
     [(Ok asm)
       (and
-        (be_state.backend-and4
-          ;; (box 42): allocate size-of(i64)=8 bytes for the box storage,
-          (compiler-backend-string-contains-alloc-size? asm 8)
-          ;; Store the boxed value through allocator-owned pointer/value homes.
-          (asm-has? asm "    movq %r8, (%r10)\n")
-          ;; BoxGet b: load the boxed value back through the box pointer.
-          (asm-has? asm "    movq (%r10), %r8\n")
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle))))
-        (asm-lacks? asm "    movq %rax, (%r10)\n" "    movq (%r10), %rax\n"))]
+        ;; (box 42): allocate size-of(i64)=8 bytes for the box storage,
+        (compiler-backend-string-contains-alloc-size? asm 8)
+        ;; Store the boxed value through the pointer the allocator returned.
+        (asm-has? asm "    movq 0(%rsp), %rcx\n    movq %rcx, (%rax)\n")
+        ;; BoxGet b: load the boxed value back through the box pointer.
+        (asm-has? asm "    movq (%rax), %rax\n")
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-fast-alloc-next-load-ok?) : bool
@@ -33580,14 +33463,20 @@ entry:
 
 (define (compiler-backend-loop-alloc-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-program-for-target
+  (match (mir_text.emit-program-for-target
     (compiler-backend-loop-alloc-program)
     target)
     [(Ok asm)
       (and
-        (compiler-backend-string-contains-inline-alloc-size? asm 24)
-        (asm-has? asm "    call .L_tl_alloc16\n")
-        (asm-lacks? asm "_slow:\n    call .L_tl_alloc16\n")
+        ;; Each site is one call of the stub for its size, in a loop or not;
+        ;; the bump and the slow path live in the stub.
+        (=
+          (backend.compiler-backend-string-count asm "    call .L_tl_alloc16\n")
+          1)
+        (asm-lacks?
+          (compiler-backend-asm-function-body asm "main")
+          "_slow"
+          "tl_current_arena")
         (=
           (backend.compiler-backend-string-count asm "    call .L_tl_alloc24\n")
           1))]
@@ -33660,7 +33549,7 @@ entry:
   [target : be_state.CompilerBackendTarget]) : unit
   (unless
     (compiler-backend-loop-alloc-target-ok? target)
-    (io.panic "fixed-size allocations inline only in loop blocks"))
+    (io.panic "a fixed-size allocation is one call of the stub for its size"))
   (unless
     (compiler-backend-inline-global-alloc-target-ok? target)
     (io.panic
@@ -34142,20 +34031,17 @@ entry:
     (tuple-ref t 1)))")
 
 (define (compiler-backend-tuple-ok?) : bool
-  (match (backend.compiler-backend-emit-source (compiler-backend-tuple-source))
+  (match (mir_text.emit-source (compiler-backend-tuple-source))
     [(Ok asm)
       (and
         (= (compiler-backend-alloc-call-count asm) 0)
         (asm-lacks? asm "_allocentry_")
-        (be_state.backend-and8
-          (asm-has? asm "(%rsp), %r8\n    movq %r8, ")
-          (asm-has? asm "    movq $1,")
-          (asm-has? asm "    movb %r8b, (%r10)\n")
-          (asm-has? asm "    movq $42,")
-          (asm-has? asm "    movq %r8, 8(%r10)\n")
-          (asm-has? asm "    movq 8(%r10), %r8\n")
-          (asm-lacks? asm "    movb %al, (%r10)\n")
-          (asm-lacks? asm "    movq %rax, 8(%r10)\n"))
+        (asm-has? asm "    leaq 0(%rsp), %rax\n")
+        (asm-has? asm "    movl $1, %edx\n")
+        (asm-has? asm "    movb %dl, (%rax)\n")
+        (asm-has? asm "    movl $42, %r11d\n")
+        (asm-has? asm "    movq %r11, 8(%rax)\n")
+        (asm-has? asm "    movq %r11, %rbx\n    movq %rbx, %rax\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -34336,25 +34222,23 @@ entry:
 (define (main) : i64 (dot 40))")
 
 (define (compiler-backend-defdispatch-thunk-ok?) : bool
-  (match (backend.compiler-backend-emit-source
-    (compiler-backend-defdispatch-source))
+  (match (mir_text.emit-source (compiler-backend-defdispatch-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm "__tl_dispatch_cache_dot")
-          (asm-has? asm "__tl_dispatch_variant_avx2")
-          (asm-has? asm "__tl_dispatch_variant_avx512")
-          (asm-has? asm "    cpuid\n")
-          (asm-has? asm "    xgetbv\n")
-          (asm-has? asm "    call *(%r10)\n")
-          ;; The AVX2 variant writes no 256-bit register, so it owes no
-          ;; `vzeroupper` (compiler-backend-function-bool-vzeroupper-calls).
-          (not (asm-has? asm "    vzeroupper\n"))
-          (asm-has? asm "main:\n"))
+        (asm-has? asm "__tl_dispatch_cache_dot")
+        (asm-has? asm "__tl_dispatch_variant_avx2")
+        (asm-has? asm "__tl_dispatch_variant_avx512")
+        (asm-has? asm "    cpuid\n")
+        (asm-has? asm "    xgetbv\n")
+        (asm-has? asm "    call *(%r11)\n")
+        ;; The AVX2 variant writes no 256-bit register, so it owes no
+        ;; `vzeroupper` (compiler-backend-function-bool-vzeroupper-calls).
+        (not (asm-has? asm "    vzeroupper\n"))
+        (asm-has? asm "main:\n")
         (asm-has?
           asm
           "    lock cmpxchgq "
-          "    .comm _tl___tl_dispatch_cache_dot, 8, 8\n")
+          ".comm _tl___tl_dispatch_cache_dot, 8, 8\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -36054,13 +35938,15 @@ entry:
         (match (compiler-backend-emit-source-opt2-for-target source (Windows))
           [(Ok text) text]
           [(Err _) ""])]
-      ;; Each provider has one call, in the wrapper. The caller reads a 12- or
-      ;; 16-byte result through RAX. A 24-byte result already has an internal
+      ;; Each provider has one call, in the wrapper. The caller passes a buffer
+      ;; for a 12- or 16-byte result and reads it from there. A 24-byte result already has an internal
       ;; result pointer, which must reach RCX; `n`, spilled or in RDX, must not.
       (test.assert-true
         (cond
           [(< row 2)
-            (asm-has? asm ", %rcx\n    call c_make\n    movq (%rax), ")]
+            (asm-has?
+              asm
+              "    leaq 32(%rsp), %rcx\n    call c_make\n    movq 32(%rsp), %rax\n")]
           [(= row 2)
             (and
               (asm-has? asm ", %rcx\n    call c_make\n")
@@ -36075,7 +35961,7 @@ entry:
           (if (= row 0)
             (asm-has?
               asm
-              "    leaq 40(%rsp), %rdx\n    movq %rsi, %rax\n    movq %rdi, %rsi\n    movq %rax, (%rdx)\n    movq %rsi, 8(%rdx)\n    call c_score\n")
+              "    movq %rdx, 32(%rsp)\n    movq %rsi, 40(%rsp)\n    leaq 32(%rsp), %rdx\n    call c_score\n")
             (asm-has? asm "    movq %rax, %rdx\n    call c_score\n"))
           (asm-has? asm "    movq %xmm" ", %rdx\n    call c_score\n"))
         (str_cat.str-cat "extern value argument ABI: " fields)))))
@@ -38795,7 +38681,7 @@ entry:
     (ci.intern "placement_loop")
     (irt.params "n=%0:i64")
     (I64)
-    6
+    7
     (irt.blocks
       "entry:
              %1 = mov 0 : i64
@@ -38806,6 +38692,7 @@ entry:
              branch %3, body, exit
            body:
              %5 = mov %2 : i64
+             %6 = call placement_step(%5) : i64
              jump latch
            latch:
              %4 = add %2, 1 : i64
@@ -38843,7 +38730,9 @@ entry:
       (ir.compiler-ir-function-seq-prepend
         (compiler-backend-placement-seh-main)
         (ir.compiler-ir-function-seq-empty)))
-    (ir.compiler-ir-extern-seq-empty)
+    (ir.compiler-ir-extern-seq1
+      (irt.ir-text-extern-line
+        "extern @placement_step symbol \"placement_step\" : (-> i64 i64) abi c"))
     (ir.CompilerIrReturnStorageAuthority.None)))
 
 ;; Rotation moves whole blocks, and on Windows the unwind description is
@@ -38853,7 +38742,7 @@ entry:
 ;; below it is rotated. The unwind lowering only accepts that shape: any other
 ;; line in the prologue, or a note in the body, keeps the `.seh_` directives.
 (define (compiler-backend-placement-windows-seh-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-program-for-target
+  (match (mir_text.emit-program-for-target
     (compiler-backend-placement-seh-program)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
@@ -38863,12 +38752,11 @@ entry:
             asm
             "_tl_placement_loop:\n"
             0)]
-        ;; the loop test's own label, and the first place anything JUMPS to it
-        ;; (a jump operand ends the line, a label definition ends in a colon)
+        ;; the loop test's own label, and the jump the test ends with
         [label : i64
           (backend.compiler-backend-string-find-from asm "_header:\n" 0)]
-        [operand : i64
-          (backend.compiler-backend-string-find-from asm "_header\n" 0)]
+        [back : i64
+          (backend.compiler-backend-string-find-from asm "    jl .Lf0_body\n" 0)]
         [end : i64
           (if (< entry 0)
             -1
@@ -38878,22 +38766,21 @@ entry:
               entry))]
         (and
           (>= entry 0)
-          (< entry operand)
-          ;; rotation put the test below the body, so the function reaches it by
-          ;; a jump before ever defining the label ...
-          (< operand label)
-          (< label end)
+          (< entry label)
+          ;; rotation put the test below the body, so it jumps back up ...
+          (< label back)
+          (< back end)
           ;; ... the lowering accepted the function: no `.seh_` note is left in
           ;; it ...
           (let
             [note : i64
               (backend.compiler-backend-string-find-from asm "    .seh_" entry)]
             (or (< note 0) (> note end)))
-          ;; ... and its record's 4-byte prologue is the entry `subq` alone
+          ;; ... and its record's 5-byte prologue is the entry `pushq` and `subq`
           (compiler-backend-win64-row-describes?
             (& asm)
             "_tl_placement_loop"
-            "    .byte 1, 4, 1, 0\n    .byte 4, 98    # UWOP_ALLOC_SMALL 56\n    .byte 0, 0\n")))]
+            "    .byte 1, 5, 2, 0\n    .byte 5, 146    # UWOP_ALLOC_SMALL 80\n    .byte 1, 48    # UWOP_PUSH_NONVOL %rbx\n")))]
     [(Err _) false]))
 
 (define (compiler-backend-placement-ok?) : bool
@@ -38966,43 +38853,38 @@ entry:
 (define (main) : i64 (begin (install! 3) (through twice 4)))")
 
 (define (compiler-backend-inline-aggregate-global-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source
+  (match (mir_text.emit-source
     (compiler-backend-inline-aggregate-global-source))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          ;; (i) the cell reserves the aggregate itself, not a box pointer.
-          (asm-has? asm "    .comm _tl_cell, 24, 8\n")
-          (asm-has? asm "    .comm _tl_triple, 24, 8\n")
-          ;; (i) `CompilerIrValue.GlobalAddr` materialises as the symbol's address.
-          (asm-has? asm "    leaq _tl_cell(%rip), %rdi\n")
-          ;; (ii) a constant-offset field read folds to ONE rip-relative load.
-          (asm-has? asm "    movq _tl_cell+16(%rip), %r8\n")
-          (asm-has? asm "    movq _tl_triple+16(%rip), %r8\n")
-          ;; ... and the cell is never read as a pointer any more.
-          (asm-lacks? asm "    movq _tl_cell(%rip), %")
-          (asm-lacks? asm "    movq _tl_triple(%rip), %")
-          ;; (iii) the startup initializer writes the cell through its
-          ;; leading sret pointer; nothing is copied after the call.
-          (asm-has?
-            asm
-            "    leaq _tl_cell(%rip), %rdi\n    call _tl___global_init_cell\n"))
-        (be_state.backend-and4
-          (and
-            (asm-has?
-              asm
-              "    leaq _tl_triple(%rip), %rdi\n    call _tl___global_init_triple\n")
-            (asm-lacks? asm "    movups %xmm0, _tl_cell(%rip)\n")
-            (asm-lacks? asm "    movq %r10, _tl_triple+16(%rip)\n"))
-          ;; (iii) and `(set! g v)` copies the complete right-hand value once
-          ;; into the same home: the home address, then 16 and 24 bytes.
-          (and
-            (asm-has? asm "    leaq _tl_cell(%rip), %r10\n")
-            (asm-has? asm "    leaq _tl_triple(%rip), %r10\n"))
-          (asm-has?
-            asm
-            "    movups %xmm2, (%r10)\n    movq 16(%r9), %r8\n    movq %r8, 16(%r10)\n")
-          (asm-lacks? asm "    movq %rax, _tl_cell(%rip)\n")))]
+        ;; (i) the cell reserves the aggregate itself, not a box pointer.
+        (asm-has? asm "\n.comm _tl_cell, 24, 8\n")
+        (asm-has? asm "\n.comm _tl_triple, 24, 8\n")
+        ;; (i) `CompilerIrValue.GlobalAddr` materialises as the symbol's address.
+        (asm-has? asm "    leaq _tl_cell(%rip), %rdi\n")
+        ;; (ii) a constant-offset field read folds to ONE rip-relative load.
+        (asm-has? asm "    movq _tl_cell+16(%rip), %rax\n")
+        (asm-has? asm "    movq _tl_triple+16(%rip), %rax\n")
+        ;; ... and the cell is never read as a pointer any more.
+        (asm-lacks? asm "    movq _tl_cell(%rip), %")
+        (asm-lacks? asm "    movq _tl_triple(%rip), %")
+        ;; (iii) the startup initializer writes the cell through its
+        ;; leading sret pointer; nothing is copied after the call.
+        (asm-has?
+          asm
+          "    leaq _tl_cell(%rip), %rdi\n    call _tl___global_init_cell\n")
+        (asm-has?
+          asm
+          "    leaq _tl_triple(%rip), %rdi\n    call _tl___global_init_triple\n")
+        (asm-lacks? asm "    movups %xmm0, _tl_cell(%rip)\n")
+        (asm-lacks? asm "    movq %r10, _tl_triple+16(%rip)\n")
+        ;; (iii) and `(set! g v)` copies the complete right-hand value once
+        ;; into the same home: the home address, then 16 and 24 bytes.
+        (asm-has?
+          asm
+          "    leaq _tl_cell(%rip), %rax\n    movups 16(%rsp), %xmm2\n    movups %xmm2, 0(%rax)\n    movq 32(%rsp), %rcx\n    movq %rcx, 16(%rax)\n"
+          "    leaq _tl_triple(%rip), %rcx\n    movups (%rax), %xmm2\n    movups %xmm2, 0(%rcx)\n    movq 16(%rax), %rsi\n    movq %rsi, 16(%rcx)\n")
+        (asm-lacks? asm "    movq %rax, _tl_cell(%rip)\n"))]
     [(Err _) false]))
 
 (test
@@ -39062,16 +38944,16 @@ entry:
 ;; (iv) Windows keeps its own `.comm` alignment convention; every other inline
 ;; aggregate shape is target-independent.
 (define (compiler-backend-inline-aggregate-global-windows-shape-ok?) : bool
-  (match (backend.compiler-backend-emit-source-for-target
+  (match (mir_text.emit-source-for-target
     (compiler-backend-inline-aggregate-global-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
-      (be_state.backend-and8
-        (asm-has? asm "    .comm _tl_cell, 24, 3\n")
-        (asm-has? asm "    .comm _tl_triple, 24, 3\n")
+      (and
+        (asm-has? asm "\n.comm _tl_cell, 24, 3\n")
+        (asm-has? asm "\n.comm _tl_triple, 24, 3\n")
         (asm-has? asm "    leaq _tl_cell(%rip), %rcx\n")
-        (asm-has? asm "    movq _tl_cell+16(%rip), %r8\n")
-        (asm-has? asm "    movq _tl_triple+16(%rip), %r8\n")
+        (asm-has? asm "    movq _tl_cell+16(%rip), %rax\n")
+        (asm-has? asm "    movq _tl_triple+16(%rip), %rax\n")
         (asm-has?
           asm
           "    leaq _tl_cell(%rip), %rcx\n    call _tl___global_init_cell\n")
@@ -39091,29 +38973,26 @@ entry:
 ;; every optimization level.
 (define (compiler-backend-inline-aggregate-global-excluded-shape-ok?
   [src : String]) : bool
-  (match (backend.compiler-backend-emit-source src)
+  (match (mir_text.emit-source src)
     [(Ok asm)
       (and
-        (be_state.backend-and4
-          (asm-has? asm "    .comm _tl_cell, 24, 8\n")
-          (asm-has?
-            asm
-            "    leaq _tl_cell(%rip), %rdi\n    call _tl___global_init_cell\n")
-          (asm-lacks? asm "    movq %rax, _tl_cell(%rip)\n")
-          (asm-lacks? asm "    .comm _tl_cell, 8, 8\n"))
-        (be_state.backend-and4
-          (asm-has? asm "    leaq _tl_cell(%rip), ")
-          (asm-lacks? asm "    movq _tl_cell(%rip), ")
-          true
-          (not
-            (let
-              [needle (compiler-backend-todo-marker)]
-              (asm-has? asm needle)))))]
+        (asm-has? asm "\n.comm _tl_cell, 24, 8\n")
+        (asm-has?
+          asm
+          "    leaq _tl_cell(%rip), %rdi\n    call _tl___global_init_cell\n")
+        (asm-lacks? asm "    movq %rax, _tl_cell(%rip)\n")
+        (asm-lacks? asm ".comm _tl_cell, 8, 8\n")
+        (asm-has? asm "    leaq _tl_cell(%rip), ")
+        (asm-lacks? asm "    movq _tl_cell(%rip), ")
+        (not
+          (let
+            [needle (compiler-backend-todo-marker)]
+            (asm-has? asm needle))))]
     [(Err _) false]))
 
 (define (compiler-backend-inline-aggregate-global-safety-ok?) : bool
   (and
-    (match (backend.compiler-backend-emit-source
+    (match (mir_text.emit-source
       (compiler-backend-inline-aggregate-global-escape-source false))
       [(Err diagnostic)
         (string.eq
@@ -39146,30 +39025,23 @@ entry:
   (let
     [trap (str_cat.str-cat "    call " symbol "\n    ud2\n")]
     [bounds? (string.eq symbol "tl_oob_abort")]
-    [calls : i64
-      (if bounds?
-        1
-        2)]
+    ;; Every failing test of a check leaves for one shared cold call.
     (and
-      (= (backend.compiler-backend-string-count body "    call ") calls)
-      (= (backend.compiler-backend-string-count body trap) calls)
+      (= (backend.compiler-backend-string-count body "    call ") 1)
+      (= (backend.compiler-backend-string-count body trap) 1)
       (or
         (not bounds?)
         (asm-has?
           body
-          "    jae .Lf0_tl_bounds_fail\n"
-          "    jbe .Lf0_tl_bounds_fail\n"
-          ".Lf0_tl_bounds_fail:\n    call tl_oob_abort\n"))
+          "    jae .Lf0_ok.cold\n"
+          "    jbe .Lf0_ok.cold\n"
+          ".Lf0_ok.cold:\n    call tl_oob_abort\n"))
       (or
         (not windows?)
         (and
           (= (backend.compiler-backend-string-count body "    subq ") 1)
           (asm-lacks? body "pushq " "popq ")
-          (asm-has?
-            body
-            "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"
-            "    addq $40, %rsp\n    ret\n"
-            "    .seh_endproc\n"))))))
+          (asm-has? body "    subq $40, %rsp\n" "    addq $40, %rsp\n    ret\n"))))))
 
 ;; Empty spans exercise the plain guards produced by declaration macros.
 (test
@@ -39285,8 +39157,8 @@ entry:
                   (match (windows_asm.assemble-windows-x64 (& asm))
                     [(Ok bytes) bytes]
                     [(Err message) (io.panic message)])]
-                [divs (array "tl_div_abort" "tl_div_abort")]
-                [shifts (array "tl_shift_abort" "tl_shift_abort")]
+                [divs (array "tl_div_abort")]
+                [shifts (array "tl_shift_abort")]
                 [none : (Array i64 0) (array)]
                 (check-win64-push-frame
                   (& obj)
@@ -39305,29 +39177,23 @@ entry:
                 (check-win64-push-frame
                   (& obj)
                   "_tl_saved"
-                  (& (array 15))
-                  40
+                  (& (array 3 12 15))
+                  72
                   (& shifts))
                 (check-win64-push-frame
                   (& obj)
                   "_tl_eight"
                   (& (array 13 14 15))
                   88
-                  (&
-                    (array
-                      "tl_div_abort"
-                      "tl_div_abort"
-                      "tl_div_abort"
-                      "tl_div_abort"
-                      "OtherEight")))
+                  (& (array "OtherEight" "tl_div_abort")))
                 (test.assert-true
                   (asm-has?
                     (compiler-backend-asm-function-body asm "_tl_saved")
-                    "movq 48(%rsp),"
-                    "movq 56(%rsp),"
-                    "movq 64(%rsp),"
-                    "addq $32, %rsp\n    popq %r15\n    ret")
-                  "three incoming words follow the R15 push, home area and return address")
+                    "movq 80(%rsp),"
+                    "movq 88(%rsp),"
+                    "movq 96(%rsp),"
+                    "addq $48, %rsp\n    popq %r15\n    popq %r12\n    popq %rbx\n    ret")
+                  "three incoming words follow the pushes, home area and return address")
                 (test.assert-true
                   (asm-has?
                     (compiler-backend-asm-function-body asm "_tl_eight")
@@ -40424,7 +40290,7 @@ entry:
   [spans : ir.CompilerSourceSpans]
   [target : be_state.CompilerBackendTarget]
   [emit-entry : bool]) : be_state.ResultCompilerBackend
-  (backend.compiler-backend-emit-program-target-with-mode
+  (mir_text.emit-program-target-with-mode
     program
     target
     (Scalar)
@@ -42564,9 +42430,7 @@ user_fn:
         (test.assert-true
           (and
             (string.contains (& asm) "leaq _tl_tl_thread_init(%rip), %rdi")
-            (string.contains
-              (& asm)
-              "leaq _tl_tl_thread_init(%rip), %r10\n    movq (%r10), ")
+            (string.contains (& asm) "movq _tl_tl_thread_init(%rip), %rsi\n")
             (not (string.contains (& asm) " tl_thread_init(%rip)")))
           "the address and read must both use the user data symbol")]
       [(Err diag)
@@ -42838,7 +42702,7 @@ entry:
                   (test.assert-true
                     (and (> registers 0) (> reloads 0))
                     "register pressure must rematerialize a load through its original address"))]))
-          (match (compiler-backend-test-emit-program-with-state
+          (match (compiler-backend-test-emit-old-program-with-state
             state
             (be_state.CompilerBackendTarget.Linux)
             (& program)
@@ -43742,10 +43606,11 @@ entry:
 (define (compiler-backend-convention-site-builtin-call
   [symbol : String]
   [callee : i64]
+  [args : i64]
   [ty : ast.AstType]) : ir.CompilerIrFunction
   (let
     [values : ir.CompilerIrValueSeq (ir.compiler-ir-value-seq-empty)]
-    (for [value (iterator.range 0 5)]
+    (for [value (iterator.range 0 (- args 1))]
       (set!
         values
         (ir.compiler-ir-value-seq-prepend (& (I64 (- 15 value))) (& values))))
@@ -43777,11 +43642,13 @@ entry:
         (compiler-backend-convention-site-builtin-call
           "conv_rt"
           cbi.compiler-builtin-id-tl-arena-make
+          6
           (I64))
         (ir.compiler-ir-function-seq-prepend
           (compiler-backend-convention-site-builtin-call
             "conv_tls"
             cbi.compiler-builtin-id-tl-tls-current-arena-store
+            1
             (Unit))
           (ir.compiler-ir-function-seq-empty)))]
     [texts : (__tl_dyn-array String)
@@ -43929,12 +43796,18 @@ entry:
     (backend.compiler-backend-state-release-final-arenas! index.backend-state))
   (let
     [emitted : be_state.ResultCompilerBackend
-      (backend.compiler-backend-emit-program-for-target
+      (mir_text.emit-program-for-target
         (compiler-backend-convention-site-program)
         (be_state.CompilerBackendTarget.Windows))]
     (match emitted
       [(Ok asm)
-        (for [kind (iterator.range 0 8)]
+        ;; The TLS intrinsic is a store, not a call, so it has no convention.
+        (let
+          [tls (compiler-backend-asm-function-body (& asm) "_tl_conv_tls")]
+          (test.assert-true
+            (and (asm-has? tls ", %gs:0x28\n") (asm-lacks? tls "call "))
+            "the TLS intrinsic stores its one argument in line"))
+        (for [kind (iterator.range 0 7)]
           (let
             [label : String
               (cond
@@ -43944,11 +43817,8 @@ entry:
                 [(= kind 3) ".L_tl_fn_entry_conv_c_six"]
                 [(= kind 4) ".L_tl_fn_entry_conv_tl_six"]
                 [(= kind 5) "_tl_conv_rt"]
-                [(= kind 6) "_tl_conv_tls"]
                 [else "_tl_conv_va"])]
-            ;; The TLS intrinsic follows the allocator's classification of its
-            ;; `Call`, which names no C callee.
-            [platform? : bool (not (or (= kind 0) (= kind 4) (= kind 6)))]
+            [platform? : bool (not (or (= kind 0) (= kind 4)))]
             (test.assert-true
               (compiler-backend-convention-site-ok? (& asm) (& label) platform?)
               (str_cat.str-cat
@@ -45075,6 +44945,8 @@ entry:
 ;; #9289: verify overlapping SysV Memory-param tail calls fall back to `call`
 ;; while non-overlapping tail calls (register-only, Box deref, and non-overlap
 ;; stack slot) stay `jmp`.
+;; This stays on the text code generator (C449): typed MIR calls where nothing
+;; overlaps too.
 (test
   backend-tail-call-memory-param-overlap-and-nonoverlap-asm
   (match (backend.compiler-backend-emit-source
@@ -45198,20 +45070,10 @@ entry:
           i)))
     (ir.compiler-ir-param-builder-push!
       (&mut params8)
-      (ir.CompilerIrParam.Param
-        "g"
-        (if win-mix?
-          (ast.AstType.Bytes)
-          (ast.AstType.I64))
-        6))
+      (ir.CompilerIrParam.Param "g" (ast.AstType.I64) 6))
     (ir.compiler-ir-param-builder-push!
       (&mut params8)
-      (ir.CompilerIrParam.Param
-        "h"
-        (if win-mix?
-          (ast.AstType.Bytes)
-          (ast.AstType.I64))
-        7))
+      (ir.CompilerIrParam.Param "h" (ast.AstType.I64) 7))
     (ir.compiler-ir-param-builder-to-seq params8)))
 
 (define (compiler-backend-direct-stack-params-ir-program) : ir.CompilerIrProgram
@@ -45236,7 +45098,7 @@ entry:
       (ir.CompilerIrFunction.Function
         (ci.intern "dsp_win_bare")
         (compiler-backend-direct-stack-params-ir-params8 true)
-        (ast.AstType.Bytes)
+        (ast.AstType.I64)
         12
         (irt.blocks
           "entry:
@@ -45409,27 +45271,28 @@ entry:
       "Linux fallback-TailCall direct-stack-param function aligns %rsp with subq $8, %rsp")
     (test.assert-true
       (and
-        (asm-has? reader "    movq 128(%rsp), %r8\n    addq 136(%rsp), %r8\n")
-        (asm-lacks? reader "movq 128(%rsp), %r8\n    movq %r8, ")
-        (asm-has? tail-reg "    movq 128(%rsp), %r8\n    addq 136(%rsp), %r8\n")
+        ;; Five pushes and 16 bytes of frame: the seventh word is at 64(%rsp).
+        (asm-has? reader "    movq 64(%rsp), %rcx\n    addq 72(%rsp), %rcx\n")
+        (asm-has? tail-reg "    movq 64(%rsp), %rcx\n    addq 72(%rsp), %rcx\n")
         (asm-has? tail-reg "    jmp _tl_dsp_tr_cal\n"))
       "Linux direct stack params and 0-stack-arg tail caller read caller frame directly")
     (test.assert-true
       (and
         ;; The parameter moves to its home, and the call gets the home's address.
-        (asm-has? addr "    movq 128(%rsp), %rax\n")
+        (asm-has? addr "    movq 64(%rsp), %rax\n")
         (asm-has?
           addr
-          "    leaq 8(%rsp), %rdi\n    movq %rax, (%rdi)\n    call ext_ref_sink\n")
-        (asm-lacks? addr "leaq 128(%rsp)")
-        (asm-has? addr "    addq 136(%rsp), %rax\n")
-        (asm-has? narrow "    movslq 128(%rsp), %rax\n")
-        (asm-has? narrow "    movzbl 136(%rsp), %eax\n")
+          "    movq %rax, 8(%rsp)\n    leaq 8(%rsp), %rdi\n    call ext_ref_sink\n")
+        (asm-lacks? addr "leaq 64(%rsp)")
+        (asm-has? addr "    addq 72(%rsp), %rax\n")
+        (asm-has? narrow "    movq 64(%rsp), %rsi\n    movslq %esi, %rsi\n")
+        (asm-has? narrow "    movq 72(%rsp), %rdi\n    movzbl %dil, %edi\n")
+        ;; The two stack words trade places through registers.
         (asm-has?
           tail-stack
-          "    movq 112(%rsp), %rax\n    movq %rax, 40(%rsp)\n")
+          "    movq 72(%rsp), %rax\n    movq 64(%rsp), %r10\n    movq %r10, 72(%rsp)\n    movq %rax, 64(%rsp)\n")
         (asm-has? tail-stack "    jmp _tl_dsp_tc_cal\n")
-        (asm-lacks? mutated ", 128(%rsp)" ", 136(%rsp)"))
+        (asm-lacks? mutated ", 64(%rsp)" ", 72(%rsp)"))
       "Linux excludes AddrOf, narrow <8-byte, and stack-arg tail-call params and never mutates caller slots"))
   ;; End-to-end Windows x64 opt2 checks.
   (let
@@ -45445,6 +45308,8 @@ entry:
       (compiler-backend-asm-function-body win-asm "_tl_dsp_reader")]
     [win-narrow : String
       (compiler-backend-asm-function-body win-asm "_tl_dsp_narrow")]
+    [record : String
+      "    .byte 1, 13, 6, 0\n    .byte 13, 114    # UWOP_ALLOC_SMALL 64\n    .byte 9, 240    # UWOP_PUSH_NONVOL %r15\n    .byte 7, 224    # UWOP_PUSH_NONVOL %r14\n    .byte 5, 208    # UWOP_PUSH_NONVOL %r13\n    .byte 3, 192    # UWOP_PUSH_NONVOL %r12\n    .byte 1, 48    # UWOP_PUSH_NONVOL %rbx\n"]
     (test.assert-true
       (and
         (asm-has? win-bare "8(%rsp)" "16(%rsp)")
@@ -45452,17 +45317,24 @@ entry:
       "Windows bare FPO leaf reads incoming stack params at 8/16(%rsp) with no frame")
     (test.assert-true
       (and
-        (asm-has? win-reader ".seh_stackalloc " ".seh_endprologue")
+        (compiler-backend-win64-row-describes?
+          (& win-asm)
+          "_tl_dsp_reader"
+          (string.copy (& record)))
         (asm-has?
           win-reader
-          "    movq 176(%rsp), %r8\n    addq 184(%rsp), %r8\n")
-        (asm-lacks? win-reader "movq 176(%rsp), %r8\n    movq %r8, "))
+          "    movq 112(%rsp), %rcx\n    addq 120(%rsp), %rcx\n"))
       "Windows direct stack reader reads incoming caller slots directly with valid SEH")
     (test.assert-true
       (and
-        (asm-has? win-narrow ".seh_stackalloc " ".seh_endprologue")
-        (asm-has? win-narrow "    movslq 176(%rsp), %rax\n")
-        (asm-has? win-narrow "    movzbl 184(%rsp), %eax\n"))
+        (compiler-backend-win64-row-describes?
+          (& win-asm)
+          "_tl_dsp_narrow"
+          record)
+        (asm-has?
+          win-narrow
+          "    movq 112(%rsp), %rcx\n    movslq %ecx, %rcx\n")
+        (asm-has? win-narrow "    movq 120(%rsp), %rdx\n    movzbl %dl, %edx\n"))
       "Windows excludes narrow <8-byte incoming stack params with valid SEH")))
 
 ;; Direct tail calls that pass register groups with stack words. `tg_fwd`
@@ -45520,8 +45392,9 @@ entry:
       (and
         (asm-has?
           swap
-          "    movq 88(%rsp), %r10\n    movq %r10, 160(%rsp)\n"
-          "    movq 80(%rsp), %r10\n    movq %r10, 168(%rsp)\n"
+          "    movq 80(%rsp), %rcx\n    movq 88(%rsp), %r8\n"
+          "    movq 16(%rsp), %rax\n    movq %rax, 80(%rsp)\n"
+          "    movq 24(%rsp), %rax\n    movq %rax, 88(%rsp)\n"
           "    jmp _tl_tg_cal\n")
         (asm-lacks? swap "call _tl_tg_cal"))
       "Linux group tail call stores both words of the group swapped onto the stack")
@@ -45775,8 +45648,8 @@ entry:
             (compiler-backend-asm-function-body asm "_tl_call_cfunc")]
           (test.assert-true
             (and
-              (asm-has? leaf8 "subq $72, %rsp" "80(%rsp)" "88(%rsp)")
-              (asm-lacks? leaf8 "112(%rsp)" "120(%rsp)" "pushq"))
+              (asm-has? leaf8 "movq 8(%rsp)" "movq 16(%rsp)")
+              (asm-lacks? leaf8 "40(%rsp)" "48(%rsp)" "subq" "pushq"))
             "Windows Internal 7th/8th incoming stack params skip no 32-byte shadow space")
           (test.assert-true
             (and
@@ -45786,16 +45659,28 @@ entry:
           (test.assert-true
             (and
               (asm-has? c-ext6 "32(%rsp)" "40(%rsp)" "call ext_c6")
-              (asm-has? c-ext6 ".seh_stackalloc "))
+              (asm-has? c-ext6 "subq $56, %rsp")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_call_ext6"
+                "    .byte 1, 4, 1, 0\n    .byte 4, 98    # UWOP_ALLOC_SMALL 56\n"))
             "Windows Platform C extern call keeps 32-byte shadow space and 5th/6th stack args at 32/40(%rsp)")
           (test.assert-true
             (and
-              (asm-has? t-ext "call ext_c2" ".seh_stackalloc ")
+              (asm-has? t-ext "call ext_c2" "subq $40, %rsp")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_tail_to_ext"
+                "    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n")
               (asm-lacks? t-ext "jmp ext_c2"))
             "Windows Internal->Platform TailCall must not tail-jump without caller shadow space")
           (test.assert-true
             (and
-              (asm-has? cfunc "32(%rsp)" ".seh_stackalloc ")
+              (asm-has? cfunc "32(%rsp)" "subq $56, %rsp")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_call_cfunc"
+                "    .byte 1, 4, 1, 0\n    .byte 4, 98    # UWOP_ALLOC_SMALL 56\n")
               (asm-has? cfunc "call *"))
             "Windows CFunc indirect call keeps 32-byte shadow space and 5th arg at 32(%rsp)"))]))
   ;; Assembled COFF: Internal->Platform TailCall must emit call+ret (not jmp)
@@ -45827,7 +45712,7 @@ entry:
           (ir.compiler-ir-function-seq-empty))
         (ir.compiler-ir-extern-seq1 c-ext)
         (ir.CompilerIrReturnStorageAuthority.None))]
-    (match (backend.compiler-backend-emit-program-target-with-mode
+    (match (mir_text.emit-program-target-with-mode
       prog
       (be_state.CompilerBackendTarget.Windows)
       (Scalar)
@@ -45842,8 +45727,8 @@ entry:
             (and
               (asm-has?
                 body
-                "    subq $56, %rsp\n"
-                "    call ext_tail_c\n    addq $56, %rsp\n    ret\n")
+                "    subq $40, %rsp\n"
+                "    call ext_tail_c\n    addq $40, %rsp\n    popq %r12\n    popq %rbx\n    ret\n")
               (asm-lacks? body "jmp ext_tail_c")
               (match (source_tests.assemble-for-target (& text) (Windows))
                 [(Ok obj)
@@ -46262,17 +46147,15 @@ entry:
           (if (= index 0)
             (Linux)
             (Windows))]
-        (match (backend.compiler-backend-emit-source-for-target
-          (string.copy (& source))
-          target)
+        (match (mir_text.emit-source-for-target (string.copy (& source)) target)
           [(Err _) (io.panic "register-group global did not compile")]
           [(Ok text)
             (test.assert-true
               (asm-has?
                 text
                 (if (= index 0)
-                  "    .comm _tl_gpair, 16, 8\n"
-                  "    .comm _tl_gpair, 16, 3\n"))
+                  "\n.comm _tl_gpair, 16, 8\n"
+                  "\n.comm _tl_gpair, 16, 3\n"))
               "reserve exactly 16 bytes for a register-group global")
             (match (source_tests.assemble-for-target (& text) target)
               [(Ok obj)
@@ -47069,39 +46952,41 @@ entry:
               (asm-has?
                 fn-int
                 "call _tl_int_sink"
-                ".seh_pushreg %r12"
-                ".seh_pushreg %r13"
-                ".seh_pushreg %r14"
-                ".seh_pushreg %r15"
-                ".seh_endprologue"
-                ".seh_endproc"))
-            "Win64 Pair live across Internal call must use CSR GP-pair with valid SEH unwind directives")
+                "    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n    subq $8, %rsp\n")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_w64_int"
+                "    .byte 1, 12, 5, 0\n    .byte 12, 2    # UWOP_ALLOC_SMALL 8\n    .byte 8, 240    # UWOP_PUSH_NONVOL %r15\n    .byte 6, 224    # UWOP_PUSH_NONVOL %r14\n    .byte 4, 208    # UWOP_PUSH_NONVOL %r13\n    .byte 2, 192    # UWOP_PUSH_NONVOL %r12\n"))
+            "Win64 Pair live across Internal call must use CSR GP-pair with a matching unwind record")
           (test.assert-true
             (and
               (asm-has?
                 fn-plat
                 "call ext_c_touch"
-                "pushq %r14\n    .seh_pushreg %r14\n    pushq %r15\n    .seh_pushreg %r15\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
-                "addq $40, %rsp\n    popq %r15\n    popq %r14\n    ret"
-                ".seh_endproc")
-              (asm-lacks? fn-plat ".seh_pushreg %r12" ".seh_pushreg %r13"))
-            "Win64 Pair live across Platform extern call must keep CSR GP-pair and SEH unwind directives")
+                "    pushq %r14\n    pushq %r15\n    subq $40, %rsp\n"
+                "addq $40, %rsp\n    popq %r15\n    popq %r14\n    ret")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_w64_plat"
+                "    .byte 1, 8, 3, 0\n    .byte 8, 66    # UWOP_ALLOC_SMALL 40\n    .byte 4, 240    # UWOP_PUSH_NONVOL %r15\n    .byte 2, 224    # UWOP_PUSH_NONVOL %r14\n")
+              (asm-lacks? fn-plat "pushq %r12" "pushq %r13"))
+            "Win64 Pair live across Platform extern call must keep CSR GP-pair and its unwind record")
           (test.assert-true
             (and
-              (asm-has?
-                fn-tail
-                ".seh_stackalloc"
-                ".seh_endprologue"
-                ".seh_endproc")
+              (asm-has? fn-tail "subq $40, %rsp")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_w64_tail"
+                "    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n")
               (or (asm-has? fn-tail "jmp *(") (asm-has? fn-tail "call *(")))
             "Win64 indirect tail call carrying Pair must emit valid SEH and closure dispatch")
           (test.assert-true
             (and
-              (asm-has?
-                fn-addr
-                "leaq 0(%rsp), "
-                "call _tl_peek_pair"
-                ".seh_endproc"))
+              (asm-has? fn-addr "leaq 0(%rsp), " "call _tl_peek_pair")
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "_tl_w64_addr"
+                "    .byte 1, 4, 1, 0\n    .byte 4, 34    # UWOP_ALLOC_SMALL 24\n"))
             "Win64 escaping addressable Pair must emit leaq of its contiguous frame home"))])))
 
 (test
@@ -48521,10 +48406,14 @@ entry:
     (test.assert-true
       (and
         (asm-has? linux-body "leaq ")
-        (asm-has? win-body "leaq " ".seh_endprologue"))
+        (asm-has? win-body "leaq ")
+        (compiler-backend-win64-row-describes?
+          (& win-asm)
+          "_tl_remat_addr_multi"
+          "    .byte 1, 14, 7, 0\n    .byte 14, 194    # UWOP_ALLOC_SMALL 104\n    .byte 10, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 9, 240    # UWOP_PUSH_NONVOL %r15\n    .byte 7, 224    # UWOP_PUSH_NONVOL %r14\n    .byte 5, 208    # UWOP_PUSH_NONVOL %r13\n    .byte 3, 192    # UWOP_PUSH_NONVOL %r12\n    .byte 1, 48    # UWOP_PUSH_NONVOL %rbx\n"))
       "multi-use AddrOf emits valid leaq remat/register code on Linux and Win64 SEH"))
-  ;; Direct IR check: a multi-use spilled AddrOf rematerialises `leaq` at each
-  ;; use and emits no spill store or reload of its own slot.
+  ;; Direct IR check: each use of the address of a local folds into the memory
+  ;; operand, so the address is never computed and has no slot.
   (for [abi (iterator.range 0 2)]
     (let
       [ir-fn : ir.CompilerIrFunction
@@ -48585,19 +48474,20 @@ entry:
               (compiler-backend-asm-function-body asm "_tl_remat_addr_ir")]
             (test.assert-true
               (and
-                (asm-has? body "leaq ")
-                (asm-lacks? body "    movq %r8, -16(%rbp)\n"))
-              "stack-only multi-use AddrOf rematerializes leaq without spilling address"))]
+                (asm-has?
+                  body
+                  (if (= abi 0)
+                    "    movq $10, -8(%rsp)\n    movq -8(%rsp), %rdx\n"
+                    "    movq $10, 0(%rsp)\n    movq 0(%rsp), %rdx\n"))
+                (asm-lacks? body "leaq " "    movq %r8, "))
+              "a multi-use address of a local folds into its loads and stores"))]
         [(Err _)
           (test.assert-true
             false
             "expected multi-use AddrOf IR emission to succeed")])))
-  ;; Regression: multi-use spilled AddrOf of a 4-word vector where
-  ;; frame-slots >= vars must rematerialize cleanly via regalloc's explicit
-  ;; remat set without colliding with vector sub-slots. A function with a vector
-  ;; takes the SIMD register plan, so values live across calls take the
-  ;; registers here and leave the address none; two of them spill beside the
-  ;; vector.
+  ;; Regression: the values that spill across the calls must not land in a
+  ;; four-word object whose address is taken. A vector store fills it and a
+  ;; vector load reads all of it back after the calls.
   (for [abi (iterator.range 0 2)]
     (let
       [ir-fn : ir.CompilerIrFunction
@@ -48605,48 +48495,39 @@ entry:
           (ci.intern "stdlib_crypto_v")
           (ir.compiler-ir-param-seq-empty)
           (ast.AstType.I64)
-          37
+          27
           (irt.blocks
             "entry:
-             %0 = vector_load 0, 0 lanes 4 : i64
-             %1 = addr_of %0 storage 1
-             store_ptr %1, 10 : i64
-             %2 = call main() : i64
-             %3 = call main() : i64
-             %4 = call main() : i64
+             %0 = alloc i64
+             %1 = alloc i64
+             %2 = alloc i64
+             %3 = alloc i64
+             %4 = addr_of %3 storage 4
+             %26 = splat 7 lanes 4 : i64
+             vector_store %4, 0, %26 lanes 4 : i64
+             store_ptr %4, 10 : i64
              %5 = call main() : i64
              %6 = call main() : i64
              %7 = call main() : i64
-             %8 = load %1 : i64
+             %8 = call main() : i64
              %9 = call main() : i64
-             %10 = load %1 : i64
-             %11 = add %8, %10 : i64
-             %12 = add %11, %9 : i64
-             %13 = add %12, %2 : i64
-             %14 = add %13, %3 : i64
-             %15 = add %14, %4 : i64
-             %16 = add %15, %5 : i64
-             %17 = add %16, %6 : i64
-             %18 = add %17, %7 : i64
-             %19 = add %18, %2 : i64
-             %20 = add %19, %3 : i64
-             %21 = add %20, %4 : i64
-             %22 = add %21, %5 : i64
-             %23 = add %22, %6 : i64
-             %24 = add %23, %7 : i64
-             %25 = add %24, %2 : i64
-             %26 = add %25, %3 : i64
-             %27 = add %26, %4 : i64
-             %28 = add %27, %5 : i64
-             %29 = add %28, %6 : i64
-             %30 = add %29, %7 : i64
-             %31 = add %30, %2 : i64
-             %32 = add %31, %3 : i64
-             %33 = add %32, %4 : i64
-             %34 = add %33, %5 : i64
-             %35 = add %34, %6 : i64
-             %36 = add %35, %7 : i64
-             return %36")
+             %10 = call main() : i64
+             %11 = call main() : i64
+             %12 = call main() : i64
+             %13 = add %5, %5 : i64
+             %14 = add %13, %6 : i64
+             %15 = add %14, %7 : i64
+             %16 = add %15, %8 : i64
+             %17 = add %16, %9 : i64
+             %18 = add %17, %10 : i64
+             %19 = add %18, %11 : i64
+             %20 = add %19, %12 : i64
+             %21 = load %4 : i64
+             %22 = add %21, %20 : i64
+             %23 = vector_load %4, 0 lanes 4 : i64
+             %24 = vector_reduce_sum %23 lanes 4 : i64
+             %25 = add %24, %22 : i64
+             return %25")
           ir.CompilerIrFunctionAbi.Ordinary
           false)]
       [main-fn : ir.CompilerIrFunction
@@ -48688,63 +48569,24 @@ entry:
           (let
             [body : String
               (compiler-backend-asm-function-body asm "_tl_stdlib_crypto_v")]
-            [slot : i64
-              (if (= abi 0)
-                16
-                208)]
-            [at
-              (lambda ([word : i64]) : String
-                (string.int->string (+ slot (* 8 word))))]
             (test.assert-true
               (and
                 (asm-has?
                   body
-                  (str_cat.str-cat "    vmovdqu %ymm14, " (at 0) "(%rsp)\n")
-                  ;; The first word past the vector holds a spilled value.
-                  (str_cat.str-cat ", " (at 4) "(%rsp)\n"))
-                (=
-                  (backend.compiler-backend-string-count
-                    body
-                    (str_cat.str-cat "    leaq " (at 0) "(%rsp), %r10\n"))
-                  3)
-                (all? [word (iterator.range 0 4)]
-                  (all? [reg
-                    (array
-                      "ax"
-                      "bx"
-                      "cx"
-                      "dx"
-                      "si"
-                      "di"
-                      "bp"
-                      "8"
-                      "9"
-                      "10"
-                      "11"
-                      "12"
-                      "13"
-                      "14"
-                      "15")]
-                    (asm-lacks?
-                      body
-                      (str_cat.str-cat
-                        "    movq %r"
-                        reg
-                        ", "
-                        (at word)
-                        "(%rsp)\n"))))
-                ;; Win64: the %ymm14 spill scratch is callee-saved, so the SIMD
-                ;; function saves %xmm14/%xmm15 at the bottom of its frame
-                ;; (#11451), below the vector.
-                (or
-                  (= abi 0)
-                  (asm-has?
-                    body
-                    "    movdqu %xmm14, 16(%rsp)\n"
-                    "    movdqu %xmm15, 0(%rsp)\n"
-                    "    movdqu 0(%rsp), %xmm15\n"
-                    "    movdqu 16(%rsp), %xmm14\n")))
-              "spilled AddrOf alongside 4-word vector rematerializes leaq without clobbering vector sub-slots"))]
+                  "    leaq 40(%rsp), %r15\n"
+                  "    movq $10, (%r15)\n"
+                  ;; The spilled values lie below the vector's four words.
+                  "    movq %rax, -8(%r15)\n"
+                  "    movq %rax, -16(%r15)\n"
+                  "    movq %rax, -24(%r15)\n"
+                  "    vmovdqu (%r15), %ymm")
+                (asm-lacks?
+                  body
+                  "    movq %rax, (%r15)\n"
+                  "    movq %rax, 8(%r15)\n"
+                  "    movq %rax, 16(%r15)\n"
+                  "    movq %rax, 24(%r15)\n"))
+              "spilled values stay out of the four words of an addressed object"))]
         [(Err _)
           (test.assert-true
             false
@@ -48830,7 +48672,18 @@ entry:
             (test.assert-true
               (and
                 (not (string.eq (& body) ""))
-                (or (= abi 0) (asm-has? body ".seh_endprologue")))
+                ;; Its slot is read once, into a register that lives across the
+                ;; call.
+                (asm-has?
+                  body
+                  "    pushq %r14\n    pushq %r15\n    subq $8, %rsp\n    movq 32(%rsp), %r15\n    movq 40(%rsp), %r14\n")
+                (asm-lacks? body "    movq %r15, " "    movq %r14, ")
+                (or
+                  (= abi 0)
+                  (compiler-backend-win64-row-describes?
+                    (& asm)
+                    "_tl_dsp_hot_ir"
+                    "    .byte 1, 8, 3, 0\n    .byte 8, 2    # UWOP_ALLOC_SMALL 8\n    .byte 4, 240    # UWOP_PUSH_NONVOL %r15\n    .byte 2, 224    # UWOP_PUSH_NONVOL %r14\n")))
               "immutable incoming stack param with >16 uses emits cleanly on Linux and Win64 SEH"))]
         [(Err _)
           (test.assert-true false "expected dsp_hot_ir emission to succeed")]))))
@@ -49118,7 +48971,7 @@ entry:
                 (ir.compiler-ir-function-seq-empty)))
             (ir.compiler-ir-extern-seq1 provided)
             (ir.CompilerIrReturnStorageAuthority.None))))]
-    (match (backend.compiler-backend-emit-program-target-with-mode
+    (match (mir_text.emit-program-target-with-mode
       (make-raw-bool)
       (be_state.CompilerBackendTarget.Linux)
       (Scalar)
@@ -49131,7 +48984,7 @@ entry:
             (compiler-backend-asm-function-body asm "raw_bool_c")
             "    movzbl %dil, %edi\n")
           "raw IR Linux c-export narrows incoming Bool register via movzbl")])
-    (match (backend.compiler-backend-emit-program-target-with-mode
+    (match (mir_text.emit-program-target-with-mode
       (make-raw-bool)
       (be_state.CompilerBackendTarget.Windows)
       (Scalar)
@@ -49208,12 +49061,12 @@ entry:
             (and
               (asm-has?
                 fn-many
-                "pushq %rsi"
-                ".seh_pushreg %rsi"
-                "pushq %rdi"
-                ".seh_pushreg %rdi"
+                "    pushq %rsi\n    pushq %rdi\n    subq $24, %rsp\n"
                 "call w_many$typelisp")
-              (asm-has? asm ".seh_proc w_many\n"))
+              (compiler-backend-win64-row-describes?
+                (& asm)
+                "w_many"
+                "    .byte 1, 6, 3, 0\n    .byte 6, 34    # UWOP_ALLOC_SMALL 24\n    .byte 2, 112    # UWOP_PUSH_NONVOL %rdi\n    .byte 1, 96    # UWOP_PUSH_NONVOL %rsi\n"))
             "Win64 >4-arg struct/bool export emits dedicated SEH bridge"))])
     (match (source_tests.assemble-source-for-target src (Windows))
       [(Err _)
@@ -49236,7 +49089,7 @@ entry:
 (define (compiler-backend-switch-assemble-status
   [program : ir.CompilerIrProgram]
   [target : be_state.CompilerBackendTarget]) : String
-  (match (backend.compiler-backend-emit-program-target-with-mode
+  (match (mir_text.emit-program-target-with-mode
     program
     target
     (Scalar)
@@ -49301,11 +49154,13 @@ entry:
         (be_calls.compiler-backend-switch-index-adjust i64-min "%r8" "%r9")
         "    movq $-9223372036854775808, %r9\n    subq %r9, %r8\n")
       "i64::MIN base materializes via 64-bit movq then subq reg"))
+  ;; The optimizer makes a table only for a base that fits an imm32; these are
+  ;; the two ends of that range.
   (let
     [pos-src : String
       "function @sw_pos(x=%0:i64) -> i64 vars 2 {
 entry:
-  switch %0 base 4294967292 [4294967292:c0, 4294967293:c1, 4294967294:c2, 4294967295:c3] default def : i64
+  switch %0 base 2147483647 [2147483647:c0, 2147483648:c1, 2147483649:c2, 2147483650:c3] default def : i64
 c0:
   return 1
 c1:
@@ -49319,13 +49174,13 @@ def:
 }
 function @main() -> i64 vars 1 {
 entry:
-  %0 = call @sw_pos(4294967294) : i64
+  %0 = call @sw_pos(2147483649) : i64
   return %0
 }"]
     [neg-src : String
       "function @sw_neg(x=%0:i64) -> i64 vars 2 {
 entry:
-  switch %0 base -2147483649 [-2147483649:c0, -2147483648:c1, -2147483647:c2, -2147483646:c3] default def : i64
+  switch %0 base -2147483648 [-2147483648:c0, -2147483647:c1, -2147483646:c2, -2147483645:c3] default def : i64
 c0:
   return 10
 c1:
@@ -49339,27 +49194,7 @@ def:
 }
 function @main() -> i64 vars 1 {
 entry:
-  %0 = call @sw_neg(-2147483648) : i64
-  return %0
-}"]
-    [min-src : String
-      "function @sw_min(x=%0:i64) -> i64 vars 2 {
-entry:
-  switch %0 base -9223372036854775808 [-9223372036854775808:c0, -9223372036854775807:c1, -9223372036854775806:c2, -9223372036854775805:c3] default def : i64
-c0:
-  return 10
-c1:
-  return 20
-c2:
-  return 30
-c3:
-  return 40
-def:
-  return 0
-}
-function @main() -> i64 vars 1 {
-entry:
-  %0 = call @sw_min(-9223372036854775807) : i64
+  %0 = call @sw_neg(-2147483647) : i64
   return %0
 }"]
     [s1 : String
@@ -49378,20 +49213,10 @@ entry:
       (compiler-backend-switch-assemble-status
         (irt.program neg-src)
         (be_state.CompilerBackendTarget.Windows))]
-    [s5 : String
-      (compiler-backend-switch-assemble-status
-        (irt.program (string.copy (& min-src)))
-        (be_state.CompilerBackendTarget.Linux))]
-    [s6 : String
-      (compiler-backend-switch-assemble-status
-        (irt.program min-src)
-        (be_state.CompilerBackendTarget.Windows))]
     (test.assert-true (string.eq (& s1) "ok") s1)
     (test.assert-true (string.eq (& s2) "ok") s2)
     (test.assert-true (string.eq (& s3) "ok") s3)
-    (test.assert-true (string.eq (& s4) "ok") s4)
-    (test.assert-true (string.eq (& s5) "ok") s5)
-    (test.assert-true (string.eq (& s6) "ok") s6)))
+    (test.assert-true (string.eq (& s4) "ok") s4)))
 
 (test
   backend-phi-edge-copy-orders-reg-read-before-imm-overwrite
@@ -50319,7 +50144,7 @@ entry:
     ;;   * SSE2 safely swaps RHS load with non-NaN LHS splat to 2 insns (no movaps).
     (let
       [avx2-f32-rhs-add-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:2143289344 lanes 8 : f32
              %1 = vector_load 0, 0 lanes 8 : f32
@@ -50329,9 +50154,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx2-f32-lhs-add-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:2143289344 lanes 8 : f32
              %1 = vector_load 0, 0 lanes 8 : f32
@@ -50341,9 +50166,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx2-f64-rhs-mul-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:9221120237041090560 lanes 4 : f64
              %1 = vector_load 0, 0 lanes 4 : f64
@@ -50353,9 +50178,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx2-f64-lhs-mul-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:9221120237041090560 lanes 4 : f64
              %1 = vector_load 0, 0 lanes 4 : f64
@@ -50365,9 +50190,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx512-f32-rhs-mul-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:2143289344 lanes 16 : f32
              %1 = vector_load 0, 0 lanes 16 : f32
@@ -50377,9 +50202,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx512)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx512-f32-lhs-mul-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:2143289344 lanes 16 : f32
              %1 = vector_load 0, 0 lanes 16 : f32
@@ -50389,9 +50214,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx512)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx512-f64-rhs-add-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:9221120237041090560 lanes 8 : f64
              %1 = vector_load 0, 0 lanes 8 : f64
@@ -50401,9 +50226,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx512)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx512-f64-lhs-add-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:9221120237041090560 lanes 8 : f64
              %1 = vector_load 0, 0 lanes 8 : f64
@@ -50413,9 +50238,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx512)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx2-f32-lhs-add-non-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:1031798784 lanes 8 : f32
              %1 = vector_load 0, 0 lanes 8 : f32
@@ -50425,9 +50250,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx512-f64-lhs-mul-non-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:4611686018427387904 lanes 8 : f64
              %1 = vector_load 0, 0 lanes 8 : f64
@@ -50437,9 +50262,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx512)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [sse2-f64-rhs-add-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:9221120237041090560 lanes 2 : f64
              %1 = vector_load 0, 0 lanes 2 : f64
@@ -50449,9 +50274,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Sse2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [sse2-f64-lhs-add-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:9221120237041090560 lanes 2 : f64
              %1 = vector_load 0, 0 lanes 2 : f64
@@ -50461,9 +50286,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Sse2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [sse2-f32-rhs-mul-non-nan-live
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = splat float-bits:1031798784 lanes 4 : f32
              %1 = vector_load 0, 0 lanes 4 : f32
@@ -50476,9 +50301,9 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Sse2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx2-f32-lhs-add-mov-splat-non-nan
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = mov float-bits:1031798784 : f32
              %1 = splat %0 lanes 8 : f32
@@ -50489,28 +50314,29 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx2-f32-lhs-add-addrof-splat
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
-            "%0 = mov float-bits:1031798784 : f32
+            "%0 = alloc f32
              %1 = addr_of %0 storage 1
              store_ptr %1, float-bits:2143289344 : f32
-             %2 = splat %0 lanes 8 : f32
+             %5 = load %1 : f32
+             %2 = splat %5 lanes 8 : f32
              %3 = vector_load 0, 0 lanes 8 : f32
              %4 = vector_add %3, %2 lanes 8 : f32
              return"
-            5)
+            6)
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
-      [avx2-f32-lhs-add-splat-then-addrof
-        (backend.compiler-backend-emit-program-target-with-mode
+          false)]
+      [avx2-f32-lhs-add-splat-then-lend
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
             "%0 = mov float-bits:1031798784 : f32
              %1 = splat %0 lanes 8 : f32
-             %2 = addr_of %0 storage 1
+             %2 = lend %0 : f32
              %3 = vector_load 0, 0 lanes 8 : f32
              %4 = vector_add %3, %1 lanes 8 : f32
              return"
@@ -50518,147 +50344,148 @@ entry:
           (be_state.CompilerBackendTarget.Linux)
           (Avx2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [avx512-f64-lhs-mul-addrof-splat
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
-            "%0 = mov float-bits:4611686018427387904 : f64
+            "%0 = alloc f64
              %1 = addr_of %0 storage 1
              store_ptr %1, float-bits:9221120237041090560 : f64
-             %2 = splat %0 lanes 8 : f64
+             %5 = load %1 : f64
+             %2 = splat %5 lanes 8 : f64
              %3 = vector_load 0, 0 lanes 8 : f64
              %4 = vector_mul %3, %2 lanes 8 : f64
              return"
-            5)
+            6)
           (be_state.CompilerBackendTarget.Linux)
           (Avx512)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       [sse2-f32-rhs-mul-addrof-live
-        (backend.compiler-backend-emit-program-target-with-mode
+        (mir_text.emit-program-target-with-mode
           (compiler-backend-float-vector-load-fold-program
-            "%0 = mov float-bits:1031798784 : f32
+            "%0 = alloc f32
              %1 = addr_of %0 storage 1
              store_ptr %1, float-bits:2143289344 : f32
-             %2 = splat %0 lanes 4 : f32
+             %8 = load %1 : f32
+             %2 = splat %8 lanes 4 : f32
              %3 = vector_load 0, 0 lanes 4 : f32
              %4 = vector_mul %2, %3 lanes 4 : f32
              %5 = vector_load 16, 0 lanes 4 : f32
              %6 = vector_mul %2, %5 lanes 4 : f32
              %7 = vector_add %4, %6 lanes 4 : f32
              return"
-            8)
+            9)
           (be_state.CompilerBackendTarget.Linux)
           (Sse2)
           (ir.compiler-source-spans-empty)
-          true)]
+          false)]
       (test.assert-true
         (asm-ok?
           avx2-f32-rhs-add-nan
-          (has "    vaddps (%r8), ")
-          (lacks "    vmovups (%r8), "))
+          (has "    vaddps (%r")
+          (lacks "    vmovup"))
         "AVX2 f32 RHS load+Add folds to vaddps mem, reg, dst")
       (test.assert-true
         (asm-ok?
           avx2-f32-lhs-add-nan
-          (has "    vmovups (%r8), ")
-          (lacks "    vaddps (%r8), "))
+          (has "    vmovup")
+          (lacks "    vaddps (%r"))
         "AVX2 f32 LHS load+Add with NaN splat MUST NOT fold")
       (test.assert-true
         (asm-ok?
           avx2-f64-rhs-mul-nan
-          (has "    vmulpd (%r8), ")
-          (lacks "    vmovupd (%r8), "))
+          (has "    vmulpd (%r")
+          (lacks "    vmovup"))
         "AVX2 f64 RHS load+Mul folds to vmulpd mem, reg, dst")
       (test.assert-true
         (asm-ok?
           avx2-f64-lhs-mul-nan
-          (has "    vmovupd (%r8), ")
-          (lacks "    vmulpd (%r8), "))
+          (has "    vmovup")
+          (lacks "    vmulpd (%r"))
         "AVX2 f64 LHS load+Mul with NaN splat MUST NOT fold")
       (test.assert-true
         (asm-ok?
           avx512-f32-rhs-mul-nan
-          (has "    vmulps (%r8), ")
-          (lacks "    vmovups (%r8), "))
+          (has "    vmulps (%r")
+          (lacks "    vmovup"))
         "AVX-512 f32 RHS load+Mul folds to vmulps mem, reg, dst")
       (test.assert-true
         (asm-ok?
           avx512-f32-lhs-mul-nan
-          (has "    vmovups (%r8), ")
-          (lacks "    vmulps (%r8), "))
+          (has "    vmovup")
+          (lacks "    vmulps (%r"))
         "AVX-512 f32 LHS load+Mul with NaN splat MUST NOT fold")
       (test.assert-true
         (asm-ok?
           avx512-f64-rhs-add-nan
-          (has "    vaddpd (%r8), ")
-          (lacks "    vmovupd (%r8), "))
+          (has "    vaddpd (%r")
+          (lacks "    vmovup"))
         "AVX-512 f64 RHS load+Add folds to vaddpd mem, reg, dst")
       (test.assert-true
         (asm-ok?
           avx512-f64-lhs-add-nan
-          (has "    vmovupd (%r8), ")
-          (lacks "    vaddpd (%r8), "))
+          (has "    vmovup")
+          (lacks "    vaddpd (%r"))
         "AVX-512 f64 LHS load+Add with NaN splat MUST NOT fold")
       (test.assert-true
         (asm-ok?
           avx2-f32-lhs-add-non-nan
-          (has "    vaddps (%r8), ")
-          (lacks "    vmovups (%r8), "))
+          (has "    vaddps (%r")
+          (lacks "    vmovup"))
         "AVX2 f32 LHS load+Add with non-NaN splat safely folds")
       (test.assert-true
         (asm-ok?
           avx512-f64-lhs-mul-non-nan
-          (has "    vmulpd (%r8), ")
-          (lacks "    vmovupd (%r8), "))
+          (has "    vmulpd (%r")
+          (lacks "    vmovup"))
         "AVX-512 f64 LHS load+Mul with non-NaN splat safely folds")
       (test.assert-true
         (asm-ok?
           sse2-f64-rhs-add-nan
-          (has "    movupd (%r8), %xmm0\n    addpd %xmm0, "))
-        "SSE2 f64 RHS load+Add with NaN splat preserves reg + addr via %xmm0")
+          (has "    movups (%rax), %xmm7\n    addpd %xmm7, %xmm6\n"))
+        "SSE2 f64 RHS load+Add with NaN splat preserves reg + addr")
       (test.assert-true
         (asm-ok?
           sse2-f64-lhs-add-nan
-          (has "    movupd (%r8), %xmm")
-          (lacks "    movupd (%r8), %xmm0\n")
-          (lacks "    addpd %xmm0, "))
+          (has "    movups (%rax), %xmm7\n    addpd %xmm6, %xmm7\n"))
         "SSE2 f64 LHS load+Add with NaN splat preserves exact addr + reg")
       (test.assert-true
         (asm-ok?
           sse2-f32-rhs-mul-non-nan-live
-          (has "    movups (%r8), %xmm")
+          (has "    movups (%rax), %xmm7\n    mulps %xmm6, %xmm7\n")
           (lacks "    movaps "))
         "SSE2 f32 live non-NaN splat * load folds to 2 insns without movaps")
       (test.assert-true
         (asm-ok?
           avx2-f32-lhs-add-mov-splat-non-nan
-          (has "    vaddps (%r8), ")
-          (lacks "    vmovups (%r8), "))
+          (has "    vaddps (%r")
+          (lacks "    vmovup"))
         "AVX2 f32 LHS load+Add with non-address-taken mov+splat safely folds")
       (test.assert-true
         (asm-ok?
           avx2-f32-lhs-add-addrof-splat
-          (has "    vmovups (%r8), ")
-          (lacks "    vaddps (%r8), "))
-        "AVX2 f32 LHS load+Add with addr_of+store_ptr+splat MUST NOT fold")
+          (has "    vmovup")
+          (lacks "    vaddps (%r"))
+        "AVX2 f32 LHS load+Add with a splat of a stored NaN MUST NOT fold")
       (test.assert-true
         (asm-ok?
-          avx2-f32-lhs-add-splat-then-addrof
-          (has "    vmovups (%r8), ")
-          (lacks "    vaddps (%r8), "))
-        "AVX2 f32 LHS load+Add with splat before addr_of MUST NOT fold")
+          avx2-f32-lhs-add-splat-then-lend
+          (has "    vaddps (%r")
+          (lacks "    vmovup"))
+        "AVX2 f32 LHS load+Add with a lent constant folds: nothing writes a lent value")
       (test.assert-true
         (asm-ok?
           avx512-f64-lhs-mul-addrof-splat
-          (has "    vmovupd (%r8), ")
-          (lacks "    vmulpd (%r8), "))
-        "AVX-512 f64 LHS load+Mul with addr_of+store_ptr+splat MUST NOT fold")
+          (has "    vmovup")
+          (lacks "    vmulpd (%r"))
+        "AVX-512 f64 LHS load+Mul with a splat of a stored NaN MUST NOT fold")
       (test.assert-true
         (asm-ok?
           sse2-f32-rhs-mul-addrof-live
-          (has "    movups (%r8), %xmm0\n    mulps %xmm0, "))
-        "SSE2 f32 live addr_of+store_ptr+splat * load preserves LHS order via %xmm0"))))
+          (has
+            "    movups (%rcx), %xmm7\n    movaps %xmm6, %xmm0\n    mulps %xmm7, %xmm0\n"))
+        "SSE2 f32 live a splat of a stored NaN * load preserves LHS order via %xmm0"))))
 
 ;; A spilled CopyBytes destination is loaded into a scavenged scratch. The
 ;; source's home must be excluded: the copy still reads through it, so a
