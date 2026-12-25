@@ -23,3 +23,8 @@ spmd_scan_index_replace_reject|check-fail|tests/safety/spmd_scan_index_replace_r
 spmd_scan_index_mut_borrow_reject|check-fail|tests/safety/spmd_scan_index_mut_borrow_reject.tl|-|SPMD loop index binding is read-only
 spmd_scan_index_ptr_addr_reject|check-fail|tests/safety/spmd_scan_index_ptr_addr_reject.tl|-|SPMD loop index binding is read-only
 spmd_index_shadow_mut_ok|run-exit|tests/safety/spmd_index_shadow_mut_ok.tl|42|-
+spmd_helper_index_param_mut_ok|run-exit|tests/safety/spmd_helper_index_param_mut_ok.tl|42|-
+spmd_helper_index_mut_write_reject|check-fail|tests/safety/spmd_helper_index_mut_write_reject.tl|-|foreach does not support non-contiguous array element destination indexes
+spmd_helper_index_if_mut_write_reject|check-fail|tests/safety/spmd_helper_index_if_mut_write_reject.tl|-|foreach does not support non-contiguous array element destination indexes
+spmd_helper_index_mut_borrow_write_reject|check-fail|tests/safety/spmd_helper_index_mut_borrow_write_reject.tl|-|mutable borrow of by-value place is only supported as an immediate call argument
+spmd_helper_index_ptr_addr_write_reject|check-fail|tests/safety/spmd_helper_index_ptr_addr_write_reject.tl|-|foreach varying value type is not supported: (MutPtr i64)

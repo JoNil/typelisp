@@ -30823,6 +30823,9 @@
   (ForeachCoordinate i64 i64 i64 i64)
   (CompactIndex)
   (CompactSlot)
+  (HelperIndex)
+  (HelperCompactIndex)
+  (HelperCompactSlot)
   ;; A sentinel above an ordered scan body's bindings (and a helper's, when
   ;; the scan body calls it): iterations run in scalar order, so a varying
   ;; write there needs no disjoint destination.
@@ -60169,7 +60172,7 @@
             old-binding.ty
             class
             old-binding.scope
-            old-binding.role))
+            Value))
         (tc-spmd-env-new new-bindings old-len)))))
 
 (define (tc-spmd-env-mark-outer [env : TcSpmdEnv]) : TcSpmdEnv
@@ -60200,20 +60203,20 @@
     (for [index (iterator.range 0 left-len)]
       (let
         [binding : TcSpmdBinding (tc-spmd-binding-at left.bindings index)]
-        [class : TcSpmdClass
-          (if (>= index (tc-spmd-env-len right))
-            binding.class
-            (tc-spmd-merge-class
-              binding.class
-              (tc-spmd-binding-at right.bindings index).class))]
+        [rb : TcSpmdBinding
+          (if (< index (tc-spmd-env-len right))
+            (tc-spmd-binding-at right.bindings index)
+            binding)]
         (set!
           (array-ref merged index)
           (tc-spmd-binding
             binding.name
             binding.ty
-            class
+            (tc-spmd-merge-class binding.class rb.class)
             binding.scope
-            binding.role))))
+            (match rb.role
+              [(Value) Value]
+              [_ binding.role])))))
     (tc-spmd-env-new merged left-len)))
 
 ;; --- foreach-active scopes (#8306) ---
@@ -80595,11 +80598,11 @@
         (ast.ast-expr-segment-bases-get expr-bases inner-box))]
     [(Var name)
       (match (tc-spmd-env-lookup-id spmd-env name)
-        ;; A helper never proves a rank-2 row-major write: its body sees the
-        ;; coordinate as a plain varying value.
-        [(Found _ _ _ (ForeachCoordinate _ _ _ _)) Value]
-        [(Found _ _ _ role) role]
-        [(Missing) Value])]
+        [(Found _ _ _ (or (ForeachIndex) (HelperIndex))) HelperIndex]
+        [(Found _ _ _ (or (CompactIndex) (HelperCompactIndex)))
+          HelperCompactIndex]
+        [(Found _ _ _ (or (CompactSlot) (HelperCompactSlot))) HelperCompactSlot]
+        [_ Value])]
     [_ Value]))
 
 (define (tc-spmd-inline-helper-bind-args-at
@@ -81344,10 +81347,12 @@
 
 (define (tc-spmd-masked-if-index-var? [spmd-env : TcSpmdEnv] [name-id : i64]) : bool
   (match (tc-spmd-env-lookup-id spmd-env name-id)
-    [(or (Found _ (Varying) (Local) (ForeachIndex))
-         (Found _ (Varying) (Local) (CompactIndex))
-         (Found _ (Varying) (Local) (CompactSlot)))
-      true]
+    [(Found _ (Varying) (Local) r)
+      (match r
+        [(or (ForeachIndex) (CompactIndex) (CompactSlot) (HelperIndex)
+             (HelperCompactIndex) (HelperCompactSlot))
+          true]
+        [_ false])]
     [_ false]))
 
 (define (tc-spmd-env-has-compact-slot-at? [bindings : u64] [index : i64]) : bool
@@ -81356,7 +81361,7 @@
     (match (tc-spmd-binding-at bindings index)
       [(TcSpmdBinding _ _ _ _ role)
         (match role
-          [(CompactSlot) true]
+          [(or (CompactSlot) (HelperCompactSlot)) true]
           [_ (tc-spmd-env-has-compact-slot-at? bindings (- index 1))])])))
 
 (define (tc-spmd-env-has-compact-slot? [env : TcSpmdEnv]) : bool
@@ -81398,15 +81403,11 @@
             (ast.ast-expr-segment-bases-get expr-bases inner-box)]
           (tc-spmd-foreach-direct-index expr-bases spmd-env inner))]
       [(Var name)
-        (if (let
-          [name-id : i64 name]
-          (match (tc-spmd-env-lookup-id spmd-env name-id)
-            [(or (Found _ (Varying) (Local) (ForeachIndex))
-                 (Found _ (Varying) (Local) (CompactSlot)))
-              true]
-            [_ false]))
-          Ok
-          (tc-spmd-foreach-index-unsupported spmd-env))]
+        (match (tc-spmd-env-lookup-id spmd-env name)
+          [(Found _ (Varying) (Local) (or (ForeachIndex) (CompactSlot))) Ok]
+          [(Found _ (Varying) (Local) (or (HelperIndex) (HelperCompactSlot)))
+            Ok]
+          [_ (tc-spmd-foreach-index-unsupported spmd-env)])]
       [_ (tc-spmd-foreach-index-unsupported spmd-env)])))
 
 (define (tc-spmd-index-rank1
@@ -83181,19 +83182,18 @@
   (tc-expr-var-name-id b (& (ast.ast-expr-segment-bases-get b p))))
 
 (define (tc-spmd-readonly-ok [env : TcSpmdEnv] [id : i64]) : ResultTcUnit
-  (let
-    [msg : String
-      (match (tc-spmd-env-lookup-id env id)
-        [(Found _ _ _ (or (ForeachIndex) (CompactIndex)))
-          "SPMD loop index binding is read-only"]
-        [(Found _ _ _ (CompactSlot)) "spmd-compact slot binding is read-only"]
-        [(Found _ _ _ (ActiveLane)) "foreach-active lane binding is read-only"]
-        [(Found _ _ _ (ForeachCoordinate _ _ _ _))
-          "rank-2 foreach coordinate bindings are read-only"]
-        [_ ""])]
-    (if (or (< id 0) (string.eq msg ""))
-      Ok
-      (tc-err-unit (Spmd) (str_cat.str-cat "typecheck: " msg)))))
+  (match (tc-spmd-env-lookup-id env id)
+    [(Found _ _ _ (or (ForeachIndex) (CompactIndex)))
+      (tc-err-unit (Spmd) "typecheck: SPMD loop index binding is read-only")]
+    [(Found _ _ _ (CompactSlot))
+      (tc-err-unit (Spmd) "typecheck: spmd-compact slot binding is read-only")]
+    [(Found _ _ _ (ActiveLane))
+      (tc-err-unit (Spmd) "typecheck: foreach-active lane binding is read-only")]
+    [(Found _ _ _ (ForeachCoordinate _ _ _ _))
+      (tc-err-unit
+        (Spmd)
+        "typecheck: rank-2 foreach coordinate bindings are read-only")]
+    [_ Ok]))
 
 (define (tc-spmd-expr-id
   [ctx : TcContext]
@@ -84487,11 +84487,17 @@
     [(Syscall args)
       (tc-spmd-uniform-args-call ctx expr-bases env spmd-env expr-ty args)]
     [_
-      (match expr
-        [(or (Borrow true _ p) (PtrAddrOf p))
-          (try (tc-spmd-readonly-ok spmd-env (tc-spmd-place-id expr-bases p)))]
-        [_ unit])
       (let
+        [spmd-env : TcSpmdEnv
+          (match expr
+            [(or (Borrow true _ p) (PtrAddrOf p))
+              (let
+                [id : i64 (tc-spmd-place-id expr-bases p)]
+                (try (tc-spmd-readonly-ok spmd-env id))
+                (if (tc-spmd-masked-if-index-var? spmd-env id)
+                  (tc-spmd-env-set-local-class-id spmd-env id Varying)
+                  spmd-env))]
+            [_ spmd-env])]
         [info : TcSpmdExprListInfo
           (try
             (tc-spmd-expr-list
