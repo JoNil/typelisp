@@ -75,6 +75,7 @@
       -1
       (__tl_make-array i64 0)
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+      (__tl_make-array tli.TliGeneratedRow 0)
       (tli.tli-template-payload-empty))))
 
 (cfg
@@ -1556,6 +1557,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
@@ -1777,6 +1779,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
@@ -2796,6 +2799,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref mods 1)
@@ -2818,6 +2822,7 @@
         -1
         (__tl_make-array i64 0)
         (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+        (__tl_make-array tli.TliGeneratedRow 0)
         (tli.tli-template-payload-empty)))
     (set!
       (array-ref ext-refs 0)
