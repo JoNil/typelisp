@@ -521,7 +521,9 @@
   [files : (& files svec.Vec)]
   [root : (& root str)]
   [do-list : bool]
-  [do-fixtures : bool]) : ValidateExpandedResult
+  [do-fixtures : bool]
+  [shard-index : i64]
+  [shard-total : i64]) : ValidateExpandedResult
   (let
     [seen-ids : svec.Vec (svec.new)]
     [seen-sources : svec.Vec (svec.new)]
@@ -605,7 +607,7 @@
                 (and ok do-list)
                 (bbc.byte-buf-builder-append-string
                   (&mut out)
-                  (parser.render-list (& pf))))))))
+                  (parser.render-list (& pf) shard-index shard-total)))))))
       (+= fi 1))
     (ValidateExpandedResult ok err (bbc.byte-buf-builder-finish-string (& out)))))
 
@@ -674,7 +676,7 @@
 ;; ---------------------------------------------------------------- main
 (define (usage-error) : i64
   (io.print-error
-    "usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE.cases...\n")
+    "usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] [--shard K/N] [--exec-only] FILE.cases...\n")
   2)
 
 (define (main) : i64
@@ -686,7 +688,11 @@
           (args.flag-option "list-fixtures" "list-fixtures" "")
           (args.option-spec-cons
             (args.value-option "only" "only" "")
-            (args.option-spec-empty))))]
+            (args.option-spec-cons
+              (args.value-option "shard" "shard" "")
+              (args.option-spec-cons
+                (args.flag-option "exec-only" "exec-only" "")
+                (args.option-spec-empty))))))]
     (match (args.parse-argv specs 1)
       [(args.ErrArgsParsed _) (usage-error)]
       [(args.OkArgsParsed parsed)
@@ -694,431 +700,507 @@
           [do-list : bool (args.option-present? (& parsed) "list")]
           [do-fixtures : bool (args.option-present? (& parsed) "list-fixtures")]
           [only-glob : String (args.option-value-or (& parsed) "only" "*")]
+          [shard-raw : String (args.option-value-or (& parsed) "shard" "")]
+          [exec-only : bool (args.option-present? (& parsed) "exec-only")]
+          [shard-spec : util.ParsedShard
+            (if (= (string.string-length (& shard-raw)) 0)
+              (util.ParsedShard true 1 1)
+              (util.parse-shard-spec (& shard-raw)))]
           [nfiles : i64 (svec.len (& parsed.positionals))]
           (when do-fixtures (set! do-list true))
-          (if (= nfiles 0)
-            (usage-error)
-            (let
-              [cwd-fallback : String
-                (match (fs.try-current-dir)
-                  [(io.OkIoString d) d]
-                  [(io.ErrIoString _) "."])]
-              [root : String
-                (env-nonempty-or "TYPELISP_CODEGEN_CASES_ROOT" (& cwd-fallback))]
-              [native-root : String
-                (env-nonempty-or "TYPELISP_CODEGEN_CASES_NATIVE_ROOT" (& root))]
-              [compiler : String (env-or "TYPELISP_CODEGEN_CASES_COMPILER" "")]
-              [host : String
-                (env-nonempty-or "TYPELISP_CODEGEN_CASES_HOST" (util.host-name))]
-              [host-target : String
-                (str_cat.str-cat (string.copy (& host)) "-x86_64")]
-              [exe-ext : String
-                (if (string.eq (& host) "windows")
-                  ".exe"
-                  "")]
-              [lib-prefix : String
-                (if (string.eq (& host) "windows")
-                  ""
-                  "lib")]
-              [lib-suffix : String
-                (if (string.eq (& host) "windows")
-                  ".lib"
-                  ".a")]
-              [isas-raw : String
-                (env-or "TYPELISP_CODEGEN_CASES_NATIVE_ISAS" "")]
-              [native-isas : svec.Vec (util.split-words-blank (& isas-raw))]
-              [sde-bin : String (env-or "TYPELISP_SDE_BIN" "")]
-              [sde-policy : String
-                (env-nonempty-or "TYPELISP_AVX512_EXECUTION" "auto")]
-              [simd-filter : String (env-or "TYPELISP_SIMD_MODE_FILTER" "")]
-              [timing-file : String (env-or "TYPELISP_CI_TIMING_FILE" "")]
-              [timing-on : bool
-                (and
-                  (string.eq (env-or "TYPELISP_CI_TIMING" "0") "1")
-                  (> (string.string-length (& timing-file)) 0))]
-              [timing-gate : String
-                (env-nonempty-or "TYPELISP_CI_TIMING_GATE" "ungated")]
-              [timing-host : String
-                (env-nonempty-or "TYPELISP_CI_TIMING_HOST" "unknown")]
-              [sh-bin : String
-                (env-nonempty-or "TYPELISP_CODEGEN_CASES_SH" "sh")]
-              [work-root : String
-                (env-nonempty-or
-                  "CODEGEN_CASES_WORKDIR"
+          (cond
+            [(= nfiles 0) (usage-error)]
+            [(not shard-spec.ok)
+              (io.print-error
+                (str_cat.str-cat
+                  "codegen-cases: invalid --shard value (expected K/N with 1 <= K <= N): "
+                  shard-raw
+                  "\n"))
+              2]
+            [(and do-fixtures (or (> shard-spec.total 1) exec-only))
+              (usage-error)]
+            [else
+              (let
+                [shard-index : i64 shard-spec.index]
+                [shard-total : i64 shard-spec.total]
+                [cwd-fallback : String
+                  (match (fs.try-current-dir)
+                    [(io.OkIoString d) d]
+                    [(io.ErrIoString _) "."])]
+                [root : String
+                  (env-nonempty-or
+                    "TYPELISP_CODEGEN_CASES_ROOT"
+                    (& cwd-fallback))]
+                [native-root : String
+                  (env-nonempty-or
+                    "TYPELISP_CODEGEN_CASES_NATIVE_ROOT"
+                    (& root))]
+                [compiler : String
+                  (env-or "TYPELISP_CODEGEN_CASES_COMPILER" "")]
+                [host : String
+                  (env-nonempty-or
+                    "TYPELISP_CODEGEN_CASES_HOST"
+                    (util.host-name))]
+                [host-target : String
+                  (str_cat.str-cat (string.copy (& host)) "-x86_64")]
+                [exe-ext : String
+                  (if (string.eq (& host) "windows")
+                    ".exe"
+                    "")]
+                [lib-prefix : String
+                  (if (string.eq (& host) "windows")
+                    ""
+                    "lib")]
+                [lib-suffix : String
+                  (if (string.eq (& host) "windows")
+                    ".lib"
+                    ".a")]
+                [isas-raw : String
+                  (env-or "TYPELISP_CODEGEN_CASES_NATIVE_ISAS" "")]
+                [native-isas : svec.Vec (util.split-words-blank (& isas-raw))]
+                [sde-bin : String (env-or "TYPELISP_SDE_BIN" "")]
+                [sde-policy : String
+                  (env-nonempty-or "TYPELISP_AVX512_EXECUTION" "auto")]
+                [simd-filter : String (env-or "TYPELISP_SIMD_MODE_FILTER" "")]
+                [timing-file : String (env-or "TYPELISP_CI_TIMING_FILE" "")]
+                [timing-on : bool
+                  (and
+                    (string.eq (env-or "TYPELISP_CI_TIMING" "0") "1")
+                    (> (string.string-length (& timing-file)) 0))]
+                [timing-gate : String
+                  (env-nonempty-or "TYPELISP_CI_TIMING_GATE" "ungated")]
+                [timing-host : String
+                  (env-nonempty-or "TYPELISP_CI_TIMING_HOST" "unknown")]
+                [sh-bin : String
+                  (env-nonempty-or "TYPELISP_CODEGEN_CASES_SH" "sh")]
+                [work-root : String
+                  (env-nonempty-or
+                    "CODEGEN_CASES_WORKDIR"
+                    (str_cat.str-cat
+                      (string.copy (& root))
+                      "/target/codegen-cases"))]
+                [only-suffix : String
+                  (if (string.eq (& only-glob) "*")
+                    ""
+                    (str_cat.str-cat
+                      ".only-"
+                      (util.sanitize-only-suffix (& only-glob))))]
+                [shard-suffix : String
+                  (if (> shard-total 1)
+                    (str_cat.str-cat
+                      ".shard-"
+                      (string.int->string shard-index)
+                      "-of-"
+                      (string.int->string shard-total))
+                    "")]
+                [work-suffix : String
                   (str_cat.str-cat
-                    (string.copy (& root))
-                    "/target/codegen-cases"))]
-              [work-suffix : String
-                (if (string.eq (& only-glob) "*")
-                  ""
-                  (str_cat.str-cat
-                    ".only-"
-                    (util.sanitize-only-suffix (& only-glob))))]
-              [workers : i64 (default-workers)]
-              ;; Audited corpora with disjoint work directories may share
-              ;; workers across fragments. Other corpora drain each fragment.
-              [share-fragments : bool
-                (string.eq
-                  (env-or "TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS" "0")
-                  "1")]
-              [total-failures : i64 0]
-              [total-rows : i64 0]
-              [total-skipped : i64 0]
-              [total-selected : i64 0]
-              [total-mode-selected : i64 0]
-              [total-simd-native : i64 0]
-              [total-simd-emulated : i64 0]
-              [total-simd-skipped : i64 0]
-              [expanded-res : util.CaseInputsResult
-                (util.expand-case-inputs (& parsed.positionals))]
-              (if (not expanded-res.ok)
-                (begin
-                  (io.print-error (str_cat.str-cat expanded-res.error "\n"))
-                  2)
-                (let
-                  [val-res : ValidateExpandedResult
-                    (validate-expanded-files
-                      (& expanded-res.files)
-                      (& root)
-                      do-list
-                      do-fixtures)]
-                  (if (not val-res.ok)
-                    (begin
-                      (io.print-error (str_cat.str-cat val-res.error "\n"))
-                      2)
-                    (if do-list
+                    only-suffix
+                    shard-suffix
+                    (if exec-only
+                      ".exec-only"
+                      ""))]
+                [workers : i64 (default-workers)]
+                ;; Audited corpora with disjoint work directories may share
+                ;; workers across fragments. Other corpora drain each fragment.
+                [share-fragments : bool
+                  (string.eq
+                    (env-or "TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS" "0")
+                    "1")]
+                [total-failures : i64 0]
+                [total-rows : i64 0]
+                [total-skipped : i64 0]
+                [total-selected : i64 0]
+                [total-mode-selected : i64 0]
+                [total-simd-native : i64 0]
+                [total-simd-emulated : i64 0]
+                [total-simd-skipped : i64 0]
+                [expanded-res : util.CaseInputsResult
+                  (util.expand-case-inputs (& parsed.positionals))]
+                (if (not expanded-res.ok)
+                  (begin
+                    (io.print-error (str_cat.str-cat expanded-res.error "\n"))
+                    2)
+                  (let
+                    [val-res : ValidateExpandedResult
+                      (validate-expanded-files
+                        (& expanded-res.files)
+                        (& root)
+                        do-list
+                        do-fixtures
+                        shard-index
+                        shard-total)]
+                    (if (not val-res.ok)
                       (begin
-                        (io.stdout-write
-                          (byte_buf.str-as-bytes (& val-res.output)))
-                        0)
-                      (let
-                        [expanded-n : i64 (svec.len (& expanded-res.files))]
-                        [fi : i64 0]
-                        [fatal-exit : i64 0]
-                        (set!
-                          wave-cfg
-                          (exec.RunnerConfig
-                            (string.copy (& root))
-                            (string.copy (& native-root))
-                            compiler
-                            host
-                            host-target
-                            exe-ext
-                            lib-prefix
-                            lib-suffix
-                            native-isas
-                            sde-bin
-                            sde-policy
-                            simd-filter
-                            timing-on
-                            timing-file
-                            timing-gate
-                            timing-host
-                            sh-bin))
-                        (while (and (= fatal-exit 0) (< fi expanded-n))
-                          (let
-                            [cfile : String
-                              (svec.get (& expanded-res.files) fi "")]
-                            [pf : parser.ParsedFile
-                              (parser.parse-cases-file (& cfile) (& root) false)]
-                            (if (not pf.ok)
-                              (begin
-                                (io.print-error (str_cat.str-cat pf.error "\n"))
-                                (set! fatal-exit 2))
-                              (let
-                                [base-name : String
-                                  (util.path-basename-strip-cases (& cfile))]
-                                [work-dir : String
-                                  (str_cat.str-cat
-                                    (string.copy (& work-root))
-                                    "/"
-                                    base-name
-                                    (string.copy (& work-suffix)))]
-                                [native-work-dir : String
-                                  (util.to-native-path
-                                    (& work-dir)
-                                    (& root)
-                                    (& native-root))]
-                                [pre-vars : util.VarTable (util.var-table-new)]
-                                (util.rm-rf! (& work-dir))
-                                (util.ensure-dir! (& work-dir))
-                                (io.stdout-write
-                                  (byte_buf.str-as-bytes
+                        (io.print-error (str_cat.str-cat val-res.error "\n"))
+                        2)
+                      (if do-list
+                        (begin
+                          (io.stdout-write
+                            (byte_buf.str-as-bytes (& val-res.output)))
+                          0)
+                        (let
+                          [expanded-n : i64 (svec.len (& expanded-res.files))]
+                          [fi : i64 0]
+                          [fatal-exit : i64 0]
+                          (set!
+                            wave-cfg
+                            (exec.RunnerConfig
+                              (string.copy (& root))
+                              (string.copy (& native-root))
+                              compiler
+                              host
+                              host-target
+                              exe-ext
+                              lib-prefix
+                              lib-suffix
+                              native-isas
+                              sde-bin
+                              sde-policy
+                              simd-filter
+                              timing-on
+                              timing-file
+                              timing-gate
+                              timing-host
+                              sh-bin))
+                          (while (and (= fatal-exit 0) (< fi expanded-n))
+                            (let
+                              [cfile : String
+                                (svec.get (& expanded-res.files) fi "")]
+                              [pf : parser.ParsedFile
+                                (parser.parse-cases-file
+                                  (& cfile)
+                                  (& root)
+                                  false)]
+                              (if (not pf.ok)
+                                (begin
+                                  (io.print-error
+                                    (str_cat.str-cat pf.error "\n"))
+                                  (set! fatal-exit 2))
+                                (let
+                                  [base-name : String
+                                    (util.path-basename-strip-cases (& cfile))]
+                                  [work-dir : String
                                     (str_cat.str-cat
-                                      "[codegen-cases] "
-                                      (string.copy (& cfile))
-                                      "\n")))
-                                ;; Write pre-case file blocks once relative to {{work}}
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "root"
-                                  (& root))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "native-root"
-                                  (& native-root))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "work"
-                                  (& work-dir))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "native-work"
-                                  (& native-work-dir))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "host"
-                                  (& wave-cfg.host))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "host-target"
-                                  (& wave-cfg.host-target))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "exe"
-                                  (& wave-cfg.exe-ext))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "lib-prefix"
-                                  (& wave-cfg.lib-prefix))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "lib-suffix"
-                                  (& wave-cfg.lib-suffix))
-                                (util.var-table-set!
-                                  (&mut pre-vars)
-                                  "compiler"
-                                  (& wave-cfg.compiler))
-                                (let
-                                  [npf : i64
-                                    (parser.parsed-pre-files-len (& pf))]
-                                  [pi : i64 0]
-                                  (while (< pi npf)
-                                    (let
-                                      [fb : parser.FileBlock
-                                        (parser.parsed-pre-files-get (& pf) pi)]
-                                      (exec.write-file-block!
-                                        (& pre-vars)
-                                        (& work-dir)
-                                        (& fb.path)
-                                        (& fb.flags)
-                                        (& fb.content)))
-                                    (+= pi 1)))
-                                ;; Build variant job list (applying --only, hosts, and SIMD_MODE_FILTER)
-                                (let
-                                  [first-job : i64 (jobvec.len (& wave-jobs))]
-                                  [fragment-index : i64
-                                    (fragments.len (& wave-fragments))]
-                                  [nc : i64 (parser.parsed-cases-len (& pf))]
-                                  [ci : i64 0]
-                                  (while (< ci nc)
-                                    (let
-                                      [cdef : parser.CaseDef
-                                        (parser.parsed-cases-get (& pf) ci)]
-                                      (when
-                                        (util.glob-match?
-                                          (& only-glob)
-                                          (& cdef.id))
-                                        (+= total-selected 1)
-                                        (if (not
-                                          (or
-                                            (exec.word-in-list?
-                                              "all"
-                                              (& cdef.hosts))
-                                            (exec.word-in-list?
-                                              (& wave-cfg.host)
-                                              (& cdef.hosts))))
-                                          (io.stdout-write
-                                            (byte_buf.str-as-bytes
-                                              (str_cat.str-cat
-                                                "[codegen-cases] skip "
-                                                (string.copy (& cdef.id))
-                                                " (hosts: "
-                                                (string.copy (& cdef.hosts))
-                                                ")\n")))
-                                          (let
-                                            [repo-barrier : bool
-                                              (parser.case-needs-repo-barrier?
-                                                (& cdef))]
-                                            [ts : svec.Vec
-                                              (util.split-words-blank
-                                                (& cdef.target))]
-                                            [os : svec.Vec
-                                              (util.split-words-blank
-                                                (& cdef.opt))]
-                                            [ms : svec.Vec
-                                              (util.split-words-blank
-                                                (& cdef.mode))]
-                                            [es : svec.Vec
-                                              (util.split-words-blank
-                                                (& cdef.each))]
-                                            [nt : i64 (svec.len (& ts))]
-                                            [no : i64 (svec.len (& os))]
-                                            [nm : i64 (svec.len (& ms))]
-                                            [ne : i64 (svec.len (& es))]
-                                            [ti : i64 0]
-                                            (while (< ti nt)
-                                              (let
-                                                [t : String
-                                                  (svec.get (& ts) ti "")]
-                                                [oi : i64 0]
-                                                (while (< oi no)
-                                                  (let
-                                                    [o : String
-                                                      (svec.get (& os) oi "")]
-                                                    [mi : i64 0]
-                                                    (while (< mi nm)
-                                                      (let
-                                                        [m : String
-                                                          (svec.get
-                                                            (& ms)
-                                                            mi
-                                                            "")]
-                                                        [ei : i64 0]
-                                                        (while (< ei ne)
-                                                          (let
-                                                            [e : String
-                                                              (svec.get
-                                                                (& es)
-                                                                ei
-                                                                "")]
-                                                            (if (not
-                                                              (exec.simd-mode-selected?
-                                                                (& wave-cfg)
-                                                                (& m)))
-                                                              (when
-                                                                (string.eq
-                                                                  (& m)
-                                                                  "-")
-                                                                (+=
-                                                                  total-failures
-                                                                  1)
-                                                                (io.print-error
-                                                                  (str_cat.str-cat
-                                                                    "FAIL "
-                                                                    (string.copy
-                                                                      (& cfile))
-                                                                    ":"
-                                                                    (string.int->string
-                                                                      cdef.line)
-                                                                    " "
-                                                                    (string.copy
-                                                                      (&
-                                                                        cdef.id))
-                                                                    " ["
-                                                                    (exec.variant-name-of
-                                                                      (& t)
-                                                                      (& o)
-                                                                      (& m)
-                                                                      (& e))
-                                                                    "]: cannot determine the backend mode under TYPELISP_SIMD_MODE_FILTER="
-                                                                    (string.copy
-                                                                      (&
-                                                                        wave-cfg.simd-mode-filter))
-                                                                    "\n")))
-                                                              (begin
-                                                                (+=
-                                                                  total-mode-selected
-                                                                  1)
-                                                                (jobvec.push-ref!
-                                                                  (&mut
-                                                                    wave-jobs)
-                                                                  (VariantJob
-                                                                    fragment-index
-                                                                    ci
-                                                                    (string.copy
-                                                                      (& t))
-                                                                    (string.copy
-                                                                      (& o))
-                                                                    (string.copy
-                                                                      (& m))
-                                                                    e
-                                                                    cdef.needs-barrier
-                                                                    repo-barrier)))))
-                                                          (+= ei 1)))
-                                                      (+= mi 1)))
-                                                  (+= oi 1)))
-                                              (+= ti 1))))))
-                                    (+= ci 1))
-                                  (when
-                                    (> (jobvec.len (& wave-jobs)) first-job)
-                                    (exec.prepare-fixture!
-                                      (& wave-cfg)
+                                      (string.copy (& work-root))
+                                      "/"
+                                      base-name
+                                      (string.copy (& work-suffix)))]
+                                  [native-work-dir : String
+                                    (util.to-native-path
                                       (& work-dir)
-                                      (& pf.prepare-script)))
-                                  (fragments.push-ref!
-                                    (&mut wave-fragments)
-                                    (Fragment pf work-dir native-work-dir))
-                                  (when
-                                    (or
-                                      (not share-fragments)
-                                      (= (+ fi 1) expanded-n))
-                                    (let
-                                      [totals : WaveTotals
-                                        (run-queued-fragments! workers)]
-                                      (+= total-failures totals.failures)
-                                      (+= total-rows totals.rows)
-                                      (+= total-skipped totals.skipped)
-                                      (+= total-simd-native totals.simd-native)
-                                      (+=
-                                        total-simd-emulated
-                                        totals.simd-emulated)
-                                      (+=
-                                        total-simd-skipped
-                                        totals.simd-skipped))))))
-                            (+= fi 1)))
-                        (cond
-                          [(!= fatal-exit 0) fatal-exit]
-                          [(= total-selected 0)
-                            (io.print-error
-                              (str_cat.str-cat
-                                "[codegen-cases] no case matches --only "
-                                only-glob
-                                "\n"))
-                            1]
-                          [(and
-                            (>
-                              (string.string-length
-                                (& wave-cfg.simd-mode-filter))
-                              0)
-                            (= total-mode-selected 0))
-                            (io.print-error
-                              (str_cat.str-cat
-                                "[codegen-cases] TYPELISP_SIMD_MODE_FILTER="
-                                (string.copy (& wave-cfg.simd-mode-filter))
-                                " selected no case variant\n"))
-                            1]
-                          [(> total-failures 0)
-                            (io.print-error
-                              (str_cat.str-cat
-                                "[codegen-cases] FAILED: "
-                                (string.int->string total-failures)
-                                " failure(s); "
-                                (string.int->string total-rows)
-                                " expectation(s) checked, "
-                                (string.int->string total-skipped)
-                                " skipped\n"))
-                            1]
-                          [else
-                            (io.stdout-write
-                              (byte_buf.str-as-bytes
+                                      (& root)
+                                      (& native-root))]
+                                  [pre-vars : util.VarTable
+                                    (util.var-table-new)]
+                                  (util.rm-rf! (& work-dir))
+                                  (util.ensure-dir! (& work-dir))
+                                  (io.stdout-write
+                                    (byte_buf.str-as-bytes
+                                      (str_cat.str-cat
+                                        "[codegen-cases] "
+                                        (string.copy (& cfile))
+                                        "\n")))
+                                  ;; Write pre-case file blocks once relative to {{work}}
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "root"
+                                    (& root))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "native-root"
+                                    (& native-root))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "work"
+                                    (& work-dir))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "native-work"
+                                    (& native-work-dir))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "host"
+                                    (& wave-cfg.host))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "host-target"
+                                    (& wave-cfg.host-target))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "exe"
+                                    (& wave-cfg.exe-ext))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "lib-prefix"
+                                    (& wave-cfg.lib-prefix))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "lib-suffix"
+                                    (& wave-cfg.lib-suffix))
+                                  (util.var-table-set!
+                                    (&mut pre-vars)
+                                    "compiler"
+                                    (& wave-cfg.compiler))
+                                  (let
+                                    [npf : i64
+                                      (parser.parsed-pre-files-len (& pf))]
+                                    [pi : i64 0]
+                                    (while (< pi npf)
+                                      (let
+                                        [fb : parser.FileBlock
+                                          (parser.parsed-pre-files-get
+                                            (& pf)
+                                            pi)]
+                                        (exec.write-file-block!
+                                          (& pre-vars)
+                                          (& work-dir)
+                                          (& fb.path)
+                                          (& fb.flags)
+                                          (& fb.content)))
+                                      (+= pi 1)))
+                                  ;; Build variant job list (applying --only, hosts, and SIMD_MODE_FILTER)
+                                  (let
+                                    [first-job : i64 (jobvec.len (& wave-jobs))]
+                                    [fragment-index : i64
+                                      (fragments.len (& wave-fragments))]
+                                    [nc : i64 (parser.parsed-cases-len (& pf))]
+                                    [ci : i64 0]
+                                    (while (< ci nc)
+                                      (let
+                                        [cdef : parser.CaseDef
+                                          (parser.parsed-cases-get (& pf) ci)]
+                                        (when
+                                          (and
+                                            (util.shard-selected?
+                                              (& cdef.id)
+                                              shard-index
+                                              shard-total)
+                                            (util.glob-match?
+                                              (& only-glob)
+                                              (& cdef.id)))
+                                          (+= total-selected 1)
+                                          (cond
+                                            [(and
+                                                exec-only
+                                                (parser.case-is-pure-compile?
+                                                  (& cdef)))
+                                              (io.stdout-write
+                                                (byte_buf.str-as-bytes
+                                                  (str_cat.str-cat
+                                                    "[codegen-cases] skip "
+                                                    (string.copy (& cdef.id))
+                                                    " (exec-only: pure compile)\n")))]
+                                            [(not
+                                                (or
+                                                  (exec.word-in-list?
+                                                    "all"
+                                                    (& cdef.hosts))
+                                                  (exec.word-in-list?
+                                                    (& wave-cfg.host)
+                                                    (& cdef.hosts))))
+                                              (io.stdout-write
+                                                (byte_buf.str-as-bytes
+                                                  (str_cat.str-cat
+                                                    "[codegen-cases] skip "
+                                                    (string.copy (& cdef.id))
+                                                    " (hosts: "
+                                                    (string.copy (& cdef.hosts))
+                                                    ")\n")))]
+                                            [else
+                                              (let
+                                                [repo-barrier : bool
+                                                  (parser.case-needs-repo-barrier?
+                                                    (& cdef))]
+                                                [ts : svec.Vec
+                                                  (util.split-words-blank
+                                                    (& cdef.target))]
+                                                [os : svec.Vec
+                                                  (util.split-words-blank
+                                                    (& cdef.opt))]
+                                                [ms : svec.Vec
+                                                  (util.split-words-blank
+                                                    (& cdef.mode))]
+                                                [es : svec.Vec
+                                                  (util.split-words-blank
+                                                    (& cdef.each))]
+                                                [nt : i64 (svec.len (& ts))]
+                                                [no : i64 (svec.len (& os))]
+                                                [nm : i64 (svec.len (& ms))]
+                                                [ne : i64 (svec.len (& es))]
+                                                [ti : i64 0]
+                                                (while (< ti nt)
+                                                  (let
+                                                    [t : String
+                                                      (svec.get (& ts) ti "")]
+                                                    [oi : i64 0]
+                                                    (while (< oi no)
+                                                      (let
+                                                        [o : String
+                                                          (svec.get
+                                                            (& os)
+                                                            oi
+                                                            "")]
+                                                        [mi : i64 0]
+                                                        (while (< mi nm)
+                                                          (let
+                                                            [m : String
+                                                              (svec.get
+                                                                (& ms)
+                                                                mi
+                                                                "")]
+                                                            [ei : i64 0]
+                                                            (while (< ei ne)
+                                                              (let
+                                                                [e : String
+                                                                  (svec.get
+                                                                    (& es)
+                                                                    ei
+                                                                    "")]
+                                                                (if (not
+                                                                  (exec.simd-mode-selected?
+                                                                    (& wave-cfg)
+                                                                    (& m)))
+                                                                  (when
+                                                                    (string.eq
+                                                                      (& m)
+                                                                      "-")
+                                                                    (+=
+                                                                      total-failures
+                                                                      1)
+                                                                    (io.print-error
+                                                                      (str_cat.str-cat
+                                                                        "FAIL "
+                                                                        (string.copy
+                                                                          (&
+                                                                            cfile))
+                                                                        ":"
+                                                                        (string.int->string
+                                                                          cdef.line)
+                                                                        " "
+                                                                        (string.copy
+                                                                          (&
+                                                                            cdef.id))
+                                                                        " ["
+                                                                        (exec.variant-name-of
+                                                                          (& t)
+                                                                          (& o)
+                                                                          (& m)
+                                                                          (& e))
+                                                                        "]: cannot determine the backend mode under TYPELISP_SIMD_MODE_FILTER="
+                                                                        (string.copy
+                                                                          (&
+                                                                            wave-cfg.simd-mode-filter))
+                                                                        "\n")))
+                                                                  (begin
+                                                                    (+=
+                                                                      total-mode-selected
+                                                                      1)
+                                                                    (jobvec.push-ref!
+                                                                      (&mut
+                                                                        wave-jobs)
+                                                                      (VariantJob
+                                                                        fragment-index
+                                                                        ci
+                                                                        (string.copy
+                                                                          (& t))
+                                                                        (string.copy
+                                                                          (& o))
+                                                                        (string.copy
+                                                                          (& m))
+                                                                        e
+                                                                        cdef.needs-barrier
+                                                                        repo-barrier)))))
+                                                              (+= ei 1)))
+                                                          (+= mi 1)))
+                                                      (+= oi 1)))
+                                                  (+= ti 1)))])))
+                                      (+= ci 1))
+                                    (when
+                                      (> (jobvec.len (& wave-jobs)) first-job)
+                                      (exec.prepare-fixture!
+                                        (& wave-cfg)
+                                        (& work-dir)
+                                        (& pf.prepare-script)))
+                                    (fragments.push-ref!
+                                      (&mut wave-fragments)
+                                      (Fragment pf work-dir native-work-dir))
+                                    (when
+                                      (or
+                                        (not share-fragments)
+                                        (= (+ fi 1) expanded-n))
+                                      (let
+                                        [totals : WaveTotals
+                                          (run-queued-fragments! workers)]
+                                        (+= total-failures totals.failures)
+                                        (+= total-rows totals.rows)
+                                        (+= total-skipped totals.skipped)
+                                        (+=
+                                          total-simd-native
+                                          totals.simd-native)
+                                        (+=
+                                          total-simd-emulated
+                                          totals.simd-emulated)
+                                        (+=
+                                          total-simd-skipped
+                                          totals.simd-skipped))))))
+                              (+= fi 1)))
+                          (cond
+                            [(!= fatal-exit 0) fatal-exit]
+                            [(and
+                              (= total-selected 0)
+                              (or
+                                (= shard-total 1)
+                                (not (string.eq (& only-glob) "*"))))
+                              (io.print-error
                                 (str_cat.str-cat
-                                  "[simd-execution] codegen-cases avx512 executed="
-                                  (string.int->string
-                                    (+ total-simd-native total-simd-emulated))
-                                  " native="
-                                  (string.int->string total-simd-native)
-                                  " emulated="
-                                  (string.int->string total-simd-emulated)
-                                  " skipped="
-                                  (string.int->string total-simd-skipped)
-                                  "\n")))
-                            (io.stdout-write
-                              (byte_buf.str-as-bytes
+                                  "[codegen-cases] no case matches --only "
+                                  only-glob
+                                  "\n"))
+                              1]
+                            [(and
+                              (>
+                                (string.string-length
+                                  (& wave-cfg.simd-mode-filter))
+                                0)
+                              (= total-mode-selected 0))
+                              (io.print-error
                                 (str_cat.str-cat
-                                  "[codegen-cases] passed: "
+                                  "[codegen-cases] TYPELISP_SIMD_MODE_FILTER="
+                                  (string.copy (& wave-cfg.simd-mode-filter))
+                                  " selected no case variant\n"))
+                              1]
+                            [(> total-failures 0)
+                              (io.print-error
+                                (str_cat.str-cat
+                                  "[codegen-cases] FAILED: "
+                                  (string.int->string total-failures)
+                                  " failure(s); "
                                   (string.int->string total-rows)
                                   " expectation(s) checked, "
                                   (string.int->string total-skipped)
-                                  " skipped\n")))
-                            0])))))))))])))
+                                  " skipped\n"))
+                              1]
+                            [else
+                              (io.stdout-write
+                                (byte_buf.str-as-bytes
+                                  (str_cat.str-cat
+                                    "[simd-execution] codegen-cases avx512 executed="
+                                    (string.int->string
+                                      (+ total-simd-native total-simd-emulated))
+                                    " native="
+                                    (string.int->string total-simd-native)
+                                    " emulated="
+                                    (string.int->string total-simd-emulated)
+                                    " skipped="
+                                    (string.int->string total-simd-skipped)
+                                    "\n")))
+                              (io.stdout-write
+                                (byte_buf.str-as-bytes
+                                  (str_cat.str-cat
+                                    "[codegen-cases] passed: "
+                                    (string.int->string total-rows)
+                                    " expectation(s) checked, "
+                                    (string.int->string total-skipped)
+                                    " skipped\n")))
+                              0])))))))]))])))

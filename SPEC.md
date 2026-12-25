@@ -6435,6 +6435,12 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 - `+`, `-`, `*`, `/` also operate on `f64` and `f32`; floating-point `+` and
   `*` accept two or more matching operands and are left-associated. `%` is not
   defined on floating-point values and is rejected.
+- Runtime floating-point `+`, `-`, `*`, and `/` follow IEEE-754: each operation
+  is rounded once to its operand type, to nearest with ties to even, and
+  infinities, NaN, signed zeros, and division by zero give the IEEE-754 result
+  without a trap. This holds at every optimization level and in every backend
+  mode. The sign and payload of a NaN result are not specified. SIMD
+  `spmd-reduce` may group its additions differently (section 5.15).
 - `neg` accepts integer, `f32`, and `f64` operands and returns the operand
   type unchanged. Integer `neg` follows the wrapping rule above; floating-point
   negation flips the sign bit. Applying `neg` to a nonnumeric operand is a
@@ -10312,7 +10318,10 @@ binary APIs use explicit borrow/copy helpers.
 compiler/runtime surface, not a public growable-collection API. The former bare
 `(Array T)`, `make-array`, `array-push!`, and `array-data` aliases are rejected.
 Public growable collections route through `stdlib.vector`, take `&` / `&mut`
-receivers where possible, and mutate storage in place. Public fixed arrays use
+receivers where possible, and mutate storage in place. Repeated
+`__tl_array-push!` calls can copy the whole array on each push when another
+allocation intervenes; use `stdlib.vector` (`Vec`) or explicit capacity
+doubling instead. Public fixed arrays use
 the import-free `(make-array T N)`, `length` / `array-length`, `array-ref`, and
 `(set! (array-ref items index) value)` core forms. The private forms keep their
 runtime contracts:
@@ -11550,6 +11559,17 @@ mutable, or valid for the requested type.
   To write, take the pointer with `ptr-addr-of` or from `&mut`. Safe code cannot
   break this rule. Breaking it in `unsafe` code, by pointer or field writes,
   atomics, volatile accesses or foreign code, is undefined behavior.
+- The buffer of a `(__tl_dyn-array T)` lies within storage the runtime allocated
+  as an array buffer, or within static array data the compiler emitted. A buffer
+  of zero bytes may have any data pointer. In `unsafe` code, making a descriptor
+  by hand over any other storage, for example over a variable or another array's
+  descriptor, is undefined behavior.
+- An ordinary write must not change an array or string descriptor that an
+  ordinary access reads later, unless the written value is or contains one. A
+  slice's pointer and length are not such a descriptor. Memory that changes from
+  other data to such a descriptor or back, for example a pool slot, is changed
+  through a raw pointer. Safe code cannot break this rule; breaking it in
+  `unsafe` code is undefined behavior.
 - Extern functions may return or accept raw pointers. The ABI contract is
   explicit in the signature but still unsafe: a `(Ptr T)` return may be null,
   dangling, misaligned, or point to fewer than `sizeof(T)` bytes unless the
@@ -11578,6 +11598,39 @@ The second still uses `r` after the raw write to its target, which is undefined:
   (unsafe
     (ptr-write! (ptr-cast (__tl_array-data q) : (MutPtr i64)) 0))
   (deref r))
+```
+
+The first descriptor below covers the last two elements of `q`, so the program
+returns 42. The second covers a variable, which is undefined:
+
+```lisp test=run name=descriptor-over-array-part exit=42 stdout=""
+(define (main) : i64
+  (let
+    [q : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [words : (Array u64 2)
+      (array
+        (unsafe
+          (ptr->int (ptr-offset (__tl_array-data q) 2)))
+        2)]
+    [part : (__tl_dyn-array i64)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of words) : (Ptr (__tl_dyn-array i64)))))]
+    (set! (array-ref part 0) 42)
+    (array-ref q 2)))
+```
+
+```lisp test=ignore name=descriptor-over-variable reason="undefined behavior"
+(let
+  [n : i64 42]
+  [words : (Array u64 2)
+    (array
+      (unsafe
+        (ptr->int (ptr-addr-of n)))
+      1)]
+  [bad : (__tl_dyn-array i64)
+    (unsafe
+      (ptr-read (ptr-cast (ptr-addr-of words) : (Ptr (__tl_dyn-array i64)))))]
+  (array-ref bad 0))
 ```
 
 Raw pointers are for FFI and carefully isolated low-level runtime code. They

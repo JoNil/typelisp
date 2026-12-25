@@ -1966,6 +1966,14 @@
   0)
 (define tc-walk-serial-10 : i64
   0)
+(define tc-walk-visits-11 : i64
+  0)
+(define tc-walk-serial-11 : i64
+  0)
+(define tc-walk-visits-12 : i64
+  0)
+(define tc-walk-serial-12 : i64
+  0)
 (define tc-walk-hit : i64
   0)
 
@@ -2024,7 +2032,15 @@
                                               tc-walk-serial-9
                                               (bit-or
                                                 tc-walk-visits-10
-                                                tc-walk-serial-10))))))))))))))))))))))
+                                                (bit-or
+                                                  tc-walk-serial-10
+                                                  (bit-or
+                                                    tc-walk-visits-11
+                                                    (bit-or
+                                                      tc-walk-serial-11
+                                                      (bit-or
+                                                        tc-walk-visits-12
+                                                        tc-walk-serial-12))))))))))))))))))))))))))
     (io.panic "typecheck: a type walk is open across a job binding")))
 
 (define (tc-type-walk-bind! [job : TcJobState]) : TcTypeWalkBinding
@@ -2334,6 +2350,30 @@
       (begin
         (when (= ,serial 0) (set! ,serial (tc-walk-open! ,family ,job)))
         ,stamped))))
+
+(defmacro (tc-walk-memo-bool
+  [serial : Expr]
+  [family : Expr]
+  [id : Expr]
+  [compute : Expr]) : Expr
+  `(if (> ,serial 0)
+    (let
+      [walk-id : i64 ,id]
+      [walk-code : i64 (tc-walk-probe-table! ,family ,serial walk-id)]
+      (if (= walk-code 2)
+        (= tc-walk-hit 1)
+        (let
+          [walk-ans : bool ,compute]
+          (when
+            (= walk-code 1)
+            (tc-walk-store!
+              ,serial
+              walk-id
+              (if walk-ans
+                1
+                0)))
+          walk-ans)))
+    ,compute))
 
 (define (tc-walk-probe-table! [_family : i64] [serial : i64] [id : i64]) : i64
   (when (or (= (tc-type-walk-table) 0) (< id 0)) (return 0))
@@ -37151,8 +37191,11 @@
 (define (tc-type-env-scoped-stack-reserve-slots!
   [stack : (&mut stack TcTypeEnvScopedStack)]
   [min-capacity : i64]) : unit
-  (while (< (array-length stack.slots) min-capacity)
-    (__tl_array-push! stack.slots (TcTypeEnvScopedSlot 0 (Unit) 0 0 0 0)))
+  (ci.intern-dyn-array-grow!
+    stack.slots
+    TcTypeEnvScopedSlot
+    (array-length stack.slots)
+    min-capacity)
   unit)
 
 (define (tc-type-env-scoped-stack-push-slot!
@@ -47628,12 +47671,21 @@
 ;; mode 3 = contains any mutable reference
 (define (tc-type-list-pred-any? [types : i64] [mode : i64] [arg : i64]) : bool
   (for [index (iterator.range 0 (ast.ty-node-list-len types))]
-    (when
-      (tc-type-pred-any?
-        (& (ast.ty-node-get (ast.ty-node-list-get types index)))
-        mode
-        arg)
-      (return true)))
+    (let
+      [id : i64 (ast.ty-node-list-get types index)]
+      (when
+        (tc-walk-fan
+          tc-walk-visits-11
+          tc-walk-serial-11
+          11
+          0
+          (tc-type-pred-any? (& (ast.ty-node-get id)) mode arg)
+          (tc-walk-memo-bool
+            tc-walk-serial-11
+            11
+            id
+            (tc-type-pred-any? (& (ast.ty-node-get id)) mode arg)))
+        (return true))))
   false)
 
 (define (tc-type-pred-any? [ty : (& ty ast.AstType)] [mode : i64] [arg : i64]) : bool
@@ -47655,7 +47707,12 @@
       (cond
         [(or (= mode 1) (= mode 2)) true]
         [(and (= mode 0) (= name arg)) true]
-        [else (tc-type-pred-any? (& (ast.ty-node-get inner)) mode arg)])]
+        [else
+          (tc-walk-memo-bool
+            tc-walk-serial-11
+            11
+            inner
+            (tc-type-pred-any? (& (ast.ty-node-get inner)) mode arg))])]
     [(or (Region name inner) (Invalidate name inner))
       (cond
         [(= mode 1) true]
@@ -47845,7 +47902,7 @@
     [(Tuple elems) (tc-type-list-contains-region-tag-ref? elems)]
     [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
          (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Invalidate _ elem))
-      (tc-type-contains-region-tag? (ast.ty-node-get elem))]
+      (tc-type-contains-region-tag-id? elem)]
     [(Region _ _) true]
     [_ false]))
 
@@ -48479,9 +48536,7 @@
       (tc-type-collect-regions-into (& (ast.ty-node-get elem)) out)]
     [(or (Ref name inner) (MutRef name inner) (Region name inner)
          (Invalidate name inner))
-      (tc-type-collect-regions-into
-        (& (ast.ty-node-get inner))
-        (tc-name-id-list-add out name))]
+      (tc-type-collect-regions-id inner (tc-name-id-list-add out name))]
     [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes) (VarArgs _ lifetimes))
       (tc-lifetime-list-to-name-id-list-into-at lifetimes out 0)]
     [_ out]))
@@ -54428,18 +54483,39 @@
             same)))]
     [_ true]))
 
+(define (tc-canonicalize-resolved-nominal-type-id [ctx : TcContext] [id : i64]) : ast.AstType
+  (let
+    [code : i64
+      (if (> tc-walk-serial-12 0)
+        (tc-walk-probe-table! 12 tc-walk-serial-12 id)
+        0)]
+    (if (= code 2)
+      (ast.ty-node-get tc-walk-hit)
+      (let
+        [answer : ast.AstType
+          (tc-canonicalize-resolved-nominal-type ctx (ast.ty-node-get id))]
+        (when (= code 1) (tc-walk-store-type! tc-walk-serial-12 id (& answer)))
+        answer))))
+
 (define (tc-canonicalize-resolved-nominal-type-list-at
   [ctx : TcContext]
   [types : i64]
   [index : i64]) : ast.AstTypeList
   (if (>= index (ast.ty-node-list-len types))
     (ast.ast-type-list-new)
-    (ast.ast-type-cons
-      (&
-        (tc-canonicalize-resolved-nominal-type
-          ctx
-          (ast.ty-node-get (ast.ty-node-list-get types index))))
-      (& (tc-canonicalize-resolved-nominal-type-list-at ctx types (+ index 1))))))
+    (let
+      [id : i64 (ast.ty-node-list-get types index)]
+      (ast.ast-type-cons
+        (&
+          (tc-walk-fan
+            tc-walk-visits-12
+            tc-walk-serial-12
+            12
+            (tc-context-job-state ctx).address
+            (tc-canonicalize-resolved-nominal-type ctx (ast.ty-node-get id))
+            (tc-canonicalize-resolved-nominal-type-id ctx id)))
+        (&
+          (tc-canonicalize-resolved-nominal-type-list-at ctx types (+ index 1)))))))
 
 (define (tc-qualified-nominal-indexed-owner-id-or
   [ctx : TcContext]
@@ -54579,7 +54655,7 @@
          (Invalidate _ elem))
       (tc-type-rebuild-1
         (& ty)
-        (tc-canonicalize-resolved-nominal-type ctx (ast.ty-node-get elem)))]
+        (tc-canonicalize-resolved-nominal-type-id ctx elem))]
     [(Enum name) (Enum (tc-source-owned-nominal-name-id ctx name))]
     [(EnumArgs name lifetimes)
       (ast.ast-ty-enum-args
@@ -148655,28 +148731,33 @@
   [ctx : TcContext]
   [s : (& s (MacroDeclOutputScope k))]
   [variants : ast.AstVariantDefList]) : ast.AstVariantDefList
-  (let
-    [changed : bool false]
-    [slots : (__tl_dyn-array ast.AstVariantDef)
-      (__tl_make-array ast.AstVariantDef variants.len)]
-    (for [index (iterator.range 0 variants.len)]
-      (set!
-        (array-ref slots index)
-        (match (ast.ast-variant-def-list-get
-          (& variants)
-          index
-          (ast.ast-variant-def-fallback))
-          [(Def variant-name types cleanups)
-            (ast.AstVariantDef.Def
-              variant-name
-              (ast.ast-type-id-list-map
-                types
-                macro-decl-output-settle-type-id
-                ctx
-                s
-                (&mut changed))
-              cleanups)])))
-    (ast.AstVariantDefList slots variants.len)))
+  ;; Comptime reflection keeps the payload lists past the pass scratch.
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle
+        (tc-macro-state-owner-arena (tc-context-macro-state ctx))))
+    (let
+      [changed : bool false]
+      [slots : (__tl_dyn-array ast.AstVariantDef)
+        (__tl_make-array ast.AstVariantDef variants.len)]
+      (for [index (iterator.range 0 variants.len)]
+        (set!
+          (array-ref slots index)
+          (match (ast.ast-variant-def-list-get
+            (& variants)
+            index
+            (ast.ast-variant-def-fallback))
+            [(Def variant-name types cleanups)
+              (ast.AstVariantDef.Def
+                variant-name
+                (ast.ast-type-id-list-map
+                  types
+                  macro-decl-output-settle-type-id
+                  ctx
+                  s
+                  (&mut changed))
+                cleanups)])))
+      (ast.AstVariantDefList slots variants.len))))
 
 ;; A splice into a complete scope -- one with no import or nested output left
 ;; to publish -- settles its declarations before the walk publishes their
@@ -151656,45 +151737,22 @@
         [index : i64 0]
         [found : bool false]
         (while (and (not found) (< index (ast.ast-type-list-len (& types))))
-          (if (tc-walk-fan
-            tc-walk-visits-6
-            tc-walk-serial-6
-            6
-            (tc-context-job-state ctx).address
-            (tc-type-reaches-cleanup?
-              ctx
-              (tc-context-type-get
-                ctx
-                (ast.ast-type-list-get
-                  (& types)
-                  index
-                  (ast.ast-type-id-fallback))))
-            (let
-              [id : i64
-                (ast.ast-type-list-get
-                  (& types)
-                  index
-                  (ast.ast-type-id-fallback))]
-              [code : i64
-                (if (> tc-walk-serial-6 0)
-                  (tc-walk-probe-table! 6 tc-walk-serial-6 id)
-                  0)]
-              (if (= code 2)
-                (= tc-walk-hit 1)
-                (let
-                  [answer : bool
-                    (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx id))]
-                  (when
-                    (= code 1)
-                    (tc-walk-store!
-                      tc-walk-serial-6
-                      id
-                      (if answer
-                        1
-                        0)))
-                  answer))))
-            (set! found true)
-            unit)
+          (let
+            [id : i64
+              (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback))]
+            (when
+              (tc-walk-fan
+                tc-walk-visits-6
+                tc-walk-serial-6
+                6
+                (tc-context-job-state ctx).address
+                (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx id))
+                (tc-walk-memo-bool
+                  tc-walk-serial-6
+                  6
+                  id
+                  (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx id))))
+              (set! found true)))
           (+= index 1))
         found)]
     [_ false]))
@@ -153084,43 +153142,22 @@
         [index : i64 0]
         [found : bool false]
         (while (and (not found) (< index (ast.ast-type-list-len (& list))))
-          (set!
-            found
-            (tc-walk-fan
-              tc-walk-visits-10
-              tc-walk-serial-10
-              10
-              0
-              (tc-selected-type-contains-view?
-                (ast.ty-node-get
-                  (ast.ast-type-list-get
-                    (& list)
-                    index
-                    (ast.ast-type-id-fallback))))
-              (let
-                [id : i64
-                  (ast.ast-type-list-get
-                    (& list)
-                    index
-                    (ast.ast-type-id-fallback))]
-                [code : i64
-                  (if (> tc-walk-serial-10 0)
-                    (tc-walk-probe-table! 10 tc-walk-serial-10 id)
-                    0)]
-                (if (= code 2)
-                  (= tc-walk-hit 1)
-                  (let
-                    [answer : bool
-                      (tc-selected-type-contains-view? (ast.ty-node-get id))]
-                    (when
-                      (= code 1)
-                      (tc-walk-store!
-                        tc-walk-serial-10
-                        id
-                        (if answer
-                          1
-                          0)))
-                    answer)))))
+          (let
+            [id : i64
+              (ast.ast-type-list-get (& list) index (ast.ast-type-id-fallback))]
+            (set!
+              found
+              (tc-walk-fan
+                tc-walk-visits-10
+                tc-walk-serial-10
+                10
+                0
+                (tc-selected-type-contains-view? (ast.ty-node-get id))
+                (tc-walk-memo-bool
+                  tc-walk-serial-10
+                  10
+                  id
+                  (tc-selected-type-contains-view? (ast.ty-node-get id))))))
           (set! index (+ index 1)))
         found)]
     [(ast.AstType.Array elem _)
@@ -153130,7 +153167,11 @@
     [(ast.AstType.Box elem)
       (tc-selected-type-contains-view? (ast.ty-node-get elem))]
     [(ast.AstType.Ref _ inner)
-      (tc-selected-type-contains-view? (ast.ty-node-get inner))]
+      (tc-walk-memo-bool
+        tc-walk-serial-10
+        10
+        inner
+        (tc-selected-type-contains-view? (ast.ty-node-get inner)))]
     [(ast.AstType.MutRef _ inner)
       (tc-selected-type-contains-view? (ast.ty-node-get inner))]
     [_ false]))
@@ -153347,35 +153388,22 @@
               4
               (tc-context-job-state ctx).address
               (tc-selected-arena-tagged? ctx regions (ast.ty-node-get id))
-              (let
-                [code : i64
-                  (if (> tc-walk-serial-4 0)
-                    (tc-walk-probe-table! 4 tc-walk-serial-4 id)
-                    0)]
-                (if (= code 2)
-                  (= tc-walk-hit 1)
-                  (let
-                    [answer : bool
-                      (tc-selected-arena-tagged?
-                        ctx
-                        regions
-                        (ast.ty-node-get id))]
-                    (when
-                      (= code 1)
-                      (tc-walk-store!
-                        tc-walk-serial-4
-                        id
-                        (if answer
-                          1
-                          0)))
-                    answer))))
+              (tc-walk-memo-bool
+                tc-walk-serial-4
+                4
+                id
+                (tc-selected-arena-tagged? ctx regions (ast.ty-node-get id))))
             (return true))))
       false]
     [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem)
          (ast.AstType.Slice elem) (ast.AstType.Box elem) (ast.AstType.Ptr elem)
          (ast.AstType.MutPtr elem) (ast.AstType.Ref _ elem)
          (ast.AstType.MutRef _ elem))
-      (tc-selected-arena-tagged? ctx regions (ast.ty-node-get elem))]
+      (tc-walk-memo-bool
+        tc-walk-serial-4
+        4
+        elem
+        (tc-selected-arena-tagged? ctx regions (ast.ty-node-get elem)))]
     [_ false]))
 
 (define (tc-selected-arena-erase-lifetimes
@@ -153503,25 +153531,11 @@
               2
               0
               (tc-selected-type-loan-free? (ast.ty-node-get id))
-              (let
-                [code : i64
-                  (if (> tc-walk-serial-2 0)
-                    (tc-walk-probe-table! 2 tc-walk-serial-2 id)
-                    0)]
-                (if (= code 2)
-                  (= tc-walk-hit 1)
-                  (let
-                    [answer : bool
-                      (tc-selected-type-loan-free? (ast.ty-node-get id))]
-                    (when
-                      (= code 1)
-                      (tc-walk-store!
-                        tc-walk-serial-2
-                        id
-                        (if answer
-                          1
-                          0)))
-                    answer))))
+              (tc-walk-memo-bool
+                tc-walk-serial-2
+                2
+                id
+                (tc-selected-type-loan-free? (ast.ty-node-get id))))
             (return false))))
       true]
     [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem)
@@ -155028,11 +155042,7 @@
            (ast.AstType.Region _ inner) (ast.AstType.Invalidate _ inner)
            (ast.AstType.Array inner _) (ast.AstType.DynArray inner)
            (ast.AstType.Box inner) (ast.AstType.Slice inner))
-        (tc-selected-nominal-variances-in!
-          ctx
-          (ast.ty-node-get inner)
-          out
-          (+ depth 1))]
+        (tc-selected-nominal-variances-id! ctx inner out (+ depth 1))]
       [(ast.AstType.Tuple elems)
         (tc-selected-nominal-variances-list! ctx elems out (+ depth 1))]
       [(ast.AstType.Func args ret)
@@ -158118,9 +158128,12 @@
         [e (TcNormTileEntry 0 (- qkind 1) 0 0 0 0 rid qret store)]
         (unsafe
           (arena.tl_arena_set tile.enc)
-          (if (< tile.len (array-length tile.entries))
-            (set! (array-ref tile.entries tile.len) e)
-            (__tl_array-push! tile.entries e))
+          (ci.intern-dyn-array-grow!
+            tile.entries
+            TcNormTileEntry
+            tile.len
+            (+ tile.len 1))
+          (set! (array-ref tile.entries tile.len) e)
           (+= tile.len 1)
           (set! tile.result qkind)
           (arena.tl_arena_set ca))))

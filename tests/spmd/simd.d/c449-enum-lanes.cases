@@ -40,3 +40,5 @@ in fn _tl_c449_enum_lanes_match_bool
 contains .Lmir_fn_end
 in fn _tl_c449_enum_lanes_match_unread
 contains .Lmir_fn_end
+in fn _tl_c449_enum_lanes_match_narrow
+contains .Lmir_fn_end

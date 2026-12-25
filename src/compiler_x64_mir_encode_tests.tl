@@ -840,6 +840,26 @@
         "vextracti64x4 $156, %zmm10, %ymm9"
         "6253fd483bd19c")
       (NamedRow
+        forms.vfmadd213sd
+        16
+        "vfmadd213sd %xmm3, %xmm10, %xmm9"
+        "c462a9a9cb")
+      (NamedRow
+        forms.vfmadd213ss
+        16
+        "vfmadd213ss %xmm3, %xmm10, %xmm9"
+        "c46229a9cb")
+      (NamedRow
+        forms.vfmadd231sd
+        16
+        "vfmadd231sd %xmm3, %xmm10, %xmm9"
+        "c462a9b9cb")
+      (NamedRow
+        forms.vfmadd231ss
+        16
+        "vfmadd231ss %xmm3, %xmm10, %xmm9"
+        "c46229b9cb")
+      (NamedRow
         forms.vinserti64x4-z-i
         64
         "vinserti64x4 $156, %ymm3, %zmm10, %zmm9"

@@ -459,13 +459,14 @@ assert_macro_profile_counts \
 # builders add three conjunctions for indentation and closing punctuation.
 # `string.parse-i64` adds three conjunctions (digit scan, digit range, and
 # overflow cutoff) and two disjunctions (sign and overflow test). Buffered
-# stdin adds three conjunctions: the interrupted-read retry, the refill of an
-# empty buffer, and the byte-count loop of `stdin-read-bytes`.
-CORE_AND_CALLS=95
+# stdin adds four conjunctions: the interrupted-read retry, the refill of an
+# empty buffer, the loop of `stdin-read-until-status`, and the byte-count loop
+# of `stdin-read-bytes`.
+CORE_AND_CALLS=96
 if [ "$NL_HOST_OS" = windows ]; then
     # stdlib.io adds one conjunction for the first-writer TLS slot CAS
     # and one for the TlsGetValue error check in every batch entry.
-    CORE_AND_CALLS=97
+    CORE_AND_CALLS=98
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \

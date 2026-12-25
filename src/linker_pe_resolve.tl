@@ -18,8 +18,8 @@
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
-(import (hashmap.hashmap String SymbolHint) as hints)
 (import (vector.vector Member core) as members)
+(import (vector.vector HintEntry core) as entries)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
 (import (vector.vector i64 core) as ints)
@@ -94,15 +94,107 @@
   (entry u32)
   (offset u32))
 
+(defstruct HintEntry
+  (hint SymbolHint)
+  (hash i64)
+  (name-size u32)
+  (next i32))
+
+;; Zero-copy chained hint table keyed by byte spans in `libs.files` (load <= 0.5).
+(defstruct HintTable
+  (heads (__tl_dyn-array i32))
+  (mask i64)
+  (entries entries.Vec))
+
 (defstruct Libraries
   (files files.Vec)
   (members members.Vec)
-  (index hints.Map)
+  (index HintTable)
   (policy rc.Policy)
   (bytes i64))
 
 (define (new) : Libraries
-  (Libraries (files.new) (members.new) (hints.with-capacity 256) (rc.new) 0))
+  (let
+    [empty (HintTable (__tl_make-array i32 0) -1 (entries.new))]
+    (Libraries (files.new) (members.new) empty (rc.new) 0)))
+
+;; Full-string avalanched hash of `text[start..start+n)` in 8-byte words.
+(define (hint-hash [text : (& str)] [start : i64] [n : i64]) : i64
+  (string.substring-bounds-check text start n)
+  (let
+    [m1 : u64 (cast -4658895280553007687 : u64)]
+    [m2 : u64 (cast -7723592293110705685 : u64)]
+    [h : u64 (bit-xor (cast -3750763034362895579 : u64) (cast n : u64))]
+    [i : i64 0]
+    (unsafe
+      (let
+        [p (ptr-offset (string-data text) start)]
+        (while (<= (+ i 8) n)
+          (let
+            [w (ptr-read (ptr-cast (ptr-offset p i) : (Ptr u64)))]
+            (set! h (* (bit-xor h w) m1)))
+          (+= i 8))
+        (while (< i n)
+          (let
+            [b (cast (ptr-read (ptr-offset p i)) : u64)]
+            (set! h (* (bit-xor h b) m1)))
+          (+= i 1))))
+    (set! h (* (bit-xor h (shr h (cast 30 : u64))) m1))
+    (set! h (* (bit-xor h (shr h (cast 27 : u64))) m2))
+    (cast (bit-xor h (shr h (cast 31 : u64))) : i64)))
+
+(define (reserve-heads! [t : (&mut HintTable)] [extra : i64]) : unit
+  (let
+    [need (* (+ t.entries.len extra) 2)]
+    (when (<= need (array-length t.heads)) (return unit))
+    (let
+      [buckets : i64 16]
+      (while (< buckets need)
+        (set! buckets (* buckets 2)))
+      (set! t.heads (__tl_make-array i32 buckets))
+      (set! t.mask (- buckets 1))
+      (for [i (iterator.range 0 t.entries.len)]
+        (let
+          [e (&mut (array-ref t.entries.slots i))]
+          [b (bit-and e.hash t.mask)]
+          (set! e.next (array-ref t.heads b))
+          (set! (array-ref t.heads b) (cast (+ i 1) : i32)))))))
+
+(define (probe-hint
+  [libs : (& Libraries)]
+  [file : i64]
+  [raw : (& str)]
+  [name : (& str)]
+  [h : i64]) : SymbolHint
+  (when (= libs.index.entries.len 0) (return (SymbolHint -1 0 0)))
+  (let
+    [n (string.string-length name)]
+    [cur (cast (array-ref libs.index.heads (bit-and h libs.index.mask)) : i64)]
+    (while (> cur 0)
+      (let
+        [e (& (array-ref libs.index.entries.slots (- cur 1)))]
+        (when
+          (and (= e.hash h) (= (cast e.name-size : i64) n))
+          (let
+            [f (array-ref libs.members.slots e.hint.member).file]
+            [off (cast e.hint.offset : i64)]
+            (when
+              (if (= f file)
+                (string.eq (string.substring-view raw off n) name)
+                (and
+                  (< f libs.files.len)
+                  (string.eq
+                    (string.substring-view
+                      (& (array-ref libs.files.slots f).bytes)
+                      off
+                      n)
+                    name)))
+              (return (SymbolHint e.hint.member e.hint.entry e.hint.offset)))))
+        (set! cur (cast e.next : i64))))
+    (SymbolHint -1 0 0)))
+
+(define (find-hint [libs : (& Libraries)] [name : (& str)]) : SymbolHint
+  (probe-hint libs -1 "" name (hint-hash name 0 (string.string-length name))))
 
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
   (let
@@ -125,20 +217,38 @@
                   member.payload-offset
                   member.payload-size
                   false))))
+          (reserve-heads! (&mut libs.index) (array-length library.hints))
           (for [i (iterator.range 0 (array-length library.hints))]
             (let
               [hint (& (array-ref library.hints i))]
-              [name : String
-                (string.substring raw hint.name-offset hint.name-size)]
+              [off hint.name-offset]
+              [len hint.name-size]
+              [h (hint-hash raw off len)]
+              [b (bit-and h libs.index.mask)]
+              [head (array-ref libs.index.heads b)]
               (unless
-                (hints.contains-borrowed? (& libs.index) (& name))
-                (hints.insert-ref!
-                  (&mut libs.index)
-                  name
-                  (SymbolHint
-                    (+ base hint.target.ordinal)
-                    (cast i : u32)
-                    (cast hint.name-offset : u32))))))
+                (and
+                  (> (cast head : i64) 0)
+                  (>=
+                    (probe-hint
+                      libs
+                      file
+                      raw
+                      (string.substring-view raw off len)
+                      h).member
+                    0))
+                (let
+                  [sym
+                    (SymbolHint
+                      (+ base hint.target.ordinal)
+                      (cast i : u32)
+                      (cast off : u32))]
+                  (entries.push-ref!
+                    (&mut libs.index.entries)
+                    (HintEntry sym h (cast len : u32) head))
+                  (set!
+                    (array-ref libs.index.heads b)
+                    (cast libs.index.entries.len : i32))))))
           (Ok))])))
 
 ;; Index one archive's bytes under `path`.
@@ -173,10 +283,7 @@
   [file : i64]
   [symbol : (& str)]) : mslib.CoffMember
   (let
-    [hint
-      (hints.lookup-value-or
-        (hints.get-borrowed (& libs.index) symbol)
-        (SymbolHint -1 0 0))]
+    [hint (find-hint libs symbol)]
     (if (or
       (< hint.member 0)
       (!= (array-ref libs.members.slots hint.member).file file))
@@ -339,7 +446,7 @@
     [none (SymbolHint -1 0 0)]
     (unless (rc.searchable? (& libs.policy) name) (return none))
     (let
-      [h (hints.lookup-value-or (hints.get-borrowed (& libs.index) name) none)]
+      [h (find-hint libs name)]
       (if (and
         (>= h.member 0)
         (>= alias 0)

@@ -12623,7 +12623,7 @@ entry:
                 cbi.compiler-builtin-id-fix-main
                 (ir.compiler-ir-param-seq-empty)
                 (ast.AstType.I64)
-                1
+                64
                 (irt.blocks (string.copy body))
                 (ir.CompilerIrFunctionAbi.Ordinary)
                 false))
@@ -22415,6 +22415,7 @@ entry:
       "a float division keeps its divsd")))
 
 ;; -O0 drops an empty block nothing names; one a branch targets falls back.
+;; Lowering ends every block, so only hand-written IR has such a target.
 (test
   mir-o0-drops-only-unreferenced-empty-blocks
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -22671,10 +22672,9 @@ done:
           1
           "the arm that cannot goes without")))))
 
-;; A gather by lane offsets whose first logical index waits in the frame. The
-;; bounds checks in front of a compiled gather make that index the most-used
-;; value of its loop, so only hand-written IR spills it: sixteen loaded words
-;; are read twice after the gather, the index once by it.
+;; A gather by lane offsets whose first logical index waits in the frame, as it
+;; does at -O2 in a loop with enough other values: sixteen loaded words are read
+;; twice after the gather, the index once by it.
 (define (spilled-index-gather [lanes : i64]) : String
   (let
     [text : String

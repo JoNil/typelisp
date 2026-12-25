@@ -1,0 +1,51 @@
+# #9785: At -O2, invariant global descriptor loads (@lowbit, @res) hoist into
+# while_body.1__preheader and the program exits 6.
+do none
+target linux-x86_64
+opt 2
+
+case c466-9785-global-load-hoist
+file hoist_9785.tl
+(import stdlib.vector)
+(import (vector.vector i64) as iv)
+
+(define lowbit : iv.Vec
+  (iv.Vec (__tl_make-array i64 64) 64))
+
+(define res : iv.Vec
+  (iv.Vec (__tl_make-array i64 64) 64))
+
+(define (vref [v : (& v iv.Vec)] [i : i64]) : i64
+  (array-ref (iv.slots v) i))
+
+(define (vset! [v : (&mut v iv.Vec)] [i : i64] [x : i64]) : unit
+  (set! (array-ref (iv.slots-mut v) i) x))
+
+(define (census [bits0 : i64]) : i64
+  (let
+    [bits : i64 bits0]
+    [count : i64 0]
+    (while (not (= bits 0))
+      (vset! (&mut res) count (vref (& lowbit) (bit-and bits 63)))
+      (set! count (+ count 1))
+      (set! bits (bit-and bits (- bits 1))))
+    count))
+
+(define (main) : i64
+  (census 12345))
+end-file
+cwd .
+step ir
+exec "{{compiler}}" compile hoist_9785.tl --dump-ir --verify-ir --opt-level 2 --target {{target}} --stdlib-root "{{root}}/stdlib" -o hoist_9785.ir
+stderr empty
+sh awk '/^function @hoist_9785\.tl::census\(/{infn=1} infn && /^while_body\.1__preheader:/{inpre=1; next} infn && inpre && /^[A-Za-z0-9_.-]+:/{inpre=0} infn && /^}/{infn=0} inpre' "{{dir}}/hoist_9785.ir" > "{{dir}}/preheader.ir"
+sh test "$(grep -c 'load .*@hoist_9785\.tl::lowbit' "{{dir}}/preheader.ir")" -ge 1
+sh test "$(grep -c 'load .*@hoist_9785\.tl::res' "{{dir}}/preheader.ir")" -ge 1
+sh test "$(grep -c 'gep &@hoist_9785\.tl::lowbit, 1' "{{dir}}/preheader.ir")" -ge 1
+sh test "$(grep -c 'gep &@hoist_9785\.tl::res, 1' "{{dir}}/preheader.ir")" -ge 1
+step run
+run run hoist_9785.tl --opt-level 2 --target {{target}} --stdlib-root "{{root}}/stdlib"
+exit 6
+step run-source
+run run hoist_9785.tl --opt-level 2 --target {{target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 6

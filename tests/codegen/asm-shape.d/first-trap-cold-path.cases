@@ -1,7 +1,7 @@
 # The abort of a bounds check that bounds_dom moved reruns the earlier checks in its cold path
-# (#12658), whichever emitter the function takes: typed MIR for `plain`, the text emitter for
-# `bits`, which reads `f64` lanes as integers (#12578). runtime.d/first-trap.cases runs the same functions; this file reads the
-# assembly of both targets. The run reads i + 1, i, i + 2, i + 3: the check of `i` moved ahead
+# (#12658), in a function with vectors too, `bits` among them, which reads `f64` lanes as
+# integers. runtime.d/first-trap.cases runs the same functions; this file reads the assembly of
+# both targets. The run reads i + 1, i, i + 2, i + 3: the check of `i` moved ahead
 # of i + 1, and the check of i + 3 ahead of i + 1 and i + 2, so there are three reruns.
 args --stdlib-root {{root}}/stdlib
 target linux-x86_64 windows-x86_64
@@ -76,5 +76,6 @@ count = 3 ^[[:space:]]+jae [.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold$
 count = 2 ^[.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold:$
 not-contains L_tl_bounds_next_
 in fn _tl_first_trap_cold_bits
-count = 3 ^[.]L_tl_bounds_next_[0-9]+:$
-count = 3 ^[[:space:]]+jb [.]L_tl_bounds_next_[0-9]+$
+count = 3 ^[[:space:]]+jae [.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold$
+count = 2 ^[.]L[^ ]*__run[0-9]+[.][0-9]+[.]cold:$
+not-contains L_tl_bounds_next_

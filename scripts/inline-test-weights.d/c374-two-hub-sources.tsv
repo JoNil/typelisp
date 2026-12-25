@@ -9,7 +9,6 @@
 src/compiler_x64_mir_debug_tests.tl	1586
 src/compiler_x64_mir_ipra_tests.tl	1015
 src/compiler_x64_mir_leaf_tests.tl	1977
-src/tests/address_collect_fastpath.tl	342
 src/tests/backend_runtime_leaf_selection.tl	988
 src/tests/compiler_copy_env_smoke.tl	339
 src/tests/compiler_typecheck_variance_identity.tl	618

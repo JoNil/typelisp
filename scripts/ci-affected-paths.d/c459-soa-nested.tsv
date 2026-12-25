@@ -1,0 +1,7 @@
+path	required	advisory	reason
+tests/integration/c459_soa_nested.tl	stage2-native-integration-corpus-opt-levels	@corpus	Verifies nested Copy struct and small fixed-array SoA flattening, name edge cases, wide stagger, and 64-column shapes.
+tests/integration/c459_soa_nested_simd_plan.tl	stage2-native-integration-corpus-opt-levels,stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	Verifies nested SoA views receive the exact same contiguous AVX2 SPMD plan as flat SoA views.
+tests/integration/manifest.d/c459-soa-nested.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the C459 nested SoA integration fixtures at O0/O1/O2.
+tests/spmd/simd.d/c459-soa-nested.cases	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	Runs the nested SoA SIMD fixture across scalar/avx2/avx512 and compares nested vs flat AVX2 loop assembly.
+tests/safety/c459_soa_nested_*.tl	stage2-safety-corpus	@corpus	Verifies nested SoA name clashes, array bounds, 64-column limit, non-Copy rejection, and live view borrow checks.
+tests/safety/manifest.d/c459-soa-nested.manifest	stage2-safety-corpus	@corpus	Registers the C459 nested SoA safety corpus rejection cases.

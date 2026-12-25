@@ -54,6 +54,49 @@
     value
     "socket option"))
 
+(define (check-connection-refused
+  [api : net.NetAdapter]
+  [family : i64]
+  [budget : net.NetLimits]) : unit
+  (let
+    [host (sys.Host (sys.Kernel) linux.now-ms)]
+    [idle
+      (unsafe
+        (sys.open-socket host family (net.Stream)))]
+    (test.assert-true (>= idle 0) "open non-listening socket")
+    (when
+      (= family 6)
+      (test.assert-true
+        (match (unsafe
+          (sys.set-int host idle sys.ipproto-ipv6 sys.ipv6-v6only 1))
+          [(Complete) true]
+          [_ false])
+        "set ipv6-only on non-listening socket"))
+    (test.assert-i64-eq
+      (unsafe
+        (sys.address-result host idle (loopback family 0) true))
+      0
+      "bind non-listening socket")
+    (let
+      [bound
+        (match (unsafe
+          (sys.query host idle family false))
+          [(Endpoint addr) addr]
+          [_ (io.panic "non-listening socket address")])]
+      ;; Kept open without listen(): Linux reserves the bound port (no
+      ;; self-connect) and rejects the SYN with ECONNREFUSED.
+      (match (net.tcp-stream-connect api bound budget)
+        [(StreamError failure)
+          (test.assert-i64-eq failure.code 111 "connection refused")]
+        [(StreamOk s)
+          (net.cleanup-tcp-stream s)
+          (io.panic "unexpected connection")]))
+    (test.assert-i64-eq
+      (unsafe
+        (sys.close-fd host idle))
+      0
+      "close non-listening socket")))
+
 (define (client [packed : i64]) : i64
   (let
     [dst (loopback (/ packed 65536) (% packed 65536))]
@@ -86,15 +129,7 @@
           [(NoError) true]
           [_ false])
         "no pending stream error")
-      (let
-        [src (checked (net.tcp-stream-local-address! (&mut stream)))]
-        ;; This port belongs to the connected client and cannot accept a connection.
-        (match (net.tcp-stream-connect api src budget)
-          [(StreamError failure)
-            (test.assert-i64-eq failure.code 111 "connection refused")]
-          [(StreamOk s)
-            (net.cleanup-tcp-stream s)
-            (io.panic "unexpected connection")]))
+      (check-connection-refused api (/ packed 65536) budget)
       (with
         ([other
             (match (net.tcp-stream-duplicate! (&mut stream))

@@ -1,0 +1,343 @@
+# C466 regression tests for already-fixed package, module, enum, and stdlib issues:
+# #9030, #9419, #9746, #11391, #11765, #12890.
+do none
+target -
+opt 0
+
+# #9030: Package dependency enum return, arg, generated defenum, nullary, and wide payload.
+case c466-9030-dep-enum-abi
+file enum_return/typelisp.pkg
+(package (name "abi_consumer") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (depabi "vendor/depabi")))
+end-file
+file enum_return/src/main.tl
+(import depabi.src.lib)
+
+(define (main) : i64
+  (let
+    [choice : lib.Choice (lib.make-choice 17)]
+    [nullary : lib.Choice (lib.make-none)]
+    [wide : lib.Wide (lib.make-wide 10 11 12)]
+    [arg-sum : i64 (lib.read-choice choice)]
+    [null-sum : i64 (lib.read-choice nullary)]
+    [wide-sum : i64 (lib.read-wide wide)]
+    (if (and (= arg-sum 17) (and (= null-sum 0) (= wide-sum 33)))
+      42
+      1)))
+end-file
+file enum_return/vendor/depabi/typelisp.pkg
+(package (name "depabi") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file enum_return/vendor/depabi/src/lib.tl
+(defenum Choice
+  (None)
+  (Left i64)
+  (Right i64))
+
+(defenum Wide
+  (Triple i64 i64 i64)
+  (Empty))
+
+(define (make-choice [x : i64]) : Choice
+  (Left x))
+
+(define (make-none) : Choice
+  (None))
+
+(define (read-choice [c : Choice]) : i64
+  (match c
+    [(None) 0]
+    [(Left x) x]
+    [(Right x) (- 0 x)]))
+
+(define (make-wide [a : i64] [b : i64] [c : i64]) : Wide
+  (Triple a b c))
+
+(define (read-wide [w : Wide]) : i64
+  (match w
+    [(Triple a b c) (+ a (+ b c))]
+    [(Empty) 0]))
+end-file
+file enum_gen/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (libd "vendor/libd")))
+end-file
+file enum_gen/src/main.tl
+(import libd.src.lib as l)
+
+(define (main) : i64
+  (match (l.pick)
+    [(Red) 1]
+    [(Green) 42]))
+end-file
+file enum_gen/vendor/libd/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file enum_gen/vendor/libd/src/lib.tl
+(defmacro (gen) : Decls
+  `(defenum Color (Red) (Green)))
+
+(gen)
+
+(define (pick) : Color
+  (Green))
+end-file
+step enum-return-prebuilt
+run build --manifest-path "{{dir}}/enum_return/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/enum_return/target/dev/abi_consumer{{exe}}"
+exit 42
+step enum-return-source
+run build --manifest-path "{{dir}}/enum_return/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/enum_return/target/dev/abi_consumer{{exe}}"
+exit 42
+step enum-gen-prebuilt
+run build --manifest-path "{{dir}}/enum_gen/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/enum_gen/target/dev/app{{exe}}"
+exit 42
+step enum-gen-source
+run build --manifest-path "{{dir}}/enum_gen/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/enum_gen/target/dev/app{{exe}}"
+exit 42
+
+# #9419: Dependency comptime template used and unused across prebuilt and source routes.
+case c466-9419-dep-template
+file used/typelisp.pkg
+(package (name "tmpl_consumer") (version "0.1.0") (kind "bin") (dependencies (gen "vendor/gen")))
+end-file
+file used/src/main.tl
+(import gen.src.lib as gen)
+
+(define (main) : i64
+  (gen.answer 1))
+end-file
+file used/vendor/gen/typelisp.pkg
+(package (name "tmpl_gen") (version "0.1.0") (kind "lib"))
+end-file
+file used/vendor/gen/src/lib.tl
+(define (pick [comptime T : type] [value : T]) : T
+  value)
+
+(define (answer [value : i64]) : i64
+  (+ (pick (type i64) value) 41))
+end-file
+file unused/typelisp.pkg
+(package (name "tmpl_unused") (version "0.1.0") (kind "bin") (dependencies (gen "vendor/gen")))
+end-file
+file unused/src/main.tl
+(import gen.src.lib as gen)
+
+(define (main) : i64
+  (gen.plain 42))
+end-file
+file unused/vendor/gen/typelisp.pkg
+(package (name "tmpl_gen") (version "0.1.0") (kind "lib"))
+end-file
+file unused/vendor/gen/src/lib.tl
+(define (pick [comptime T : type] [value : T]) : T
+  value)
+
+(define (plain [value : i64]) : i64
+  value)
+end-file
+step used-prebuilt
+run build --manifest-path "{{dir}}/used/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/used/target/dev/tmpl_consumer{{exe}}"
+exit 42
+step used-source
+run build --manifest-path "{{dir}}/used/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/used/target/dev/tmpl_consumer{{exe}}"
+exit 42
+step unused-prebuilt
+run build --manifest-path "{{dir}}/unused/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/unused/target/dev/tmpl_unused{{exe}}"
+exit 42
+step unused-source
+run build --manifest-path "{{dir}}/unused/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/unused/target/dev/tmpl_unused{{exe}}"
+exit 42
+
+# #9746: Moduleless non-entry dependency file import.
+case c466-9746-moduleless-nonentry
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl") (dependencies (libd "vendor/libd")))
+end-file
+file app/src/main.tl
+(import libd.src.helper as h)
+
+(define (main) : i64
+  (+ (h.hv) 1))
+end-file
+file app/vendor/libd/typelisp.pkg
+(package (name "libd") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file app/vendor/libd/src/helper.tl
+(define (hv) : i64
+  41)
+end-file
+file app/vendor/libd/src/lib.tl
+(import helper as h)
+
+(define (lv) : i64
+  (h.hv))
+end-file
+step prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+
+# #11391: Importing only stdlib.text_buf under check --cfg test and test.
+case c466-11391-text-buf-cfg-test
+file main.tl
+(import stdlib.text_buf)
+
+(define (main) : i64
+  0)
+end-file
+cwd .
+step check-prebuilt
+run check main.tl --cfg test --target {{host-target}}
+stderr empty
+step check-source
+run check main.tl --cfg test --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+stderr empty
+step test-prebuilt
+run test main.tl --target {{host-target}}
+step test-source
+run test main.tl --target {{host-target}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+
+# #11765: Constructing enum when imported module defines same-named enum and variants.
+case c466-11765-enum-collision
+file lib.tl
+(defenum E
+  (Ea i64 i64)
+  (Eb i64))
+
+(define (mk) : i64
+  5)
+end-file
+file main.tl
+(import lib)
+(import stdlib.io)
+
+(defenum E
+  (Ea i64 i64)
+  (Eb i64))
+
+(define (h [a : i64]) : E
+  (Ea a 1))
+
+(define (main) : i64
+  (begin
+    (io.print "{}\n" (match (h 4) [(Ea a b) (+ a b)] [(Eb a) a]))
+    (- (lib.mk) 5)))
+end-file
+cwd .
+step prebuilt
+run run main.tl --target {{host-target}} --opt-level {{opt}}
+exit 0
+stdout match ^5$
+step source
+run run main.tl --target {{host-target}} --opt-level {{opt}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout match ^5$
+
+# #12890: Package (staticlib and lib) importing stdlib.net.http_redirect_chain builds and exits 42 at -O0.
+case c466-12890-http-redirect-chain-pkg
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (dep.go))
+end-file
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "lib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+
+(define (clock) : i64
+  1)
+
+(define (go-on [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+
+(define (go) : i64
+  (let
+    [c (chain.deadline-control 1000 clock go-on)]
+    (match (c (exchange.HttpExchangeAdvance))
+      [(exchange.HttpExchangeContinue) 42]
+      [_ 1])))
+end-file
+file dep_static/typelisp.pkg
+(package
+  (name "dep_static")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))
+end-file
+file dep_static/src/lib.tl
+(module dep_static.src.lib)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect_chain as chain)
+
+(define (clock) : i64
+  1)
+
+(define (go-on [_i : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+
+(define (go) : i64
+  (let
+    [c (chain.deadline-control 1000 clock go-on)]
+    (match (c (exchange.HttpExchangeAdvance))
+      [(exchange.HttpExchangeContinue) 42]
+      [_ 1])))
+end-file
+file app_static/typelisp.pkg
+(package
+  (name "app_static")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (dep_static "../dep_static")))
+end-file
+file app_static/src/main.tl
+(import dep_static.src.lib as dep)
+
+(define (main) : i64
+  (dep.go))
+end-file
+step lib-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step lib-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step staticlib-prebuilt
+run build --manifest-path "{{dir}}/app_static/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec "{{dir}}/app_static/target/dev/app_static{{exe}}"
+exit 42
+step staticlib-source
+run build --manifest-path "{{dir}}/app_static/typelisp.pkg" --target {{host-target}} --opt-level 0 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exec "{{dir}}/app_static/target/dev/app_static{{exe}}"
+exit 42
