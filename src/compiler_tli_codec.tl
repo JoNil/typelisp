@@ -1241,30 +1241,31 @@
           metas)))))
 
 (define (tli-collect-pool [bundle : (& bundle tli.TliBundle)]) : strings.Vec
-  (let
-    [ctx : TliWriteContext
-      (TliWriteContext
-        true
-        (strings.new)
-        (string_set.with-capacity 256)
-        (pool_index.with-capacity 0)
-        (buf.byte-buf-builder-new)
-        (__tl_make-array TliCompactBodyMeta 0))]
-    (tli-write-name! (&mut ctx) "")
-    (tli-write-name! (&mut ctx) (& bundle.compiler-build))
-    (tli-write-name! (&mut ctx) (& bundle.target-triple))
-    (for [index (iterator.range 0 (array-length bundle.modules))]
-      (tli-write-module! (&mut ctx) (& (array-ref bundle.modules index))))
-    (for [index (iterator.range 0 (array-length bundle.compact-globals))]
-      (tli-write-compact-global!
-        (&mut ctx)
-        (& (array-ref bundle.compact-globals index))))
-    (for [index (iterator.range 0 (array-length bundle.compact-bodies))]
-      (tli-write-compact-body!
-        (&mut ctx)
-        (& (array-ref bundle.compact-bodies index).body)))
-    (string_sort.sort! (&mut ctx.pool))
-    ctx.pool))
+  (with-scratch
+    (let
+      [ctx : TliWriteContext
+        (TliWriteContext
+          true
+          (strings.new)
+          (string_set.with-capacity 256)
+          (pool_index.with-capacity 0)
+          (buf.byte-buf-builder-new)
+          (__tl_make-array TliCompactBodyMeta 0))]
+      (tli-write-name! (&mut ctx) "")
+      (tli-write-name! (&mut ctx) (& bundle.compiler-build))
+      (tli-write-name! (&mut ctx) (& bundle.target-triple))
+      (for [index (iterator.range 0 (array-length bundle.modules))]
+        (tli-write-module! (&mut ctx) (& (array-ref bundle.modules index))))
+      (for [index (iterator.range 0 (array-length bundle.compact-globals))]
+        (tli-write-compact-global!
+          (&mut ctx)
+          (& (array-ref bundle.compact-globals index))))
+      (for [index (iterator.range 0 (array-length bundle.compact-bodies))]
+        (tli-write-compact-body!
+          (&mut ctx)
+          (& (array-ref bundle.compact-bodies index).body)))
+      (string_sort.sort! (&mut ctx.pool))
+      ctx.pool)))
 
 (define (tli-copy-digest!
   [out : (&mut out (__tl_dyn-array u8))]
@@ -1277,108 +1278,109 @@
 ;; input arrays and the order of global initializers untouched.
 (define (tli-encode-bundle [bundle : (& bundle tli.TliBundle)]) : (__tl_dyn-array
     u8)
-  (let
-    [pool : strings.Vec (tli-collect-pool bundle)]
-    [has-compact? : bool (tli-bundle-has-compact-ir? bundle)]
-    [encoded-ir : TliEncodedCompactIr
-      (tli-encode-compact-ir-section (& pool) bundle)]
-    [bundle-flags : i64
-      (if has-compact?
-        (bit-or bundle.flags tli.tli-has-compact-ir)
-        bundle.flags)]
-    [ctx : TliWriteContext (tli-write-context-new pool encoded-ir.metas)]
-    [count : i64 (array-length bundle.modules)]
-    [order : keys.Vec (keys.with-capacity count)]
-    (for [index (iterator.range 0 count)]
-      (let
-        [module (& (array-ref bundle.modules index))]
-        (keys.push-ref!
-          (&mut order)
-          (tli-order-key (& ctx) (& module.name) 0 "" index))))
-    (key_sort.sort! (&mut order) tli-key-less?)
-    (for [_ (iterator.range 0 tli.tli-header-size)]
-      (tli-write-u8! (&mut ctx) 0))
-    (tli-write-u32! (&mut ctx) (strings.len (& ctx.pool)))
+  (with-scratch
     (let
-      [slots (strings.slots (& ctx.pool))]
-      [offset : i64 0]
-      (le.push-u32! (&mut ctx.out) 0)
-      (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
-        (+= offset (string.string-length (& (array-ref slots index))))
-        (le.push-u32! (&mut ctx.out) offset))
-      (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
-        (buf.byte-buf-builder-append-string
-          (&mut ctx.out)
-          (string.copy (& (array-ref slots index))))))
-    (let
-      [dir-offset : i64 ctx.out.len]
-      [dir-len : i64 (* count tli.tli-directory-entry-size)]
-      [slots (keys.slots (& order))]
-      (for [_ (iterator.range 0 dir-len)]
-        (tli-write-u8! (&mut ctx) 0))
+      [pool : strings.Vec (tli-collect-pool bundle)]
+      [has-compact? : bool (tli-bundle-has-compact-ir? bundle)]
+      [encoded-ir : TliEncodedCompactIr
+        (tli-encode-compact-ir-section (& pool) bundle)]
+      [bundle-flags : i64
+        (if has-compact?
+          (bit-or bundle.flags tli.tli-has-compact-ir)
+          bundle.flags)]
+      [ctx : TliWriteContext (tli-write-context-new pool encoded-ir.metas)]
+      [count : i64 (array-length bundle.modules)]
+      [order : keys.Vec (keys.with-capacity count)]
       (for [index (iterator.range 0 count)]
         (let
-          [entry : i64 (+ dir-offset (* index tli.tli-directory-entry-size))]
-          [key : TliOrderKey (array-ref slots index)]
-          [module (& (array-ref bundle.modules key.index))]
-          [start : i64 ctx.out.len]
-          (tli-write-module! (&mut ctx) module)
-          (let
-            [length : i64 (- ctx.out.len start)]
-            [digest : (Array u8 32)
-              (tli-module-digest (& ctx.out.slots) start length)]
-            (le.set-u32! (&mut ctx.out.slots) entry key.name)
-            (le.set-u32! (&mut ctx.out.slots) (+ entry 4) module.flags)
-            (le.set-u64! (&mut ctx.out.slots) (+ entry 8) start)
-            (le.set-u64! (&mut ctx.out.slots) (+ entry 16) length)
-            (tli-copy-digest! (&mut ctx.out.slots) (+ entry 24) (& digest)))))
+          [module (& (array-ref bundle.modules index))]
+          (keys.push-ref!
+            (&mut order)
+            (tli-order-key (& ctx) (& module.name) 0 "" index))))
+      (key_sort.sort! (&mut order) tli-key-less?)
+      (for [_ (iterator.range 0 tli.tli-header-size)]
+        (tli-write-u8! (&mut ctx) 0))
+      (tli-write-u32! (&mut ctx) (strings.len (& ctx.pool)))
       (let
-        [ir-offset : i64
-          (if has-compact?
-            ctx.out.len
-            0)]
-        [ir-len : i64 (array-length encoded-ir.bytes)]
-        (when
-          has-compact?
-          (buf.byte-buf-builder-append-array
+        [slots (strings.slots (& ctx.pool))]
+        [offset : i64 0]
+        (le.push-u32! (&mut ctx.out) 0)
+        (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
+          (+= offset (string.string-length (& (array-ref slots index))))
+          (le.push-u32! (&mut ctx.out) offset))
+        (for [index (iterator.range 0 (strings.len (& ctx.pool)))]
+          (buf.byte-buf-builder-append-string
             (&mut ctx.out)
-            (& encoded-ir.bytes)))
+            (string.copy (& (array-ref slots index))))))
+      (let
+        [dir-offset : i64 ctx.out.len]
+        [dir-len : i64 (* count tli.tli-directory-entry-size)]
+        [slots (keys.slots (& order))]
+        (for [_ (iterator.range 0 dir-len)]
+          (tli-write-u8! (&mut ctx) 0))
+        (for [index (iterator.range 0 count)]
+          (let
+            [entry : i64 (+ dir-offset (* index tli.tli-directory-entry-size))]
+            [key : TliOrderKey (array-ref slots index)]
+            [module (& (array-ref bundle.modules key.index))]
+            [start : i64 ctx.out.len]
+            (tli-write-module! (&mut ctx) module)
+            (let
+              [length : i64 (- ctx.out.len start)]
+              [digest : (Array u8 32)
+                (tli-module-digest (& ctx.out.slots) start length)]
+              (le.set-u32! (&mut ctx.out.slots) entry key.name)
+              (le.set-u32! (&mut ctx.out.slots) (+ entry 4) module.flags)
+              (le.set-u64! (&mut ctx.out.slots) (+ entry 8) start)
+              (le.set-u64! (&mut ctx.out.slots) (+ entry 16) length)
+              (tli-copy-digest! (&mut ctx.out.slots) (+ entry 24) (& digest)))))
         (let
-          [bytes : (__tl_dyn-array u8)
-            (buf.byte-buf-builder-finish-array (& ctx.out))]
-          (le.set-u32! (&mut bytes) 0 tli.tli-magic)
-          (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
-          (le.set-u32! (&mut bytes) 8 bundle-flags)
-          (le.set-u32! (&mut bytes) 12 count)
-          (le.set-u64! (&mut bytes) 16 (array-length bytes))
-          (le.set-u64! (&mut bytes) 24 tli.tli-header-size)
-          (le.set-u64! (&mut bytes) 32 (- dir-offset tli.tli-header-size))
-          (le.set-u64! (&mut bytes) 40 dir-offset)
-          (le.set-u64! (&mut bytes) 48 dir-len)
-          (le.set-u64! (&mut bytes) 56 ir-offset)
-          (le.set-u64! (&mut bytes) 64 ir-len)
-          (le.set-u32!
-            (&mut bytes)
-            72
-            (tli-find-string (& ctx) (& bundle.compiler-build)))
-          (le.set-u32!
-            (&mut bytes)
-            76
-            (tli-find-string (& ctx) (& bundle.target-triple)))
+          [ir-offset : i64
+            (if has-compact?
+              ctx.out.len
+              0)]
+          [ir-len : i64 (array-length encoded-ir.bytes)]
+          (when
+            has-compact?
+            (buf.byte-buf-builder-append-array
+              (&mut ctx.out)
+              (& encoded-ir.bytes)))
           (let
-            [index : (Array u8 32)
-              (tli-index-digest (& bytes) (+ dir-offset dir-len))]
-            (tli-copy-digest!
+            [bytes : (__tl_dyn-array u8)
+              (buf.byte-buf-builder-finish-array (& ctx.out))]
+            (le.set-u32! (&mut bytes) 0 tli.tli-magic)
+            (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
+            (le.set-u32! (&mut bytes) 8 bundle-flags)
+            (le.set-u32! (&mut bytes) 12 count)
+            (le.set-u64! (&mut bytes) 16 (array-length bytes))
+            (le.set-u64! (&mut bytes) 24 tli.tli-header-size)
+            (le.set-u64! (&mut bytes) 32 (- dir-offset tli.tli-header-size))
+            (le.set-u64! (&mut bytes) 40 dir-offset)
+            (le.set-u64! (&mut bytes) 48 dir-len)
+            (le.set-u64! (&mut bytes) 56 ir-offset)
+            (le.set-u64! (&mut bytes) 64 ir-len)
+            (le.set-u32!
               (&mut bytes)
-              tli.tli-index-digest-offset
-              (& index)))
-          (let
-            [digest : (Array u8 32) (tli-content-digest (& bytes))]
-            (tli-copy-digest!
+              72
+              (tli-find-string (& ctx) (& bundle.compiler-build)))
+            (le.set-u32!
               (&mut bytes)
-              tli.tli-content-digest-offset
-              (& digest)))
-          bytes)))))
+              76
+              (tli-find-string (& ctx) (& bundle.target-triple)))
+            (let
+              [index : (Array u8 32)
+                (tli-index-digest (& bytes) (+ dir-offset dir-len))]
+              (tli-copy-digest!
+                (&mut bytes)
+                tli.tli-index-digest-offset
+                (& index)))
+            (let
+              [digest : (Array u8 32) (tli-content-digest (& bytes))]
+              (tli-copy-digest!
+                (&mut bytes)
+                tli.tli-content-digest-offset
+                (& digest)))
+            bytes))))))
 
 ;; Reader failures are sticky. The binary reader uses codes 7/8 for its string
 ;; and owned-byte limits, and ByteReader reserves the negative codes.
