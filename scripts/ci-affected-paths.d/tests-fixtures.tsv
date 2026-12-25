@@ -9,10 +9,10 @@ tests/fixtures/crypto-aes/README.md	stage2-crypto-aes-fixed-work-asm-shape-gate	
 tests/fixtures/crypto-aes/shape-review.md	stage2-crypto-aes-fixed-work-asm-shape-gate	@corpus	Reviewed AES structural constant-time shape contract documentation.
 tests/fixtures/crypto-aes/sources.sha256	stage2-crypto-aes-fixed-work-asm-shape-gate	@corpus	Reviewed AES KAT fixture source provenance hashes.
 tests/fixtures/ci-affected/*	*	-	Selector regression data changes the preflight contract itself.
-tests/fixtures/backend_source_import_str_cat.tl	stage2-backend-source-import-context,stage2-codegen-target-parity,compiler-state-schema-boundary,zero-cons-fixture-and-embedded-source-invariant,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Direct fixture input in verify-backend-source-import-context.sh.
+tests/fixtures/backend_source_import_str_cat.tl	stage2-backend-source-import-context,stage2-codegen-target-parity,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Direct fixture input in verify-backend-source-import-context.sh.
 tests/fixtures/win64-seh/savereg-oracle.expected	win64-seh-unwind-verifier	@corpus	Direct fixture input in verify-win64-seh-unwind.sh.
 tests/fixtures/win64-seh/driver.s.in	win64-seh-unwind-verifier	@corpus	Native Windows register canaries and virtual-unwind caller for Platform bridges and Internal frames.
-tests/fixtures/win64-seh/win64_seh_unwind.tl	win64-seh-unwind-verifier,stage2-codegen-target-parity,compiler-state-schema-boundary,zero-cons-fixture-and-embedded-source-invariant,stage2-regalloc-backend-asm-shape-gates	@corpus	Direct fixture input in verify-win64-seh-unwind.sh.
+tests/fixtures/win64-seh/win64_seh_unwind.tl	win64-seh-unwind-verifier,stage2-codegen-target-parity,stage2-regalloc-backend-asm-shape-gates	@corpus	Direct fixture input in verify-win64-seh-unwind.sh.
 tests/fixtures/inline_aggregate_binary_40_clear.tl	stage2-inline-aggregate-scaling,stage2-codegen-target-parity	@compiler	Depth-40 binary aggregate resource-bound primary.
 tests/fixtures/inline_aggregate_binary_40_gated.tl	stage2-inline-aggregate-scaling,stage2-codegen-target-parity	@compiler	Depth-40 binary aggregate resource-bound primary.
 tests/fixtures/linux_stack_*	stage2-linux-stack-protection	@corpus	Linux stack reservation, lifetime and overflow inputs.

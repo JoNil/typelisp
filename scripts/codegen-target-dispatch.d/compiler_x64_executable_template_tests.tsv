@@ -1,3 +1,0 @@
-# Codegen target-dispatch boundary inventory (#5347); see scripts/check-codegen-target-dispatch.sh.
-# file	scope	boundary	category	token-regex	count	rationale
-src/compiler_x64_executable_template_tests.tl	*	test	test-only	[(]Linux[)]	1	The compact allocator test renders the Linux image and archive runtimes.
