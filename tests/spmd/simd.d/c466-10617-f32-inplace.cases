@@ -1,0 +1,43 @@
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+# #10617: In-place f32 SPMD update `(+ (array-ref xs i) 1.0)` on slice and fixed array.
+file inplace_f32_slice.tl
+(define (bump [xs : (&mut r (Slice f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref xs i) (+ (array-ref xs i) 1.0))))
+
+(define (main) : i64
+  (let
+    [a : (Array f32 4) (array 1.0 2.0 3.0 4.0)]
+    (bump (&mut a) 4)
+    (if (= (array-ref a 3) 5.0)
+      0
+      1)))
+end-file
+
+file inplace_f32_fixed.tl
+(define (bump [xs : (&mut r (Array f32 16))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref xs i) (+ (array-ref xs i) 1.0))))
+
+(define (main) : i64
+  (let
+    [a : (Array f32 16) (make-array f32 16)]
+    (set! (array-ref a 0) 41.0)
+    (set! (array-ref a 15) 7.0)
+    (bump (&mut a) 16)
+    (if (and (= (array-ref a 0) 42.0) (= (array-ref a 15) 8.0))
+      0
+      1)))
+end-file
+
+case c466-10617-f32-inplace
+source {{work}}/{{each}}.tl
+each inplace_f32_slice inplace_f32_fixed
+args --verify-ir
+do link-run
+exit 0
+in stderr
+empty
