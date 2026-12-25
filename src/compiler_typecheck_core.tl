@@ -23,6 +23,7 @@
 (import compiler_float as cfloat)
 (import compiler_ctfe as ctfe_support)
 (import compiler_specialize as spec)
+(import compiler_decl_digest as digest)
 (import compiler_allocation_profile as allocation_profile)
 (cfg (any compile-profile test) (import compiler_profile_counters as counters))
 (import compiler_surface_facts as surface_facts)
@@ -118982,7 +118983,6 @@
   (macro-splice-generation-mark i64)
   (macro-splice-generation-retired-mark i64)
   (macro-decl-generation-escape-capacity i64)
-  (macro-decl-generation-escape-kinds (__tl_dyn-array i64))
   (macro-decl-generation-escape-keys (__tl_dyn-array i64))
   (macro-decl-generation-escape-count i64)
   (macro-decl-generation-escape-overflow bool)
@@ -119165,7 +119165,6 @@
     0
     0
     32
-    (__tl_make-array i64 32)
     (__tl_make-array i64 32)
     0
     false
@@ -120463,9 +120462,9 @@
 ;; R3-P1's generation covers ordinary firing declarations, whose entire product
 ;; is the survivor the copy-out persists. An IMPORT-PLACEHOLDER expansion is
 ;; different: besides its survivor it records the generated module in a
-;; whole-RUN memo (`macro-generated-module-memo-*`,
-;; `macro-generated-decls-memo-*`), and a later splice reads that entry -- and,
-;; on a module-memo hit, SPLICES the recorded catalog straight into the program.
+;; whole-RUN memo (`macro-generated-module-memo-*`), and a later splice reads
+;; that entry -- and, on a memo hit, SPLICES the recorded catalog straight into
+;; the program.
 ;; Those entries are built from the arena current at record time, so without
 ;; this they are a use-after-free two splices later.
 ;;
@@ -120485,12 +120484,9 @@
   (tc-macro-walk-set! state macro-decl-generation-escape-count 0)
   (tc-macro-walk-set! state macro-decl-generation-escape-overflow false))
 
-;: Record that memo `kind` (1 = generated-module memo, 2 = generated-decls memo)
-;: now holds declaration lists owned by the live declaration generation.
-(define (macro-decl-generation-escape-note!
-  [state : TcMacroState]
-  [kind : i64]
-  [key : i64]) : unit
+;: Record that entry `key` of the generated-module memo now holds declaration
+;: lists owned by the live declaration generation.
+(define (macro-decl-generation-escape-note! [state : TcMacroState] [key : i64]) : unit
   (if (not (tc-macro-walk-field state macro-decl-generation-active))
     unit
     (if (>=
@@ -120500,11 +120496,8 @@
       (let
         [count : i64
           (tc-macro-walk-field state macro-decl-generation-escape-count)]
-        [kinds : (__tl_dyn-array i64)
-          (tc-macro-walk-field state macro-decl-generation-escape-kinds)]
         [keys : (__tl_dyn-array i64)
           (tc-macro-walk-field state macro-decl-generation-escape-keys)]
-        (set! (array-ref kinds count) kind)
         (set! (array-ref keys count) key)
         (tc-macro-walk-set!
           state
@@ -124343,37 +124336,6 @@
     [(Unsafe inner-box) (macro-decl-import? inner-box)]
     [_ false]))
 
-(define (macro-decls-contain-generated-key?
-  [decls : (& ast.AstDeclList)]
-  [key : (& str)]) : bool
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 count)]
-      (when
-        (macro-decl-generated-key?
-          (ast.ast-decl-list-ref-borrowed decls index)
-          key)
-        (return true)))
-    false))
-
-(define (macro-decls-filter-generated-key
-  [decls : (& ast.AstDeclList)]
-  [key : (& str)]) : ast.AstDeclList
-  (let
-    [out : ast.AstDeclList (ast.ast-decl-list-new)]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        (when
-          (and
-            (macro-decl-generated-key? decl key)
-            (not (macro-decl-import? decl)))
-          (ast.ast-decl-list-push-from
-            (&mut out)
-            (& decls.slots)
-            (+ decls.offset index)))))
-    out))
-
 (define (macro-decl-list-contains-structural?
   [decls : (& ast.AstDeclList)]
   [want : (& ast.AstDecl)]) : bool
@@ -124384,49 +124346,6 @@
         (spec.gen-decl-eq? (ast.ast-decl-list-ref-borrowed decls index) want)
         (return true)))
     false))
-
-(define (macro-module-replay-marker-decls
-  [target-module-id : i64]
-  [owner-module-id : i64]
-  [alias : ast.AstMaybeImportAlias]
-  [span : ast.AstSourceSpan]
-  [generated-body : (& ast.AstDeclList)]
-  [existing-body : (& ast.AstDeclList)]) : ast.AstDeclList
-  (let
-    [marker-decls : ast.AstDeclList
-      (macro-module-import-marker-decls target-module-id alias span)]
-    [missing-imports : ast.AstDeclList (ast.ast-decl-list-new)]
-    [missing-visible : ast.AstDeclList (ast.ast-decl-list-new)]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
-        (if (macro-decl-import? decl)
-          (unless
-            (macro-decl-list-contains-structural? existing-body decl)
-            (ast.ast-decl-list-push-from
-              (&mut missing-imports)
-              (& generated-body.slots)
-              (+ generated-body.offset index)))
-          (match (macro-generated-visible-name decl)
-            [(Some name)
-              (match (macro-find-generated-visible-decl existing-body name)
-                [(Some _) unit]
-                [(No)
-                  (ast.ast-decl-list-push-from
-                    (&mut missing-visible)
-                    (& generated-body.slots)
-                    (+ generated-body.offset index))])]
-            [(None) unit]))))
-    (if (and (= missing-imports.len 0) (= missing-visible.len 0))
-      marker-decls
-      (macro-decl-list-append
-        (&
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-module-id target-module-id)
-            (macro-decl-list-append (& missing-imports) missing-visible)))
-        (ast.ast-decl-list-prepend-builder
-          (ast.ast-decl-module-id owner-module-id)
-          marker-decls)))))
 
 (define (macro-find-generated-identity-module-in
   [decls : (& ast.AstDeclList)]
@@ -124447,22 +124366,6 @@
                 (macro-decl-generated-key? decl identity))
               (return (Some current)))])))
     (No)))
-
-(defenum MacroMaybeAstDecl
-  (No)
-  (Some i64))
-
-(defenum MacroGeneratedTargetReplayScan
-  (NoRelevant)
-  (AllMatched)
-  (MissingOnly)
-  (Incompatible))
-
-(defenum MacroGeneratedTargetReplay
-  (NoReplay)
-  (ReplayCompatible)
-  (ReplayAppendMissing)
-  (ReplayIncompatible))
 
 ;; Content-addressed module memo (plan P1). Program-global, spanning every file
 ;; and module: a generated module is expanded + materialized exactly once per
@@ -124621,7 +124524,7 @@
     ;; key so the copy-out re-persists this entry into the pool's base arena
     ;; before the generation dies.
     [_escape : unit
-      (macro-decl-generation-escape-note! state 1 (+ identity-id 1))]
+      (macro-decl-generation-escape-note! state (+ identity-id 1))]
     [_ensure : unit (macro-generated-module-memo-ensure! state)]
     [cursor : i64 (macro-generated-module-memo-bucket state identity-id)]
     [slot-state : TcMacroState state]
@@ -124720,11 +124623,6 @@
             cbi.compiler-builtin-id-fix-empty))]
       [(Empty) (ResultTcEnv.Ok base-env)])))
 
-(defenum MacroMaybeSpliceDecls
-  (No)
-  (Equal i64)
-  (Incompatible))
-
 ;; Decls-macro splice memo. A Decls-position macro call splices its generated
 ;; declarations inline, and the demand-driven walk rebuilds the whole-program
 ;; symbols right after every splice -- so a second call with the same generated
@@ -124738,12 +124636,27 @@
 ;; gen-register-generated-decl. Same lifecycle as the module memo: reset per
 ;; program, self-clears on intern-generation change. Admission is scoped by
 ;; the owning module and output segment as well as the expansion identity.
+;;
+;; The same table keeps one row per named declaration and import of every
+;; module a Module macro generated here: `owner` is the module, `name` the
+;; interned row name (`macro-generated-row-name`), `generation` -1. A second
+;; expansion into the module, here or in a program that reads this one's
+;; `.tli`, compares with the row: by then the declaration's own body has
+;; expanded further.
+(defstruct TcMacroGeneratedRow
+  (owner i64)
+  (name i64)
+  (digest i64)
+  (generation i64)
+  (path-id i64)
+  (line i64))
+
+(import (vector.vector TcMacroGeneratedRow core) as generated_rows)
+
 (defstruct TcMacroGeneratedDeclsStateData
-  (capacity i64)
-  (keys (__tl_dyn-array i64))
-  (decls (__tl_dyn-array ast.AstDeclList))
-  (producer-generations (__tl_dyn-array i64))
-  (count i64)
+  ;; The (owner, name) pair id -> its row.
+  (slots tc_i64_i64_map.Map)
+  (rows generated_rows.Vec)
   (owner-table-id i64)
   (owner-reset-generation i64)
   (ready bool))
@@ -124755,11 +124668,8 @@
     TcMacroGeneratedDeclsStateData
     tc-macro-state-slot-generated-decls
     (TcMacroGeneratedDeclsStateData
-      1024
-      (__tl_make-array i64 0)
-      (__tl_make-array ast.AstDeclList 0)
-      (__tl_make-array i64 0)
-      0
+      (tc_i64_i64_map.new)
+      (generated_rows.new)
       -1
       -1
       false)))
@@ -124772,51 +124682,20 @@
   (let
     [table-id : i64 (tc-macro-state-source-name-table-id state)]
     [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
-    [memo : (MutPtr TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-ptr state)]
-    (unsafe
-      (if (and
-        (deref memo).ready
-        (= (deref memo).owner-table-id table-id)
-        (= (deref memo).owner-reset-generation reset-generation))
-        unit
-        (let
-          [owner : i64 (tc-macro-state-owner-arena state)]
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle owner))
-            (let
-              [_allocate : unit
-                (unless
-                  (= (array-length (deref memo).keys) (deref memo).capacity)
-                  (set!
-                    (deref memo).keys
-                    (__tl_make-array i64 (deref memo).capacity))
-                  (set!
-                    (deref memo).decls
-                    (__tl_make-array ast.AstDeclList (deref memo).capacity))
-                  (set!
-                    (deref memo).producer-generations
-                    (__tl_make-array i64 (deref memo).capacity)))]
-              [i : i64 0]
-              ;; Re-arming clears only the keys. Every read of `decls` needs a
-              ;; matching key and `put!` replaces the element, so a previous
-              ;; generation's lists are never read; refilling them would leave
-              ;; `capacity` dead lists in the owner arena on every re-arm.
-              (while (< i (deref memo).capacity)
-                (set! (array-ref (deref memo).keys i) 0)
-                (set! i (+ i 1)))
-              (set! (deref memo).count 0)
-              (set! (deref memo).owner-table-id table-id)
-              (set! (deref memo).owner-reset-generation reset-generation)
-              (set! (deref memo).ready true))))))))
-
-(define (macro-generated-decls-memo-bucket
-  [state : TcMacroState]
-  [identity-id : i64]) : i64
-  (bit-and
-    (* identity-id 2654435761)
-    (- (tc-macro-generated-decls-state-ref (& state)).capacity 1)))
+    [address : i64 (tc-macro-generated-decls-state-address state)]
+    [memo : TcMacroGeneratedDeclsStateData
+      (tc-state-cell-read address TcMacroGeneratedDeclsStateData)]
+    (unless
+      (and
+        memo.ready
+        (= memo.owner-table-id table-id)
+        (= memo.owner-reset-generation reset-generation))
+      (tc_i64_i64_map.clear-ref! (&mut memo.slots))
+      (set! memo.rows.len 0)
+      (set! memo.owner-table-id table-id)
+      (set! memo.owner-reset-generation reset-generation)
+      (set! memo.ready true)
+      (tc-state-cell-write! address TcMacroGeneratedDeclsStateData memo))))
 
 ;; Decls output is installed in the module that owns it: the consuming module,
 ;; or the module named by the latest `(module ...)` marker. Admission is per
@@ -124837,115 +124716,95 @@
       owner
       segment)))
 
-(define (macro-generated-decls-identity-id
+;: The row of NAME in OWNER, or -1.
+(define (macro-generated-row-slot
   [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]) : i64
-  (cis.intern-structural-key-raw
-    (cis.intern-structural-session-composite-pair-key
-      (tc-macro-state-structural-session state)
-      scope
-      (tc-macro-identity-intern-for-state state identity))))
-
-(define (macro-generated-decls-memo-lookup-slot
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]) : i64
+  [owner : i64]
+  [name-id : i64]) : i64
+  (macro-generated-decls-memo-ensure! state)
   (let
-    [identity-id : i64 (macro-generated-decls-identity-id state scope identity)]
-    [_ensure : unit (macro-generated-decls-memo-ensure! state)]
-    [memo : (& state TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-ref (& state))]
-    [cursor : i64 (macro-generated-decls-memo-bucket state identity-id)]
-    [key : i64 (+ identity-id 1)]
-    [steps : i64 0]
-    (while (< steps memo.capacity)
-      (let
-        [slot : i64 (array-ref memo.keys cursor)]
-        (cond
-          [(= slot 0) (return -1)]
-          [(= slot key) (return cursor)]
-          [else
-            (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
-            (+= steps 1)])))
-    -1))
+    [memo (tc-macro-generated-decls-state-ref (& state))]
+    (tc_i64_i64_map.get-value-or
+      (& memo.slots)
+      (macro-decls-segment-scope state owner name-id)
+      -1)))
 
-(define (macro-generated-decls-memo-decl-len
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]) : i64
+(define (macro-generated-row-at [state : TcMacroState] [slot : i64]) : TcMacroGeneratedRow
   (let
-    [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
-    (if (< slot 0)
+    [memo (tc-macro-generated-decls-state-ref (& state))]
+    (array-ref memo.rows.slots slot)))
+
+(define (macro-generated-row-put!
+  [state : TcMacroState]
+  [row : TcMacroGeneratedRow]) : unit
+  (let
+    [slot : i64 (macro-generated-row-slot state row.owner row.name)]
+    [address : i64 (tc-macro-generated-decls-state-address state)]
+    [memo : TcMacroGeneratedDeclsStateData
+      (tc-state-cell-read address TcMacroGeneratedDeclsStateData)]
+    (if (>= slot 0)
+      (set! (array-ref memo.rows.slots slot) row)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+        (tc_i64_i64_map.insert-ref!
+          (&mut memo.slots)
+          (macro-decls-segment-scope state row.owner row.name)
+          memo.rows.len)
+        (generated_rows.push-ref! (&mut memo.rows) row)
+        (tc-state-cell-write! address TcMacroGeneratedDeclsStateData memo)))))
+
+(define (macro-generated-row-note!
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]
+  [digest : i64]
+  [path-id : i64]
+  [span : ast.AstSourceSpan]) : unit
+  (macro-generated-row-put!
+    (tc-context-macro-state ctx)
+    (TcMacroGeneratedRow
+      module-id
+      name-id
+      digest
       -1
-      (let
-        [memo : (& state TcMacroGeneratedDeclsStateData)
-          (tc-macro-generated-decls-state-ref (& state))]
-        (ast.ast-decl-list-len (& (array-ref memo.decls slot)))))))
+      path-id
+      (ast.ast-source-span-start-line span))))
 
-(define (macro-generated-decls-memo-check
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]
-  [wrapped : (& wrapped ast.AstDeclList)]) : MacroMaybeSpliceDecls
-  (let
-    [slot : i64 (macro-generated-decls-memo-lookup-slot state scope identity)]
-    (if (< slot 0)
-      (No)
-      (let
-        [memo : (& state TcMacroGeneratedDeclsStateData)
-          (tc-macro-generated-decls-state-ref (& state))]
-        (if (macro-generated-decls-splice-equal?
-          (& (array-ref memo.decls slot))
-          wrapped)
-          (Equal (array-ref memo.producer-generations slot))
-          (Incompatible))))))
+(defenum TcGeneratedKnown
+  (Unknown)
+  ;; The content and the file and line that generated it; of an interface, its
+  ;; source file and -1.
+  (Known i64 i64 i64))
 
-(define (macro-generated-decls-memo-put!
-  [state : TcMacroState]
-  [scope : i64]
-  [identity : (& str)]
-  [decls : (& ast.AstDeclList)]
-  [producer-generation : i64]) : unit
+;: What this program, or an interface it reads, generated as NAME-ID in the
+;: module.
+(define (macro-generated-known
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]) : TcGeneratedKnown
   (let
-    [identity-id : i64 (macro-generated-decls-identity-id state scope identity)]
-    ;; R3-P2b: see macro-generated-module-memo-put!.
-    [_escape : unit
-      (macro-decl-generation-escape-note! state 2 (+ identity-id 1))]
-    [_ensure : unit (macro-generated-decls-memo-ensure! state)]
-    [memo : (MutPtr TcMacroGeneratedDeclsStateData)
-      (tc-macro-generated-decls-state-ptr state)]
-    (unsafe
-      (if (>= (* (deref memo).count 2) (deref memo).capacity)
-        unit
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [slot : i64 (macro-generated-row-slot state module-id name-id)]
+    (if (>= slot 0)
+      (let
+        [row : TcMacroGeneratedRow (macro-generated-row-at state slot)]
+        (Known row.digest row.path-id row.line))
+      (tc-with-tli-facts
+        [facts ctx]
+        (Unknown)
         (let
-          [cursor : i64 (macro-generated-decls-memo-bucket state identity-id)]
-          [key : i64 (+ identity-id 1)]
-          [steps : i64 0]
-          [done : bool false]
-          (while (if done
-            false
-            (< steps (deref memo).capacity))
-            (let
-              [slot : i64 (array-ref (deref memo).keys cursor)]
-              (if (or (= slot 0) (= slot key))
-                (begin
-                  (when
-                    (= slot 0)
-                    (set! (array-ref (deref memo).keys cursor) key)
-                    (set! (deref memo).count (+ (deref memo).count 1)))
-                  (set!
-                    (array-ref (deref memo).decls cursor)
-                    (ast.clone-ast-decl-list decls))
-                  (set!
-                    (array-ref (deref memo).producer-generations cursor)
-                    producer-generation)
-                  (set! done true))
-                (begin
-                  (set!
-                    cursor
-                    (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
-                  (set! steps (+ steps 1)))))))))))
+          [at : i64
+            (tli_hydrate.tli-hydrated-generated-slot
+              (& facts)
+              module-id
+              name-id)]
+          (if (< at 0)
+            (Unknown)
+            (Known
+              (array-ref facts.generated.slots at).digest
+              (array-ref facts.generated.slots at).place-id
+              -1)))))))
 
 ;; R3-P2b: move one memoized declaration list out of the live declaration
 ;; generation and into the pool's base arena, in place, with the caller's id
@@ -124984,23 +124843,6 @@
 ;: Re-persist every memo entry this declaration's expansion recorded. Runs after
 ;: the survivor's copy-out, with the same maps, and leaves the pool's base arena
 ;: head published.
-;; Structural equality between two Decls-macro splices, mirroring the
-;; per-declaration gen-decl-eq? comparison gen-register-generated-decl applies
-;; in gen-normalize: unwrap the generated-meta wrappers and compare templates.
-(define (macro-generated-decls-splice-equal?
-  [a : (& ast.AstDeclList)]
-  [b : (& ast.AstDeclList)]) : bool
-  (let
-    [count : i64 (ast.ast-decl-list-len a)]
-    (when (!= count (ast.ast-decl-list-len b)) (return false))
-    (for [index (iterator.range 0 count)]
-      (unless
-        (spec.gen-decl-eq?
-          (ast.ast-decl-list-ref-borrowed a index)
-          (ast.ast-decl-list-ref-borrowed b index))
-        (return false)))
-    true))
-
 (define (macro-generated-decls-splice-first-item
   [decls : (& decls ast.AstDeclList)]) : String
   (if (<= (ast.ast-decl-list-len decls) 0)
@@ -125027,35 +124869,44 @@
   [identity : (& str)]
   [wrapped : (& wrapped ast.AstDeclList)]
   [call-id : i64]) : MacroDeclsSpliceAdmission
-  (match (macro-generated-decls-memo-check state scope identity wrapped)
-    [(No)
-      (macro-generated-decls-memo-put!
-        state
-        scope
-        identity
-        wrapped
-        (macro-segmented-program-next-generation job))
-      (SpliceAdmission true false)]
-    [(Equal generation)
-      (SpliceAdmission
-        false
-        (macro-segmented-program-expansion-active? job generation))]
-    [(Incompatible)
-      (SpliceAdmissionError
-        (let
-          [diag : cdiag.CompilerDiagnostic
-            (spec.gen-incompatible-diag
-              (macro-generated-decls-splice-first-item wrapped)
-              (macro-decls-generated-key identity))]
-          [located : cdiag.CompilerDiagnostic
-            (tc-expr-id-diag
-              pools
-              call-id
-              (cdiag.compiler-diagnostic-typecheck-error-text (& diag)))]
-          (box
-            (cdiag.compiler-diagnostic-with-primary-span
-              (& diag)
-              (cdiag.compiler-diagnostic-primary-span located)))))]))
+  (let
+    [name-id : i64 (tc-macro-identity-intern-for-state state identity)]
+    [digest : i64 (digest.decls-digest wrapped)]
+    [slot : i64 (macro-generated-row-slot state scope name-id)]
+    (cond
+      [(< slot 0)
+        (macro-generated-row-put!
+          state
+          (TcMacroGeneratedRow
+            scope
+            name-id
+            digest
+            (macro-segmented-program-next-generation job)
+            -1
+            0))
+        (SpliceAdmission true false)]
+      [(= (macro-generated-row-at state slot).digest digest)
+        (SpliceAdmission
+          false
+          (macro-segmented-program-expansion-active?
+            job
+            (macro-generated-row-at state slot).generation))]
+      [else
+        (SpliceAdmissionError
+          (let
+            [diag : cdiag.CompilerDiagnostic
+              (spec.gen-incompatible-diag
+                (macro-generated-decls-splice-first-item wrapped)
+                (macro-decls-generated-key identity))]
+            [located : cdiag.CompilerDiagnostic
+              (tc-expr-id-diag
+                pools
+                call-id
+                (cdiag.compiler-diagnostic-typecheck-error-text (& diag)))]
+            (box
+              (cdiag.compiler-diagnostic-with-primary-span
+                (& diag)
+                (cdiag.compiler-diagnostic-primary-span located)))))])))
 
 (defstruct MacroDeclsSpliceGroup
   (owner i64)
@@ -125224,74 +125075,6 @@
   (if (and (macro-decl-generated? decl) (not (macro-decl-import? decl)))
     (spec.gen-decl-visible-name decl)
     (None)))
-
-(define (macro-find-generated-visible-decl
-  [decls : (& ast.AstDeclList)]
-  [name : String]) : MacroMaybeAstDecl
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 count)]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        (match (macro-generated-visible-name decl)
-          [(Some candidate)
-            (when (string.eq candidate name) (return (Some index)))]
-          [(None) unit])))
-    (No)))
-
-(define (macro-generated-target-replay-scan-step
-  [state : MacroGeneratedTargetReplayScan]
-  [matched? : bool]
-  [same? : bool]) : MacroGeneratedTargetReplayScan
-  (if matched?
-    (if same?
-      (match state
-        [(or (NoRelevant) (AllMatched)) (AllMatched)]
-        [(or (MissingOnly) (Incompatible)) (Incompatible)])
-      (Incompatible))
-    (match state
-      [(or (NoRelevant) (AllMatched) (MissingOnly)) (MissingOnly)]
-      [(Incompatible) (Incompatible)])))
-
-(define (macro-generated-target-replay-scan-in
-  [existing-body : (& ast.AstDeclList)]
-  [generated-body : (& ast.AstDeclList)]
-  [state : MacroGeneratedTargetReplayScan]) : MacroGeneratedTargetReplayScan
-  (let
-    [count : i64 (ast.ast-decl-list-len generated-body)]
-    [out : MacroGeneratedTargetReplayScan state]
-    (for [index (iterator.range 0 count)]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
-        (match (macro-generated-visible-name decl)
-          [(Some name)
-            (set!
-              out
-              (match (macro-find-generated-visible-decl existing-body name)
-                [(Some existing-index)
-                  (macro-generated-target-replay-scan-step
-                    out
-                    true
-                    (spec.gen-decl-eq?
-                      (ast.ast-decl-list-ref-borrowed
-                        existing-body
-                        existing-index)
-                      decl))]
-                [(No) (macro-generated-target-replay-scan-step out false false)]))]
-          [(None) unit])))
-    out))
-
-(define (macro-generated-target-replay
-  [existing-body : (& ast.AstDeclList)]
-  [generated-body : ast.AstDeclList]) : MacroGeneratedTargetReplay
-  (match (macro-generated-target-replay-scan-in
-    existing-body
-    (& generated-body)
-    (NoRelevant))
-    [(AllMatched) (ReplayCompatible)]
-    [(MissingOnly) (ReplayAppendMissing)]
-    [(Incompatible) (ReplayIncompatible)]
-    [_ (NoReplay)]))
 
 ;; Index cursor: the scan only needs a tag per
 ;; declaration and a module id on the module arm, so the tag is read through a
@@ -144644,17 +144427,6 @@
             [_ "typecheck: module-scope macro call has a non-symbol head"])]
         [_ "typecheck: module-scope macro placeholder is not a call"]))))
 
-(define (macro-module-incompatible-output-diag
-  [call-expr : (& ast.AstExpr)]
-  [identity : (& str)]) : cdiag.CompilerDiagnostic
-  (ctfe_support.ctfe-diagnostic-at-expr
-    (MacroOutput)
-    call-expr
-    (str_cat.str-cat
-      "typecheck: Module macro output for generated identity "
-      identity
-      " has incompatible payload")))
-
 (define (macro-materialized-record-result
   [state : TcMacroState]
   [identity : (& str)]
@@ -144706,55 +144478,6 @@
         [(None) unit]))
     false))
 
-(define (macro-decl-is-import-ref? [decl : (& ast.AstDecl)]) : bool
-  (match decl
-    [(Import _ _) true]
-    [(Unsafe inner-box) (macro-decl-is-import-ref? (& (deref inner-box)))]
-    [_ false]))
-
-(define (macro-module-hydrated-replay-marker-decls
-  [target-module-id : i64]
-  [owner-module-id : i64]
-  [alias : ast.AstMaybeImportAlias]
-  [span : ast.AstSourceSpan]
-  [generated-body : (& ast.AstDeclList)]
-  [existing-body : (& ast.AstDeclList)]) : ast.AstDeclList
-  (let
-    [marker-decls : ast.AstDeclList
-      (macro-module-import-marker-decls target-module-id alias span)]
-    [missing-imports : ast.AstDeclList (ast.ast-decl-list-new)]
-    [missing-visible : ast.AstDeclList (ast.ast-decl-list-new)]
-    (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
-        (match (spec.gen-decl-visible-name-id decl)
-          [(Some name-id)
-            (unless
-              (macro-decl-list-has-visible-name-id? existing-body name-id)
-              (ast.ast-decl-list-push-from
-                (&mut missing-visible)
-                (& generated-body.slots)
-                (+ generated-body.offset index)))]
-          [(None)
-            (when
-              (and
-                (macro-decl-is-import-ref? decl)
-                (not (macro-decl-list-contains-structural? existing-body decl)))
-              (ast.ast-decl-list-push-from
-                (&mut missing-imports)
-                (& generated-body.slots)
-                (+ generated-body.offset index)))])))
-    (if (= (ast.ast-decl-list-len (& missing-visible)) 0)
-      marker-decls
-      (macro-decl-list-append
-        (&
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-module-id target-module-id)
-            (macro-decl-list-append (& missing-imports) missing-visible)))
-        (ast.ast-decl-list-prepend-builder
-          (ast.ast-decl-module-id owner-module-id)
-          marker-decls)))))
-
 (define (macro-expand-module-ok [ctx : TcContext] [expanded : ast.AstDeclList]) : ResultMacroDeclExpansion
   (let
     [paths : ast.AstDeclPathList
@@ -144764,6 +144487,184 @@
         (tc-macro-call-site-state-active-path-id
           (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
     (Ok expanded paths)))
+
+;: The alias of an import; -1 for a flat one, a macro import without `as` or a
+;: wildcard, which bring their names in directly; -2 for no import.
+(define (macro-import-alias-id [decl : (& ast.AstDecl)]) : i64
+  (match (ast.ast-decl-unwrapped-ref decl)
+    [(Import _ (Spec _ _ _ (Some id) _))
+      (if (= id cbi.compiler-builtin-id-fix-empty)
+        -1
+        id)]
+    [(Import _ _) -1]
+    [_ -2]))
+
+;: What a declaration's row is called: its name, or `import` and the alias. A
+;: flat import has no name to compare under; its digest is one. -1 for what has
+;: neither, such as a test.
+(define (macro-generated-row-name [decl : (& ast.AstDecl)] [digest : i64]) : i64
+  (match (macro-import-alias-id decl)
+    [-2
+      (match (spec.gen-decl-visible-name-id decl)
+        [(Some id) id]
+        [(None) -1])]
+    [-1 (ci.intern (str_cat.str-cat "import " (string.int->string digest)))]
+    [alias
+      (ci.intern
+        (str_cat.str-cat "import " (ast.ast-nominal-name-id-display alias)))]))
+
+(define (macro-module-conflict
+  [call-expr : (& ast.AstExpr)]
+  [identity : (& str)]
+  [module : (& str)]
+  [name-id : i64]
+  [place : (& str)]) : ResultMacroDeclExpansion
+  (Err
+    (box
+      (cdiag.compiler-diagnostic-with-note
+        (ctfe_support.ctfe-diagnostic-at-expr
+          (MacroOutput)
+          call-expr
+          (str_cat.str-cat
+            "typecheck: Module macro output for generated identity "
+            identity
+            " has incompatible payload"))
+        (str_cat.str-cat
+          "the content of `"
+          (ci.intern-str name-id)
+          "` in module `"
+          module
+          "` differs from "
+          place)))))
+
+;: Expand GENERATED-BODY into TARGET-MODULE-ID, which exists: a declaration it
+;: has already must have the same content (SPEC 3.7.1), the others are added.
+(define (macro-module-join
+  [ctx : TcContext]
+  [target-module-id : i64]
+  [owner-module-id : i64]
+  [alias : ast.AstMaybeImportAlias]
+  [span : ast.AstSourceSpan]
+  [path-id : i64]
+  [identity : (& str)]
+  [call-expr : (& ast.AstExpr)]
+  ;; Row by row: `output` as the macro wrote it, `generated-body` with imports
+  ;; of modules that exist already resolved, which depends on the load order.
+  [output : (& ast.AstDeclList)]
+  [generated-body : (& ast.AstDeclList)]
+  [existing-body : (& ast.AstDeclList)]
+  [hydrated? : bool]) : ResultMacroDeclExpansion
+  (let
+    [module : String (tc-env-key-name-text target-module-id)]
+    [marker-decls : ast.AstDeclList
+      (macro-module-import-marker-decls target-module-id alias span)]
+    [imports : ast.AstDeclList (ast.ast-decl-list-new)]
+    [visible : ast.AstDeclList (ast.ast-decl-list-new)]
+    [shared? : bool false]
+    [new-flat-import : i64 -1]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len generated-body))]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed generated-body index)]
+        [written (ast.ast-decl-list-ref-borrowed output index)]
+        [import? : bool (macro-decl-import? decl)]
+        [digest : i64 (digest.decl-digest written)]
+        [name-id : i64 (macro-generated-row-name written digest)]
+        [known : TcGeneratedKnown
+          (if (< name-id 0)
+            (Unknown)
+            (macro-generated-known ctx target-module-id name-id))]
+        [present? : bool
+          (and
+            (not import?)
+            (>= name-id 0)
+            (macro-decl-list-has-visible-name-id? existing-body name-id))]
+        (match (& known)
+          [(Known content place-id line)
+            (when
+              (!= content digest)
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  name-id
+                  (if (< line 0)
+                    (str_cat.str-cat
+                      "the one in the interface of "
+                      (ci.intern-str place-id))
+                    (str_cat.str-cat
+                      "the one generated at "
+                      (ci.intern-str place-id)
+                      ":"
+                      (string.int->string line))))))]
+          [(Unknown)
+            (when
+              (and hydrated? present?)
+              (return
+                (macro-module-conflict
+                  call-expr
+                  identity
+                  (& module)
+                  name-id
+                  "the declaration there, which no macro generated")))
+            (when
+              (= (macro-import-alias-id written) -1)
+              (set! new-flat-import name-id))
+            (when
+              (>= name-id 0)
+              (macro-generated-row-note!
+                ctx
+                target-module-id
+                name-id
+                digest
+                path-id
+                span))])
+        ;; A library's addition to a module it does not own is known here, but
+        ;; the module does not hold it.
+        (cond
+          [(or import? (< name-id 0)) unit]
+          [(and
+              present?
+              (match known
+                [(Known _ _ _) true]
+                [(Unknown) false]))
+            (set! shared? true)]
+          [else
+            (ast.ast-decl-list-push-from
+              (&mut visible)
+              (& generated-body.slots)
+              (+ generated-body.offset index))])
+        (when
+          (and
+            import?
+            (not (macro-decl-list-contains-structural? existing-body decl)))
+          (ast.ast-decl-list-push-from
+            (&mut imports)
+            (& generated-body.slots)
+            (+ generated-body.offset index)))))
+    ;; The bodies an interface shares were checked under its own imports, and a
+    ;; name may come from one without an alias.
+    (when
+      (and hydrated? shared? (>= new-flat-import 0))
+      (return
+        (macro-module-conflict
+          call-expr
+          identity
+          (& module)
+          new-flat-import
+          "the imports there")))
+    (macro-expand-module-ok
+      ctx
+      (if (and (= visible.len 0) (or hydrated? (= imports.len 0)))
+        marker-decls
+        (macro-decl-list-append
+          (&
+            (ast.ast-decl-list-prepend-builder
+              (ast.ast-decl-module-id target-module-id)
+              (macro-decl-list-append (& imports) visible)))
+          (ast.ast-decl-list-prepend-builder
+            (ast.ast-decl-module-id owner-module-id)
+            marker-decls))))))
 
 (define (macro-expand-module-materialized
   [ctx : TcContext]
@@ -144830,70 +144731,36 @@
             (macro-collect-module-body-decls orig-decls target-module ""))
           (MacroMaybeDeclList.No)))
         [(Some existing-body)
-          (cond
-            [(>= hydrated-prov 0)
-              (macro-expand-module-ok
-                ctx
-                (macro-module-hydrated-replay-marker-decls
-                  target-module-id
-                  module-id
-                  alias
-                  span
-                  (& generated-body)
-                  (& existing-body)))]
-            [else
-              (let
-                [has-key? : bool
-                  (macro-decls-contain-generated-key? existing-body identity)]
-                ;: When `has-key?` is true, the module for this identity is already
-                ;: materialized and recorded in the content-addressed memo, except a
-                ;: syntax-param macro can still collide on one identity with a
-                ;: different payload (detect that via ReplayIncompatible).
-                [replay : MacroGeneratedTargetReplay
-                  (macro-generated-target-replay
-                    existing-body
-                    (macro-decls-filter-generated-key
-                      (& generated-body)
-                      identity))]
-                (match replay
-                  [(ReplayIncompatible)
-                    (Err
-                      (box
-                        (macro-module-incompatible-output-diag
-                          call-expr
-                          identity)))]
-                  [(NoReplay)
-                    (if has-key?
-                      (macro-expand-module-ok
-                        ctx
-                        (macro-module-replay-marker-decls
-                          target-module-id
-                          module-id
-                          alias
-                          span
-                          (& generated-body)
-                          existing-body))
-                      (macro-expand-module-ok
-                        ctx
-                        (macro-decl-list-append
-                          (& materialized)
-                          (ast.ast-decl-list-prepend-builder
-                            (ast.ast-decl-module-id module-id)
-                            (macro-module-import-marker-decls
-                              target-module-id
-                              alias
-                              span)))))]
-                  [_
-                    (macro-expand-module-ok
-                      ctx
-                      (macro-module-replay-marker-decls
-                        target-module-id
-                        module-id
-                        alias
-                        span
-                        (& generated-body)
-                        existing-body))]))])]
+          (macro-module-join
+            ctx
+            target-module-id
+            module-id
+            alias
+            span
+            (ci.intern-borrowed decl-path)
+            identity
+            (& call-expr)
+            (& generated-body-raw)
+            (& generated-body)
+            (& existing-body)
+            (>= hydrated-prov 0))]
         [(No)
+          (for [index
+            (iterator.range 0 (ast.ast-decl-list-len (& generated-body)))]
+            (let
+              [decl
+                (ast.ast-decl-list-ref-borrowed (& generated-body-raw) index)]
+              [digest : i64 (digest.decl-digest decl)]
+              [name-id : i64 (macro-generated-row-name decl digest)]
+              (when
+                (>= name-id 0)
+                (macro-generated-row-note!
+                  ctx
+                  target-module-id
+                  name-id
+                  digest
+                  (ci.intern-borrowed decl-path)
+                  span))))
           (macro-expand-module-ok
             ctx
             (macro-decl-list-append
@@ -145972,111 +145839,68 @@
           [state : TcMacroState macro-state]
           [count : i64
             (tc-macro-walk-field state macro-decl-generation-escape-count)]
-          [kinds : (__tl_dyn-array i64)
-            (tc-macro-walk-field state macro-decl-generation-escape-kinds)]
           [keys : (__tl_dyn-array i64)
             (tc-macro-walk-field state macro-decl-generation-escape-keys)]
           (for [index (iterator.range 0 count)]
             (let
-              [kind : i64 (array-ref kinds index)]
               [key : i64 (array-ref keys index)]
-              (if (= kind 1)
+              [memo : TcMacroGeneratedModuleStateData
+                (tc-state-cell-read
+                  (tc-macro-generated-module-state-address state)
+                  TcMacroGeneratedModuleStateData)]
+              [cursor : i64
+                (macro-generated-module-memo-bucket state (- key 1))]
+              [steps : i64 0]
+              [done : bool false]
+              (while (if done
+                false
+                (< steps memo.capacity))
                 (let
-                  [memo : TcMacroGeneratedModuleStateData
-                    (tc-state-cell-read
-                      (tc-macro-generated-module-state-address state)
-                      TcMacroGeneratedModuleStateData)]
-                  [cursor : i64
-                    (macro-generated-module-memo-bucket state (- key 1))]
-                  [steps : i64 0]
-                  [done : bool false]
-                  (while (if done
-                    false
-                    (< steps memo.capacity))
-                    (let
-                      [slot : i64 (array-ref memo.keys cursor)]
-                      (if (= slot 0)
-                        (set! done true)
-                        (if (= slot key)
-                          (begin
-                            (match (replace!
-                              (array-ref memo.catalog-entries cursor)
-                              (Empty))
-                              [(Catalog target-id catalog summary)
-                                (let
-                                  [owned-catalog : ast.AstDeclList
-                                    (macro-decl-generation-persist-decls
-                                      pools
-                                      catalog
-                                      shared-expr-base
-                                      shared-type-base
-                                      expr-map-address
-                                      type-map-address)]
-                                  [owned-summary : ast.AstDeclList
-                                    (macro-decl-generation-persist-decls
-                                      pools
-                                      summary
-                                      shared-expr-base
-                                      shared-type-base
-                                      expr-map-address
-                                      type-map-address)]
-                                  [_resume : unit
-                                    (unsafe
-                                      (arena.tl_arena_set
-                                        (ast.ast-node-pool-context-payload-arena
-                                          pools)))]
-                                  [_store : unit
-                                    (set!
-                                      (array-ref memo.catalog-entries cursor)
-                                      (Catalog
-                                        target-id
-                                        owned-catalog
-                                        owned-summary))]
-                                  unit)]
-                              [(Empty) unit])
-                            (set! done true))
-                          (begin
-                            (set!
-                              cursor
-                              (bit-and (+ cursor 1) (- memo.capacity 1)))
-                            (+= steps 1))))))
-                  unit)
-                (let
-                  [memo : TcMacroGeneratedDeclsStateData
-                    (tc-state-cell-read
-                      (tc-macro-generated-decls-state-address state)
-                      TcMacroGeneratedDeclsStateData)]
-                  [cursor : i64
-                    (macro-generated-decls-memo-bucket state (- key 1))]
-                  [steps : i64 0]
-                  [done : bool false]
-                  (while (if done
-                    false
-                    (< steps memo.capacity))
-                    (let
-                      [slot : i64 (array-ref memo.keys cursor)]
-                      (if (= slot 0)
-                        (set! done true)
-                        (if (= slot key)
-                          (let
-                            [owned : ast.AstDeclList
-                              (macro-decl-generation-persist-decls
-                                pools
-                                (replace!
-                                  (array-ref memo.decls cursor)
-                                  (ast.ast-decl-list-new))
-                                shared-expr-base
-                                shared-type-base
-                                expr-map-address
-                                type-map-address)]
-                            (set! (array-ref memo.decls cursor) owned)
-                            (set! done true))
-                          (begin
-                            (set!
-                              cursor
-                              (bit-and (+ cursor 1) (- memo.capacity 1)))
-                            (+= steps 1))))))
-                  unit))))
+                  [slot : i64 (array-ref memo.keys cursor)]
+                  (if (= slot 0)
+                    (set! done true)
+                    (if (= slot key)
+                      (begin
+                        (match (replace!
+                          (array-ref memo.catalog-entries cursor)
+                          (Empty))
+                          [(Catalog target-id catalog summary)
+                            (let
+                              [owned-catalog : ast.AstDeclList
+                                (macro-decl-generation-persist-decls
+                                  pools
+                                  catalog
+                                  shared-expr-base
+                                  shared-type-base
+                                  expr-map-address
+                                  type-map-address)]
+                              [owned-summary : ast.AstDeclList
+                                (macro-decl-generation-persist-decls
+                                  pools
+                                  summary
+                                  shared-expr-base
+                                  shared-type-base
+                                  expr-map-address
+                                  type-map-address)]
+                              [_resume : unit
+                                (unsafe
+                                  (arena.tl_arena_set
+                                    (ast.ast-node-pool-context-payload-arena
+                                      pools)))]
+                              [_store : unit
+                                (set!
+                                  (array-ref memo.catalog-entries cursor)
+                                  (Catalog
+                                    target-id
+                                    owned-catalog
+                                    owned-summary))]
+                              unit)]
+                          [(Empty) unit])
+                        (set! done true))
+                      (begin
+                        (set! cursor (bit-and (+ cursor 1) (- memo.capacity 1)))
+                        (+= steps 1))))))
+              unit))
           ;; Fail-closed: a declaration that recorded more escapes than the list
           ;; holds has entries this pass could not reach, so its generation must not
           ;; be destroyed. Orphan it -- the next enter cuts a fresh arena and the

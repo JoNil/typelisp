@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  27)
+  28)
 (define tli-header-size : i64
   144)
 
@@ -420,6 +420,21 @@
   (signature TliType)
   (summary TliFnSummary))
 
+;; The content of a declaration or import that a Module macro generated, as
+;; `compiler_decl_digest` computes it: a program that generates the same module
+;; compares its own with it. `module-name` is the module generated into, which
+;; another interface may own: a library's additions to it stay with the library.
+(defstruct TliGeneratedRow
+  (module-name String)
+  (name String)
+  (digest i64))
+
+(define (tli-clone-generated [row : (& TliGeneratedRow)]) : TliGeneratedRow
+  (TliGeneratedRow
+    (string.copy (& row.module-name))
+    (string.copy (& row.name))
+    row.digest))
+
 (defstruct TliTemplatePayload
   (identity (__tl_dyn-array u8))
   (ast (__tl_dyn-array u8)))
@@ -479,6 +494,7 @@
   (borrowed-calls (__tl_dyn-array i64))
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
+  (generated (__tl_dyn-array TliGeneratedRow))
   (templates TliTemplatePayload))
 
 ;; The wire function count, decoded or skimmed.

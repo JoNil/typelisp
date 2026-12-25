@@ -1,0 +1,5 @@
+path	required	advisory	reason
+tests/cli/c450-generated-module-digest.cases	stage2-c450-generated-module-digest	@corpus	Content of generated declarations, also through an interface.
+src/compiler_decl_digest.tl	stage2-selfhost-compile-manifest,stage2-c450-generated-module-digest	@compiler	Content of generated declarations, also through an interface.
+src/compiler_decl_digest_tests.tl	stage2-inline-typelisp-tests	@compiler	Fresh locals in a declaration digest.
+tests/fixtures/generated-digest/parts.txt	stage2-c450-generated-module-digest,stage2-inline-typelisp-tests	@corpus	Table of declarations that differ in one part.

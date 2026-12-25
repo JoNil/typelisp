@@ -13742,18 +13742,8 @@
             [(Hit pos) (= pos -1)]
             [_ false])))
       ;; Interleave generated-declaration and generated-module memos.
-      (tc_core.macro-generated-decls-memo-put!
-        state-a
-        0
-        "tc-macro-state-isolation"
-        (& (ast.ast-decl-list-new))
-        0)
-      (tc_core.macro-generated-decls-memo-put!
-        state-b
-        0
-        "tc-macro-state-isolation"
-        (& (ast.ast-decl-list-new))
-        0)
+      (memo-test-put! state-a 0 "tc-macro-state-isolation" 0)
+      (memo-test-put! state-b 0 "tc-macro-state-isolation" 0)
       (tc_core.macro-generated-module-memo-put!
         state-a
         "tc-macro-state-isolation-module"
@@ -13794,18 +13784,8 @@
         ok
         (and
           ok
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-a
-              0
-              "tc-macro-state-isolation")
-            0)
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-b
-              0
-              "tc-macro-state-isolation")
-            0)
+          (= (memo-test-get state-a 0 "tc-macro-state-isolation") 0)
+          (= (memo-test-get state-b 0 "tc-macro-state-isolation") 0)
           (let
             [slot-a : i64
               (tc_core.macro-generated-module-memo-lookup-slot
@@ -14023,12 +14003,7 @@
           (match (tc_core.macro-surface-call-decl-cache-get state-b 501 601)
             [(Hit pos) (= pos -1)]
             [_ false])
-          (=
-            (tc_core.macro-generated-decls-memo-decl-len
-              state-b
-              0
-              "tc-macro-state-isolation")
-            0)
+          (= (memo-test-get state-b 0 "tc-macro-state-isolation") 0)
           (<
             (tc_core.macro-generated-module-memo-lookup-slot
               state-a
@@ -14448,93 +14423,59 @@
 ;; --- generated-declarations memo re-arm (#8158) ---------------------------------
 (cfg
   test
-  (define (memo-test-decls [count : i64]) : ast.AstDeclList
+  (define (memo-test-put!
+    [state : tc_core.TcMacroState]
+    [owner : i64]
+    [identity : (& str)]
+    [content : i64]) : unit
+    (tc_core.macro-generated-row-put!
+      state
+      (tc_core.TcMacroGeneratedRow
+        owner
+        (tc_core.tc-macro-identity-intern-for-state state identity)
+        content
+        0
+        -1
+        0))))
+
+;; The content memoized for `identity`, or -1 when it misses.
+(cfg
+  test
+  (define (memo-test-get
+    [state : tc_core.TcMacroState]
+    [owner : i64]
+    [identity : (& str)]) : i64
     (let
-      [out : ast.AstDeclList (ast.ast-decl-list-new)]
-      (for [index (iterator.range 0 count)]
-        (set!
-          out
-          (ast.ast-decl-list-prepend-builder
-            (ast.ast-decl-def-fn-id
-              (ci.intern-generated-name "memo-test-decl")
-              (ast.ast-param-list-new)
-              (Unit)
-              (ast.ast-node-push (Literal (Unit))))
-            out)))
-      out)))
+      [slot : i64
+        (tc_core.macro-generated-row-slot
+          state
+          owner
+          (tc_core.tc-macro-identity-intern-for-state state identity))]
+      (if (< slot 0)
+        -1
+        (tc_core.macro-generated-row-at state slot).digest))))
 
 (cfg
   test
   (define (memo-test-identity [index : i64]) : String
     (str_cat.str-cat "memo-test-identity-" (string.int->string index))))
 
-;; The number of decls memoized for `identity`, or -1 when it misses.
-(cfg
-  test
-  (define (memo-test-lookup
-    [state : tc_core.TcMacroState]
-    [module-id : i64]
-    [index : i64]) : i64
-    (tc_core.macro-generated-decls-memo-decl-len
-      state
-      module-id
-      (memo-test-identity index))))
-
-;; An identity index past 0 whose bucket is identity 0's, so it probes past it.
-(cfg
-  test
-  (define (memo-test-colliding-index
-    [state : tc_core.TcMacroState]
-    [module-id : i64]) : i64
-    (let
-      [home : i64
-        (tc_core.macro-generated-decls-memo-bucket
-          state
-          (tc_core.macro-generated-decls-identity-id
-            state
-            module-id
-            (memo-test-identity 0)))]
-      [index : i64 1]
-      (while (!=
-        (tc_core.macro-generated-decls-memo-bucket
-          state
-          (tc_core.macro-generated-decls-identity-id
-            state
-            module-id
-            (memo-test-identity index)))
-        home)
-        (+= index 1))
-      index)))
-
 (cfg
   test
   (test
-    macro-generated-decls-memo-rearm-clears-only-keys
+    macro-generated-decls-memo-keeps-every-row-and-rearms
     (let
       [module-id : i64 (ci.intern "decls.memo.rearm")]
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [state : tc_core.TcMacroState (tc_core.tc-job-state-macro-state job)]
-      [other : i64 (memo-test-colliding-index state module-id)]
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity 0)
-        (& (memo-test-decls 1))
-        0)
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity other)
-        (& (memo-test-decls 2))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
-        1
-        "home slot entry")
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        2
-        "an entry that probes past the home slot")
+      ;; The memo once stopped recording at 512 rows and said nothing.
+      (for [index (iterator.range 0 2000)]
+        (memo-test-put! state module-id (memo-test-identity index) (+ index 1)))
+      (for [index (iterator.range 0 2000)]
+        (test.assert-i64-eq
+          (memo-test-get state module-id (memo-test-identity index))
+          (+ index 1)
+          "every row is kept"))
       (tc_core.macro-generated-decls-memo-reset! state)
       (let
         [before : i64 (profile.alloc-total)]
@@ -14544,40 +14485,16 @@
           0
           "re-arming the memo allocates nothing"))
       (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
+        (memo-test-get state module-id (memo-test-identity 7))
         -1
-        "no stale home entry")
+        "no stale row")
+      (memo-test-put! state module-id (memo-test-identity 7) 3)
+      (memo-test-put! state module-id (memo-test-identity 7) 4)
       (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        -1
-        "no stale probed entry")
-      ;; After the re-arm `other` takes the empty home slot. Identity 0 then
-      ;; probes past it into the zeroed slot that still holds the old list,
-      ;; and must miss rather than return that list.
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity other)
-        (& (memo-test-decls 3))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id other)
-        3
-        "put/get round-trips after a re-arm")
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
-        -1
-        "a key probing past a zeroed slot misses")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-id
-        (memo-test-identity 0)
-        (& (memo-test-decls 4))
-        0)
-      (test.assert-i64-eq
-        (memo-test-lookup state module-id 0)
+        (memo-test-get state module-id (memo-test-identity 7))
         4
-        "the zeroed slot is reused"))))
+        "a row is replaced")
+      (tc_core.tc-job-state-retire-owned-storage! job))))
 
 (cfg
   test
@@ -19597,57 +19514,36 @@
       [module-a : i64 (ci.intern "decls.memo.scope.a")]
       [module-b : i64 (ci.intern "decls.memo.scope.b")]
       [key-a : i64
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-a
-          "same-expansion")]
+          (ci.intern "same-expansion"))]
       [key-b : i64
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-b
-          "same-expansion")]
+          (ci.intern "same-expansion"))]
       (test.assert-true
         (!= key-a key-b)
         "consumer module participates in memo identity")
       (test.assert-i64-eq
         key-a
-        (tc_core.macro-generated-decls-identity-id
+        (tc_core.macro-decls-segment-scope
           state
           module-a
-          "same-expansion")
+          (ci.intern "same-expansion"))
         "same module identity is stable")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-a
-        "same-expansion"
-        (& (memo-test-decls 1))
-        0)
+      (memo-test-put! state module-a "same-expansion" 1)
       (test.assert-true
-        (<
-          (tc_core.macro-generated-decls-memo-decl-len
-            state
-            module-b
-            "same-expansion")
-          0)
+        (< (memo-test-get state module-b "same-expansion") 0)
         "other module has no admitted expansion")
-      (tc_core.macro-generated-decls-memo-put!
-        state
-        module-b
-        "same-expansion"
-        (& (memo-test-decls 2))
-        0)
+      (memo-test-put! state module-b "same-expansion" 2)
       (test.assert-i64-eq
-        (tc_core.macro-generated-decls-memo-decl-len
-          state
-          module-a
-          "same-expansion")
+        (memo-test-get state module-a "same-expansion")
         1
         "first scope retains its own output")
       (test.assert-i64-eq
-        (tc_core.macro-generated-decls-memo-decl-len
-          state
-          module-b
-          "same-expansion")
+        (memo-test-get state module-b "same-expansion")
         2
         "second scope retains its own output")
       (test.assert-true
@@ -19659,15 +19555,14 @@
         (tc_core.macro-decls-segment-scope state module-a 1)
         (tc_core.macro-decls-segment-scope state module-a 1)
         "same segment scope is stable")
-      (tc_core.macro-generated-decls-memo-put!
+      (memo-test-put!
         state
         (tc_core.macro-decls-segment-scope state module-a 0)
         "segment-expansion"
-        (& (memo-test-decls 1))
-        0)
+        1)
       (test.assert-true
         (<
-          (tc_core.macro-generated-decls-memo-decl-len
+          (memo-test-get
             state
             (tc_core.macro-decls-segment-scope state module-a 1)
             "segment-expansion")
@@ -19675,12 +19570,7 @@
         "another segment of the same owner has no admitted output")
       (tc_core.macro-generated-decls-memo-reset! state)
       (test.assert-true
-        (<
-          (tc_core.macro-generated-decls-memo-decl-len
-            state
-            module-a
-            "same-expansion")
-          0)
+        (< (memo-test-get state module-a "same-expansion") 0)
         "reset invalidates all module admissions")
       (tc_core.tc-job-state-retire-owned-storage! job))))
 
