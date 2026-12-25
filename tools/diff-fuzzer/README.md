@@ -121,12 +121,19 @@ selected, and the elements around the written range must keep their fill.
 From `lane` on, a result can depend on the gang, so the generator takes the mode
 and its model follows the gangs of SPEC 5.15. Folds run from changing start
 indexes at more lengths, so that every lane once holds the only element that
-decides a minimum, a maximum, `all` or `any`. SPEC lets a SIMD mode group the
+decides a minimum, a maximum, `all` or `any`. A minimum or maximum starts from 1,
+which elements on either side beat; `all` and `any` also start from the value
+that decides them, or a lost start would not show. SPEC lets a SIMD mode group the
 additions of a float `spmd-reduce`. Its operands are therefore small multiples
 of 1/4, for which every order is exact, or have infinities, a NaN or only
 negative zeros, for which every order gives the same class and sign. SPEC
 rejects float prefixes. It does not give the gang width of a loop that stores
 `bool` (#12813), so `bool` is left out where the lane identity shows.
+
+A form is only worth its operands: there must be none where the expected result
+is the same whatever the kernel does. For a new form, damage its scalar loop (drop
+a lane, lose the start, shift an index, swap two arrays or arguments) and see that
+the table rejects it, for every lane type.
 
 Each program is built in every backend mode at every level. One compiler run
 gives the program, the route report (`TYPELISP_MIR_ROUTE_REPORT`) and the IR

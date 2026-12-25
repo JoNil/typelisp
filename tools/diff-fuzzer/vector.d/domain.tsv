@@ -1,6 +1,5 @@
 # item modes targets levels reason: see tools/diff-fuzzer/README.md. Regenerate with
 # scripts/run-diff-fuzzer.sh --campaign vector --write-expected
-bound_copy_bool	sse2,avx2,avx512	linux,windows	0,2	no-vector-ir
 bound_index_f32	avx2,avx512	linux,windows	-	E0711
 bound_index_f32	sse2	linux,windows	0,2	no-vector-ir
 bound_index_f64	avx2,avx512	linux,windows	-	E0711

@@ -308,7 +308,9 @@
     [else 11]))
 
 (define (pair-count [t : i64]) : i64
-  (* (operand-count t false) (operand-count t true)))
+  (if (= t type-bool)
+    160
+    (* (operand-count t false) (operand-count t true))))
 
 ;; Integer operands: 0, 1, 2, -1, -2, the least signed value (the unsigned
 ;; sign-bit boundary), its neighbours and three plain patterns. Later variants
@@ -354,14 +356,17 @@
     [counts (shift-count (type-bits t) k)]
     [else (int-operand (type-bits t) k variant)]))
 
-;; The operand index in array `a` or `b` at pair `j`.
+;; The operand index in array `a` or `b` at pair `j`. The bools follow no short
+;; period: with one, exchanged halves of a vector would not show.
 (define (pair-operand [t : i64] [j : i64] [second : bool]) : i64
   (let
     [n : i64 (operand-count t true)]
     [p : i64 (% j (pair-count t))]
-    (if second
-      (% p n)
-      (% (+ (/ p n) (* 3 (% p n))) (operand-count t false)))))
+    (cond
+      [(and (= t type-bool) second) (% (/ (* p (+ p 3)) 7) 2)]
+      [(= t type-bool) (% (/ (* p (+ (* 5 p) 1)) 11) 2)]
+      [second (% p n)]
+      [else (% (+ (/ p n) (* 3 (% p n))) (operand-count t false))])))
 
 ;; ---- items ------------------------------------------------------------------
 (define op-copy : i64
@@ -572,10 +577,17 @@
     [(>= op op-form)
       (let
         [f : Form (form-of op)]
-        (subst
-          (string.copy (& f.witness))
-          "$M"
-          (& (type-name (* 2 (type-log (type-bits t)))))))]
+        [text : String
+          (subst
+            (string.copy (& f.witness))
+            "$M"
+            (& (type-name (* 2 (type-log (type-bits t))))))]
+        ;; Bools are loaded and stored under a mask.
+        (when
+          (= t type-bool)
+          (set! text (subst text "vector_load" "predicated_load"))
+          (set! text (subst text "vector_store" "predicated_store")))
+        text)]
     [(>= op op-call) "spmd_call"]
     [(= t type-bool)
       (cond
@@ -744,10 +756,18 @@
     [a : i64 (add-bits t (add-bits t x y) y)]
     (add-bits t (add-bits t (add-bits t (add-bits t a x) x) y) x)))
 
-;; 2 * acc - x: a chain of these weighs every argument differently, so two
-;; swapped ones show.
+;; 3 * acc - x, or 2 * acc - x for floats, which stay exact: a chain of these
+;; weighs every argument differently, so two swapped ones show. Powers of 2
+;; would weigh the first arguments of a long chain 0 in a narrow integer.
 (define (weigh [t : i64] [acc : i64] [x : i64]) : i64
-  (sub-bits t (add-bits t acc acc) x))
+  (let
+    [twice : i64 (add-bits t acc acc)]
+    (sub-bits
+      t
+      (if (float? t)
+        twice
+        (add-bits t twice acc))
+      x)))
 
 (define (expected-call
   [op : i64]
@@ -778,10 +798,10 @@
           [(and (= ab -1) (= bu 0)) u]
           [(= ab -1) a]
           [(= bu 0) a]
-          [(!= au 0) b]
+          [(!= au 0) (add-bits t b b)]
           [else u])]
       [(= op op-call-bool)
-        (if (cond [(= ab -1) (= au 0)] [(= bu 0) (!= au 0)] [else (= ab 0)])
+        (if (cond [(= ab -1) (= au 0)] [(= bu 0) (!= au 0)] [else (!= ab 0)])
           1
           0)]
       [(= op op-call-live)
@@ -793,7 +813,7 @@
       [(or (= op op-call-tail) (= op op-call-nested))
         (let
           [z : i64
-            (add-bits t (add-bits t (add-bits t (add-bits t a b) b) a) b)]
+            (add-bits t (add-bits t (add-bits t (add-bits t a b) b) b) b)]
           (if (= op op-call-tail)
             (sum-bits t b z)
             (sub-bits t (sum-bits t a b) z)))]
@@ -876,11 +896,10 @@
             t
             a
             b
-            (operand t (uniform-operand t) variant false)
+            (operand t (uniform-operand op t) variant false)
             picked))]
       [(or (= op op-copy) (= op op-store-off)) ca]
-      [(= op op-splat)
-        (copied t 5 (operand t (uniform-operand t) variant false))]
+      [(= op op-splat) (operand t (uniform-operand op t) variant false)]
       [(or (= op op-load-off) (and picked (= op op-if-offset)))
         (let
           [k : i64 (pair-operand t (+ j 1) false)]
@@ -907,12 +926,12 @@
               [(= op op-add-sub) (float-add (float-add x y) (float-neg y))]
               [(= op op-mul-sum)
                 (float-add (float-mul x y) (float-mul x (Fin false 1024)))]
-              [else (float-add x (float-operand (uniform-operand t)))])))]
+              [else (float-add x (float-operand (uniform-operand op t)))])))]
       [(= op op-add) (low-bits (+ a b) bits)]
       [(= op op-sub) (low-bits (- a b) bits)]
       [(= op op-mul) (low-bits (* a b) bits)]
       [(= op op-add-uniform)
-        (low-bits (+ a (operand t (uniform-operand t) variant false)) bits)]
+        (low-bits (+ a (operand t (uniform-operand op t) variant false)) bits)]
       [(= op op-and) (bit-and a b)]
       [(= op op-or) (bit-or a b)]
       [(= op op-xor) (bit-xor a b)]
@@ -951,11 +970,18 @@
           none
           ca)])))
 
-;; The operand every uniform is: the least integer, a negative zero, or true.
-(define (uniform-operand [t : i64]) : i64
+;; The operand every uniform is, and its index in array `b`: the least integer
+;; but one, a negative zero (1.0 in calls), or true. With the least integer or a
+;; zero, `x + u` and `x - u` are the same.
+(define (uniform-operand [op : i64] [t : i64]) : i64
   (if (= t type-bool)
     1
-    5))
+    (uniform-at (and (>= op op-call) (< op op-form)) t)))
+
+(define (uniform-at [call : bool] [t : i64]) : i64
+  (if (or (= t type-bool) (and (float? t) (not call)))
+    5
+    6))
 
 (define (shift-right [t : i64] [a : i64] [count : i64]) : i64
   (let
@@ -1036,13 +1062,36 @@
 (define data-negative-zero : i64
   4)
 
-;; Bools that are all true but one, or all false but one: element 63, the last
-;; lane of a gang of any width, which a prefix hands on. The least and greatest
-;; integers of `data-spread` are at 31 and 15 for the same reason.
-(define data-rare-false : i64
+;; Numbers from 0 to 125, which a loop can count down.
+(define data-steps : i64
   5)
-(define data-rare-true : i64
+
+;; For a prefix minimum or maximum: every ninth number, from element 3 on, is a
+;; new one, up to the least or greatest integer, and the others never are. So
+;; each lane of up to 16 once decides alone for the lanes after it.
+(define data-falling : i64
   6)
+(define data-rising : i64
+  7)
+
+;; Equal to array `b` in one element only, which `rare-equal` chooses.
+(define data-unequal : i64
+  8)
+
+;; Bools that are all `true` but the one at `at`, or all `false` but that one.
+(define (data-rare [at : i64] [value : bool]) : i64
+  (+
+    1000
+    (* 2 at)
+    (if value
+      1
+      0)))
+
+;; The element every lane of a `fold` holds once, see `form-start`.
+(define (rare-equal [t : i64]) : i64
+  (if (long-fold? t)
+    20
+    67))
 
 (define (each-form
   [family : i64]
@@ -1062,6 +1111,20 @@
     data-operands
     masked
     per-length
+    body
+    ""))
+
+(define (step-form [name : String] [types : String] [body : String]) : Form
+  (Form
+    8
+    name
+    types
+    "mask_reduce_any,predicated_store:$T"
+    "each"
+    ""
+    data-steps
+    false
+    false
     body
     ""))
 
@@ -1116,7 +1179,7 @@
   (Form family name types witness "scan" operator data masked false value ""))
 
 (define form-count : i64
-  74)
+  82)
 
 (define (form-at [index : i64]) : Form
   (match index
@@ -1241,14 +1304,10 @@
         false
         "(begin (set! $O $A) (while (< $O $B) (set! $O $B)))")]
     [13
-      (each-form
-        8
+      (step-form
         "while_step"
         (types-number)
-        "mask_reduce_any,predicated_store:$T"
-        false
-        false
-        "(begin (set! $O $B) (while (and (> $O $2) (< $O $120)) (set! $O (- $O $7))))")]
+        "(begin (set! $O $A) (while (and (> $O $2) (< $O $120)) (set! $O (- $O $7))))")]
     [14
       (each-form
         8
@@ -1259,13 +1318,9 @@
         false
         "(when $S (set! $O $A) (while (< $O $B) (set! $O $B)))")]
     [15
-      (each-form
-        8
+      (step-form
         "while_nested"
         (types-kind)
-        "mask_reduce_any,predicated_store:$T"
-        false
-        false
         "(begin (set! $O $A) (while (and (> $O $2) (< $O $120)) (set! $O (- $O $7)) (while (= $O $2) (set! $O $1))))")]
     [16
       (each-form
@@ -1402,7 +1457,7 @@
         " bool "
         "mask_reduce_all"
         "all"
-        data-rare-false
+        (data-rare 63 false)
         false
         "$A")]
     [30
@@ -1412,7 +1467,7 @@
         " bool "
         "mask_reduce_any"
         "any"
-        data-rare-true
+        (data-rare 63 true)
         false
         "$A")]
     [31
@@ -1422,7 +1477,7 @@
         (types-kind)
         "mask_reduce_all"
         "all"
-        data-operands
+        data-unequal
         false
         "(!= $A $B)")]
     [32
@@ -1432,7 +1487,7 @@
         (types-kind)
         "mask_reduce_any"
         "any"
-        data-operands
+        data-unequal
         false
         "(= $A $B)")]
     ;; `(or $S $A)` and `(and $S $A)` as reduced values belong here once they
@@ -1455,7 +1510,7 @@
         (types-order)
         "vector_prefix_min:$T"
         "min"
-        data-spread
+        data-falling
         false
         "$A")]
     [35
@@ -1465,7 +1520,7 @@
         (types-order)
         "vector_prefix_max:$T"
         "max"
-        data-spread
+        data-rising
         false
         "$A")]
     [36
@@ -1495,7 +1550,7 @@
         " bool "
         "vector_prefix_all:$T"
         "all"
-        data-rare-false
+        (data-rare 63 false)
         false
         "$A")]
     [39
@@ -1505,7 +1560,7 @@
         " bool "
         "vector_prefix_any:$T"
         "any"
-        data-rare-true
+        (data-rare 63 true)
         false
         "$A")]
     [40
@@ -1593,7 +1648,7 @@
         " bool "
         "gather_load:$T,mask_reduce_all"
         "all"
-        data-rare-false
+        (data-rare (scattered 63) false)
         false
         "(array-ref a (array-ref ix i))")]
     [49
@@ -1603,7 +1658,7 @@
         " bool "
         "gather_load:$T,mask_reduce_any"
         "any"
-        data-rare-true
+        (data-rare (scattered 63) true)
         false
         "(array-ref a (array-ref ix i))")]
     ;; Shuffles and broadcasts.
@@ -1804,6 +1859,88 @@
         false
         false
         "(set! $O $B)")]
+    ;; A start that decides, and prefixes decided in the first lane of a gang or
+    ;; half a gang and in the second lane of all.
+    [74
+      (fold-form
+        9
+        "reduce_all_decided"
+        " bool "
+        "mask_reduce_all"
+        "all"
+        data-operands
+        true
+        "$S")]
+    [75
+      (fold-form
+        9
+        "reduce_any_decided"
+        " bool "
+        "mask_reduce_any"
+        "any"
+        data-operands
+        true
+        "$S")]
+    [76
+      (scan-form
+        9
+        "scan_all_decided"
+        " bool "
+        "vector_prefix_all:$T"
+        "all"
+        data-operands
+        true
+        "$S")]
+    [77
+      (scan-form
+        9
+        "scan_any_decided"
+        " bool "
+        "vector_prefix_any:$T"
+        "any"
+        data-operands
+        true
+        "$S")]
+    [78
+      (scan-form
+        9
+        "scan_all_rare48"
+        " bool "
+        "vector_prefix_all:$T"
+        "all"
+        (data-rare 48 false)
+        false
+        "$A")]
+    [79
+      (scan-form
+        9
+        "scan_any_rare48"
+        " bool "
+        "vector_prefix_any:$T"
+        "any"
+        (data-rare 48 true)
+        false
+        "$A")]
+    [80
+      (scan-form
+        9
+        "scan_all_rare1"
+        " bool "
+        "vector_prefix_all:$T"
+        "all"
+        (data-rare 1 false)
+        false
+        "$A")]
+    [81
+      (scan-form
+        9
+        "scan_any_rare1"
+        " bool "
+        "vector_prefix_any:$T"
+        "any"
+        (data-rare 1 true)
+        false
+        "$A")]
     [_ (each-form -1 "" "" "" false false "")]))
 
 (define (cross-form
@@ -1903,14 +2040,33 @@
     (cond
       [(= data data-operands)
         (operand t (pair-operand t j false) variant false)]
-      [(= data data-rare-false)
-        (if (= j 63)
-          0
-          1)]
-      [(= data data-rare-true)
-        (if (= j 63)
-          1
-          0)]
+      [(>= data 1000) (bool-bit (= (= j (/ (- data 1000) 2)) (= (% data 2) 1)))]
+      [(= data data-steps) (small-bits t (% (+ (* j 37) 11) 126))]
+      [(and (= data data-unequal) (= j (rare-equal t))) (element-b t j variant)]
+      [(and (= data data-unequal) (float? t))
+        (operand t (+ 9 (% (/ j 3) 2)) variant false)]
+      [(= data data-unequal) (bit-xor (element-b t j variant) 1)]
+      [(or (= data data-falling) (= data data-rising))
+        (let
+          [extreme : bool (= (% j 9) 3)]
+          [least : i64 (min-bits (type-bits t))]
+          [fall : i64
+            (if extreme
+              (- -1 (/ j 9))
+              (+ 2 (% (* j 53) 17)))]
+          (cond
+            [(and extreme (= (/ j 9) 15))
+              (if (= data data-falling)
+                least
+                (- least 1))]
+            [else
+              (low-bits
+                (*
+                  0x10305
+                  (if (= data data-falling)
+                    fall
+                    (neg fall)))
+                (type-bits t))]))]
       [(= data data-negative-zero) (float-bits t (Fin true 0))]
       [(and (= data data-infinite) (= j 9)) (float-bits t (Inf false))]
       [(and (= data data-infinite) (= j 30)) (float-bits t (Inf true))]
@@ -1980,16 +2136,24 @@
 
 (define (fold-seed [f : (& Form)] [t : i64] [variant : i64]) : i64
   (cond
-    [(string.eq (& f.operator) "all") 1]
-    [(string.eq (& f.operator) "any") 0]
+    [(string.eq (& f.operator) "all") (bool-bit (not (decided? f)))]
+    [(string.eq (& f.operator) "any") (bool-bit (decided? f))]
     [else (element-b t (seed-operand f) variant)]))
 
-;; The operand a fold or scan starts from: one whose multiples differ, so that
-;; a start value counted once per lane shows, or a negative zero.
+;; The operand a fold or scan starts from: for a sum one whose multiples differ,
+;; so that a start value counted once per lane shows, or a negative zero. For a
+;; minimum or maximum it is 1, with elements on either side: from the greatest
+;; integer no element could change a maximum, nor a lost start a minimum.
 (define (seed-operand [f : (& Form)]) : i64
-  (if (= f.data data-negative-zero)
-    5
-    7))
+  (cond
+    [(= f.data data-negative-zero) 5]
+    [(or (string.eq (& f.operator) "min") (string.eq (& f.operator) "max")) 1]
+    [else 7]))
+
+;; Whether an `all` starts from `false`, or an `any` from `true`. From the usual
+;; start a lost one does not show.
+(define (decided? [f : (& Form)]) : bool
+  (string.contains (& f.name) "_decided"))
 
 ;; `begins` is where the first gang starts.
 (define (form-value
@@ -2106,14 +2270,14 @@
       [(string.eq name "match")
         (cond
           [picked a]
-          [(= (order-bits t a b) 0) (element-b t 5 variant)]
+          [(= (order-bits t a b) 0) (element-b t (uniform-at false t) variant)]
           [else b])]
       [(or (string.eq name "while_max") (string.eq name "while_if"))
         (either
           (or picked (not f.masked))
           (either (= (order-bits t a b) -1) b a)
           none)]
-      [(string.eq name "while_step") (step-down t b false)]
+      [(string.eq name "while_step") (step-down t a false)]
       [(string.eq name "while_nested") (step-down t a true)]
       [(string.eq name "while_bool") (bit-and a (- 1 b))]
       [(string.eq name "shift_if")
@@ -2125,9 +2289,12 @@
           none)]
       [(string.eq name "uniform_call")
         (either
-          (=
-            (order-bits t (element-b t 5 variant) (element-b t (% n 9) variant))
-            -1)
+          (!=
+            (order-bits
+              t
+              (element-b t (uniform-at false t) variant)
+              (element-b t (% n 9) variant))
+            0)
           b
           none)]
       [(string.eq name "gather") (element-b t (scattered j) variant)]
@@ -2283,8 +2450,8 @@ $XTYPE
             (for [side (iterator.range 0 2)]
               (let [v : i64 $RFILL] (for [j (iterator.range 0 180)] (set! (array-ref o j) $RFROM)))
               (if (= side 0)
-                (foreach-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) (& ix)$XARG n q (array-ref b 5))
-                (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) (& ix)$XARG n q (array-ref b 5)))
+                (foreach-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) (& ix)$XARG n q (array-ref b $U))
+                (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) (& ix)$XARG n q (array-ref b $U)))
               (for [j (iterator.range 0 180)]
                 (let [x : $R (array-ref o j)] (set! (array-ref got j) $RTO)))
               (let [w (slice-view want at (- 1000 at))]
@@ -2387,6 +2554,9 @@ $HELPERS
         (string.copy (& f.body)))]
     [seed : String
       (cond
+        ;; A length is never negative; the compiler does not know.
+        [(and (decided? f) (string.eq (& f.operator) "all")) "(< n 0)"]
+        [(decided? f) "(>= n 0)"]
         [(string.eq (& f.operator) "all") "true"]
         [(string.eq (& f.operator) "any") "false"]
         [else
@@ -2522,7 +2692,7 @@ $HELPERS
         "$HELPERS"
         (&
           (if call
-            (item-helpers op-call-bool)
+            (item-helpers op-call-bool t)
             "")))]
     ;; The uniform operand of the call is read before the loop.
     (when
@@ -2764,8 +2934,8 @@ $HELPERS
         (let [side : i64 (% run 2)] [n : i64 (length-at (/ run 2) $LANE)]
           (let [v : i64 $RFILL] (for [j (iterator.range 0 180)] (set! (array-ref o j) $RFROM)))
           (if (= side 0)
-            (foreach-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b 5))
-            (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b 5)))
+            (foreach-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b $U))
+            (loop-kernel (slice-mut-view o 8 164) (& a) (& b) (& c) n (array-ref b $U)))
           (for [j (iterator.range 0 180)]
             (let [x : $R (array-ref o j)] (set! (array-ref got j) $RTO)))
           (+= bad (wrong id side n n first p $RFILL $RNAN (& got) (& w0) (& w1))))))
@@ -2871,16 +3041,16 @@ $HELPERS
 
 ;; The helpers a call item needs. Lowering inlines up to 12 nodes, so each is
 ;; larger.
-(define (item-helpers [op : i64]) : String
+(define (item-helpers [op : i64] [t : i64]) : String
   (let
     [sum : String "(+ (+ (+ (+ (+ (+ x y) y) x) x) y) x)"]
     [head : String "(define (h_$ID [x : $T] [y : $T]) : $T "]
     (cond
       [(< op op-call) ""]
       [(= op op-call-pick)
-        "(define (h_$ID [x : $T] [y : $T] [u : $T]) : $T (if (< x y) (if (= x u) y (if (= y u) u x)) (if (= y u) x (if (!= x u) y u))))"]
+        "(define (h_$ID [x : $T] [y : $T] [u : $T]) : $T (if (< x y) (if (= x u) y (if (= y u) u x)) (if (= y u) x (if (!= x u) (+ y y) u))))"]
       [(= op op-call-bool)
-        "(define (h_$ID [x : $T] [y : $T] [u : $T]) : bool (if (< x y) (= x u) (if (= y u) (!= x u) (= x y))))"]
+        "(define (h_$ID [x : $T] [y : $T] [u : $T]) : bool (if (< x y) (= x u) (if (= y u) (!= x u) (!= x y))))"]
       [(= op op-call-store)
         (str_cat.str-cat
           "(define (h_$ID [o : (&mut (Slice $T))] [i : i64] [x : $T] [y : $T]) : unit (set! (array-ref o i) "
@@ -2890,22 +3060,22 @@ $HELPERS
         (str_cat.str-cat
           head
           sum
-          ")\n(define (g_$ID [x : $T] [y : $T]) : $T (let [z : $T (+ (+ (+ (+ x y) y) x) y)] (h_$ID y z)))")]
+          ")\n(define (g_$ID [x : $T] [y : $T]) : $T (let [z : $T (+ (+ (+ (+ x y) y) y) y)] (h_$ID y z)))")]
       [(= op op-call-nested)
         (str_cat.str-cat
           head
           sum
-          ")\n(define (g_$ID [x : $T] [y : $T]) : $T (- (h_$ID x y) (+ (+ (+ (+ x y) y) x) y)))")]
-      [(= op op-call-uniforms) (chain-helper 12 "")]
-      [(= op op-call-varying8) (chain-helper 8 "")]
-      [(= op op-call-varying9) (chain-helper 9 "")]
-      [(= op op-call-masks3) (chain-helper 3 "bool")]
-      [(= op op-call-masks6) (chain-helper 6 "bool")]
+          ")\n(define (g_$ID [x : $T] [y : $T]) : $T (- (h_$ID x y) (+ (+ (+ (+ x y) y) y) y)))")]
+      [(= op op-call-uniforms) (chain-helper t 12 "")]
+      [(= op op-call-varying8) (chain-helper t 8 "")]
+      [(= op op-call-varying9) (chain-helper t 9 "")]
+      [(= op op-call-masks3) (chain-helper t 3 "bool")]
+      [(= op op-call-masks6) (chain-helper t 6 "bool")]
       [else (str_cat.str-cat head sum ")")])))
 
 ;; A helper of `count` arguments `x0`.. that weighs them, or of `x`, `y` and
 ;; `count` masks `x0`.. that weighs what they pick.
-(define (chain-helper [count : i64] [mask : (& str)]) : String
+(define (chain-helper [t : i64] [count : i64] [mask : (& str)]) : String
   (let
     [masks : bool (> (string.string-length mask) 0)]
     [params : text_buf.TextBuf (text_buf.empty)]
@@ -2938,11 +3108,13 @@ $HELPERS
                 [last : String
                   (str_cat.str-cat "r" (string.int->string (- k 1)))]
                 (str_cat.str-cat
-                  "(- (+ "
-                  (string.copy (& last))
-                  " "
-                  last
-                  ") "
+                  (subst
+                    (string.copy
+                      (if (float? t)
+                        "(- (+ $1 $1) "
+                        "(- (+ (+ $1 $1) $1) "))
+                    "$1"
+                    (& last))
                   value
                   ")")))
             "]")))
@@ -3015,7 +3187,7 @@ $HELPERS
   (for-types
     (subst
       (subst
-        (subst (string.copy (& item-text)) "$HELPERS" (& (item-helpers op)))
+        (subst (string.copy (& item-text)) "$HELPERS" (& (item-helpers op t)))
         "$BODY"
         (& (kernel-body op t)))
       "$ID"
@@ -3093,9 +3265,12 @@ $HELPERS
 
 (define (driver-source [family : i64] [t : i64] [r : i64]) : String
   (for-types
-    (if (> family 6)
-      (fill-enum (string.copy (& form-driver-text)) (= family 7))
-      (string.copy (& driver-text)))
+    (subst
+      (if (> family 6)
+        (fill-enum (string.copy (& form-driver-text)) (= family 7))
+        (string.copy (& driver-text)))
+      "$U"
+      (& (string.int->string (uniform-at (= family 6) t))))
     t
     r))
 
