@@ -169,10 +169,6 @@
         (OptimizeMustUseDecision "compiler_optimize" "OptLftrApplyResult" false)
         (OptimizeMustUseDecision
           "compiler_optimize"
-          "OptSwitchRewriteResult"
-          false)
-        (OptimizeMustUseDecision
-          "compiler_optimize"
           "OptLateRewriteResult"
           false)
         (OptimizeMustUseDecision "compiler_optimize" "OptGvnBlockResult" false)
