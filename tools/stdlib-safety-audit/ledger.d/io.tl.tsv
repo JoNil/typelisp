@@ -543,8 +543,8 @@ decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2504	1	ordina
 decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2498	1	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	674	1	ordinary	-	-	-
 decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2740	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3412	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3422	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3415	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3425	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3251	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-fill-locked!	function	stdlib/io.tl	3204	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-hold!	function	stdlib/io.tl	3172	3	unsafe	-	-	-
@@ -555,9 +555,9 @@ decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3321	1	ordinary	-	
 decl	function:stdlib.io/stdin-read-locked!	function	stdlib/io.tl	3191	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-read-until-status	function	stdlib/io.tl	3268	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-take-locked!	function	stdlib/io.tl	3233	3	unsafe	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3408	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3390	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3400	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3411	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3393	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3403	1	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	554	1	ordinary	-	-	-
 decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3041	1	ordinary	-	-	-
 decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3023	1	ordinary	-	-	-
@@ -4501,8 +4501,8 @@ decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2504	1	ordina
 decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2498	1	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	674	1	ordinary	-	-	-
 decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2740	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3412	1	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3422	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	3415	1	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	3425	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	3251	1	ordinary	-	-	-
 decl	function:stdlib.io/stdin-fill-locked!	function	stdlib/io.tl	3204	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-hold!	function	stdlib/io.tl	3172	3	unsafe	-	-	-
@@ -4513,9 +4513,9 @@ decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	3321	1	ordinary	-	
 decl	function:stdlib.io/stdin-read-locked!	function	stdlib/io.tl	3191	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-read-until-status	function	stdlib/io.tl	3268	3	unsafe	-	-	-
 decl	function:stdlib.io/stdin-take-locked!	function	stdlib/io.tl	3233	3	unsafe	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3408	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3390	1	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3400	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	3411	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	3393	1	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	3403	1	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	554	1	ordinary	-	-	-
 decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	3041	1	ordinary	-	-	-
 decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	3023	1	ordinary	-	-	-
