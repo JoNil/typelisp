@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/macro-template-type-scope.cases	stage2-macro-template-type-scope	@corpus	Type names in macro templates that only the use site declares.

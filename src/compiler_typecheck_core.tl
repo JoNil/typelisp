@@ -8193,7 +8193,7 @@
                       [(= kind 0)
                         (if (tc-raw-pointer-type?
                           (& (tc-resolve-type ctx operand-ty)))
-                          (ResultTcType.Ok target)
+                          (tc-known-type ctx target)
                           (ResultTcType.Err
                             "typecheck: ptr-cast requires a raw pointer operand"))]
                       [(= kind 1)
@@ -8204,7 +8204,7 @@
                             "typecheck: ptr->int requires a raw pointer operand"))]
                       [(= kind 2)
                         (if (tc-integer-type? operand-ty)
-                          (ResultTcType.Ok target)
+                          (tc-known-type ctx target)
                           (ResultTcType.Err
                             "typecheck: int->ptr requires an integer operand"))]
                       [else
@@ -8455,8 +8455,8 @@
             (ResultTcType.Ok resolved)
             (ResultTcType.Err
               "typecheck: ptr-null cannot create a non-null C function pointer"))]
-        [(ast.AstType.Ptr _) (ResultTcType.Ok resolved)]
-        [(ast.AstType.MutPtr _) (ResultTcType.Ok resolved)]
+        [(or (ast.AstType.Ptr _) (ast.AstType.MutPtr _))
+          (tc-known-type ctx resolved)]
         [_
           (ResultTcType.Err
             "typecheck: ptr-null requires a pointer type, e.g. (ptr-null : (Ptr i64))")])]
@@ -76262,6 +76262,7 @@
   [init-ty : (& init-ty ast.AstType)]) : ResultTcUnit
   (match maybe-ty
     [(Some want)
+      (try (tc-known-type ctx want))
       (match (tc-expect-in-context
         ctx
         env
@@ -87440,7 +87441,7 @@
     (if (and
       (macro-decl-output-free-name? ctx name)
       (>=
-        (macro-hygiene-module-declaration-index
+        (macro-hygiene-binding-declaration-index
           (tc-context-symbols ctx)
           (tc-context-module-id ctx)
           source)
@@ -97477,6 +97478,20 @@
       unit))
   Ok)
 
+;; TY if every name in it is known; the source policy misses generated types.
+;; An unknown dotted name stays as it was (#12973).
+(define (tc-known-type [ctx : TcContext] [ty : ast.AstType]) : ResultTcType
+  (when
+    (tc-type-needs-resolution-for-reader-context? ctx (& ty))
+    (let
+      [checked : ResultTcUnit (tc-source-type-policy-ok ctx (& ty))]
+      [name : i64
+        (tc-job-state-field (tc-context-job-state ctx) policy-type-name i64)]
+      (when
+        (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0)
+        (try checked))))
+  (Ok ty))
+
 ;; Keep the representation and foreign construction checks before the ZII
 ;; diagnostic.
 (define (tc-make-array-element-ok
@@ -97485,6 +97500,7 @@
   [construct? : bool]
   [elem : ast.AstType]) : ResultTcUnit
   (let
+    [_ (try (tc-known-type ctx elem))]
     [_ (try (tc-opaque-representation-ok ctx (& elem) "cannot initialize the"))]
     [_
       (when
@@ -118367,7 +118383,8 @@
   (macro-name-id i64)
   (definition-module-id i64)
   (declaration-id i64)
-  (use-context TcContext))
+  (use-context TcContext)
+  (depth i64))
 
 (define (macro-hygiene-symbols [hygiene : (& hygiene MacroHygieneContext)]) : (&
     hygiene
@@ -118826,7 +118843,9 @@
   (output? bool)
   ;; A Decls or Module output: a definition-site binding of a bare name wins
   ;; only when the definition module binds it bare.
-  (generated? bool))
+  (generated? bool)
+  ;; In declaration syntax: 1 in a type, 2 among the members of a struct or enum.
+  (types i64))
 
 (defmacro (macro-hygiene-expr-push [env : Expr] [node : Expr]) : Expr
   `(ast.ast-node-pool-context-expr-push (__tl-project-field ,env pools) ,node))
@@ -128729,13 +128748,17 @@
 (define (macro-hygiene-env-expression-binder-kind) : i64
   3)
 
+;; The name of a type that the output declares, or of an item it imports.
+(define (macro-hygiene-env-type-kind) : i64
+  4)
+
 (define (macro-hygiene-env-kind-mask) : i64
-  3)
+  7)
 
 (define (macro-hygiene-env-empty
   [state : TcMacroState]
   [pools : ast.AstNodePoolContext]) : MacroHygieneEnv
-  (MacroHygieneEnv -1 state pools false false false))
+  (MacroHygieneEnv -1 state pools false false false 0))
 
 (define (macro-hygiene-env-head [env : MacroHygieneEnv]) : i64
   env.head)
@@ -128889,7 +128912,8 @@
       env.pools
       env.operand?
       env.output?
-      env.generated?)))
+      env.generated?
+      env.types)))
 
 (define (macro-hygiene-env-lookup [env : MacroHygieneEnv] [name-id : i64]) : MacroMaybeHygieneName
   (let
@@ -129153,6 +129177,19 @@
         [_ env])]
     [_ env]))
 
+;; NAMED, with the entry it binds on top of ENV, if any, naming a type.
+(define (macro-hygiene-output-type-env
+  [env : MacroHygieneEnv]
+  [named : MacroHygieneEnv]) : MacroHygieneEnv
+  (when
+    (> named.head env.head)
+    (set!
+      (array-ref
+        (tc-macro-walk-field named.state macro-hygiene-env-kinds)
+        named.head)
+      (macro-hygiene-env-type-kind)))
+  named)
+
 (define (macro-hygiene-output-bind-var-list-env
   [items : (& items ast.AstExprList)]
   [index : i64]
@@ -129234,63 +129271,50 @@
   [env : MacroHygieneEnv]) : MacroHygieneEnv
   (let
     [count : i64 items.len]
-    [session : cis.InternStructuralSessionHandle
-      (macro-hygiene-env-structural-session env)]
-    [with-target : MacroHygieneEnv
+    [first-id : i64 (ast.ast-expr-list-get items 0 0)]
+    [target-id : i64
       (if (> count 0)
-        (match (ast.ast-expr-segment-bases-get-unspanned
-          (macro-hygiene-expr-segment-bases env)
-          (ast.ast-expr-list-get items 0 0))
-          [(Var target-id) (macro-hygiene-output-bind-id env target-id)]
-          [_ env])
-        env)]
-    (if (>= count 3)
-      (let
-        [as-expr : ast.AstExpr
-          (macro-hygiene-expr-get
-            with-target
-            (ast.ast-expr-list-get items (- count 2) 0))]
-        [alias-expr : ast.AstExpr
-          (macro-hygiene-expr-get
-            with-target
-            (ast.ast-expr-list-get items (- count 1) 0))]
-        (match (ast.ast-expr-unspan-owned-with-segment-bases
-          (macro-hygiene-expr-segment-bases env)
-          as-expr)
-          [(Var as-id)
-            (if (string.eq
-              (ci.intern-str
-                (tc-hygiene-template-source-id-or session as-id as-id))
-              "as")
-              (match (ast.ast-expr-unspan-owned-with-segment-bases
-                (macro-hygiene-expr-segment-bases env)
-                alias-expr)
-                [(Var alias-id)
-                  (macro-hygiene-output-bind-id
-                    (macro-hygiene-output-bind-id with-target as-id)
-                    alias-id)]
-                [_ with-target])
+        (macro-hygiene-var-source-id env first-id)
+        -1)]
+    [item-id : i64
+      (if (< target-id 0)
+        -1
+        (ci.intern-dotted-tail-id target-id))]
+    [with-target : MacroHygieneEnv
+      (if (< target-id 0)
+        env
+        (macro-hygiene-output-declaration-name-env
+          (macro-hygiene-expr-get env first-id)
+          env))]
+    (cond
+      [(and
+          (>= count 3)
+          (=
+            (macro-hygiene-var-source-id
+              env
+              (ast.ast-expr-list-get items (- count 2) 0))
+            (ci.intern "as")))
+        (let
+          [aliased : MacroHygieneEnv
+            (macro-hygiene-output-bind-var-list-env
+              items
+              (- count 2)
               with-target)]
-          [_ with-target]))
-      (if (= count 1)
-        (match (ast.ast-expr-segment-bases-get-unspanned
-          (macro-hygiene-expr-segment-bases with-target)
-          (ast.ast-expr-list-get items 0 0))
-          [(Var target-id)
-            (let
-              [source-id : i64
-                (tc-hygiene-template-source-id-or session target-id target-id)]
-              [tail-id : i64 (ci.intern-dotted-tail-id source-id)]
-              (if (>= tail-id 0)
-                (macro-hygiene-output-bind-id
-                  with-target
-                  (cis.intern-template-source-identity-raw
-                    (cis.intern-structural-session-template-source-identity
-                      session
-                      tail-id)))
-                with-target))]
-          [_ with-target])
-        with-target))))
+          (macro-hygiene-output-type-env
+            (if (>= item-id 0)
+              with-target
+              aliased)
+            aliased))]
+      [(and (= count 1) (>= item-id 0))
+        (macro-hygiene-output-type-env
+          with-target
+          (macro-hygiene-output-bind-id
+            with-target
+            (cis.intern-template-source-identity-raw
+              (cis.intern-structural-session-template-source-identity
+                (macro-hygiene-env-structural-session env)
+                item-id))))]
+      [else with-target])))
 
 (define (macro-hygiene-output-decl-list-env
   [items : (& items ast.AstExprList)]
@@ -129336,29 +129360,21 @@
                 (macro-hygiene-output-decl-list-env (& args) 1 env)]
               [(= tag (parser.compiler-parse-tag-decl-import))
                 (macro-hygiene-output-import-env (& args) env)]
-              [(= tag (parser.compiler-parse-tag-decl-defenum))
+              [(or
+                  (= tag (parser.compiler-parse-tag-decl-defenum))
+                  (= tag (parser.compiler-parse-tag-decl-defstruct)))
                 (if (> count 0)
                   (macro-hygiene-output-aggregate-member-list-env
                     (& args)
                     1
-                    true
-                    (macro-hygiene-output-declaration-name-env
-                      (macro-hygiene-expr-get
-                        env
-                        (ast.ast-expr-list-get (& args) 0 0))
-                      env))
-                  env)]
-              [(= tag (parser.compiler-parse-tag-decl-defstruct))
-                (if (> count 0)
-                  (macro-hygiene-output-aggregate-member-list-env
-                    (& args)
-                    1
-                    false
-                    (macro-hygiene-output-declaration-name-env
-                      (macro-hygiene-expr-get
-                        env
-                        (ast.ast-expr-list-get (& args) 0 0))
-                      env))
+                    (= tag (parser.compiler-parse-tag-decl-defenum))
+                    (macro-hygiene-output-type-env
+                      env
+                      (macro-hygiene-output-declaration-name-env
+                        (macro-hygiene-expr-get
+                          env
+                          (ast.ast-expr-list-get (& args) 0 0))
+                        env)))
                   env)]
               [(or
                   (= tag (parser.compiler-parse-tag-decl-define))
@@ -130772,6 +130788,38 @@
       (&mut out))
     out))
 
+(define (macro-hygiene-var-source-id [env : MacroHygieneEnv] [id : i64]) : i64
+  (match (ast.ast-expr-segment-bases-get-unspanned
+    (macro-hygiene-expr-segment-bases env)
+    id)
+    [(Var name)
+      (tc-hygiene-template-source-id-or
+        (macro-hygiene-env-structural-session env)
+        name
+        name)]
+    [_ -1]))
+
+;; `types` for the operands of HEAD-ID; those of a nominal type are lifetimes.
+(define (macro-hygiene-operand-types [head-id : i64] [types : i64]) : i64
+  (let
+    [tag : i64 (parser.compiler-parse-default-dispatch-tag-id head-id)]
+    (cond
+      [(or
+          (= tag (parser.compiler-parse-tag-decl-defstruct))
+          (= tag (parser.compiler-parse-tag-decl-defenum)))
+        2]
+      [(= types 2)
+        (if (and
+          (ci.intern-renderable-id? head-id)
+          (ci.intern-colon-keyword-id? head-id))
+          0
+          1)]
+      [(and
+          (>= tag (parser.compiler-parse-tag-ty-i64))
+          (<= tag (parser.compiler-parse-tag-ty-c-func)))
+        types]
+      [else 0])))
+
 (define (macro-hygiene-expr-list-into
   [expr-bases : i64]
   [exprs : (& exprs ast.AstExprList)]
@@ -130782,14 +130830,26 @@
   [out : (&mut out ast.AstExprList)]) : unit
   (unless
     (>= index exprs.len)
-    (ast.ast-expr-list-push
-      out
-      (macro-hygiene-expr
-        expr-bases
-        (ast.ast-expr-list-get exprs index 0)
-        env
-        macro-name
-        depth))
+    (let
+      [item-env : MacroHygieneEnv env]
+      (when
+        (and
+          env.generated?
+          (> index 0)
+          (=
+            (macro-hygiene-var-source-id
+              env
+              (ast.ast-expr-list-get exprs (- index 1) 0))
+            cbi.compiler-builtin-id-fix-colon))
+        (set! item-env.types 1))
+      (ast.ast-expr-list-push
+        out
+        (macro-hygiene-expr
+          expr-bases
+          (ast.ast-expr-list-get exprs index 0)
+          item-env
+          macro-name
+          depth)))
     (macro-hygiene-expr-list-into
       expr-bases
       exprs
@@ -130975,6 +131035,64 @@
             macro-name))))
     out))
 
+;; A bare type name in the output of MACRO-NAME: a type that the output binds,
+;; else one of the definition module, whatever else has the name (SPEC section
+;; 3.7.2). Any other quoted one is free, or plain for a Module output's module.
+(define (macro-hygiene-type-name
+  [env : MacroHygieneEnv]
+  [macro-name : MacroHygieneContext]
+  [depth : i64]
+  [name : i64]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (macro-hygiene-env-structural-session env)]
+    [ctx : TcContext macro-name.use-context]
+    [source : i64 (tc-hygiene-template-source-id-or session name -1)]
+    [unbound : MacroHygieneEnv env]
+    [cross? : bool (macro-hygiene-cross-module? ctx macro-name)]
+    [own? : bool
+      (match (macro-hygiene-env-lookup-kind
+        env
+        name
+        (macro-hygiene-env-type-kind))
+        [(Some _) true]
+        [(No) false])]
+    ;; A dotted name is still looked up where the macro is used (#12973).
+    (when
+      (or
+        (and (< source 0) (>= depth 0))
+        (>=
+          (tc-name-first-dot-id
+            session
+            (if (< source 0)
+              name
+              source))
+          0))
+      (return (macro-hygiene-rename-var-id env macro-name depth name)))
+    (when (< source 0) (return name))
+    (set! unbound.head -1)
+    (let
+      [renamed : i64 (macro-hygiene-rename-var-id unbound macro-name -1 name)]
+      (cond
+        [(and
+            (not own?)
+            (or
+              (csym.compiler-symbols-handle-found?
+                (csym.compiler-symbols-lookup-type-in-module-id-or
+                  (tc-context-symbols ctx)
+                  (macro-source-module-id macro-name.definition-module-id)
+                  source
+                  (csym.compiler-symbols-missing-handle)))
+              (macro-hygiene-builtin-spelling? source)
+              (ci.intern-colon-keyword-id? source)
+              (!=
+                (parser.compiler-parse-default-dispatch-tag-id source)
+                (parser.compiler-parse-tag-unknown))))
+          renamed]
+        [(or (not cross?) (and env.generated? (not env.output?))) source]
+        [else
+          (macro-hygiene-free-local-id env macro-name macro-name.depth source)]))))
+
 (define (macro-hygiene-type
   [ty : ast.AstType]
   [env : MacroHygieneEnv]
@@ -131024,7 +131142,7 @@
           macro-name))]
     [(VarArgs name lifetimes)
       (ast.ast-ty-var-args
-        (macro-hygiene-rename-var-id env macro-name -1 name)
+        (macro-hygiene-type-name env macro-name -1 name)
         (macro-hygiene-lifetime-list
           (& (ast.ty-node-lifetimes lifetimes))
           env
@@ -131034,7 +131152,7 @@
     ;; its binding: a macro parameter, a declaration's own generic parameter, or
     ;; a caller-spliced type, whose ids hygiene leaves as the caller spelled
     ;; them.
-    [(Var name) (Var (macro-hygiene-rename-var-id env macro-name -1 name))]
+    [(Var name) (Var (macro-hygiene-type-name env macro-name -1 name))]
     [(Struct name)
       (Struct (macro-hygiene-rename-var-id env macro-name -1 name))]
     [(Enum name) (Enum (macro-hygiene-rename-var-id env macro-name -1 name))]
@@ -131923,7 +132041,13 @@
             env
             expr-id
             (ast.AstExpr.Var
-              (macro-hygiene-rename-var-id env macro-name depth name)))]
+              (if (= env.types 1)
+                (macro-hygiene-type-name env macro-name depth name)
+                (macro-hygiene-rename-var-id env macro-name depth name))))]
+        [(BracketClause items)
+          (ast.ast-expr-bracket-clause-with-pools
+            env.pools
+            (macro-hygiene-expr-list expr-bases items env macro-name depth))]
         [(Call func-box args)
           (let
             [func : ast.AstExpr
@@ -131932,6 +132056,12 @@
               (macro-hygiene-output-call-env expr-bases (& func) (& args) env)]
             [plain-func : ast.AstExpr
               (ast.ast-expr-segment-bases-get-unspanned expr-bases func-box)]
+            [_types : unit
+              (set!
+                call-env.types
+                (macro-hygiene-operand-types
+                  (macro-hygiene-var-source-id env func-box)
+                  env.types))]
             [_head : unit
               (set!
                 tc-macro-hygiene-call-head?
@@ -140049,7 +140179,8 @@
         macro-name-id
         definition-module-id
         declaration-id
-        ctx)]
+        ctx
+        (+ depth 1))]
     [rewalk-result : ResultMacroExpr
       (if private-bridge?
         (macro-hygiene-rewalk-expansion
@@ -145253,7 +145384,8 @@
                                             macro-name
                                             definition-module
                                             declaration-id
-                                            call-ctx)]
+                                            call-ctx
+                                            1)]
                                         [output? : bool (not is-module)]
                                         [depth : i64 1]
                                         (match (& value)
@@ -148710,6 +148842,16 @@
             keys
             (macro-decl-output-scope-imports emitted true scopes scope)
             scope)]
+        ;; The splice's own types, not published yet, bind as selected imports.
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (match (ast.ast-decl-unwrapped-ref
+            (ast.ast-decl-list-ref-borrowed decls index))
+            [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
+                 (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+              (effect_words.push-ref! (&mut output-scope.imports) 2)
+              (effect_words.push-ref! (&mut output-scope.imports) name)
+              (effect_words.push-ref! (&mut output-scope.imports) -1)]
+            [_ unit]))
         (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
           (when
             (macro-decl-output-settled-kind?

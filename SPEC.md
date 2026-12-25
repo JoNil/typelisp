@@ -1980,6 +1980,12 @@ Rules:
   by the template. Binding forms introduced by the template apply that fresh
   scope to their own introduced references, so generated locals can refer to
   each other without colliding with same-name caller locals.
+- A type name without a dot in a template means a type that the output declares
+  or imports, otherwise a type of the definition module. Nothing else that is
+  called the same counts: not a value, field, lifetime or module alias, and no
+  type of the caller, of the calling template or of the entry file. A name that
+  neither binds is an error. To use a caller's type, take it as an operand
+  `[t : Expr]` and write `(type ,t)`.
 - Syntax supplied by the caller through `unquote` or `unquote-splicing`
   preserves its use-site context. A caller expression inserted under a
   macro-introduced binder therefore still resolves to the caller binding it
