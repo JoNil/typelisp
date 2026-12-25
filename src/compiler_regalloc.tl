@@ -14583,19 +14583,15 @@
     [(or (U64) (Ptr _) (MutPtr _)) true]
     [_ false]))
 
-;; Typed-word alias classes, the allocator's copy of `opt-load-type-alias-class`
-;; (compiler_optimize.tl:119916). 0 = unknown-or-byte and proves nothing; a
-;; 16-byte fat reference is deliberately 0 there and is 0 here for the same
-;; reason (two words, one of them a plain length).
-(define (compiler-reg-invariant-alias-class [ty : (& ast.AstType)]) : i64
+;; The element stores that leave `cells-clean` alone: one scalar word. What keeps
+;; them off a cell is the object, not the type: an array's own buffer is never the
+;; cell of a one-word global.
+(define (compiler-reg-invariant-word-store-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (I64) (U64)) 1]
-    [(or (I32) (U32)) 2]
-    [(or (I16) (U16)) 3]
-    [(F64) 4]
-    [(F32) 5]
-    [(or (Box _) (Ptr _) (MutPtr _) (Func _ _)) 6]
-    [_ 0]))
+    [(or (I64) (U64) (I32) (U32) (I16) (U16) (F64) (F32) (Box _) (Ptr _)
+         (MutPtr _) (Func _ _))
+      true]
+    [_ false]))
 
 (define (compiler-reg-invariant-var-type
   [types : CompilerRegVarTypes]
@@ -14736,8 +14732,9 @@
                 (compiler-reg-invariant-u8-at addr-kinds p)
                 (compiler-reg-invariant-addr-element))]
             [_ false])]
-        [class : i64 (compiler-reg-invariant-alias-class (& ty))]
-        (unless (and element? (> class 0)) (set! (array-ref writes 0) 1)))]
+        (unless
+          (and element? (compiler-reg-invariant-word-store-type? (& ty)))
+          (set! (array-ref writes 0) 1)))]
     [_
       (if (compiler-reg-invariant-opaque-write? instr)
         (set! (array-ref writes 0) 1)

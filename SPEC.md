@@ -11536,16 +11536,49 @@ mutable, or valid for the requested type.
 - A raw pointer into memory reclaimed by `with-arena`/`tl_region_reset`
   becomes invalid when that region is reset. The typechecker does not track
   this for raw pointers.
-- A raw pointer obtained from a shared reference, directly or through casts,
-  offsets or copies, must never be used to write the borrowed value, including
-  its inline fields and elements, by any means: pointer writes, field places,
-  atomics, volatile writes or foreign code. The behavior is otherwise undefined,
-  also after the borrow has ended. To write, take the pointer with `ptr-addr-of`
-  or from `&mut`. Memory the value only points to is not covered.
+- The type of a raw access does not limit the memory it may touch. A read or
+  write through a `(Ptr T)` or `(MutPtr T)` may touch memory of any type, and
+  every later access that is allowed sees the bytes a raw write left.
+- While a reference is still used later, its target is protected against every
+  other access. Nothing may change the target of a `(& T)`. Nothing may read or
+  change the target of a `(&mut T)` except through that reference or something
+  made from it. The target is the value with its inline fields and elements. It
+  includes the pointer and length of an array field, but not the elements behind
+  that pointer. After the last use of the reference, other accesses are allowed
+  again, with one exception: a raw pointer obtained from a `(& T)`, directly or
+  through casts, offsets or copies, never allows a write to the borrowed value.
+  To write, take the pointer with `ptr-addr-of` or from `&mut`. Safe code cannot
+  break this rule. Breaking it in `unsafe` code, by pointer or field writes,
+  atomics, volatile accesses or foreign code, is undefined behavior.
 - Extern functions may return or accept raw pointers. The ABI contract is
   explicit in the signature but still unsafe: a `(Ptr T)` return may be null,
   dangling, misaligned, or point to fewer than `sizeof(T)` bytes unless the
   foreign API says otherwise.
+
+The first function names the element again after the raw write and returns 2.0.
+The second still uses `r` after the raw write to its target, which is undefined:
+
+```lisp test=run name=raw-write-other-type exit=2 stdout=""
+(define (overwrite [q : (& (__tl_dyn-array f64))] [i : i64]) : f64
+  (unsafe
+    (ptr-write!
+      (ptr-offset (ptr-cast (__tl_array-data (deref q)) : (MutPtr i64)) i)
+      4611686018427387904)) ; the bytes of 2.0
+  (array-ref q i))
+
+(define (main) : i64
+  (let
+    [q : (__tl_dyn-array f64) (__tl_make-array f64 1)]
+    (cast (overwrite (& q) 0) : i64)))
+```
+
+```lisp test=ignore name=raw-write-under-reference reason="undefined behavior"
+(let
+  [r (& (array-ref q 0))]
+  (unsafe
+    (ptr-write! (ptr-cast (__tl_array-data q) : (MutPtr i64)) 0))
+  (deref r))
+```
 
 Raw pointers are for FFI and carefully isolated low-level runtime code. They
 are not the safe reference/borrow model, not a replacement for `with-arena`,

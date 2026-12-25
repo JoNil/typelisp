@@ -25638,6 +25638,9 @@
   (call-or-unknown? bool)
   (header-or-unknown-store? bool)
   (element-only-store? bool)
+  ;; One of those element stores may change an array header that an element holds
+  ;; (#12914).
+  (element-header-store? bool)
   ;; A DIRECT call the call-memory fixpoint proved writes only element storage
   ;; (opt-direct-call-header-clean?). It is a memory writer, so it is not
   ;; `clean?`, and it is a call, so it keeps the call BOUNDARY the hoist/allocate
@@ -25648,20 +25651,6 @@
   ;; verdicts: an in-function element store is not a call boundary and must not
   ;; start being priced as one.
   (element-only-call? bool)
-  ;; ALIAS-3. WHICH typed words this body's ELEMENT writes can land on, as a
-  ;; SET over opt-licm-word-alias-class codes 1..8 -- the in-function twin of
-  ;; the per-callee set MF-4 (ii) already keeps for a summarized callee
-  ;; (opt-call-memory-element-class-bit). Everything above answers "does the
-  ;; body write memory of this CLASS"; this answers "which WORDS", which is a
-  ;; question about static types and about nothing else.
-  ;;
-  ;; A write whose stored type has no class -- class 0: a byte or bool store, a
-  ;; CopyBytes, an unmodelled type -- sets ALL the bits, so it kills every
-  ;; class and the unknown case needs no flag of its own.
-  ;; A summary with no element write at all carries 0, which the readers gate
-  ;; behind the two flags above. Bit 0 is a write that may change an array header
-  ;; held by an element (#12914).
-  (element-classes i64)
   ;; FRAME-STORE. A store through the address of an object `alloc` created in
   ;; THIS activation (OptLicmPtrKind.LocalObject / LocalSlot), or a direct
   ;; callee's write into such an object (opt-licm-call-frame-state). A frame
@@ -25669,9 +25658,8 @@
   ;; and every element buffer -- the P16 argument at OptLicmPtrKind -- so such a
   ;; store cannot change a descriptor header word or a cell, and it does not
   ;; set `header-or-unknown-store?`: the descriptor-header and global-cell
-  ;; proofs read through it. It IS a memory write (`clean?` is false), it
-  ;; contributes every element class (the typed-word rule never separates a
-  ;; load from it), and a FRAME-WORD load is still blocked by it
+  ;; proofs read through it. It IS a memory write (`clean?` is false), and a
+  ;; FRAME-WORD load is still blocked by it
   ;; (opt-licm-store-summary-frame-load-safe?) -- the only loads it releases
   ;; are of words it provably cannot reach. Without this flag every
   ;; `store_ptr` into a local aggregate inside a loop would close every
@@ -25950,7 +25938,7 @@
   ;; ids as noalias evidence. #6215 may restore the stronger rule once affine
   ;; by-value ownership is enforced and represented explicitly in IR.
   ;;
-  ;; WHY NO PARAMETER-ROOT RULE (ALIAS-3). The language's borrow rule is a
+  ;; WHY NO PARAMETER-ROOT RULE. The language's borrow rule is a
   ;; PLACE-PATH rule, not a physical noalias rule: the ownership graph
   ;; (compiler_ownership_core.tl) makes two places conflict only when they
   ;; share a ROOT local and one is a prefix of the other, so it rejects
@@ -25970,10 +25958,11 @@
   ;; through two reference parameters and checks that every store is observed.
   ;; #6693 removed a parameter-root rule for exactly this reason.
   ;;
-  ;; So there is no root rule here. The next weakest condition that IS available
-  ;; is the typed-word rule at opt-licm-store-summary-element-class-safe?, which
-  ;; separates a load from a store by their static types and never asks which
-  ;; object either one names.
+  ;; DO NOT ADD ONE YET. SPEC 7.4 now protects the target of a `(&mut T)` that is
+  ;; still used, in `unsafe` too, which would allow such a rule. stdlib and the
+  ;; compiler have not been searched for code that breaks it, like the shallow
+  ;; views above, so no pass may use that half. No rule by type may come back
+  ;; either: a raw pointer may touch memory of any type (#12919).
   (match store-root
     [(Fresh store-id)
       (match load-root
@@ -26672,118 +26661,26 @@
         facts.mask
         name))))
 
-;; ALIAS-3. The alias class of the WORD a load reads or a store writes, for
-;; this pass: opt-load-type-alias-class's codes 1..6, plus two codes the load
-;; table does not need and this rule does.
-;;
-;; Code 7 is the ONE-BYTE scalars -- `bool`, `char`, `u8`, `i8`. The load table
-;; leaves them at class 0 ("proves nothing") because its `Raw`/element keys are
-;; also the shape a CopyBytes and a raw unsafe write take, and a byte write of
-;; that provenance may land on any word. Neither reaches this set: a CopyBytes
-;; is a header-or-unknown store here (opt-licm-store-state-instr's CopyBytes
-;; arm) and so is every write whose pointer the provenance walk cannot place,
-;; so the only writes that reach the class set at all are stores through a
-;; DataBuffer/DataElement address -- a typed element of a typed array. A
-;; one-byte element of a `bool`/`char`/`u8` array is a one-byte word, and an
-;; i64, a descriptor handle or a float read at the same address would be a
-;; differently typed word of the same storage, which the same argument that
-;; separates i16 from i64 (opt-load-alias-classes-distinct?) already forbids.
-;;
-;; The four share ONE code rather than getting four: they are all one byte
-;; wide, and a byte array viewed at another byte type is exactly the case the
-;; width argument does not settle.
-;;
-;; Code 8 is the RAW POINTERS, split out of class 6 for the register-word
-;; overlay (opt-licm-word-overlay-bits): a raw pointer can be a field of a
-;; register-resident aggregate whose word moves as an i64, a handle cannot.
-(define (opt-licm-word-alias-class
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : i64
-  (match ty
-    [(or (Ptr _) (MutPtr _)) 8]
-    [_
-      (let
-        [class : i64 (opt-load-type-alias-class type-segment-bases ty)]
-        (if (> class 0)
-          class
-          (match ty
-            [(or (Bool) (Char) (U8) (I8)) 7]
-            [_ 0])))]))
-
-;; "Some word of any class": the set a write whose stored type has no class
-;; contributes, and the set every caller that cannot name a type passes.
-;; Bits 1..8, matching opt-licm-word-alias-class's codes.
-(define (opt-licm-element-class-any) : i64
-  (* (- (shl 1 8) 1) 2))
-
-;; The write classes that can change a word read at `class`: its own, plus the
-;; REGISTER-WORD overlay (opt-load-register-word-covers?). A register-resident
-;; aggregate's storage moves as whole i64 (integer) or f64 (SSE) eightbytes
-;; while its fields are read and written at their own types, so an i64 word
-;; and a narrower integer, one-byte or raw-pointer field are two views of one
-;; storage, as are an f64 word and an f32 field. A raw pointer and a handle
-;; share the old class 6, so neither is separated from the other here.
-(define (opt-licm-word-overlay-bits [class : i64]) : i64
-  (cond
-    [(= class 1)
-      (bit-or
-        (bit-or (shl 1 1) (shl 1 2))
-        (bit-or (shl 1 3) (bit-or (shl 1 7) (shl 1 8))))]
-    [(or (= class 2) (= class 3) (= class 7)) (bit-or (shl 1 class) (shl 1 1))]
-    [(or (= class 4) (= class 5)) (bit-or (shl 1 4) (shl 1 5))]
-    [(= class 6) (bit-or (shl 1 6) (shl 1 8))]
-    [(= class 8) (bit-or (shl 1 8) (bit-or (shl 1 6) (shl 1 1)))]
-    [else (opt-licm-element-class-any)]))
-
-;; The one-bit set a write of static type `ty` contributes, or "any class" when
-;; `ty` has no code. `shl 1 class` and not `shl 1 (- class 1)` so the bit
-;; numbering is the code itself and the empty set stays 0.
-(define (opt-licm-element-class-bits
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : i64
-  (let
-    [class : i64 (opt-licm-word-alias-class type-segment-bases ty)]
-    (if (and (>= class 1) (<= class 8))
-      (shl 1 class)
-      (opt-licm-element-class-any))))
-
 (define (opt-licm-store-summary-empty) : OptLicmStoreSummary
-  (OptLicmStoreSummary false false false false 0 false))
+  (OptLicmStoreSummary false false false false false false))
 
 (define (opt-licm-store-summary-call-or-unknown) : OptLicmStoreSummary
-  (OptLicmStoreSummary true false false false 0 false))
+  (OptLicmStoreSummary true false false false false false))
 
 (define (opt-licm-store-summary-header-or-unknown-store) : OptLicmStoreSummary
-  (OptLicmStoreSummary false true false false 0 false))
+  (OptLicmStoreSummary false true false false false false))
 
-(define (opt-licm-store-summary-element-only-store [classes : i64]) : OptLicmStoreSummary
-  (OptLicmStoreSummary false false true false classes false))
+(define (opt-licm-store-summary-element-only-store [header? : bool]) : OptLicmStoreSummary
+  (OptLicmStoreSummary false false true header? false false))
 
 ;; FRAME-STORE: a write into one of this activation's frame objects. See the
 ;; field comment on OptLicmStoreSummary.
 (define (opt-licm-store-summary-frame-store) : OptLicmStoreSummary
-  (OptLicmStoreSummary
-    false
-    false
-    false
-    false
-    (opt-licm-element-class-any)
-    true))
+  (OptLicmStoreSummary false false false false false true))
 
-;; An element-only CALLEE writes element storage of a class this summary does
-;; not carry yet, so it contributes "any class" and the typed-word rule below
-;; proves nothing about it. The per-callee set already exists
-;; (opt-call-memory-summary-element-class); wiring it through is an open
-;; follow-up, so until then the typed-word rule moves no decision that
-;; involves a call.
+;; A CALLEE that writes only element storage.
 (define (opt-licm-store-summary-element-only-call) : OptLicmStoreSummary
-  (OptLicmStoreSummary
-    false
-    false
-    false
-    true
-    (opt-licm-element-class-any)
-    false))
+  (OptLicmStoreSummary false false false false true false))
 
 (define (opt-licm-store-summary-merge
   [left : OptLicmStoreSummary]
@@ -26792,8 +26689,8 @@
     (or left.call-or-unknown? right.call-or-unknown?)
     (or left.header-or-unknown-store? right.header-or-unknown-store?)
     (or left.element-only-store? right.element-only-store?)
+    (or left.element-header-store? right.element-header-store?)
     (or left.element-only-call? right.element-only-call?)
-    (bit-or left.element-classes right.element-classes)
     (or left.frame-store? right.frame-store?)))
 
 (define (opt-licm-store-summary-clean? [summary : OptLicmStoreSummary]) : bool
@@ -26809,7 +26706,7 @@
   (and
     (not summary.call-or-unknown?)
     (not summary.header-or-unknown-store?)
-    (= (bit-and summary.element-classes 1) 0)))
+    (not summary.element-header-store?)))
 
 ;; FRAME-STORE: the header-load question asked for a FRAME-WORD load, which a
 ;; frame store can reach. Same answer as before the flag existed.
@@ -26882,43 +26779,6 @@
   (if (opt-licm-load-may-read-frame? provenance src)
     (opt-licm-store-summary-frame-load-safe? summary)
     (opt-licm-store-summary-header-load-safe? summary)))
-
-;; ALIAS-3. The TYPED-WORD rule, as a load-survives-this-body question.
-;;
-;; A store of alias class C writes only words whose STATIC TYPE is class C, so
-;; a load read at a DIFFERENT known class names a different word -- inside the
-;; same buffer, inside the same object, whatever either address turns out to
-;; be. Nothing here is an aliasing claim: no root, no provenance, no borrow
-;; rule and no allocation-layer argument is involved, which is precisely why
-;; this is a condition ALIAS-3 can admit where a parameter-root rule cannot
-;; (see the note at opt-licm-root-disjoint-store?: this language does not make
-;; two checked-reference parameters disjoint, and #6693 removed the rule that
-;; assumed it).
-;;
-;; It is the same rule opt-load-entry-survives-store-location-with-headers? already applies
-;; to the load table one layer down (MF-4 ii), read here off the loop's own
-;; element-write set instead of off one store instruction -- including its
-;; register-word fence: an i64 word load does not leave a loop that stores an
-;; i32 field into that word (opt-licm-word-overlay-bits).
-;;
-;; The two disqualifying flags are exactly header-load-safe?'s: a call of
-;; unknown effects and a header-or-unknown store both write words no static
-;; type bounds. `element-only-call?` needs no test of its own -- it contributes
-;; "any class", so its bit is always in the set.
-(define (opt-licm-store-summary-element-class-safe?
-  [type-segment-bases : i64]
-  [summary : OptLicmStoreSummary]
-  [ty : (& ast.AstType)]) : bool
-  (and
-    (not summary.call-or-unknown?)
-    (not summary.header-or-unknown-store?)
-    (let
-      [class : i64 (opt-licm-word-alias-class type-segment-bases ty)]
-      (and
-        (>= class 1)
-        (=
-          (bit-and summary.element-classes (opt-licm-word-overlay-bits class))
-          0)))))
 
 ;; The CALL boundary the P6/R7 hoist-vs-allocate interlock prices: a
 ;; loop-spanning live range that has to survive a call costs more in spill
@@ -28619,19 +28479,13 @@
 
 (define (opt-licm-store-summary-for-storeptr
   [ptrs : (& ptrs OptLicmPtrEnv)]
-  ;; ALIAS-3: the class set this write contributes when it IS an element write.
-  ;; The caller reads it off the store's own static type; a caller with no type
-  ;; in hand passes (opt-licm-element-class-any), which claims every class.
-  [classes : i64]
   [ptr : (& ir.CompilerIrValue)]) : OptLicmStoreSummary
   (match ptr
     [(Var ptr-var)
       (match (opt-licm-ptr-lookup ptrs ptr-var)
         [(or (DataBuffer _) (DataElement _))
           (opt-licm-store-summary-element-only-store
-            (if (opt-call-memory-element-ptr? (& ptrs.elements) ptr)
-              classes
-              (bit-or (opt-licm-element-class-any) 1)))]
+            (not (opt-call-memory-element-ptr? (& ptrs.elements) ptr)))]
         ;; FRAME-STORE: a word of this activation's own object.
         [(or (LocalObject _) (LocalSlot _) (LocalHeader _))
           (opt-licm-store-summary-frame-store)]
@@ -28783,10 +28637,7 @@
         state
         (opt-licm-store-obj-mask cells ptrs ptr))]
     [summary : OptLicmStoreSummary
-      (opt-licm-store-summary-for-storeptr
-        ptrs
-        (opt-licm-element-class-bits type-segment-bases ty)
-        ptr)]
+      (opt-licm-store-summary-for-storeptr ptrs ptr)]
     [root : OptLicmRoot (opt-licm-root-of-value roots ptr)]
     (match root
       [(or (Fresh _) (Exclusive _))
@@ -28844,7 +28695,7 @@
         ptr
         store-ty
         true)]
-    ;; Vector writes use the same root and alias classes but have no exact byte span.
+    ;; Vector writes use the same roots and pointer kinds but have no exact byte span.
     [(VectorStore payload)
       (opt-licm-store-through-pointer
         state
@@ -28909,11 +28760,7 @@
               (opt-licm-store-state-mark-global-write state)
               cell-mask)
             obj-mask)
-          ;; A whole-cell copy writes every word of the cell, so it names no
-          ;; single class: it contributes "any class" and the ALIAS-3 rule
-          ;; proves nothing about it, exactly as before.
-          (opt-licm-store-summary-element-only-store
-            (opt-licm-element-class-any))))]
+          (opt-licm-store-summary-element-only-store false)))]
     [_
       (let
         [effect (opt-instr-effect marks instr)]
@@ -29073,25 +28920,10 @@
   ;; unknown), for the same-root field rule in opt-licm-rooted-store-misses?.
   [load-offset : i64]
   [load-width : i64]
-  [legacy-special-safe? : bool]
-  ;; ALIAS-3. The TYPED-WORD verdict for THIS candidate's own static type
-  ;; (opt-licm-store-summary-element-class-safe?), computed at the call site
-  ;; because only the instruction knows the type it reads. It sits beside
-  ;; `legacy-special-safe?` in both arms and nowhere else: like that one it is
-  ;; a proof that the body's writes cannot reach this word, so it answers the
-  ;; MEMORY question and leaves every pressure gate around it untouched.
-  ;;
-  ;; It carries no root. A root rule -- that two distinct checked-reference
-  ;; parameters name disjoint objects -- is NOT available in this language (the
-  ;; note at opt-licm-root-disjoint-store?, and #6693, which removed exactly
-  ;; it), so the root disjunct below is left as it stands.
-  [class-safe? : bool]) : bool
+  [legacy-special-safe? : bool]) : bool
   (match load-root
     [(NoRoot)
-      (or
-        (opt-licm-store-summary-clean? legacy-summary)
-        legacy-special-safe?
-        class-safe?)]
+      (or (opt-licm-store-summary-clean? legacy-summary) legacy-special-safe?)]
     [_
       (and
         ;; A call whose effects are unknown closes this path outright, but a
@@ -29116,9 +28948,6 @@
           ;; more precise descriptor-header proof when stores touch only data
           ;; elements of that same object.
           legacy-special-safe?
-          ;; ALIAS-3: and the typed-word proof, which is finer still -- it does
-          ;; not ask which object either address names at all.
-          class-safe?
           (and
             (opt-licm-store-summary-clean? root-summary)
             (opt-licm-store-roots-safe?
@@ -31424,8 +31253,7 @@
                 (& base)
                 (& offset)
                 (& (ir-ty ty))
-                representations))
-            false)))]
+                representations)))))]
     [(Load dst src load-ty)
       (or
         (opt-label-contains
@@ -31497,11 +31325,7 @@
                     (& cfg.analysis.provenance.ptrs)
                     (opt-licm-mode-late? cfg.licm-mode)
                     (& src)
-                    representations))
-                (opt-licm-store-summary-element-class-safe?
-                  cfg.type-segment-bases
-                  cfg.legacy-store-summary
-                  (& load-ty)))
+                    representations)))
               ;; Descriptor-header exception to return-shaped side-exit poison.
               (and
                 cfg.descriptor-header-hoist?
@@ -32875,7 +32699,6 @@
     [(opt-licm-store-summary-header-load-safe?
         (opt-licm-store-summary-for-storeptr
           (& ctx.filter.analysis.provenance.ptrs)
-          (opt-licm-element-class-any)
           ptr))
       (OptLicmRefuseBlame 0 0)]
     [else (OptLicmRefuseBlame 4 0)]))
@@ -117150,7 +116973,7 @@
 ;;
 ;; Packed summary layout (kept nonnegative):
 ;;   bits 0..53  writes through that checked-reference parameter index
-;;   bits 54..59 the alias CLASSES its element writes store (MF-4 ii)
+;;   bits 54..59 unused
 ;;   bit 60      writes direct/reachable global storage
 ;;   bit 61      unknown memory effects
 ;;   bit 62      writes only into descriptor ELEMENT storage
@@ -117159,54 +116982,11 @@
 ;; a time, callees first, by ascending iteration from the lattice bottom -- see
 ;; opt-call-memory-build-with-descriptor-globals-in. Every program function gets
 ;; a row; a name without one is an extern or a runtime helper.
-;; Parameter-write bits 0..53. The six bits above them are the element-write
-;; class set (opt-call-memory-element-class-bit); a function with more
-;; checked-reference parameters than this summarizes its writes through the
-;; extra ones as `unknown`.
+;; Parameter-write bits 0..53. A function with more checked-reference
+;; parameters than this summarizes its writes through the extra ones as
+;; `unknown`.
 (define (opt-call-memory-param-limit) : i64
   54)
-
-;; MF-4 (ii). WHICH typed words a callee's element writes can land on, as a
-;; one-hot SET over opt-load-type-alias-class codes 1..6, so the whole-program
-;; join stays plain `bit-or`. An element write whose stored type has no class
-;; (class 0: a byte store, a CopyBytes, an unmodelled type) sets ALL six bits,
-;; so "the callee writes exactly one known class" is spelled "exactly one bit
-;; set" and the unknown case is absorbed without a seventh flag.
-;;
-;; The element BIT already says a callee's writes all land in data buffers; this
-;; field says which words of those buffers, which is what lets the typed-word
-;; rule (opt-load-entry-survives-store-location-with-headers?) keep a caller's `Field`/`Raw`
-;; entries of a DIFFERENT class across the call. Before it, an element-only
-;; callee was summarized as a byte store and the rule proved nothing.
-(define (opt-call-memory-element-class-shift) : i64
-  53)
-
-(define (opt-call-memory-element-class-mask) : i64
-  (* (- (shl 1 6) 1) (shl 1 (+ (opt-call-memory-element-class-shift) 1))))
-
-(define (opt-call-memory-element-class-bit [class : i64]) : i64
-  (if (and (>= class 1) (<= class 6))
-    (shl 1 (+ (opt-call-memory-element-class-shift) class))
-    (opt-call-memory-element-class-mask)))
-
-;; The single class every element write of this callee stores, or 0 for "more
-;; than one class, or an unmodelled one". A summary with no element writes at
-;; all also answers 0; its readers gate on the element bit first.
-(define (opt-call-memory-summary-element-class [summary : i64]) : i64
-  (let
-    [bits : i64 (bit-and summary (opt-call-memory-element-class-mask))]
-    [found : i64 0]
-    (for [class (iterator.range 1 (+ 6 1))]
-      (if (not (= (bit-and bits (opt-call-memory-element-class-bit class)) 0))
-        (set!
-          found
-          (if (= found 0)
-            class
-            (- 0 1)))
-        unit))
-    (if (< found 0)
-      0
-      found)))
 
 (define (opt-call-memory-global-bit) : i64
   (shl 1 60))
@@ -117262,24 +117042,14 @@
 (define (opt-call-memory-summary-add-element [summary : i64]) : i64
   (bit-or summary (opt-call-memory-element-bit)))
 
-;; One element write of alias class `class`, joined into the class set.
-(define (opt-call-memory-summary-add-element-class
-  [summary : i64]
-  [class : i64]) : i64
-  (bit-or
-    (opt-call-memory-summary-add-element summary)
-    (opt-call-memory-element-class-bit class)))
-
 ;; The bits a call site copies out of its callee's summary unchanged: verdicts
 ;; about storage the caller has no argument for and therefore cannot refine.
 ;; The parameter bits are NOT here -- those are mapped through the arguments by
 ;; opt-call-memory-map-callee-param-writes.
 (define (opt-call-memory-carried-mask) : i64
   (bit-or
-    (opt-call-memory-element-class-mask)
-    (bit-or
-      (opt-call-memory-element-bit)
-      (bit-or (opt-call-memory-global-bit) (opt-call-memory-unknown-bit)))))
+    (opt-call-memory-element-bit)
+    (bit-or (opt-call-memory-global-bit) (opt-call-memory-unknown-bit))))
 
 ;; Find the source-level parameter index for a canonical checked-reference root
 ;; var. Fresh allocation roots deliberately have no parameter index.
@@ -117953,11 +117723,8 @@
                                     (if (opt-call-memory-element-ptr?
                                       (& elements)
                                       (& ptr))
-                                      (opt-call-memory-summary-add-element-class
-                                        summary
-                                        (opt-load-type-alias-class
-                                          type-segment-bases
-                                          (& ty)))
+                                      (opt-call-memory-summary-add-element
+                                        summary)
                                       (opt-call-memory-summary-add-unknown
                                         summary))]
                                   [_
@@ -118320,10 +118087,10 @@
 ;;
 ;; What makes that sound, spelled out against this code:
 ;;
-;;   THE LATTICE. A summary is a bit set (parameter bits 0..53, element
-;;   classes, global, unknown, element). Order it by inclusion; join is
-;;   `bit-or`; bottom is 0 ("writes nothing"); the chain height is 63. Finite,
-;;   so ascending iteration terminates.
+;;   THE LATTICE. A summary is a bit set (parameter bits 0..53, global,
+;;   unknown, element). Order it by inclusion; join is `bit-or`; bottom is 0
+;;   ("writes nothing"); the chain height is 57. Finite, so ascending iteration
+;;   terminates.
 ;;
 ;;   THE TRANSFER IS MONOTONE in the summaries map. Every path by which a callee
 ;;   summary reaches its caller's only ADDS bits:
@@ -118350,7 +118117,7 @@
 ;;   the lfp of the whole map, and a committed row is always a genuine fixed
 ;;   point rather than an optimistic guess.
 ;;
-;; Every row only grows, so a component settles within 63 sweeps per member;
+;; Every row only grows, so a component settles within 57 sweeps per member;
 ;; a huge mutually recursive component could still take many sweeps, so each
 ;; one gets `opt-call-memory-scc-round-limit` sweeps, after which every member
 ;; still moving is committed as `unknown` -- the summary of an unanalyzed
@@ -128446,11 +128213,11 @@
 ;; Global keys distinguish address bases from loaded handles; writes to the
 ;; global cell invalidate a cached handle's provenance.
 ;;
-;; StorePtr and CopyBytes preserve entries only when roots, byte ranges, or
-;; static types prove disjointness. Descriptor fields and data-buffer elements
-;; use the same separation as LICM. Generic object stores do not. Byte and
-;; aggregate writes, fat references, same-object bitcasts, and register-word
-;; access to packed aggregates constrain typed-word separation below.
+;; StorePtr and CopyBytes preserve entries only when roots, byte ranges or
+;; descriptor facts prove disjointness. Descriptor fields and data-buffer
+;; elements use the same separation as LICM. Generic object stores do not. The
+;; type of an access proves nothing: a raw pointer may touch memory of any type
+;; (SPEC 7.4).
 ;;
 ;; A classified store can seed the same key for forwarding. Sub-word stores
 ;; require a normalized constant or a value proven canonical by a prior load
@@ -128462,16 +128229,10 @@
 ;;   1 = header var (pointer/handle to DynArray, buffer may contain headers)
 ;;   2 = poisoned (not header / conflicting defs)
 ;;   3 = by-value native Slice / String parameter whose buffer is header-free
-;;   4 = Word result extracted from a Slice / String (code 3, 7, or 9)
+;;   4 = Word result extracted from a Slice / String (code 3 or 7)
 ;;   5 = unstable-seen (AddrOf taken before def)
 ;;   6 = header var whose element buffer is provably header-free
 ;;   7 = by-value native Slice parameter whose buffer may contain headers
-;;   8 = header var whose element buffer holds primitive i32/u32/i16/u16 scalars
-;;   9 = by-value native Slice parameter holding primitive i32/u32/i16/u16 scalars
-;;  10 = Word 0 (data ptr) of single-def primitive i32/u32/i16/u16 Slice
-;; The second field maps single-def checked `&Struct`/`&mut Struct` refs and
-;; local `Struct` `AddrOf` bases to their nominal `stable-word-masks` (never
-;; raw pointers, enums, or unknown bases).
 (defenum OptLoadStructMasks
   (OptLoadStructMasksNone i64)
   (OptLoadStructMasksDense (__tl_dyn-array i64))
@@ -128480,43 +128241,29 @@
 (defstruct OptLoadHeaderSet
   (dense? bool)
   (dense (__tl_dyn-array u8))
-  (sparse OptLoadStructMasks)
-  (struct-masks OptLoadStructMasks))
+  (sparse OptLoadStructMasks))
 
 (define (opt-load-header-set-empty) : OptLoadHeaderSet
   (OptLoadHeaderSet
     false
     (__tl_make-array u8 0)
-    (OptLoadStructMasksSome (opt_i64_i64_map.with-capacity 17))
-    (OptLoadStructMasksNone -1)))
+    (OptLoadStructMasksSome (opt_i64_i64_map.with-capacity 17))))
 
 (define (opt-load-header-set-with-size [count : i64]) : OptLoadHeaderSet
-  (OptLoadHeaderSet
-    true
-    (__tl_make-array u8 count)
-    (OptLoadStructMasksNone -1)
-    (OptLoadStructMasksNone count)))
+  (OptLoadHeaderSet true (__tl_make-array u8 count) (OptLoadStructMasksNone -1)))
 
 (define (opt-load-header-set-merge-code [current : i64] [code : i64]) : i64
   (cond
     [(= code 5)
       (cond
         [(= current 0) 5]
-        [(or (= current 3) (= current 7) (= current 9)) 2]
+        [(or (= current 3) (= current 7)) 2]
         [else current])]
     [(= current 0) code]
-    [(= current 5) (cond [(= code 1) 1] [(= code 6) 6] [(= code 8) 8] [else 2])]
+    [(= current 5) (cond [(= code 1) 1] [(= code 6) 6] [else 2])]
     [(= current code) current]
-    [(or (and (= current 8) (= code 6)) (and (= current 6) (= code 8))) 6]
-    [(or
-        (and (= current 1) (or (= code 6) (= code 8)))
-        (and (or (= current 6) (= current 8)) (= code 1)))
-      1]
-    [(or (and (= current 9) (= code 3)) (and (= current 3) (= code 9))) 3]
-    [(or
-        (and (= current 7) (or (= code 3) (= code 9)))
-        (and (or (= current 3) (= current 9)) (= code 7)))
-      7]
+    [(or (and (= current 1) (= code 6)) (and (= current 6) (= code 1))) 1]
+    [(or (and (= current 7) (= code 3)) (and (= current 3) (= code 7))) 7]
     [else 2]))
 
 (define (opt-load-header-set-code [set : (& OptLoadHeaderSet)] [var : i64]) : i64
@@ -128525,11 +128272,6 @@
       0
       (cast (array-ref set.dense var) : i64))
     (opt-lh-get (& set.sparse) var)))
-
-(define (opt-load-header-set-struct-mask
-  [set : (& OptLoadHeaderSet)]
-  [var : i64]) : i64
-  (opt-lh-get (& set.struct-masks) var))
 
 (define (opt-load-header-set-mark-code!
   [set : (&mut OptLoadHeaderSet)]
@@ -128550,10 +128292,10 @@
       (when (!= current next) (opt-lh-put! (&mut set.sparse) var next)))))
 
 ;; Taking a variable's storage address makes by-value register-group words
-;; (code 3/7/9: String / Slice) mutable through that escaped address, so poison
-;; code 3/7/9 to 2 and record code 5 (unstable-seen) before any def so a later
-;; code-3/7/9 def also poisons to 2. Pointer-handle headers (code 1/6/8: DynArray /
-;; (& str)) stay code 1/6/8 because Load-CSE already invalidates across aliasing
+;; (code 3/7: String / Slice) mutable through that escaped address, so poison
+;; code 3/7 to 2 and record code 5 (unstable-seen) before any def so a later
+;; code-3/7 def also poisons to 2. Pointer-handle headers (code 1/6: DynArray /
+;; (& str)) stay code 1/6 because Load-CSE already invalidates across aliasing
 ;; stores and calls.
 (define (opt-load-header-set-mark-unstable!
   [set : (&mut OptLoadHeaderSet)]
@@ -128563,114 +128305,31 @@
 (define (opt-load-header-var? [set : (& OptLoadHeaderSet)] [var : i64]) : bool
   (let
     [value : i64 (opt-load-header-set-code set var)]
-    (or (= value 1) (= value 6) (= value 8) (= value 3) (= value 7) (= value 9))))
+    (or (= value 1) (= value 6) (= value 3) (= value 7))))
 
 (define (opt-load-header-free-var? [set : (& OptLoadHeaderSet)] [var : i64]) : bool
   (let
     [value : i64 (opt-load-header-set-code set var)]
-    (or (= value 6) (= value 8) (= value 3) (= value 9))))
-
-(define (opt-load-header-scalar-subword-var?
-  [set : (& OptLoadHeaderSet)]
-  [var : i64]) : bool
-  (let
-    [value : i64 (opt-load-header-set-code set var)]
-    (or (= value 8) (= value 9))))
+    (or (= value 6) (= value 3))))
 
 (define (opt-load-slice-var? [set : (& set OptLoadHeaderSet)] [var : i64]) : bool
   (let
     [value : i64 (opt-load-header-set-code set var)]
-    (or (= value 3) (= value 7) (= value 9))))
+    (or (= value 3) (= value 7))))
 
 (define (opt-load-slice-header-free-var?
   [set : (& set OptLoadHeaderSet)]
   [var : i64]) : bool
-  (let
-    [value : i64 (opt-load-header-set-code set var)]
-    (or (= value 3) (= value 9))))
-
-(define (opt-load-slice-scalar-subword-var?
-  [set : (& set OptLoadHeaderSet)]
-  [var : i64]) : bool
-  (= (opt-load-header-set-code set var) 9))
+  (= (opt-load-header-set-code set var) 3))
 
 (define (opt-load-slice-word-var? [set : (& OptLoadHeaderSet)] [var : i64]) : bool
-  (let
-    [value : i64 (opt-load-header-set-code set var)]
-    (or (= value 4) (= value 10))))
-
-(define (opt-load-header-slice-data-kind
-  [set : (& OptLoadHeaderSet)]
-  [var : i64]) : OptLoadLocKind
-  (if (= (opt-load-header-set-code set var) 10)
-    (OptLoadLocElement true true)
-    (OptLoadLocUnknown)))
-
-;; Primitive non-byte sub-word integer types whose array/slice buffers can never
-;; hold register-resident aggregates or byte-aliased views.
-(define (opt-load-scalar-subword-elem-type?
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (I32) (U32) (I16) (U16)) true]
-    [(Region _ inner)
-      (opt-load-scalar-subword-elem-type?
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
-    [_ false]))
-
-(define (opt-load-array-scalar-subword-type?
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(DynArray elem)
-      (opt-load-scalar-subword-elem-type?
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases elem)))]
-    [(or (Ref _ inner) (MutRef _ inner) (Region _ inner))
-      (opt-load-array-scalar-subword-type?
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
-    [_ false]))
-
-;; Stable word mask for a checked reference to a nominal Struct (never Enum,
-;; raw Ptr/MutPtr, Tuple, Array, or unknown).
-(define (opt-load-struct-alloc-stable-mask
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
-  (match ty
-    [(or (Struct _) (StructArgs _ _))
-      (opt-licm-deref-nominal-mask type-segment-bases ty representations)]
-    [(Region _ inner)
-      (opt-load-struct-alloc-stable-mask
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner))
-        representations)]
-    [_ 0]))
-
-(define (opt-load-struct-ref-stable-mask
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : i64
-  (match ty
-    [(or (Ref _ inner) (MutRef _ inner))
-      (opt-load-struct-alloc-stable-mask
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner))
-        representations)]
-    [(Region _ inner)
-      (opt-load-struct-ref-stable-mask
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner))
-        representations)]
-    [_ 0]))
+  (= (opt-load-header-set-code set var) 4))
 
 ;; A checked reference to an array/string descriptor addresses that descriptor
 ;; directly, so its parameter var is a header base for GEP/load classification
 ;; just like a by-value descriptor var.
-;; Returns 0 (not header), 1 (header, buffer may contain headers), 6 (header,
-;; provably header-free buffer), or 8 (header, primitive i32/u32/i16/u16 buffer).
+;; Returns 0 (not header), 1 (header, buffer may contain headers) or 6 (header,
+;; provably header-free buffer).
 (define (opt-load-header-param-code
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]
@@ -128689,10 +128348,6 @@
                   [elem-ty : ast.AstType
                     (ast.ast-type-segment-bases-get type-segment-bases elem)]
                   (cond
-                    [(opt-load-scalar-subword-elem-type?
-                        type-segment-bases
-                        (& elem-ty))
-                      8]
                     [(opt-licm-type-header-free?
                         type-segment-bases
                         (& elem-ty)
@@ -128703,10 +128358,6 @@
               [_ 1])]
           [(opt-licm-array-header-type? type-segment-bases (& referent))
             (cond
-              [(opt-load-array-scalar-subword-type?
-                  type-segment-bases
-                  (& referent))
-                8]
               [(opt-licm-array-header-free-type?
                   type-segment-bases
                   (& referent)
@@ -128736,7 +128387,6 @@
     [_
       (if (opt-licm-array-header-type? type-segment-bases ty)
         (cond
-          [(opt-load-array-scalar-subword-type? type-segment-bases ty) 8]
           [(opt-licm-array-header-free-type?
               type-segment-bases
               ty
@@ -128745,8 +128395,8 @@
           [else 1])
         0)]))
 
-;; Returns 0 (not slice), 3 (header-free slice/String), 7 (slice whose element
-;; buffer may contain inline headers), or 9 (slice of primitive i32/u32/i16/u16).
+;; Returns 0 (not slice), 3 (header-free slice/String) or 7 (slice whose element
+;; buffer may contain inline headers).
 (define (opt-load-slice-param-code
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]
@@ -128765,10 +128415,6 @@
                 [elem-ty : ast.AstType
                   (ast.ast-type-segment-bases-get type-segment-bases elem)]
                 (cond
-                  [(opt-load-scalar-subword-elem-type?
-                      type-segment-bases
-                      (& elem-ty))
-                    9]
                   [(opt-licm-type-header-free?
                       type-segment-bases
                       (& elem-ty)
@@ -128906,150 +128552,6 @@
     (set! (array-ref deferred.items (+ len 3)) extra)
     (set! deferred.len (+ len 4))))
 
-;; Lazily built only when a function actually contains a `{i32,u32,i16,u16}`
-;; `Slice`/`DynArray` buffer (code 8/9), so functions without subword buffers
-;; pay zero map allocations and zero nominal struct-mask queries.
-(define (opt-load-header-build-struct-masks
-  [type-segment-bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [defs : (& OptLoadHeaderDefs)]
-  [deferred : (& OptLoadHeaderDeferred)]
-  [frame : i64]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : OptLoadStructMasks
-  (let
-    [alloc-struct-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
-    [struct-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
-    [pcount : i64 (ir.compiler-ir-param-seq-count params)]
-    (for [pi (iterator.range 0 pcount)]
-      (match (ir.compiler-ir-param-seq-borrow params pi)
-        [(Param _ ty var)
-          (when
-            (opt-load-header-defs-single-stable? defs var)
-            (let
-              [sm : i64
-                (opt-load-struct-ref-stable-mask
-                  type-segment-bases
-                  (& ty)
-                  representations)]
-              (when (!= sm 0) (opt-lh-put! (&mut struct-masks) var sm))))]))
-    (match blocks
-      [(Array seq)
-        (let
-          [bcount : i64 (ir.compiler-ir-block-seq-count (& seq))]
-          (for [bi (iterator.range 0 bcount)]
-            (match (ir.compiler-ir-block-seq-borrow seq bi)
-              [(Block _ instrs)
-                (let
-                  [icount : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
-                  (for [ii (iterator.range 0 icount)]
-                    (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                      [(or (Mov dst _ ty) (Load dst _ ty) (Phi dst _ ty))
-                        (when
-                          (opt-load-header-defs-single-stable? defs dst)
-                          (let
-                            [sm : i64
-                              (opt-load-struct-ref-stable-mask
-                                type-segment-bases
-                                ty
-                                representations)]
-                            (when
-                              (!= sm 0)
-                              (opt-lh-put! (&mut struct-masks) dst sm))))]
-                      [(Call dst _ _ ty)
-                        (when
-                          (and
-                            (not (ir.ir-type-primitive? ty))
-                            (opt-load-header-defs-single-stable? defs dst))
-                          (let
-                            [sm : i64
-                              (opt-load-struct-ref-stable-mask
-                                type-segment-bases
-                                (& (ir-ty ty))
-                                representations)]
-                            (when
-                              (!= sm 0)
-                              (opt-lh-put! (&mut struct-masks) dst sm))))]
-                      [(Alloc dst ty)
-                        (when
-                          (opt-load-header-defs-single-def? defs dst)
-                          (let
-                            [asm : i64
-                              (opt-load-struct-alloc-stable-mask
-                                type-segment-bases
-                                (& ty)
-                                representations)]
-                            (when
-                              (!= asm 0)
-                              (opt-lh-put! (&mut alloc-struct-masks) dst asm))))]
-                      [_ unit])))])))])
-    (when
-      (> deferred.len 0)
-      (when
-        (opt-lh-present? (& alloc-struct-masks))
-        (let
-          [at : i64 0]
-          (while (< at deferred.len)
-            (when
-              (= (array-ref deferred.items at) 1)
-              (let
-                [dst : i64 (array-ref deferred.items (+ at 1))]
-                [src : i64 (array-ref deferred.items (+ at 2))]
-                (when
-                  (and
-                    (opt-load-header-defs-single-stable? defs dst)
-                    (opt-load-header-defs-single-def? defs src))
-                  (let
-                    [asm : i64 (opt-lh-get (& alloc-struct-masks) src)]
-                    (when (!= asm 0) (opt-lh-put! (&mut struct-masks) dst asm))))))
-            (+= at 4))))
-      (when
-        (opt-lh-present? (& struct-masks))
-        (let
-          [pass : i64 0]
-          [changed? : bool true]
-          (while (and changed? (< pass 4))
-            (set! changed? false)
-            (let
-              [at : i64 0]
-              (while (< at deferred.len)
-                (when
-                  (= (array-ref deferred.items at) 2)
-                  (let
-                    [dst : i64 (array-ref deferred.items (+ at 1))]
-                    [base-var : i64 (array-ref deferred.items (+ at 2))]
-                    [byte-off : i64 (array-ref deferred.items (+ at 3))]
-                    (when
-                      (and
-                        (>= byte-off 0)
-                        (= (% byte-off 8) 0)
-                        (opt-load-header-defs-single-stable? defs dst)
-                        (opt-load-header-defs-single-stable? defs base-var))
-                      (let
-                        [sm : i64 (opt-lh-get (& struct-masks) base-var)]
-                        [word-off : i64 (/ byte-off 8)]
-                        (when
-                          (and (!= sm 0) (< word-off 64))
-                          (let
-                            [shifted : i64
-                              (cast
-                                (shr (cast sm : u64) (cast word-off : u64))
-                                : i64)]
-                            (when
-                              (and
-                                (!= shifted 0)
-                                (!= (opt-lh-get (& struct-masks) dst) shifted))
-                              (opt-lh-put! (&mut struct-masks) dst shifted)
-                              (set! changed? true))))))))
-                (+= at 4)))
-            (+= pass 1)))))
-    struct-masks))
-
-(define (opt-lh-present? [opt : (& OptLoadStructMasks)]) : bool
-  (match opt
-    [(OptLoadStructMasksNone _) false]
-    [_ true]))
-
 (define (opt-lh-get [opt : (& OptLoadStructMasks)] [key : i64]) : i64
   (match opt
     [(OptLoadStructMasksDense slots)
@@ -129092,25 +128594,20 @@
   [free-masks : (&mut OptLoadStructMasks)]
   [dst : i64]
   [ty : (& ast.AstType)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
+  [representations : (& ir.CompilerIrRepresentationIndex)]) : unit
   (match ty
     [(or (I64) (I32) (I16) (I8) (U64) (ElemPtr _) (U32) (U16) (U8) (F64) (F32)
          (Bool) (Char) (Unit) (Never) (Expr) (ExprList))
-      (opt-load-header-set-mark-code! work dst 2)
-      false]
+      (opt-load-header-set-mark-code! work dst 2)]
     [_
       (let
-        [subword? : bool false]
         [slice-code : i64
           (opt-load-slice-param-code type-segment-bases ty representations)]
         (if (> slice-code 0)
-          (begin
-            (when (= slice-code 9) (set! subword? true))
-            (opt-load-header-set-mark-code! work dst slice-code))
+          (opt-load-header-set-mark-code! work dst slice-code)
           (let
             [hcode : i64
               (opt-load-header-param-code type-segment-bases ty representations)]
-            (when (= hcode 8) (set! subword? true))
             (opt-load-header-set-mark-code!
               work
               dst
@@ -129134,8 +128631,7 @@
                     type-segment-bases
                     ty
                     representations)]
-                (when (> fm 0) (opt-lh-put! free-masks dst fm))))))
-        subword?)]))
+                (when (> fm 0) (opt-lh-put! free-masks dst fm)))))))]))
 
 ;; Single-walk builder for `OptLoadHeaderSet` merging direct type classification,
 ;; `Alloc`/`AddrOf` header propagation, and nominal struct header masks into one
@@ -129162,23 +128658,20 @@
     [masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
     [free-masks : OptLoadStructMasks (OptLoadStructMasksNone frame)]
     [deferred : OptLoadHeaderDeferred (opt-load-header-deferred-empty)]
-    [has-subword-buffer? : bool false]
     [pcount : i64 (ir.compiler-ir-param-seq-count params)]
     (for [pi (iterator.range 0 pcount)]
       (match (ir.compiler-ir-param-seq-borrow params pi)
         [(Param _ ty var)
           (opt-load-header-defs-add-def! (&mut defs) var)
-          (when
-            (opt-load-header-mark-typed-def!
-              type-segment-bases
-              has-nominal-masks?
-              (&mut work)
-              (&mut masks)
-              (&mut free-masks)
-              var
-              (& ty)
-              representations)
-            (set! has-subword-buffer? true))]))
+          (opt-load-header-mark-typed-def!
+            type-segment-bases
+            has-nominal-masks?
+            (&mut work)
+            (&mut masks)
+            (&mut free-masks)
+            var
+            (& ty)
+            representations)]))
     (match blocks
       [(Array seq)
         (let
@@ -129193,17 +128686,15 @@
                       [(or (Mov dst _ ty) (Load dst _ ty) (Phi dst _ ty)
                            (Pack dst _ ty))
                         (opt-load-header-defs-add-def! (&mut defs) dst)
-                        (when
-                          (opt-load-header-mark-typed-def!
-                            type-segment-bases
-                            has-nominal-masks?
-                            (&mut work)
-                            (&mut masks)
-                            (&mut free-masks)
-                            dst
-                            ty
-                            representations)
-                          (set! has-subword-buffer? true))]
+                        (opt-load-header-mark-typed-def!
+                          type-segment-bases
+                          has-nominal-masks?
+                          (&mut work)
+                          (&mut masks)
+                          (&mut free-masks)
+                          dst
+                          ty
+                          representations)]
                       [(or (Call dst _ _ ir-t) (Cast dst _ _ ir-t)
                            (Bitcast dst _ _ ir-t))
                         (opt-load-header-defs-add-def! (&mut defs) dst)
@@ -129215,43 +128706,37 @@
                           (opt-load-header-set-mark-code! (&mut work) dst 2)
                           (let
                             [ty : ast.AstType (ir-ty ir-t)]
-                            (when
-                              (opt-load-header-mark-typed-def!
-                                type-segment-bases
-                                has-nominal-masks?
-                                (&mut work)
-                                (&mut masks)
-                                (&mut free-masks)
-                                dst
-                                (& ty)
-                                representations)
-                              (set! has-subword-buffer? true))))]
+                            (opt-load-header-mark-typed-def!
+                              type-segment-bases
+                              has-nominal-masks?
+                              (&mut work)
+                              (&mut masks)
+                              (&mut free-masks)
+                              dst
+                              (& ty)
+                              representations)))]
                       [(CallIndirect payload)
                         (opt-load-header-defs-add-def! (&mut defs) payload.dst)
-                        (when
-                          (opt-load-header-mark-typed-def!
-                            type-segment-bases
-                            has-nominal-masks?
-                            (&mut work)
-                            (&mut masks)
-                            (&mut free-masks)
-                            payload.dst
-                            (& payload.ty)
-                            representations)
-                          (set! has-subword-buffer? true))]
+                        (opt-load-header-mark-typed-def!
+                          type-segment-bases
+                          has-nominal-masks?
+                          (&mut work)
+                          (&mut masks)
+                          (&mut free-masks)
+                          payload.dst
+                          (& payload.ty)
+                          representations)]
                       [(CallIndirectC payload)
                         (opt-load-header-defs-add-def! (&mut defs) payload.dst)
-                        (when
-                          (opt-load-header-mark-typed-def!
-                            type-segment-bases
-                            has-nominal-masks?
-                            (&mut work)
-                            (&mut masks)
-                            (&mut free-masks)
-                            payload.dst
-                            (& payload.ty)
-                            representations)
-                          (set! has-subword-buffer? true))]
+                        (opt-load-header-mark-typed-def!
+                          type-segment-bases
+                          has-nominal-masks?
+                          (&mut work)
+                          (&mut masks)
+                          (&mut free-masks)
+                          payload.dst
+                          (& payload.ty)
+                          representations)]
                       [(Alloc dst ty)
                         (opt-load-header-defs-add-def! (&mut defs) dst)
                         (opt-load-header-set-mark-code! (&mut work) dst 2)
@@ -129259,22 +128744,17 @@
                           type-segment-bases
                           (& ty))
                           (let
-                            [ss? : bool
-                              (opt-load-array-scalar-subword-type?
-                                type-segment-bases
-                                (& ty))]
                             [hf? : bool
-                              (or
-                                ss?
-                                (opt-licm-array-header-free-type?
-                                  type-segment-bases
-                                  (& ty)
-                                  representations))]
-                            (when ss? (set! has-subword-buffer? true))
+                              (opt-licm-array-header-free-type?
+                                type-segment-bases
+                                (& ty)
+                                representations)]
                             (opt-lh-put!
                               (&mut alloc-direct)
                               dst
-                              (cond [ss? 8] [hf? 6] [else 1]))
+                              (if hf?
+                                6
+                                1))
                             (opt-lh-put! (&mut alloc-masks) dst 1)
                             (when
                               hf?
@@ -129362,7 +128842,7 @@
                                   dst
                                   2)))]
                           [_ (opt-load-header-set-mark-code! (&mut work) dst 2)])]
-                      [(Word dst source index ty)
+                      [(Word dst source _ _)
                         (opt-load-header-defs-add-def! (&mut defs) dst)
                         (match (& source)
                           [(Var source-var)
@@ -129371,15 +128851,7 @@
                               3
                               dst
                               source-var
-                              (if (and
-                                (= index 0)
-                                (=
-                                  (opt-load-loc-type-size
-                                    type-segment-bases
-                                    (& ty))
-                                  8))
-                                1
-                                0))]
+                              0)]
                           [_ (opt-load-header-set-mark-code! (&mut work) dst 2)])]
                       [_
                         (match (opt-instr-def-var
@@ -129414,7 +128886,7 @@
                         direct-code)
                       (opt-lh-put! (&mut masks) dst 1)
                       (when
-                        (or (= direct-code 6) (= direct-code 8))
+                        (= direct-code 6)
                         (opt-lh-put! (&mut free-masks) dst 1))]
                     [(> am 0)
                       (opt-lh-put! (&mut masks) dst am)
@@ -129482,7 +128954,7 @@
                               (opt-load-header-set-code (& work) base-var)]
                             (when
                               (and
-                                (or (= bcode 1) (= bcode 6) (= bcode 8))
+                                (or (= bcode 1) (= bcode 6))
                                 (not (opt-load-header-var? (& work) dst)))
                               (opt-load-header-set-mark-code!
                                 (&mut work)
@@ -129500,33 +128972,13 @@
             (let
               [dst : i64 (array-ref deferred.items (+ at 1))]
               [src : i64 (array-ref deferred.items (+ at 2))]
-              [is-data-ptr? : bool (= (array-ref deferred.items (+ at 3)) 1)]
               (if (and
                 (opt-load-header-defs-single-stable? (& defs) dst)
                 (opt-load-header-defs-single-stable? (& defs) src)
                 (opt-load-slice-var? (& work) src))
-                (let
-                  [wcode : i64
-                    (if (and
-                      is-data-ptr?
-                      (opt-load-slice-scalar-subword-var? (& work) src))
-                      10
-                      4)]
-                  (opt-load-header-set-mark-code! (&mut work) dst wcode))
+                (opt-load-header-set-mark-code! (&mut work) dst 4)
                 (opt-load-header-set-mark-code! (&mut work) dst 2))))
           (+= at 4))))
-    (when
-      has-subword-buffer?
-      (set!
-        work.struct-masks
-        (opt-load-header-build-struct-masks
-          type-segment-bases
-          params
-          blocks
-          (& defs)
-          (& deferred)
-          frame
-          representations)))
     work))
 
 (define (opt-load-header-set-from-function
@@ -129619,105 +129071,6 @@
          (VarArgs _ _))
       8]))
 
-;; --- typed-word alias classes ----------------------------------------------
-;;
-;; TypeLisp memory is TYPED: the word that holds a `(__tl_dyn-array T)` handle
-;; is only ever written by a store of that handle type, an i64 slot only by an
-;; i64-typed store, and so on (SPEC.md section 2 -- optimizations may rely on
-;; the static type, move, borrow and region facts). The only writes that cross
-;; a word's static type are BYTE-level ones (u8/i8 stores, CopyBytes) and
-;; stores whose type this pass does not model; both land in the unknown class
-;; below, which proves nothing and keeps today's conservative behaviour. The
-;; one TYPED crossing is lowering's own register-word movement of a
-;; register-resident aggregate, which opt-load-alias-classes-distinct?
-;; excludes pairwise (opt-load-register-word-covers?).
-;;
-;; Class codes: 0 = unknown-or-byte (proves nothing), 1 = 64-bit integer,
-;; 2 = 32-bit integer, 3 = 16-bit integer, 4 = f64, 5 = f32, 6 = pointer-sized
-;; handle word. A 16-byte fat reference (a `&`/`&mut` to a Slice) is
-;; deliberately class 0: it is TWO words, one of which is a plain length, so it
-;; is not a single typed handle word and its halves may be written separately.
-(define (opt-load-type-alias-class
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : i64
-  (match ty
-    [(or (I64) (U64) (ElemPtr _)) 1]
-    [(or (I32) (U32)) 2]
-    [(or (I16) (U16)) 3]
-    [(F64) 4]
-    [(F32) 5]
-    [(or (Box _) (Ptr _) (MutPtr _) (Func _ _)) 6]
-    [(or (Ref _ inner) (MutRef _ inner))
-      (if (ast.ast-type-segment-bases-fat-referent? type-segment-bases inner)
-        0
-        6)]
-    [_ 0]))
-
-;; A static type that stands for an alias class, for a caller that knows the
-;; class but has no instruction to read a type off (a summarized callee's
-;; element writes, MF-4 ii). Only the CLASS of the returned type is ever
-;; consulted -- opt-load-entry-survives-store-location-with-headers? compares element stores
-;; against entry types through opt-load-alias-classes-distinct? alone -- so any
-;; representative of the class serves, and class 0 maps to the byte type that
-;; proves nothing. Class 6 is the one class whose members that predicate does
-;; not treat alike: a raw pointer can share an i64 register word, a handle
-;; cannot (opt-load-register-word-covers?). The callee may have stored either,
-;; so the witness is the raw pointer; its pointee id is never read.
-(define (opt-load-alias-class-witness-type [class : i64]) : ast.AstType
-  (cond
-    [(= class 1) (I64)]
-    [(= class 2) (I32)]
-    [(= class 3) (I16)]
-    [(= class 4) (F64)]
-    [(= class 5) (F32)]
-    [(= class 6) (MutPtr 0)]
-    [else (U8)]))
-
-;; REGISTER-WORD OVERLAY: the one place lowering itself crosses a word's static
-;; type. A register-resident aggregate (tc-inline-aggregate-layout-register-
-;; resident?) moves between registers and its storage as whole eightbytes --
-;; an INTEGER eightbyte as an i64 load/store, an SSE eightbyte as an f64 one
-;; (lower-register-word-type) -- while its fields are read and written at their
-;; own types. So the i64 word at a `Small (a i32) (b i32)` slot and the i32 at
-;; slot+4 are two typed views of one storage: `(f (&mut x))` stores x's packed
-;; word, f writes `.b` as an i32, and the write-back reloads the word. Integer
-;; eightbytes hold only word-class fields (integers, bool/char, raw pointers),
-;; SSE eightbytes only f64/f32, so the overlay pairs are exactly i64 against a
-;; narrower integer or a raw pointer, and f64 against f32. The other class-6
-;; members (owning handles, references, closures) are never word-class fields,
-;; so an i64 still cannot name a handle word.
-(define (opt-load-register-word-covers?
-  [word : (& ast.AstType)]
-  [field : (& ast.AstType)]) : bool
-  (match word
-    [(or (I64) (U64) (ElemPtr _))
-      (match field
-        [(or (I32) (U32) (I16) (U16) (Ptr _) (MutPtr _)) true]
-        [_ false])]
-    [(F64)
-      (match field
-        [(F32) true]
-        [_ false])]
-    [_ false]))
-
-;; Two static types that can never name one word: both classes known (non-zero),
-;; different, and not a register-word overlay pair. Symmetric, and false
-;; whenever either side is the byte/unknown class, so a u8 store or an
-;; unmodelled store still kills everything it did before.
-(define (opt-load-alias-classes-distinct?
-  [type-segment-bases : i64]
-  [a : (& ast.AstType)]
-  [b : (& ast.AstType)]) : bool
-  (let
-    [ca : i64 (opt-load-type-alias-class type-segment-bases a)]
-    [cb : i64 (opt-load-type-alias-class type-segment-bases b)]
-    (and
-      (> ca 0)
-      (> cb 0)
-      (not (= ca cb))
-      (not (opt-load-register-word-covers? a b))
-      (not (opt-load-register-word-covers? b a)))))
-
 ;; What memory a pointer-valued var addresses:
 ;;   Element          -- points at/into some array/string DATA BUFFER (the
 ;;                       loaded data pointer, or any gep derived from one).
@@ -129734,10 +129087,7 @@
   (OptLoadLocUnknown)
   ;; `header-free?` is true only when the element buffer provably cannot hold
   ;; inline 16B DynArray descriptors (so element stores cannot alias header loads).
-  ;; `scalar-subword?` is true only when the buffer's declared element type is a
-  ;; primitive non-byte sub-word integer (i32/u32/i16/u16), so it cannot hold a
-  ;; register-resident aggregate overlaid by a wider scalar field load.
-  (OptLoadLocElement bool bool)
+  (OptLoadLocElement bool)
   (OptLoadLocField i64 i64 i64 bool)
   ;; A variable-index element pointer: base var, index var, element width,
   ;; header-typed base. Lets identical index geps of the same array share one
@@ -129769,15 +129119,16 @@
   4611686018427387904)
 
 ;; Encoding: 0 unknown, 1 element (may contain headers), 5 element (header-free),
-;; 9 element (header-free primitive i32/u32/i16/u16 scalar buffer),
 ;; field = 2 + h*4 + w*8 + off*4096 + B*2^32 (always even, >= 10),
 ;; scaled-field = 3 + h*4 + w*8 + idx*4096 + B*2^32 (always odd, >= 11),
 ;; element-field = 2^62 + the field encoding of (P, off, w, f).
 (define (opt-load-loc-kind-encode [kind : OptLoadLocKind]) : i64
   (match kind
     [(OptLoadLocUnknown) 0]
-    [(OptLoadLocElement header-free? scalar-subword?)
-      (cond [scalar-subword? 9] [header-free? 5] [else 1])]
+    [(OptLoadLocElement header-free?)
+      (if header-free?
+        5
+        1)]
     [(OptLoadLocField base off width header?)
       (+
         2
@@ -129810,9 +129161,8 @@
 (define (opt-load-loc-kind-decode [value : i64]) : OptLoadLocKind
   (cond
     [(= value 0) (OptLoadLocUnknown)]
-    [(= value 1) (OptLoadLocElement false false)]
-    [(= value 5) (OptLoadLocElement true false)]
-    [(= value 9) (OptLoadLocElement true true)]
+    [(= value 1) (OptLoadLocElement false)]
+    [(= value 5) (OptLoadLocElement true)]
     [(>= value opt-load-loc-kind-element-field-flag)
       (match (opt-load-loc-kind-decode
         (- value opt-load-loc-kind-element-field-flag))
@@ -130403,17 +129753,6 @@
             (opt-load-canon-bind! canon dst rep)]
           [else unit])))))
 
-(define (opt-load-kinds-lookup-with-hs
-  [work : (& OptLoadKindsDenseWork)]
-  [kinds : (& OptLoadPtrKinds)]
-  [hs : (& OptLoadHeaderSet)]
-  [var : i64]) : OptLoadLocKind
-  (let
-    [found : OptLoadLocKind (opt-load-kinds-lookup work kinds var)]
-    (match found
-      [(OptLoadLocUnknown) (opt-load-header-slice-data-kind hs var)]
-      [_ found])))
-
 ;; Kind transfer for one instruction: redefinitions first (own binding + the
 ;; base-reference sweep), then the deriving arms.
 (define (opt-load-kinds-step!
@@ -130431,12 +129770,8 @@
     [(Gep dst base offset ty)
       (match base
         [(Var bvar)
-          (match (opt-load-kinds-lookup-with-hs
-            (& run.work)
-            (& (deref kinds))
-            hs
-            bvar)
-            [(OptLoadLocElement header-free? scalar-subword?)
+          (match (opt-load-kinds-lookup (& run.work) (& (deref kinds)) bvar)
+            [(OptLoadLocElement header-free?)
               (match offset
                 ;; A variable index into an element base yields a scaled
                 ;; element pointer, so identical index geps of the same
@@ -130456,7 +129791,7 @@
                     run
                     kinds
                     dst
-                    (OptLoadLocElement header-free? scalar-subword?))])]
+                    (OptLoadLocElement header-free?))])]
             [(OptLoadLocField b0 o0 _ h0)
               (match offset
                 [(I64 k)
@@ -130523,12 +129858,11 @@
             ;; ScaledField, any other an ElementField of it. A variable
             ;; offset leaves the element and only the buffer is known.
             [(OptLoadLocScaledField sbase sindex swidth sheader?)
-              (match (opt-load-kinds-lookup-with-hs
+              (match (opt-load-kinds-lookup
                 (& run.work)
                 (& (deref kinds))
-                hs
                 sbase)
-                [(OptLoadLocElement header-free? scalar-subword?)
+                [(OptLoadLocElement header-free?)
                   (let
                     [kind : OptLoadLocKind
                       (match offset
@@ -130551,9 +129885,8 @@
                                   off
                                   sz
                                   header-free?)]
-                              [else
-                                (OptLoadLocElement header-free? scalar-subword?)]))]
-                        [_ (OptLoadLocElement header-free? scalar-subword?)])]
+                              [else (OptLoadLocElement header-free?)]))]
+                        [_ (OptLoadLocElement header-free?)])]
                     (opt-load-kinds-bind! run kinds dst kind))]
                 [_
                   (match offset
@@ -130581,8 +129914,8 @@
                             (+ o0 (* k sz))
                             sz
                             header-free?)
-                          (OptLoadLocElement header-free? false)))]
-                    [_ (OptLoadLocElement header-free? false)])]
+                          (OptLoadLocElement header-free?)))]
+                    [_ (OptLoadLocElement header-free?)])]
                 (opt-load-kinds-bind! run kinds dst kind))])]
         [_ unit])]
     [(Load dst src ty)
@@ -130590,29 +129923,25 @@
         [(Var p)
           (let
             ;; 0 = not header word 0, 1 = header word 0 (may hold headers),
-            ;; 2 = header word 0 (provably header-free buffer),
-            ;; 3 = header word 0 (primitive i32/u32/i16/u16 scalar buffer).
+            ;; 2 = header word 0 (provably header-free buffer).
             [header-word0-code : i64
               (match (opt-load-kinds-lookup (& run.work) (& (deref kinds)) p)
                 [(OptLoadLocField b0 off _ header?)
                   (cond
                     [(and header? (= off 0))
-                      (cond
-                        [(opt-load-header-scalar-subword-var? hs b0) 3]
-                        [(opt-load-header-free-var? hs b0) 2]
-                        [else 1])]
+                      (if (opt-load-header-free-var? hs b0)
+                        2
+                        1)]
                     [(opt-load-header-var? hs p)
-                      (cond
-                        [(opt-load-header-scalar-subword-var? hs p) 3]
-                        [(opt-load-header-free-var? hs p) 2]
-                        [else 1])]
+                      (if (opt-load-header-free-var? hs p)
+                        2
+                        1)]
                     [else 0])]
                 [_
                   (if (opt-load-header-var? hs p)
-                    (cond
-                      [(opt-load-header-scalar-subword-var? hs p) 3]
-                      [(opt-load-header-free-var? hs p) 2]
-                      [else 1])
+                    (if (opt-load-header-free-var? hs p)
+                      2
+                      1)
                     0)])]
             (when
               (and
@@ -130622,9 +129951,7 @@
                 run
                 kinds
                 dst
-                (OptLoadLocElement
-                  (>= header-word0-code 2)
-                  (= header-word0-code 3)))))]
+                (OptLoadLocElement (= header-word0-code 2)))))]
         [_ unit])]
     [(Word dst src index ty)
       (match src
@@ -130637,8 +129964,7 @@
             (let
               [kind : OptLoadLocKind
                 (OptLoadLocElement
-                  (opt-load-slice-header-free-var? hs source-var)
-                  (opt-load-slice-scalar-subword-var? hs source-var))]
+                  (opt-load-slice-header-free-var? hs source-var))]
               (opt-load-canon-note-slice-word!
                 canon
                 sources
@@ -130655,11 +129981,7 @@
         [(Var s)
           (let
             [found : OptLoadLocKind
-              (opt-load-kinds-lookup-with-hs
-                (& run.work)
-                (& (deref kinds))
-                hs
-                s)]
+              (opt-load-kinds-lookup (& run.work) (& (deref kinds)) s)]
             (match found
               [(OptLoadLocUnknown) unit]
               [_ (opt-load-kinds-bind! run kinds dst found)]))]
@@ -130973,9 +130295,9 @@
           [(None) unit]))]))
 
 ;; How a classified store writes memory (Unknown clears the whole table).
-;; `OptLoadStoreElement ty header-free?`: `header-free?` is true only when the
+;; `OptLoadStoreElement header-free?`: `header-free?` is true only when the
 ;; destination element buffer provably cannot hold inline 16B DynArray headers.
-;; `OptLoadStoreElementAt base index scale off width ty header-free?` is an
+;; `OptLoadStoreElementAt base index scale off width header-free?` is an
 ;; Element store whose exact location is known: `width` bytes at
 ;; base + index * scale + off, the address a ScaledField key names. It aliases
 ;; everything an Element store does except the disjoint bytes of that same
@@ -130983,12 +130305,11 @@
 ;; keep each earlier word available.
 (defenum OptLoadStoreClass
   (OptLoadStoreUnknown)
-  (OptLoadStoreElement ast.AstType bool)
-  (OptLoadStoreElementAt i64 i64 i64 i64 i64 ast.AstType bool)
-  (OptLoadStoreSubwordElement ast.AstType)
-  (OptLoadStoreSubwordElementAt i64 i64 i64 i64 i64 ast.AstType)
-  (OptLoadStoreField i64 i64 i64 bool ast.AstType)
-  (OptLoadStoreObject i64 ast.AstType))
+  (OptLoadStoreElement bool)
+  (OptLoadStoreElementAt i64 i64 i64 i64 i64 bool)
+  (OptLoadStoreField i64 i64 i64 bool)
+  ;; Somewhere in an object that is no element buffer, at an offset nothing bounds.
+  (OptLoadStoreObject))
 
 (define (opt-load-key-eq
   [type-segment-bases : i64]
@@ -131099,7 +130420,7 @@
                 ty
                 header?)]
             [_ (Raw (deref addr) ty header-free?)])]
-        [(OptLoadLocElement header-free? _) (Raw (deref addr) ty header-free?)]
+        [(OptLoadLocElement header-free?) (Raw (deref addr) ty header-free?)]
         [(OptLoadLocUnknown)
           (match (opt-load-global-bases-lookup bases p)
             [(Some global off) (GlobalField global off ty)]
@@ -131588,32 +130909,6 @@
       (opt-alias-root-of-var facts base)]
     [(GlobalField _ _ _) (NoRoot)]))
 
-;; A primitive non-byte sub-word element store (`i32/u32/i16/u16` into a
-;; declared `Slice`/`DynArray` of that scalar type) cannot overlay an 8-byte
-;; scalar field (`i64/u64/f64/Ptr`) at a type-stable 8-byte-aligned slot of a
-;; verified nominal `Struct` reference or local `Struct` allocation. Never
-;; applies to `u8`, raw pointers, enums, unknown bases, or aggregate-element
-;; buffers (e.g. `Slice Small` packed-word overlays).
-(define (opt-load-field-non-overlay-distinct?
-  [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
-  [ebase : i64]
-  [eoff : i64]
-  [sty : (& ast.AstType)]
-  [ety : (& ast.AstType)]) : bool
-  (and
-    (opt-load-scalar-subword-elem-type? type-segment-bases sty)
-    (or
-      (ir.ir-type-ref-int64? ety)
-      (match ety
-        [(or (F64) (Ptr _) (MutPtr _)) true]
-        [_ false]))
-    (>= eoff 0)
-    (= (% eoff 8) 0)
-    (let
-      [mask : i64 (opt-load-header-set-struct-mask hs ebase)]
-      (and (!= mask 0) (opt-licm-deref-stable-mask-read? mask eoff 8)))))
-
 ;; Is a `GlobalField` word outside every element buffer that holds no array
 ;; headers? The header words of an array or string global and of an array inside
 ;; a struct global are, and so is the cell of a one-word global. Any other word
@@ -131631,144 +130926,51 @@
           (opt-licm-mask-has-byte-offset? mask offset)
           (opt-licm-mask-has-byte-offset? mask (- offset 8))))]))
 
-(define (opt-load-entry-survives-store-location-with-headers?
+;; Can `entry` still be read after a store of `class`? Only what the two addresses
+;; say decides it. The types of the accesses never do.
+(define (opt-load-entry-survives-store-location?
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [class : (& OptLoadStoreClass)]
   [entry : (& OptLoadEntry)]) : bool
   (match class
-    [(OptLoadStoreElement sty header-free?)
-      (match (& entry.key)
-        [(Field _ _ ety header?)
-          (or
-            (and header? header-free?)
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
-        [(GlobalField global offset ety)
-          (or
-            (and
-              header-free?
-              (opt-load-global-field-outside-elements? global offset))
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
-        [(or (Raw _ ety _) (ScaledField _ _ _ _ ety _))
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
-    [(OptLoadStoreSubwordElement sty)
-      (match (& entry.key)
-        [(Field ebase eoff ety header?)
-          (or
-            header?
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety))
-            (opt-load-field-non-overlay-distinct?
-              type-segment-bases
-              hs
-              ebase
-              eoff
-              (& sty)
-              (& ety)))]
-        [(GlobalField global offset ety)
-          (or
-            (opt-load-global-field-outside-elements? global offset)
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
-        [(Raw addr ety _)
-          (or
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety))
-            (match (& addr)
-              [(Var ebase)
-                (opt-load-field-non-overlay-distinct?
-                  type-segment-bases
-                  hs
-                  ebase
-                  0
-                  (& sty)
-                  (& ety))]
-              [_ false]))]
-        [(ScaledField _ _ _ _ ety _)
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
-    [(or (OptLoadStoreElementAt sbase sindex sscale soff swidth sty _)
-         (OptLoadStoreSubwordElementAt sbase sindex sscale soff swidth sty))
+    [(OptLoadStoreElement header-free?)
+      (and
+        header-free?
+        (match (& entry.key)
+          [(Field _ _ _ header?) header?]
+          [(GlobalField global offset _)
+            (opt-load-global-field-outside-elements? global offset)]
+          [(or (Raw _ _ _) (ScaledField _ _ _ _ _ _)) false]))]
+    [(OptLoadStoreElementAt sbase sindex sscale soff swidth header-free?)
       (match (& entry.key)
         [(ScaledField ebase eindex escale eoff ety _)
-          (if (and (= ebase sbase) (= eindex sindex) (= escale sscale))
+          (and
+            (= ebase sbase)
+            (= eindex sindex)
+            (= escale sscale)
             (opt-load-ranges-disjoint?
               soff
               swidth
               eoff
-              (opt-load-loc-type-size type-segment-bases (& ety)))
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
+              (opt-load-loc-type-size type-segment-bases (& ety))))]
         [_
-          (match class
-            [(OptLoadStoreElementAt _ _ _ _ _ _ header-free?)
-              (opt-load-entry-survives-store-location-with-headers?
-                type-segment-bases
-                hs
-                (& (OptLoadStoreElement (deref (& sty)) header-free?))
-                entry)]
-            [_
-              (opt-load-entry-survives-store-location-with-headers?
-                type-segment-bases
-                hs
-                (& (OptLoadStoreSubwordElement (deref (& sty))))
-                entry)])])]
-    [(OptLoadStoreField sbase slo swidth sheader? sty)
+          (opt-load-entry-survives-store-location?
+            type-segment-bases
+            (& (OptLoadStoreElement header-free?))
+            entry)])]
+    [(OptLoadStoreField sbase slo swidth sheader?)
       (match (& entry.key)
-        [(Raw _ ety element?)
-          (or
-            (and element? sheader?)
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
+        [(Raw _ _ element?) (and element? sheader?)]
         [(Field ebase eoff ety _)
-          (if (= ebase sbase)
+          (and
+            (= ebase sbase)
             (opt-load-ranges-disjoint?
               slo
               swidth
               eoff
-              (opt-load-loc-type-size type-segment-bases (& ety)))
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
-        [(ScaledField ebase _ _ _ ety _)
-          (and
-            (not (= ebase sbase))
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
-        [(GlobalField _ _ ety)
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
-    [(OptLoadStoreObject sbase sty)
-      (match (& entry.key)
-        [(or (Field ebase _ ety _) (ScaledField ebase _ _ _ ety _))
-          (and
-            (not (= ebase sbase))
-            (opt-load-alias-classes-distinct?
-              type-segment-bases
-              (& sty)
-              (& ety)))]
-        [(GlobalField _ _ ety)
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))]
-        [(Raw _ ety _)
-          (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
-    [(OptLoadStoreUnknown) false]))
+              (opt-load-loc-type-size type-segment-bases (& ety))))]
+        [(or (ScaledField _ _ _ _ _ _) (GlobalField _ _ _)) false])]
+    [(or (OptLoadStoreObject) (OptLoadStoreUnknown)) false]))
 
 (define (opt-load-entry-precedes-fresh-alloc?
   [store-root : OptAliasRoot]
@@ -131851,7 +131053,6 @@
 
 (define (opt-load-table-filter-store-row!
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [table : (&mut OptLoadTable)]
   [facts : (& OptAliasFacts)]
   [store-root : OptAliasRoot]
@@ -131865,18 +131066,13 @@
           store-root
           (opt-load-key-alias-root facts (& entry.key)))
         (opt-load-entry-precedes-fresh-alloc? store-root entry)
-        (opt-load-entry-survives-store-location-with-headers?
-          type-segment-bases
-          hs
-          class
-          entry))
+        (opt-load-entry-survives-store-location? type-segment-bases class entry))
       (opt-load-table-remove! table row))))
 
 ;; The location index holds fields of at most 16 bytes. A narrow store need
 ;; only visit offsets that can overlap, plus the base's unindexed rows.
 (define (opt-load-table-filter-narrow-store!
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [table : (&mut OptLoadTable)]
   [facts : (& OptAliasFacts)]
   [store-root : OptAliasRoot]
@@ -131900,7 +131096,6 @@
                 (and (= found base) (= at offset))
                 (opt-load-table-filter-store-row!
                   type-segment-bases
-                  hs
                   table
                   facts
                   store-root
@@ -131915,7 +131110,6 @@
         [next : i64 (opt-load-index-next (& table) (Slow) row)]
         (opt-load-table-filter-store-row!
           type-segment-bases
-          hs
           table
           facts
           store-root
@@ -131925,7 +131119,6 @@
 
 (define (opt-load-table-filter-store-base!
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [table : (&mut OptLoadTable)]
   [facts : (& OptAliasFacts)]
   [store-root : OptAliasRoot]
@@ -131940,7 +131133,7 @@
         (opt-alias-root-of-var facts base)))
     (return unit))
   (match class
-    [(OptLoadStoreField target off width _ _)
+    [(OptLoadStoreField target off width _)
       (when
         (and
           (= base target)
@@ -131949,7 +131142,6 @@
           (>= off -9223372036854775793))
         (opt-load-table-filter-narrow-store!
           type-segment-bases
-          hs
           table
           facts
           store-root
@@ -131966,7 +131158,6 @@
         [next : i64 (opt-load-index-next (& table) (Bases) row)]
         (opt-load-table-filter-store-row!
           type-segment-bases
-          hs
           table
           facts
           store-root
@@ -131984,7 +131175,6 @@
 
 (define (opt-load-table-filter-store!
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [table : (&mut OptLoadTable)]
   [facts : (& OptAliasFacts)]
   [store-root : OptAliasRoot]
@@ -132004,7 +131194,6 @@
             (>= head 0)
             (opt-load-table-filter-store-base!
               type-segment-bases
-              hs
               table
               facts
               store-root
@@ -132019,7 +131208,6 @@
           [older : i64 (opt-load-table-older (& (deref table)) row)]
           (opt-load-table-filter-store-row!
             type-segment-bases
-            hs
             table
             facts
             store-root
@@ -132028,62 +131216,38 @@
           (set! row older))))))
 
 ;; Classify a store's target from the pointer kinds; `width` is the byte size
-;; actually written (StorePtr type width / CopyBytes size) and `ty` is the
-;; STORED TYPE, which the typed-word rule compares against entry types. A
-;; caller with no single static type for the write (CopyBytes, a summarized
-;; callee) passes a byte type, whose class proves nothing.
+;; actually written (StorePtr type width / CopyBytes size).
 (define (opt-load-classify-store
   [work : (& OptLoadKindsDenseWork)]
   [kinds : (& kinds OptLoadPtrKinds)]
-  [hs : (& hs OptLoadHeaderSet)]
   [ptr : (& ptr ir.CompilerIrValue)]
-  [width : i64]
-  [ty : ast.AstType]) : OptLoadStoreClass
+  [width : i64]) : OptLoadStoreClass
   (if (<= width 0)
     (OptLoadStoreUnknown)
     (match ptr
       [(Var p)
-        (match (opt-load-kinds-lookup-with-hs work kinds hs p)
-          [(OptLoadLocElement header-free? scalar-subword?)
-            (if scalar-subword?
-              (OptLoadStoreSubwordElement ty)
-              (OptLoadStoreElement ty header-free?))]
+        (match (opt-load-kinds-lookup work kinds p)
+          [(OptLoadLocElement header-free?) (OptLoadStoreElement header-free?)]
           ;; A scaled element store writes data-buffer memory (base is the
           ;; loaded data pointer), exactly like an Element store: descriptor
           ;; fields are provably outside it only when the buffer is header-free.
           ;; A scaled store off an ordinary object base writes that object at
           ;; an offset nothing bounds.
           [(OptLoadLocScaledField base index scale _)
-            (match (opt-load-kinds-lookup-with-hs work kinds hs base)
-              [(OptLoadLocElement header-free? scalar-subword?)
-                (if scalar-subword?
-                  (OptLoadStoreSubwordElementAt base index scale 0 width ty)
-                  (OptLoadStoreElementAt
-                    base
-                    index
-                    scale
-                    0
-                    width
-                    ty
-                    header-free?))]
-              [_ (OptLoadStoreObject base ty)])]
+            (match (opt-load-kinds-lookup work kinds base)
+              [(OptLoadLocElement header-free?)
+                (OptLoadStoreElementAt base index scale 0 width header-free?)]
+              [_ (OptLoadStoreObject)])]
           ;; A field of an indexed element: its exact location when the
           ;; element pointer still carries its ScaledField kind, otherwise
           ;; just the buffer.
           [(OptLoadLocElementField pointer off _ header-free?)
             (match (opt-load-kinds-lookup work kinds pointer)
               [(OptLoadLocScaledField base index scale _)
-                (OptLoadStoreElementAt
-                  base
-                  index
-                  scale
-                  off
-                  width
-                  ty
-                  header-free?)]
-              [_ (OptLoadStoreElement ty header-free?)])]
+                (OptLoadStoreElementAt base index scale off width header-free?)]
+              [_ (OptLoadStoreElement header-free?)])]
           [(OptLoadLocField base off _ header?)
-            (OptLoadStoreField base off width header? ty)]
+            (OptLoadStoreField base off width header?)]
           [(OptLoadLocUnknown) (OptLoadStoreUnknown)])]
       [_ (OptLoadStoreUnknown)])))
 
@@ -132125,7 +131289,7 @@
                     [(Store _) true]
                     [_ false])]
                 (match class
-                  [(OptLoadStoreField base off width hdr? _)
+                  [(OptLoadStoreField base off width hdr?)
                     (if (and
                       st?
                       (= base old.base)
@@ -132142,12 +131306,9 @@
                           width
                           old.offset
                           old.width)))]
-                  [(or (OptLoadStoreElement _ hf?)
-                       (OptLoadStoreElementAt _ _ _ _ _ _ hf?))
+                  [(or (OptLoadStoreElement hf?)
+                       (OptLoadStoreElementAt _ _ _ _ _ hf?))
                     (and old.header? hf?)]
-                  [(or (OptLoadStoreSubwordElement _)
-                       (OptLoadStoreSubwordElementAt _ _ _ _ _ _))
-                    old.header?]
                   [_ false]))])]
         (when
           keep?
@@ -132183,16 +131344,14 @@
               (opt-load-classify-store
                 work
                 kinds
-                hs
                 ptr
-                (opt-load-loc-type-size tsb ty)
-                (U8))]
+                (opt-load-loc-type-size tsb ty))]
             [p : OptDeadStoreSet
               (if (= pending.len 0)
                 pending
                 (opt-dead-store-filter pending dead (Store (& cls))))]
             (match (& cls)
-              [(OptLoadStoreField base off width hdr? _)
+              [(OptLoadStoreField base off width hdr?)
                 (when
                   (< p.len (array-length p.slots))
                   (set!
@@ -132207,10 +131366,8 @@
               (opt-load-classify-store
                 work
                 kinds
-                hs
                 src
-                (opt-load-loc-type-size tsb ty)
-                (U8))]
+                (opt-load-loc-type-size tsb ty))]
             (opt-dead-store-filter pending dead (Access (& cls))))]
         [(Alloc _ _) pending]
         [_
@@ -132296,7 +131453,7 @@
     ;; only while the base map holds that var, and every write that can change
     ;; the global drops it there: a store empties the map, a known call filters
     ;; it. What a store may do to the word behind the key is decided per entry
-    ;; (opt-load-entry-survives-store-location-with-headers?).
+    ;; (opt-load-entry-survives-store-location?).
     [(GlobalField _ _ _) true]))
 
 (define (opt-load-value-gvn-stable?
@@ -132502,7 +131659,6 @@
 
 (define (opt-load-table-filter-call-writes!
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [table : (&mut OptLoadTable)]
   [facts : (& facts OptAliasFacts)]
   [args : (& ir.CompilerIrCallArgs)]
@@ -132520,7 +131676,6 @@
         [(Some value)
           (opt-load-table-filter-store!
             type-segment-bases
-            hs
             table
             facts
             (opt-alias-root-of-value facts value)
@@ -132528,7 +131683,6 @@
 
 (define (opt-load-table-filter-call-rows!
   [type-segment-bases : i64]
-  [hs : (& OptLoadHeaderSet)]
   [table : (&mut OptLoadTable)]
   [facts : (& OptAliasFacts)]
   [cell-writes : (OptLoadCellWrites cells)]
@@ -132539,15 +131693,10 @@
     (opt-call-memory-summary-element? summary)
     (opt-load-table-filter-store!
       type-segment-bases
-      hs
       table
       facts
       (NoRoot)
-      (&
-        (OptLoadStoreElement
-          (opt-load-alias-class-witness-type
-            (opt-call-memory-summary-element-class summary))
-          true))))
+      (& (OptLoadStoreElement true))))
   (cond
     [global-args?
       (opt-load-table-compact-cell-writes! table cell-writes)
@@ -132608,7 +131757,6 @@
           (begin
             (opt-load-table-filter-call-rows!
               load.type-segment-bases
-              load.headers
               (&mut state.table)
               (& state.facts)
               (Row (& mod-ref.index) row)
@@ -132617,7 +131765,6 @@
               global-args?)
             (opt-load-table-filter-call-writes!
               load.type-segment-bases
-              load.headers
               (&mut state.table)
               (& state.facts)
               args
@@ -132645,13 +131792,7 @@
   (let
     [width : i64 (opt-load-loc-type-size load.type-segment-bases ty)]
     [class : OptLoadStoreClass
-      (opt-load-classify-store
-        (& run.work)
-        (& state.kinds)
-        load.headers
-        ptr
-        width
-        (deref ty))]
+      (opt-load-classify-store (& run.work) (& state.kinds) ptr width)]
     [store-root : OptAliasRoot (opt-alias-root-of-value (& state.facts) ptr)]
     [next-epoch : i64 (opt-load-cse-epoch-step state.epoch instr)]
     (set! state.epoch next-epoch)
@@ -132659,7 +131800,6 @@
       [(OptLoadStoreUnknown)
         (opt-load-table-filter-store!
           load.type-segment-bases
-          load.headers
           (&mut state.table)
           (& state.facts)
           store-root
@@ -132685,7 +131825,6 @@
               (No))]
           (opt-load-table-filter-store!
             load.type-segment-bases
-            load.headers
             (&mut state.table)
             (& state.facts)
             store-root
@@ -132714,21 +131853,9 @@
   [instr : (& ir.CompilerIrInstr)]) : unit
   (let
     [class : OptLoadStoreClass
-      (opt-load-classify-store
-        (& run.work)
-        (& state.kinds)
-        load.headers
-        dst
-        size
-        (U8))]
+      (opt-load-classify-store (& run.work) (& state.kinds) dst size)]
     [src-class : OptLoadStoreClass
-      (opt-load-classify-store
-        (& run.work)
-        (& state.kinds)
-        load.headers
-        src
-        size
-        (U8))]
+      (opt-load-classify-store (& run.work) (& state.kinds) src size)]
     [store-root : OptAliasRoot (opt-alias-root-of-value (& state.facts) dst)]
     [next-epoch : i64 (opt-load-cse-epoch-step state.epoch instr)]
     [filter-class
@@ -132738,30 +131865,20 @@
       ;; scalar element-store exemption keep `header?` or `GlobalField`
       ;; loads alive across it.
       (match (& class)
-        [(or (OptLoadStoreElement _ _) (OptLoadStoreElementAt _ _ _ _ _ _ _)
-             (OptLoadStoreSubwordElement _)
-             (OptLoadStoreSubwordElementAt _ _ _ _ _ _))
+        [(or (OptLoadStoreElement _) (OptLoadStoreElementAt _ _ _ _ _ _))
           (OptLoadStoreUnknown)]
-        [_
-          (opt-load-classify-store
-            (& run.work)
-            (& state.kinds)
-            load.headers
-            dst
-            size
-            (U8))])]
+        [_ (opt-load-classify-store (& run.work) (& state.kinds) dst size)])]
     (set! state.epoch next-epoch)
     (opt-load-table-filter-store!
       load.type-segment-bases
-      load.headers
       (&mut state.table)
       (& state.facts)
       store-root
       (& filter-class))
     (match class
-      [(OptLoadStoreField dst-base dst-off _ dst-header? _)
+      [(OptLoadStoreField dst-base dst-off _ dst-header?)
         (match src-class
-          [(OptLoadStoreField src-base src-off _ src-header? _)
+          [(OptLoadStoreField src-base src-off _ src-header?)
             (when
               (and
                 forward?
