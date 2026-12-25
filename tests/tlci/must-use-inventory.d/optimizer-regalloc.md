@@ -13,9 +13,9 @@ invalid `--opt-level` diagnostic is preserved by the test case below.
 
 The issue baseline (`1254fef7` / `198bd546`) named 46 optimizer Result-named
 enums, 3 regalloc Result-named enums and edge-copy refusal classifiers. Current
-main has evolved: after deleting the dead declaration, 52 Result-named
-declarations remain = 43 optimizer (36 enums + 7 structs), 4 regalloc structs
-(0 enums), 4 IR declarations and 1 float declaration; all 51 non-verifier
+main has evolved: after deleting the dead declaration, 51 Result-named
+declarations remain = 42 optimizer (35 enums + 7 structs), 4 regalloc structs
+(0 enums), 4 IR declarations and 1 float declaration; all 50 non-verifier
 declarations stay unmarked. The retired edge-copy classifiers
 (`CompilerRegEdgeCopyPlacementResult`, `CompilerRegEdgeCopyPlan`,
 `CompilerRegEdgeCopyRewrite`) no longer exist. `CompilerIrSpmdPrivateResult` is
@@ -24,7 +24,7 @@ present on main and excluded like `CompilerIrSpmdCallResult`.
 | Role | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
 | Marked verifier | 1 | `ResultCompilerOptimizeVerify` | Preserve the verifier's `Err String`; pass fallbacks match `Ok`/`Err` and retain fail-closed rejection. |
-| Optimizer one-variant `Result` product wrappers | 25 | `OptInstrResult`, `OptCseResult`, `OptFunctionCtxResult`, `OptBlockCtxResult`, `OptFunctionPassResult`, `OptBlockListPassResult`, `OptBlockPassResult`, `OptBlockRewriteResult`, `OptFunctionRewriteResult`, `OptSsaConstructResult`, `OptLoopPreheadersSynthResult`, `OptInductionApplyResult`, `OptFlagExitPassResult`, `OptLftrApplyResult`, `OptSwitchRewriteResult`, `OptLateRewriteResult`, `OptDomLoadCseResult`, `OptBoundsDomResult`, `OptUnrollResult`, `OptGepOffsetPreheaderResult`, `OptGepOffsetPlanResult`, `OptBgBlocksResult`, `OptBgPreheaderResult`, `OptLevel1PreDceResult`, `OptPureCallFunctionResult` | Single-variant `(Result ...)` state/IR/changed product wrappers with no failure variant. |
+| Optimizer one-variant `Result` product wrappers | 24 | `OptInstrResult`, `OptCseResult`, `OptFunctionCtxResult`, `OptBlockCtxResult`, `OptFunctionPassResult`, `OptBlockListPassResult`, `OptBlockPassResult`, `OptBlockRewriteResult`, `OptFunctionRewriteResult`, `OptSsaConstructResult`, `OptLoopPreheadersSynthResult`, `OptInductionApplyResult`, `OptFlagExitPassResult`, `OptLftrApplyResult`, `OptLateRewriteResult`, `OptDomLoadCseResult`, `OptBoundsDomResult`, `OptUnrollResult`, `OptGepOffsetPreheaderResult`, `OptGepOffsetPlanResult`, `OptBgBlocksResult`, `OptBgPreheaderResult`, `OptLevel1PreDceResult`, `OptPureCallFunctionResult` | Single-variant `(Result ...)` state/IR/changed product wrappers with no failure variant. |
 | Optimizer product structs | 7 | `OptGlobalCopyPassResult`, `OptLoopPreheadersApplyResult`, `OptLicmGlobalHeaderResult`, `OptPhiPreMatResult`, `OptSccResult`, `OptCallGraphBuildResult`, `OptBgHoistedResult` | Infallible rewritten blocks, scan maps, instruction/var products or SCC/call-graph products; `OptSccResult` is explicitly infallible. |
 | Optimizer optional/refusal sums | 5 | `OptMaybeLicmUnswitchResult`, `OptGvnBlockResult`, `OptMaybeBoundsDomResult`, `OptUnrollScanResult`, `OptBgPlanResult` | `No`/`Some` or `No`/`Same` pass probes and best-effort refusal decisions; no error payload. |
 | Optimizer no-change/rewrite outcomes | 2 | `OptInlinePassResult`, `OptInlinePreCleanupResult` | `Unchanged`/`Rewritten` or `Cleaned`/`Unchanged` deliberate pass decisions, not failures. |
