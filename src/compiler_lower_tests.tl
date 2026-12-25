@@ -533,8 +533,7 @@
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (optimize.opt-function-addr-taken-install! frame blocks)
+    [(Function _ _ _ _ blocks _ _)
       (match (optimize.opt-licm-function-with-context-result-and-direct-call-clean
         type-segment-bases
         (& (optimize.opt-cfg-context-build-borrowed blocks))

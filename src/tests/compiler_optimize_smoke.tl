@@ -3329,7 +3329,6 @@
   (let
     [func (irt.func text)]
     (smoke-assert-verified (& func))
-    (opt.opt-function-addr-taken-invalidate!)
     (match (opt.opt-join-select-final-pass
       (ast.ast-node-pool-reader-type-segment-bases)
       (&mut (opt.opt-use-cache-new))
@@ -3431,7 +3430,6 @@
            return %3
        }")]
     (smoke-assert-verified (& func))
-    (opt.opt-function-addr-taken-invalidate!)
     (let
       [out
         (ot.opt-join-select-function
