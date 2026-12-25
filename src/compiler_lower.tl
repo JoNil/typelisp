@@ -35976,6 +35976,7 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [src-ptr : ir.CompilerIrValue]
+  [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
   [len-ok-var : i64]
@@ -35990,15 +35991,26 @@
           state
           (Branch (Var len-ok-var) branches.copy-label branches.fail-label))
         branches.fail-label)]
-    [copy-start : LowerState
-      (lower-state-finish-block
-        (lower-oob-abort fail-start)
-        branches.copy-label)]
+    [s1
+      (lower-state-record-latest-bounds-check-at-id
+        (& ctx)
+        (lower-emit-bounds-check fail-start start-value src-len)
+        origin)]
     [checked-start : LowerState
-      (lower-state-record-latest-bounds-check
-        copy-start
-        "slice_view_ok"
-        (& (lower-expression-id-location ctx copy-start origin)))]
+      (match (lower-emit-binop-borrowed
+        s1
+        Sub
+        src-len
+        (& start-value)
+        (& (I64)))
+        [(Expr s2 rem _)
+          (lower-state-finish-block
+            (lower-oob-abort
+              (lower-state-record-latest-bounds-check-at-id
+                (& ctx)
+                (lower-emit-bounds-check s2 len-value rem)
+                origin))
+            branches.copy-label)])]
     (if (= (lower-type-size ctx elem-ty) 0)
       (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
       (match (lower-emit-elem-addr-gep
@@ -36038,6 +36050,7 @@
                       len-ok-alloc
                       (ir.ir-binop len-ok-var Le len-u remaining-u (U64)))
                     src-ptr
+                    src-len
                     start-value
                     len-value
                     len-ok-var
@@ -81060,7 +81073,10 @@
                                         cell-ty
                                         (ir.compiler-ir-global-storage-clone
                                           storage)
-                                        false)]))
+                                        false)
+                                      (lower-decl-index-builder-push!
+                                        (&mut eager-decl-indices)
+                                        cursor.index)]))
                                 (lower-module-ownership-record-global-id!
                                   lower-state
                                   global-symbol
@@ -81344,7 +81360,10 @@
                                                     ret))))
                                             (ir.CompilerIrGlobalStorage.Word)
                                             (ast.ast-decl-meta-cold?
-                                              (& decl-meta))))
+                                              (& decl-meta)))
+                                          (lower-decl-index-builder-push!
+                                            (&mut eager-decl-indices)
+                                            cursor.index))
                                         (lower-module-ownership-record-functions!
                                           lower-state
                                           (& lowered-functions)

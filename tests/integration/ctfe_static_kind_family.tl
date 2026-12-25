@@ -215,14 +215,16 @@
     (check-pair
       "StructGet u32 direct"
       536870911
-      (comptime
-        (ann
-          (if true
-            (shr (bit-not 0) (ann 3 : u8))
-            (let
-              [s (U32Box 1)]
-              (__tl-project-field s val)))
-          : u32))
+      (cast
+        (comptime
+          (ann
+            (if true
+              (shr (bit-not 0) (ann 3 : u8))
+              (let
+                [s (U32Box 1)]
+                (__tl-project-field s val)))
+            : u32))
+        : i64)
       (cast
         (ann
           (if true
@@ -239,14 +241,16 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (let
-                    [s (U32Box 1)]
-                    (__tl-project-field s val)))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (let
+                      [s (U32Box 1)]
+                      (__tl-project-field s val)))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -266,14 +270,16 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (+ 127 1)
-                  (let
-                    [s (I8Box 1)]
-                    (__tl-project-field s val)))
-                : i8)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (+ 127 1)
+                    (let
+                      [s (I8Box 1)]
+                      (__tl-project-field s val)))
+                  : i8))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -321,14 +327,16 @@
     (check-pair
       "BoxGet u32 direct"
       536870911
-      (comptime
-        (ann
-          (if true
-            (shr (bit-not 0) (ann 3 : u8))
-            (let
-              [b : (Box u32) (box 1)]
-              (__tl-box-place b)))
-          : u32))
+      (cast
+        (comptime
+          (ann
+            (if true
+              (shr (bit-not 0) (ann 3 : u8))
+              (let
+                [b : (Box u32) (box 1)]
+                (__tl-box-place b)))
+            : u32))
+        : i64)
       (cast
         (ann
           (if true
@@ -345,14 +353,16 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (let
-                    [b : (Box u32) (box 1)]
-                    (__tl-box-place b)))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (let
+                      [b : (Box u32) (box 1)]
+                      (__tl-box-place b)))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -397,14 +407,16 @@
     (check-pair
       "BoxTake u32 direct"
       536870911
-      (comptime
-        (ann
-          (if true
-            (shr (bit-not 0) (ann 3 : u8))
-            (let
-              [b : (Box u32) (box 1)]
-              (deref b)))
-          : u32))
+      (cast
+        (comptime
+          (ann
+            (if true
+              (shr (bit-not 0) (ann 3 : u8))
+              (let
+                [b : (Box u32) (box 1)]
+                (deref b)))
+            : u32))
+        : i64)
       (cast
         (ann
           (if true
@@ -421,14 +433,16 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (let
-                    [b : (Box u32) (box 1)]
-                    (deref b)))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (let
+                      [b : (Box u32) (box 1)]
+                      (deref b)))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -447,12 +461,14 @@
     (check-pair
       "Call u32 narrow int"
       536870911
-      (comptime
-        (ann
-          (if true
-            (shr (bit-not 0) (ann 3 : u8))
-            (dummy-u32))
-          : u32))
+      (cast
+        (comptime
+          (ann
+            (if true
+              (shr (bit-not 0) (ann 3 : u8))
+              (dummy-u32))
+            : u32))
+        : i64)
       (cast
         (ann
           (if true
@@ -463,12 +479,14 @@
     (check-pair
       "Call i8 narrow int"
       -128
-      (comptime
-        (ann
-          (if true
-            (+ 127 1)
-            (dummy-i8))
-          : i8))
+      (cast
+        (comptime
+          (ann
+            (if true
+              (+ 127 1)
+              (dummy-i8))
+            : i8))
+        : i64)
       (cast
         (ann
           (if true
@@ -483,14 +501,16 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (let
-                    [a (make-array u32 1)]
-                    (array-ref a 0)))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (let
+                      [a (make-array u32 1)]
+                      (array-ref a 0)))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -524,15 +544,17 @@
     (check-pair
       "Match untaken BoxTake u32"
       536870911
-      (comptime
-        (ann
-          (match 1
-            [1 (shr (bit-not 0) (ann 3 : u8))]
-            [_
-              (let
-                [b : (Box u32) (box 1)]
-                (deref b))])
-          : u32))
+      (cast
+        (comptime
+          (ann
+            (match 1
+              [1 (shr (bit-not 0) (ann 3 : u8))]
+              [_
+                (let
+                  [b : (Box u32) (box 1)]
+                  (deref b))])
+            : u32))
+        : i64)
       (cast
         (ann
           (match 1
@@ -711,14 +733,16 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (let
-                    [x (+ (dummy-u32) 1)]
-                    x))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (let
+                      [x (+ (dummy-u32) 1)]
+                      x))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -738,17 +762,19 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (let
-                    [x
-                      (match 1
-                        [1 (dummy-u32)]
-                        [_ 1])]
-                    x))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (let
+                      [x
+                        (match 1
+                          [1 (dummy-u32)]
+                          [_ 1])]
+                      x))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -771,13 +797,15 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (match (+ (dummy-u32) 1)
-                    [x x]))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (match (+ (dummy-u32) 1)
+                      [x x]))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice
@@ -909,12 +937,14 @@
         (let
           [_unused 1]
           (twice
-            (comptime
-              (ann
-                (if true
-                  (shr (bit-not 0) (ann 3 : u8))
-                  (size-of 1))
-                : u32)))))
+            (cast
+              (comptime
+                (ann
+                  (if true
+                    (shr (bit-not 0) (ann 3 : u8))
+                    (size-of 1))
+                  : u32))
+              : i64))))
       (let
         [_unused 1]
         (twice

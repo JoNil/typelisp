@@ -16,5 +16,5 @@ narrow_index_store_i8_replace|all|0,1,2|tests/integration/narrow_index_store_bou
 narrow_index_store_i8_read|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|13|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:72:16: array index out of bounds: index=-56 length=40000\n
 narrow_index_store_i8_fixed|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|14|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:76:22: array index out of bounds: index=-56 length=300\n
 narrow_index_store_i8_slice|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|15|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:80:22: array index out of bounds: index=-56 length=300\n
-narrow_index_store_i8_view_start|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|16|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: array index out of bounds\n
-narrow_index_store_i8_view_length|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|17|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: array index out of bounds\n
+narrow_index_store_i8_view_start|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|16|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:84:11: array index out of bounds: index=-56 length=300\n
+narrow_index_store_i8_view_length|all|0,1,2|tests/integration/narrow_index_store_bounds.tl|134|-|17|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:88:11: array index out of bounds: index=-56 length=300\n

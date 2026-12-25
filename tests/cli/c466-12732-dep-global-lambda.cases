@@ -1,0 +1,79 @@
+# Regression (#12732): calling a dependency's global lambda must not abort in
+# lower-merge-extern-builders! on the source stdlib route (or prebuilt route).
+do none
+target -
+opt 0 2
+
+case c466-12732-dep-global-lambda
+hosts linux
+file dep/typelisp.pkg
+(package
+  (name "dep")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.string)
+
+(defenum Slot
+  (Empty)
+  (Full String)
+  (Num i64 i64))
+
+(define cell : Slot
+  (Empty))
+
+(define other : i64
+  0)
+
+(define hook : (-> i64)
+  (lambda () : i64
+    other))
+
+(define (setup) : unit
+  (set! cell (Full (string.append "hello" "-there"))))
+
+(define (peek) : i64
+  (match (& cell)
+    [(Full v) (string.string-length v)]
+    [_ 0]))
+
+(define (len-slot [s : (& Slot)]) : i64
+  (match s
+    [(Full v) (string.string-length v)]
+    [_ 0]))
+
+(define (lend [f : (-> (&mut Slot) i64 i64)]) : i64
+  (f (&mut cell) 1))
+end-file
+file app/typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies
+    (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (dep.hook))
+end-file
+step build-source-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-source-route
+exec "{{dir}}/app/target/dev/app"
+exit 0
+step build-prebuilt-route
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+stdout contains Built
+stderr empty
+step run-prebuilt-route
+exec "{{dir}}/app/target/dev/app"
+exit 0
