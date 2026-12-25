@@ -14,14 +14,24 @@
 (import stdlib.byte_buf)
 (import stdlib.string)
 (import stdlib.vector)
+(import stdlib.hashmap)
 (import (vector.vector String) as lint_svec)
+(import (hashmap.hashmap String i64) as lint_str_i64_map)
+(import cli_option_core as cli_option)
 (import compiler_ast_types as ast)
+(import compiler_build_identity as build_id)
 (import compiler_intern as ci)
 (import compiler_load)
 (import compiler_parse_core as parser)
 (import compiler_target_cfg_core as target_cfg)
+(import compiler_tli_codec as tli_codec)
+(import compiler_tli_hydrate as tli_hydrate)
+(import compiler_tli_types as tli)
+(import lint_manual_result)
+(import lint_policy_core as lint_policy)
 (import package_source_core)
 (import sym_i64_env)
+(import tli_cli_core as tli_cli)
 
 (define (selfhost-lint-write-text [path : (& path str)] [contents : String]) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
@@ -2568,4 +2578,157 @@ end
           (selfhost-lint-batch-run-count (& p-cfg) true (& inv) (&mut checks))]
         (when (or (!= st-on 1) (!= ck-on 1)) (return 7))
         (when (!= st-off 0) (return 8))))
+    ;; 8. Embedded/TLI stdlib shadowing: note-paths skips ResolvedEmbedded & <tli-stdlib>:
+    (let
+      [st (compiler_load.compiler-load-serial-test-session-state)]
+      [decl-paths (ast.ast-decl-path-list-new)]
+      [noted (lint_str_i64_map.with-capacity 8)]
+      (compiler_load.compiler-load-session-state-embedded-provenance-reset!
+        (& st))
+      (compiler_load.compiler-load-session-state-note-resolved-source!
+        (& st)
+        "stdlib/string.tl"
+        true)
+      (ast.ast-decl-path-list-push-with-owner-id
+        (&mut decl-paths)
+        "stdlib/string.tl"
+        (ci.intern "stdlib/string.tl"))
+      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+        (&mut decl-paths)
+        "stdlib/io.tl"
+        (ci.intern "stdlib/io.tl")
+        (ci.intern "<tli-stdlib>:stdlib/io.tl"))
+      (ast.ast-decl-path-list-push-with-owner-id
+        (&mut decl-paths)
+        "target/lint_batch_dag/a.tl"
+        (ci.intern "target/lint_batch_dag/a.tl"))
+      (lint_driver.selfhost-lint-batch-note-paths! (& decl-paths) (&mut noted))
+      (compiler_load.compiler-load-session-state-embedded-provenance-reset!
+        (& st))
+      (when
+        (or
+          (lint_str_i64_map.contains-borrowed? (& noted) "stdlib/string.tl")
+          (lint_str_i64_map.contains-borrowed? (& noted) "stdlib/io.tl")
+          (not
+            (lint_str_i64_map.contains-borrowed?
+              (& noted)
+              "target/lint_batch_dag/a.tl")))
+        (return 9)))
+    ;; 9. --extra-tli disables batching so local files are checked individually
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_tli")
+    (let
+      [recs (__tl_make-array tli.TliModuleRecord 1)]
+      [cfgs (lint_driver.selfhost-lint-language-cfgs (& inv))]
+      [cfg-digest (tli_hydrate.tli-hydrate-cfg-digest cfgs)]
+      (set!
+        (array-ref recs 0)
+        (tli.TliModuleRecord
+          "unused_tli_stub"
+          "target/lint_batch_tli/stub.tl"
+          (make-array u8 32)
+          cfg-digest
+          0
+          (__tl_make-array tli.TliImport 0)
+          (__tl_make-array String 0)
+          (__tl_make-array tli.TliTypeDecl 0)
+          (__tl_make-array tli.TliFnDecl 0)
+          (tli.tli-fn-rows-empty)
+          (__tl_make-array tli.TliValueDecl 0)
+          (__tl_make-array tli.TliMacroHandle 0)
+          (__tl_make-array tli.TliDispatchDecl 0)
+          (__tl_make-array tli.TliType 0)
+          (__tl_make-array (__tl_dyn-array i64) 0)
+          -1
+          (__tl_make-array i64 0)
+          (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+          (tli.tli-template-payload-empty)))
+      (let
+        [encoded
+          (tli_codec.tli-encode-bundle
+            (&
+              (tli.TliBundle
+                0
+                (build_id.compiler-build-producer-identity)
+                (tli_cli.tli-sysroot-target-triple
+                  (target_cfg.compiler-target-cfg-host))
+                recs
+                (__tl_make-array tli.TliCompactGlobal 0)
+                (__tl_make-array tli.TliCompactBodyEntry 0))))]
+        [buf (byte_buf.from-array encoded)]
+        [tli-paths (cli_option.compiler-invocation-paths)]
+        [p-tli
+          (selfhost-lint-batch-paths-3
+            "target/lint_batch_dag/a.tl"
+            "target/lint_batch_dag/b.tl"
+            "target/lint_batch_dag/c.tl")]
+        (io.write-file
+          "target/lint_batch_tli/stub.tli"
+          (byte_buf.as-bytes (& buf)))
+        (set! tli-paths.extra-tli-select-cfg true)
+        (lint_svec.push-ref!
+          (&mut tli-paths.extra-tli-paths)
+          "target/lint_batch_tli/stub.tli")
+        (let
+          [sess (compiler_load.compiler-command-session-enter (& tli-paths))]
+          [st-tli
+            (selfhost-lint-batch-run-count (& p-tli) true (& inv) (&mut checks))]
+          [ck-tli (array-ref checks 0)]
+          [_fin (compiler_load.compiler-command-session-finish sess 0)]
+          (when (or (!= st-tli 1) (!= ck-tli 3)) (return 10)))))
+    ;; 10. --manual-result-propagation disables batching and avoids double-count
+    (compiler_load.compiler-load-test-mkdir "target/lint_batch_mrp")
+    (selfhost-lint-write-text
+      "target/lint_batch_mrp/a.tl"
+      "(module a)
+(defenum Res (:must-use) (Ok i64) (Err i64))
+(define (make-res) : Res (Ok 1))
+(define (prop [r : Res]) : Res
+  (match r
+    [(Ok v) (Ok v)]
+    [(Err e) (Err e)]))
+(define (a-fn) : i64
+  (begin
+    (make-res)
+    1))")
+    (selfhost-lint-write-text
+      "target/lint_batch_mrp/b.tl"
+      "(module b)
+(import a)
+(define (main) : i64 (a.a-fn))")
+    (let
+      [inv-mrp (lint_driver.selfhost-lint-default-invocation true)]
+      [p-mrp
+        (selfhost-lint-batch-paths-2
+          "target/lint_batch_mrp/a.tl"
+          "target/lint_batch_mrp/b.tl")]
+      (set!
+        inv-mrp.policy
+        (lint_policy.lint-policy-legacy-resolution
+          false
+          false
+          false
+          true
+          false
+          false))
+      (lint_manual_result.manual-result-reset-summary!)
+      (let
+        [st-mrp
+          (selfhost-lint-batch-run-count
+            (& p-mrp)
+            true
+            (& inv-mrp)
+            (&mut checks))]
+        [ck-mrp (array-ref checks 0)]
+        [mrp-files lint_manual_result.manual-result-file-total]
+        [mrp-cands lint_manual_result.manual-result-candidate-total]
+        [mrp-finds lint_manual_result.manual-result-finding-total]
+        (lint_manual_result.manual-result-reset-summary!)
+        (when
+          (or
+            (!= st-mrp 1)
+            (!= ck-mrp 2)
+            (!= mrp-files 2)
+            (!= mrp-cands 1)
+            (!= mrp-finds 1))
+          (return 11))))
     42))

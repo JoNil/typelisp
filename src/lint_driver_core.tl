@@ -4856,14 +4856,21 @@
   [paths : (& ast.AstDeclPathList)]
   [out : (&mut lint_str_i64_map.Map)]) : unit
   (let
+    [st (compiler_load.compiler-load-serial-test-session-state)]
     [last ""]
     (for [i (iterator.range 0 (ast.ast-decl-path-list-len paths))]
       (let
         [p (ast.ast-decl-path-list-get paths i "")]
-        (unless
-          (or
-            (string.eq (& p) (& last))
-            (compiler_load.compiler-load-synthetic-provenance-path? (& p)))
+        [pid (ast.ast-decl-path-list-provenance-id paths i -1)]
+        (when
+          (and
+            (not (string.eq (& p) (& last)))
+            (compiler_load.compiler-load-module-source-on-disk? (& st) (& p))
+            (or
+              (< pid 0)
+              (compiler_load.compiler-load-module-source-on-disk?
+                (& st)
+                (& (ci.intern-str pid)))))
           (lint_str_i64_map.insert-ref! out (string.copy (& p)) 1)
           (set! last p))))))
 
@@ -4964,10 +4971,6 @@
     [pres (__tl_make-array bool blen)]
     [found (__tl_make-array lint_core.LintFindings blen)]
     [prev selfhost-lint-file-surface-parse]
-    [mrp
-      (lint_policy.lint-policy-rule-enabled?
-        (& inv.policy)
-        "manual-result-propagation")]
     [any-u false]
     [seed-ok true]
     [ok false]
@@ -5014,11 +5017,7 @@
                           (SelfhostLintSyntax
                             (selfhost-lint-clone-findings (& syn.findings))
                             syn.unknown-unsafe
-                            (if mrp
-                              (lint_manual_result.manual-result-scan-program
-                                (& txt)
-                                (& prog))
-                              (lint_manual_result.manual-result-scan-disabled))
+                            (lint_manual_result.manual-result-scan-disabled)
                             (lint_match_coverage.clone-coverage-scan
                               (& syn.coverage))
                             (lint_reborrow.clone-reborrow-scan (& syn.reborrow))))))])]))
@@ -5410,20 +5409,26 @@
     [home (arena.current)]
     [cov (__tl_make-array bool n)]
     [cache (__tl_make-array lint_core.LintFindings n)]
-    [bgen?
-      (and
-        (!= inv.baseline 0)
-        (>
-          (unsafe
-            (ptr-read (int->ptr (cast inv.baseline : u64) : (Ptr baseline.Run)))).config.generated.len
-          0))]
+    [skip?
+      (or
+        (and
+          (!= inv.baseline 0)
+          (>
+            (unsafe
+              (ptr-read
+                (int->ptr (cast inv.baseline : u64) : (Ptr baseline.Run)))).config.generated.len
+            0))
+        (compiler_load.compiler-load-invocation-extra-tli-candidates?)
+        (lint_policy.lint-policy-rule-enabled?
+          (& inv.policy)
+          "manual-result-propagation"))]
     [sem?
       (or
         (selfhost-lint-observed? (& inv.policy))
         (lint_policy.lint-policy-rule-enabled? (& inv.policy) "unused-unsafe")
         (!= inv.baseline 0))]
     (when
-      (and (> n 1) sem? (not bgen?))
+      (and (> n 1) sem? (not skip?))
       (selfhost-lint-batch-plan!
         home
         paths
