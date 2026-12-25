@@ -900,5 +900,313 @@
             refused
             "a bigobj-shaped header with the wrong class ID is refused"))])))
 
+(define (colliding-symbol
+  [prefix : (& str)]
+  [ord : i64]
+  [mask : i64]
+  [cursor : (&mut i64)]) : String
+  (let
+    [plen (string.string-length prefix)]
+    [total (+ plen 4)]
+    (while true
+      (let
+        [v (deref cursor)]
+        [rem v]
+        [b (buf.with-capacity total)]
+        (set! (deref cursor) (+ v 1))
+        (set! b (buf.append-bytes b (buf.str-as-bytes prefix)))
+        (for [_k (iterator.range 0 4)]
+          (set! b (buf.push b (cast (+ 97 (% rem 26)) : u8)))
+          (set! rem (/ rem 26)))
+        (let
+          [s (buf.to-string b)]
+          (when
+            (= (bit-and (archive.span-hash (& s) 0 total ord) mask) 0)
+            (return s)))))
+    ""))
+
+(define (make-export-member
+  [format : target.CompilerBackendTarget]
+  [name : String]
+  [symbols : (& (__tl_dyn-array String))]) : summary.Member
+  (let
+    [exports (summary.empty-summary)]
+    (for [i (iterator.range 0 (array-length symbols))]
+      (match (summary.record-export! (&mut exports) (& (array-ref symbols i)) i)
+        [(Ok) unit]
+        [(Err _) (test.assert-true false "valid export")]))
+    (summary.Member name format (summary.Object "" exports))))
+
+(test
+  coff-second-index-colliding-symbols-fallback
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [identity (core.ArchiveIdentity 37 91)]
+    ;; 1. 256 colliding 32-byte symbols sharing a 28-byte prefix (buckets=512).
+    [count : i64 256]
+    [syms (__tl_make-array String count)]
+    [cursor : i64 0]
+    (for [i (iterator.range 0 count)]
+      (set!
+        (array-ref syms i)
+        (colliding-symbol "aaaaaaaaaaaaaaaaaaaaaaaaaaaa" 2 511 (&mut cursor))))
+    (let
+      [data
+        (encode
+          (__tl_make-array (make-export-member format "a.obj" (& syms)))
+          format)]
+      ;; Find tightest work budget admitted by archive.encode and verify decode passes.
+      [lo : i64 0]
+      [hi : i64 2000000]
+      (while (< lo hi)
+        (let
+          [mid (+ lo (/ (- hi lo) 2))]
+          [limits (archive.default-limits)]
+          (set! limits.max-work mid)
+          (match (archive.encode
+            (__tl_make-array (make-export-member format "a.obj" (& syms)))
+            format
+            limits)
+            [(Ok _) (set! hi mid)]
+            [(Err _) (set! lo (+ mid 1))])))
+      (let
+        [tight (archive.default-limits)]
+        (set! tight.max-work lo)
+        (match (archive.decode (& data) format identity tight)
+          [(Decoded decoded)
+            (test.assert-i64-eq
+              (array-length decoded.second)
+              count
+              "colliding symbols decode within tight encode work budget")]
+          [(DecodeFailed _)
+            (test.assert-true
+              false
+              "colliding archive accepted by encode must pass decode")]))
+      ;; 2. 20 colliding varying-length symbols (len 4..23, buckets=64) hit cap=16.
+      (let
+        [vcount : i64 20]
+        [vsyms (__tl_make-array String vcount)]
+        [vcur : i64 0]
+        (for [i (iterator.range 0 vcount)]
+          (let
+            [pb (buf.with-capacity i)]
+            (for [_k (iterator.range 0 i)]
+              (set! pb (buf.push pb (cast 112 : u8))))
+            (let
+              [pfx (buf.to-string pb)]
+              (set!
+                (array-ref vsyms i)
+                (colliding-symbol (& pfx) 2 63 (&mut vcur))))))
+        (let
+          [vdata
+            (encode
+              (__tl_make-array (make-export-member format "a.obj" (& vsyms)))
+              format)]
+          (match (archive.decode
+            (& vdata)
+            format
+            identity
+            (archive.default-limits))
+            [(Decoded decoded)
+              (test.assert-i64-eq
+                (array-length decoded.second)
+                vcount
+                "chain-cap fallback decodes valid archive")
+              ;; Mutate first symbol byte in second index and verify exact diagnostic.
+              (let
+                [off (array-ref decoded.second 0).name-offset]
+                [bad
+                  (patch-bytes
+                    (& vdata)
+                    off
+                    (if (= (string.string-ref (& vdata) off) 'Z')
+                      "Y"
+                      "Z"))]
+                (match (archive.decode
+                  (& bad)
+                  format
+                  identity
+                  (archive.default-limits))
+                  [(DecodeFailed err)
+                    (test.assert-true
+                      (match err.kind
+                        [(IndexSize) true]
+                        [_ false])
+                      "fallback diagnostic kind")
+                    (test.assert-i64-eq
+                      err.member
+                      1
+                      "fallback second index member")
+                    (test.assert-i64-eq
+                      err.entry
+                      0
+                      "fallback first mismatched entry")
+                    (test.assert-i64-eq
+                      err.offset
+                      off
+                      "fallback exact byte offset")]
+                  [(Decoded _)
+                    (test.assert-true
+                      false
+                      "corrupted fallback archive accepted")]))]
+            [(DecodeFailed _)
+              (test.assert-true
+                false
+                "varying-length colliding archive rejected")]))))))
+
+(test
+  strict-index-work-limit-in-k-loop-reports-k
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [identity (core.ArchiveIdentity 37 91)]
+    [data
+      (encode
+        (__tl_make-array
+          (make-member format "m0.obj" "" "alpha_sym" "")
+          (make-member format "m1.obj" "" "bravo_sym" "")
+          (make-member format "m2.obj" "" "charlie_sym" "")
+          (make-member format "m3.obj" "" "" "")
+          (make-member format "m4.obj" "" "" ""))
+        format)]
+    (match (archive.decode (& data) format identity (archive.default-limits))
+      [(DecodeFailed _) (test.assert-true false "decode 5-member fixture")]
+      [(Decoded decoded)
+        (let
+          [row (& (array-ref decoded.directory.members 1))]
+          ;; member count (4) + 5 offsets (20) + symbol count (4) = 28 bytes.
+          [indices (+ row.payload-offset 28)]
+          [seen0 false]
+          [seen1 false]
+          [seen2 false]
+          (for [w (iterator.range 0 600)]
+            (let
+              [check
+                (ar.ArCheck
+                  true
+                  (ar.ArError (IndexSize) identity 1 -1 0 (cast 0 : u64))
+                  w
+                  1048576)]
+              (archive.strict-index!
+                (&mut check)
+                (& decoded.directory)
+                (& decoded.first)
+                2
+                true
+                1
+                true)
+              (when
+                (and
+                  (not check.ok)
+                  (= check.error.member 1)
+                  (>= check.error.offset indices))
+                (test.assert-true
+                  (match check.error.kind
+                    [(Container (WorkLimit)) true]
+                    [_ false])
+                  "work limit kind in k loop")
+                (test.assert-true
+                  (and (>= check.error.entry 0) (< check.error.entry 3))
+                  "k loop error entry must be in 0..count-1, not ordinary-1")
+                (when (= check.error.entry 0) (set! seen0 true))
+                (when (= check.error.entry 1) (set! seen1 true))
+                (when (= check.error.entry 2) (set! seen2 true)))))
+          (test.assert-true seen0 "observed WorkLimit at k=0")
+          (test.assert-true seen1 "observed WorkLimit at k=1")
+          (test.assert-true seen2 "observed WorkLimit at k=2"))])))
+
+(test
+  strict-index-work-limit-in-cold-mismatch-sort
+  (let
+    [format (target.CompilerBackendTarget.Windows)]
+    [identity (core.ArchiveIdentity 37 91)]
+    [valid
+      (encode
+        (__tl_make-array
+          (make-member format "m0.obj" "" "prefix_prefix_1" "")
+          (make-member format "m1.obj" "" "prefix_prefix_2" "")
+          (make-member format "m2.obj" "" "prefix_prefix_3" "")
+          (make-member format "m3.obj" "" "prefix_prefix_4" "")
+          (make-member format "m4.obj" "" "" ""))
+        format)]
+    (match (archive.decode (& valid) format identity (archive.default-limits))
+      [(DecodeFailed _) (test.assert-true false "decode 4-symbol fixture")]
+      [(Decoded decoded)
+        (let
+          [row (& (array-ref decoded.directory.members 1))]
+          ;; Swap entries 1 and 3 in the second index (indices and names):
+          ;; k=0 ("...1") and k=1 ("...4") match in ascending order, then k=2
+          ;; ("...3") fails monotonic order and triggers the cold mismatch sort.
+          [indices (+ row.payload-offset 28)]
+          [n1 (array-ref decoded.second 1).name-offset]
+          [n3 (array-ref decoded.second 3).name-offset]
+          [mutated
+            (patch-bytes
+              (&
+                (patch-bytes
+                  (&
+                    (patch-u16-le
+                      (& (patch-u16-le (& valid) (+ indices 2) 4))
+                      (+ indices 6)
+                      2))
+                  n1
+                  "prefix_prefix_4"))
+              n3
+              "prefix_prefix_2")]
+          (match (core.scan
+            (& mutated)
+            identity
+            (& (archive.profile true))
+            (archive.default-limits))
+            [(ScanFailed _) (test.assert-true false "scan mutated archive")]
+            [(Scanned mdir)
+              (let
+                [saw-sort-work-limit false]
+                [saw-index-error false]
+                (for [w (iterator.range 0 1200)]
+                  (let
+                    [check
+                      (ar.ArCheck
+                        true
+                        (ar.ArError (IndexSize) identity 1 -1 0 (cast 0 : u64))
+                        w
+                        1048576)]
+                    (archive.strict-index!
+                      (&mut check)
+                      (& mdir)
+                      (& decoded.first)
+                      2
+                      true
+                      1
+                      true)
+                    (test.assert-true (not check.ok) "mutated index must fail")
+                    (when
+                      (and
+                        (= check.error.member 1)
+                        (match check.error.kind
+                          [(Container (WorkLimit)) true]
+                          [_ false])
+                        (< check.error.offset row.payload-offset))
+                      (test.assert-i64-eq
+                        check.error.entry
+                        -1
+                        "WorkLimit in cold mismatch sort must report entry -1")
+                      (set! saw-sort-work-limit true))
+                    (when
+                      (match check.error.kind
+                        [(IndexSize) true]
+                        [_ false])
+                      (test.assert-i64-eq
+                        check.error.member
+                        1
+                        "mismatch member")
+                      (test.assert-i64-eq check.error.entry 1 "mismatch entry")
+                      (set! saw-index-error true))))
+                (test.assert-true
+                  saw-sort-work-limit
+                  "exercised WorkLimit inside cold mismatch sort comparison")
+                (test.assert-true
+                  saw-index-error
+                  "sufficient work reports exact IndexSize mismatch"))]))])))
+
 (define (main) : i64
   0)

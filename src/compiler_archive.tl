@@ -1129,42 +1129,36 @@
 
 (define (span-hash [bytes : (& str)] [off : i64] [len : i64] [ord : i64]) : i64
   (let
-    [h : i64 (bit-xor -3750763034362895579 (* ord -7046029254386353131))]
+    [p : u64 (cast 1099511628211 : u64)]
+    [m1 : u64 (cast -4658895280553007687 : u64)]
+    [m2 : u64 (cast -7723592293110705685 : u64)]
+    [s (* (+ (* ord 2654435761) len) -7046029254386353131)]
+    [h : u64 (cast (bit-xor -3750763034362895579 s) : u64)]
     (unsafe
       (let
-        [p : (Ptr u8) (ptr-offset (string-data bytes) off)]
+        [q : (Ptr u8) (ptr-offset (string-data bytes) off)]
         (for [i (iterator.range 0 len)]
-          (let
-            [c (cast (ptr-read (ptr-offset p i)) : i64)]
-            (set! h (* (bit-xor h c) 1099511628211))))))
-    h))
+          (set! h (* (bit-xor h (cast (ptr-read (ptr-offset q i)) : u64)) p)))))
+    (set! h (* (bit-xor h (shr h (cast 30 : u64))) m1))
+    (set! h (* (bit-xor h (shr h (cast 27 : u64))) m2))
+    (cast (bit-xor h (shr h (cast 31 : u64))) : i64)))
 
-(define (hint-less!
+(define (probe-first!
   [check : (&mut ar.ArCheck)]
   [bytes : (& str)]
   [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]
-  [a : i64]
-  [b : i64]) : bool
-  (let
-    [ha (& (array-ref first a))]
-    [hb (& (array-ref first b))]
-    (and
-      (ar.ordered! check bytes ha hb)
-      (or (< a b) (not (ar.ordered! check bytes hb ha))))))
-
-(define (find-first-entry!
-  [check : (&mut ar.ArCheck)]
-  [bytes : (& str)]
-  [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]
-  [table : (& FirstIndex)]
-  [bucket : i64]
+  [tab : (& FirstIndex)]
+  [b : i64]
   [ord : i64]
   [off : i64]
-  [len : i64]) : i64
+  [len : i64]
+  [cap : i64]) : i64
   (let
-    [cur (cast (array-ref table.heads bucket) : i64)]
+    [cur (cast (array-ref tab.heads b) : i64)]
+    [probes : i64 0]
     (while (>= cur 0)
       (unless (ar.charge! check 1 off) (return -1))
+      (+= probes 1)
       (let
         [h (& (array-ref first cur))]
         (when
@@ -1174,8 +1168,79 @@
             (= (ar.compare-spans! check bytes h.name-offset len off len) 0))
           (return cur))
         (unless check.ok (return -1)))
-      (set! cur (cast (array-ref table.next cur) : i64)))
-    -1))
+      (set! cur (cast (array-ref tab.next cur) : i64)))
+    (if (and (>= cap 0) (>= probes cap))
+      -2
+      -1)))
+
+;; Cold O(N log N) fallback for long hash chains or malformed second-index errors.
+(define (sort-first!
+  [check : (&mut ar.ArCheck)]
+  [bytes : (& str)]
+  [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]
+  [check-dups? : bool]) : FirstIndex
+  (let
+    [n (array-length first)]
+    [empty (FirstIndex -1 (__tl_make-array i32 0) (__tl_make-array i32 0))]
+    [ord (__tl_make-array i32 n)]
+    [tmp (__tl_make-array i32 n)]
+    [w : i64 1]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref ord i) (cast i : i32)))
+    (while (< w n)
+      (unless (ar.charge! check n 0) (return empty))
+      (let
+        [s : i64 0]
+        (while (< s n)
+          (let
+            [m
+              (if (< (+ s w) n)
+                (+ s w)
+                n)]
+            [e
+              (if (< (+ m w) n)
+                (+ m w)
+                n)]
+            [l s]
+            [r m]
+            (for [i (iterator.range s e)]
+              (let
+                [pick-l
+                  (and
+                    (< l m)
+                    (or
+                      (>= r e)
+                      (ar.ordered!
+                        check
+                        bytes
+                        (& (array-ref first (cast (array-ref ord l) : i64)))
+                        (& (array-ref first (cast (array-ref ord r) : i64))))))]
+                (unless check.ok (return empty))
+                (if pick-l
+                  (begin
+                    (set! (array-ref tmp i) (array-ref ord l))
+                    (+= l 1))
+                  (begin
+                    (set! (array-ref tmp i) (array-ref ord r))
+                    (+= r 1)))))
+            (set! s e)))
+        (set! tmp (replace! ord tmp))
+        (set! w (* w 2))))
+    (when
+      check-dups?
+      (for [i (iterator.range 1 n)]
+        (let
+          [a (& (array-ref first (cast (array-ref ord (- i 1)) : i64)))]
+          [bi (cast (array-ref ord i) : i64)]
+          [b (& (array-ref first bi))]
+          (when
+            (and
+              (= a.target.ordinal b.target.ordinal)
+              (ar.ordered! check bytes b a))
+            (set! check.error.entry bi)
+            (ar.fail! check (IndexSize) b.name-offset (cast i : u64)))
+          (unless check.ok (return empty)))))
+    (FirstIndex -1 (__tl_make-array i32 0) ord)))
 
 ;; Index the first directory by (member ordinal, name) in O(N) without copying
 ;; symbol bytes, rejecting duplicate exports within the same member.
@@ -1184,54 +1249,46 @@
   [bytes : (& str)]
   [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]) : FirstIndex
   (let
-    [count (array-length first)]
+    [n (array-length first)]
     [empty (FirstIndex 0 (__tl_make-array i32 0) (__tl_make-array i32 0))]
-    [buckets : i64 1]
+    [cap : i64 1]
     (set! check.error.member 0)
     (unless
-      (and (ar.charge! check count 0) (ar.reserve! check count order-bytes 0))
+      (and (ar.charge! check n 0) (ar.reserve! check n order-bytes 0))
       (return empty))
-    (while (< buckets count)
-      (set! buckets (* buckets 2)))
+    (while (< cap (* n 2))
+      (set! cap (* cap 2)))
     (let
-      [mask (- buckets 1)]
-      [table
-        (FirstIndex
-          mask
-          (__tl_make-array i32 buckets)
-          (__tl_make-array i32 count))]
-      (for [i (iterator.range 0 buckets)]
-        (set! (array-ref table.heads i) (cast -1 : i32)))
-      (for [j (iterator.range 0 count)]
+      [mask (- cap 1)]
+      [t (FirstIndex mask (__tl_make-array i32 cap) (__tl_make-array i32 n))]
+      [budget : i64 (* 2 n)]
+      (for [i (iterator.range 0 cap)]
+        (set! (array-ref t.heads i) (cast -1 : i32)))
+      (for [j (iterator.range 0 n)]
         (let
-          [h : (& rows ar.ArSymbolHint) (& (array-ref first j))]
-          (unless
-            (ar.charge! check (+ h.name-size 1) h.name-offset)
-            (return empty))
+          [h (& (array-ref first j))]
+          [ord h.target.ordinal]
+          [off h.name-offset]
+          [len h.name-size]
+          (unless (ar.charge! check (+ len 1) off) (return empty))
+          (+= budget len)
           (let
-            [b
-              (bit-and
-                (span-hash bytes h.name-offset h.name-size h.target.ordinal)
-                mask)]
-            [dup
-              (find-first-entry!
-                check
-                bytes
-                first
-                (& table)
-                b
-                h.target.ordinal
-                h.name-offset
-                h.name-size)]
+            [b (bit-and (span-hash bytes off len ord) mask)]
+            [before check.work-left]
+            [dup (probe-first! check bytes first (& t) b ord off len 16)]
             (unless check.ok (return empty))
             (when
               (>= dup 0)
               (set! check.error.entry j)
-              (ar.fail! check (IndexSize) h.name-offset (cast j : u64))
+              (ar.fail! check (IndexSize) off (cast j : u64))
               (return empty))
-            (set! (array-ref table.next j) (array-ref table.heads b))
-            (set! (array-ref table.heads b) (cast j : i32)))))
-      table)))
+            (-= budget (- before check.work-left))
+            (when
+              (or (= dup -2) (< budget 0))
+              (return (sort-first! check bytes first true)))
+            (set! (array-ref t.next j) (array-ref t.heads b))
+            (set! (array-ref t.heads b) (cast j : i32)))))
+      t)))
 
 (define (strict-index!
   [check : (&mut ar.ArCheck)]
@@ -1245,9 +1302,10 @@
     [empty (__tl_make-array ar.ArSymbolHint 0)]
     [count (array-length first)]
     [bytes : (& input str) directory.bytes]
-    [table (index-first! check bytes first)]
+    [t (index-first! check bytes first)]
     (unless (and check.ok windows?) (return empty))
     (set! check.error.member 1)
+    (set! check.error.entry -1)
     (let
       [row : (& dir core.ArchiveMember) (& (array-ref directory.members 1))]
       [ordinary (- (array-length directory.members) prefix)]
@@ -1291,12 +1349,6 @@
               count
               0))]
         [name-start name]
-        [matched (__tl_make-array i32 count)]
-        [used (__tl_make-array bool count)]
-        [prev-name : i64 0]
-        [prev-size : i64 0]
-        [prev-idx : i64 -1]
-        [mismatch : i64 -1]
         (for [i (iterator.range 0 ordinary)]
           (set! check.error.entry i)
           (let
@@ -1333,109 +1385,103 @@
                     (set! (array-ref seen slot) true)
                     (set! (array-ref mapped i) id.ordinal))]))
             (unless check.ok (return empty))))
-        (for [k (iterator.range 0 count)]
+        (when
+          (>= t.mask 0)
           (let
-            [index (ar.word! check bytes (+ indices (* 2 k)) end 2 true)]
-            [rem (- end name)]
-            (unless check.ok (return empty))
-            (when
-              (or (< index 1) (> index ordinary) (<= rem 0))
-              (set! mismatch k)
-              (break))
-            (let
-              [scan
-                (if (< check.work-left rem)
-                  check.work-left
-                  rem)]
-              [found : i64
-                (unsafe
-                  (string.string-runtime-index-of-byte
-                    (ptr-offset (string-data bytes) name)
-                    scan
-                    (cast 0 : u8)))]
-              [charge
-                (cond
-                  [(>= found 0) (+ found 1)]
-                  [(< scan rem) (+ scan 1)]
-                  [else rem])]
-              (unless (ar.charge! check charge name) (return empty))
-              (when (< found 0) (set! mismatch k) (break))
+            [used (__tl_make-array bool count)]
+            [po : i64 0]
+            [pl : i64 0]
+            [pi : i64 -1]
+            [ok? true]
+            (for [k (iterator.range 0 count)]
+              (set! check.error.entry k)
               (let
-                [cmp : i64
-                  (if (> k 0)
-                    (ar.compare-spans!
-                      check
-                      bytes
-                      prev-name
-                      prev-size
-                      name
-                      found)
-                    -1)]
-                [ord
+                [index (ar.word! check bytes (+ indices (* 2 k)) end 2 true)]
+                [rem (- end name)]
+                [scan
+                  (if (< check.work-left rem)
+                    check.work-left
+                    rem)]
+                [len : i64 -1]
+                [ord : i64 0]
+                [cmp : i64 -1]
+                [idx : i64 -1]
+                (unless check.ok (return empty))
+                (when
+                  (or (< index 1) (> index ordinary) (<= rem 0))
+                  (set! ok? false)
+                  (break))
+                (set!
+                  len
+                  (unsafe
+                    (string.string-runtime-index-of-byte
+                      (ptr-offset (string-data bytes) name)
+                      scan
+                      (cast 0 : u8))))
+                (unless
+                  (ar.charge!
+                    check
+                    (cond
+                      [(>= len 0) (+ len 1)]
+                      [(< scan rem) (+ scan 1)]
+                      [else rem])
+                    name)
+                  (return empty))
+                (when (< len 0) (set! ok? false) (break))
+                (set!
+                  ord
                   (if canonical?
                     (+ prefix (- index 1))
-                    (array-ref mapped (- index 1)))]
-                [idx
-                  (if (or (not check.ok) (> cmp 0))
-                    -1
-                    (find-first-entry!
-                      check
-                      bytes
-                      first
-                      (& table)
-                      (bit-and (span-hash bytes name found ord) table.mask)
-                      ord
-                      name
-                      found))]
+                    (array-ref mapped (- index 1))))
+                (when
+                  (> k 0)
+                  (set! cmp (ar.compare-spans! check bytes po pl name len)))
+                (when
+                  (and check.ok (<= cmp 0))
+                  (let
+                    [b (bit-and (span-hash bytes name len ord) t.mask)]
+                    (set!
+                      idx
+                      (probe-first! check bytes first (& t) b ord name len -1))))
                 (unless check.ok (return empty))
                 (when
                   (or
                     (> cmp 0)
                     (< idx 0)
                     (array-ref used idx)
-                    (and (= cmp 0) (<= idx prev-idx)))
-                  (set! mismatch k)
+                    (and (= cmp 0) (<= idx pi)))
+                  (set! ok? false)
                   (break))
                 (set! (array-ref used idx) true)
-                (set! (array-ref matched k) (cast idx : i32))
                 (when
                   canonical?
                   (set!
                     (array-ref second k)
                     (ar.ArSymbolHint
                       name
-                      found
+                      len
                       (core.clone-archive-member-id
                         (& (array-ref first idx).target)))))
-                (set! prev-name name)
-                (set! prev-size found)
-                (set! prev-idx idx)
-                (+= name (+ found 1))))))
+                (set! po name)
+                (set! pl len)
+                (set! pi idx)
+                (+= name (+ len 1))))
+            (unless
+              ok?
+              (set! check.error.entry -1)
+              (set! t (sort-first! check bytes first false))
+              (unless check.ok (return empty))
+              (set! name name-start))))
         (when
-          (>= mismatch 0)
-          (let
-            [u-min : i64 -1]
-            [m : i64 0]
-            [cur-name : i64 name-start]
-            (for [j (iterator.range 0 count)]
-              (unless
-                (array-ref used j)
-                (when
-                  (or (< u-min 0) (hint-less! check bytes first j u-min))
-                  (set! u-min j))
-                (unless check.ok (return empty))))
-            (while (< m mismatch)
-              (let
-                [midx (cast (array-ref matched m) : i64)]
-                (when (hint-less! check bytes first u-min midx) (break))
-                (unless check.ok (return empty))
-                (+= cur-name (+ (array-ref first midx).name-size 1))
-                (+= m 1)))
-            (set! check.error.entry m)
+          (< t.mask 0)
+          (for [k (iterator.range 0 count)]
+            (set! check.error.entry k)
             (let
-              [at (+ indices (* 2 m))]
+              [at (+ indices (* 2 k))]
               [index (ar.word! check bytes at end 2 true)]
-              [hint : (& rows ar.ArSymbolHint) (& (array-ref first u-min))]
+              [hint : (& rows ar.ArSymbolHint)
+                (& (array-ref first (cast (array-ref t.next k) : i64)))]
+              [size hint.name-size]
               (unless check.ok (return empty))
               (unless
                 (if canonical?
@@ -1446,16 +1492,38 @@
                     (= (array-ref mapped (- index 1)) hint.target.ordinal)))
                 (ar.fail! check (IndexSize) at (cast index : u64))
                 (return empty))
-              (ar.fail!
-                check
-                (IndexSize)
-                (first-mismatch
-                  bytes
-                  (string.substring-view bytes hint.name-offset hint.name-size)
-                  cur-name
-                  end)
-                (cast index : u64))
-              (return empty))))
+              (let
+                [available (- end name)]
+                [width (+ size 1)]
+                [expected (string.substring-view bytes hint.name-offset size)]
+                (unless
+                  (ar.charge!
+                    check
+                    (if (< available width)
+                      available
+                      width)
+                    name)
+                  (return empty))
+                (unless
+                  (and
+                    (>= available width)
+                    (= (string.string-ref bytes (+ name size)) '\0')
+                    (string.is-string-prefix-at bytes expected name))
+                  (ar.fail!
+                    check
+                    (IndexSize)
+                    (first-mismatch bytes expected name end)
+                    (cast index : u64))
+                  (return empty)))
+              (when
+                canonical?
+                (set!
+                  (array-ref second k)
+                  (ar.ArSymbolHint
+                    name
+                    size
+                    (core.clone-archive-member-id (& hint.target)))))
+              (+= name (+ size 1)))))
         (set! check.error.entry -1)
         (ar.check-tail! check bytes start name end second-alignment)
         second))))
