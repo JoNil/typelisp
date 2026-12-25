@@ -116,6 +116,10 @@ file gen.tl
         [sum : i64 0]
         (for [i (iterator.range 0 2)] (when (> i 0) (set! sum (- (twice (helper ,v)) 3))))
         sum))))
+(defmacro (local-one [v : Expr]) : Module
+  `(begin (module made) (define (get) : i64 (let [x : i64 ,v] [y : i64 0] (+ x y)))))
+(defmacro (local-two [v : Expr]) : Module
+  `(begin (module made) (define (get) : i64 (let [x : i64 ,v] [y : i64 0] (+ x y)))))
 (defmacro (inner [n : Expr] [v : Expr]) : Module
   `(begin (module ,n) (define (val) : i64 ,v)))
 (defmacro (alias [n : Expr] [v : Expr]) : Module
@@ -173,6 +177,8 @@ constant|(g.constant 1)|(g.constant 2)|E0503
 layout|(g.layout i64)|(g.layout u8)|E0503
 expanding-body|(g.body 1 i64)|(g.body 1 i64)|11
 expanding-body-other|(g.body 1 i64)|(g.body 2 i64)|E0503
+two-macros|(g.local-one 1)|(g.local-two 1)|11
+two-macros-other|(g.local-one 1)|(g.local-two 2)|E0503
 import|(g.alias one 1)|(g.alias one 1)|11
 import-other|(g.alias one 1)|(g.alias two 2)|E0503
 flat-import|(g.flat one 1)|(g.flat one 1)|11
