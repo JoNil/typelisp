@@ -54671,7 +54671,8 @@
 ;; the gang width of its stores, or 1 if it does not observe the gang. ONE-GANG is a form
 ;; that needs a gang plan, or -1: E0711 unless LANES is 1. USED has the marks of what the
 ;; cross-lane forms read, and CHANGES those of what the body changes. EFFECT is a call
-;; that may change more than elements at the loop's index, which a gang may make once.
+;; that may change more than elements at the loop's index, or may read what the loop
+;; stores, and that a gang may make once.
 (defstruct LowerSpmdAccessLog
   (fn-state CompilerLowerFunctionState)
   (items (__tl_dyn-array LowerSpmdAccess))
@@ -55189,6 +55190,15 @@
           (& (lower-id-set-empty))
           (& (lower-context-expr-get ctx func)))
         (Err ""))]
+    ;; An intrinsic, or a bit cast of `stdlib.math`.
+    [intrinsic? : bool
+      (match (& name)
+        [(Ok text _)
+          (or
+            (cbi.compiler-builtin-private-intrinsic-id?
+              (ci.intern (string.copy text)))
+            (lower-float-bitcast-public-target? ctx text))]
+        [(Err _) false])]
     ;; An intrinsic, or an import whose metadata proves that it only computes.
     [safe? : bool
       (match (& name)
@@ -55204,7 +55214,7 @@
                   (not (lower-spmd-helper-symbol-callable? handle))))
               (return 0))
             (or
-              (cbi.compiler-builtin-private-intrinsic-id? builtin)
+              intrinsic?
               (!=
                 (bit-and
                   (tc_core.tc-spmd-imported-proof-flags
@@ -55261,22 +55271,53 @@
                 (lower-spmd-helper-body-id ctx handle)
                 log))))
         (compiler-lower-function-state-inline-helper-stack-set! fn-state stack)]
-      [(Ok (Scalar)) unit]
+      ;; Any other one may read a global array.
+      [(Ok (Scalar))
+        (when
+          (or
+            intrinsic?
+            (lower-spmd-float-sqrt-callee?
+              ctx
+              (lower-spmd-scope-type-env s)
+              (& (lower-context-expr-get ctx func))))
+          (set! marks 18))]
       [(Ok (Imported _ _ _ _ _))
         (if (and (< call 0) (>= reads lower-spmd-any))
           (set! log.imported true)
           (unless safe? (set! log.effect log.call)))
         (set! log.changes 47)]
       [_
-        ;; The walk that a recursive call is part of sees its effects.
-        (when
-          (match (& helper)
-            [(Err _) false]
-            [_ (not safe?)])
-          (set! log.effect log.call))
-        (set! marks 63)
+        ;; The walk that a recursive call is part of sees its effects and its reads.
+        (match (& helper)
+          [(Err _) (set! marks 18)]
+          [_
+            (set!
+              marks
+              (if intrinsic?
+                18
+                63))
+            (unless safe? (set! log.effect log.call))])
         (set! log.changes 47)
         (set! log.one-gang id)])
+    ;; A gang makes a call with uniform arguments before its lanes store. Only one that
+    ;; reads no more than numbers can't tell. In a helper, a varying parameter has no mark.
+    (when
+      (and
+        (< reads lower-spmd-any)
+        (or
+          (!= (bit-and (bit-or reads marks) 45) 0)
+          (let
+            [numbers? : bool true]
+            (for [i (iterator.range 0 args.len)]
+              (unless
+                (tc_core.tc-spmd-plain-lane-type?
+                  (lower-spmd-type
+                    ctx
+                    (lower-spmd-scope-type-env s)
+                    (ast.ast-expr-list-get args i 0)))
+                (set! numbers? false)))
+            (not numbers?))))
+      (set! log.effect log.call))
     (set! log.call call)
     marks))
 
@@ -65048,7 +65089,10 @@
             (& helper-m.index)
             body-id).effect
           0)
-          (lower-avx512-masked-unsupported ctx body-id "a call with an effect")
+          (lower-avx512-masked-unsupported
+            ctx
+            body-id
+            "a call that has an effect or may read what a loop stores")
           (lower-avx512-masked-expr-expected
             (& helper-m)
             state
@@ -67283,7 +67327,7 @@
             ctx
             log.effect
             (DependentStores)
-            "lower: each iteration must repeat this call's effect, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
+            "lower: each iteration must make this call, which has an effect or may read what the loop stores, and a lane identity form, a cross-lane form or an imported SPMD helper cannot run in scalar order"))))
     (when
       (match (& plan)
         [(Rejected _ _) true]
