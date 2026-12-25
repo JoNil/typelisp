@@ -1795,9 +1795,7 @@
           [_ (NoConst)]))]))
 
 (define (opt-integer-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8)) true]
-    [_ false]))
+  (ir.ir-type-ref-integer? ty))
 
 (define (opt-signed-integer-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
@@ -1805,9 +1803,7 @@
     [_ false]))
 
 (define (opt-unsigned-integer-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(or (U64) (U32) (U16) (U8)) true]
-    [_ false]))
+  (ir.ir-type-ref-unsigned? ty))
 
 (define (opt-int-or-char-type? [ty : (& ty ast.AstType)]) : bool
   (if (opt-integer-type? ty)
@@ -1827,12 +1823,7 @@
     [_ false]))
 
 (define (opt-int-width [ty : (& ty ast.AstType)]) : i64
-  (match ty
-    [(or (I64) (U64)) 64]
-    [(or (I32) (U32)) 32]
-    [(or (I16) (U16)) 16]
-    [(or (I8) (U8) (Char)) 8]
-    [_ 0]))
+  (ir.ir-type-ref-int-width ty))
 
 (define (opt-int-sign-class [ty : (& ast.AstType)]) : i64
   (if (opt-signed-integer-type? ty)
@@ -3725,9 +3716,7 @@
 ;; The two 64-bit integer types: the domain of BitLength, and the element types
 ;; whose slots `rep stosq` writes whole.
 (define (opt-affine-64bit-type? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(or (I64) (U64)) true]
-    [_ false]))
+  (ir.ir-type-ref-int64? ty))
 
 ;; floor(log2 x) + 1 for x > 0 (signed) or x != 0 (unsigned), else 0.
 (define (opt-bit-length-of [x : i64] [signed? : bool]) : i64
@@ -6057,7 +6046,7 @@
 ;; two-word group, so none of them is a whole-word move.
 (define (opt-aggregate-split-word-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
-    [(or (I64) (U64) (Ptr _) (MutPtr _)) true]
+    [(or (I64) (U64) (ElemPtr _) (Ptr _) (MutPtr _)) true]
     [_ false]))
 
 ;; The narrow integer types a lane may hold, as a nonzero code that fits the
@@ -6289,6 +6278,9 @@
   (word-ty (__tl_dyn-array ast.AstType))
   (word-set (__tl_dyn-array i64))
   (word-lanes (__tl_dyn-array i64))
+  ;; What `opt-split-mark-word!` knows of a word. 1: loaded as `U64`, 2: stored as
+  ;; `U64`, and 4 * (SIZE + 1) for stores as `(ElemPtr SIZE)`.
+  (word-marks (__tl_dyn-array i64))
   (word-var (__tl_dyn-array i64))
   (ptr (__tl_dyn-array i64))
   (slot-owner (__tl_dyn-array i64))
@@ -6305,6 +6297,7 @@
         (__tl_make-array i64 (* count 9))
         (__tl_make-array ast.AstType count)
         (__tl_make-array ast.AstType wlim)
+        (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
         (__tl_make-array i64 wlim)
@@ -6462,7 +6455,9 @@
           [st : i64 (array-ref plan.word-set slot)]
           (cond
             [(= st 0)
-              (set! (array-ref plan.word-ty slot) (deref ty))
+              (set!
+                (array-ref plan.word-ty slot)
+                (ir.ir-type-erase-elem-ptr (deref ty)))
               (set! (array-ref plan.word-set slot) 1)]
             [(= st 1) unit]
             [else (opt-split-promote-packed! plan slot)]))])))
@@ -6488,6 +6483,56 @@
             (> (/ sz 8) (opt-split-get plan.cand idx 8))
             (opt-split-set! (&mut plan.cand) idx 8 (/ sz 8)))
           (opt-split-mark! (&mut plan.cand) idx 1))))))
+
+;; A `U64` load of a word that an `ElemPtr` store wrote is a raw read of a safe
+;; array's data pointer. As a value it would lead back to the `ElemPtr`, and an
+;; access through it would pass for a checked one. So an object with a word that is
+;; an `ElemPtr` of one SIZE here and anything else there stays in memory.
+(define (opt-split-mark-word!
+  [plan : (&mut plan OptSplitPlan)]
+  [c : i64]
+  [slot : i64]
+  [mark : i64]) : unit
+  (let
+    [before : i64 (array-ref plan.word-marks slot)]
+    [both : i64 (bit-or before mark)]
+    (if (and (> both 3) (!= before 0) (!= mark 0) (!= before mark))
+      (opt-split-refuse! (&mut plan.cand) c 33)
+      (set! (array-ref plan.word-marks slot) both))))
+
+;; A copy brings the marks of its source along. A copy from memory outside loads its
+;; words as `U64`; one that named an `ElemPtr` would have to mark a store here too.
+(define (opt-split-mark-copies!
+  [plan : (&mut plan OptSplitPlan)]
+  [flat : (& flat (OptSplitFlat blocks))]) : unit
+  (let
+    [limit : i64 (opt-aggregate-split-word-limit)]
+    [again? : bool false]
+    (for [mark (& plan.word-marks)]
+      (when (> (deref mark) 3) (set! again? true)))
+    (while again?
+      (set! again? false)
+      (for [at (iterator.range 0 flat.count)]
+        (match (opt-aggregate-split-at flat at)
+          [(CopyBytes dst src _)
+            (let
+              [to : i64 (opt-split-value-cand plan.ptr dst)]
+              [from : i64 (opt-split-value-cand plan.ptr src)]
+              (when
+                (and (>= to 0) (>= from 0))
+                (for [w (iterator.range 0 limit)]
+                  (let
+                    [slot : i64 (opt-split-widx to w)]
+                    [mark : i64
+                      (array-ref plan.word-marks (opt-split-widx from w))]
+                    (when
+                      (and
+                        (> mark 3)
+                        (not (opt-split-refused? plan.cand to))
+                        (!= (array-ref plan.word-marks slot) mark))
+                      (opt-split-mark-word! plan to slot mark)
+                      (set! again? true))))))]
+          [_ unit])))))
 
 (define (opt-split-classify!
   [tsb : i64]
@@ -6533,7 +6578,18 @@
                 plan
                 c
                 (opt-split-ptr-offset plan.ptr v)
-                ty))))]
+                ty)
+              (unless
+                (opt-split-refused? plan.cand c)
+                (opt-split-mark-word!
+                  plan
+                  c
+                  (opt-split-widx c (/ (opt-split-ptr-offset plan.ptr v) 8))
+                  (match (opt-aggregate-split-at flat idx)
+                    [(Load _ _ (U64)) 1]
+                    [(StorePtr _ _ (U64)) 2]
+                    [(StorePtr _ _ (ElemPtr size)) (* 4 (+ size 1))]
+                    [_ 0]))))))]
       [(CopyBytes dst src sz)
         (let
           [di : i64 (opt-split-value-cand plan.ptr dst)]
@@ -6623,11 +6679,18 @@
             (Var fv)))]
       [wv : i64 (opt-split-word-var plan idx w)]
       [wt : ast.AstType (opt-split-word-ty plan idx w)]
+      [mark : i64 (array-ref plan.word-marks (opt-split-widx idx w))]
       (ir.compiler-ir-instr-builder-push!
         bldr
         (if load?
           (ir.CompilerIrInstr.Load wv place wt)
-          (ir.CompilerIrInstr.StorePtr place (Var wv) wt))))))
+          ;; A `U64` load of `place` must not take this word for a raw one.
+          (ir.CompilerIrInstr.StorePtr
+            place
+            (Var wv)
+            (if (> mark 3)
+              (ElemPtr (- (shr mark 2) 1))
+              wt)))))))
 
 (define (opt-split-accepted? [plan : (& plan OptSplitPlan)] [i : i64]) : bool
   (and (>= i 0) (not (opt-split-refused? plan.cand i))))
@@ -6806,6 +6869,7 @@
     [slot : i64 (opt-split-widx idx w)]
     [st : i64 (array-ref plan.word-set slot)]
     [code : i64 (opt-aggregate-split-lane-code ty)]
+    [plain : ast.AstType (ir.ir-type-erase-elem-ptr (deref ty))]
     [wv : i64
       (if (= st 2)
         (+
@@ -6821,22 +6885,18 @@
           (opt-split-emit-packed-store! bldr cursor wv val (% off 8) code ty))]
       [(and
           (or (= st 1) (= st 3))
-          (not (opt-type-eq tsb (& (opt-split-word-ty plan idx w)) ty)))
+          (not (opt-type-eq tsb (& (opt-split-word-ty plan idx w)) (& plain))))
         (ir.compiler-ir-instr-builder-push!
           bldr
           (if load?
-            (ir.ir-cast dst (Var wv) (opt-split-word-ty plan idx w) (deref ty))
-            (ir.ir-cast
-              wv
-              (deref val)
-              (deref ty)
-              (opt-split-word-ty plan idx w))))]
+            (ir.ir-cast dst (Var wv) (opt-split-word-ty plan idx w) plain)
+            (ir.ir-cast wv (deref val) plain (opt-split-word-ty plan idx w))))]
       [else
         (ir.compiler-ir-instr-builder-push!
           bldr
           (if load?
-            (ir.CompilerIrInstr.Mov dst (Var wv) (deref ty))
-            (ir.CompilerIrInstr.Mov wv (deref val) (deref ty))))])))
+            (ir.CompilerIrInstr.Mov dst (Var wv) plain)
+            (ir.CompilerIrInstr.Mov wv (deref val) plain)))])))
 
 (define (opt-split-rewrite-instr!
   [tsb : i64]
@@ -7030,6 +7090,7 @@
             (match (ir.compiler-ir-param-seq-borrow (& params) i)
               [(Param _ _ v) (opt-split-inc! (&mut plan.def-count) v)]))
           (opt-split-classify! tsb (&mut plan) flat)
+          (opt-split-mark-copies! (&mut plan) flat)
           (for [i (iterator.range 0 plan.count)]
             (unless
               (opt-split-refused? plan.cand i)
@@ -8201,6 +8262,10 @@
       (match b
         [(MutPtr other) (opt-type-ids-eq? type-segment-bases item other)]
         [_ false])]
+    [(ElemPtr size)
+      (match b
+        [(ElemPtr other) (= size other)]
+        [_ false])]
     [(Slice item)
       (match b
         [(Slice other) (opt-type-ids-eq? type-segment-bases item other)]
@@ -8535,6 +8600,7 @@
         (opt-type-hash
           type-segment-bases
           (& (ast.ast-type-segment-bases-get type-segment-bases item))))]
+    [(ElemPtr size) (hash.combine 40 (hash.i64 size))]
     [(Slice item)
       (hash.combine
         37
@@ -10105,7 +10171,7 @@
           [(Some found)
             (set! dst word-dst)
             (set! packed (Some found))
-            (set! ty word-ty)]
+            (set! ty (ir.ir-type-erase-elem-ptr word-ty))]
           [(No) unit])]
       [_ unit])
     (match packed
@@ -14174,7 +14240,131 @@
                           (string.int->string index)
                           ": "
                           reason)))]))]))])
-    (Ok)))
+    (opt-verify-elem-ptrs bases func)))
+
+;; --- where an `ElemPtr` may stand --------------------------------------------
+;;
+;; `(ElemPtr SIZE)` says that a word is the data pointer of a dynamic array or a
+;; slice whose elements take SIZE bytes, so an access through it is one that safe
+;; code checked. Only the read says so: a load of a header's first word or of a packed
+;; argument, or word 0 of a slice. The store that writes that word names it too. A
+;; `mov` or `phi` is `u64` whatever it carries, since a pass can replace what it
+;; reads without looking at it. So where paths meet nothing is known: raw wins.
+;; The rule `instr` breaks, or "". `length` marks the addresses of array lengths,
+;; `safe` the values that an `ElemPtr` read gave.
+(define (opt-elem-ptr-misplaced
+  [length : (& (__tl_dyn-array bool))]
+  [safe : (& (__tl_dyn-array bool))]
+  [instr : (& ir.CompilerIrInstr)]) : String
+  (match instr
+    [(StorePtr _ (Var value) (U64))
+      (when
+        (array-ref safe value)
+        (return "a u64 store would hide it from the load that reads the word"))]
+    [_ unit])
+  (match instr
+    [(Word _ _ index (ElemPtr _))
+      (if (= index 0)
+        ""
+        "word 1 of a slice is its length")]
+    [(Load _ (Var address) (ElemPtr _))
+      (if (array-ref length address)
+        "the word is an array's length"
+        "")]
+    [(or (Load _ _ _) (Word _ _ _ _) (StorePtr _ _ _)) ""]
+    [_
+      (if (or
+        (match (ir.compiler-ir-instr-dst-type-borrowed instr)
+          [(Some (ElemPtr _)) true]
+          [_ false])
+        (match instr
+          [(or (Cast _ _ from _) (Bitcast _ _ from _))
+            (match (ir-ty from)
+              [(ElemPtr _) true]
+              [_ false])]
+          [(or (StoreOwned _ _ (ElemPtr _)) (Store _ _ (ElemPtr _))
+               (TailCall _ _ (ElemPtr _)) (Alloc _ (ElemPtr _))
+               (Lend _ _ (ElemPtr _)))
+            true]
+          [_ false]))
+        "only a load, word 0 or a store may name it"
+        "")]))
+
+;; Marks the destination in `header` when its type says it is an array header's
+;; address, and in `length` when it is the address of such a header's length.
+(define (opt-elem-ptr-note-def!
+  [bases : i64]
+  [header : (&mut (__tl_dyn-array bool))]
+  [length : (&mut (__tl_dyn-array bool))]
+  [safe : (&mut (__tl_dyn-array bool))]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(or (Load dst _ (ElemPtr _)) (Word dst _ _ (ElemPtr _)))
+      (set! (array-ref safe dst) true)]
+    [(Mov dst (Var from) _)
+      (when (array-ref safe from) (set! (array-ref safe dst) true))]
+    [_ unit])
+  (match (ir.compiler-ir-instr-dst-type-borrowed instr)
+    [(Some ty)
+      (when
+        (opt-licm-array-header-type? bases (& ty))
+        (set! (array-ref header (ir.compiler-ir-instr-dst instr)) true))]
+    [(No) unit])
+  (match instr
+    [(Gep dst (Var base) (I64 offset) ty)
+      (when
+        (and
+          (array-ref header base)
+          (= (* offset (opt-load-loc-ir-type-size bases ty)) 8))
+        (set! (array-ref length dst) true))]
+    [_ unit]))
+
+(define (opt-verify-elem-ptrs [bases : i64] [func : (& ir.CompilerIrFunction)])
+  (:cold) : ResultCompilerOptimizeVerify
+  (match func
+    [(Function _ params _ frame (Array seq) _ _)
+      (let
+        [header : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        [length : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        [safe : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+        (for [at (iterator.range 0 params.len)]
+          (match (ir.compiler-ir-param-seq-borrow params at)
+            [(Param _ (ElemPtr _) _)
+              (return
+                (Err "optimizer verify: misplaced ElemPtr: a parameter is u64"))]
+            [(Param _ ty var)
+              (set!
+                (array-ref header var)
+                (opt-licm-array-header-type? bases (& ty)))]))
+        (for [round (iterator.range 0 2)]
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block label instrs)
+                (for [k (iterator.range 0 instrs.len)]
+                  (let
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs k)]
+                    (if (= round 0)
+                      (opt-elem-ptr-note-def!
+                        bases
+                        (&mut header)
+                        (&mut length)
+                        (&mut safe)
+                        instr)
+                      (let
+                        [reason : String
+                          (opt-elem-ptr-misplaced (& length) (& safe) instr)]
+                        (when
+                          (> (string.string-length reason) 0)
+                          (return
+                            (Err
+                              (str_cat.str-cat
+                                "block "
+                                (ir.compiler-ir-label-text label)
+                                " instruction "
+                                (string.int->string k)
+                                ": optimizer verify: misplaced ElemPtr: "
+                                reason))))))))])))
+        (Ok))]))
 
 ;; A pass can turn a wrong operand type into valid IR for something else, as `fold`
 ;; did in #12533, and a use without a definition into any value: check each function
@@ -16137,7 +16327,7 @@
           (ir.CompilerIrInstr.Mov
             dst
             (Var (+ (array-ref plan.words group) index))
-            ty))
+            (ir.ir-type-erase-elem-ptr ty)))
         (opt-group-split-rewrite-reads! rw plan builder remap cursor instr))]
     [_ (opt-group-split-rewrite-reads! rw plan builder remap cursor instr)]))
 
@@ -17223,8 +17413,8 @@
     ;; boundary explicit: aggregate/nominal and lifetime-wrapper forms still
     ;; need grouped SSA packets before they can be renamed safely.
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Str) (Func _ _) (Array _ _)
-         (DynArray _) (Box _))
+         (ElemPtr _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Str) (Func _ _)
+         (Array _ _) (DynArray _) (Box _))
       true]
     [_ false]))
 
@@ -19659,7 +19849,7 @@
             pos)
             [(Some value)
               (set! (deref emitted-word-mov?) true)
-              (Mov dst value ty)]
+              (Mov dst value (ir.ir-type-erase-elem-ptr ty))]
             [(No)
               (let
                 [new-src : ir.CompilerIrValue (Var group)]
@@ -20002,7 +20192,7 @@
       (set! (deref out) (Mov dst earlier (ir-ty ty)))
       true]
     [(or (Mov _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty) (Word _ _ _ ty))
-      (set! (deref out) (Mov dst earlier ty))
+      (set! (deref out) (Mov dst earlier (ir.ir-type-erase-elem-ptr ty)))
       true]
     [(BinOp _ op _ _ ty)
       (set!
@@ -21814,6 +22004,8 @@
     [(U32) 66]
     [(I64) 129]
     [(U64) 130]
+    ;; No `ElemPtr`: the lane is written back as this type says, and a `U64` load
+    ;; could then take a safe array's data pointer for a raw word.
     [_ 0]))
 
 (define (opt-loop-promote-type-size [code : i64]) : i64
@@ -28450,7 +28642,7 @@
 ;; reference: the header masks look through it, at what it points to.
 (define (opt-licm-data-pointer-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (U64) (I64) (Ptr _) (MutPtr _)) true]
+    [(or (U64) (ElemPtr _) (I64) (Ptr _) (MutPtr _)) true]
     [_ false]))
 
 (define (opt-licm-provenance-classify-load!
@@ -51823,7 +52015,7 @@
     [(I16) 5]
     [(U32) 6]
     [(I32) 7]
-    [(U64) 8]
+    [(or (U64) (ElemPtr _)) 8]
     [(I64) 9]
     [_ 0]))
 
@@ -64089,7 +64281,9 @@
                   (& (deref table))
                   (& key))
                   [(Some earlier)
-                    (set! replacement (Some (Mov dst earlier ty)))]
+                    (set!
+                      replacement
+                      (Some (Mov dst earlier (ir.ir-type-erase-elem-ptr ty))))]
                   [(No)
                     (set!
                       (deref table)
@@ -72097,7 +72291,7 @@
 (define (opt-copy-call-elem-width [ty : (& ast.AstType)]) : i64
   (match ty
     [(or (U8) (I8) (Char)) 1]
-    [(or (I64) (U64)) 8]
+    [(or (I64) (U64) (ElemPtr _)) 8]
     [_ 0]))
 
 ;; The body's ONE store fixes the width every other type test in the block is
@@ -81265,11 +81459,6 @@
 (define (opt-phi-pre-no-change [frame : i64]) : OptBlockRewriteResult
   (OptBlockRewriteResult.Result (ir.compiler-ir-block-list-empty) frame false))
 
-(define (opt-phi-pre-i64-type? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (I64) (U64)) true]
-    [_ false]))
-
 (define (opt-phi-pre-u8-type? [ty : (& ast.AstType)]) : bool
   (match ty
     [(U8) true]
@@ -81475,7 +81664,7 @@
                     (+= addr-cap 1)
                     (when
                       (and
-                        (opt-phi-pre-i64-type? ty)
+                        (opt-affine-64bit-type? ty)
                         (>= (cast inputs.len : i64) 2)
                         (<= (cast inputs.len : i64) 8))
                       (set! has-phi? true))]
@@ -81599,7 +81788,7 @@
               (and
                 (!= idx-p p)
                 (opt-phi-pre-var-ok? recipes.frame idx-p)
-                (opt-phi-pre-i64-type? idx-ty)
+                (opt-affine-64bit-type? idx-ty)
                 (= (cast idx-inputs.len : i64) (cast inputs.len : i64))
                 (opt-phi-pre-match-companion-phi-inputs
                   recipes
@@ -81748,7 +81937,7 @@
                         (and
                           (opt-phi-pre-var-ok? frame d)
                           (opt-phi-pre-var-ok? frame x)
-                          (opt-phi-pre-i64-type? ty))
+                          (opt-affine-64bit-type? ty))
                         (set! (array-ref kind d) (cast 7 : u8))
                         (set! (array-ref arg1 d) x))]
                     [_ unit])))]))])
@@ -83467,7 +83656,7 @@
                         (when
                           (and
                             (opt-phi-pre-var-ok? frame phi-var)
-                            (opt-phi-pre-i64-type? phi-ty)
+                            (opt-affine-64bit-type? phi-ty)
                             (>= (cast inputs.len : i64) 2)
                             (<= (cast inputs.len : i64) 8))
                           (let
@@ -83717,7 +83906,7 @@
                           (when
                             (and
                               (opt-phi-pre-var-ok? frame idx-var)
-                              (opt-phi-pre-i64-type? phi-ty)
+                              (opt-affine-64bit-type? phi-ty)
                               (>= (cast inputs.len : i64) 2)
                               (<= (cast inputs.len : i64) 8))
                             (for [ai (iterator.range 0 recipes.addr-count)]
@@ -89286,9 +89475,9 @@
 ;; must reject that type here.
 (define (opt-ctor-fwd-store-byte-size [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64) (F64) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Box _)
-         (Str) (Bytes) (DynArray _) (Array _ _) (Func _ _) (Tuple _) (Enum _)
-         (EnumArgs _ _) (Struct _) (StructArgs _ _))
+    [(or (I64) (U64) (ElemPtr _) (F64) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)
+         (Box _) (Str) (Bytes) (DynArray _) (Array _ _) (Func _ _) (Tuple _)
+         (Enum _) (EnumArgs _ _) (Struct _) (StructArgs _ _))
       8]
     [(or (I32) (U32) (F32)) 4]
     [(or (I16) (U16)) 2]
@@ -90292,7 +90481,7 @@
 ;; Byte width of a scalar access of `ty`; -1 for anything else.
 (define (opt-slot-fwd-scalar-width [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64) (F64) (Ptr _) (MutPtr _) (Box _) (String)) 8]
+    [(or (I64) (U64) (ElemPtr _) (F64) (Ptr _) (MutPtr _) (Box _) (String)) 8]
     [(or (I32) (U32) (F32)) 4]
     [(or (I16) (U16)) 2]
     [(or (I8) (U8) (Bool) (Char)) 1]
@@ -121166,9 +121355,9 @@
 ;; word. See the pass header for the full argument.
 (define (opt-global-cell-word-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (I64) (U64) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8) (Bool) (Char)
-         (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Box _) (Str) (Bytes)
-         (DynArray _) (Array _ _) (Func _ _) (Tuple _))
+    [(or (I64) (U64) (ElemPtr _) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8)
+         (Bool) (Char) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Box _) (Str)
+         (Bytes) (DynArray _) (Array _ _) (Func _ _) (Tuple _))
       true]
     [_ false]))
 
@@ -122499,8 +122688,8 @@
 ;; whose value is a HANDLE a descriptor chain hangs off -- does.
 (define (opt-global-obj-scalar-type? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (I64) (U64) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8) (Bool)
-         (Char))
+    [(or (I64) (U64) (ElemPtr _) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8)
+         (Bool) (Char))
       true]
     [_ false]))
 
@@ -123108,13 +123297,9 @@
           [(StorePtr (Var address) _ store-ty)
             (and
               (= address dst)
-              (opt-type-eq
-                type-segment-bases
-                store-ty
-                (&
-                  (if length?
-                    (I64)
-                    (U64)))))]
+              (if length?
+                (opt-type-eq type-segment-bases store-ty (& (I64)))
+                (ir.ir-type-ref-u64? store-ty)))]
           [_ false]))]
     [_ false]))
 
@@ -126085,7 +126270,7 @@
             (ir.compiler-ir-instr-seq-set!
               (&mut instrs)
               index
-              (Mov dst (Var value) ty))))]
+              (Mov dst (Var value) (ir.ir-type-erase-elem-ptr ty)))))]
       [(Gep dst (GlobalAddr _) offset ty)
         (let
           [name : i64
@@ -127806,9 +127991,9 @@
 ;; The byte size of one `ty` slot as `Alloc` reserves it.
 (define (opt-alloc-type-size [type-segment-bases : i64] [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Tuple _) (Array _ _)
-         (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _) (EnumArgs _ _)
-         (Struct _) (StructArgs _ _) (Str) (Bytes))
+    [(or (I64) (U64) (ElemPtr _) (F64) (CFunc _ _) (Func _ _) (Tuple _)
+         (Array _ _) (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _)
+         (EnumArgs _ _) (Struct _) (StructArgs _ _) (Str) (Bytes))
       8]
     [(String) 16]
     [(or (I32) (U32) (F32)) 4]
@@ -128909,8 +129094,8 @@
   [ty : (& ast.AstType)]
   [representations : (& ir.CompilerIrRepresentationIndex)]) : bool
   (match ty
-    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Unit) (Never) (Expr) (ExprList))
+    [(or (I64) (I32) (I16) (I8) (U64) (ElemPtr _) (U32) (U16) (U8) (F64) (F32)
+         (Bool) (Char) (Unit) (Never) (Expr) (ExprList))
       (opt-load-header-set-mark-code! work dst 2)
       false]
     [_
@@ -129428,9 +129613,10 @@
         type-segment-bases
         (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
     [(String) 16]
-    [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Tuple _) (Array _ _)
-         (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _) (EnumArgs _ _)
-         (Struct _) (StructArgs _ _) (Str) (Bytes) (Var _) (VarArgs _ _))
+    [(or (I64) (U64) (ElemPtr _) (F64) (CFunc _ _) (Func _ _) (Tuple _)
+         (Array _ _) (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _)
+         (EnumArgs _ _) (Struct _) (StructArgs _ _) (Str) (Bytes) (Var _)
+         (VarArgs _ _))
       8]))
 
 ;; --- typed-word alias classes ----------------------------------------------
@@ -129455,7 +129641,7 @@
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64)) 1]
+    [(or (I64) (U64) (ElemPtr _)) 1]
     [(or (I32) (U32)) 2]
     [(or (I16) (U16)) 3]
     [(F64) 4]
@@ -129504,7 +129690,7 @@
   [word : (& ast.AstType)]
   [field : (& ast.AstType)]) : bool
   (match word
-    [(or (I64) (U64))
+    [(or (I64) (U64) (ElemPtr _))
       (match field
         [(or (I32) (U32) (I16) (U16) (Ptr _) (MutPtr _)) true]
         [_ false])]
@@ -130503,11 +130689,7 @@
     ;; Word operations, whose backing may be mutable.
     [(Word dst source index ty)
       (when
-        (and
-          (= index 0)
-          (match ty
-            [(U64) true]
-            [_ false]))
+        (and (= index 0) (ir.ir-type-ref-u64? ty))
         (match source
           [(Var source-var)
             (when
@@ -131421,9 +131603,11 @@
   [ety : (& ast.AstType)]) : bool
   (and
     (opt-load-scalar-subword-elem-type? type-segment-bases sty)
-    (match ety
-      [(or (I64) (U64) (F64) (Ptr _) (MutPtr _)) true]
-      [_ false])
+    (or
+      (ir.ir-type-ref-int64? ety)
+      (match ety
+        [(or (F64) (Ptr _) (MutPtr _)) true]
+        [_ false]))
     (>= eoff 0)
     (= (% eoff 8) 0)
     (let
@@ -132642,11 +132826,38 @@
                 (& state.table)
                 (& key))
               (No))]
+          [plain : ast.AstType (ir.ir-type-erase-elem-ptr ty)]
+          ;; A copy of a whole struct writes a data pointer as `u64`, and an
+          ;; `ElemPtr` load may take that word. A `u64` load must not take an
+          ;; `ElemPtr` word: a raw pointer would pass for a safe one.
+          (when
+            (and
+              eligible?
+              (match ty
+                [(ElemPtr _) true]
+                [_ false])
+              (match earlier
+                [(No) true]
+                [_ false]))
+            (set!
+              earlier
+              (opt-load-table-lookup
+                load.type-segment-bases
+                (& state.table)
+                (&
+                  (opt-load-key-for-address
+                    load.cells
+                    canon
+                    (& run.work)
+                    (& state.kinds)
+                    (& state.bases)
+                    src
+                    plain)))))
           (match earlier
             [(Some value)
               (set! hit-dst dst)
               (set! hit-value (Some value))
-              (set! hit-ty ty)]
+              (set! hit-ty plain)]
             [(No)
               (when
                 (and eligible? (not (opt-load-key-uses-var? (& key) dst)))
@@ -133350,11 +133561,7 @@
 (define (opt-loop-call-replay-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(Mov _ value ty)
-      (and
-        (opt-loop-call-replay-value? (& value))
-        (match ty
-          [(or (I64) (U64)) true]
-          [_ false]))]
+      (and (opt-loop-call-replay-value? (& value)) (opt-affine-64bit-type? ty))]
     [(BinOp _ op lhs rhs ty)
       (and
         (ir.ir-type-i64-or-u64? ty)

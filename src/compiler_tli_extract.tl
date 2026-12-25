@@ -228,6 +228,7 @@
     [(Ptr elem) (tli.TliType.Ptr (box (tli-extract-child-in ctx roots elem)))]
     [(MutPtr elem)
       (tli.TliType.MutPtr (box (tli-extract-child-in ctx roots elem)))]
+    [(ElemPtr size) (tli.TliType.ElemPtr size)]
     [(Slice elem)
       (tli.TliType.Slice (box (tli-extract-child-in ctx roots elem)))]
     [(Region life inner)

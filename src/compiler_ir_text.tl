@@ -280,6 +280,11 @@
         [signature : i64 (ir-text-type-id! cur)]
         (ir-text-expect! cur ")")
         (CFunc signature mode))]
+    [(string.eq head "ElemPtr")
+      (let
+        [size : i64 (ir-text-int! cur)]
+        (ir-text-expect! cur ")")
+        (ElemPtr size))]
     [(string.eq head "Array")
       (let
         [elem : ast.AstType (ir-text-type! cur)]

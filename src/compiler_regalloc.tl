@@ -1421,8 +1421,9 @@
 
 (define (compiler-reg-scalar-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
-    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Func _ _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _))
+    ;; `ElemPtr` for the optimizer, which asks this before the backend erases it.
+    [(or (I64) (I32) (I16) (I8) (U64) (ElemPtr _) (U32) (U16) (U8) (F64) (F32)
+         (Bool) (Char) (Func _ _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _))
       true]
     [_ false]))
 

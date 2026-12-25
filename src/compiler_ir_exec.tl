@@ -536,7 +536,8 @@
                   (+ (shl (+ row 1) 32) (+ 8 t-nominal))))]
             [(None) (+ 8 t-nominal)])])]
     [(or (Func _ _) (CFunc _ _) (Tuple _) (Array _ _) (Str)) (+ 8 t-ptr)]
-    [(or (Var _) (VarArgs _ _)) (+ 8 t-nominal)]))
+    [(or (Var _) (VarArgs _ _)) (+ 8 t-nominal)]
+    [(ElemPtr _) 8]))
 
 (define (ref-type? [ty : (& ast.AstType)]) : bool
   (match ty

@@ -417,26 +417,17 @@
 
 (define (opt-range-type-unsigned? [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (U64) (U32) (U16) (U8) (Bool) (Char)) true]
-    [_ false]))
+    [(or (Bool) (Char)) true]
+    [_ (ir.ir-type-ref-unsigned? ty)]))
 
 (define (opt-range-type-int-width [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64)) 64]
-    [(or (I32) (U32)) 32]
-    [(or (I16) (U16)) 16]
-    [(or (I8) (U8) (Char)) 8]
     [(Bool) 1]
-    [_ 0]))
+    [_ (ir.ir-type-ref-int-width ty)]))
 
 (define (opt-range-type-is-i64? [ty : (& ast.AstType)]) : bool
   (match ty
     [(I64) true]
-    [_ false]))
-
-(define (opt-range-type-is-u64? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(U64) true]
     [_ false]))
 
 (define (opt-range-range-for-type [ty : (& ast.AstType)]) : OptRangeVal
@@ -824,7 +815,7 @@
               (/ a.hi b.hi))]
           (opt-range-interval lo hi))
         (opt-range-top))]
-    [(opt-range-type-is-u64? ty)
+    [(ir.ir-type-ref-u64? ty)
       (let
         [ua : OptRangeVal (opt-range-u64-bounds a)]
         [ub : OptRangeVal (opt-range-u64-bounds b)]
@@ -867,7 +858,7 @@
                 (opt-range-min-i64 a.hi max-r))]
             (opt-range-interval lo hi))]
         [else (opt-range-top)])]
-    [(opt-range-type-is-u64? ty)
+    [(ir.ir-type-ref-u64? ty)
       (if (> b.lo 0)
         (let
           [max-r : i64 (- b.hi 1)]
@@ -1129,7 +1120,7 @@
             (< b.hi (- 0 1))
             (opt-range-ne-literal-holds? st rhs ty (- 0 1))
             (> a.lo opt-range-i64-min)))]
-      [(opt-range-type-is-u64? ty)
+      [(ir.ir-type-ref-u64? ty)
         (let
           [ub : OptRangeVal (opt-range-u64-bounds (& b))]
           (or

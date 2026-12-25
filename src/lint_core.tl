@@ -2588,8 +2588,8 @@
 
 (define (lint-type-names [ty : (& ty ast.AstType)] [names : LintNames]) : LintNames
   (match ty
-    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
+    [(or (ElemPtr _) (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32)
+         (Bool) (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
       names]
     [(Func args ret)
       (lint-type-id-names

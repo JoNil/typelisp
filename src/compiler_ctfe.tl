@@ -5851,6 +5851,7 @@
         "region_"
         (ctfe-type-key-name session region)
         (ctfe-type-key-child session pools infos inner))]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
@@ -5912,6 +5913,7 @@
     [(Ref _ _) "ref"]
     [(MutRef _ _) "mut-ref"]
     [(Region _ _) "region"]
+    [(ElemPtr _) "elem-ptr"]
     [(Invalidate _ _) "invalidate"]
     [(or (Enum _) (EnumArgs _ _)) "enum"]
     [(or (Struct _) (StructArgs _ _)) "struct"]
@@ -6716,7 +6718,8 @@
   [memo : (&mut memo ctfe_key_map.Map)]
   [ty : (& ast.AstType)]) : CtfeTypeLayout
   (match ty
-    [(or (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _) (CFunc _ _))
+    [(or (ElemPtr _) (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _)
+         (CFunc _ _))
       (CtfeTypeLayout 8 8)]
     [(Tuple elems)
       (ctfe-tuple-layout
@@ -13495,6 +13498,7 @@
       (ctfe-type-lifetime-syntax (ctfe-builtin "&mut") region elem env)]
     [(Region region elem)
       (ctfe-type-lifetime-syntax (ctfe-builtin "in") region elem env)]
+    [(ElemPtr _) (ctfe-type-syntax-name-id (ctfe-builtin "u64") env)]
     [(Invalidate lifetime elem)
       (ctfe-type-lifetime-syntax
         (cbi.compiler-builtin-ctfe ":invalidate")

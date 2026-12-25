@@ -2246,6 +2246,53 @@ The rules below predate this. They read the marks of `addr_of` sources, which no
 are storage and never an operand; hand-written IR in tests can still contain what
 they guard.
 
+The data pointer of a dynamic array or slice that safe code reads has the IR type
+`(ElemPtr SIZE)`: the word a `load` takes from the header, or word 0 of a slice,
+whose elements take SIZE bytes. Every access through it was checked by safe code.
+`__tl_array-data` and pointer casts name `Ptr` or `MutPtr`, so what they lead to
+is raw. A store through a checked pointer keeps to its element. A raw one can write
+any word, also an array header that someone placed in the buffer (#12934).
+- Only the read says so: a `load` or `word`. The `store_ptr` that writes a header or a
+  packed argument's slot (`ipa-slot-type`) names it as the type of that word.
+  Everything else is `u64`, also a `mov`, `phi` or `lend` that carries the pointer,
+  since a pass can replace what they read without looking at them. `--verify-ir`
+  rejects any other place, and the length word, after lowering and after every pass
+  (`opt-verify-elem-ptrs`).
+- To learn where an address comes from, follow it back to the read. If the trail ends
+  before that, at a `phi`, cast, parameter or call, the access counts as raw. Losing
+  the trail costs speed, never correctness, and raw wins where paths meet.
+- A `u64` load of a view's data word is a raw read: an access through it is not
+  checked. No pass may give it the value of an `ElemPtr` read, or the raw access
+  would lead back to a checked one. An `ElemPtr` load may take a word that a `u64`
+  store left; raw wins. So a raw read of a header that safe code just read loads the
+  word again. What keeps this:
+  - the load table's key holds the type, so the two never match;
+  - aggregate splitting keeps an object in memory when a word of it is stored as
+    `(ElemPtr SIZE)` and also loaded or stored as `u64` or stored with another SIZE
+    (`opt-split-mark-word!`), and writes such a word out under its own type;
+  - loop promotion takes no `ElemPtr` lane;
+  - `--verify-ir` rejects a `u64` store of a value that an `ElemPtr` read gave, since
+    a later `u64` load would take it from the load table. It follows `mov` only, not
+    a `gep`, `phi`, `pack` or call argument;
+  - a register group holds such a word only in a slice or `bytes` view. A slice's
+    word is named `ElemPtr`, and a packed argument that its reader knows no SIZE of
+    is stored as `Ptr`; a `bytes` view is built from the pointer as `u64`, or behind a cast;
+  - a promoted global cell holds an array's handle, not its data word;
+  - constructor, slot and copy forwarding move the memory and leave each load its
+    type; `ipa-slot-type` makes a slot raw for all when one read of it is raw.
+- SIZE 0 means elements without bytes, never "not known": there lowering writes `u64`
+  (`lower-elem-ptr-of-size`). An `(ElemPtr 0)` can still lead to accesses with bytes,
+  all dead: an empty element can be an array of longer ones, and the check of its
+  index always fails.
+- A pass that asks one of those three for `U64` asks `ir-type-ref-u64?` or a predicate
+  built on `ir-type-ref-tag`. One that lists `U64` alone silently stops
+  seeing array data pointers: slower code, never wrong code. The test
+  `elem-ptr-answers-as-u64` holds the shared predicates to it.
+- A fixed array has no such load. Its type is on its `alloc` or its parameter.
+- The type ends with the optimizer. The backend's first walk over the program spells
+  it `U64` (`compiler-backend-erase-elem-ptrs!`), so from the allocator on nothing
+  tells a raw access from a checked one.
+
 A local whose address is taken (`addr_of v` anywhere in the function) is
 memory, not a value: a store or call through the exposed address redefines it
 without naming it. No pass that forwards values by definition records a copy or

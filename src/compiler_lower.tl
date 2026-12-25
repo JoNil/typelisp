@@ -2845,6 +2845,8 @@
 (defstruct LowerArrayVarSet
   (vars (__tl_dyn-array i64))
   (offsets (__tl_dyn-array i64))
+  ;; Element size in bytes of each array.
+  (sizes (__tl_dyn-array i64))
   (count i64))
 
 (defenum LowerCapture
@@ -17669,9 +17671,23 @@
       (if align?
         8
         16)]
-    [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Box _) (Ptr _) (MutPtr _)
-         (Str) (Bytes) (Var _) (VarArgs _ _))
+    [(or (I64) (U64) (ElemPtr _) (F64) (CFunc _ _) (Func _ _) (Box _) (Ptr _)
+         (MutPtr _) (Str) (Bytes) (Var _) (VarArgs _ _))
       8]))
+
+;; The type of the data pointer safe code reads from an array header or a slice
+;; word, or stores in a header it builds. `__tl_array-data` and pointer casts name
+;; `Ptr` or `MutPtr` instead: what they lead to is raw.
+(define (lower-elem-ptr-type
+  [ctx : tc_core.TcContext]
+  [elem-ty : (& ast.AstType)]) : ast.AstType
+  (ElemPtr (lower-type-size ctx elem-ty)))
+
+;; The same for elements of `size` bytes, or for -1 where the size is not known.
+(define (lower-elem-ptr-of-size [size : i64]) : ast.AstType
+  (if (< size 0)
+    (U64)
+    (ElemPtr size)))
 
 (define (lower-type-size [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
   (lower-type-layout-measure ctx ty false))
@@ -18716,7 +18732,13 @@
     [(or (Ref _ inner) (MutRef _ inner))
       (if (lower-fat-reference? ctx inner)
         (if (= word-index 0)
-          (U64)
+          (match (tc_core.tc-type-strip-region
+            (tc_core.tc-context-type-get ctx inner))
+            [(Slice elem)
+              (lower-elem-ptr-type
+                ctx
+                (& (tc_core.tc-context-type-get ctx elem)))]
+            [_ (U64)])
           (I64))
         (I64))]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
@@ -24346,7 +24368,7 @@
                 arr-value
                 0
                 (& (Var buf-var))
-                (U64))
+                (ElemPtr elem-size))
               arr-value
               8
               len
@@ -24362,7 +24384,11 @@
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-load-at-offset state value 8 (& (I64)))
     [(Expr len-state len _)
-      (match (lower-load-at-offset len-state value 0 (& (U64)))
+      (match (lower-load-at-offset
+        len-state
+        value
+        0
+        (& (lower-elem-ptr-type ctx (& elem-ty))))
         [(Expr ptr-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
@@ -35593,7 +35619,12 @@
         [byte-count : ir.CompilerIrValue (I64 (* count elem-size))]
         [arr-ty : ast.AstType (ast.ast-ty-dyn-array (& resolved-elem))]
         (if (= count 0)
-          (lower-make-array-store-fat-value state arr-ty (I64 0) (I64 0))
+          (lower-make-array-store-fat-value
+            state
+            arr-ty
+            (I64 0)
+            (I64 0)
+            elem-size)
           (match (lower-state-alloc-var state)
             [(Alloc buf-alloc buf-var)
               (let
@@ -35622,7 +35653,8 @@
                   final-state
                   arr-ty
                   (Var buf-var)
-                  (I64 count)))])))]
+                  (I64 count)
+                  elem-size))])))]
     [_
       (Err
         (lower-err-at-id
@@ -35791,10 +35823,11 @@
 (define (lower-slice-view-dynamic-source-fields
   [state : LowerState]
   [source-value : ir.CompilerIrValue]
-  [elem-ty : ast.AstType]) : ResultLowerSliceViewSourceFields
+  [elem-ty : ast.AstType]
+  [data-ty : ast.AstType]) : ResultLowerSliceViewSourceFields
   ;; Dynamic arrays (and references to them) point at a two-word descriptor:
   ;; data pointer at byte offset 0, signed length at byte offset 8.
-  (match (lower-load-at-offset state source-value 0 (& (U64)))
+  (match (lower-load-at-offset state source-value 0 (& data-ty))
     [(Expr ptr-state ptr _)
       (match (lower-load-at-offset ptr-state source-value 8 (& (I64)))
         [(Expr len-state len _) (Ok (Fields len-state ptr len elem-ty))])]))
@@ -35835,6 +35868,7 @@
   [source-value : ir.CompilerIrValue]
   [source-ty : ast.AstType]
   [referent : ast.AstType]
+  [raw? : bool]
   [source-id : i64]) : ResultLowerSliceViewSourceFields
   (match referent
     [(Array elem count)
@@ -35845,21 +35879,42 @@
         (& (tc_core.tc-context-type-get ctx elem))
         count)]
     [(DynArray elem)
-      (lower-slice-view-dynamic-source-fields
-        source-state
-        source-value
-        (tc_core.tc-context-type-get ctx elem))]
+      (let
+        [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem)]
+        (lower-slice-view-dynamic-source-fields
+          source-state
+          source-value
+          elem-ty
+          (if raw?
+            (U64)
+            (lower-elem-ptr-type ctx (& elem-ty)))))]
     [(Slice elem)
-      (lower-slice-view-reference-slice-fields
-        ctx
-        source-state
-        source-value
-        source-ty
-        (& (tc_core.tc-context-type-get ctx elem)))]
+      (match (try
+        (lower-slice-view-reference-slice-fields
+          ctx
+          source-state
+          source-value
+          source-ty
+          (& (tc_core.tc-context-type-get ctx elem))))
+        [(Fields state ptr len elem-ty)
+          (if raw?
+            ;; The word can be folded to the marked pointer the slice was made of.
+            ;; The cast ends the trail.
+            (match (lower-emit-cast
+              state
+              (& ptr)
+              (& (U64))
+              (Ptr (ast.ty-node-push (& (U8)))))
+              [(Expr cast-state raw _) (Ok (Fields cast-state raw len elem-ty))])
+            (Ok (Fields state ptr len elem-ty)))])]
     ;; A `str` reference points at its `{data_ptr, length}` record, laid out
     ;; like a dynamic-array descriptor; `bytes` is a two-word view like Slice.
     [(Str)
-      (lower-slice-view-dynamic-source-fields source-state source-value (U8))]
+      (lower-slice-view-dynamic-source-fields
+        source-state
+        source-value
+        (U8)
+        (U64))]
     [(Bytes)
       (lower-slice-view-reference-slice-fields
         ctx
@@ -35869,9 +35924,12 @@
         (& (U8)))]
     [_ (lower-slice-view-invalid-source ctx source-id)]))
 
+;; `raw?` for a `bytes` view: it names no `ElemPtr`, and `string-data` takes a raw
+;; pointer from it, which must not lead back to a checked one.
 (define (lower-slice-view-source-fields
   [scope : LowerExprScope]
   [state : LowerState]
+  [raw? : bool]
   [source-id : i64]) : ResultLowerSliceViewSourceFields
   (match (try (lower-expr-id scope state source-id))
     [(Expr source-state source-value source-ty)
@@ -35887,6 +35945,7 @@
               source-value
               source-ty
               resolved
+              raw?
               source-id)]
           [(or (Ref _ inner) (MutRef _ inner))
             (lower-slice-view-referent-fields
@@ -35898,6 +35957,7 @@
                 (tc_core.tc-resolve-type
                   scope.ctx
                   (tc_core.tc-context-type-get scope.ctx inner)))
+              raw?
               source-id)]
           [_ (lower-slice-view-invalid-source scope.ctx source-id)]))]))
 
@@ -36072,7 +36132,13 @@
       [source-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
       [start-id : i64 (ast.ast-expr-list-get (& args) 1 0)]
       [len-id : i64 (ast.ast-expr-list-get (& args) 2 0)]
-      [fields (try (lower-slice-view-source-fields scope state source-id))]
+      [fields
+        (try
+          (lower-slice-view-source-fields
+            scope
+            state
+            (lower-bytes-ref-type? scope.ctx (& result-ty))
+            source-id))]
       (match fields
         [(Fields source-state src-ptr src-len elem-ty)
           (match (try
@@ -36255,7 +36321,8 @@
     (let
       [source-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
       [mid-id : i64 (ast.ast-expr-list-get (& args) 1 0)]
-      [fields (try (lower-slice-view-source-fields scope state source-id))]
+      [fields
+        (try (lower-slice-view-source-fields scope state false source-id))]
       (match fields
         [(Fields source-state src-ptr src-len elem-ty)
           (match (try
@@ -42694,7 +42761,7 @@
     (lower-emit-gep state base (deref idx-off) elem-ty)))
 
 ;; Tail of `lower-array-element-addr`: after the explicit bounds check, load the
-;; buffer pointer (fat offset 0, a raw U64 address) and Gep it by the index to
+;; buffer pointer (fat offset 0, an `ElemPtr`) and Gep it by the index to
 ;; the element address (striding by the real inline element size).
 (define (lower-array-element-addr-finish
   [ctx : tc_core.TcContext]
@@ -42704,7 +42771,10 @@
   [elem-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-emit-gep state arr-value (I64 0) (& (I64)))
     [(Expr buf-gep-state buf-gep _)
-      (match (lower-emit-load buf-gep-state buf-gep (& (U64)))
+      (match (lower-emit-load
+        buf-gep-state
+        buf-gep
+        (& (lower-elem-ptr-type ctx elem-ty)))
         [(Expr buf-state buf-val _)
           (lower-emit-elem-addr-gep ctx buf-state buf-val idx-off elem-ty)])]))
 
@@ -43293,13 +43363,19 @@
   [state : LowerState]
   [arr-ty : ast.AstType]
   [buf-value : ir.CompilerIrValue]
-  [len-i64 : ir.CompilerIrValue]) : ResultLowerExpr
+  [len-i64 : ir.CompilerIrValue]
+  [elem-size : i64]) : ResultLowerExpr
   (match (try (lower-reserve-inline-storage state 16 arr-ty))
     [(Expr arr-state arr-value _)
       (Ok
         (Expr
           (lower-store-at-offset
-            (lower-store-at-offset arr-state arr-value 0 buf-value (U64))
+            (lower-store-at-offset
+              arr-state
+              arr-value
+              0
+              buf-value
+              (ElemPtr elem-size))
             arr-value
             8
             len-i64
@@ -43375,7 +43451,7 @@
               arr-value
               0
               (& (ir.CompilerIrValue.I64 0))
-              (U64))
+              (ElemPtr elem-size))
             (Jump done-label))]
         (match (try
           (lower-make-array-alloc-bytes
@@ -43393,7 +43469,7 @@
                       arr-value
                       0
                       buf-val
-                      (U64))
+                      (ElemPtr elem-size))
                     (Jump done-label))
                   done-label)
                 arr-value
@@ -43407,12 +43483,17 @@
   [uninit? : bool]) : ResultLowerExpr
   (cond
     [(= elem-size 0)
-      (lower-make-array-store-fat-value state arr-ty (I64 0) len-i64)]
+      (lower-make-array-store-fat-value state arr-ty (I64 0) len-i64 elem-size)]
     [uninit? (lower-make-array-alloc-uninit state arr-ty len-i64 elem-size)]
     [else
       (match (try (lower-make-array-alloc-bytes state len-i64 elem-size false))
         [(Expr zero-state buf-val _)
-          (lower-make-array-store-fat-value zero-state arr-ty buf-val len-i64)])]))
+          (lower-make-array-store-fat-value
+            zero-state
+            arr-ty
+            buf-val
+            len-i64
+            elem-size)])]))
 
 (define (lower-make-array-from-len
   [ctx : tc_core.TcContext]
@@ -43436,7 +43517,12 @@
             (match (& len-i64)
               [(I64 literal-len) (= literal-len 0)]
               [_ false]))
-            (lower-make-array-store-fat-value len-state arr-ty (I64 0) (I64 0))
+            (lower-make-array-store-fat-value
+              len-state
+              arr-ty
+              (I64 0)
+              (I64 0)
+              elem-size)
             (let
               [check-max-label : i64
                 (lower-fresh-label-id len-state "make_array_len_nonneg")]
@@ -44136,7 +44222,10 @@
   ;; The dynamic element that stores this place's array descriptor, if any.
   ;; `base` is then unset: an index or the value may move that element, so the
   ;; store resolves it first.
-  (holder LowerDescriptorHolder))
+  (holder LowerDescriptorHolder)
+  ;; Size of the dynamic buffer's elements; a field projection changes `ty`, not
+  ;; this. -1 without a buffer, and after branches that disagree.
+  (elem-size i64))
 
 (defenum LowerDescriptorHolder
   (None)
@@ -44159,7 +44248,8 @@
       (ast.AstType.Never)
       false
       (LowerPendingBounds.None)
-      (LowerDescriptorHolder.None))))
+      (LowerDescriptorHolder.None)
+      -1)))
 
 (define (lower-store-place-fixed-direct
   [state : LowerState]
@@ -44176,7 +44266,8 @@
       ty
       false
       (LowerPendingBounds.None)
-      (LowerDescriptorHolder.None))))
+      (LowerDescriptorHolder.None)
+      -1)))
 
 (define (lower-store-place-fixed
   [state : LowerState]
@@ -44305,7 +44396,7 @@
           (match (lower-emit-load
             buffer-addressed
             buffer-ptr
-            (& (ast.AstType.U64)))
+            (& (lower-elem-ptr-of-size place.elem-size)))
             [(LowerExpr.Expr resolved buffer _)
               (match (if place.element?
                 (lower-emit-elem-addr-gep
@@ -44401,7 +44492,8 @@
           settled.ty
           settled.element?
           (LowerPendingBounds.None)
-          settled.holder))]
+          settled.holder
+          settled.elem-size))]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 ;; Settles the place a branch arm publishes to its join, which takes one
@@ -44503,7 +44595,8 @@
       [(LowerDescriptorHolder.None) (LowerDescriptorHolder.None)]
       [(LowerDescriptorHolder.Some holder)
         (LowerDescriptorHolder.Some
-          (box (lower-store-place-copy (& (deref holder)))))])))
+          (box (lower-store-place-copy (& (deref holder)))))])
+    place.elem-size))
 
 ;; An element place defers its byte offset (`index * sizeof(ty)`) so a direct
 ;; store can use scaled addressing without a dead multiply. Every consumer that
@@ -44535,7 +44628,8 @@
                 place.ty
                 false
                 place.pending
-                place.holder))])])))
+                place.holder
+                place.elem-size))])])))
 
 ;; Two constant offsets add to a constant: a field path below a fixed root
 ;; keeps a constant GEP displacement instead of `gep base, (add 0, k)`. The
@@ -44592,7 +44686,8 @@
               ty
               false
               base-place.pending
-              base-place.holder))])]
+              base-place.holder
+              base-place.elem-size))])]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 ;; A fixed-array element selected directly at a non-dynamic root: the element
@@ -44616,7 +44711,8 @@
         (deref ty)
         true
         (LowerPendingBounds.None)
-        (LowerDescriptorHolder.None))]
+        (LowerDescriptorHolder.None)
+        -1)]
     (if (and
       (not place.element?)
       (not place.dynamic?)
@@ -44968,7 +45064,8 @@
         elem-ty
         true
         (LowerPendingBounds.None)
-        (LowerDescriptorHolder.None))]
+        (LowerDescriptorHolder.None)
+        (lower-type-size ctx (& elem-ty)))]
     (if place.dynamic?
       (begin
         (set! element.holder (LowerDescriptorHolder.Some (box place)))
@@ -45018,7 +45115,8 @@
                     element.ty
                     element.element?
                     (LowerPendingBounds.Check unsigned-index length)
-                    element.holder))]
+                    element.holder
+                    element.elem-size))]
               [(ResultLowerStorePlace.Err error)
                 (ResultLowerStorePlace.Err error)])])])))
 
@@ -45066,7 +45164,8 @@
                           (ast.AstType.Never)
                           false
                           (LowerPendingBounds.None)
-                          (LowerDescriptorHolder.None))
+                          (LowerDescriptorHolder.None)
+                          -1)
                         idx
                         idx-ty
                         length
@@ -45139,7 +45238,15 @@
                       ;; projections; keep the byte offset after a merge.
                       false
                       (LowerPendingBounds.None)
-                      (LowerDescriptorHolder.None)))])])])]))
+                      (LowerDescriptorHolder.None)
+                      ;; A side without a buffer is not read through one.
+                      (cond
+                        [(not right.dynamic?) left.elem-size]
+                        [(or
+                            (not left.dynamic?)
+                            (= left.elem-size right.elem-size))
+                          right.elem-size]
+                        [else -1])))])])])]))
 
 (define (lower-capture-store-if-branches
   [scope : LowerExprScope]
@@ -45403,7 +45510,8 @@
                             ty
                             false
                             (LowerPendingBounds.None)
-                            (LowerDescriptorHolder.None))))])])])])]))
+                            (LowerDescriptorHolder.None)
+                            -1)))])])])])]))
 
 ;; Value-producing receivers (literal/call/escape/try) own the storage returned
 ;; by their evaluation. Unlike a projection of a live descriptor, that home
@@ -46510,7 +46618,8 @@
                 ty
                 false
                 (LowerPendingBounds.None)
-                (LowerDescriptorHolder.None))
+                (LowerDescriptorHolder.None)
+                -1)
               origin)])]
       [_
         (ResultLowerStorePlace.Err
@@ -46822,7 +46931,7 @@
             arr-value
             0
             buf
-            (U64))
+            (lower-elem-ptr-type ctx elem-ty))
           arr-value
           8
           new-len
@@ -47020,7 +47129,11 @@
   [value-ir : ir.CompilerIrValue]) : LowerExpr
   (match (lower-load-at-offset state arr-value 8 (& (I64)))
     [(Expr len-state old-len _)
-      (match (lower-load-at-offset len-state arr-value 0 (& (U64)))
+      (match (lower-load-at-offset
+        len-state
+        arr-value
+        0
+        (& (lower-elem-ptr-type ctx (& elem-ty))))
         [(Expr buf-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
@@ -51551,6 +51664,7 @@
           (lower-spmd-scope-env scope)
           (lower-spmd-scope-type-env scope))
         s
+        false
         (ast.ast-node-pool-context-expr-push pools (Var name))))
       [(Fields fields-state ptr len _)
         (set!
@@ -52536,15 +52650,21 @@
     [_ (No)]))
 
 (define (lower-array-var-set-empty) : LowerArrayVarSet
-  (LowerArrayVarSet (__tl_make-array i64 0) (__tl_make-array i64 0) 0))
+  (LowerArrayVarSet
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0))
 
 (define (lower-array-var-set-add
   [set : LowerArrayVarSet]
   [var : i64]
-  [offset : i64]) : LowerArrayVarSet
+  [offset : i64]
+  [elem-size : i64]) : LowerArrayVarSet
   (let
     [vars : (__tl_dyn-array i64) set.vars]
     [offsets : (__tl_dyn-array i64) set.offsets]
+    [sizes : (__tl_dyn-array i64) set.sizes]
     [count : i64 set.count]
     [index : i64 0]
     [found : bool false]
@@ -52557,11 +52677,12 @@
           (set! found true))
         (+= index 1)))
     (if found
-      (LowerArrayVarSet vars offsets count)
+      (LowerArrayVarSet vars offsets sizes count)
       (begin
         (__tl_array-push! vars var)
         (__tl_array-push! offsets offset)
-        (LowerArrayVarSet vars offsets (+ count 1))))))
+        (__tl_array-push! sizes elem-size)
+        (LowerArrayVarSet vars offsets sizes (+ count 1))))))
 
 (define (lower-array-var-set-merge
   [left : LowerArrayVarSet]
@@ -52569,6 +52690,7 @@
   (let
     [vars : (__tl_dyn-array i64) right.vars]
     [offsets : (__tl_dyn-array i64) right.offsets]
+    [sizes : (__tl_dyn-array i64) right.sizes]
     [count : i64 right.count]
     [out : LowerArrayVarSet left]
     (for [index (iterator.range 0 count)]
@@ -52577,7 +52699,8 @@
         (lower-array-var-set-add
           out
           (array-ref vars index)
-          (array-ref offsets index))))
+          (array-ref offsets index)
+          (array-ref sizes index))))
     out))
 
 (define (lower-array-var-set-max-offset [set : (& set LowerArrayVarSet)]) : i64
@@ -54797,6 +54920,7 @@
             (lower-spmd-array-view-base-name
               ctx
               (lower-context-expr-get ctx arr-box))]
+          [elem-size : i64 -1]
           [lanes : i64
             (match (lower-contiguous-sequence-var
               ctx
@@ -54804,6 +54928,7 @@
               (lower-spmd-scope-type-env s)
               (lower-context-expr-get ctx arr-box))
               [(Some _ elem)
+                (set! elem-size (lower-type-size ctx (& elem)))
                 (lower-simd-lanes-for-elem (lower-clone-mode (& log.mode)) elem)]
               [(No) -1])]
           (when
@@ -54813,7 +54938,8 @@
               (lower-array-var-set-add
                 (replace! log.guards (lower-array-var-set-empty))
                 array-var
-                off)))
+                off
+                elem-size)))
           (when
             (or (< off 0) (and (>= array-var lower-spmd-uniform) (< lanes 0)))
             (set! log.unmasked true))
@@ -56650,21 +56776,40 @@
           (No))]
       [_ (No)])))
 
-(define (lower-vector-map-value-array-vars [plan : (& LowerVectorMapValue)]) : LowerArrayVarSet
+(define (lower-vector-map-value-array-vars
+  [plan : (& LowerVectorMapValue)]
+  [elem-ty : (& ast.AstType)]) : LowerArrayVarSet
   (match plan
-    [(or (Array array-var) (Gather _ array-var) (BroadcastArray array-var _))
-      (lower-array-var-set-add (lower-array-var-set-empty) array-var 0)]
+    [(or (Array array-var) (BroadcastArray array-var _))
+      (lower-array-var-set-add
+        (lower-array-var-set-empty)
+        array-var
+        0
+        (lower-vector-map-elem-size elem-ty))]
+    ;; The gang reads the i64 indexes, not the source.
+    [(Gather _ index-var)
+      (lower-array-var-set-add (lower-array-var-set-empty) index-var 0 8)]
     [(or (GatherLaneOffset _ _) (LaneArray _) (Uniform _) (LaneIndex)
          (LaneCount))
       (lower-array-var-set-empty)]
     [(GatherComputed _ index-plan)
-      (lower-vector-map-value-array-vars (deref index-plan))]
-    [(or (Shuffle lhs rhs) (Stage _ lhs rhs) (BinOp _ lhs rhs))
+      (lower-vector-map-value-array-vars (deref index-plan) (& (I64)))]
+    [(Shuffle source selector)
       (lower-array-var-set-merge
-        (lower-vector-map-value-array-vars (deref lhs))
-        (lower-vector-map-value-array-vars (deref rhs)))]
-    [(or (UnOp _ src) (ActiveLane _ src) (Bitcast _ src) (Cast _ src))
-      (lower-vector-map-value-array-vars (deref src))]))
+        (lower-vector-map-value-array-vars (deref source) elem-ty)
+        (lower-vector-map-value-array-vars (deref selector) (& (I64))))]
+    [(Stage staged-ty staged value)
+      (lower-array-var-set-merge
+        (lower-vector-map-value-array-vars (deref staged) staged-ty)
+        (lower-vector-map-value-array-vars (deref value) elem-ty))]
+    [(BinOp _ lhs rhs)
+      (lower-array-var-set-merge
+        (lower-vector-map-value-array-vars (deref lhs) elem-ty)
+        (lower-vector-map-value-array-vars (deref rhs) elem-ty))]
+    [(or (UnOp _ src) (ActiveLane _ src))
+      (lower-vector-map-value-array-vars (deref src) elem-ty)]
+    [(or (Bitcast from-ty src) (Cast from-ty src))
+      (lower-vector-map-value-array-vars (deref src) from-ty)]))
 
 (define (lower-vector-map-store-list-empty) : LowerVectorMapStoreList
   (LowerVectorMapStoreList (__tl_make-array LowerVectorMapStore 0) 0))
@@ -56684,7 +56829,8 @@
   (& (array-ref stores.items index)))
 
 (define (lower-vector-map-store-list-array-vars
-  [stores : (& LowerVectorMapStoreList)]) : LowerArrayVarSet
+  [stores : (& LowerVectorMapStoreList)]
+  [elem-ty : (& ast.AstType)]) : LowerArrayVarSet
   (let
     [count : i64 stores.count]
     [arrays : LowerArrayVarSet (lower-array-var-set-empty)]
@@ -56695,8 +56841,14 @@
             arrays
             (lower-array-var-set-merge
               arrays
-              (lower-vector-map-value-array-vars value-plan)))
-          (set! arrays (lower-array-var-set-add arrays dst-array 0))
+              (lower-vector-map-value-array-vars value-plan elem-ty)))
+          (set!
+            arrays
+            (lower-array-var-set-add
+              arrays
+              dst-array
+              0
+              (lower-vector-map-elem-size elem-ty)))
           unit]))
     arrays))
 
@@ -57099,11 +57251,12 @@
 
 (define (lower-array-data-pointer-value
   [state : LowerState]
-  [arr-value : ir.CompilerIrValue]) : LowerExpr
+  [arr-value : ir.CompilerIrValue]
+  [elem-size : i64]) : LowerExpr
   ;; Dynamic-array fat header slot 0 is the element data pointer. Emit it as a
   ;; normal load keyed by the array header value so redundant-load CSE can see
   ;; repeated SIMD accesses to the same base.
-  (lower-emit-load state arr-value (& (U64))))
+  (lower-emit-load state arr-value (& (lower-elem-ptr-of-size elem-size))))
 
 (define (lower-sequence-len-value [state : LowerState] [sequence-var : i64]) : LowerExpr
   (if (lower-sequence-var-slice? sequence-var)
@@ -57116,19 +57269,21 @@
 
 (define (lower-sequence-data-pointer-value
   [state : LowerState]
-  [sequence-var : i64]) : LowerExpr
+  [sequence-var : i64]
+  [elem-size : i64]) : LowerExpr
   (match (lower-masked-preheader-array-data-get state sequence-var)
-    [(Some data-ptr) (Expr state data-ptr (U64))]
+    [(Some data-ptr) (Expr state data-ptr (lower-elem-ptr-of-size elem-size))]
     [(No)
       (if (lower-sequence-var-slice? sequence-var)
         (lower-emit-word
           state
           (& (lower-sequence-ir-value sequence-var))
           0
-          (& (U64)))
+          (& (lower-elem-ptr-of-size elem-size)))
         (lower-array-data-pointer-value
           state
-          (lower-sequence-ir-value sequence-var)))]))
+          (lower-sequence-ir-value sequence-var)
+          elem-size))]))
 
 (define (lower-sequence-element-addr
   [ctx : tc_core.TcContext]
@@ -57138,7 +57293,10 @@
   [idx-ty : (& idx-ty ast.AstType)]
   [elem-ty : (& elem-ty ast.AstType)]) : LowerExpr
   (if (lower-sequence-var-slice? sequence-var)
-    (match (lower-sequence-data-pointer-value state sequence-var)
+    (match (lower-sequence-data-pointer-value
+      state
+      sequence-var
+      (lower-type-size ctx elem-ty))
       [(Expr data-state data-ptr _)
         (match (lower-sequence-len-value data-state sequence-var)
           [(Expr len-state length-i64 _)
@@ -57187,7 +57345,10 @@
   [lanes : i64]
   [elem-ty : (& ast.AstType)]
   [active-mask : ir.CompilerIrMaybeValue]) : LowerExpr
-  (match (lower-sequence-data-pointer-value state sequence-var)
+  (match (lower-sequence-data-pointer-value
+    state
+    sequence-var
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (match active-mask
         [(No)
@@ -57304,7 +57465,10 @@
   [value : ir.CompilerIrValue]
   [lanes : i64]
   [elem-ty : (& elem-ty ast.AstType)]) : LowerState
-  (match (lower-sequence-data-pointer-value state sequence-var)
+  (match (lower-sequence-data-pointer-value
+    state
+    sequence-var
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (lower-emit-vector-store-data
         data-state
@@ -58340,9 +58504,14 @@
           [exit-label : i64 (ir.compiler-ir-label-none)]
           [arrays : LowerArrayVarSet
             (lower-array-var-set-add
-              (lower-array-var-set-add (lower-array-var-set-empty) input-var 0)
+              (lower-array-var-set-add
+                (lower-array-var-set-empty)
+                input-var
+                0
+                (lower-vector-map-elem-size (& elem-ty)))
               output-var
-              0)]
+              0
+              (lower-vector-map-elem-size (& elem-ty)))]
           [vector-limit : ir.CompilerIrValue Unit]
           [vector-start-ok : ir.CompilerIrValue Unit]
           [next-index : ir.CompilerIrValue Unit]
@@ -58403,11 +58572,17 @@
             (lower-spmd-bind-value!
               s
               input-data
-              (lower-sequence-data-pointer-value s input-var))
+              (lower-sequence-data-pointer-value
+                s
+                input-var
+                (lower-vector-map-elem-size (& elem-ty))))
             (lower-spmd-bind-value!
               s
               output-data
-              (lower-sequence-data-pointer-value s output-var))
+              (lower-sequence-data-pointer-value
+                s
+                output-var
+                (lower-vector-map-elem-size (& elem-ty))))
             (lower-spmd-bind-value!
               s
               next-index
@@ -58950,8 +59125,13 @@
     [arrays
       (match (& input)
         [(Array array-var _)
-          (lower-array-var-set-add (lower-array-var-set-empty) array-var 0)]
-        [(Value value-plan) (lower-vector-map-value-array-vars value-plan)])]
+          (lower-array-var-set-add
+            (lower-array-var-set-empty)
+            array-var
+            0
+            (lower-vector-map-elem-size (& elem-ty)))]
+        [(Value value-plan)
+          (lower-vector-map-value-array-vars value-plan (& elem-ty))])]
     [vector-limit : ir.CompilerIrValue Unit]
     [vector-start-ok : ir.CompilerIrValue Unit]
     [next-index : ir.CompilerIrValue Unit]
@@ -58977,7 +59157,10 @@
         (lower-spmd-bind-value!
           s
           data-ptr
-          (lower-sequence-data-pointer-value s array-var))]
+          (lower-sequence-data-pointer-value
+            s
+            array-var
+            (lower-vector-map-elem-size (& elem-ty))))]
       [(Value value-plan)
         (match (lower-vector-map-preheader-cache-plan
           s
@@ -59269,7 +59452,10 @@
   [mask : (& mask ir.CompilerIrValue)]
   [lanes : i64]
   [elem-ty : (& elem-ty ast.AstType)]) : LowerState
-  (match (lower-sequence-data-pointer-value state sequence-var)
+  (match (lower-sequence-data-pointer-value
+    state
+    sequence-var
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (lower-emit-predicated-store-data
         data-state
@@ -59462,6 +59648,17 @@
 ;; literals and already-bound scalar vars for `Uniform`; safe SPMD rejects
 ;; mutation of bindings declared outside the body, so these materializations
 ;; dominate both the full vector loop and its masked AVX-512 tail.
+;; The size of an element in memory, or -1 for a type that no gang reads.
+(define (lower-vector-map-elem-size [ty : (& ast.AstType)]) : i64
+  (match ty
+    [(or (Bool) (Char)) 1]
+    [_
+      (let
+        [bytes : i64 (lower-vector-map-scalar-lane-bytes ty)]
+        (if (= bytes 0)
+          -1
+          bytes))]))
+
 (define (lower-vector-map-scalar-lane-bytes [ty : (& ast.AstType)]) : i64
   (match ty
     [(or (I8) (U8)) 1]
@@ -59594,7 +59791,10 @@
     (for [index (iterator.range 0 arrays.count)]
       (let
         [array-var : i64 (array-ref arrays.vars index)]
-        (match (lower-sequence-data-pointer-value s array-var)
+        (match (lower-sequence-data-pointer-value
+          s
+          array-var
+          (array-ref arrays.sizes index))
           [(Expr next-s data-ptr _)
             (set! s next-s)
             (set!
@@ -59895,7 +60095,10 @@
   [lanes : i64]
   [elem-ty : (& ast.AstType)]
   [emit-mode : (& LowerVectorMapEmitMode)]) : LowerExpr
-  (match (lower-sequence-data-pointer-value state array-var)
+  (match (lower-sequence-data-pointer-value
+    state
+    array-var
+    (lower-vector-map-elem-size elem-ty))
     [(Expr data-state data-ptr _)
       (lower-emit-vector-array-data-for-mode
         data-state
@@ -60005,7 +60208,10 @@
         (lower-spmd-bind-value!
           s
           source-data
-          (lower-sequence-data-pointer-value s source-var))
+          (lower-sequence-data-pointer-value
+            s
+            source-var
+            (lower-vector-map-elem-size elem-ty)))
         (when
           lane-offset?
           (let
@@ -60020,7 +60226,7 @@
         (lower-spmd-bind-value!
           s
           table-data
-          (lower-sequence-data-pointer-value s table-var))
+          (lower-sequence-data-pointer-value s table-var 8))
         (when
           (and lane-offset? (> lane-offset 0))
           (let
@@ -60602,7 +60808,10 @@
                       (lower-spmd-bind-value!
                         s
                         source-data
-                        (lower-sequence-data-pointer-value s source-var))
+                        (lower-sequence-data-pointer-value
+                          s
+                          source-var
+                          (lower-vector-map-elem-size elem-ty)))
                       (match (lower-state-alloc-var s)
                         [(Alloc alloc-s var)
                           (set!
@@ -61172,7 +61381,10 @@
               (lower-spmd-bind-value!
                 s
                 data
-                (lower-sequence-data-pointer-value s dst-array))
+                (lower-sequence-data-pointer-value
+                  s
+                  dst-array
+                  (lower-vector-map-elem-size elem-ty)))
               (lower-spmd-bind-value!
                 s
                 ptr
@@ -62074,7 +62286,8 @@
                           array-var
                           (& idx-value)
                           idx-box)
-                        array-var)
+                        array-var
+                        (lower-type-size ctx (& resolved)))
                         [(Expr data-state data-ptr _)
                           (match (lower-emit-elem-addr-gep
                             ctx
@@ -66079,7 +66292,10 @@
     (for [array-index (iterator.range 0 arrays.count)]
       (let
         [array-var : i64 (array-ref arrays.vars array-index)]
-        (match (lower-sequence-data-pointer-value s array-var)
+        (match (lower-sequence-data-pointer-value
+          s
+          array-var
+          (array-ref arrays.sizes array-index))
           [(Expr next-state data-ptr _)
             (set! s next-state)
             (lower-masked-preheader-array-data-add! s array-var data-ptr)])))
@@ -66511,8 +66727,8 @@
               s
               index
               body-id).guards]
-          [(DirectMap stores _ _)
-            (lower-vector-map-store-list-array-vars stores)])]
+          [(DirectMap stores elem-ty _)
+            (lower-vector-map-store-list-array-vars stores elem-ty)])]
       [plan-flags : i64
         (match (& strategy)
           [(Masked _) 0]
