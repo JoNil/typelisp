@@ -1,0 +1,59 @@
+# A helper's write is an effect whatever it writes, unless it sets a local number,
+# `bool` or `char` (#12903).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+# The item of a `for` that consumes an array has the name of a local or a function.
+file item.tl
+(define total : i64 0)
+(define (pure [k : i64]) (:cold) : unit (while (< k 0) unit))
+(define (bump [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (set! total (+ total 1))))
+(define (h [k : i64]) (:cold) : unit (begin (while (< k 0) unit) (for [pure (array bump)] (pure k))))
+(define (run [o : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (h 1) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (main) : i64 (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] (run (&mut o) 16) total))
+
+end-file
+
+file item-grow.tl
+(define (h [a : (&mut r (__tl_dyn-array i64))] [k : i64]) (:cold) : unit (let [t (box 0)] (while (< k 0) unit) (for [t (array a)] (when (< (array-length (deref t)) 64) (set! (deref t) (__tl_make-array i64 64))))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n]) (begin (h a 1) (if (> i 0) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 8)] [b : (__tl_dyn-array i64) (__tl_make-array i64 64)] [bad : i64 0] [k : i64 0]
+    (run (&mut a) 16)
+    (while (< k 64) (when (!= (array-ref b k) 0) (set! bad (+ bad 1))) (set! k (+ k 1)))
+    bad))
+
+end-file
+
+case c449-write-forms
+source tests/spmd/c449_write_forms.tl
+do link-run
+exit 42
+
+case c449-write-forms-own
+source tests/spmd/c449_write_forms.tl
+do link-run
+args --cfg own
+exit 42
+
+case c449-write-item-callee
+source {{work}}/item.tl
+do link-run
+exit 16
+
+case c449-write-item-array
+source {{work}}/item-grow.tl
+do link-run
+exit 0
+
+# Setting a copy keeps the loop's gangs.
+case c449-write-copy-gangs-{{each}}
+each let match char tuple_pat
+source tests/spmd/c449_write_forms.tl
+mode sse2 avx2 avx512
+do compile
+in fn _tl_c449_write_forms_run_copy_{{each}}
+contains foreach_avx512_mask_body

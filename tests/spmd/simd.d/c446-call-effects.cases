@@ -1,0 +1,237 @@
+# A call in a gang loop whose effect each iteration must repeat (#12855, #12903).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+source tests/spmd/c446_call_effects.tl
+
+# The programs of the two issues.
+file replace.tl
+(define (change [a : (&mut (__tl_dyn-array i64))]) : unit
+  (when (< (array-length (deref a)) 64) (set! (deref a) (__tl_make-array i64 64))))
+(define (fill [a : (&mut (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (begin (change a) (if (> i 0) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 8)] [b : (__tl_dyn-array i64) (__tl_make-array i64 64)] [bad : i64 0] [k : i64 0]
+    (fill (&mut a) 16) (while (< k 64) (when (!= (array-ref b k) 0) (set! bad (+ bad 1))) (set! k (+ k 1))) bad))
+end-file
+
+file print.tl
+(import stdlib.io)
+(define (say) (:cold) : unit (io.println "x"))
+(define (fill [o : (&mut (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (begin (say) (if (> i 0) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] (fill (&mut o) 16) 0))
+end-file
+
+# A loop that observes the gang has no scalar order; a rank-2 row is scalar then.
+file lane.tl
+(define (change [a : (&mut (__tl_dyn-array i64))] [c : (&mut i64)]) (:cold) : unit
+  (while (< (deref c) 0) unit)
+  (cfg replace (set! (deref a) (__tl_make-array i64 32)) (cfg element (set! (array-ref a 1) (+ (array-ref a 1) 1)) (set! (deref c) (+ (deref c) 1)))))
+(define (run [o : (&mut (__tl_dyn-array i64))] [a : (&mut (__tl_dyn-array i64))] [c : (&mut i64)] [n : i64]) : unit
+  (cfg
+    rows
+    (foreach ([y : i64 0 1] [i : i64 0 n]) (begin (change a c) (if (> i 0) (set! (array-ref o (+ (* y n) i)) (program-index)) unit)))
+    (foreach ([i : i64 0 n]) (begin (change a c) (if (> i 0) (set! (array-ref o i) (program-index)) unit)))))
+(define (main) : i64
+  (let [o : (__tl_dyn-array i64) (__tl_make-array i64 16)] [a : (__tl_dyn-array i64) (__tl_make-array i64 16)] [c : i64 0]
+    (run (&mut o) (&mut a) (&mut c) 16) c))
+end-file
+
+# These helpers only compute a value: from the length behind a `&mut`, with storage
+# or numbers of their own, or by recursion. `checked` may only trap, which no iteration repeats.
+# `put` stores at the loop's index.
+file pure.tl
+(import stdlib.format)
+(import stdlib.io)
+(defstruct Pair (x i64) (y i64))
+(define (size [a : (&mut (__tl_dyn-array i64))]) (:cold) : i64 (array-length (deref a)))
+(define (own [k : i64]) (:cold) : i64
+  (let [t (__tl_make-array i64 4)] [p : Pair (Pair k 0)] [b : (Box i64) (box k)]
+    (while (> k 0) (set! k (- k 1)) (set! (array-ref t k) 1) (set! p.y (+ p.y (array-ref t k))) (set! (deref b) p.y))
+    (deref b)))
+(define (triangle [k : i64]) (:cold) : i64 (let [t : i64 0] (while (> k 0) (set! t (+ t k)) (set! k (- k 1))) t))
+(define (down [k : i64] [t : i64]) (:cold) : i64 (if (> k 0) (down (- k 1) (+ t 1)) t))
+(define (checked [k : i64]) (:cold) : i64
+  (let [t : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    (while (> k 20) (io.panic (format.format "too big: {}" k)))
+    (+ 4 (array-ref t k))))
+(define (put [a : (&mut (__tl_dyn-array i64))] [i : i64] [v : i64]) : unit
+  (if (> v 3) (set! (array-ref a i) v) (set! (array-ref a i) (- 0 v))))
+(define (run [a : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (cfg in-put (put a i (- i 5)) (if (< i (cfg in-size (size a) (cfg in-own (own 4) (cfg in-numbers (- (triangle 4) 6) (cfg in-down (down 4 0) (checked (- n (cfg big-index 8 (cfg big -9 10))))))))) (set! (array-ref a i) 7) (set! (array-ref a i) 1)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 16)] (run (&mut a) 13) (array-ref a (cfg in-put 12 2))))
+end-file
+
+case c446-effect-{{each}}
+each do-grow do-swap do-push do-element do-count do-global
+do link-run
+args --cfg {{each}}
+exit 42
+
+case c446-effect-late-{{each}}
+each do-grow do-swap do-push do-count
+do link-run
+args --cfg {{each}} --cfg late
+exit 42
+
+case c446-effect-read-{{each}}
+each do-swap late rows via-big via-if via-let via-match via-nested via-while
+do link-run
+args --cfg do-swap --cfg read --cfg {{each}}
+exit 42
+
+# AVX has no plan for a map with such a call, and doesn't run one that reads in scalar order.
+case c446-effect-read-flat
+mode scalar sse2
+do link-run
+args --cfg do-swap --cfg read --cfg flat
+exit 42
+
+case c446-effect-grow-{{each}}
+each flat rows via-big via-if via-let via-match via-nested via-while
+do link-run
+args --cfg do-grow --cfg {{each}}
+exit 42
+
+case c446-effect-count-{{each}}
+each flat rows via-big via-if via-let via-match via-nested via-while
+do link-run
+args --cfg do-count --cfg {{each}}
+exit 42
+
+case c446-effect-shrink-{{each}}
+each do-shrink read late flat
+do link-run
+args --cfg do-shrink --cfg {{each}}
+exit 134
+in stderr
+contains array index out of bounds: index=3 length=3
+
+case c446-effect-issue-replace
+source {{work}}/replace.tl
+do link-run
+exit 0
+
+case c446-effect-issue-print
+source {{work}}/print.tl
+do link-run
+exit 0
+in stdout
+count = 16 ^x$
+
+case c446-effect-lane-rows
+source {{work}}/lane.tl
+do link-run
+args --cfg rows
+exit 16
+
+case c446-effect-lane-{{each}}
+each count element replace
+source {{work}}/lane.tl
+mode sse2 avx2 avx512
+do compile
+args --cfg {{each}}
+exit 1
+in stderr
+contains error[E0711]
+contains each iteration must repeat this call's effect
+
+case c446-pure-{{each}}
+each in-size in-own in-numbers in-down in-checked in-put
+source {{work}}/pure.tl
+do link-run
+args --cfg {{each}}
+exit 7
+
+case c446-pure-trap-panic
+source {{work}}/pure.tl
+do link-run
+args --cfg big
+exit 134
+in stderr
+contains too big: 22
+
+case c446-pure-trap-bounds
+source {{work}}/pure.tl
+do link-run
+args --cfg big-index
+exit 134
+in stderr
+contains array index out of bounds: index=5 length=4
+
+# `own` writes an array, so its loop runs in scalar order.
+case c446-pure-gangs-{{each}}
+each in-size in-numbers in-down in-put
+source {{work}}/pure.tl
+mode sse2 avx2 avx512
+do compile
+args --cfg {{each}}
+in fn _tl_pure_run
+contains foreach_avx512_mask_body
+
+case c446-pure-gangs-checked
+source {{work}}/pure.tl
+mode avx2 avx512
+do compile
+args --cfg in-checked
+in fn _tl_pure_run
+contains foreach_avx512_mask_body
+
+# The compiler does not have the body of another package's helper: with the same
+# argument in every lane its call runs in scalar order.
+case c446-effect-package
+mode scalar avx512
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(import stdlib.io)
+(define (say) (:cold) : unit (io.println "x"))
+(define (tick [x : i64])
+  (:spmd-callable (specialization (lanes 8) (args varying) (result varying) (index-param none)))
+  : i64
+  (+ x 1))
+(define (loud [x : i64]) (:cold) : i64 (begin (say) (tick x)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (fill [o : (&mut (Slice i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (begin (provider.loud 1) (if (< i (provider.tick 4)) (set! (array-ref o i) 7) (set! (array-ref o i) 1)))))
+(define (main) : i64
+  (let [a (make-array i64 43)] (fill (&mut a) 16) (+ (array-ref a 4) (array-ref a 5))))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}" > "{{dir}}/out.txt"; test "$?" = 8 && test "$(grep -c x "{{dir}}/out.txt")" = 16
+
+# A package's helper that makes such a call has no gang version.
+case c446-effect-package-helper
+mode avx512
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(import stdlib.io)
+(define (say) (:cold) : unit (io.println "x"))
+(define (tick [x : i64])
+  (:spmd-callable (specialization (lanes 8) (args varying) (result varying) (index-param none)))
+  : i64
+  (begin (say) (+ x 1)))
+end-file
+do none
+run build --manifest-path "{{dir}}/provider/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 1
+in stderr
+contains does not support a call with an effect
