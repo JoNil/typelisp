@@ -607,8 +607,8 @@ f2:
   (let
     [mir-rows : String ""]
     [legacy-rows : String ""]
-    (name_sort.sort! (&mut mir.rows) sort.string-less?)
-    (name_sort.sort! (&mut legacy.rows) sort.string-less?)
+    (name_sort.sort! (&mut mir.rows))
+    (name_sort.sort! (&mut legacy.rows))
     (for [f (& mir.rows)]
       (set! mir-rows (str_cat.str-cat mir-rows f "\n")))
     (for [f (& legacy.rows)]

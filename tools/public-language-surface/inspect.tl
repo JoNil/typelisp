@@ -567,7 +567,7 @@
       2
       "lsp/hover/"
       "lsp-builtin-hover")
-    (ordered.sort! (&mut dynamic) sort.string-less?)
+    (ordered.sort! (&mut dynamic))
     (call-facts! (&mut facts))
     (completion-facts! (&mut facts) (lsp.lsp-completion-keywords) "lsp/keyword")
     (completion-facts! (&mut facts) (lsp.lsp-completion-builtins) "lsp/builtin")
@@ -580,7 +580,7 @@
       [extra : strings.Vec (strings.new)]
       (prelude-cfg-names! (&mut extra) (& core))
       (prelude-cfg-names! (&mut extra) (& runtime))
-      (ordered.sort! (&mut extra) sort.string-less?)
+      (ordered.sort! (&mut extra))
       (for [i (iterator.range 0 2)]
         (let
           [platform : target.CompilerTargetCfg
@@ -597,7 +597,7 @@
             (string.copy (& runtime))
             platform
             (& extra)))))
-    (ordered.sort! (&mut facts) sort.string-less?)
+    (ordered.sort! (&mut facts))
     (check-dynamic-sites!
       (&mut dynamic)
       (& facts)

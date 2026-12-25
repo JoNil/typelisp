@@ -513,7 +513,7 @@
           (let
             [sorted : fs.FsStringVector entries]
             [ok : bool true]
-            (name_sort.sort! (&mut sorted.items) sort.string-less?)
+            (name_sort.sort! (&mut sorted.items))
             (for [name (& sorted.items)]
               (cond
                 [(cache-slot-bookkeeping? name) unit]
