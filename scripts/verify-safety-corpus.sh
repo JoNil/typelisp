@@ -514,6 +514,16 @@ show_stream_if_nonempty() {
     fi
 }
 
+count_and_validate_manifest() {
+    awk -F '|' '
+        !/^#/ && NF {
+            if (NF != 5 || $1 == "" || seen[$1]++) invalid = 1
+            count++
+        }
+        END { if (invalid) exit 1; print count + 0 }
+    ' "$1"
+}
+
 # Plan all manifest cases into parallel pool jobs:
 #   - check-depth-NN: the 3 slow depth-255..257 fixtures, queued first so they
 #     never tail-straggle

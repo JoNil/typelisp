@@ -24,6 +24,40 @@ verify_no_checkout_root() {
     done
 }
 
+required_native_identities() {
+    printf '%s\n' \
+        stdlib.core_macros/__tl-clone-out \
+        stdlib.clone/deep \
+        stdlib.clone/clone-nominal-value \
+        stdlib.clone/nominal-hook-name \
+        stdlib.clone/gen-clone \
+        stdlib.clone/gen-clone-named \
+        stdlib.dense_list/compiler-dense-list-operations \
+        stdlib.serialize/serialize \
+        stdlib.sort/vec \
+        stdlib.text_buf/append! \
+        stdlib.vector/vector \
+        stdlib.hashmap/hashmap
+}
+
+verify_required_native_identities() {
+    native_image=$1
+    blocker_status=$2
+    for native_identity in $(required_native_identities); do
+        if ! grep -aFq "$native_identity" "$native_image"; then
+            echo "embedded stdlib tlci image is missing $native_identity" >&2
+            return 1
+        fi
+        if awk -F '\t' -v identity="$native_identity" '
+            $1 == identity && $2 == "blocked" { found = 1 }
+            END { exit !found }
+        ' "$blocker_status"; then
+            echo "$native_identity regressed to a fallback shell" >&2
+            return 1
+        fi
+    done
+}
+
 if [ "$#" -ne 0 ]; then
     echo "usage: scripts/verify-embedded-stdlib-tlci.sh" >&2
     exit 2

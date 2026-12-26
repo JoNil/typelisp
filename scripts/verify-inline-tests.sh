@@ -812,6 +812,92 @@ inline_test_check_combined() {
     fi
 }
 
+bounded_pool_run_job() {
+    if ci_timing_enabled; then
+        TYPELISP_CI_TIMING_FILE="$INLINE_TEST_POOL_DIR/timing/$1.tsv"
+    fi
+    inline_test_run_part "$1" "$2"
+}
+
+# The memory a chunk needs depends on which code its sources reach together, so
+# the planner can only estimate it. On Linux a chunk of several sources that
+# its cgroup OOM-killed (oom_kill evidence in the bounded runner's output)
+# reruns as two halves in the same slot and under the same cap, recursively; a
+# lone source still killed fails as before. Its partial output is set aside and
+# `<job>.split` sends settling to `<job>-1` and `<job>-2`. Any other failure,
+# including a 137 without that evidence and every Windows failure (a Job Object
+# report cannot tell a crash near the cap from the cap), is never rerun.
+INLINE_TEST_BOUNDED_RUN=inline_test_bounded_run
+inline_test_bounded_run() {
+    "$ROOT/scripts/run-memory-bounded.sh" "$@"
+}
+
+inline_test_oom_killed() {
+    [ "$HOST_OS" = linux ] &&
+        [ "$BOUNDED_POOL_REPORT_REASON:$BOUNDED_POOL_REPORT_EXIT_CODE" = memory-limit:137 ] &&
+        grep -q '^\[memory-limit\] OOM peak sources: ' "$1"
+}
+
+inline_test_split_part() {
+    _split_job=$1
+    _split_cap=$2
+    _split_count=$(wc -l < "$WORKDIR/$_split_job.list" | tr -d ' ')
+    echo "::warning::inline test $_split_job exceeded its $_split_cap MiB cap; rerunning its $_split_count source(s) in two halves:" \
+        $(cat "$WORKDIR/$_split_job.list")
+    _split_half=$(((_split_count + 1) / 2))
+    head -n "$_split_half" "$WORKDIR/$_split_job.list" > "$WORKDIR/$_split_job-1.list"
+    tail -n "+$((_split_half + 1))" "$WORKDIR/$_split_job.list" > "$WORKDIR/$_split_job-2.list"
+    for _split_part in "$_split_job-1" "$_split_job-2"; do
+        if [ -f "$WORKDIR/$_split_job.combined" ] && [ "$(wc -l < "$WORKDIR/$_split_part.list")" -gt 1 ]; then
+            cp "$WORKDIR/$_split_job.combined" "$WORKDIR/$_split_part.combined"
+        fi
+        if [ -f "$WORKDIR/$_split_job.no-prebuilt-stdlib" ]; then
+            cp "$WORKDIR/$_split_job.no-prebuilt-stdlib" "$WORKDIR/$_split_part.no-prebuilt-stdlib"
+        fi
+    done
+    for _split_stream in stdout stderr memory status; do
+        mv "$WORKDIR/$_split_job.$_split_stream" "$WORKDIR/$_split_job.oom-killed.$_split_stream"
+    done
+    : > "$WORKDIR/$_split_job.split"
+    ( inline_test_run_part "$_split_job-1" "$_split_cap" ) &&
+        ( inline_test_run_part "$_split_job-2" "$_split_cap" )
+}
+
+inline_test_run_part() {
+    _pool_job=$1
+    _pool_cap=$2
+    _pool_phase=batch-run
+    set -- "$COMPILER" test --batch "$WORKDIR/$_pool_job.list"
+    if [ -f "$WORKDIR/$_pool_job.combined" ]; then
+        _pool_phase=batch-run-combined
+        set -- "$@" --combined
+    fi
+    if [ -f "$WORKDIR/$_pool_job.no-prebuilt-stdlib" ]; then
+        set -- "$@" --no-prebuilt-stdlib
+    fi
+    _pool_rc=0
+    ci_timing_run "$_pool_job" "$_pool_phase" \
+        "$INLINE_TEST_BOUNDED_RUN" \
+        --limit-mib "$_pool_cap" --report "$WORKDIR/$_pool_job.memory" \
+        --timeout-seconds "$INLINE_TEST_JOB_TIMEOUT_SECONDS" -- \
+        "$@" --target "$HOST_TARGET" \
+        --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" \
+        > "$WORKDIR/$_pool_job.stdout" 2> "$WORKDIR/$_pool_job.stderr" ||
+        _pool_rc=$?
+    printf '%s\n' "$_pool_rc" > "$WORKDIR/$_pool_job.status"
+    if ! bounded_pool_read_report "$WORKDIR/$_pool_job.memory" "$_pool_rc" "$_pool_cap" "$HOST_OS"; then
+        if inline_test_oom_killed "$WORKDIR/$_pool_job.stderr" &&
+            [ "$(wc -l < "$WORKDIR/$_pool_job.list")" -gt 1 ]; then
+            inline_test_split_part "$_pool_job" "$_pool_cap"
+            return
+        fi
+        echo "inline test $_pool_job $BOUNDED_POOL_REPORT_FAILURE" \
+            "(reason=$BOUNDED_POOL_REPORT_REASON, reported-exit=$BOUNDED_POOL_REPORT_EXIT_CODE)" >&2
+        show_streams "$WORKDIR/$_pool_job.stdout" "$WORKDIR/$_pool_job.stderr"
+        return 1
+    fi
+}
+
 . "$ROOT/scripts/lib-gate.sh"
 gate_compiler
 gate_require_compiler
