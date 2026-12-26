@@ -1,0 +1,247 @@
+# Public CLI contract for `--comptime-fuel <n>` and the raised default CTFE /
+# native TLCI comptime fuel budget (10,000,000 steps; configurable 1..1,000,000,000).
+do none
+target -
+opt -
+
+case comptime-fuel-default-above-100k
+cwd .
+file heavy.tl
+(import stdlib.comptime)
+
+(defmacro (sum-steps) : Expr
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i 20000)
+      (set! acc (+ acc 1))
+      (set! i (+ i 1)))
+    (comptime.expr-int (- acc 19958))))
+
+(define (main) : i64
+  (let
+    [from-macro : i64 (sum-steps)]
+    [from-fold : i64
+      (comptime
+        (let
+          [j : i64 0]
+          (while (< j 20000)
+            (set! j (+ j 1)))
+          (- j 20000)))]
+    (+ from-macro from-fold)))
+end-file
+step check-default
+run check heavy.tl
+exit 0
+stderr empty
+step run-default
+run run heavy.tl
+exit 42
+stderr empty
+
+case comptime-fuel-budget-control
+cwd .
+file medium.tl
+(import stdlib.comptime)
+
+(defmacro (count-medium) : Expr
+  (let
+    [i : i64 0]
+    (while (< i 200)
+      (set! i (+ i 1)))
+    (comptime.expr-int (- i 193))))
+
+(define (main) : i64
+  (count-medium))
+end-file
+file over-default.tl
+(import stdlib.comptime)
+
+(defmacro (count-over-default) : Expr
+  (let
+    [i : i64 0]
+    (while (< i 800000)
+      (set! i (+ i 1)))
+    (comptime.expr-int (- i 799995))))
+
+(define (main) : i64
+  (count-over-default))
+end-file
+file stdlib-tlci.tl
+(import stdlib.vector)
+(import (vector.vector i64) as iv)
+
+(define (main) : i64
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.len (& v))))
+end-file
+step small-fuel-fails-check
+run check medium.tl --comptime-fuel 50
+exit 1
+stderr contains error[E0507]: compile-time evaluation limit exceeded
+step small-fuel-fails-compile
+run compile medium.tl --comptime-fuel 50 -o "{{dir}}/medium.s"
+exit 1
+stderr contains error[E0507]: compile-time evaluation limit exceeded
+step small-fuel-fails-build
+run build medium.tl --comptime-fuel 50 -o "{{dir}}/medium.bin"
+exit 1
+stderr contains error[E0507]: compile-time evaluation limit exceeded
+step enough-fuel-succeeds-run
+run run medium.tl --comptime-fuel 10000
+exit 7
+stderr empty
+step over-default-fails-default
+run check over-default.tl
+exit 1
+stderr contains error[E0507]: compile-time evaluation limit exceeded
+step over-default-succeeds-raised
+run run over-default.tl --comptime-fuel 15000000
+exit 5
+stderr empty
+step stdlib-tlci-small-fuel-fails
+run check stdlib-tlci.tl --comptime-fuel 2
+exit 1
+stderr contains error[E0507]: compile-time evaluation limit exceeded in macro stdlib.vector/vector
+step stdlib-tlci-default-succeeds
+run check stdlib-tlci.tl
+exit 0
+stderr empty
+
+case comptime-fuel-endless-loops
+file spin-ctfe.tl
+(import stdlib.comptime)
+
+(defmacro (spin) : Expr
+  (let
+    [n : i64 0]
+    (while true
+      (set! n (+ n 1)))
+    (comptime.expr-int n)))
+
+(define (main) : i64
+  (spin))
+end-file
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+
+(defmacro (count-many [item : Expr]) : Expr
+  (let
+    [i : i64 0]
+    (while (< i 200000)
+      (set! i (+ i 1)))
+    (comptime.expr-int (- i 199990))))
+
+(defmacro (spin [item : Expr]) : Expr
+  (let
+    [n : i64 0]
+    (while true
+      (set! n (+ n 1)))
+    (comptime.expr-int n)))
+end-file
+file app-ok/typelisp.pkg
+(package (name "app-ok") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app-ok/src/main.tl
+(import producer.src.lib as producer)
+
+(define (main) : i64
+  (producer.count-many 0))
+end-file
+file app-spin/typelisp.pkg
+(package (name "app-spin") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app-spin/src/main.tl
+(import producer.src.lib as producer)
+
+(define (main) : i64
+  (producer.spin 0))
+end-file
+cwd {{dir}}
+step ctfe-endless-stops
+run check spin-ctfe.tl
+exit 1
+stderr contains error[E0507]: compile-time evaluation limit exceeded
+step native-tlci-above-100k-default
+run check --manifest-path app-ok/typelisp.pkg
+exit 0
+stderr empty
+step native-tlci-route-check
+exec "{{compiler}}" expand --manifest-path app-ok/typelisp.pkg --at 4:4 --message-format json > "{{dir}}/native-route.ndjson"
+exit 0
+sh jq -e -s 'map(select(.kind == "macro-expansion"))[0].route == "native-tlci"' "{{dir}}/native-route.ndjson" >/dev/null
+step native-tlci-small-fuel-fails
+run check --manifest-path app-ok/typelisp.pkg --comptime-fuel 50
+exit 1
+stderr contains error[E0507]:
+stderr contains compile-time evaluation limit exceeded in macro producer.src.lib/count-many
+step native-tlci-endless-stops
+run check --manifest-path app-spin/typelisp.pkg
+exit 1
+stderr contains error[E0507]:
+stderr contains compile-time evaluation limit exceeded in macro producer.src.lib/spin
+
+case comptime-fuel-option
+each check build run compile test doc lint
+cwd .
+file ok.tl
+(define (main) : i64
+  0)
+end-file
+sh case "{{each}}" in check) CCV_prefix=selfhost-check ;; lint) CCV_prefix=selfhost-lint ;; *) CCV_prefix={{each}} ;; esac
+sh case "{{each}}" in lint) CCV_usage=2 ;; *) CCV_usage=1 ;; esac
+step range
+sh for v in 0 -1 +5 abc '' 1000000001 123456789012345678901234567890; do "{{compiler}}" {{each}} ok.tl --comptime-fuel "$v" > /dev/null 2> "{{dir}}/err"; s=$?; [ "$s" -eq {{usage}} ] || exit 1; grep -qF "{{prefix}}: --comptime-fuel expects an integer from 1 to 1000000000" "{{dir}}/err" || exit 1; done
+step missing
+exec "{{compiler}}" {{each}} ok.tl --comptime-fuel
+exit nonzero
+test {{status}} -eq {{usage}}
+sh grep -qF "{{prefix}}: --comptime-fuel requires a value" "{{stderr}}"
+step twice
+exec "{{compiler}}" {{each}} ok.tl --comptime-fuel 100 --comptime-fuel 100
+exit nonzero
+test {{status}} -eq {{usage}}
+sh grep -qF "{{prefix}}: --comptime-fuel was provided more than once" "{{stderr}}"
+step help
+run {{each}} --help
+exit 0
+stderr contains --comptime-fuel <n>
+
+case comptime-fuel-accepted-and-rejected
+cwd .
+file ok.tl
+(define (main) : i64
+  0)
+end-file
+step leading-zeros
+run check ok.tl --comptime-fuel 00500
+exit 0
+step forwarded
+run run ok.tl -- --comptime-fuel 0
+exit 0
+step expand-invalid
+run expand ok.tl --comptime-fuel 0
+exit 1
+stderr contains expand: --comptime-fuel expects an integer from 1 to 1000000000
+step lsp-invalid
+run lsp --comptime-fuel 0
+exit 2
+stderr contains lsp: --comptime-fuel expects an integer from 1 to 1000000000
+step root-help
+run --help
+exit 0
+stderr contains --comptime-fuel <n>
+step fmt-rejected
+exec "{{compiler}}" fmt ok.tl --comptime-fuel 100
+exit nonzero
+sh grep -qF "unknown flag --comptime-fuel" "{{stderr}}"
+step clean-rejected
+exec "{{compiler}}" clean ok.tl --comptime-fuel 100
+exit nonzero
+sh grep -qF "unknown flag --comptime-fuel" "{{stderr}}"

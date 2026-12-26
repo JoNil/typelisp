@@ -4725,7 +4725,9 @@
             job-state
             (let
               [owner-context : spec.SpecOwnerContext
-                (spec.spec-owner-context-new pools (& intern-state))]
+                (spec.spec-owner-context-with-comptime-fuel
+                  (spec.spec-owner-context-new pools (& intern-state))
+                  (tc.tc-job-state-comptime-fuel job-state))]
               [generated-result : spec.ResultGenProgramWithPaths
                 (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
                   (& program)

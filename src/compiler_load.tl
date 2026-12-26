@@ -3718,6 +3718,10 @@
   [state : (& CompilerLoadSessionState)]) : i64
   (compiler-load-session-invocation-paths-ref state).max-errors)
 
+(define (compiler-load-session-state-comptime-fuel
+  [state : (& CompilerLoadSessionState)]) : i64
+  (compiler-load-session-invocation-paths-ref state).comptime-fuel)
+
 (define (compiler-load-session-state-extra-tli-select-cfg?
   [state : (& CompilerLoadSessionState)]) : bool
   (compiler-load-session-invocation-paths-ref state).extra-tli-select-cfg)

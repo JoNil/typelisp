@@ -7280,3 +7280,53 @@
             536870911
             "user (size-of 1) does not suppress u32 context")]
         [_ (io.panic "u32 context with user (size-of 1) failed")]))))
+
+(test
+  compiler-ctfe-default-fuel-exceeds-100k-and-custom-budget-caps-loops
+  (test.assert-true
+    (> (ctfe.ctfe-fuel-limit) 100000)
+    "default CTFE fuel limit must exceed legacy 100,000 cap")
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
+    [i-id : i64 (ctfe.ctfe-materialize-generated-name-id "i")]
+    [i-var : i64 (ctfe.ctfe-ast-push (& env) (Var i-id))]
+    [zero : i64 (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 0)))]
+    [one : i64 (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 1)))]
+    [target : i64
+      (ctfe.ctfe-ast-push (& env) (Literal (ast.ast-lit-int 25000)))]
+    [cond-expr : i64 (ctfe.ctfe-ast-push (& env) (Binary (Lt) i-var target))]
+    [inc-expr : i64 (ctfe.ctfe-ast-push (& env) (Binary (Add) i-var one))]
+    [step-expr : i64 (ast.ast-expr-set-id-with-pools pools i-id inc-expr)]
+    [while-expr : i64 (ast.ast-expr-while-with-pools pools cond-expr step-expr)]
+    [bindings : ast.AstLetBindingList
+      (ast.ast-let-binding-cons
+        (& (ast.ast-let-binding-id i-id (Some (I64)) zero))
+        (& (ast.ast-let-binding-list-new)))]
+    [body : i64
+      (ctfe.ctfe-ast-push
+        (& env)
+        (Begin
+          (ast.ast-expr-cons
+            while-expr
+            (& (ast.ast-expr-cons i-var (& (ast.ast-expr-list-new)))))))]
+    [loop-let : i64 (ast.ast-expr-let-with-pools pools bindings body)]
+    (match (ctfe.compiler-ctfe-eval-id loop-let (& env) (ctfe.ctfe-fuel-limit))
+      [(Ok (I64 value) remaining)
+        (test.assert-i64-eq
+          value
+          25000
+          "25k-iteration CTFE loop (>100k steps) succeeds under default fuel")
+        (test.assert-true
+          (< remaining (- (ctfe.ctfe-fuel-limit) 100000))
+          "25k-iteration CTFE loop spends more than 100k steps")]
+      [_ (io.panic "25k-iteration CTFE loop should succeed under default fuel")])
+    (match (ctfe.compiler-ctfe-eval-id loop-let (& env) 50)
+      [(Err diag)
+        (test.assert-true
+          (string.eq
+            (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+            "compile-time evaluation limit exceeded")
+          "small custom fuel budget stops the loop with E0507")]
+      [(Ok _ _)
+        (io.panic "25k-iteration CTFE loop should exhaust 50-step fuel")])))

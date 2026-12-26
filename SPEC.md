@@ -12228,6 +12228,8 @@ Common Command Options:
   --stdlib-root <dir>            Search root for stdlib/... imports
   --max-errors <n>               Errors reported per compiled root before
                                  stopping (1 to 1000000; default 50)
+  --comptime-fuel <n>            Compile-time evaluation step budget per
+                                 expansion or fold (1 to 1000000000; default 10000000)
   --opt-level <0|1|2|s>|-Os            Select optimizer level
   --debug, -g                    Emit source line and unwind debug information
   --backtrace                    Alias for --debug (includes fatal-backtrace metadata)

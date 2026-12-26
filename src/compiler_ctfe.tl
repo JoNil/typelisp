@@ -3401,7 +3401,7 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (define (ctfe-fuel-limit) : i64
-  100000)
+  cdiag.compiler-comptime-fuel-default)
 
 ;; Build a diagnostic anchored at the (possibly spanned) expression.
 (define (ctfe-diagnostic-at-span
@@ -12512,29 +12512,38 @@
 ;; CTFE loops evaluate only compiler-owned values, share the normal evaluator
 ;; fuel counter, and return unit. A non-terminating loop therefore reaches the
 ;; existing deterministic fuel diagnostic instead of relying on host state.
+;; Iteration stays flat on the host stack so high `--comptime-fuel` budgets
+;; never overflow the compiler's call stack.
 (define (ctfe-eval-while
   [cond-id : i64]
   [body : (& ast.AstExprList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval-id cond-id (& env) fuel)
-    [(Ok cond-value cond-fuel)
-      (match cond-value
-        [(Bool keep-going)
-          (if keep-going
-            (match (ctfe-eval-begin-at
-              body
-              0
-              env
-              cond-fuel
-              (& (ast.AstMaybeType.No)))
-              [(Ok _ body-fuel)
-                (ctfe-eval-while cond-id body origin env body-fuel)]
-              [(Err diag) (Err diag)])
-            (Ok (Unit) cond-fuel))]
-        [_ (ctfe-eval-error origin "comptime 'while' condition must be bool")])]
-    [(Err diag) (Err diag)]))
+  (let
+    [current-fuel : i64 fuel]
+    (while true
+      (match (compiler-ctfe-eval-id cond-id (& env) current-fuel)
+        [(Ok cond-value cond-fuel)
+          (match cond-value
+            [(Bool keep-going)
+              (if keep-going
+                (match (ctfe-eval-begin-at
+                  body
+                  0
+                  env
+                  cond-fuel
+                  (& (ast.AstMaybeType.No)))
+                  [(Ok _ body-fuel) (set! current-fuel body-fuel)]
+                  [(Err diag) (return (Err diag))])
+                (return (Ok (Unit) cond-fuel)))]
+            [_
+              (return
+                (ctfe-eval-error
+                  origin
+                  "comptime 'while' condition must be bool"))])]
+        [(Err diag) (return (Err diag))]))
+    (Ok (Unit) current-fuel)))
 
 ;; CTFE assignment is intentionally limited to the mutable cells created for
 ;; lexical `let` bindings above. The right-hand side has already been evaluated
