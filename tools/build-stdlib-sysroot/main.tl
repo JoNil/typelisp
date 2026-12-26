@@ -28,6 +28,8 @@
 (import compiler_typecheck_api as api)
 (import compiler_typecheck_core as tc)
 (import compiler_x64_mir_shrink as mir_shrink)
+(import source_text_core as source)
+(import stdlib.text_buf)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.fs)
@@ -86,11 +88,142 @@
       ""
       "-s")))
 
-(define (windows-host-entry [name : (& str)] [body : (& str)]) : String
+(define (windows-host-body [body : (& str)]) : String
+  (let
+    [out (text_buf.empty)]
+    [active false]
+    [size (string.string-length body)]
+    [stack ""]
+    [skip ""]
+    [at : i64 0]
+    (while (< at size)
+      (let
+        [start at]
+        [end (source.line-end body at)]
+        [line (string.slice body at (- end at))]
+        [n (- end at)]
+        (set! at (+ end 1))
+        (unless
+          (string.eq (& skip) "")
+          (unless (string.eq (& skip) (& line)) (continue))
+          (set! skip ""))
+        (when
+          (and
+            active
+            (or
+              (source.starts-with? (& line) "    .globl ")
+              (string.eq (& line) "    .data")
+              (string.eq (& line) ".L_tl_alloc8:")
+              (string.eq (& line) ".L_tl_alloc_atomic_new_arena_entry:")))
+          (text_buf.append! out "    .seh_endproc\n")
+          (set! active false))
+        (when
+          (string.eq (& line) "    .data")
+          (text_buf.append! out (string.slice body start (- size start)))
+          (break))
+        (when
+          (and (not active) (source.starts-with? (& line) "    push"))
+          (let
+            [name (str_cat.str-cat ".L_host_frame_" (string.int->string at))]
+            (text_buf.append!
+              out
+              (str_cat.str-cat "    .seh_proc " (& name) "\n" name ":\n")))
+          (set! active true)
+          (set! stack ""))
+        (let
+          [row
+            (match line
+              [(or "tl_arena_current:" "tl_arena_set:" "tl_region_mark:"
+                   "tl_region_reset:" "tl_region_escape_reset:" "tl_alloc:"
+                   "tl_alloc_tail:" "tl_alloc_aligned:" "tl_alloc_zeroed:"
+                   "tl_alloc_global:" "tl_array_zero:")
+                (let
+                  [name (string.slice (& line) 0 (- n 1))]
+                  (str_cat.str-cat (windows-host-entry (& name)) ".L_" line))]
+              ["    call tl_alloc" "    call .L_tl_alloc"]
+              ["    jmp tl_alloc" "    jmp .L_tl_alloc"]
+              ["    call tl_array_zero" "    call .L_tl_array_zero"]
+              ["    jz tl_region_reset" "    jz .L_tl_region_reset"]
+              ["tl_arena_make:"
+                (set! skip "    .globl tl_arena_make_small")
+                "tl_arena_make:
+    movl $0x4000000, %ecx
+    jmp .L_host_make"]
+              ["tl_arena_make_small:"
+                "tl_arena_make_small:\n    movl $0x1000000, %ecx\n.L_host_make:"]
+              ["    movq $0x1000000, %rsi" "    movq %rcx, %rsi"]
+              [".L_tl_alloc_atomic_new_arena_entry:"
+                (set! skip ".L_tl_alloc_enter_abort:")
+                ".L_tl_alloc_atomic_new_arena_entry:
+    movl $1, %eax
+    jmp .L_host_grow
+.L_tl_alloc_new_arena_entry:
+    xorl %eax, %eax
+    jmp .L_host_grow"]
+              [".L_tl_alloc_enter_abort:"
+                ".L_tl_alloc_enter_abort:\n    movl $2, %eax\n.L_host_grow:"]
+              ["    jmp .L_tl_alloc_abort"
+                (if (string.is-string-prefix-at
+                  body
+                  ".L_tl_alloc_atomic_new_arena:"
+                  at)
+                  "    cmpl $2, %eax\n    je .L_tl_alloc_abort\n    testl %eax, %eax\n    jz .L_tl_alloc_new_arena"
+                  line)]
+              ["    sub $80, %rsp"
+                (set! stack "80")
+                "    subq $80, %rsp\n    .seh_stackalloc 80\n    .seh_endprologue"]
+              ["    subq $112, %rsp"
+                (set! stack "112")
+                "    subq $112, %rsp\n    .seh_stackalloc 112\n    .seh_endprologue"]
+              ["    sub $48, %rsp"
+                "    subq $48, %rsp\n    .seh_stackalloc 48\n    .seh_endprologue"]
+              [(or "    sub $40, %rsp" "    subq $40, %rsp")
+                (if active
+                  "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
+                  line)]
+              [(or "    push %rbp" "    pushq %rbp" "    pushq %rbx"
+                   "    push %rbx" "    push %rsi" "    push %r12"
+                   "    push %r13" "    pushq %r13")
+                (str_cat.str-cat
+                  (& line)
+                  "\n    .seh_pushreg "
+                  (string.slice (& line) (- n 4) 4))]
+              ["    pushq %rcx"
+                "    pushq %rcx\n    .seh_stackalloc 8\n    .seh_endprologue"]
+              ["    pushq %rdi"
+                "    pushq %rdi\n    .seh_pushreg %rdi\n    .seh_endprologue"]
+              ["    push %r14"
+                "    push %r14\n    .seh_pushreg %r14\n    subq $32, %rsp\n    .seh_stackalloc 32\n    .seh_endprologue"]
+              [(or "    mov %rbp, %rsp" "    movq %rbp, %rsp")
+                (str_cat.str-cat "    addq $" (& stack) ", %rsp")]
+              [(or "    sub $32, %rsp" "    add $32, %rsp") ""]
+              ["    pop %r14" "    addq $32, %rsp\n    pop %r14"]
+              ["    call tl_oom_abort" "    call tl_oom_abort\n    ud2"]
+              [_
+                (when
+                  (or
+                    (source.starts-with? (& line) "    push")
+                    (and
+                      (source.starts-with? (& line) "    sub")
+                      (source.ends-with? (& line) ", %rsp")))
+                  (io.panic "unexpected hosted runtime stack adjustment"))
+                line])]
+          (text_buf.append! out (str_cat.str-cat row "\n")))))
+    (when
+      (or active (not (string.eq (& skip) "")))
+      (io.panic "invalid hosted runtime frame"))
+    (for [i (iterator.range 1 9)]
+      (let
+        [name (common.compiler-backend-runtime-fast-alloc-label (* 8 i) true)]
+        (text_buf.append! out (str_cat.str-cat "    .globl " (& name) "\n"))
+        (text_buf.append! out (windows-host-entry (& name)))))
+    (text_buf.render out)))
+
+(define (windows-host-entry [name : (& str)]) : String
   (str_cat.str-cat
     name
-    ":\n    leaq "
-    body
+    ":\n    leaq .L_"
+    name
     "(%rip), %r11\n    jmp .L_tl_host_call\n"))
 
 (define (windows-runtime-member
@@ -108,44 +241,6 @@
         ""
         "%gs:0x28"
         "%r15")]
-    [entries
-      (array
-        "tl_arena_current"
-        "tl_arena_set"
-        "tl_region_mark"
-        "tl_region_reset"
-        "tl_region_escape_reset"
-        "tl_alloc"
-        "tl_alloc_tail"
-        "tl_alloc_aligned"
-        "tl_alloc_zeroed"
-        "tl_alloc_global"
-        "tl_array_zero")]
-    (for [name (& entries)]
-      (let
-        [inner (str_cat.str-cat ".L_host_" name)]
-        (set!
-          body
-          (common.compiler-backend-runtime-replace-ref
-            body
-            (& (str_cat.str-cat "\n" name ":\n"))
-            (&
-              (str_cat.str-cat
-                "\n"
-                (windows-host-entry name (& inner))
-                inner
-                ":\n"))))))
-    (for [i (iterator.range 1 9)]
-      (let
-        [name (common.compiler-backend-runtime-fast-alloc-label (* 8 i) true)]
-        (set!
-          body
-          (str_cat.str-cat
-            body
-            "    .globl "
-            (& name)
-            "\n"
-            (windows-host-entry (& name) (& (str_cat.str-cat ".L_" name)))))))
     (str_cat.str-cat
       (windows.compiler-backend-runtime-data features false)
       "    .section .CRT$XCB,\"dr\"
@@ -162,17 +257,72 @@
     .text
     .seh_proc .L_tl_host_args
 .L_tl_host_args:
-    subq $40, %rsp
-    .seh_stackalloc 40
+    pushq %rbx
+    .seh_pushreg %rbx
+    pushq %rsi
+    .seh_pushreg %rsi
+    pushq %rdi
+    .seh_pushreg %rdi
+    subq $80, %rsp
+    .seh_stackalloc 80
     .seh_endprologue
     call __p___argc
-    movl (%rax), %eax
-    movq %rax, __tl_argc(%rip)
+    movl (%rax), %ebx
+    testl %ebx, %ebx
+    js .L_tl_host_args_failed
+    movq %rbx, __tl_argc(%rip)
     call __p___argv
-    movq (%rax), %rax
-    movq %rax, __tl_argv(%rip)
-    addq $40, %rsp
+    movq (%rax), %rdi
+    testq %rdi, %rdi
+    jnz .L_tl_host_save_args
+    call __p___wargv
+    movq (%rax), %rsi
+    leaq 1(%rbx), %rcx
+    movl $8, %edx
+    call calloc
+    testq %rax, %rax
+    jz .L_tl_host_args_failed
+    movq %rax, %rdi
+.L_tl_host_next_arg:
+    subq $1, %rbx
+    jc .L_tl_host_save_args
+    testq %rsi, %rsi
+    jz .L_tl_host_args_failed
+    movl $0, 64(%rsp)
+.L_tl_host_convert:
+    movl $65001, %ecx
+    movl $128, %edx
+    movq (%rsi,%rbx,8), %r8
+    movl $-1, %r9d
+    movq (%rdi,%rbx,8), %rax
+    movq %rax, 32(%rsp)
+    movl 64(%rsp), %eax
+    movl %eax, 40(%rsp)
+    movq $0, 48(%rsp)
+    movq $0, 56(%rsp)
+    call WideCharToMultiByte
+    testl %eax, %eax
+    jz .L_tl_host_args_failed
+    cmpl $0, 64(%rsp)
+    jne .L_tl_host_next_arg
+    movl %eax, 64(%rsp)
+    movl %eax, %ecx
+    call malloc
+    testq %rax, %rax
+    jz .L_tl_host_args_failed
+    movq %rax, (%rdi,%rbx,8)
+    jmp .L_tl_host_convert
+.L_tl_host_save_args:
+    movq %rdi, __tl_argv(%rip)
+    addq $80, %rsp
+    popq %rdi
+    popq %rsi
+    popq %rbx
     ret
+.L_tl_host_args_failed:
+    movl $134, %ecx
+    call ExitProcess
+    ud2
     .seh_endproc
 
     .seh_proc .L_tl_host_init
@@ -236,17 +386,7 @@
     .seh_endproc
 
 "
-      (common.compiler-backend-runtime-sub3
-        (common.compiler-backend-runtime-replace-ref
-          body
-          "call tl_alloc\n"
-          "call .L_host_tl_alloc\n")
-        "jmp tl_alloc\n"
-        "jmp .L_host_tl_alloc\n"
-        "call tl_array_zero\n"
-        "call .L_host_tl_array_zero\n"
-        "jz tl_region_reset\n"
-        "jz .L_host_tl_region_reset\n"))))
+      (windows-host-body (& body)))))
 
 ;; Finalize the registered recipes just as the executable emitter does.
 (define (runtime-member!

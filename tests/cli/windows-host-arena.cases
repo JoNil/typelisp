@@ -60,6 +60,48 @@ file main.c
 #include <windows.h>
 extern long long host_argc(void), host_use(long long), host_spawn(long long), tl_arena_current(void);
 extern void *tl_alloc_global(long long);
+extern void tl_array_zero(void), tl_mem_fill8(void), tl_tlci_call_image_entry(void);
+extern void tl_arena_make(void), tl_arena_make_atomic(void), tl_arena_destroy(void);
+extern void tl_alloc(void), tl_alloc_aligned(void), tl_alloc_zeroed(void), tl_alloc_tail(void);
+extern void tl_region_mark(void), tl_region_reset(void), tl_alloc8(void);
+static DWORD64 unwind(DWORD64 pc, DWORD64 limit, int slots, CONTEXT *c) {
+    DWORD64 base, frame, stack[24];
+    PRUNTIME_FUNCTION fn = 0;
+    void *data;
+    while (pc && pc < limit && !(fn = RtlLookupFunctionEntry(pc, &base, 0))) ++pc;
+    if (!fn || base + fn->BeginAddress != pc || base + fn->EndAddress > limit) return 0;
+    pc += ((BYTE *)(base + fn->UnwindData))[1];
+    if (pc >= base + fn->EndAddress) return 0;
+    for (int i = 0; i < 24; ++i) stack[i] = i + 1;
+    *c = (CONTEXT){0};
+    c->Rsp = (DWORD64)stack;
+    c->Rip = pc;
+    RtlVirtualUnwind(0, base, pc, fn, c, &data, &frame, 0);
+    if (c->Rsp != (DWORD64)&stack[slots + 1] || c->Rip != stack[slots]) return 0;
+    return base + fn->EndAddress;
+}
+static int frames(void) {
+    CONTEXT c;
+    DWORD64 next;
+    if (!unwind((DWORD64)tl_array_zero, (DWORD64)tl_mem_fill8, 1, &c) || c.Rdi != 1) return 0;
+    if (!unwind((DWORD64)tl_mem_fill8, (DWORD64)tl_tlci_call_image_entry, 1, &c) || c.Rdi != 1) return 0;
+    if (!unwind((DWORD64)tl_arena_make, (DWORD64)tl_arena_make_atomic, 9, &c)) return 0;
+    if (c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
+    if (!unwind((DWORD64)tl_arena_make_atomic, (DWORD64)tl_arena_destroy, 9, &c)) return 0;
+    if (c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
+    next = unwind((DWORD64)tl_arena_destroy, (DWORD64)tl_alloc, 9, &c);
+    if (!next || c.R12 != 6 || c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
+    if (!unwind(next, (DWORD64)tl_alloc, 9, &c) || c.Rsi != 7 || c.Rbx != 8 || c.Rbp != 9) return 0;
+    next = unwind((DWORD64)tl_alloc, (DWORD64)tl_alloc_aligned, 11, &c);
+    if (!next || c.Rbp != 11) return 0;
+    if (!unwind(next, (DWORD64)tl_alloc_aligned, 11, &c) || c.Rbp != 11) return 0;
+    if (!unwind((DWORD64)tl_alloc_aligned, (DWORD64)tl_alloc_zeroed, 15, &c) || c.Rbp != 15) return 0;
+    if (!unwind((DWORD64)tl_alloc_zeroed, (DWORD64)tl_alloc_tail, 1, &c)) return 0;
+    if (!unwind((DWORD64)tl_alloc_global, (DWORD64)tl_region_mark, 7, &c)) return 0;
+    if (c.R13 != 6 || c.Rbx != 7) return 0;
+    if (!unwind((DWORD64)tl_region_reset, (DWORD64)tl_alloc8, 9, &c)) return 0;
+    return c.R14 == 5 && c.R13 == 6 && c.R12 == 7 && c.Rbx == 8 && c.Rbp == 9;
+}
 enum { count = 16 };
 static long long roots[count];
 static LONG ready;
@@ -92,6 +134,7 @@ static DWORD WINAPI run(void *arg) {
 }
 int main(void) {
     HANDLE threads[count];
+    if (!frames()) return 9;
     go = CreateEventW(0, TRUE, FALSE, 0);
     if (!go) return 1;
     for (int i = 0; i < count; ++i)

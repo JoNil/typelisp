@@ -1117,8 +1117,17 @@ file typelisp.pkg
 end-file
 file src/lib.tl
 (import stdlib.args)
+(import stdlib.io)
 (import stdlib.string)
 (define (output) (:export-symbol "c417_w") : i64
+  (unless (> (string.string-length (& (io.arg 0))) 0) (return 3))
+  (when (= (io.arg-count) 4)
+    (return
+      (if (and (string.eq (& (io.arg 1)) "--output")
+               (string.eq (& (io.arg 2)) "snow 雪 🐋")
+               (string.eq (& (io.arg 3)) ""))
+        84
+        4)))
   (match (args.parse-argv
     (args.option-spec-cons
       (args.value-option "output" "output" "o")
@@ -1137,6 +1146,15 @@ extern long long c417_w(void);
 extern long long c417_saved(void);
 int main(void) { return c417_saved() == 42 && c417_w() == 42 ? 42 : 1; }
 end-file
+file wide.c
+#include <wchar.h>
+extern long long c417_w(void), c417_saved(void);
+int wmain(int argc, wchar_t **argv) {
+    if (argc != 4 || !argv[0][0] || wcscmp(argv[1], L"--output")) return 1;
+    if (wcscmp(argv[2], L"snow \u96ea \U0001f40b") || argv[3][0] || argv[4]) return 2;
+    return c417_saved() == 84 && c417_w() == 84 ? 42 : 3;
+}
+end-file
 file link.sh
 root=$(dirname "$2")
 [ -d "$root/lib/x86_64-pc-windows-msvc" ] || root=$root/..
@@ -1148,6 +1166,9 @@ all=; [ "$3" != lld ] || all='-Xlinker -errorlimit:0'
 clang --target=x86_64-pc-windows-msvc "-fuse-ld=$3" $all "$1/main.c" "$1/target/dev/c417w.lib" ${4:+"$4"} -o "$1/prog-$3.exe" > "$1/$3.log" 2>&1 || { cat "$1/$3.log" >&2; exit 1; }
 [ -n "$4" ] || exit 0
 "$1/prog-$3.exe" --output seven77
+[ "$?" = 42 ] || exit 1
+clang --target=x86_64-pc-windows-msvc "-fuse-ld=$3" -Xlinker -entry:wmainCRTStartup "$1/wide.c" "$1/target/dev/c417w.lib" "$4" -o "$1/wide-$3.exe" || exit 1
+"$1/wide-$3.exe" --output "snow 雪 🐋" ""
 [ "$?" = 42 ]
 end-file
 step source

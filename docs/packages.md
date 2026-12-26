@@ -149,8 +149,10 @@ arguments (`stdlib.args`, `io.arg-count`) needs the constructor, so a library
 with no global to initialize fails to link on `__tl_argc`. With the prebuilt
 stdlib that holds for any use of `stdlib.io`, even `io.println`. On Windows
 the sysroot runtime reads the C runtime's arguments before library initializers
-run, even if the library has no globals. A `bin` that links the library still
-initializes each global once.
+run, even if the library has no globals. When a host such as `wmain` supplies
+only wide arguments, the library receives a UTF-8 copy of each argument.
+The host keeps its original arguments. Allocation or conversion failure exits
+with code 134. A `bin` that links the library still initializes each global once.
 
 On Linux and Windows an exported function may allocate on any thread,
 including one that C created, and needs no setup call. **On short-lived C

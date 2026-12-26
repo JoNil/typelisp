@@ -4135,9 +4135,12 @@ undefined symbol `_init`.
 On Linux a library with no global to initialize has no constructor, and reading
 the arguments from it fails to link on an undefined `__tl_argc` or `__tl_argv`,
 unless another library in the program has one. `stdlib.env` has such a global.
-On Windows the sysroot runtime saves the C runtime's `argc` and `argv` before
-the library constructors run. They are available even without a library
-constructor.
+On Windows the sysroot runtime saves the C runtime's arguments before library
+constructors run. It uses the narrow `argv` when available. With a wide entry
+point such as `wmain`, it converts each wide argument to UTF-8 if the narrow
+vector is absent. It leaves the host's arguments unchanged. Allocation or
+conversion failure exits the process with code 134. The arguments are
+available even without a library constructor.
 
 On Linux and Windows an export may allocate on any thread of the C program, with
 or without a constructor, if the program links the sysroot `libstdlib.a`
@@ -10430,39 +10433,42 @@ the `tl_arena_make` fatal-exit syscall); Windows emits kernel32
 on the arena root, so stale scratch pointers cannot observe later unrelated
 allocations at reused virtual addresses; retained chunks are released by
 full reset or arena destroy. `tl_region_mark`, `tl_arena_current`,
-`tl_arena_set`, `tl_arena_poison_enable`, and the thread entry helpers only
-read or update backend runtime state. Current-arena state is thread-local:
-Linux uses local-exec TLS, with the FS base installed by the freestanding
-entry before global initializers run; Windows x64 uses the TEB
-arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model, the same accesses are initial-exec:
-each loads the variable's GOT offset and the DSO carries `DF_STATIC_TLS`.
-There is no entry, and `tl_shared_object_init` runs the global initializers.
-Raw thread spawn initializes a fresh current-arena slot before user code
-runs, so a worker's first allocation creates an independent default arena
-chain. Once a chain exists, the slot contains its stable root; allocator and
-mark/reset internals reach the changing physical head through the root's
-`root.current` field. Before that, and after a full reset, the slot holds a
-static null-arena sentinel rather than zero: its flag word marks it shared, so
+`tl_arena_set`, `tl_arena_poison_enable`, and the thread entry helpers
+access backend runtime state. Linux uses local-exec TLS for the current arena,
+with the FS base installed by the freestanding entry before global initializers
+run. Under the Linux shared-object code model each access uses initial-exec TLS
+and loads the variable's GOT offset. The DSO carries `DF_STATIC_TLS` and has
+no entry. `tl_shared_object_init` runs the global initializers.
+Windows x64 executables use the TEB arbitrary-user slot (`GS:0x28`).
+Windows libraries in a C program use fiber-local storage (FLS) through the
+sysroot runtime (§4.3), leaving that TEB slot to the host.
+
+Each new worker starts without an arena. Its first allocation creates an
+independent default arena chain. Once a chain exists, the slot contains its
+stable root. The allocator and mark/reset helpers reach the changing physical
+head through the root's `root.current` field. Before the first allocation and
+after a full reset, they see a static null-arena sentinel. Its flag word
+marks it shared, so
 inline allocation fast paths take the runtime slow path without a separate
 null test, and runtime helpers recognize it by a dedicated null flag.
 `tl_arena_current` and `(tls-current-arena)` still report it as zero, and
-`tl_arena_set` and `(tls-current-arena-set!)` store it for zero. The Linux slot
-is initialized to the sentinel in its TLS image, and the freestanding entry,
-raw thread spawn and the Windows entries store it explicitly.
+`tl_arena_set` and `(tls-current-arena-set!)` select it for zero. The Linux
+TLS image includes the sentinel. Freestanding entry and raw worker startup
+install it explicitly in executables. In a Windows C host the runtime
+initializes its FLS index once on first use and treats an empty FLS slot as
+the sentinel, including on threads created by the host.
 
-The compiler provides two allocation-free current-arena TLS intrinsics for
-runtime-prelude code: `(tls-current-arena)` returns the stable root handle for
-the current arena, or zero before the first allocation, as `i64`;
-`(tls-current-arena-set! arena)` is a raw direct TLS store that requires an
-`unsafe` context and a zero or stable-root value. It does not perform the
-physical-segment canonicalization provided by `tl_arena_set`. Both lower
-directly to the platform TLS access used by the backend helpers
-(`%fs:tl_current_arena@tpoff` on Linux, through `@gottpoff` under the
-shared-object code model, and `GS:0x28` on Windows), emit no calls,
-and require no imports, so they are valid in `stdlib.runtime` before ordinary
-allocation is available. They name only the current-arena slot; arbitrary TLS
-slots are out of scope pending a separate
-source-level design.
+The compiler provides two current-arena intrinsics for runtime-prelude code.
+`(tls-current-arena)` returns the stable root handle as `i64`, or zero before
+the first allocation. `(tls-current-arena-set! arena)` requires an `unsafe`
+context and a zero or stable-root value. On Linux and in Windows executables
+both lower to direct access without calls or imports (`%fs:tl_current_arena@tpoff`
+on Linux, through `@gottpoff` under the shared-object code model, and
+`GS:0x28` on Windows). The direct store does no physical-segment
+canonicalization. In Windows libraries the intrinsics call `tl_arena_current`
+and `tl_arena_set`, so the store uses the latter's canonicalization to the
+stable root. Both intrinsics are usable before any TypeLisp allocation.
+They name only the current-arena slot.
 
 `tl_arena_make` creates an ordinary first-class arena with a single-threaded
 bump cursor. `tl_arena_make_atomic` creates a handle with the same
