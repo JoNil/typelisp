@@ -608,7 +608,8 @@
             -1
             -1
             -1
-            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0))]
+            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
+            1)]
         [_scratch : unit
           (unsafe
             (arena.set! scratch))]
@@ -13712,10 +13713,10 @@
           ok
           (and
             ok
-            (match (tc_core.macro-hygiene-env-lookup env-a 71)
+            (match (tc_core.macro-hygiene-env-lookup env-a 71 false)
               [(Some value) (= value 81)]
               [_ false])
-            (match (tc_core.macro-hygiene-env-lookup env-b 71)
+            (match (tc_core.macro-hygiene-env-lookup env-b 71 false)
               [(Some value) (= value 91)]
               [_ false])))
         (tc_core.macro-hygiene-env-root-finish! state-a)

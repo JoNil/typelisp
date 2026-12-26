@@ -1980,6 +1980,10 @@ Rules:
   by the template. Binding forms introduced by the template apply that fresh
   scope to their own introduced references, so generated locals can refer to
   each other without colliding with same-name caller locals.
+- A type name in a template follows the same rule, in `(type T)` and in every
+  other type position. A name that neither the definition module nor the output
+  itself binds is an error, whatever the caller, the calling template or the
+  entry file declares. To use a caller's type, take it as an operand.
 - Syntax supplied by the caller through `unquote` or `unquote-splicing`
   preserves its use-site context. A caller expression inserted under a
   macro-introduced binder therefore still resolves to the caller binding it
