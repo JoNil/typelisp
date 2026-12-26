@@ -7067,6 +7067,13 @@ Semantics:
   `(try expr)` propagation, `(break)`, and `(continue)` are rejected inside
   `foreach` bodies. Per-lane early exit is expressed with varying `while`
   (below), whose loop-carried mask retires each lane independently.
+- Nested `foreach` is rejected: neither a rank-1 nor a rank-2 `foreach` may
+  appear inside a `foreach` body (directly or via macro expansion), nor inside
+  a helper called directly or transitively from a parallel `foreach` body. Use
+  a rank-2 `foreach` for two-dimensional domains. A helper containing `foreach`
+  remains valid outside SPMD, inside a serialized `foreach-active` body, and
+  inside an ordered `spmd-scan` body (where a `foreach` inside the helper is a
+  parallel body again).
 - Programs that do not evaluate lane identity forms must produce the same
   observable result as an ordinary scalar loop over the same range; they must
   not depend on lane width or on an ordering between distinct logical
@@ -7113,8 +7120,8 @@ flattened, and the two coordinate names must differ.
   `[0, product)`, such writes are disjoint over the whole domain. Any other
   coordinate-dependent destination, including `out[x]` and `out[y]`, is
   rejected; masked branches apply the same rule to their reads and writes.
-  Helper bodies and nested `foreach` bodies see no rank-2 coordinate, so a
-  row-major write there is rejected.
+  Helper bodies see no rank-2 coordinate, so a row-major write there is
+  rejected.
 - Every backend mode keeps the scalar reference's results. The SIMD modes map
   the domain to row-local gangs (#7191):
   - The rows run in source order, in a scalar loop over `y`, and `y` advances
@@ -7189,8 +7196,7 @@ runtime-sized buffers, reading through `array-ref` and writing through
   inline in it. Every logical instance owns its copy, so a varying write there
   needs no destination proof. The binding then becomes varying: reads through
   it yield varying values. Everything else is shared storage, including
-  storage reached through a reference, slice, dynamic array, or box, and a
-  body-local binding of an enclosing `foreach` seen from a nested one.
+  storage reached through a reference, slice, dynamic array, or box.
 - A varying write into shared storage must address an array element at the
   canonical destination index; a field or tuple-element place uses the index
   of the nearest array element under it. A varying field or tuple-element
@@ -7378,7 +7384,10 @@ SPMD helper calls:
   whose body is available in the same whole-program compile is valid SPMD
   source when its varying arguments and result are scalar lane values and its
   body fits the same SPMD-safe expression surface as the containing `foreach`
-  or masked branch. The compiler may inline the helper or compile it out of
+  or masked branch. A helper called directly or transitively from a parallel
+  `foreach` body (with uniform or varying arguments) may not contain `foreach`;
+  helpers called from an ordered `spmd-scan` body or a serialized
+  `foreach-active` body may. The compiler may inline the helper or compile it out of
   line through a compiler-private masked call ABI; observable behavior
   matches the scalar reference semantics either way. In particular each
   argument is evaluated exactly once per active lane, left to right, before
@@ -10300,7 +10309,11 @@ repeats only after a partial write or an interruption by a signal. A
 process-wide lock per stream, held around the writes, keeps the output of one
 call together between threads. Output to stdout never waits for stderr, or the
 reverse. `stdout-write`, `stderr-write`, `print-error` and `BufWriter` take no
-lock, so their bytes can land inside a line. No lock is held while hooks run, so
+lock, so their bytes can land inside a line. On Linux, stdout and stderr
+inherit the process's `SIGPIPE` disposition: under the default disposition,
+writing to a closed pipe terminates the process with `SIGPIPE` (exit `141` in
+a shell); if `SIGPIPE` is ignored by the parent, the write returns `EPIPE`
+instead (socket writes already use `MSG_NOSIGNAL`). No lock is held while hooks run, so
 what a hook prints comes out before the output of the call that runs it. No output stays buffered between
 calls. If a hook replaces the Formatter callback, the output rendered so far is
 written first and later pieces go to the new callback. Direct sinks and
@@ -10416,8 +10429,7 @@ full reset or arena destroy. `tl_region_mark`, `tl_arena_current`,
 read or update backend runtime state. Current-arena state is thread-local:
 Linux uses local-exec TLS, with the FS base installed by the freestanding
 entry before global initializers run; Windows x64 uses the TEB
-arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model
-(`docs/compiler-architecture.md`, #8257), the same accesses are initial-exec:
+arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model, the same accesses are initial-exec:
 each loads the variable's GOT offset and the DSO carries `DF_STATIC_TLS`.
 There is no entry, and `tl_shared_object_init` runs the global initializers.
 Raw thread spawn initializes a fresh current-arena slot before user code

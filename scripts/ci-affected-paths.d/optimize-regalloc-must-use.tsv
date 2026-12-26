@@ -1,3 +1,2 @@
 path	required	advisory	reason
 tests/cli/optimize-regalloc-must-use.cases	stage2-optimize-regalloc-must-use	@corpus	Optimizer verifier and excluded optimizer/regalloc/IR/fold must-use cases.
-tests/tlci/must-use-inventory.d/optimizer-regalloc.md	stage2-optimize-regalloc-must-use	@docs	Optimizer/regalloc must-use inventory decisions for #7603.

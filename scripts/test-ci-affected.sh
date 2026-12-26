@@ -536,10 +536,11 @@ verify_host_plans() {
         case "$pr" in \#* | pr) continue ;; esac
         printf '@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.ids" >> "$work/$host-replay.batch"
         cat "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
-        # A changed harness selects the full table and would hide a missing
-        # map row, so the other paths must select the gate by themselves.
+        # A changed harness or a retired non-user markdown path selects the full
+        # table and would hide a missing map row, so the other paths must select
+        # the gate by themselves.
         printf '\n@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.narrow.ids" >> "$work/$host-replay.batch"
-        grep -v '^scripts/' "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
+        grep -Ev '^(scripts/|src/TESTING\.md$)' "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
         printf '\n' >> "$work/$host-replay.batch"
         # Check the captured original diff when history is available. Shallow
         # checkouts still run the regression offline from the committed fixture.
@@ -598,7 +599,7 @@ verify_host_plans() {
                 src:stage2-inline-typelisp-tests | stdlib:stage2-inline-typelisp-tests | examples:stage2-inline-typelisp-tests) continue ;; # Broad inline discovery remains advisory; named units retain explicit owners.
                 src:stage2-native-integration-corpus | stdlib:stage2-native-integration-corpus) continue ;; # Native manifest validator catalogs compiler/import dependencies by name only.
                 stdlib:stage2-arena-sanitizer-selfhost) continue ;; # Generic instrumented compiler comparison, not a declared primary fixture contract.
-                stdlib/tests:stage0-size-ratchet | stdlib/tests:stage2-arena-sanitizer-selfhost | stdlib/tests:stage2-stdlib-documentation) continue ;; # Excluded fixture trees.
+                stdlib/tests:stage2-arena-sanitizer-selfhost | stdlib/tests:stage2-stdlib-documentation) continue ;; # Excluded fixture trees.
                 tests/integration:stage2-inline-typelisp-tests) continue ;; # Broad source-suite discovery is advisory; focused tests remain owner-selected.
                 tests/safety:stage2-native-integration-corpus) continue ;; # Existence-only catalog for manifest dependency validation, not a content consumer.
             esac
@@ -1272,7 +1273,7 @@ expect_rejected malformed-batch "$fixture_selector" --batch "$work/malformed.bat
 # (src/*.tl, src/**.tl, src/compiler_*, stdlib/*.tl).
 new_base=$(git -C "$repo" rev-parse HEAD)
 mkdir -p "$repo/src/tests" "$repo/src/subdir" "$repo/stdlib/tests" "$repo/tools/brand-new-tool" \
-    "$repo/tools/stdlib-safety-audit" "$repo/tests/safety" "$repo/perf/insn-exec-declarations" \
+    "$repo/tools/stdlib-safety-audit" "$repo/tests/safety" \
     "$repo/scripts/codegen-target-dispatch.d"
 for case_row in \
     "src/new_unmapped_pass.tl|src/new_unmapped_pass.tl${TAB}stage2-selfhost-compile-manifest${TAB}@compiler${TAB}" \
@@ -1309,7 +1310,6 @@ rm -f "$repo/src/new_unmapped_pass.tl" "$repo/scripts/ci-affected-paths.d/zz-new
 printf '(define (main) : i64 0)\n' > "$repo/tests/safety/new_dir_owned_fixture.tl"
 printf '(define (main) : i64 0)\n' > "$repo/stdlib/tests/new_dir_owned_test.tl"
 printf '(define (main) : i64 0)\n' > "$repo/tools/stdlib-safety-audit/new_dir_owned_helper.tl"
-printf 'benchmark/typelisp/foo\t+1\ttest\n' > "$repo/perf/insn-exec-declarations/pr-99999.tsv"
 printf 'module\ttarget\n' > "$repo/scripts/codegen-target-dispatch.d/zz-dir-owned.tsv"
 "$fixture_selector" --base "$new_base" > "$work/dir-owned-new.ids" 2> "$work/dir-owned-new.log" ||
     fail 'newly added files in intentionally directory-owned globs were rejected'

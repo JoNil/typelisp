@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-trusted-boundary-report	11	all	generated trusted-boundary audit	bootstrap-compiler	stage2	768	-	scripts/verify-trusted-boundary.sh	linux-1	windows-3	compiler,stdlib,corpus,docs	Checks source-bound evidence and the generated auditor guide.

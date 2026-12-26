@@ -316,6 +316,8 @@ native_link_resolve_stdlib_archive() {
         return 0
     fi
     for _nl_root in \
+        "${SEED:+$(dirname -- "$SEED")}" \
+        "${SEED:+$(dirname -- "$(dirname -- "$SEED")")}" \
         "${COMPILER:+$(dirname -- "$COMPILER")}" \
         "${COMPILER:+$(dirname -- "$(dirname -- "$COMPILER")")}" \
         "${TYPELISP_BIN:+$(dirname -- "$TYPELISP_BIN")}" \
