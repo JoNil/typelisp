@@ -24,6 +24,7 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -42,24 +43,21 @@
 ;: is a file that is no such record; `FileFailed` an I/O failure, which says
 ;: nothing about what the file holds.
 (define (read-small [path : (& str)] [limit : i64]) : FileRead
-  (match (fs.try-file-metadata-no-follow path)
-    [(ErrFsMetadata error)
-      (if (io.error-not-found? error)
-        (FileMissing)
-        (FileFailed "record cannot be inspected"))]
-    [(OkFsMetadata metadata)
-      (cond
-        [(not (fs.file-kind-regular? (fs.metadata-kind metadata)))
-          (FileBad "record is not a regular file")]
-        [(> (fs.metadata-size metadata) limit)
-          (FileBad "record exceeds its byte limit")]
-        [else
-          (match (io.try-read-file path)
-            [(ErrIoBytes error)
-              (if (io.error-not-found? error)
-                (FileMissing)
-                (FileFailed "record cannot be read"))]
-            [(OkIoBytes bytes) (FileBytes (byte_buf.to-array bytes))])])]))
+  (read-path path (Keep limit)))
+
+(define (read-path [path : (& str)] [mode : (ReadMode r)]) : FileRead
+  (with
+    ([dir (rooted.inspect-root (& (fs.dirname path))) rooted.drop-directory])
+    (match (rooted.directory-status (& dir)).operation
+      [(NotFound) (return (FileMissing))]
+      [(Ok) unit]
+      [_ (return (FileFailed "record cannot be inspected"))])
+    (let
+      [chunk (read-buffer (read-limit mode))]
+      [result (read-child (& dir) (& (fs.basename path)) mode (&mut chunk))]
+      (if (rooted.ok? (rooted.close-directory! (&mut dir)))
+        result
+        (FileFailed "record directory cannot be closed")))))
 
 (define (has-suffix? [name : (& str)] [suffix : (& str)]) : bool
   (let
@@ -75,9 +73,16 @@
         (or (and (>= c '0') (<= c '9')) (and (>= c 'a') (<= c 'f')))))))
 
 (define (names-in [dir : (& str)]) : (__tl_dyn-array String)
-  (match (fs.try-read-dir dir)
-    [(OkIoStringVector entries) (entry-names (& entries))]
-    [_ (__tl_make-array String 0)]))
+  (with
+    ([root (rooted.inspect-root dir) rooted.drop-directory])
+    (let
+      [listing
+        (rooted.list-directory (& root) 4194304 262144 rooted.continue-read)]
+      (if (and
+        (rooted.ok? listing.status.operation)
+        (rooted.ok? listing.status.close))
+        (entry-names (& (fs.read-dir-split listing.names (cast 0 : char))))
+        (__tl_make-array String 0)))))
 
 (define (entry-names [entries : (& fs.FsStringVector)]) : (__tl_dyn-array
     String)
@@ -148,14 +153,17 @@
       (string.is-string-prefix-at name (& stage-infix) i)
       (has-suffix? (& (string.substring name 0 i)) suffix))))
 
-;: Whether `path` is a regular file holding exactly `data`.
+(define (same-bytes?
+  [held : (& (__tl_dyn-array u8))]
+  [data : (& byte_buf.ByteBuf)]) : bool
+  (and
+    (= (array-length (deref held)) (byte_buf.len data))
+    (all? [i (iterator.range 0 (byte_buf.len data))]
+      (= (array-ref (deref held) i) (byte_buf.ref data i)))))
+
 (define (holds? [path : (& str)] [data : (& byte_buf.ByteBuf)]) : bool
   (match (read-small path (byte_buf.len data))
-    [(FileBytes held)
-      (and
-        (= (array-length held) (byte_buf.len data))
-        (all? [i (iterator.range 0 (array-length held))]
-          (= (array-ref held i) (byte_buf.get data i (cast 0 : u8)))))]
+    [(FileBytes held) (same-bytes? (& held) data)]
     [_ false]))
 
 ;: Write `data` to the new file `path`, flushed, closed and read back: "" or
@@ -243,68 +251,95 @@
   (size i64)
   (digest String))
 
-(defenum Digested
-  (Digest i64 String)
-  (DigestFailed String))
-
 (define chunk-bytes : i64
   65536)
 
 ;: Hex SHA-256 of `data`.
 (define (bytes-digest [data : (& bytes)]) : String
-  (let
-    [state : sha.Sha256State (sha.new)]
-    (match (sha.update! (&mut state) data)
-      [(Sha256UpdateOk) unit]
-      [(Sha256UpdateErr _) (return "")])
-    (match (sha.finalize! (&mut state))
-      [(Sha256FinalizeOk digest) (sha.to-hex (& digest))]
-      [(Sha256FinalizeErr _) ""])))
+  (match (sha.digest data)
+    [(Sha256FinalizeOk digest) (sha.to-hex (& digest))]
+    [(Sha256FinalizeErr _) ""]))
 
-;: Size and hex SHA-256 of the regular file `path`, read in bounded chunks.
-(define (file-digest [path : (& str)]) : Digested
-  (match (fs.try-file-metadata-no-follow path)
-    [(ErrFsMetadata error) (return (DigestFailed (io.error-message error)))]
-    [(OkFsMetadata metadata)
+(defenum ReadMode
+  (:lifetimes r)
+  (Keep i64)
+  (Verify (& r Binding)))
+
+(define (read-limit [mode : (ReadMode r)]) : i64
+  (match mode
+    [(Keep limit) limit]
+    [(Verify binding) binding.size]))
+
+(define (read-buffer [limit : i64]) : byte_buf.ByteBuf
+  (byte_buf.from-array
+    (__tl_make-array
+      u8
+      (if (< limit chunk-bytes)
+        (+ limit 1)
+        chunk-bytes))))
+
+(define (read-child
+  [dir : (& rooted.Directory)]
+  [name : (& str)]
+  [mode : (ReadMode r)]
+  [chunk : (&mut byte_buf.ByteBuf)]) : FileRead
+  (with
+    ([reader
+        (rooted.open-reader dir name rooted.continue-read)
+        rooted.drop-reader])
+    (match (rooted.reader-status (& reader)).operation
+      [(NotFound) (return (FileMissing))]
+      [(or (WrongKind) (UnsafeResolution))
+        (return (FileBad "record is not a regular file"))]
+      [(Ok) unit]
+      [_ (return (FileFailed "record cannot be inspected"))])
+    (let
+      [state (sha.new)]
+      [out (byte_buf.new)]
+      [remaining (read-limit mode)]
+      [capacity (byte_buf.len chunk)]
+      (while true
+        (match (rooted.read-into!
+          (&mut reader)
+          (byte_buf.as-mut-bytes chunk)
+          (if (< remaining capacity)
+            (+ remaining 1)
+            capacity)
+          rooted.continue-read)
+          [(Err _) (return (FileFailed "record cannot be read"))]
+          [(Ok n)
+            (when (= n 0) (break))
+            (when
+              (> n remaining)
+              (return (FileBad "record exceeds its byte limit")))
+            (-= remaining n)
+            (let
+              [bytes (byte_buf.bytes-slice-view (byte_buf.as-bytes chunk) 0 n)]
+              (match mode
+                [(Keep _) (set! out (byte_buf.append-bytes out bytes))]
+                [(Verify _)
+                  (match (sha.update! (&mut state) bytes)
+                    [(Sha256UpdateOk) unit]
+                    [_ (return (FileFailed "digest overflow"))])]))]))
       (unless
-        (fs.file-kind-regular? (fs.metadata-kind metadata))
-        (return
-          (DigestFailed (cat.str-cat "not a regular file: " (string.copy path)))))])
-  (match (io.file-open path (OpenRead))
-    [(ErrIoFile error) (DigestFailed (io.error-message error))]
-    [(OkIoFile handle)
-      (let
-        [state : sha.Sha256State (sha.new)]
-        [size : i64 0]
-        [why : String ""]
-        [done : bool false]
-        (while (and (not done) (string.eq (& why) ""))
-          (match (io.file-read-chunk (& handle) chunk-bytes)
-            [(ErrIoRead error) (set! why (io.error-message error))]
-            [(OkIoRead chunk)
-              (+= size (byte_buf.len (& chunk.bytes)))
-              (set! done chunk.eof)
-              (match (sha.update!
-                (&mut state)
-                (byte_buf.as-bytes (& chunk.bytes)))
-                [(Sha256UpdateOk) unit]
-                [(Sha256UpdateErr _) (set! why "digest overflow")])]))
-        (match (io.file-close handle)
-          [(ErrIoUnit error)
-            (when (string.eq (& why) "") (set! why (io.error-message error)))]
-          [(OkIoUnit) unit])
-        (if (string.eq (& why) "")
-          (match (sha.finalize! (&mut state))
-            [(Sha256FinalizeOk digest) (Digest size (sha.to-hex (& digest)))]
-            [(Sha256FinalizeErr _) (DigestFailed "digest failed")])
-          (DigestFailed why)))]))
+        (rooted.ok? (rooted.close-reader! (&mut reader)))
+        (return (FileFailed "record cannot be closed")))
+      (match mode
+        [(Keep _) (FileBytes (byte_buf.to-array out))]
+        [(Verify binding)
+          (if (and
+            (= remaining 0)
+            (match (sha.finalize! (&mut state))
+              [(Sha256FinalizeOk digest)
+                (string.eq (& (sha.to-hex (& digest))) (& binding.digest))]
+              [_ false]))
+            (FileBytes (__tl_make-array u8 0))
+            (FileBad "component differs"))]))))
 
-;: Whether `path` is a regular file of exactly `binding`'s size and digest.
 (define (file-holds? [path : (& str)] [binding : (& Binding)]) : bool
-  (match (file-digest path)
-    [(Digest size digest)
-      (and (= size binding.size) (string.eq (& digest) (& binding.digest)))]
-    [(DigestFailed _) false]))
+  (match (read-path path (Verify binding))
+    [(FileBytes _) true]
+    [_ false]))
 
 ;: Copy the regular file `from` into the new file `to` in bounded chunks,
 ;: flushed, closed and read back. The binding names `to`'s last component.
@@ -413,20 +448,94 @@
     [text : String (bindings-text bindings)]
     (bytes-digest (byte_buf.str-as-bytes (& text)))))
 
-;: Whether the directory `dir` holds exactly `bindings` and nothing else,
-;: byte for byte.
+(defenum Members
+  (:lifetimes r)
+  (Bound (& r (__tl_dyn-array Binding)))
+  (Records (& r (Slice String)) i64))
+
+(defenum GenerationRead
+  (Verified (__tl_dyn-array (__tl_dyn-array u8)))
+  (NoGeneration)
+  (Incomplete String)
+  (Refused String))
+
+(define (member-name [members : (Members r)] [i : i64]) : (& r str)
+  (match members
+    [(Bound bindings) (& (array-ref (deref bindings) i).name)]
+    [(Records names _) (& (array-ref names i))]))
+
+(define (read-generation
+  [parent : (& str)]
+  [name : (& str)]
+  [members : (Members r)]) : GenerationRead
+  (with
+    ([root (rooted.inspect-root parent) rooted.drop-directory]
+      [dir (rooted.reopen-directory (& root) name) rooted.drop-directory])
+    (match (rooted.directory-status (& root)).operation
+      [(NotFound) (return (NoGeneration))]
+      [(Ok) unit]
+      [_ (return (Refused "cannot open generations directory"))])
+    (match (rooted.directory-status (& dir)).operation
+      [(NotFound) (return (NoGeneration))]
+      [(Ok) unit]
+      [_ (return (Refused "cannot open generation"))])
+    (let
+      [count
+        (match members
+          [(Bound bindings) (array-length (deref bindings))]
+          [(Records names _) (length names)])]
+      [listing
+        (rooted.list-directory (& dir) (* 256 count) count rooted.continue-read)]
+      (unless
+        (and
+          (rooted.ok? listing.status.operation)
+          (rooted.ok? listing.status.close))
+        (return (Refused "cannot list exact generation")))
+      (let
+        [actual
+          (entry-names (& (fs.read-dir-split listing.names (cast 0 : char))))]
+        [chunk (read-buffer chunk-bytes)]
+        [files (__tl_make-array (__tl_dyn-array u8) count)]
+        (for [entry (& actual)]
+          (unless
+            (any? [i (iterator.range 0 count)]
+              (string.eq entry (member-name members i)))
+            (return (Refused "unexpected generation entry"))))
+        (for [i (iterator.range 0 count)]
+          (let
+            [mode
+              (match members
+                [(Bound bindings) (Verify (& (array-ref (deref bindings) i)))]
+                [(Records _ limit) (Keep limit)])]
+            [file (member-name members i)]
+            (unless
+              (any? [entry (& actual)]
+                (string.eq entry file))
+              (return (Incomplete (string.copy file))))
+            (match (read-child (& dir) file mode (&mut chunk))
+              [(FileMissing) (return (NoGeneration))]
+              [(or (FileFailed why) (FileBad why)) (return (Refused why))]
+              [(FileBytes bytes) (set! (array-ref files i) bytes)])))
+        (let
+          [held (rooted.directory-at (& root) name (& dir))]
+          (if (and
+            (= count listing.count)
+            (rooted.ok? held.operation)
+            (rooted.ok? held.close)
+            (rooted.ok? (rooted.close-directory! (&mut dir)))
+            (rooted.ok? (rooted.close-directory! (&mut root))))
+            (Verified files)
+            (Refused "cannot verify generation")))))))
+
 (define (generation-holds?
-  [dir : (& str)]
+  [parent : (& str)]
   [bindings : (& (__tl_dyn-array Binding))]) : bool
-  (match (fs.try-read-dir dir)
-    [(ErrIoStringVector _) false]
-    [(OkIoStringVector entries)
-      (and
-        (= (fs.string-vector-len (& entries)) (array-length (deref bindings)))
-        (all? [i (iterator.range 0 (array-length (deref bindings)))]
-          (file-holds?
-            (& (fs.path-join dir (& (array-ref (deref bindings) i).name)))
-            (& (array-ref (deref bindings) i)))))]))
+  (match (read-generation
+    parent
+    (& (generation-name bindings))
+    (Bound bindings))
+    [(Verified _) true]
+    [_ false]))
 
 ;: Whether `path` is still there to remove as a real directory. Anything
 ;: else under its name, a link to a directory included, is unlinked itself
@@ -436,18 +545,24 @@
   (Unlinked bool))
 
 (define (unlink-unless-dir! [path : (& str)]) : Removal
-  (match (fs.try-file-kind-no-follow path)
-    [(ErrFsFileKind (IoNotFound _)) (Unlinked true)]
-    [(ErrFsFileKind _) (Unlinked false)]
-    [(OkFsFileKind (FsFileDirectory)) (RealDir)]
-    [(OkFsFileKind _)
-      (Unlinked
-        (or
-          (remove-file! path)
-          ;; A Windows junction is removed as a directory, without its target.
-          (match (fs.try-remove-dir-if-exists path)
-            [(OkIoUnit) true]
-            [(ErrIoUnit _) false])))]))
+  (with
+    ([root (rooted.inspect-root (& (fs.dirname path))) rooted.drop-directory]
+      [dir
+        (rooted.reopen-directory (& root) (& (fs.basename path)))
+        rooted.drop-directory])
+    (match (rooted.directory-status (& root)).operation
+      [(NotFound) (return (Unlinked true))]
+      [(Ok) unit]
+      [_ (return (Unlinked false))])
+    (match (rooted.directory-status (& dir)).operation
+      [(Ok) (RealDir)]
+      [(NotFound) (Unlinked true)]
+      [(or (WrongKind) (UnsafeResolution))
+        (Unlinked
+          (or
+            (remove-file! path)
+            (io.result-unit-ok? (fs.try-remove-dir-if-exists path))))]
+      [_ (Unlinked false)])))
 
 ;: Remove the flat directory `path` and every file in it.
 (define (remove-generation! [path : (& str)]) : bool
@@ -458,7 +573,9 @@
         [ok : bool true]
         [names : (__tl_dyn-array String) (names-in path)]
         (for [name (& names)]
-          (unless (remove-file! (& (fs.path-join path name))) (set! ok false)))
+          (match (unlink-unless-dir! (& (fs.path-join path name)))
+            [(Unlinked true) unit]
+            [_ (set! ok false)]))
         (and
           ok
           (match (fs.try-remove-dir-if-exists path)
@@ -487,71 +604,87 @@
       [(OkIoUnit) unit])
     ;; A stage left in use (on Windows, one holding a running image) keeps
     ;; its name until removable, and a later writer may reuse its process id.
-    (for [_ (iterator.range 0 stage-attempts)]
-      (let
-        [stage : String (fs.path-join parent (& (stage-name txn "")))]
-        (match (fs.try-mkdir (& stage))
-          [(OkIoUnit) (return (StageDir stage))]
-          [(ErrIoUnit error)
-            (when
-              (absent? (& stage))
-              (return (StageFailed (io.error-message error))))])))
+    (with
+      ([root (rooted.inspect-root parent) rooted.drop-directory])
+      (unless
+        (rooted.ok? (rooted.directory-status (& root)).operation)
+        (return (StageFailed "cannot open generations directory")))
+      (for [_ (iterator.range 0 stage-attempts)]
+        (let
+          [name (stage-name txn "")]
+          (with
+            ([stage
+                (rooted.create-directory
+                  (& root)
+                  (& name)
+                  rooted.never-cancelled)
+                rooted.drop-directory])
+            (match (rooted.directory-status (& stage)).operation
+              [(AlreadyExists) unit]
+              [(Ok) (return (StageDir (fs.path-join parent (& name))))]
+              [_ (return (StageFailed "cannot create generation stage"))])))))
     (StageFailed
       (cat.str-cat "no free stage name beneath " (string.copy parent)))))
 
-(defenum Published
-  (Published String)
-  (Reused String)
-  (PublishFailed String))
-
-;: Publish the populated stage `stage` beneath `parent` as the generation of
-;: `bindings`. An equal generation already there is reused. On failure the
-;: stage is gone, unless abandoned; the generation is left for `collect!`.
-(define (publish!
+(define (install!
   [txn : (&mut Txn)]
   [parent : (& str)]
   [stage : (& str)]
-  [bindings : (& (__tl_dyn-array Binding))]) : Published
+  [name : (& str)]
+  [remove : (-> (& str) bool)]) : String
   (let
-    [name : String (generation-name bindings)]
-    [final : String (fs.path-join parent (& name))]
-    [why : String (point! txn "generation rename")]
-    (cond
-      [(not (string.eq (& why) "")) unit]
-      [(generation-holds? (& final) bindings)
-        (if (remove-generation! stage)
-          (return (Reused name))
-          (set!
-            why
-            (cat.str-cat "cannot remove the stage " (string.copy stage))))]
-      ;; Any other content under this name is no one's: replace it whole.
-      [(not (remove-generation! (& final)))
-        (set!
-          why
-          (cat.str-cat
-            "cannot remove the damaged generation "
-            (string.copy (& final))))]
-      [else
-        (match (fs.try-rename stage (& final))
-          [(ErrIoUnit error) (set! why (io.error-message error))]
-          [(OkIoUnit) (return (Published name))])])
+    [why (point! txn "generation rename")]
+    (unless (string.eq (& why) "") (return why)))
+  (with
+    ([root (rooted.inspect-root parent) rooted.drop-directory]
+      [dir
+        (rooted.reopen-directory (& root) (& (fs.basename stage)))
+        rooted.drop-directory])
     (unless
-      txn.abandoned
+      (rooted.ok? (rooted.directory-status (& dir)).operation)
+      (return "cannot open generation stage"))
+    (let
+      [aside (stage-name txn "")]
+      [moved (rooted.quarantine-entry (& root) name (& aside))]
+      (match moved.operation
+        [(or (Ok) (NotFound)) unit]
+        [_ (return "cannot set aside damaged generation")])
       (let
-        [_ (remove-generation! stage)]
-        unit))
-    (PublishFailed why)))
+        [installed
+          (rooted.publish-directory!
+            (& root)
+            (& (fs.basename stage))
+            (&mut dir)
+            (& root)
+            name
+            rooted.never-cancelled)]
+        (when
+          (rooted.ok? moved.operation)
+          (if (rooted.ok? installed.operation)
+            (let
+              [_ (remove (& (fs.path-join parent (& aside))))]
+              unit)
+            (let
+              [_ (rooted.quarantine-entry (& root) (& aside) name)]
+              unit)))
+        (if (rooted.ok? installed.operation)
+          ""
+          "cannot publish generation")))))
 
 ;: Remove every stage beneath `parent` and every record stage in `dir` whose
 ;: record ends in `suffix`: under the lock, each is a killed writer's or holds
 ;: a displaced file still in use, which stays until a later writer.
-(define (remove-stages! [dir : (& str)] [suffix : (& str)] [parent : (& str)]) : unit
+(define (remove-stages!
+  [dir : (& str)]
+  [parent : (& str)]
+  [file-stage? : (-> (& str) bool)]
+  [remove : (-> (& str) bool)]) : unit
   (let
     [files : (__tl_dyn-array String) (names-in dir)]
     [stages : (__tl_dyn-array String) (names-in parent)]
     (for [name (& files)]
       (when
-        (record-stage? name suffix)
+        (file-stage? name)
         (let
           [_ (remove-file! (& (fs.path-join dir name)))]
           unit)))
@@ -559,15 +692,22 @@
       (when
         (string.is-string-prefix-at name (& stage-infix) 0)
         (let
-          [_ (remove-generation! (& (fs.path-join parent name)))]
+          [_ (remove (& (fs.path-join parent name)))]
           unit)))))
 
 ;: Remove every generation beneath `parent` that `live` does not name. The
 ;: caller passes only a complete live set: when any record cannot be read it
 ;: skips this pass, since that record may name any generation.
-(define (collect! [parent : (& str)] [live : (& svec.Vec)]) : unit
+(define (collect!
+  [parent : (& str)]
+  [live : (& svec.Vec)]
+  [remove : (-> (& str) bool)]
+  [only : (& str)]) : unit
   (let
-    [names : (__tl_dyn-array String) (names-in parent)]
+    [names
+      (if (string.eq only "")
+        (names-in parent)
+        (__tl_make-array (string.copy only)))]
     (for [name (& names)]
       (when
         (and
@@ -576,5 +716,5 @@
             (any? [i (iterator.range 0 (svec.len live))]
               (string.eq (& (svec.get live i "")) name))))
         (let
-          [_ (remove-generation! (& (fs.path-join parent name)))]
+          [_ (remove (& (fs.path-join parent name)))]
           unit)))))

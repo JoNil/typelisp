@@ -274,17 +274,6 @@
       (decode (byte_buf.to-string (byte_buf.from-array bytes)))]))
 
 ;; Freshness.
-;: Whether `path` is a regular file holding exactly the bytes of `text`.
-(define (text-file? [path : (& str)] [text : (& str)]) : bool
-  (match (io.try-read-file path)
-    [(OkIoBytes bytes) (string.eq (& (byte_buf.to-string bytes)) text)]
-    [(ErrIoBytes _) false]))
-
-;: Whether `record` matches `inputs` (the input transcript digest) and the
-;: assembly text `asm`, and every file of its generation and each
-;: conventional copy in `views` (aligned with its roles) holds its binding,
-;: byte for byte. The assembly copy is compared with `asm` directly; `asm`
-;: itself is hashed once.
 (define (runtime-fresh?
   [output-dir : (& str)]
   [record : (& Record)]
@@ -295,14 +284,11 @@
     (string.eq (& record.inputs) inputs)
     (= (array-length record.runtime) (array-length (deref views)))
     (= (array-ref record.runtime 0).size (string.string-length asm))
-    (all? [i (iterator.range 1 (array-length (deref views)))]
+    (all? [i (iterator.range 0 (array-length (deref views)))]
       (gen.file-holds?
         (& (array-ref (deref views) i))
         (& (array-ref record.runtime i))))
-    (gen.generation-holds?
-      (& (generation-dir output-dir (& record.runtime)))
-      (& record.runtime))
-    (text-file? (& (array-ref (deref views) 0)) asm)
+    (gen.generation-holds? (& (generations-dir output-dir)) (& record.runtime))
     (string.eq
       (& (array-ref record.runtime 0).digest)
       (& (gen.bytes-digest (byte_buf.str-as-bytes asm))))))
@@ -336,9 +322,13 @@
 (define (begin-scratch! [txn : (&mut gen.Txn)] [output-dir : (& str)]) : gen.Staged
   (gen.remove-stages!
     output-dir
-    (& record-suffix)
-    (& (generations-dir output-dir)))
+    (& (generations-dir output-dir))
+    file-stage?
+    gen.remove-generation!)
   (gen.create-stage! txn (& (generations-dir output-dir))))
+
+(define (file-stage? [name : (& str)]) : bool
+  (gen.record-stage? name (& record-suffix)))
 
 (defenum Side
   (SideOk (__tl_dyn-array gen.Binding))
@@ -372,9 +362,26 @@
                     unit))
                 (return (SideFailed why))]
               [(CopiedOk binding) (set! (array-ref bindings i) binding)])))
-        (match (gen.publish! txn (& parent) (& stage) (& bindings))
-          [(PublishFailed why) (SideFailed why)]
-          [_ (SideOk bindings)])])))
+        (let
+          [name (gen.generation-name (& bindings))]
+          [reuse? (gen.generation-holds? (& parent) (& bindings))]
+          [why
+            (if reuse?
+              (gen.point! txn "generation rename")
+              (gen.install!
+                txn
+                (& parent)
+                (& stage)
+                (& name)
+                gen.remove-generation!))]
+          (when
+            (and (not txn.abandoned) (or reuse? (not (string.eq (& why) ""))))
+            (unless
+              (gen.remove-generation! (& stage))
+              (return (SideFailed "cannot remove the stage"))))
+          (if (string.eq (& why) "")
+            (SideOk bindings)
+            (SideFailed why)))])))
 
 ;: Make way for the copy `view`. A running Windows image cannot be replaced
 ;: but can be renamed, so there the old copy first moves into the stage
@@ -487,4 +494,8 @@
               (&mut live)
               (gen.generation-name (& record.runtime)))]
           [_ (return unit)])))
-    (gen.collect! (& (generations-dir output-dir)) (& live))))
+    (gen.collect!
+      (& (generations-dir output-dir))
+      (& live)
+      gen.remove-generation!
+      "")))

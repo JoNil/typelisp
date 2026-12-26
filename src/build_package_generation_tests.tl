@@ -380,7 +380,7 @@
                 (expect (& (read-text (& record-path))) (& before) (& what))
                 (test.assert-true
                   (gen.generation-holds?
-                    (& (pg.generation-dir (& out) (& old.runtime)))
+                    (& (pg.generations-dir (& out)))
                     (& old.runtime))
                   (string.copy (& what)))]
               [(ViewsFailed _)
@@ -389,7 +389,7 @@
                   [now (current (& out))]
                   (test.assert-true
                     (gen.generation-holds?
-                      (& (pg.generation-dir (& out) (& now.runtime)))
+                      (& (pg.generations-dir (& out)))
                       (& now.runtime))
                     (string.copy (& what))))])
             (unless
@@ -428,7 +428,9 @@
       ;; replaces it whole instead of reusing it.
       (write-text (& (fs.path-join (& runtime-dir) "r")) "tampered")
       (test.assert-false
-        (gen.generation-holds? (& runtime-dir) (& first.runtime))
+        (gen.generation-holds?
+          (& (pg.generations-dir (& out)))
+          (& first.runtime))
         "damaged generation")
       (test.assert-false (fresh? (& out) (& first) "one") "damage is not fresh")
       (expect
@@ -436,7 +438,9 @@
         "committed"
         "rebuild")
       (test.assert-true
-        (gen.generation-holds? (& runtime-dir) (& first.runtime))
+        (gen.generation-holds?
+          (& (pg.generations-dir (& out)))
+          (& first.runtime))
         "replaced generation")
       ;; An unreadable record may name any generation: nothing is collected.
       (write-text (& (fs.path-join (& out) "other.generation")) "garbage")
@@ -445,7 +449,9 @@
         "committed"
         "build beside a malformed record")
       (test.assert-true
-        (gen.generation-holds? (& runtime-dir) (& first.runtime))
+        (gen.generation-holds?
+          (& (pg.generations-dir (& out)))
+          (& first.runtime))
         "unnamed generation kept while a record is malformed"))
     (remove-tree (& out))))
 
@@ -528,4 +534,81 @@
       [(StageDir stage)
         (test.assert-false (string.eq (& stage) (& taken)) "a fresh name")]
       [(StageFailed why) (test.assert-true false why)])
+    (remove-tree (& out))))
+
+(define (move! [from : (& str)] [to : (& str)]) : unit
+  (test.assert-true (io.result-unit-ok? (fs.try-rename from to)) "rename"))
+
+(define (restore-link! [link : (& str)] [target : (& str)]) : unit
+  (test.assert-true
+    (io.result-unit-ok?
+      (cfg windows (fs.try-remove-dir link) (fs.try-remove-file link)))
+    "remove link")
+  (move! target link))
+
+(test
+  package-generation-rejects-linked-parent-and-repairs-invalid-members
+  (let
+    [out (temp-dir)]
+    [outside (temp-dir)]
+    [held (fs.path-join (& outside) "held")]
+    [parent (pg.generations-dir (& out))]
+    (expect
+      (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+      "committed"
+      "first build")
+    (let
+      [first (current (& out))]
+      [dir (pg.generation-dir (& out) (& first.runtime))]
+      [object (fs.path-join (& dir) "o.o")]
+      [stage (fs.path-join (& parent) ".stage-7-1")]
+      [orphan
+        (fs.path-join
+          (& parent)
+          (& (gen.bytes-digest (byte_buf.str-as-bytes "orphan"))))]
+      [txn (gen.txn (gen.no-faults))]
+      (move! (& parent) (& held))
+      (make-dir-link! (& parent) (& held))
+      (test.assert-false (fresh? (& out) (& first) "one") "linked parent")
+      (write-text (& stage) "stage")
+      (write-text (& orphan) "orphan")
+      (match (pg.begin-scratch! (&mut txn) (& out))
+        [(StageFailed _) unit]
+        [_ (test.assert-true false "scratch under linked parent")])
+      (pg.collect! (& out))
+      (restore-link! (& parent) (& held))
+      (expect (& (read-text (& stage))) "stage" "outside stage")
+      (expect (& (read-text (& orphan))) "orphan" "outside orphan")
+      (test.assert-true (fresh? (& out) (& first) "one") "restored parent")
+      (move! (& dir) (& held))
+      (make-dir-link! (& dir) (& held))
+      (test.assert-false (fresh? (& out) (& first) "one") "linked generation")
+      (expect
+        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+        "committed"
+        "replace link")
+      (expect
+        (& (read-text (& (fs.path-join (& held) "o.o"))))
+        "object:one"
+        "outside object")
+      (test.assert-true (fresh? (& out) (& first) "one") "physical replacement")
+      (let
+        [saved (fs.path-join (& outside) "saved")]
+        (move! (& object) (& saved))
+        (make-dir-link! (& object) (cfg windows (& held) (& saved)))
+        (test.assert-false (fresh? (& out) (& first) "one") "linked component")
+        (expect
+          (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+          "committed"
+          "replace component link")
+        (expect (& (read-text (& saved))) "object:one" "outside component")
+        (test.assert-true (fresh? (& out) (& first) "one") "restored component"))
+      (write-text (& (fs.path-join (& dir) "extra")) "unexpected")
+      (test.assert-false (fresh? (& out) (& first) "one") "extra member")
+      (expect
+        (& (commit-text (& (commit (& out) "one" (gen.no-faults)))))
+        "committed"
+        "replace extra")
+      (test.assert-true (fresh? (& out) (& first) "one") "restored membership"))
+    (remove-tree (& outside))
     (remove-tree (& out))))
