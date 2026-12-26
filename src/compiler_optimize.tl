@@ -22771,12 +22771,6 @@
 ;; that set -- an existing preheader, and the entry gate's refusal, which is a
 ;; function-level and not a loop-level decision.
 ;;
-;; WHAT COUNTS AS EXAMINED. `opt-loop-preheaders-first-plan-from` walks the
-;; natural-loop list and stops at the first loop it rewrites, because the CFG
-;; (and the context) is stale afterwards; the surrounding round loop then walks
-;; the list again. So a loop refused in one round reports again in the next with
-;; the same verdict, and a census reads the LAST line for a header.
-;;
 ;; COST. The flag is tested first and every string is built inside the guard, so
 ;; a compile without `--trace-passes` pays one boolean test per examined loop and
 ;; nothing else -- the same shape as INL-3's `inline-shape|` tracer. The
@@ -22897,30 +22891,45 @@
       (- 0 1))
     unit))
 
-(define (opt-loop-preheaders-outside-preds-scan
-  [reachable : OptLabelSet]
+(define (opt-loop-preheaders-outside-preds
   [doms : (& doms OptDomInfo)]
-  [header : i64]
-  [body : OptLabelSet]
-  [preds : OptLabelSet]) : OptLabelSet
-  (match preds
-    [(Nil) (Nil)]
-    [(Dense _ _)
-      (let
-        [pred : i64 (opt-label-ref preds 0)]
-        [tail : OptLabelSet
-          (opt-loop-preheaders-outside-preds-scan
-            reachable
-            doms
-            header
-            body
-            (opt-label-tail preds))]
-        (if (and
-          (opt-label-contains reachable pred)
-          (not (opt-label-contains body pred))
-          (not (opt-dom-dominates? doms header pred)))
-          (opt-label-add tail pred)
-          tail))]))
+  [loop : (& OptNaturalLoop)]
+  [id : i64]) : OptLabelSet
+  (let
+    [index (& doms.index)]
+    [outside : OptLabelSet (Nil)]
+    (when
+      (>= id 0)
+      (for [edge
+        (iterator.range
+          (opt-i32-at index.preds.offsets id)
+          (opt-i32-at index.preds.offsets (+ id 1)))]
+        (let
+          [pred : i64 (opt-i32-at index.preds.edges edge)]
+          (when
+            (and
+              (array-ref index.reachable pred)
+              (not (opt-natural-loop-body-contains-id? loop pred))
+              (not (opt-dom-info-dominates-id? doms id pred)))
+            (set!
+              outside
+              (opt-label-cons (opt-cfg-index-label index pred) outside))))))
+    outside))
+
+(defenum OptPreheaderLabels
+  (:lifetimes source)
+  (Blocks (& source ir.CompilerIrBlockList))
+  (Indexed (& source OptCfgIndex)))
+
+(define (opt-preheader-label-exists?
+  [labels : (& (OptPreheaderLabels source))]
+  [label : i64]) : bool
+  (match labels
+    [(Blocks blocks) (opt-cfg-block-exists? blocks label)]
+    [(Indexed index)
+      (match (opt-cfg-index-id index label)
+        [(Some _) true]
+        [(None) false])]))
 
 (define (opt-loop-preheaders-candidate-label [header : i64] [suffix : i64]) : i64
   (ir.compiler-ir-label
@@ -22932,22 +22941,25 @@
           "__preheader"
           (string.int->string suffix))))))
 
-(define (opt-loop-preheaders-fresh-label
-  [blocks : (& blocks ir.CompilerIrBlockList)]
+(define (opt-loop-preheaders-find-label
+  [labels : (& (OptPreheaderLabels source))]
   [header : i64]
   [suffix : i64]) : i64
   (let
     [candidate : i64 (opt-loop-preheaders-candidate-label header suffix)]
-    (if (opt-cfg-block-exists? blocks candidate)
-      (opt-loop-preheaders-fresh-label blocks header (+ suffix 1))
+    (if (opt-preheader-label-exists? labels candidate)
+      (opt-loop-preheaders-find-label labels header (+ suffix 1))
       candidate)))
+
+(define (opt-loop-preheaders-fresh-label
+  [blocks : (& ir.CompilerIrBlockList)]
+  [header : i64]
+  [suffix : i64]) : i64
+  (opt-loop-preheaders-find-label (& (Blocks blocks)) header suffix))
 
 (define (opt-loop-preheaders-phi-outside-values-compatible?
   [outside : OptLabelSet]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [seen : (& ir.CompilerIrMaybeValue)]) : bool
-  ;; Every input arriving from outside must carry one value: `seen`'s, or else
-  ;; the first such input's.
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : bool
   (let
     [first : i64 -1]
     (for [index (iterator.range 0 (cast inputs.len : i64))]
@@ -22955,17 +22967,13 @@
         [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
         (when
           (opt-label-contains outside input.label)
-          (match seen
-            [(Some value)
-              (unless (opt-value-eq value (& input.value)) (return false))]
-            [(No)
-              (if (< first 0)
-                (set! first index)
-                (let
-                  [head (ir.compiler-ir-phi-input-seq-borrow inputs first)]
-                  (unless
-                    (opt-value-eq (& head.value) (& input.value))
-                    (return false))))]))))
+          (if (< first 0)
+            (set! first index)
+            (let
+              [head (ir.compiler-ir-phi-input-seq-borrow inputs first)]
+              (unless
+                (opt-value-eq (& head.value) (& input.value))
+                (return false)))))))
     true))
 
 ;; Unrolled remainder loops (`H` whose `H__unroll_body` or `H__unroll_guard`
@@ -22976,13 +22984,22 @@
 ;; setup across the hot main loop (spilling registers on the hot path) or emit
 ;; preheader arithmetic on a 0..K-1 trip tail. Keep refusing those with
 ;; `header-phi` while admitting all ordinary multi-entry loops.
-(define (opt-loop-preheaders-remainder-tail?
-  [blocks : (& ir.CompilerIrBlockList)]
+(define (opt-loop-preheaders-tail?
+  [labels : (& (OptPreheaderLabels source))]
   [header : i64]) : bool
   (or
     (opt-label-has-marker? header (opt-label-marker-foreach-tail))
-    (opt-cfg-block-exists? blocks (opt-clone-suffixed header "__unroll_body"))
-    (opt-cfg-block-exists? blocks (opt-clone-suffixed header "__unroll_guard"))))
+    (opt-preheader-label-exists?
+      labels
+      (opt-clone-suffixed header "__unroll_body"))
+    (opt-preheader-label-exists?
+      labels
+      (opt-clone-suffixed header "__unroll_guard"))))
+
+(define (opt-loop-preheaders-remainder-tail?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [header : i64]) : bool
+  (opt-loop-preheaders-tail? (& (Blocks blocks)) header))
 
 (define (opt-loop-preheaders-header-phis-compatible?
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -22995,8 +23012,7 @@
           (unless
             (opt-loop-preheaders-phi-outside-values-compatible?
               outside
-              (& inputs)
-              (& (No)))
+              (& inputs))
             (return false))]
         [_ (return true)]))
     true))
@@ -23007,46 +23023,34 @@
 ;; main loop increases register pressure and spill cost.
 (define (opt-loop-preheaders-header-reason
   [blocks : (& ir.CompilerIrBlockList)]
+  [index : (& OptCfgIndex)]
   [header : i64]
   [outside : OptLabelSet]) : i64
-  (match (opt-cfg-find-block-ref blocks header)
+  (match (opt-cfg-index-find-block-in blocks index header)
     [(No) (opt-preheader-reason-header-missing)]
     [(Some block)
       (if (and
-        (opt-loop-preheaders-remainder-tail? blocks header)
-        (match (& block)
+        (opt-loop-preheaders-tail? (& (Indexed index)) header)
+        (match block
           [(Block _ instrs)
             (not
               (opt-loop-preheaders-header-phis-compatible? (& instrs) outside))]))
         (opt-preheader-reason-header-phi)
         (opt-preheader-reason-ok))]))
 
-(define (opt-loop-preheaders-existing-candidate-scan
-  [pred-map : (& pred-map OptCfgIndex)]
-  [header : i64]
-  [outside : OptLabelSet]
-  [candidate : OptLoopPreheaderCandidate]) : OptLoopPreheaderCandidate
-  (match outside
-    [(Nil) candidate]
-    [(Dense _ _)
-      (opt-loop-preheaders-existing-candidate-scan
-        pred-map
-        header
-        (opt-label-tail outside)
-        (opt-natural-loop-preheader-candidate-add
-          pred-map
-          header
-          candidate
-          (opt-label-ref outside 0)))]))
-
 (define (opt-loop-preheaders-existing-safe-preheader?
-  [pred-map : (& pred-map OptCfgIndex)]
-  [header : i64]
+  [index : (& OptCfgIndex)]
   [outside : OptLabelSet]) : bool
-  (match (opt-natural-loop-preheader-from-candidate
-    (opt-loop-preheaders-existing-candidate-scan pred-map header outside (None)))
-    [(Some _) true]
-    [(No) false]))
+  (and
+    (= (opt-label-count outside) 1)
+    (match (opt-cfg-index-id index (opt-label-ref outside 0))
+      [(None) false]
+      [(Some id)
+        (=
+          (-
+            (opt-i32-at index.succs.offsets (+ id 1))
+            (opt-i32-at index.succs.offsets id))
+          1)])))
 
 ;; A header phi's inputs with every edge from outside the loop folded into one
 ;; edge from the new preheader, carrying the first such input's value
@@ -23107,18 +23111,48 @@
           (ir.compiler-ir-instr-seq-take! (&mut instrs) index))))
     (ir.CompilerIrInstrSeq slots count)))
 
+(defenum OptLoopPreheadersPlan
+  (No)
+  (Synthesize i64 OptLabelSet))
+
+(defstruct OptLoopPreheadersBatch
+  (headers (__tl_dyn-array OptLoopPreheadersPlan))
+  (preds (__tl_dyn-array bool))
+  (order opt_dense_i64_vec.Vec))
+
+(define (opt-loop-preheaders-empty) : OptLoopPreheadersBatch
+  (OptLoopPreheadersBatch
+    (__tl_make-array OptLoopPreheadersPlan 0)
+    (__tl_make-array bool 0)
+    (opt_dense_i64_vec.Vec (__tl_make-array i64 0) 0)))
+
+(defenum OptPreheaderTargets
+  (:lifetimes cfg plans)
+  (One i64 i64)
+  (Batch (& cfg OptCfgIndex) (& plans OptLoopPreheadersBatch) i64))
+
 (define (opt-loop-preheaders-retarget-label
-  [label : i64]
-  [header : i64]
-  [preheader : i64]) : i64
-  (if (= label header)
-    preheader
-    label))
+  [targets : (& (OptPreheaderTargets cfg plans))]
+  [label : i64]) : i64
+  (match targets
+    [(One header preheader)
+      (if (= label header)
+        preheader
+        label)]
+    [(Batch index batch pred)
+      (match (opt-cfg-index-id index label)
+        [(None) label]
+        [(Some id)
+          (match (& (array-ref batch.headers id))
+            [(Synthesize preheader outside)
+              (if (opt-label-contains outside pred)
+                preheader
+                label)]
+            [(No) label])])]))
 
 (define (opt-loop-preheaders-retarget-switch-cases
   [cases : (& ir.CompilerIrSwitchCaseSeq)]
-  [header : i64]
-  [preheader : i64]) : ir.CompilerIrSwitchCaseSeq
+  [targets : (& (OptPreheaderTargets cfg plans))]) : ir.CompilerIrSwitchCaseSeq
   (let
     [slots : (__tl_dyn-array ir.CompilerIrSwitchCase)
       (__tl_make-array ir.CompilerIrSwitchCase cases.len)]
@@ -23129,100 +23163,94 @@
             (array-ref slots index)
             (ir.CompilerIrSwitchCase.Case
               tag
-              (opt-loop-preheaders-retarget-label label header preheader)))]))
+              (opt-loop-preheaders-retarget-label targets label)))]))
     (ir.compiler-ir-switch-case-seq-of slots cases.len)))
 
 (define (opt-loop-preheaders-retarget-instr
   [instr : ir.CompilerIrInstr]
-  [header : i64]
-  [preheader : i64]) : ir.CompilerIrInstr
+  [targets : (& (OptPreheaderTargets cfg plans))]) : ir.CompilerIrInstr
   (match (& instr)
-    [(Jump label)
-      (Jump (opt-loop-preheaders-retarget-label label header preheader))]
+    [(Jump label) (Jump (opt-loop-preheaders-retarget-label targets label))]
     [(Branch cond true-label false-label)
       (Branch
         cond
-        (opt-loop-preheaders-retarget-label true-label header preheader)
-        (opt-loop-preheaders-retarget-label false-label header preheader))]
+        (opt-loop-preheaders-retarget-label targets true-label)
+        (opt-loop-preheaders-retarget-label targets false-label))]
     [(TotalEnumBranch cond true-label false-label)
       (TotalEnumBranch
         cond
-        (opt-loop-preheaders-retarget-label true-label header preheader)
-        (opt-loop-preheaders-retarget-label false-label header preheader))]
+        (opt-loop-preheaders-retarget-label targets true-label)
+        (opt-loop-preheaders-retarget-label targets false-label))]
     [(Switch index base cases default-label ty)
       (Switch
         index
         base
-        (opt-loop-preheaders-retarget-switch-cases cases header preheader)
-        (opt-loop-preheaders-retarget-label default-label header preheader)
+        (opt-loop-preheaders-retarget-switch-cases cases targets)
+        (opt-loop-preheaders-retarget-label targets default-label)
         ty)]
     [(TotalEnumSwitch index base cases default-label trap-label)
       (TotalEnumSwitch
         index
         base
-        (opt-loop-preheaders-retarget-switch-cases cases header preheader)
-        (opt-loop-preheaders-retarget-label default-label header preheader)
+        (opt-loop-preheaders-retarget-switch-cases cases targets)
+        (opt-loop-preheaders-retarget-label targets default-label)
         ;; This is provenance, not an executable edge. If the default edge
         ;; acquires a preheader, retain the actual abort block as the proof
         ;; target so source emission can follow and validate the forwarder.
         trap-label)]
     [_ instr]))
 
-;; An outside predecessor's instructions, each moved out of the consumed input
-;; and retargeted from the header to the preheader. `jump?` appends the jump a
-;; block that fell through to the header needs once the preheader sits between
-;; them.
+(define (opt-loop-preheaders-redirect
+  [instrs : ir.CompilerIrInstrSeq]
+  [targets : (& (OptPreheaderTargets cfg plans))]
+  [jump : i64]) : ir.CompilerIrInstrSeq
+  (let
+    [count : i64 instrs.len]
+    [total : i64
+      (if (ir.compiler-ir-label-some? jump)
+        (+ count 1)
+        count)]
+    [slots : (__tl_dyn-array ir.CompilerIrInstr)
+      (__tl_make-array ir.CompilerIrInstr total)]
+    (for [i (iterator.range 0 count)]
+      (set!
+        (array-ref slots i)
+        (opt-loop-preheaders-retarget-instr
+          (ir.compiler-ir-instr-seq-take! (&mut instrs) i)
+          targets)))
+    (when
+      (> total count)
+      (set! (array-ref slots count) (ir.CompilerIrInstr.Jump jump)))
+    (ir.CompilerIrInstrSeq slots total)))
+
 (define (opt-loop-preheaders-retarget-instrs
   [instrs : ir.CompilerIrInstrSeq]
   [header : i64]
   [preheader : i64]
   [jump? : bool]) : ir.CompilerIrInstrSeq
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [total : i64
-      (if jump?
-        (+ count 1)
-        count)]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr total)]
-    (for [index (iterator.range 0 count)]
-      (set!
-        (array-ref slots index)
-        (opt-loop-preheaders-retarget-instr
-          (ir.compiler-ir-instr-seq-take! (&mut instrs) index)
-          header
-          preheader)))
-    (when
-      jump?
-      (set! (array-ref slots count) (ir.CompilerIrInstr.Jump preheader)))
-    (ir.CompilerIrInstrSeq slots total)))
+  (opt-loop-preheaders-redirect
+    instrs
+    (& (One header preheader))
+    (if jump?
+      preheader
+      (ir.compiler-ir-label-none))))
 
-(define (opt-loop-preheaders-rewrite-block
-  [block : ir.CompilerIrBlock]
-  [next-label : i64]
-  [header : i64]
-  [outside : OptLabelSet]
-  [preheader : i64]) : ir.CompilerIrBlock
-  (match block
-    [(Block label instrs)
-      (if (= label header)
-        (Block
-          label
-          (opt-loop-preheaders-rewrite-header-instrs outside preheader instrs))
-        (if (opt-label-contains outside label)
-          (let
-            [jump? : bool
-              (and
-                (= next-label header)
-                (opt-cfg-instr-seq-can-fallthrough? (& instrs)))]
-            (Block
-              label
-              (opt-loop-preheaders-retarget-instrs
-                instrs
-                header
-                preheader
-                jump?)))
-          (Block label instrs)))]))
+(define (opt-loop-preheaders-insert?
+  [batch : (& OptLoopPreheadersBatch)]
+  [id : i64]) : bool
+  (and
+    (< id (array-length batch.headers))
+    (match (& (array-ref batch.headers id))
+      [(Synthesize _ _) true]
+      [(No) false])))
+
+(define (opt-loop-preheaders-fallthrough?
+  [batch : (& OptLoopPreheadersBatch)]
+  [id : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]) : bool
+  (and
+    (opt-loop-preheaders-insert? batch (+ id 1))
+    (opt-cfg-instr-seq-can-fallthrough? instrs)))
 
 ;; Under `cfg test`, a block whose instructions are about to move out must not
 ;; share its instruction array with another block of the list, or the move
@@ -23232,67 +23260,59 @@
   test
   (define (opt-loop-preheaders-assert-exclusive!
     [seq : (& seq ir.CompilerIrBlockSeq)]
-    [header : i64]
-    [outside : OptLabelSet]) : unit
-    (for [index (iterator.range 0 seq.len)]
-      (match (ir.compiler-ir-block-seq-borrow seq index)
-        [(Block label instrs)
-          (when
-            (and
+    [batch : (& OptLoopPreheadersBatch)]) : unit
+    (let
+      [seen (opt_i64_i64_map.with-capacity (+ seq.len 1))]
+      (for [id (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq id)
+          [(Block _ instrs)
+            (when
               (> instrs.len 0)
-              (or (= label header) (opt-label-contains outside label)))
-            (for [other (iterator.range 0 seq.len)]
-              (when
-                (!= other index)
-                (match (ir.compiler-ir-block-seq-borrow seq other)
-                  [(Block _ shared)
-                    (when
-                      (unsafe
-                        (=
-                          (ptr->int
-                            (ptr-cast (__tl_array-data instrs.slots) : (Ptr u8)))
-                          (ptr->int
-                            (ptr-cast (__tl_array-data shared.slots) : (Ptr u8)))))
-                      (opt-rewrite-ice!
-                        "optimizer: internal error: pass `preheaders` would move instructions out of an array another block shares"))]))))]))))
-
-;; Result of rewriting a loop header together with its synthesized preheader:
-;; preheader phis (ending in `Jump header`), rewritten header instructions, and
-;; the next available var id.
-(defstruct OptLoopPreheaderHeaderRewrite
-  (preheader-instrs ir.CompilerIrInstrSeq)
-  (header-instrs ir.CompilerIrInstrSeq)
-  (next-var i64))
+              (let
+                [address
+                  (unsafe
+                    (cast (ptr->int (__tl_array-data instrs.slots)) : i64))]
+                [moves?
+                  (or
+                    (opt-loop-preheaders-insert? batch id)
+                    (array-ref batch.preds id)
+                    (opt-loop-preheaders-fallthrough? batch id instrs))]
+                [prior (opt_i64_i64_map.get-value-or (& seen) address -1)]
+                (when
+                  (and (>= prior 0) (or moves? (= prior 1)))
+                  (opt-rewrite-ice!
+                    "optimizer: internal error: pass `preheaders` would move instructions out of an array another block shares"))
+                (opt_i64_i64_map.insert-ref!
+                  (&mut seen)
+                  address
+                  (if moves?
+                    1
+                    0))))])))))
 
 ;; Rewrite header phis for a synthesized preheader. When all outside-edge inputs
 ;; of a phi carry the same value, they collapse directly to one `[v, preheader]`
 ;; edge with no new var. When outside-edge inputs differ, emit a fresh preheader
 ;; phi merging the outside edges and rewrite the header phi to take that phi
 ;; from `preheader` plus its remaining (backedge) inputs.
-(define (opt-loop-preheaders-rewrite-header-with-phis
+(define (opt-loop-preheaders-rewrite-phis!
   [outside : OptLabelSet]
   [preheader : i64]
   [header : i64]
-  [instrs : ir.CompilerIrInstrSeq]
-  [next-var-init : i64]) : OptLoopPreheaderHeaderRewrite
+  [instrs : (&mut ir.CompilerIrInstrSeq)]
+  [next-var : (&mut i64)]) : ir.CompilerIrInstrSeq
   (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
     [pre-builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 4)]
-    [next-var : i64 next-var-init]
-    (for [index (iterator.range 0 count)]
+    (for [index (iterator.range 0 instrs.len)]
       (let
         [instr : ir.CompilerIrInstr
-          (ir.compiler-ir-instr-seq-take! (&mut instrs) index)]
+          (ir.compiler-ir-instr-seq-take! instrs index)]
         [rewritten : ir.CompilerIrInstr
           (match (& instr)
             [(Phi dst inputs ty)
               (if (opt-loop-preheaders-phi-outside-values-compatible?
                 outside
-                inputs
-                (& (No)))
+                inputs)
                 (ir.CompilerIrInstr.Phi
                   dst
                   (opt-loop-preheaders-rewrite-phi-inputs
@@ -23301,7 +23321,7 @@
                     preheader)
                   ty)
                 (let
-                  [pre-var : i64 next-var]
+                  [pre-var : i64 (deref next-var)]
                   [pre-inputs : ir.CompilerIrPhiInputBuilder
                     (ir.compiler-ir-phi-input-builder-with-capacity
                       (cast inputs.len : i64))]
@@ -23309,7 +23329,7 @@
                     (ir.compiler-ir-phi-input-builder-with-capacity
                       (cast inputs.len : i64))]
                   [emitted : bool false]
-                  (+= next-var 1)
+                  (set! (deref next-var) (+ pre-var 1))
                   (for [i (iterator.range 0 (cast inputs.len : i64))]
                     (let
                       [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
@@ -23344,14 +23364,11 @@
                     (ir.compiler-ir-phi-input-builder-to-seq hdr-inputs)
                     ty)))]
             [_ instr])]
-        (set! (array-ref slots index) rewritten)))
+        (ir.compiler-ir-instr-seq-set! instrs index rewritten)))
     (ir.compiler-ir-instr-builder-push!
       (&mut pre-builder)
       (ir.CompilerIrInstr.Jump header))
-    (OptLoopPreheaderHeaderRewrite
-      (ir.compiler-ir-instr-builder-to-seq pre-builder)
-      (ir.CompilerIrInstrSeq slots count)
-      next-var)))
+    (ir.compiler-ir-instr-builder-to-seq pre-builder)))
 
 (defstruct OptLoopPreheadersApplyResult
   (blocks ir.CompilerIrBlockList)
@@ -23360,232 +23377,163 @@
 (defenum OptLoopPreheadersSynthResult
   (Result ir.CompilerIrBlockList i64 bool))
 
-;; Synthesis by ownership (#9013). The consumed input's blocks move into the
-;; rewritten list, the preheader goes in right before the header, and only the
-;; header and the retargeted outside predecessors are rebuilt, their
-;; instructions moved out one at a time. Nothing is copied but the header
-;; phis' input values (and types when splitting distinct outside-edge inputs).
-(define (opt-loop-preheaders-apply-with-frame
+(define (opt-loop-preheaders-apply
   [blocks : ir.CompilerIrBlockList]
-  [header : i64]
-  [outside : OptLabelSet]
-  [preheader : i64]
+  [index : (& OptCfgIndex)]
+  [batch : (& OptLoopPreheadersBatch)]
   [frame : i64]) : OptLoopPreheadersApplyResult
-  (match blocks
-    [(Array seq)
+  (let
+    [seq (ir.compiler-ir-block-list-seq blocks)]
+    [count : i64 (opt_dense_i64_vec.len (& batch.order))]
+    [out (ir.compiler-ir-block-builder-with-capacity (+ seq.len count))]
+    [insertions : (__tl_dyn-array ir.CompilerIrInstrSeq)
+      (__tl_make-array ir.CompilerIrInstrSeq seq.len)]
+    [next-var : i64 frame]
+    (cfg test (opt-loop-preheaders-assert-exclusive! (& seq) batch) unit)
+    (for [pos (iterator.range 0 count)]
       (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [_exclusive : unit
-          (cfg
-            test
-            (opt-loop-preheaders-assert-exclusive! (& seq) header outside)
-            unit)]
-        [out : ir.CompilerIrBlockBuilder
-          (ir.compiler-ir-block-builder-with-capacity (+ count 1))]
-        [next-var : i64 frame]
-        (for [index (iterator.range 0 count)]
+        [id : i64 (opt_dense_i64_vec.get (& batch.order) pos -1)]
+        (match (& (array-ref batch.headers id))
+          [(No) unit]
+          [(Synthesize preheader outside)
+            (match (ir.compiler-ir-block-seq-take! (&mut seq) id)
+              [(Block label instrs)
+                (set!
+                  (array-ref insertions id)
+                  (opt-loop-preheaders-rewrite-phis!
+                    outside
+                    preheader
+                    label
+                    (&mut instrs)
+                    (&mut next-var)))
+                (set! (array-ref seq.slots id) (Block label instrs))])])))
+    (for [id (iterator.range 0 seq.len)]
+      (match (& (array-ref batch.headers id))
+        [(No) unit]
+        [(Synthesize preheader _)
+          (ir.compiler-ir-block-builder-push!
+            (&mut out)
+            (Block
+              preheader
+              (replace!
+                (array-ref insertions id)
+                (ir.compiler-ir-instr-seq-empty))))])
+      (match (ir.compiler-ir-block-seq-take! (&mut seq) id)
+        [(Block label instrs)
           (let
-            [next-label : i64
-              (if (< (+ index 1) count)
-                (match (ir.compiler-ir-block-seq-borrow seq (+ index 1))
-                  [(Block label _) label])
-                (ir.compiler-ir-label-none))]
-            [block : ir.CompilerIrBlock
-              (ir.compiler-ir-block-seq-take! (&mut seq) index)]
-            [header? : bool
-              (match (& block)
-                [(Block label _) (= label header)])]
-            (if header?
-              (match block
-                [(Block label instrs)
+            [fallthrough?
+              (opt-loop-preheaders-fallthrough? batch id (& instrs))]
+            (ir.compiler-ir-block-builder-push!
+              (&mut out)
+              (Block
+                label
+                (if (or (array-ref batch.preds id) fallthrough?)
                   (let
-                    [rewritten : OptLoopPreheaderHeaderRewrite
-                      (opt-loop-preheaders-rewrite-header-with-phis
-                        outside
-                        preheader
-                        header
-                        instrs
-                        next-var)]
-                    (set! next-var rewritten.next-var)
-                    (ir.compiler-ir-block-builder-push!
-                      (&mut out)
-                      (Block preheader rewritten.preheader-instrs))
-                    (ir.compiler-ir-block-builder-push!
-                      (&mut out)
-                      (Block label rewritten.header-instrs)))])
-              (ir.compiler-ir-block-builder-push!
-                (&mut out)
-                (opt-loop-preheaders-rewrite-block
-                  block
-                  next-label
-                  header
-                  outside
-                  preheader)))))
-        (OptLoopPreheadersApplyResult
-          (ir.compiler-ir-block-builder-to-list out)
-          next-var))]))
+                    [targets (OptPreheaderTargets.Batch index batch label)]
+                    [jump
+                      (if fallthrough?
+                        (opt-loop-preheaders-retarget-label
+                          (& targets)
+                          (opt-cfg-index-label index (+ id 1)))
+                        (ir.compiler-ir-label-none))]
+                    (opt-loop-preheaders-redirect instrs (& targets) jump))
+                  instrs))))]))
+    (OptLoopPreheadersApplyResult
+      (ir.compiler-ir-block-builder-to-list out)
+      next-var)))
 
-;; The synthesis admission, as the clause code that decided it. The clauses run
-;; in order: an empty outside set, then this pass's own existing-safe scan,
-;; then the header's admission.
-(define (opt-loop-preheaders-refusal-reason
+(define (opt-loop-preheaders-add!
+  [batch : (&mut OptLoopPreheadersBatch)]
+  [doms : (& OptDomInfo)]
+  [id : i64]
+  [outside : OptLabelSet]
+  [preheader : i64]) : unit
+  (when
+    (= (array-length batch.headers) 0)
+    (let
+      [count (opt-cfg-index-block-count (& doms.index))]
+      (set! batch.headers (__tl_make-array OptLoopPreheadersPlan count))
+      (set! batch.preds (__tl_make-array bool count))))
+  (unless
+    (opt-loop-preheaders-insert? batch id)
+    (set! (array-ref batch.headers id) (Synthesize preheader outside))
+    (opt_dense_i64_vec.push-ref! (&mut batch.order) id)
+    (for [i (iterator.range 0 (opt-label-count outside))]
+      (let
+        [pred (opt-global-block-id doms (opt-label-ref outside i))]
+        (set! (array-ref batch.preds pred) true)))))
+
+(define (opt-loop-preheaders-plan!
+  [batch : (&mut OptLoopPreheadersBatch)]
   [blocks : (& ir.CompilerIrBlockList)]
-  [pred-map : (& pred-map OptCfgIndex)]
-  [header : i64]
-  [outside : OptLabelSet]) : i64
-  (cond
-    [(<= (opt-label-count outside) 0) (opt-preheader-reason-no-outside)]
-    [(opt-loop-preheaders-existing-safe-preheader? pred-map header outside)
-      (opt-preheader-reason-existing-safe)]
-    [else (opt-loop-preheaders-header-reason blocks header outside)]))
-
-;; What synthesis does to one loop, decided before anything moves: the header,
-;; the outside predecessors retargeted to the preheader, and its fresh label.
-(defenum OptLoopPreheadersPlan
-  (No)
-  (Synthesize i64 OptLabelSet i64))
-
-(define (opt-loop-preheaders-loop-plan
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [context : (& context OptCfgContext)]
-  [loop : (& loop OptNaturalLoop)]) : OptLoopPreheadersPlan
+  [context : (& OptCfgContext)]
+  [loop : (& OptNaturalLoop)]) : unit
   (match (opt-natural-loop-preheader loop)
     [(Some _)
-      ;; The loop already owns a safe preheader. The outside set is never
-      ;; built on this path, so the line reports `outside=-1`.
       (opt-preheader-trace-loop!
         loop
         (opt-preheader-verdict-existing)
         (opt-preheader-reason-existing)
-        (- 0 1))
-      (No)]
+        -1)]
     [(No)
       (let
         [header : i64 (opt-natural-loop-header loop)]
-        [body : OptLabelSet (opt-natural-loop-body loop)]
-        [outside : OptLabelSet
-          (opt-loop-preheaders-outside-preds-scan
-            (opt-bce-label-set-copy (& context.reachable))
-            context.doms
-            header
-            body
-            (opt-pred-map-lookup context.doms.index header))]
-        [outside-count : i64 (opt-label-count outside)]
-        [reason : i64
-          (opt-loop-preheaders-refusal-reason
-            blocks
-            context.doms.index
-            header
-            outside)]
+        [index (& context.doms.index)]
+        [id (opt-global-block-id (& context.doms) header)]
+        [outside (opt-loop-preheaders-outside-preds (& context.doms) loop id)]
+        [n (opt-label-count outside)]
+        [reason
+          (cond
+            [(= n 0) (opt-preheader-reason-no-outside)]
+            [(opt-loop-preheaders-existing-safe-preheader? index outside)
+              (opt-preheader-reason-existing-safe)]
+            [else
+              (opt-loop-preheaders-header-reason blocks index header outside)])]
         (if (= reason (opt-preheader-reason-ok))
-          (let
-            [preheader : i64 (opt-loop-preheaders-fresh-label blocks header 0)]
+          (begin
+            (opt-loop-preheaders-add!
+              batch
+              (& context.doms)
+              id
+              outside
+              (opt-loop-preheaders-find-label (& (Indexed index)) header 0))
             (opt-preheader-trace!
               header
               (opt-preheader-verdict-synthesized)
-              (opt-preheader-reason-ok)
-              outside-count)
-            (Synthesize header outside preheader))
-          (begin
-            (opt-preheader-trace!
-              header
-              (opt-preheader-verdict-refused)
               reason
-              outside-count)
-            (No))))]))
+              n))
+          (opt-preheader-trace! header (opt-preheader-verdict-refused) reason n)))]))
 
-;; The first loop, in natural-loop order, that synthesis takes.
-(define (opt-loop-preheaders-first-plan-from
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [context : (& context OptCfgContext)]
-  [loops : (& loops (Slice OptNaturalLoop))]) : OptLoopPreheadersPlan
-  (match loops
-    [(slice) (No)]
-    [(slice loop & rest)
-      (match (opt-loop-preheaders-loop-plan blocks context loop)
-        [(Synthesize header outside preheader)
-          (Synthesize header outside preheader)]
-        [(No) (opt-loop-preheaders-first-plan-from blocks context rest)])]))
-
-(define (opt-loop-preheaders-first-plan
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [context : (& context OptCfgContext)]) : OptLoopPreheadersPlan
-  ;; `context` must be valid for `blocks`.
+(define (opt-loop-preheaders-plans
+  [blocks : (& ir.CompilerIrBlockList)]
+  [context : (& context OptCfgContext)]) : OptLoopPreheadersBatch
   (let
-    [natural-loops-guard (opt-cfg-natural-loops-with-context blocks context)]
-    (opt-loop-preheaders-first-plan-from
-      blocks
-      context
-      (opt_natural_loop_vec.view
-        (opt-cfg-natural-loops-ref (& natural-loops-guard))))))
+    [guard (opt-cfg-natural-loops-with-context blocks context)]
+    [batch (opt-loop-preheaders-empty)]
+    (for [loop
+      (opt_natural_loop_vec.view (opt-cfg-natural-loops-ref (& guard)))]
+      (opt-loop-preheaders-plan! (&mut batch) blocks context loop))
+    batch))
 
-;; One preheader for a loop that has none, for the passes that hold their
-;; blocks only by reference (gep_offset, bounds_group): they get synthesis on a
-;; copy of the blocks, with `frame` threaded for any preheader phis.
 (define (opt-loop-preheaders-synthesize-loop
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [context : (& context OptCfgContext)]
   [loop : (& loop OptNaturalLoop)]
   [frame : i64]) : OptLoopPreheadersSynthResult
-  (match (opt-loop-preheaders-loop-plan blocks context loop)
-    [(No)
-      (OptLoopPreheadersSynthResult.Result
-        (ir.compiler-ir-block-list-empty)
-        frame
-        false)]
-    [(Synthesize header outside preheader)
+  (let
+    [batch (opt-loop-preheaders-empty)]
+    (opt-loop-preheaders-plan! (&mut batch) blocks context loop)
+    (if (= (array-length batch.headers) 0)
+      (Result (ir.compiler-ir-block-list-empty) frame false)
       (let
-        [applied : OptLoopPreheadersApplyResult
-          (opt-loop-preheaders-apply-with-frame
+        [done
+          (opt-loop-preheaders-apply
             (ir.clone-compiler-ir-block-list blocks)
-            header
-            outside
-            preheader
+            (& context.doms.index)
+            (& batch)
             frame)]
-        (OptLoopPreheadersSynthResult.Result
-          applied.blocks
-          applied.next-var
-          true))]))
+        (Result done.blocks done.next-var true)))))
 
-;; The rounds after the first: each runs on the previous round's output with a
-;; fresh context, which is not read once the round's own plan is made. Each
-;; round consumes its input when the pass owns it (`owned?`), and otherwise
-;; synthesizes on a copy.
-(define (opt-loop-preheaders-rounds
-  [blocks : ir.CompilerIrBlockList]
-  [frame : i64]
-  [remaining : i64]
-  [owned? : bool]) : OptLoopPreheadersApplyResult
-  (if (<= remaining 0)
-    (OptLoopPreheadersApplyResult blocks frame)
-    (let
-      [context : OptCfgContext (opt-cfg-context-build-tail-only (& blocks))]
-      (match (opt-loop-preheaders-first-plan (& blocks) (& context))
-        [(No) (OptLoopPreheadersApplyResult blocks frame)]
-        [(Synthesize header outside preheader)
-          (let
-            [applied : OptLoopPreheadersApplyResult
-              (opt-loop-preheaders-apply-with-frame
-                (if owned?
-                  blocks
-                  (ir.clone-compiler-ir-block-list (& blocks)))
-                header
-                outside
-                preheader
-                frame)]
-            (opt-loop-preheaders-rounds
-              applied.blocks
-              applied.next-var
-              (- remaining 1)
-              owned?))]))))
-
-;; The cluster's preheaders stage. The first round reuses the pipeline's
-;; context; if no loop takes a preheader the input comes back untouched, with
-;; that context. Otherwise the function is consumed (`owned?`): its blocks and
-;; the instructions of the blocks synthesis rebuilds move into the result
-;; instead of being copied (#9013), which is sound because the cluster owns its
-;; function and synthesis rebuilds the context. Callers that hold the function
-;; only by reference pass `owned?` false and synthesis runs on a copy.
 (define (opt-loop-preheaders-run
   [context : OptCfgContext]
   [verified? : bool]
@@ -23594,68 +23542,53 @@
   ;; `context` must be valid for `func`'s blocks (its entry verify reuses it).
   ;; The function name is published to the tracer before the entry verify, so
   ;; the entry-verify refusal is attributed to the function it turned down.
-  (let
-    [_trace-function : unit
-      (opt-preheader-trace-function! (opt-function-name (& func)))]
-    [input-ok? : bool true]
-    (match (opt-verify-at
+  (opt-preheader-trace-function! (opt-function-name (& func)))
+  (match (opt-verify-at
+    "entry.preheaders"
+    (opt-verify-post-at
       "entry.preheaders"
-      (opt-verify-post-at
-        "entry.preheaders"
-        (opt-verify-gate verified? func context)))
-      [(Ok)
-        (match (match (& func)
-          [(Function _ _ _ _ blocks _ _)
-            (opt-loop-preheaders-first-plan blocks (& context))])
-          ;; No preheader was synthesized: the input context still describes
-          ;; the unchanged CFG, so skip the context rebuild and the post-pass
-          ;; verify entirely.
-          [(No) (Result func context)]
-          [(Synthesize header outside preheader)
-            (set! input-ok? (opt-verify-input-ok? "preheaders" (& func)))
-            (match func
-              [(Function name params ret-ty frame blocks function-abi cold?)
-                (let
-                  [remaining : i64 (ir.compiler-ir-block-list-count (& blocks))]
-                  [first : OptLoopPreheadersApplyResult
-                    (opt-loop-preheaders-apply-with-frame
-                      (if owned?
-                        blocks
-                        (ir.clone-compiler-ir-block-list (& blocks)))
-                      header
-                      outside
-                      preheader
-                      frame)]
-                  [done : OptLoopPreheadersApplyResult
-                    (opt-loop-preheaders-rounds
-                      first.blocks
-                      first.next-var
-                      remaining
-                      owned?)]
-                  [next-blocks : ir.CompilerIrBlockList done.blocks]
-                  ;; Preheader synthesis may have inserted blocks, so build one
-                  ;; fresh context for the rewritten CFG and hand it back for
-                  ;; the next pass.
-                  [next-context : OptCfgContext
-                    (opt-cfg-context-build-tail-only (& next-blocks))]
-                  [next : ir.CompilerIrFunction
-                    (Function
-                      name
-                      params
-                      ret-ty
-                      done.next-var
-                      next-blocks
-                      function-abi
-                      cold?)]
-                  (opt-verify-assert!
-                    "preheaders"
-                    input-ok?
-                    (& next)
-                    (opt-verify-function (& next)))
-                  (Result next next-context))])])]
-      [(Err _)
-        (opt-preheader-trace-entry-verify! context)
-        (Result func context)])))
+      (opt-verify-gate verified? func context)))
+    [(Ok)
+      (let
+        [batch
+          (opt-loop-preheaders-plans (opt-function-blocks (& func)) (& context))]
+        [_empty
+          (when
+            (= (array-length batch.headers) 0)
+            (return (Result func context)))]
+        [input-ok? (opt-verify-input-ok? "preheaders" (& func))]
+        (match func
+          [(Function name params ret-ty frame blocks function-abi cold?)
+            (let
+              [done
+                (opt-loop-preheaders-apply
+                  (if owned?
+                    blocks
+                    (ir.clone-compiler-ir-block-list (& blocks)))
+                  (& context.doms.index)
+                  (& batch)
+                  frame)]
+              [next-blocks : ir.CompilerIrBlockList done.blocks]
+              [next-context : OptCfgContext
+                (opt-cfg-context-build-tail-only (& next-blocks))]
+              [next : ir.CompilerIrFunction
+                (Function
+                  name
+                  params
+                  ret-ty
+                  done.next-var
+                  next-blocks
+                  function-abi
+                  cold?)]
+              (opt-verify-assert!
+                "preheaders"
+                input-ok?
+                (& next)
+                (opt-verify-function (& next)))
+              (Result next next-context))]))]
+    [(Err _)
+      (opt-preheader-trace-entry-verify! context)
+      (Result func context)]))
 
 (define (opt-loop-preheaders-function-with-context-result
   [context : OptCfgContext]
