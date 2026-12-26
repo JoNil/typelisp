@@ -5391,7 +5391,16 @@
                         [nsk : i64 (array-ref loc (+ bf 2))]
                         [nsv : i64 (array-ref loc (+ bf 3))]
                         (unless
-                          (emit-one-loc-move! b hk hv nsk nsv tmp2 em-step av)
+                          (emit-one-loc-move!
+                            b
+                            ;; `hk` is the width of what was there before.
+                            (array-ref loc bf)
+                            hv
+                            nsk
+                            nsv
+                            tmp2
+                            em-step
+                            av)
                           (return false))
                         (set! (array-ref loc (+ bf 2)) -1)
                         (-= rem 1)
