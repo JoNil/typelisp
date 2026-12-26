@@ -828,6 +828,25 @@
     [(Some record) record.source-name-id]
     [(No) fallback]))
 
+;; The name of type parameter NAME, at position AT of a template (#12853), that
+;; nothing else can have. AT keeps names apart that macros spelled alike.
+(define (intern-structural-session-type-param-id
+  [handle : InternStructuralSessionHandle]
+  [name : i64]
+  [at : i64]) : i64
+  (let
+    [source : i64
+      (intern-structural-session-syntax-source-name-id-or handle name name)]
+    (intern-fresh-local-identity-raw
+      (intern-structural-session-fresh-local-identity
+        handle
+        (-
+          8796093022207
+          (if (= source name)
+            0
+            (+ at 1)))
+        source))))
+
 (define (intern-structural-session-macro-definition-identity
   [handle : InternStructuralSessionHandle]
   [definition-module-id : i64]

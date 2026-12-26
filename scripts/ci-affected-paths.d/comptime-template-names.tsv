@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/comptime-template-names.cases	stage2-comptime-template-names	@corpus	Templates whose type parameter is spelled like a type of their module.

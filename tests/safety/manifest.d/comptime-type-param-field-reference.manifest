@@ -1,0 +1,6 @@
+# Safety corpus cases: a declaration's fields name its module's types also where a template whose
+# type parameter has the same name asks whether that declaration holds a reference (#12853).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+comptime_type_param_field_reference_struct_reject|check-fail|tests/safety/comptime_type_param_field_reference_struct_reject.tl|tests/safety/comptime_type_param_field_reference_struct_reject.tl:20:8|error[E0210]: typecheck: `W` holds a reference but declares no lifetimes
+comptime_type_param_field_reference_enum_reject|check-fail|tests/safety/comptime_type_param_field_reference_enum_reject.tl|tests/safety/comptime_type_param_field_reference_enum_reject.tl:23:5|error[E0210]: typecheck: `W` holds a reference but declares no lifetimes

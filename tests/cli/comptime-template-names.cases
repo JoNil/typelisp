@@ -1,0 +1,232 @@
+# A template's `[comptime T : type]` parameter has a name of its own, so its
+# module's struct `T` never answers for it, whichever way the template enters
+# the program and whatever is spliced in later (#12853).
+do none
+target -
+opt -
+
+case comptime-template-names
+file k.tl
+(import stdlib.comptime)
+(import stdlib.string)
+(defstruct T (z i64))
+(define (mk) : T (T 9))
+(defmacro (i [e : i64]) : i64 e)
+(defmacro (var? [e : Expr]) : i64
+  (comptime.expr-int
+    (if (string.eq (type-kind (comptime.expr-type e)) "type-var") 1 0)))
+(defmacro (size [e : Expr]) : i64
+  (comptime.expr-int (size-of (comptime.expr-type e))))
+(defmacro (type-size [t : type]) : i64 (comptime.expr-int (size-of t)))
+;; The name `T` as text, and macros that use an operand as a type.
+(defmacro (name) : Expr (comptime.expr-var "T"))
+(defmacro (annotated [n : Expr] [e : Expr]) : Expr `(ann ,e : ,n))
+(defmacro (bound [n : Expr] [e : Expr]) : i64 `(let [v : ,n ,e] 5))
+(defmacro (named-size [n : Expr]) : i64 `(type-size (type ,n)))
+end-file
+file splice.tl
+(import stdlib.comptime)
+(defmacro (late) : Decls `(defstruct Late (z i64)))
+(defmacro (made) : Module `(begin (module made) (defstruct Made (a i64))))
+end-file
+file lib.txt
+(import k)
+(import stdlib.iterator)
+(defstruct T (a i64) (b i64) (c i64))
+(defstruct P (x i64) (y i64))
+(defstruct Field (T i64))
+(define (id [comptime T : type] [y : T]) : T y)
+(define (null [comptime T : type]) : (Ptr T)
+  (unsafe (int->ptr (cast 0 : u64) : (Ptr T))))
+(define (two [comptime T : type] [comptime U : type] [y : T] [z : U]) : U
+  (begin (k.i (begin (id (type T) y) 1)) (id (type U) z)))
+(define (times [comptime n : i64] [comptime T : type] [y : T]) : i64
+  (+ n (k.i (begin (id (type T) y) 1))))
+(define (down [comptime T : type] [y : T] [n : i64]) : i64
+  (if (= n 0) (k.var? y) (+ 1 (k.i (down (type T) y (- n 1))))))
+(unsafe (define (raw [comptime T : type] [y : T]) : i64 (k.var? y)))
+(cfg (not windows) (define (made? [comptime T : type] [y : T]) : i64 (k.var? y)))
+(cfg windows (define (made? [comptime T : type] [y : T]) : i64 (k.var? y)))
+end-file
+file rows
+# body of a template with `[comptime T : type] [x : T]`, called with a `P`|value
+(k.var? x)|1
+(k.i (id (type i64) 3))|3
+(k.i (begin (id (type T) x) 7))|7
+(k.size (unsafe (ptr-read (null (type P)))))|16
+(cast (comptime (size-of (type T))) : i64)|16
+(two (type T) (type i64) x 6)|6
+(k.i (two (type i64) (type i64) 5 8))|8
+(times 3 (type T) x)|4
+(down (type T) x 3)|4
+(unsafe (raw (type T) x))|1
+(made? (type T) x)|1
+# A local value `T` is that value where a value is meant.
+(let [T : i64 20] (+ T 1))|21
+(let [T : i64 20] (k.i (+ T 1)))|21
+(let [T : i64 20] (k.i (id (type i64) T)))|20
+(let [T : i64 20] (begin (set! T 30) (+ T (k.var? x))))|31
+(k.i (let [T : i64 20] (+ T (cast (comptime (size-of (type P))) : i64))))|36
+(let [s : i64 0] (for [T (iterator.range 0 4)] (set! s (+ s T))) s)|6
+# Not the parameter: a field, a qualified type, a string.
+(let [w (Field 6)] w.T)|6
+(let [y : k.T (k.mk)] (+ y.z (k.var? y)))|9
+(cast (match "T" [s (string.string-length s)]) : i64)|1
+# A type name that macro code made from text means the parameter.
+(k.bound (k.name) x)|5
+(k.bound T x)|5
+(let [T : i64 20] (k.bound (k.name) x))|5
+end-file
+file scope-rows
+# A type in the scope of a local value `T` is still the parameter. A quoted local
+# renames the types in its scope too, so a generated module leaves these out.
+(let [T : i64 20] (cast (comptime (size-of (type T))) : i64))|16
+(let [T : i64 20] (+ T (k.i (begin (id (type T) x) 1))))|21
+(let [T : i64 20] (two (type T) (type i64) x T))|20
+(let [T : T x] (k.var? T))|1
+((lambda ([T : i64]) : i64 (+ T (cast (comptime (size-of (type T))) : i64))) 4)|20
+(match (cast 4 : i64) [T (+ T (k.var? (ann x : T)))])|5
+end-file
+file program
+# program PLACE BEFORE AFTER BODIES MAIN: main.tl with the templates of BODIES in
+# PLACE, between the splices BEFORE and AFTER.
+{
+    echo '(import stdlib.string)'; echo '(import splice)'; echo "$2"
+    cat lib.txt "$4"; echo "$3"
+} > body.txt
+case $1 in
+entry) { cat body.txt; cat "$5"; } > main.tl ;;
+module)
+    cat body.txt > l.tl
+    { echo '(import l)'; cat "$5"; } > main.tl ;;
+generated)
+    {
+        echo '(import stdlib.comptime)'
+        echo '(defmacro (make) : Module `(begin (module gen)'; cat body.txt; echo '))'
+    } > g.tl
+    { echo '(import g)'; echo '(import (g.make) as l)'; cat "$5"; } > main.tl ;;
+esac
+end-file
+file splices
+|
+(import (splice.made))|
+|(import (splice.made))
+(import (splice.made) as m)|
+|(import (splice.made) as m)
+(splice.late)|
+|(splice.late)
+end-file
+file accepted
+# The number of the first wrong row is the exit code.
+failed=0
+for place in entry module generated; do
+    cat rows > all-rows
+    [ $place = generated ] || cat scope-rows >> all-rows
+    grep -v '^#' all-rows | awk -F'|' '{
+        print "(define (f" NR " [comptime T : type] [x : T]) : i64 " $1 ")"
+        t = t "    [(!= (f" NR " (type P) (P 1 2)) " $2 ") " NR "]\n"
+    } END { print "(define (check) : i64\n  (cond\n" t "    [else 0]))" }' > all.txt
+    case $place in entry) p= ;; *) p=l. ;; esac
+    echo "(define (main) : i64 (${p}check))" > run.txt
+    while IFS='|' read -r before after; do
+        sh program $place "$before" "$after" all.txt run.txt
+        "$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1 || {
+            echo "$place [$before] [$after]: row $?" >&2
+            cat out.txt >&2
+            failed=1
+        }
+    done < splices
+done
+exit $failed
+end-file
+file rejected.txt
+(k.size x)|E0506]: size-of expects a known type argument
+(k.type-size (type T))|E0201]: typecheck: unknown type T;
+(k.size (k.annotated (k.name) x))|E0506]: size-of expects a known type argument
+(k.named-size (k.name))|E0201]: typecheck: unknown type T;
+(k.named-size T)|E0201]: typecheck: unknown type T;
+(let [T : i64 3] (k.type-size (type T)))|E0201]: typecheck: unknown type T;
+(set! T 3)|E0702]: type-valued comptime parameter 'T' cannot be assigned
+(+ T 1)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
+(let [p (unsafe (ptr-addr-of T))] 1)|E0702]: type-valued comptime parameter 'T' cannot be used as a runtime value
+end-file
+file rejected
+# No `T` of the module answers a query that needs the parameter's type.
+failed=0
+for place in entry module generated; do
+    case $place in entry) p= ;; *) p=l. ;; esac
+    echo "(define (main) : i64 (${p}go))" > run.txt
+    while IFS='|' read -r before after; do
+        while IFS='|' read -r query message; do
+            echo "(define (f [comptime T : type] [x : T]) : i64 $query)" > one.txt
+            echo '(define (go) : i64 (f (type P) (P 1 2)))' >> one.txt
+            sh program $place "$before" "$after" one.txt run.txt
+                "$TYPELISP_UNDER_TEST" check main.tl $1 < /dev/null 2>&1 | tr -d '\r' | head -1 > out.txt
+            case "$(cat out.txt)" in
+            "error[$message"*) ;;
+            *) echo "$place [$before] [$after] $query: $(cat out.txt)" >&2; failed=1 ;;
+            esac
+        done < rejected.txt
+    done < splices
+done
+exit $failed
+end-file
+file decls.tl
+(import stdlib.comptime)
+(defmacro (size [e : Expr]) : i64
+  (comptime.expr-int (size-of (comptime.expr-type e))))
+(defmacro (template) : Decls
+  `(define (f [comptime T : type] [x : T]) : i64 (decls.size x)))
+;; The macro's own `T` stands beside the caller's.
+(defmacro (paired [n : Expr]) : Decls
+  `(define (second [comptime T : type] [comptime ,n : type] [x : T] [y : ,n]) : ,n
+    y))
+;; Two macros each write a `T`: two parameters.
+(defmacro (outer) : Decls `(decls.inner T))
+(defmacro (inner [n : Expr]) : Decls
+  `(define (second [comptime T : type] [comptime ,n : type] [x : T] [y : ,n]) : ,n
+    y))
+end-file
+file decls
+# Hygiene names the parameter of a template that a `: Decls` call writes, and the
+# caller's `T`, before or after the call, does not answer for it either.
+failed=0
+t='(defstruct T (a i64) (b i64) (c i64))'
+for order in "$t (decls.template)" "(decls.template) $t" "(decls.template)"; do
+    echo "(import decls) $order (define (main) : i64 (f (type i64) 3))" > main.tl
+    "$TYPELISP_UNDER_TEST" check main.tl $1 < /dev/null 2>&1 | tr -d '\r' | head -1 > out.txt
+    [ "$(cat out.txt)" = 'error[E0506]: size-of expects a known type argument' ] || {
+        echo "$order: $(cat out.txt)" >&2
+        failed=1
+    }
+done
+for call in '(decls.paired T)' '(decls.outer)'; do
+    echo "(import decls) $t $call
+(define (main) : i64 (second (type bool) (type i64) true 5))" > main.tl
+    "$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
+    [ $? = 5 ] || { echo "$call" >&2; cat out.txt >&2; failed=1; }
+done
+# A file that only a generated module imports is loaded during expansion.
+cat > late.tl <<END
+(import k)
+$t
+(define (f [comptime T : type] [x : T]) : i64 (+ (k.var? x) (k.i (f2 (type T) x))))
+(define (f2 [comptime T : type] [x : T]) : i64 4)
+END
+echo '(import stdlib.comptime)
+(defmacro (make) : Module
+  `(begin (module gen) (import late)
+    (define (via [n : i64]) : i64 (late.f (type i64) n))))' > g.tl
+echo '(import g) (import (g.make) as l) (define (main) : i64 (l.via 3))' > main.tl
+"$TYPELISP_UNDER_TEST" run main.tl $1 < /dev/null > out.txt 2>&1
+[ $? = 5 ] || { echo loaded >&2; cat out.txt >&2; failed=1; }
+exit $failed
+end-file
+step accepted
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh accepted
+step accepted-source-stdlib
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh accepted --no-prebuilt-stdlib
+step rejected
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh rejected
+step decls
+sh cd "{{dir}}" && TYPELISP_UNDER_TEST="{{compiler}}" sh decls
