@@ -256,7 +256,7 @@ fi
 # Reject newly added source/script files that only fall through to catch-all
 # umbrella globs (src/*.tl, src/**.tl, src/compiler_*, stdlib/*.tl) or have no
 # owning row yet, while allowing intentional subdirectory-owned globs
-# (e.g. stdlib/tests/*, tools/stdlib-safety-audit/*, scripts/ci-gates.d/*).
+# (e.g. stdlib/tests/*, tools/diff-fuzzer/*, scripts/ci-gates.d/*).
 check_added_paths() {
     [ -s "$work/added-paths.txt" ] || return 0
     awk -F '\t' '

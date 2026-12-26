@@ -1,6 +1,6 @@
 # The audited command surface of the freshly bootstrapped compiler: --help
 # lists exactly these commands, and each has a smoke case below (gate
-# stage2-cli-build-run-and-chooser-smoke). A new command needs both.
+# stage2-cli-build-run-smoke). A new command needs both.
 do none
 target -
 opt -

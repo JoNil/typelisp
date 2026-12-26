@@ -1,4 +1,0 @@
-group	linux-templates	b675aad22aa44b415f1e354a40676cb4e293529b52a84c100592e71191e14a21	b01269df095ab401c1af3ce74c76c4f97857d6112481aa8aa8dd4ba66d0c1857
-group	windows-templates	b675aad22aa44b415f1e354a40676cb4e293529b52a84c100592e71191e14a21	b01269df095ab401c1af3ce74c76c4f97857d6112481aa8aa8dd4ba66d0c1857
-specialization	linux	stdlib.queue/deque	stdlib.queue:stdlib.queue/deque(type_i64)
-specialization	windows	stdlib.queue/deque	stdlib.queue:stdlib.queue/deque(type_i64)

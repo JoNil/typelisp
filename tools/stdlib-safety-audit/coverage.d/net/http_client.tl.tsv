@@ -1,3 +1,0 @@
-group	linux-family-net.http-0	a08f9c12995edd557f95962f9002368e26ce20874261a040d51e9c5212197444	0237c34d8b1a42aba8c2736305ed47a222f44d3ad31b29dbef3764d3d1bd5f07
-group	windows-family-net.http-0	7217ae2f75803ca43efbcbe3a8aeca1bdddcd7ed296f70b10fc1b5f7c5581b02	d284a288cfedbc19e9dd6e72fa88998a85233c9179a4bc0a29067413caeb5a1b
-module	stdlib/net/http_client.tl	0	0	49	49

@@ -1,3 +1,0 @@
-predicate	stdlib/process_harness.tl	linux	target
-predicate	stdlib/process_harness.tl	windows	target
-source	stdlib/process_harness.tl

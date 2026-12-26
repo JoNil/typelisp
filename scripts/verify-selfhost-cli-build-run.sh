@@ -3,8 +3,8 @@ set -eu
 
 # verify-selfhost-cli-build-run.sh - public build/run smoke of the freshly
 # bootstrapped compiler (TYPELISP_BIN, never the published seed): the command
-# surface, builds, packages, git dependencies, scaffolding, REPL and the
-# work-queue chooser in tests/cli/selfhost-*.cases.
+# surface, builds, packages, git dependencies, scaffolding, and REPL in
+# tests/cli/selfhost-*.cases.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"

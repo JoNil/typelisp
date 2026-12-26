@@ -1,8 +1,0 @@
-id	surface::c-export
-rationale	Public C ABI exports require declaration metadata so the compiler can enforce strict FFI-safe signatures during typecheck, emit platform C ABI entry points, and build canonical ABI tables and C headers without conflating them with raw internal :export-symbol hooks. An ordinary function, typed Lisp macro, or comptime generation cannot attach checked C ABI export metadata and linker entry semantics to a top-level definition.
-diagnostic	src/header_cli_core_tests.tl
-parser	src/compiler_parse_core_tests.tl
-typechecker	src/tests/compiler_typecheck_tests.tl
-formatter	src/format_tests.tl
-docs	SPEC.md
-lsp	src/lsp_frame_core_tests.tl

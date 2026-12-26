@@ -11,9 +11,6 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_cfg_core as cfg_core)
-(cfg
-  compiler-dependency-audit
-  (import compiler_dependency_trace as dependency_trace))
 (import compiler_module_name as module_name)
 (import compiler_diagnostic as cdiag)
 (import lex as lexer)
@@ -2993,16 +2990,10 @@
   [predicate : reader.SpannedSexpr]) : ResultCompilerCfg
   (match (reader.spanned-sexpr-view predicate)
     [(Sym name _)
-      (begin
-        (cfg
-          compiler-dependency-audit
-          (dependency_trace.compiler-dependency-trace
-            "cfg"
-            (compiler-parse-dispatch-syntax-id-text dispatch name)))
-        (let
-          [name-id : i64 (ci.intern-syntax-id-value name)]
-          (compiler-parse-cfg-log! dispatch 0 name-id 0)
-          (Ok (compiler-cfg-enabled? dispatch name-id))))]
+      (let
+        [name-id : i64 (ci.intern-syntax-id-value name)]
+        (compiler-parse-cfg-log! dispatch 0 name-id 0)
+        (Ok (compiler-cfg-enabled? dispatch name-id)))]
     [(List (slice (Sym op _) & predicates) _)
       (cond
         [(= (ci.intern-syntax-id-value op) (cbi.compiler-builtin-ctfe "all"))
