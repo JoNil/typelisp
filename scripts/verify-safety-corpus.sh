@@ -310,12 +310,10 @@ classify_check_batch_stream() {
                     fail_entry(case_label " rendered an internal typecheck error transport instead of decoding it", out_n, err_n)
             }
         }
-        # Arena brands and unsupported CTFE call symbols have per-compilation
-        # IDs. Preserve names, kinds and equality by numbering on first use.
+        # Arena brands have per-compilation IDs. Preserve kinds and equality by
+        # numbering on first use.
         function normalize_diagnostic_ids(line,    pattern, id, kind, normalized) {
             pattern = "arena-brand/(ordinary|atomic)#[0-9]+"
-            if (line ~ /^error\[E0506\]: unsupported compile-time call .* resolved as /)
-                pattern = "#[0-9]+"
             while (match(line, pattern)) {
                 id = substr(line, RSTART, RLENGTH)
                 kind = id

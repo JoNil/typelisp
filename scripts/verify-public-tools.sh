@@ -113,6 +113,7 @@ cli_transcripts_files() {
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-extern-safe.cases \
                 tests/cli/public-qualified-helper-unimported.cases \
+                tests/cli/public-macro-helper-identity.cases \
                 tests/cli/public-constructor-function-value.cases
             ;;
         3)

@@ -1,0 +1,17 @@
+# Safety corpus cases: a call in a macro body reaches a compile-time helper only
+# if its name resolves to the stdlib's declaration (#12877).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_helper_real_helpers|run-exit|tests/safety/macro_helper/real_helpers.tl|42|-
+macro_helper_quotes_and_macros|run-exit|tests/safety/macro_helper/quotes_and_macros.tl|42|-
+macro_helper_local_lambda|run-exit|tests/safety/macro_helper/local_lambda.tl|42|-
+macro_helper_string_reject|check-fail|tests/safety/macro_helper/string_reject.tl|tests/safety/macro_helper/string_reject.tl:5:28|error[E0506]: unsupported compile-time call string.append: it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of module user.string
+macro_helper_alias_reject|check-fail|tests/safety/macro_helper/alias_reject.tl|tests/safety/macro_helper/alias_reject.tl:5:28|error[E0506]: unsupported compile-time call text.append: it calls a declaration, not a compile-time helper
+macro_helper_wildcard_reject|check-fail|tests/safety/macro_helper/wildcard_reject.tl|tests/safety/macro_helper/wildcard_reject.tl:5:28|error[E0506]: unsupported compile-time call append: it calls a declaration, not a compile-time helper
+macro_helper_selected_reject|check-fail|tests/safety/macro_helper/selected_reject.tl|tests/safety/macro_helper/selected_reject.tl:5:28|error[E0506]: unsupported compile-time call string-append: it calls a declaration, not a compile-time helper
+macro_helper_entry_reject|check-fail|tests/safety/macro_helper/entry_reject.tl|tests/safety/macro_helper/entry_reject.tl:7:13|error[E0506]: unsupported compile-time call expr-not: it calls a declaration, not a compile-time helper; a macro body can only call compile-time helpers, and this is an ordinary function of this file
+macro_helper_comptime_reject|check-fail|tests/safety/macro_helper/comptime_reject.tl|tests/safety/macro_helper/comptime_reject.tl:4:13|error[E0506]: unsupported compile-time call comptime.expr-list-length: it calls a declaration, not a compile-time helper
+macro_helper_unquote_reject|check-fail|tests/safety/macro_helper/unquote_reject.tl|tests/safety/macro_helper/unquote_reject.tl:8:42|error[E0506]: unsupported compile-time call string.append: it calls a declaration, not a compile-time helper
+macro_helper_inner_macro_reject|check-fail|tests/safety/macro_helper/inner_macro_reject.tl|tests/safety/macro_helper/inner_macro_reject.tl:8:41|error[E0506]: unsupported compile-time call string.append: it calls a declaration, not a compile-time helper
+macro_helper_missing_reject|check-fail|tests/safety/macro_helper/missing_reject.tl|tests/safety/macro_helper/missing_reject.tl:5:28|error[E0201]: typecheck: unbound name string.append
+macro_helper_generated_reject|check-fail|tests/safety/macro_helper/generated_reject.tl|tests/safety/macro_helper/generated_reject.tl:8:28|error[E0506]: unsupported compile-time call string-append: it calls a declaration, not a compile-time helper

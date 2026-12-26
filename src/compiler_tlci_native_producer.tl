@@ -18,6 +18,7 @@
 (import compiler_ast_types as ast)
 (import compiler_diagnostic)
 (import compiler_backend)
+(import compiler_ctfe as ctfe)
 (import compiler_lower)
 (import compiler_optimize)
 (import compiler_profile_state as profile_state)
@@ -42,7 +43,10 @@
   (decls-id i64)
   (lower-decls-id i64)
   (unquote-id i64)
-  (unquote-set-target-id i64))
+  (unquote-set-target-id i64)
+  ;; What each captured call head calls (`ctfe-helper-id`), or 0 for stdlib
+  ;; source, whose parsed names say it.
+  (call-targets i64))
 
 (define (tlci-native-source-name-id
   [intern-state : (& state ci.InternCompatState)]
@@ -73,7 +77,8 @@
       decls-id
       lower-decls-id
       unquote-id
-      unquote-set-target-id)))
+      unquote-set-target-id
+      0)))
 
 (define (embedded-stdlib-tlci-identity
   [context : (& context TlciNativeSourceContext)]
@@ -171,6 +176,23 @@
   [id : i64])
   (:cold) : String
   (ci.intern-compat-state-syntax-name-text-or context.intern-state id ""))
+
+;; The name of the compile-time helper that call head FUNC, spelled HEAD-ID,
+;; calls, or "" for any other call.
+(define (native-head-name
+  [context : (& context TlciNativeSourceContext)]
+  [func : i64]
+  [head-id : i64])
+  (:cold) : String
+  (let
+    [fact : i64 (ctfe.ctfe-call-target context.call-targets func)]
+    (native-intern-str
+      context
+      (cond
+        [(= context.call-targets 0) (ctfe.ctfe-source-helper-id head-id)]
+        [(= (ctfe.ctfe-call-target-tag fact) (ctfe.ctfe-call-target-builtin))
+          (ctfe.ctfe-call-target-payload fact)]
+        [else -1]))))
 
 (define (native-canonical-int-literal?
   [context : (& context TlciNativeSourceContext)]
@@ -709,13 +731,9 @@
       (match (embedded-stdlib-tlci-unwrap-expr context fold-func)
         [(Var fold-head)
           (if (and
-            (or
-              (string.eq
-                (native-intern-str context fold-head)
-                "comptime.expr-clause-list-fold-if")
-              (string.eq
-                (native-intern-str context fold-head)
-                "expr-clause-list-fold-if"))
+            (string.eq
+              (native-head-name context fold-func fold-head)
+              "expr-clause-list-fold-if")
             (= (ast.ast-expr-list-len (& fold-args)) 3))
             (let
               [clauses-index : i64
@@ -754,13 +772,9 @@
                       "0"))
                   (+ missing-opened else-not-final-opened 1))))
             (if (and
-              (or
-                (string.eq
-                  (native-intern-str context fold-head)
-                  "comptime.expr-list-fold-if")
-                (string.eq
-                  (native-intern-str context fold-head)
-                  "expr-list-fold-if"))
+              (string.eq
+                (native-head-name context fold-func fold-head)
+                "expr-list-fold-if")
               (= (ast.ast-expr-list-len (& fold-args)) 4))
               (let
                 [items-index : i64
@@ -839,11 +853,7 @@
       (match (embedded-stdlib-tlci-unwrap-expr context var-func)
         [(Var var-head)
           (if (and
-            (or
-              (string.eq
-                (native-intern-str context var-head)
-                "comptime.expr-var")
-              (string.eq (native-intern-str context var-head) "expr-var"))
+            (string.eq (native-head-name context var-func var-head) "expr-var")
             (= (ast.ast-expr-list-len (& var-args)) 1))
             (match (embedded-stdlib-tlci-unwrap-expr
               context
@@ -867,11 +877,9 @@
       (match (embedded-stdlib-tlci-unwrap-expr context bool-func)
         [(Var bool-head)
           (if (and
-            (or
-              (string.eq
-                (native-intern-str context bool-head)
-                "comptime.expr-bool")
-              (string.eq (native-intern-str context bool-head) "expr-bool"))
+            (string.eq
+              (native-head-name context bool-func bool-head)
+              "expr-bool")
             (= (ast.ast-expr-list-len (& bool-args)) 1))
             (native-bool-literal-flag
               context
@@ -2541,7 +2549,7 @@
   (native-walked-node! context node "computed-node:")
   (native-computed-expr-ops-inner context params node ops ops-count))
 
-;; The table pairs each surface spelling with its stack or immediate-argument
+;; The table pairs each helper name with its stack or immediate-argument
 ;; protocol. Explicit tests retain the specialized operand handling.
 (defmacro (native-computed-call?
   [head : Expr]
@@ -2550,13 +2558,7 @@
   [arity : Expr]) : Expr
   (match name
     [(comptime.Expr.Var text)
-      `(if (if (string.eq
-        ,head
-        ,(comptime.expr-string (comptime.string-append "comptime." text)))
-        true
-        (string.eq ,head ,(comptime.expr-string text)))
-        (= ,argc ,arity)
-        false)]
+      `(and (string.eq ,head ,(comptime.expr-string text)) (= ,argc ,arity))]
     [_ (comptime-error "expected a computed call name")]))
 
 (defmacro (native-computed-call-cases
@@ -2665,14 +2667,9 @@
                         [_ (comptime-error "unknown computed call protocol")])]
                     (set!
                       out
-                      `(if (if (if (string.eq
-                        ,head
-                        ,(comptime.expr-string
-                          (comptime.string-append "comptime." name)))
-                        true
-                        (string.eq ,head ,(comptime.expr-string name)))
-                        (= ,argc ,(comptime.expr-int arity))
-                        false)
+                      `(if (and
+                        (string.eq ,head ,(comptime.expr-string name))
+                        (= ,argc ,(comptime.expr-int arity)))
                         ,call
                         ,out)))]
                 [_ (comptime-error "expected a computed call protocol")])]
@@ -2761,7 +2758,7 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             [argc : i64 (ast.ast-expr-list-len (& args))]
             [first-arg : i64 (ast.ast-expr-list-get (& args) 0 0)]
             [second-arg : i64 (ast.ast-expr-list-get (& args) 1 0)]
@@ -2843,11 +2840,7 @@
               ;; Module operands arrive as canonical identity Strings. Preserve
               ;; that value through the module-name op so computed consumers use
               ;; same identity as interpreted `(comptime.module-name format)`.
-              [(and
-                  (or
-                    (string.eq head "comptime.module-name")
-                    (string.eq head "module-name"))
-                  (= argc 1))
+              [(and (string.eq head "module-name") (= argc 1))
                 (let
                   [inner-opened : i64
                     (native-computed-expr-ops
@@ -2906,11 +2899,7 @@
               ;; `(comptime.expr-string e)`: the argument's comptime String
               ;; value becomes a string-literal expression, carrying the same
               ;; intern id the interpreted builder reuses. Refs #5701.
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-string")
-                    (string.eq head "expr-string"))
-                  (= argc 1))
+              [(and (string.eq head "expr-string") (= argc 1))
                 (let
                   [inner-opened : i64
                     (native-computed-expr-ops
@@ -2948,9 +2937,7 @@
                         start-text
                         len-text)
                       1)))]
-              [(or
-                  (string.eq head "comptime.current-module")
-                  (string.eq head "current-module"))
+              [(string.eq head "current-module")
                 (begin
                   (native-push-op!
                     ops
@@ -3094,15 +3081,10 @@
               [(and
                   (= argc 1)
                   (or
-                    (string.eq head "comptime.expr-binding-clause-name")
                     (string.eq head "expr-binding-clause-name")
-                    (string.eq head "comptime.expr-binding-clause-type")
                     (string.eq head "expr-binding-clause-type")
-                    (string.eq head "comptime.expr-binding-clause-init")
                     (string.eq head "expr-binding-clause-init")
-                    (string.eq head "comptime.expr-binding-clause-init-callee")
                     (string.eq head "expr-binding-clause-init-callee")
-                    (string.eq head "comptime.expr-call-args")
                     (string.eq head "expr-call-args")))
                 (let
                   [opened : i64
@@ -3114,26 +3096,16 @@
                       ops-count)]
                   [op : String
                     (cond
-                      [(or
-                          (string.eq head "comptime.expr-binding-clause-name")
-                          (string.eq head "expr-binding-clause-name"))
+                      [(string.eq head "expr-binding-clause-name")
                         (tlci_core.tlci-host-callback-name
                           expr-binding-clause-name)]
-                      [(or
-                          (string.eq head "comptime.expr-binding-clause-type")
-                          (string.eq head "expr-binding-clause-type"))
+                      [(string.eq head "expr-binding-clause-type")
                         (tlci_core.tlci-host-callback-name
                           expr-binding-clause-type)]
-                      [(or
-                          (string.eq
-                            head
-                            "comptime.expr-binding-clause-init-callee")
-                          (string.eq head "expr-binding-clause-init-callee"))
+                      [(string.eq head "expr-binding-clause-init-callee")
                         (tlci_core.tlci-host-callback-name
                           expr-binding-clause-init-callee)]
-                      [(or
-                          (string.eq head "comptime.expr-call-args")
-                          (string.eq head "expr-call-args"))
+                      [(string.eq head "expr-call-args")
                         (tlci_core.tlci-host-callback-name expr-call-args)]
                       [else
                         (tlci_core.tlci-host-callback-name
@@ -3147,16 +3119,11 @@
               ;; a captured TypeLiteral for subsequent reflection.
               [(and
                   (or
-                    (string.eq head "comptime.expr-list-type-nth")
                     (string.eq head "expr-list-type-nth")
-                    (string.eq head "comptime.expr-list-nth")
                     (string.eq head "expr-list-nth"))
                   (= argc 2))
                 (let
-                  [type-item? : bool
-                    (or
-                      (string.eq head "comptime.expr-list-type-nth")
-                      (string.eq head "expr-list-type-nth"))]
+                  [type-item? : bool (string.eq head "expr-list-type-nth")]
                   [list-param : i64
                     (native-var-param-index context params first-arg)]
                   ;; A destructured list payload lives in a session local, so
@@ -3929,8 +3896,7 @@
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
   [node : i64]
-  [qualified-name : String]
-  [short-name : String]
+  [name : String]
   [operand-op : String]
   [local-op : String])
   (:cold) : EmbeddedNativeDataValue
@@ -3940,9 +3906,7 @@
         [(Var head-id)
           (if (and
             (= (ast.ast-expr-list-len (& args)) 1)
-            (or
-              (string.eq (native-intern-str context head-id) qualified-name)
-              (string.eq (native-intern-str context head-id) short-name)))
+            (string.eq (native-head-name context func head-id) name))
             (native-data-expr-probe-value
               context
               params
@@ -4205,51 +4169,23 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             [argc : i64 (ast.ast-expr-list-len (& args))]
             [op : String
               (cond
-                [(and
-                    (= argc 1)
-                    (or
-                      (string.eq head "comptime.struct-field-count")
-                      (string.eq head "struct-field-count")))
+                [(and (= argc 1) (string.eq head "struct-field-count"))
                   (tlci_core.tlci-host-callback-name struct-field-count)]
-                [(and
-                    (= argc 1)
-                    (or
-                      (string.eq head "comptime.enum-variant-count")
-                      (string.eq head "enum-variant-count")))
+                [(and (= argc 1) (string.eq head "enum-variant-count"))
                   (tlci_core.tlci-host-callback-name enum-variant-count)]
-                [(and
-                    (= argc 2)
-                    (or
-                      (string.eq head "comptime.enum-variant-payload-count")
-                      (string.eq head "enum-variant-payload-count")))
+                [(and (= argc 2) (string.eq head "enum-variant-payload-count"))
                   (tlci_core.tlci-host-callback-name enum-variant-payload-count)]
-                [(and
-                    (= argc 1)
-                    (or
-                      (string.eq head "comptime.tuple-element-count")
-                      (string.eq head "tuple-element-count")))
+                [(and (= argc 1) (string.eq head "tuple-element-count"))
                   (tlci_core.tlci-host-callback-name tuple-element-count)]
-                [(and
-                    (= argc 1)
-                    (or
-                      (string.eq head "comptime.array-length")
-                      (string.eq head "array-length")))
+                [(and (= argc 1) (string.eq head "array-length"))
                   (tlci_core.tlci-host-callback-name array-length)]
-                [(and
-                    (= argc 1)
-                    (or
-                      (string.eq head "comptime.function-param-count")
-                      (string.eq head "function-param-count")))
+                [(and (= argc 1) (string.eq head "function-param-count"))
                   (tlci_core.tlci-host-callback-name function-param-count)]
-                [(and
-                    (= argc 1)
-                    (or
-                      (string.eq head "comptime.type-cleanup-owning?")
-                      (string.eq head "type-cleanup-owning?")))
+                [(and (= argc 1) (string.eq head "type-cleanup-owning?"))
                   (tlci_core.tlci-host-callback-name type-cleanup-owning?)]
                 [else ""])]
             (if (= (string.string-length op) 0)
@@ -4285,13 +4221,9 @@
         [(Var head-id)
           (if (and
             (= (ast.ast-expr-list-len (& args)) 1)
-            (or
-              (string.eq
-                (native-intern-str context head-id)
-                "comptime.expr-binding-clause-list-length")
-              (string.eq
-                (native-intern-str context head-id)
-                "expr-binding-clause-list-length")))
+            (string.eq
+              (native-head-name context func head-id)
+              "expr-binding-clause-list-length"))
             (native-var-param-index
               context
               params
@@ -4311,13 +4243,9 @@
         [(Var head-id)
           (if (and
             (= (ast.ast-expr-list-len (& args)) 1)
-            (or
-              (string.eq
-                (native-intern-str context head-id)
-                "comptime.expr-binding-clause-has-type?")
-              (string.eq
-                (native-intern-str context head-id)
-                "expr-binding-clause-has-type?")))
+            (string.eq
+              (native-head-name context func head-id)
+              "expr-binding-clause-has-type?"))
             (match (embedded-stdlib-tlci-unwrap-expr
               context
               (ast.ast-expr-list-get (& args) 0 0))
@@ -4347,14 +4275,10 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             (if (and
               (= (ast.ast-expr-list-len (& args)) 2)
-              (or
-                (string.eq head "comptime.string-eq")
-                (string.eq head "string-eq")
-                (string.eq head "string=?")
-                (string.eq head "string.eq")))
+              (string.eq head "string-eq"))
               (native-stacked-binary-data-probe-value
                 context
                 params
@@ -4375,12 +4299,10 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             (if (and
               (= (ast.ast-expr-list-len (& args)) 2)
-              (or
-                (string.eq head "comptime.module-value?")
-                (string.eq head "module-value?")))
+              (string.eq head "module-value?"))
               (native-stacked-binary-data-probe-value
                 context
                 params
@@ -4401,14 +4323,10 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             (if (and
               (= (ast.ast-expr-list-len (& args)) 2)
-              (or
-                (string.eq
-                  head
-                  "comptime.function-shared-borrow-returns-string?")
-                (string.eq head "function-shared-borrow-returns-string?")))
+              (string.eq head "function-shared-borrow-returns-string?"))
               (native-stacked-binary-data-probe-value
                 context
                 params
@@ -4431,7 +4349,6 @@
         context
         params
         node
-        "comptime.expr-string?"
         "expr-string?"
         (tlci_core.tlci-host-callback-name operand-expr-string?)
         (tlci_core.tlci-host-callback-name local-expr-string?))]
@@ -4524,7 +4441,7 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             [argc : i64 (ast.ast-expr-list-len (& args))]
             [slot : i64
               (if (= argc 0)
@@ -4537,7 +4454,7 @@
               [(< slot 0) (native-data-value-none)]
               [(and
                   (or
-                    (native-stdlib-string-call? head "string-length")
+                    (string.eq head "string-length")
                     (string.eq head "__tl_string_length"))
                   (= argc 1))
                 (native-data-probe-value
@@ -4546,8 +4463,7 @@
                   "0")]
               [(and
                   (or
-                    (native-stdlib-string-call? head "string-ref")
-                    (native-stdlib-string-call? head "char-at")
+                    (string.eq head "string-ref")
                     (string.eq head "__tl_string_ref"))
                   (= argc 2))
                 (let
@@ -4587,25 +4503,6 @@
         (native-local-index (native-intern-str context name)))]
     [_ -1]))
 
-;: A `stdlib.string` helper call spelled the way the module-qualified imports
-;: reach the producer. This mirrors `ctfe-stdlib-string-helper-name?`, which is
-;: what decides the same call under interpretation: a module separator is
-;: required, so a local function named `string-length` is never mistaken for
-;: the stdlib one. The exact `__tl_string_*` intrinsic spellings admitted by
-;: the caller above are reserved compiler builtins and therefore cannot be a
-;: shadowed local function. Refs #5701, #7141.
-(define (native-stdlib-string-call? [head : (& head str)] [base : (& str)])
-  (:cold) : bool
-  (or
-    (string.eq head (string.concat3-borrowed "string." base ""))
-    (string.eq head (string.concat3-borrowed "string/" base ""))
-    (string.eq head (string.concat3-borrowed "stdlib.string." base ""))
-    (string.eq head (string.concat3-borrowed "stdlib.string/" base ""))
-    (string.eq head (string.concat3-borrowed "stdlib/string." base ""))
-    (string.eq head (string.concat3-borrowed "stdlib/string/" base ""))
-    (string.eq head (string.concat3-borrowed "stdlib/string.tl." base ""))
-    (string.eq head (string.concat3-borrowed "stdlib/string.tl/" base ""))))
-
 ;: The session-local slot of a `(comptime.expr-list-length <local>)` call, or
 ;: -1 for anything else. Refs #5602.
 (define (native-expr-list-length-local
@@ -4618,13 +4515,9 @@
       (match (embedded-stdlib-tlci-unwrap-expr context length-func)
         [(Var length-head)
           (if (and
-            (or
-              (string.eq
-                (native-intern-str context length-head)
-                "comptime.expr-list-length")
-              (string.eq
-                (native-intern-str context length-head)
-                "expr-list-length"))
+            (string.eq
+              (native-head-name context length-func length-head)
+              "expr-list-length")
             (= (ast.ast-expr-list-len (& length-args)) 1)
             (<
               (native-var-param-index
@@ -4994,16 +4887,14 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (native-intern-str context head-id)]
+            [head : String (native-head-name context func head-id)]
             [argc : i64 (ast.ast-expr-list-len (& args))]
             (cond
               ;; A computed branch feeding `expr-var` must retain the outer
               ;; builder continuation. The linear op walker cannot flatten
               ;; lazy control flow into its eager stack protocol.
               [(and
-                  (or
-                    (string.eq head "comptime.expr-var")
-                    (string.eq head "expr-var"))
+                  (string.eq head "expr-var")
                   (= argc 1)
                   (match (embedded-stdlib-tlci-unwrap-expr
                     context
@@ -5015,13 +4906,12 @@
                         inner-func)
                         [(Var inner-head-id)
                           (and
-                            (or
-                              (string.eq
-                                (native-intern-str context inner-head-id)
-                                "comptime.string-append")
-                              (string.eq
-                                (native-intern-str context inner-head-id)
-                                "string-append"))
+                            (string.eq
+                              (native-head-name
+                                context
+                                inner-func
+                                inner-head-id)
+                              "string-append")
                             (= (ast.ast-expr-list-len (& inner-args)) 2)
                             (or
                               (match (embedded-stdlib-tlci-unwrap-expr
@@ -5050,9 +4940,7 @@
                     1
                     final))]
               [(and
-                  (or
-                    (string.eq head "comptime.string-append")
-                    (string.eq head "string-append"))
+                  (string.eq head "string-append")
                   (= argc 2)
                   (or
                     (match (embedded-stdlib-tlci-unwrap-expr
@@ -5077,9 +4965,7 @@
               ;; lower the match/if tail, combine the two stack values, then
               ;; run the outer final. Refs #6552.
               [(and
-                  (or
-                    (string.eq head "comptime.expr-list-cons")
-                    (string.eq head "expr-list-cons"))
+                  (string.eq head "expr-list-cons")
                   (= argc 2)
                   (match (embedded-stdlib-tlci-unwrap-expr
                     context
@@ -5097,11 +4983,7 @@
               ;; arithmetic over either flow into the literal builder without
               ;; forcing the value through the session stack. Refs #5701,
               ;; #5606.
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-int")
-                    (string.eq head "expr-int"))
-                  (= argc 1))
+              [(and (string.eq head "expr-int") (= argc 1))
                 (let
                   [data : EmbeddedNativeDataValue
                     (native-data-value
@@ -5123,12 +5005,7 @@
               ;; `(comptime.comptime-error msg)` / `(comptime.error msg)`:
               ;; the message flows to the session diagnostic with the
               ;; diagnostic status, ignoring `final`.
-              [(and
-                  (or
-                    (string.eq head "comptime.comptime-error")
-                    (string.eq head "comptime.error")
-                    (string.eq head "comptime-error"))
-                  (= argc 1))
+              [(and (string.eq head "comptime-error") (= argc 1))
                 (let
                   [ops : (__tl_dyn-array String)
                     (__tl_make-array String native-ops-cap)]
@@ -5557,12 +5434,10 @@
                     [(Var cond-head)
                       (let
                         [cond-name : String
-                          (native-intern-str context cond-head)]
+                          (native-head-name context cond-func cond-head)]
                         (cond
                           [(and
-                              (or
-                                (string.eq cond-name "comptime.array-dynamic?")
-                                (string.eq cond-name "array-dynamic?"))
+                              (string.eq cond-name "array-dynamic?")
                               (= (ast.ast-expr-list-len (& cond-args)) 1))
                             (let
                               [ops : (__tl_dyn-array String)
@@ -6617,15 +6492,9 @@
       (match (embedded-stdlib-tlci-unwrap-expr context head-id)
         [(Var head-name)
           (let
-            [head : String (native-intern-str context head-name)]
-            [kind? : bool
-              (or
-                (string.eq head "type-kind")
-                (string.eq head "comptime.type-kind"))]
-            [key? : bool
-              (or
-                (string.eq head "type-key")
-                (string.eq head "comptime.type-key"))]
+            [head : String (native-head-name context head-id head-name)]
+            [kind? : bool (string.eq head "type-kind")]
+            [key? : bool (string.eq head "type-key")]
             (if (or
               (not (or kind? key?))
               (not (= (ast.ast-expr-list-len (& args)) 1)))
@@ -6667,11 +6536,7 @@
       (match (embedded-stdlib-tlci-unwrap-expr context head-id)
         [(Var head-name)
           (if (and
-            (or
-              (string.eq
-                (native-intern-str context head-name)
-                "comptime.expr-type")
-              (string.eq (native-intern-str context head-name) "expr-type"))
+            (string.eq (native-head-name context head-id head-name) "expr-type")
             (= (ast.ast-expr-list-len (& args)) 1))
             (native-var-param-index
               context
@@ -6721,13 +6586,9 @@
       (match (embedded-stdlib-tlci-unwrap-expr context length-func)
         [(Var length-head)
           (if (and
-            (or
-              (string.eq
-                (native-intern-str context length-head)
-                "comptime.expr-list-length")
-              (string.eq
-                (native-intern-str context length-head)
-                "expr-list-length"))
+            (string.eq
+              (native-head-name context length-func length-head)
+              "expr-list-length")
             (= (ast.ast-expr-list-len (& length-args)) 1))
             (native-var-param-index
               context

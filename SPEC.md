@@ -1640,6 +1640,10 @@ macro body:
   string slicing, string length, `int->string`, layout/reflection queries, and the
   `Expr`/`ExprList`/`ExprClause` constructor and inspector surface are
   available.
+- A macro body may call these helpers and other macros, but no other function.
+  What the called name resolves to at the macro's definition decides, not how
+  it is spelled: a program's own function is refused even if it, its module or
+  its import alias has a helper's or helper module's name.
 - CTFE lexical `let` bindings may be updated with `set!` and used by `while`.
   This is compile-time-local mutation only: assignments store only CTFE values,
   cannot address runtime places, and every loop iteration shares the enclosing
