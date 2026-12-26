@@ -1,0 +1,3 @@
+{"path":"tests/integration/clone_dynarray_scalar_bulk.tl","owner":"decl-v1/6:define29:scratch-string-array-copy-ok?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/10:arena.set!12/7:scratch2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/clone_dynarray_scalar_bulk.tl","owner":"decl-v1/6:define29:scratch-string-array-copy-ok?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"2/1/1:(12/10:arena.set!12/4:home2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/clone_dynarray_scalar_bulk.tl","owner":"decl-v1/6:define29:scratch-string-array-copy-ok?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"3/1/1:(12/13:arena.destroy12/7:scratch2/1:)","provenance":"editable-source","occurrence":0}

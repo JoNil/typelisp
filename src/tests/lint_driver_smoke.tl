@@ -956,13 +956,11 @@
       (lint-driver-smoke-raw-arena-op-count
         "src/new_module.tl"
         (string.copy source))]
-    [absolute-allowlisted-count : i64
+    [lex-path-count : i64
+      (lint-driver-smoke-raw-arena-op-count "src/lex.tl" (string.copy source))]
+    [windows-path-count : i64
       (lint-driver-smoke-raw-arena-op-count
         "C:\\checkout\\src\\compiler_ast_types.tl"
-        (string.copy source))]
-    [similar-path-count : i64
-      (lint-driver-smoke-raw-arena-op-count
-        "src/not_compiler_ast_types.tl"
         source)]
     [text-count : i64
       (lint-driver-smoke-raw-arena-op-count
@@ -977,8 +975,8 @@
   (arena.tl_arena_set handle))")]
     (cond
       [(!= ordinary-count 9) 180]
-      [(!= absolute-allowlisted-count 0) 181]
-      [(!= similar-path-count 9) 182]
+      [(!= lex-path-count 9) 181]
+      [(!= windows-path-count 9) 182]
       [(!= text-count 0) 183]
       [(!= suppressed-count 0) 184]
       [(not

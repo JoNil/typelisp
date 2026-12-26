@@ -1,0 +1,4 @@
+{"path":"tests/integration/with_escape_clone_out.tl","owner":"decl-v1/6:define16:scratch-rewound?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/10:arena.set!12/4:home2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/with_escape_clone_out.tl","owner":"decl-v1/6:define16:scratch-rewound?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/10:arena.set!12/7:scratch2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/with_escape_clone_out.tl","owner":"decl-v1/6:define16:scratch-rewound?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"2/1/1:(12/10:arena.set!12/4:home2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/with_escape_clone_out.tl","owner":"decl-v1/6:define16:scratch-rewound?","rule":"raw-arena-op","kind":"tokens-v1","anchor":"2/1/1:(12/10:arena.set!12/7:scratch2/1:)","provenance":"editable-source","occurrence":0}

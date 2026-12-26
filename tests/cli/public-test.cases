@@ -768,6 +768,8 @@ file pkg/tests/nested/more.tl
     (test.assert-i64-eq (* 6 7) 42 "package nested tests dir")
     0))
 end-file
+file pkg/tests/format_golden/.typelisp-test-fixture
+end-file
 file pkg/tests/format_golden/fixture.tl
 ;; Package test discovery must not treat formatter fixtures as integration tests.
 (define fixture-value : i64 42)

@@ -6285,72 +6285,6 @@
     (compiler_load.compiler-load-normalize-path source)
     tests-prefix))
 
-(define (tltest-package-tests-subdir-prefix
-  [tests-prefix : (& str)]
-  [name : String])
-  (:cold) : String
-  (string.concat3-borrowed tests-prefix name "/"))
-
-(define (tltest-package-manifest-managed-integration? [tests-prefix : (& str)])
-  (:cold) : bool
-  (let
-    [integration-prefix : String
-      (tltest-package-tests-subdir-prefix tests-prefix "integration")]
-    [manifest-dir : String (str_cat.str-cat integration-prefix "manifest.d")]
-    (match (fs.try-file-kind (& manifest-dir))
-      [(OkFsFileKind kind) (fs.file-kind-directory? kind)]
-      [(ErrFsFileKind _) false])))
-
-;; Dedicated gates own these top-level corpora. Exclude them before descent so
-;; discovery never accumulates their fixture paths in the integration list.
-(define (tltest-package-reserved-test-dirs [manifest-managed : bool])
-  (:cold) : (Array String 10)
-  (array
-    "fixtures"
-    "format_golden"
-    "golden"
-    "inline"
-    "no-libc"
-    "public-tools"
-    "safety"
-    "spmd"
-    "tlci"
-    (if manifest-managed
-      "integration"
-      "")))
-
-(define (tltest-package-reserved-fixture-source?
-  [source : (& str)]
-  [tests-prefix : (& str)]
-  [manifest-managed : bool])
-  (:cold) : bool
-  (let
-    [normalized : String (compiler_load.compiler-load-normalize-path source)]
-    [dirs : (Array String 10)
-      (tltest-package-reserved-test-dirs manifest-managed)]
-    (any? [dir (& dirs)]
-      (and
-        (not (string.eq dir ""))
-        (source_text.starts-with?
-          normalized
-          (tltest-package-tests-subdir-prefix
-            (& (string.copy tests-prefix))
-            (string.copy dir)))))))
-
-(define (tltest-package-integration-source?
-  [source : (& str)]
-  [tests-prefix : (& str)])
-  (:cold) : bool
-  (let
-    [manifest-managed : bool
-      (tltest-package-manifest-managed-integration?
-        (& (string.copy tests-prefix)))]
-    (not
-      (tltest-package-reserved-fixture-source?
-        source
-        tests-prefix
-        manifest-managed))))
-
 (define (tltest-decls-have-main? [decls : (& ast.AstDeclList)])
   (:cold) : bool
   (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
@@ -6502,7 +6436,6 @@
 
 (define (tltest-package-selected-integration-sources
   [sources : cli_svec.Vec]
-  [tests-prefix : (& str)]
   [invocation : (& TestInvocation)])
   (:cold) : cli_svec.Vec
   (let
@@ -6510,9 +6443,7 @@
     (for [index (iterator.range 0 (cli_svec.len (& sources)))]
       (let
         [source : String (cli_svec.get (& sources) index "")]
-        (if (and
-          (tltest-package-integration-source? (& source) tests-prefix)
-          (tltest-package-integration-selected? source invocation))
+        (if (tltest-package-integration-selected? source invocation)
           (cli_svec.push-ref! (&mut selected) source)
           unit)))
     (tltest-shuffle-string-vec! (&mut selected) invocation)
@@ -6821,8 +6752,8 @@
       (let
         [source : String (cli_svec.get sources index "")]
         (when
-          (if integration?
-            (tltest-package-integration-source? (& source) tests-prefix)
+          (or
+            integration?
             (not (tltest-package-test-source? source tests-prefix)))
           (let
             [entry : TlTestEntry (tltest-entry-new)]
@@ -7096,86 +7027,80 @@
             backend-target
             invocation)]
         (unless (= status 0) (return status))))
-    (let
-      [excluded : (Array String 10)
-        (tltest-package-reserved-test-dirs
-          (tltest-package-manifest-managed-integration? (& tests-prefix)))]
-      (match (package_source_core.package-source-scan-optional-dir-excluding
-        "test"
-        (string.copy manifest-dir)
-        "tests"
-        (cli_svec.new)
-        (& excluded))
-        [(Err message)
-          (io.print-error
-            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-          1]
-        [(Ok integrations)
+    (match (package_source_core.package-source-scan-optional-dir
+      "test"
+      (string.copy manifest-dir)
+      "tests"
+      (cli_svec.new))
+      [(Err message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+        1]
+      [(Ok integrations)
+        (let
+          [run : TlTestPackageRun
+            (TlTestPackageRun
+              target
+              roots
+              opt-level
+              backend-mode
+              test-mode
+              backend-target
+              (string.copy manifest-dir)
+              package-owner
+              (build_run_core.source-tool-package-deps-view
+                (& deps)
+                (package_dep_core.PackageDepContext.TestContext)
+                (target_cfg.clone-compiler-target-cfg (& effective.target))))]
+          [files : i64 0]
+          [tests : i64 0]
+          [failed : i64 0]
+          (match (tltest-package-run-sources
+            (& source-set.sources)
+            (& tests-prefix)
+            (& run)
+            false
+            invocation)
+            [(Ok count test-count)
+              (set! files count)
+              (set! tests test-count)]
+            [(Failed count test-count failed-count)
+              (set! files count)
+              (set! tests test-count)
+              (set! failed failed-count)]
+            [(Err status) (return status)])
           (let
-            [run : TlTestPackageRun
-              (TlTestPackageRun
-                target
-                roots
-                opt-level
-                backend-mode
-                test-mode
-                backend-target
-                (string.copy manifest-dir)
-                package-owner
-                (build_run_core.source-tool-package-deps-view
-                  (& deps)
-                  (package_dep_core.PackageDepContext.TestContext)
-                  (target_cfg.clone-compiler-target-cfg (& effective.target))))]
-            [files : i64 0]
-            [tests : i64 0]
-            [failed : i64 0]
+            [selected : cli_svec.Vec
+              (tltest-package-selected-integration-sources
+                integrations
+                invocation)]
             (match (tltest-package-run-sources
-              (& source-set.sources)
+              (& selected)
               (& tests-prefix)
               (& run)
-              false
+              true
               invocation)
               [(Ok count test-count)
-                (set! files count)
-                (set! tests test-count)]
-              [(Failed count test-count failed-count)
-                (set! files count)
-                (set! tests test-count)
-                (set! failed failed-count)]
-              [(Err status) (return status)])
-            (let
-              [selected : cli_svec.Vec
-                (tltest-package-selected-integration-sources
-                  integrations
-                  (& tests-prefix)
+                (when
+                  invocation.staging.active
+                  (return
+                    (if (> failed 0)
+                      1
+                      0)))
+                (tltest-package-finish
+                  test-mode
+                  (+ files count)
+                  (+ tests test-count)
+                  failed
                   invocation)]
-              (match (tltest-package-run-sources
-                (& selected)
-                (& tests-prefix)
-                (& run)
-                true
-                invocation)
-                [(Ok count test-count)
-                  (when
-                    invocation.staging.active
-                    (return
-                      (if (> failed 0)
-                        1
-                        0)))
-                  (tltest-package-finish
-                    test-mode
-                    (+ files count)
-                    (+ tests test-count)
-                    failed
-                    invocation)]
-                [(Failed count test-count failed-count)
-                  (tltest-package-finish
-                    test-mode
-                    (+ files count)
-                    (+ tests test-count)
-                    (+ failed failed-count)
-                    invocation)]
-                [(Err status) status])))]))))
+              [(Failed count test-count failed-count)
+                (tltest-package-finish
+                  test-mode
+                  (+ files count)
+                  (+ tests test-count)
+                  (+ failed failed-count)
+                  invocation)]
+              [(Err status) status])))])))
 
 (define (tltest-run-file-loaded
   [source : String]

@@ -538,3 +538,39 @@ run lsp < "{{dir}}/lsp.in"
 stderr empty
 stdout match "range":\{"start":\{"line":7,"character":11\},[^}]*\}\},"severity":2,"source":"typelisp-lint","code":"unused-must-use-value"
 count-fixed = 1 "code":"unused-must-use-value"
+
+# An ordinary user project with a file named src/lex.tl is not silently exempt
+# from raw-arena-op; only an explicit manifest rule allows it.
+case lint-raw-arena-op-no-hardcoded-path-allowlist
+file pkg/typelisp.pkg
+(package (name "user_lexer") (version "0.1.0") (kind "bin"))
+end-file
+file pkg/src/main.tl
+(import lex)
+(define (main) : i64
+  (lex.touch 0)
+  0)
+end-file
+file pkg/src/lex.tl
+(define (touch [handle : i64]) : unit
+  (arena.tl_arena_set handle))
+end-file
+cwd pkg
+step file-mode-warns
+run lint src/lex.tl --check --format flat
+exit 1
+stdout contains src/lex.tl:2:3: raw arena operation
+stdout contains lint: 1 finding(s)
+step package-mode-warns
+run lint --check --format flat
+exit 1
+stdout contains src/lex.tl:2:3: raw arena operation
+step manifest-allows-rule
+file pkg/typelisp.pkg
+(package (name "user_lexer") (version "0.1.0") (kind "bin")
+  (lint (rule raw-arena-op allow)))
+end-file
+run lint --check --format flat
+exit 0
+stdout not-contains raw arena operation
+stdout contains lint: 0 finding(s)

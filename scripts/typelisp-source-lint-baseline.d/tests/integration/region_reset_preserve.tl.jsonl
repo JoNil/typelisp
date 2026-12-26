@@ -1,0 +1,2 @@
+{"path":"tests/integration/region_reset_preserve.tl","owner":"decl-v1/6:define4:main","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/15:tl_region_reset12/1:m2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/region_reset_preserve.tl","owner":"decl-v1/6:define5:cycle","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/15:tl_region_reset12/1:m2/1:)","provenance":"editable-source","occurrence":0}

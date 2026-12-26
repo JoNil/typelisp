@@ -1,0 +1,2 @@
+{"path":"tests/integration/atomic_thread_spawn.tl","owner":"decl-v1/6:define20:atomic-thread-worker","rule":"raw-arena-op","kind":"tokens-v1","anchor":"1/1/1:(12/18:arena.tl_arena_set12/5:owner2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/integration/atomic_thread_spawn.tl","owner":"decl-v1/6:define20:atomic-thread-worker","rule":"raw-arena-op","kind":"tokens-v1","anchor":"3/1/1:(12/18:arena.tl_arena_set12/4:home2/1:)","provenance":"editable-source","occurrence":0}
