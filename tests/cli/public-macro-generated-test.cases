@@ -293,3 +293,96 @@ stderr contains ok gen-calls-clone
 stderr contains ok hand-calls-dyn
 stderr contains ok hand-calls-clone
 stderr contains TypeLisp tests: 4 passed; 0 failed; 0 ignored; 0 slow-skipped; 4 total
+
+case imported-macro-bad-test-preflight-unconditional
+file typelisp.pkg
+(package (name "bad_imp_plain") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file src/macros.tl
+(defmacro (bad-test) : Decls
+  `(test broken (begin (missing-fn) unit)))
+end-file
+file src/main.tl
+(import src.macros as m)
+(m.bad-test)
+(define (main) : i64 0)
+end-file
+step pkg-check-rejects
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step pkg-build-rejects
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step file-check-rejects
+run check --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" "{{dir}}/src/main.tl"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step file-build-rejects
+run build --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" "{{dir}}/src/main.tl" -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step file-check-no-prebuilt-rejects
+run check --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" "{{dir}}/src/main.tl"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+
+case imported-macro-bad-test-preflight-cfg-test
+file typelisp.pkg
+(package (name "bad_imp_cfg") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file src/macros.tl
+(defmacro (bad-test) : Decls
+  `(test broken (begin (missing-fn) unit)))
+end-file
+file src/main.tl
+(import src.macros as m)
+(cfg test (m.bad-test))
+(define (main) : i64 0)
+end-file
+step pkg-check-rejects
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step pkg-build-rejects
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step file-check-rejects
+run check --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" "{{dir}}/src/main.tl"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step file-build-rejects
+run build --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" "{{dir}}/src/main.tl" -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+
+case combined-batch-dropped-test-operand-no-fallback
+file drop_file.tl
+(defmacro (drop [_x : Expr]) : Decls
+  `(define (kept) : i64 1))
+(drop (test dropped-only unit))
+end-file
+file ok_file.tl
+(import stdlib.test)
+(test batch-ok (test.assert-i64-eq 1 1 "ok"))
+end-file
+file batch.list
+{{dir}}/drop_file.tl
+{{dir}}/ok_file.tl
+end-file
+step combined-run
+run test --combined --batch "{{dir}}/batch.list" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr contains ok batch-ok
+stdout contains TypeLisp test batch passed: 1 test(s) in 2 file(s)

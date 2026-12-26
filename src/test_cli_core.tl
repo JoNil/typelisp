@@ -2679,15 +2679,78 @@
   (compiler_load.compiler-load-session-reset-pools!)
   (driver.compiler-driver-reset-analysis-state!))
 
-(define (tltest-inline-typecheck-file-with-cfg-result
+(define (tltest-job-has-expanded-test-for-source?
+  [job : tc_core.TcJobState]
+  [source : (& str)])
+  (:cold) : bool
+  (let
+    [count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    (when (<= count 0) (return false))
+    (let
+      [target : String (compiler_load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [path : String (tc_core.tc-job-state-expanded-test-path-at job index)]
+          (when
+            (or
+              (string.eq (& path) source)
+              (string.eq
+                (& (compiler_load.compiler-load-normalize-path (& path)))
+                (& target)))
+            (return true)))))
+    false))
+
+(define (tltest-job-expanded-test-package-sources
+  [job : tc_core.TcJobState]
+  [files : (& cli_svec.Vec)]
+  [manifest-dir : (& str)]
+  [package-owner : (& str)]
+  [stdlib-roots : (& cli_svec.Vec)])
+  (:cold) : cli_svec.Vec
+  (let
+    [out : cli_svec.Vec (cli_svec.new)]
+    [test-count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    (when (<= test-count 0) (return out))
+    (for [file-index (iterator.range 0 (cli_svec.len files))]
+      (let
+        [file : String (cli_svec.get files file-index "")]
+        [norm : String (compiler_load.compiler-load-normalize-path (& file))]
+        [owned : String
+          (compiler_load.compiler-load-package-owned-path
+            (string.copy package-owner)
+            manifest-dir
+            stdlib-roots
+            (string.copy (& file))
+            "")]
+        [owned-norm : String
+          (compiler_load.compiler-load-normalize-path (& owned))]
+        [matched : bool false]
+        (for [test-index (iterator.range 0 test-count)]
+          (unless
+            matched
+            (let
+              [path : String
+                (tc_core.tc-job-state-expanded-test-path-at job test-index)]
+              [path-norm : String
+                (compiler_load.compiler-load-normalize-path (& path))]
+              (when
+                (or
+                  (string.eq (& path-norm) (& norm))
+                  (string.eq (& path-norm) (& owned-norm)))
+                (set! matched true)))))
+        (when matched (cli_svec.push-ref! (&mut out) file))))
+    out))
+
+(define (tltest-inline-typecheck-file-with-cfg-result-forced
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope-prefix : String]
-  [observer : compiler_check_core.CompilerCheckObserver]) : ResultTlTestInlineCheck
+  [observer : compiler_check_core.CompilerCheckObserver]
+  [force : bool]) : ResultTlTestInlineCheck
   (if (or
     (tltest-inline-stdlib-source? source roots)
-    (not (tltest-readable-source-has-inline-tests? source)))
+    (and (not force) (not (tltest-readable-source-has-inline-tests? source))))
     (ResultTlTestInlineCheck.Ok)
     (let
       [test-cfgs : sym_i64_env.SymI64Env
@@ -2745,26 +2808,58 @@
             (compiler_load.compiler-load-tli-release!)
             result)]))))
 
+(define (tltest-inline-typecheck-file-with-cfg-result
+  [source : (& source str)]
+  [roots : (& roots cli_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [cache-scope-prefix : String]
+  [observer : compiler_check_core.CompilerCheckObserver]) : ResultTlTestInlineCheck
+  (tltest-inline-typecheck-file-with-cfg-result-forced
+    source
+    roots
+    cfgs
+    cache-scope-prefix
+    observer
+    false))
+
 ;; Typecheck the inline tests of `source` for another command. A file without
 ;; any builds no target cfgs, whose builtin-id table fills an intern table that
 ;; the command's own compile does not use.
+(define (tltest-inline-typecheck-file-with-cfg-forced
+  [source : (& source str)]
+  [roots : (& roots cli_svec.Vec)]
+  [target : be_state.CompilerBackendTarget]
+  [cfg-names : (& cfg-names cli_svec.Vec)]
+  [cache-scope-prefix : String]
+  [force : bool]) : i64
+  (unless
+    (or force (tltest-readable-source-has-inline-tests? source))
+    (return 0))
+  (match (tltest-inline-typecheck-file-with-cfg-result-forced
+    source
+    roots
+    (driver.compiler-driver-fresh-inline-test-cfgs target cfg-names)
+    cache-scope-prefix
+    compiler_check_core.CompilerCheckObserver.Unobserved
+    force)
+    [(ResultTlTestInlineCheck.Ok) 0]
+    [(ResultTlTestInlineCheck.Err message)
+      (events.report-error message)
+      1]))
+
 (define (tltest-inline-typecheck-file-with-cfg
   [source : (& source str)]
   [roots : (& roots cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [cfg-names : (& cfg-names cli_svec.Vec)]
   [cache-scope-prefix : String]) : i64
-  (unless (tltest-readable-source-has-inline-tests? source) (return 0))
-  (match (tltest-inline-typecheck-file-with-cfg-result
+  (tltest-inline-typecheck-file-with-cfg-forced
     source
     roots
-    (driver.compiler-driver-fresh-inline-test-cfgs target cfg-names)
+    target
+    cfg-names
     cache-scope-prefix
-    compiler_check_core.CompilerCheckObserver.Unobserved)
-    [(ResultTlTestInlineCheck.Ok) 0]
-    [(ResultTlTestInlineCheck.Err message)
-      (events.report-error message)
-      1]))
+    false))
 
 ;; `stdlib.tli` is built without `--cfg test`. Strip `test` only when opening
 ;; the stdlib catalog so non-stdlib tests hydrate prebuilt stdlib while keeping
@@ -3082,7 +3177,27 @@
         compiler_check_core.CompilerCheckObserver.Unobserved)]
     [(Unobserved) compiler_check_core.CompilerCheckObserver.Unobserved]))
 
-(define (tltest-inline-typecheck-package-sources-with-cfg
+(define (tltest-svec-contains-source?
+  [sources : (& cli_svec.Vec)]
+  [source : (& str)]) : bool
+  (let
+    [count : i64 (cli_svec.len sources)]
+    (when (<= count 0) (return false))
+    (let
+      [norm : String (compiler_load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [entry : String (cli_svec.get sources index "")]
+          (when
+            (or
+              (string.eq (& entry) source)
+              (string.eq
+                (& (compiler_load.compiler-load-normalize-path (& entry)))
+                (& norm)))
+            (return true)))))
+    false))
+
+(define (tltest-inline-typecheck-package-sources-forced-with-cfg
   [sources : cli_svec.Vec]
   [roots : cli_svec.Vec]
   [manifest-dir : String]
@@ -3092,7 +3207,9 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& cli_svec.Vec)]
   [cache-scope-prefix : String]
-  [observe : TlTestInlineObserve])
+  [observe : TlTestInlineObserve]
+  [force-all : bool]
+  [forced-sources : (& cli_svec.Vec)])
   (:cold) : i64
   (let
     [count : i64 (cli_svec.len (& sources))]
@@ -3106,31 +3223,50 @@
     (while (and (= status 0) (< cursor count))
       (let
         [source : String (cli_svec.get (& sources) cursor "")]
-        (match (tltest-discover-inline-tests (& source))
-          [(Readable found)
-            (when
-              found
-              (set!
-                status
-                (tltest-inline-typecheck-package-source-scoped
-                  (& observe)
-                  (& source)
-                  (& roots)
-                  (& manifest-dir)
-                  (& package-owner)
-                  (& deps)
-                  (& cfg-names)
-                  (& graph-cfg-names)
-                  graph-roots
-                  (& cache-scope-prefix)
-                  (& invocation))))]
-          [(Unreadable)
-            (events.report-error
-              (driver.compiler-driver-emit-or-render-source-diagnostic
-                (deref
-                  (compiler_load.compiler-load-source-read-diagnostic
-                    (& source)))))
-            (set! status 1)])
+        [forced? : bool
+          (or
+            force-all
+            (tltest-svec-contains-source? forced-sources (& source)))]
+        (if forced?
+          (set!
+            status
+            (tltest-inline-typecheck-package-source-scoped
+              (& observe)
+              (& source)
+              (& roots)
+              (& manifest-dir)
+              (& package-owner)
+              (& deps)
+              (& cfg-names)
+              (& graph-cfg-names)
+              graph-roots
+              (& cache-scope-prefix)
+              (& invocation)))
+          (match (tltest-discover-inline-tests (& source))
+            [(Readable found)
+              (when
+                found
+                (set!
+                  status
+                  (tltest-inline-typecheck-package-source-scoped
+                    (& observe)
+                    (& source)
+                    (& roots)
+                    (& manifest-dir)
+                    (& package-owner)
+                    (& deps)
+                    (& cfg-names)
+                    (& graph-cfg-names)
+                    graph-roots
+                    (& cache-scope-prefix)
+                    (& invocation))))]
+            [(Unreadable)
+              (events.report-error
+                (driver.compiler-driver-emit-or-render-source-diagnostic
+                  (deref
+                    (compiler_load.compiler-load-source-read-diagnostic
+                      (& source)))))
+              (set! status 1)]))
         (if (= status 0)
           unit
           (io.print-error
@@ -3142,6 +3278,32 @@
     (tltest-inline-clear-load-only-caches!)
     (driver.compiler-driver-reset-file-state!)
     status))
+
+(define (tltest-inline-typecheck-package-sources-with-cfg
+  [sources : cli_svec.Vec]
+  [roots : cli_svec.Vec]
+  [manifest-dir : String]
+  [package-owner : String]
+  [deps : compiler_load.CompilerPkgDeps]
+  [cfgs : sym_i64_env.SymI64Env]
+  [graph-cfgs : sym_i64_env.SymI64Env]
+  [graph-roots : (& cli_svec.Vec)]
+  [cache-scope-prefix : String]
+  [observe : TlTestInlineObserve])
+  (:cold) : i64
+  (tltest-inline-typecheck-package-sources-forced-with-cfg
+    sources
+    roots
+    manifest-dir
+    package-owner
+    deps
+    cfgs
+    graph-cfgs
+    graph-roots
+    cache-scope-prefix
+    observe
+    false
+    (& (cli_svec.new))))
 
 (define (tltest-graph-cfgs
   [target : target_cfg.CompilerTargetCfg]
@@ -6181,6 +6343,75 @@
   (helper bool) ; a define body, which only a macro call can turn into a test
   (call bool)) ; the source has a top-level macro call
 
+;; Skip one `cfg` predicate form, setting `pred-test?` when it references
+;; `test` in positive polarity (so `(cfg test (m.gen))` triggers inline-test
+;; preflight even when `m` is imported, while `(cfg (not test) ...)` does not).
+(define (tltest-inline-skip-cfg-predicate
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [positive? : bool]
+  [pred-test? : (&mut bool)]) : i64
+  (if (>= start n)
+    -1
+    (let
+      [c : char (string.string-ref text start)]
+      (cond
+        [(= c '(')
+          (let
+            [head-start : i64 (tltest-inline-trivia-end text (+ start 1) n)]
+            (if (>= head-start n)
+              -1
+              (let
+                [hc : char (string.string-ref text head-start)]
+                (if (lexer.is-symbol-char hc)
+                  (let
+                    [head-end : i64
+                      (tltest-inline-symbol-token-end text head-start n true)]
+                    (if (< head-end 0)
+                      -1
+                      (let
+                        [child-positive? : bool
+                          (if (lexer.symbol-slice-eq?
+                            text
+                            head-start
+                            head-end
+                            "not")
+                            (not positive?)
+                            positive?)]
+                        [j : i64 head-end]
+                        (while true
+                          (set! j (tltest-inline-trivia-end text j n))
+                          (when (>= j n) (return -1))
+                          (let
+                            [ec : char (string.string-ref text j)]
+                            (cond
+                              [(= ec ')') (return (+ j 1))]
+                              [(= ec ']') (return -1)]
+                              [else
+                                (set!
+                                  j
+                                  (tltest-inline-skip-cfg-predicate
+                                    text
+                                    j
+                                    n
+                                    child-positive?
+                                    pred-test?))
+                                (when (< j 0) (return -1))])))
+                        -1)))
+                  (tltest-inline-skip-list text (+ start 1) n ')' false)))))]
+        [(lexer.is-symbol-char c)
+          (let
+            [end : i64 (tltest-inline-symbol-token-end text start n false)]
+            (when
+              (and
+                positive?
+                (>= end 0)
+                (lexer.symbol-slice-eq? text start end "test"))
+              (set! (deref pred-test?) true))
+            end)]
+        [else (tltest-inline-skip-form text start n false false)]))))
+
 ;; Declaration wrappers from the parser:
 ;;   cfg    - parse-ast-decl-maybe-with-pools (compiler_parse_core.tl:11470)
 ;;   module - parse-ast-module/parse-ast-module-body-forms-into-vec
@@ -6200,12 +6431,18 @@
     (if (>= start n)
       -1
       (let
+        [pred-test? : bool false]
         [decl-start : i64
           (if (not predicate?)
             start
             (let
               [pred-end : i64
-                (tltest-inline-skip-form text start n false false)]
+                (tltest-inline-skip-cfg-predicate
+                  text
+                  start
+                  n
+                  true
+                  (&mut pred-test?))]
               (if (< pred-end 0)
                 -1
                 (tltest-inline-trivia-end text pred-end n))))]
@@ -6215,13 +6452,21 @@
           (= (string.string-ref text decl-start) ')'))
           -1
           (let
-            [end : i64 (tltest-inline-walk-form text decl-start n marks)]
+            [inner : TltestInlineMarks
+              (TltestInlineMarks false false false false)]
+            [end : i64 (tltest-inline-walk-form text decl-start n (&mut inner))]
             (if (< end 0)
               -1
               (let
                 [close : i64 (tltest-inline-trivia-end text end n)]
                 (if (and (< close n) (= (string.string-ref text close) ')'))
-                  (+ close 1)
+                  (begin
+                    (when inner.direct (set! marks.direct true))
+                    (when inner.macro (set! marks.macro true))
+                    (when inner.helper (set! marks.helper true))
+                    (when inner.call (set! marks.call true))
+                    (when (and pred-test? inner.call) (set! marks.macro true))
+                    (+ close 1))
                   -1)))))))))
 
 (define (tltest-inline-walk-decls
@@ -8173,7 +8418,7 @@
             (when
               (and
                 (io.file-exists? (string.copy (& source)))
-                (tltest-source-has-inline-tests? (& source)))
+                (tltest-source-inline-marks (& source)).direct)
               (return 1))))))
     (let
       [harness-decls : ast.AstDeclList runtime-decls]

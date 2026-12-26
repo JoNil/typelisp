@@ -25,6 +25,7 @@
 (import (vector.vector String) as cli_svec)
 (import compiler_driver_core)
 (import compiler_check_core)
+(import compiler_typecheck_core as tc_core)
 (import compiler_cfg_core as cfg_core)
 (import compiler_lower)
 (import stdlib.arena)
@@ -863,6 +864,33 @@
       (&mut scope))
     result))
 
+(define source-tool-last-expanded-source-tests : bool
+  false)
+
+(define (source-tool-last-compile-expanded-source-tests?) : bool
+  source-tool-last-expanded-source-tests)
+
+(define (source-tool-job-has-expanded-test-for-source?
+  [job : tc_core.TcJobState]
+  [source : (& str)])
+  (:cold) : bool
+  (let
+    [count : i64 (tc_core.tc-job-state-expanded-test-path-count job)]
+    (when (<= count 0) (return false))
+    (let
+      [target : String (load.compiler-load-normalize-path source)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [path : String (tc_core.tc-job-state-expanded-test-path-at job index)]
+          (when
+            (or
+              (string.eq (& path) source)
+              (string.eq
+                (& (load.compiler-load-normalize-path (& path)))
+                (& target)))
+            (return true)))))
+    false))
+
 (define (source-tool-emit-assembly-for-job
   [state : (&mut compiler_driver_core.CompilerDriverState)]
   [source : String]
@@ -899,6 +927,15 @@
         (& observing))]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
+    [_expanded-tests : unit
+      (set!
+        source-tool-last-expanded-source-tests
+        (match (& lowered)
+          [(Ok _ _ _ _ _ _ _)
+            (source-tool-job-has-expanded-test-for-source?
+              (compiler_driver_core.compiler-driver-state-typecheck state)
+              (& source))]
+          [_ false]))]
     ;; The lint result of the production check: warnings are printed, and a
     ;; denied result stops the build before any assembly is emitted.
     [verdict : ResultSourceToolString
@@ -3217,7 +3254,9 @@
             link-inputs
             (& files))
             [(Err message)
-              (events.report-error message)
+              (when
+                (> (string.string-length (& message)) 0)
+                (events.report-error message))
               1]
             [(Ok)
               (match (source-tool-publish-linked-output
@@ -3348,7 +3387,9 @@
         (process.env-empty)
         stream-output)
         [(LinkFailed message)
-          (events.report-error message)
+          (when
+            (> (string.string-length (& message)) 0)
+            (events.report-error message))
           1]
         [(Ran output)
           (let

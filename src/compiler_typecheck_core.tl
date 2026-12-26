@@ -795,7 +795,10 @@
   (defer-interface-projection i64)
   (builtin-name-filter-address i64)
   ;; Per-evaluation compile-time fuel budget (`--comptime-fuel`).
-  (comptime-fuel i64))
+  (comptime-fuel i64)
+  ;; Lazily allocated `svec.Vec` of declaration paths that emitted an
+  ;; `AstDecl.Test` during the most recent macro expansion of this job.
+  (expanded-test-paths-address i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1106,7 +1109,8 @@
           0
           0
           0
-          (ctfe_support.ctfe-fuel-limit)))
+          (ctfe_support.ctfe-fuel-limit)
+          0))
       (TcJobState
         (cast
           (unsafe
@@ -1298,6 +1302,79 @@
 
 (define (tc-job-state-set-comptime-fuel! [state : TcJobState] [fuel : i64]) : unit
   (tc-job-state-set-field! state comptime-fuel fuel))
+
+(define (tc-job-state-clear-expanded-test-paths! [state : TcJobState]) : unit
+  (let
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (when
+      (> addr 0)
+      (let
+        [owner : i64 (tc-job-state-field state owner-arena i64)]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle owner))
+          (unsafe
+            (ptr-write!
+              (int->ptr (cast addr : u64) : (MutPtr svec.Vec))
+              (svec.new))))))))
+
+(define (tc-job-state-note-expanded-test-path!
+  [state : TcJobState]
+  [path : (& str)]) : unit
+  (when (= (string.string-length path) 0) (return unit))
+  (let
+    [owner : i64 (tc-job-state-field state owner-arena i64)]
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner))
+      (when
+        (<= addr 0)
+        (let
+          [cell : (__tl_dyn-array svec.Vec) (__tl_make-array svec.Vec 1)]
+          (set! (array-ref cell 0) (svec.new))
+          (set!
+            addr
+            (cast
+              (unsafe
+                (ptr->int (ptr-cast (__tl_array-data cell) : (Ptr svec.Vec))))
+              : i64))
+          (tc-job-state-set-field! state expanded-test-paths-address addr)))
+      (let
+        [ptr : (MutPtr svec.Vec)
+          (unsafe
+            (int->ptr (cast addr : u64) : (MutPtr svec.Vec)))]
+        [vec : svec.Vec
+          (unsafe
+            (ptr-read (ptr-cast ptr : (Ptr svec.Vec))))]
+        [count : i64 (svec.len (& vec))]
+        (for [index (iterator.range 0 count)]
+          (when (string.eq (& (svec.get (& vec) index "")) path) (return unit)))
+        (svec.push-ref! (&mut vec) (string.copy path))
+        (unsafe
+          (ptr-write! ptr vec))))))
+
+(define (tc-job-state-expanded-test-path-count [state : TcJobState]) : i64
+  (let
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (if (<= addr 0)
+      0
+      (let
+        [vec : svec.Vec
+          (unsafe
+            (ptr-read (int->ptr (cast addr : u64) : (Ptr svec.Vec))))]
+        (svec.len (& vec))))))
+
+(define (tc-job-state-expanded-test-path-at [state : TcJobState] [index : i64]) : String
+  (let
+    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (if (<= addr 0)
+      ""
+      (let
+        [vec : svec.Vec
+          (unsafe
+            (ptr-read (int->ptr (cast addr : u64) : (Ptr svec.Vec))))]
+        (svec.get (& vec) index "")))))
 
 (defstruct TcTliReplayScope
   (decls (Ptr ast.AstDeclList))
@@ -50896,6 +50973,8 @@
         [storage : i64
           (unsafe
             (deref data).arena)]
+        (unsafe
+          (set! (array-ref (deref data).origins 0) 0))
         (when
           (> storage 0)
           (in-arena
@@ -53232,12 +53311,21 @@
 (define (tc-nominal-owner-cache-reset-for-state! [state : TcNominalCacheState]) : unit
   (let
     [data : (MutPtr TcNominalCacheStateData) (tc-nominal-cache-state-ptr state)]
+    [handles : (MutPtr TcTypeHandleCacheStateData)
+      (tc-type-handle-cache-state-ptr
+        (unsafe
+          (deref data).type-handles))]
     (unsafe
       (for [index (iterator.range 0 8)]
         (set! (array-ref (deref data).owner-handles index) -1)
         (set! (array-ref (deref data).owner-names index) ""))
       (set! (deref data).type-name-valid false)
-      (set! (deref data).type-name-key -1))))
+      (set! (deref data).type-name-key -1)
+      ;; Invalidate the direct-mapped symbol-handle cache on symbol-table
+      ;; boundaries so a new `CompilerSymbols` allocated at a reused scratch
+      ;; arena address with the same type count cannot alias stale handles.
+      (set! (deref handles).symbols-owner 0)
+      (set! (deref handles).symbols-generation -1))))
 
 (define (tc-nominal-owner-cache-reset-for-job! [state : TcJobState]) : unit
   (tc-nominal-owner-cache-reset-for-state! (tc-job-state-nominal-cache state)))

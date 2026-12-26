@@ -8457,7 +8457,10 @@
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)]
-    [lint : (& check_cli_core.SelfhostCheckLint)])
+    [lint : (& check_cli_core.SelfhostCheckLint)]
+    [check-closure : bool]
+    [reachable-files : (& cli_svec.Vec)]
+    [expanded-preflight-out : (&mut cli_svec.Vec)])
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
@@ -8521,7 +8524,24 @@
               (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                 lower-state)
               (build-package-runtime-scope-release! scope)
-              (return 1))]
+              (return 1))
+            (when
+              check-closure
+              (let
+                [expanded-tests : cli_svec.Vec
+                  (test_cli_core.tltest-job-expanded-test-package-sources
+                    scope.state.typecheck-state
+                    reachable-files
+                    manifest-dir
+                    (& name)
+                    stdlib-roots)]
+                (when
+                  (> (cli_svec.len (& expanded-tests)) 0)
+                  (set! (deref expanded-preflight-out) expanded-tests)
+                  (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
+                    lower-state)
+                  (build-package-runtime-scope-release! scope)
+                  (return 0))))]
           [_
             (unless
               admitted
@@ -9511,7 +9531,10 @@
     [decls : ast.AstDeclList]
     [raw-paths : ast.AstDeclPathList]
     [owned-paths : ast.AstDeclPathList]
-    [cfgs : sym_i64_env.SymI64Env])
+    [cfgs : sym_i64_env.SymI64Env]
+    [check-closure : bool]
+    [reachable-files : (& cli_svec.Vec)]
+    [expanded-preflight-out : (&mut cli_svec.Vec)])
     (:cold) : i64
     (let
       [output-dir : String
@@ -9655,6 +9678,25 @@
               (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage (& stage))
               (return 1))
+            (when
+              check-closure
+              (let
+                [expanded-tests : cli_svec.Vec
+                  (test_cli_core.tltest-job-expanded-test-package-sources
+                    job
+                    reachable-files
+                    (& request.manifest-dir)
+                    (& request.manifest.name)
+                    (& request.resolved.stdlib-bindings))]
+                (when
+                  (> (cli_svec.len (& expanded-tests)) 0)
+                  (set! (deref expanded-preflight-out) expanded-tests)
+                  (tc_core.tc-global-call-effects-finish! job)
+                  (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                  (build-package-runtime-scope-release! scope)
+                  (build-package-lib-clean-mods-dir! (& mods-dir))
+                  (build-package-clean-stage (& stage))
+                  (return 0))))
             ;; The archive commits with the warnings it published, so a
             ;; fresh archive under the same lint replays them.
             (when
@@ -10226,7 +10268,7 @@
       [(Preflight inline-sources doctests)
         (let
           [inline-status : i64
-            (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
+            (test_cli_core.tltest-inline-typecheck-package-sources-forced-with-cfg
               inline-sources
               (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
               (string.copy (& request.manifest-dir))
@@ -10236,7 +10278,9 @@
               (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
               (& request.graph-roots)
               "typecheck-prefix-inline-build-package"
-              test_cli_core.TlTestInlineObserve.Unobserved)]
+              test_cli_core.TlTestInlineObserve.Unobserved
+              true
+              (& (cli_svec.new)))]
           (when (not (= inline-status 0)) (return inline-status))
           (compiler_driver_core.compiler-driver-reset-file-state!)
           (ci.intern-persistent-arena-reset!)
@@ -10607,10 +10651,9 @@
             ;; A stale archive needs the lint the skipped scan would have
             ;; collected.
             (when session.pending (return (ObservedLive (Rescan) scope)))
-            (when
-              check-closure
-              (let
-                [files : cli_svec.Vec
+            (let
+              [files : cli_svec.Vec
+                (if check-closure
                   (package_source_core.package-source-reachable-owned-files
                     (&
                       (load.compiler-load-package-reachable-paths
@@ -10619,54 +10662,60 @@
                         seen))
                     (& request.manifest-dir)
                     (& request.resolved.stdlib-bindings)
-                    (& request.invocation))]
-                [inline-sources : cli_svec.Vec (cli_svec.new)]
-                [doctests : bool false]
-                (for [index (iterator.range 0 (cli_svec.len (& files)))]
-                  (let
-                    [path : String (cli_svec.get (& files) index "")]
-                    (match (test_cli_core.tltest-discover-inline-tests (& path))
-                      [(Readable found)
-                        (when
-                          found
-                          (cli_svec.push-ref!
-                            (&mut inline-sources)
-                            (string.copy (& path))))]
-                      [(Unreadable)
-                        (events.report-error
-                          (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                            (deref
-                              (load.compiler-load-source-read-diagnostic
-                                (& path)))))
-                        (return (ObservedLive (Finished 1) scope))])
-                    (unless
-                      doctests
-                      (match (doc_test.doc-test-discover-package-file (& path))
-                        [(Readable has-examples) (set! doctests has-examples)]
+                    (& request.invocation))
+                  (cli_svec.new))]
+              (when
+                check-closure
+                (let
+                  [inline-sources : cli_svec.Vec (cli_svec.new)]
+                  [doctests : bool false]
+                  (for [index (iterator.range 0 (cli_svec.len (& files)))]
+                    (let
+                      [path : String (cli_svec.get (& files) index "")]
+                      (match (test_cli_core.tltest-discover-inline-tests
+                        (& path))
+                        [(Readable found)
+                          (when
+                            found
+                            (cli_svec.push-ref!
+                              (&mut inline-sources)
+                              (string.copy (& path))))]
                         [(Unreadable)
                           (events.report-error
                             (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                               (deref
                                 (load.compiler-load-source-read-diagnostic
                                   (& path)))))
-                          (return (ObservedLive (Finished 1) scope))]))))
-                (when
-                  (or doctests (> (cli_svec.len (& inline-sources)) 0))
-                  (return
-                    (ObservedLive (Preflight inline-sources doctests) scope)))))
-            (let
-              [owned-paths : ast.AstDeclPathList
-                (load.compiler-load-package-owned-paths-for-decls
-                  (& request.manifest.name)
-                  (& request.manifest-dir)
-                  (& request.resolved.stdlib-bindings)
-                  (& request.entry-path)
-                  request.emit-entry
-                  (& decls)
-                  (& paths))]
-              (if is-lib
-                (ObservedReleased
-                  (Finished
+                          (return (ObservedLive (Finished 1) scope))])
+                      (unless
+                        doctests
+                        (match (doc_test.doc-test-discover-package-file
+                          (& path))
+                          [(Readable has-examples) (set! doctests has-examples)]
+                          [(Unreadable)
+                            (events.report-error
+                              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
+                                (deref
+                                  (load.compiler-load-source-read-diagnostic
+                                    (& path)))))
+                            (return (ObservedLive (Finished 1) scope))]))))
+                  (when
+                    (or doctests (> (cli_svec.len (& inline-sources)) 0))
+                    (return
+                      (ObservedLive (Preflight inline-sources doctests) scope)))))
+              (let
+                [owned-paths : ast.AstDeclPathList
+                  (load.compiler-load-package-owned-paths-for-decls
+                    (& request.manifest.name)
+                    (& request.manifest-dir)
+                    (& request.resolved.stdlib-bindings)
+                    (& request.entry-path)
+                    request.emit-entry
+                    (& decls)
+                    (& paths))]
+                [expanded-preflight : cli_svec.Vec (cli_svec.new)]
+                [status : i64
+                  (if is-lib
                     (build-package-emit-lib-tli!
                       scope
                       request
@@ -10676,9 +10725,10 @@
                       decls
                       paths
                       owned-paths
-                      cfgs)))
-                (ObservedReleased
-                  (Finished
+                      cfgs
+                      check-closure
+                      (& files)
+                      (&mut expanded-preflight))
                     (build-package-finish-bin-artifacts
                       request.resolved.values.debug
                       (& request.invocation)
@@ -10714,7 +10764,15 @@
                       cfgs
                       (& request.resolved.stdlib-bindings)
                       session
-                      (& request.lint))))))])))))
+                      (& request.lint)
+                      check-closure
+                      (& files)
+                      (&mut expanded-preflight)))]
+                (if (and
+                  (= status 0)
+                  (> (cli_svec.len (& expanded-preflight)) 0))
+                  (ObservedReleased (Preflight expanded-preflight false))
+                  (ObservedReleased (Finished status)))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -11935,25 +11993,37 @@
   (lint check_cli_core.SelfhostCheckLint)
   (collector lint_driver_core.SelfhostLintMustUseCollector)
   (path String)
-  (source String))
+  (source String)
+  (inline-checked bool)
+  (needs-inline-preflight bool))
 
 ;: The rendered lint result of the source build whose `BuildSourceLint` is at
 ;: `address`, as `Err` when the configured policy denies it.
 (define (build-source-lint-report [address : i64])
   (:cold) : build_run_core.ResultSourceToolString
   (let
+    [ptr : (MutPtr BuildSourceLint)
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr BuildSourceLint)))]
     [state : BuildSourceLint
       (unsafe
-        (ptr-read (int->ptr (cast address : u64) : (Ptr BuildSourceLint))))]
+        (ptr-read (ptr-cast ptr : (Ptr BuildSourceLint))))]
     [report : check_cli_core.SelfhostCheckLintReport
       (check_cli_core.selfhost-check-lint-report
         (& state.lint)
         state.collector
         (& state.path)
         (& state.source))]
-    (if report.denied
-      (build_run_core.ResultSourceToolString.Err report.rendered)
-      (build_run_core.ResultSourceToolString.Ok report.rendered))))
+    (cond
+      [report.denied
+        (build_run_core.ResultSourceToolString.Err report.rendered)]
+      [(and
+        (not state.inline-checked)
+        (build_run_core.source-tool-last-compile-expanded-source-tests?))
+        (unsafe
+          (set! (deref ptr).needs-inline-preflight true))
+        (build_run_core.ResultSourceToolString.Err "")]
+      [else (build_run_core.ResultSourceToolString.Ok report.rendered)])))
 
 (define (build-doctest-build-source
   [source : String]
@@ -12002,12 +12072,13 @@
 
 ;: Build or run `source`, publishing the lint `typelisp lint` and `typelisp
 ;: check` resolve for it from the build's own production check.
-(define (build-source-linted
+(define (build-source-linted-attempt
   [source : String]
   [resolved : load.ResolvedCompilerConfig]
   [paths : (& cli_option.CompilerInvocationPaths)]
   [link-inputs : build_run_core.SourceToolNativeLink]
-  [action : BuildSourceAction])
+  [action : BuildSourceAction]
+  [inline-checked : bool])
   (:cold) : i64
   (let
     [config : lint_config.ResolvedLintConfig
@@ -12033,11 +12104,11 @@
     [lint : check_cli_core.SelfhostCheckLint
       (check_cli_core.SelfhostCheckLint.Enabled config.policy run)]
     [compiler : load.ResolvedCompilerConfig config.compiler]
-    [values : load.ResolvedCompilerValues compiler.values]
     [target : be_state.CompilerBackendTarget
-      (build_run_core.source-tool-backend-target values.target)]
+      (build_run_core.source-tool-backend-target
+        (target_cfg.clone-compiler-target-cfg (& compiler.values.target)))]
     [mode : be_state.CompilerBackendMode
-      (build_run_core.source-tool-backend-mode values.backend-mode)]
+      (build_run_core.source-tool-backend-mode compiler.values.backend-mode)]
     [text : String
       (match (load.compiler-load-try-read-file-text (& source))
         [(OkIoString text) text]
@@ -12057,7 +12128,13 @@
         (arena.raw-handle facts-arena))]
     [state : (__tl_dyn-array BuildSourceLint)
       (__tl_make-array
-        (BuildSourceLint lint collector (string.copy (& source)) text))]
+        (BuildSourceLint
+          lint
+          collector
+          (string.copy (& source))
+          text
+          inline-checked
+          false))]
     [observed : build_run_core.SourceToolLint
       (build_run_core.SourceToolLint.Observed
         observer
@@ -12065,33 +12142,75 @@
           (cast (ptr->int (__tl_array-data state)) : i64))
         build-source-lint-report)]
     [status : i64
-      (match action
+      (match (& action)
         [(Build output has-output)
           (build_run_core.source-tool-build-source
-            source
-            output
+            (string.copy (& source))
+            (string.copy output)
             has-output
-            target
-            compiler.stdlib-bindings
-            values.cfgs
-            values.opt-level
+            (be_state.clone-compiler-backend-target (& target))
+            (cli_svec.clone-vec (& compiler.stdlib-bindings))
+            (cli_svec.clone-vec (& compiler.values.cfgs))
+            compiler.values.opt-level
             mode
-            link-inputs
+            (build_run_core.clone-source-tool-link-inputs (& link-inputs))
             observed)]
         [(Run runtime-args)
           (build_run_core.source-tool-run-source-linted
-            source
-            target
-            compiler.stdlib-bindings
-            values.cfgs
-            runtime-args
-            values.opt-level
+            (string.copy (& source))
+            (be_state.clone-compiler-backend-target (& target))
+            (cli_svec.clone-vec (& compiler.stdlib-bindings))
+            (cli_svec.clone-vec (& compiler.values.cfgs))
+            (process.clone-process-string-list runtime-args)
+            compiler.values.opt-level
             mode
-            link-inputs
+            (build_run_core.clone-source-tool-link-inputs (& link-inputs))
             true
             observed)])]
+    [needs-inline-preflight : bool (array-ref state 0).needs-inline-preflight]
     (arena.destroy-safe! facts-arena)
-    status))
+    (if needs-inline-preflight
+      (let
+        [inline-status : i64
+          (test_cli_core.tltest-inline-typecheck-file-with-cfg-forced
+            (& source)
+            (& compiler.stdlib-bindings)
+            target
+            (& compiler.values.cfgs)
+            (match (& action)
+              [(Build _ _) "typecheck-prefix-inline-build"]
+              [(Run _) "typecheck-prefix-inline-run"])
+            true)]
+        (if (= inline-status 0)
+          (begin
+            (compiler_driver_core.compiler-driver-reset-file-state!)
+            (build-source-linted-attempt
+              source
+              compiler
+              paths
+              link-inputs
+              action
+              true))
+          inline-status))
+      status)))
+
+(define (build-source-linted
+  [source : String]
+  [resolved : load.ResolvedCompilerConfig]
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [link-inputs : build_run_core.SourceToolNativeLink]
+  [action : BuildSourceAction])
+  (:cold) : i64
+  (let
+    [inline-checked : bool
+      (test_cli_core.tltest-readable-source-has-inline-tests? (& source))]
+    (build-source-linted-attempt
+      source
+      resolved
+      paths
+      link-inputs
+      action
+      inline-checked)))
 
 (define (build-package-graph-options
   [manifest : (& load.CompilerPkgManifest)]
