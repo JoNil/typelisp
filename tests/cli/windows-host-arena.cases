@@ -64,6 +64,9 @@ extern void tl_array_zero(void), tl_mem_fill8(void), tl_tlci_call_image_entry(vo
 extern void tl_arena_make(void), tl_arena_make_atomic(void), tl_arena_destroy(void);
 extern void tl_alloc(void), tl_alloc_aligned(void), tl_alloc_zeroed(void), tl_alloc_tail(void);
 extern void tl_region_mark(void), tl_region_reset(void), tl_alloc8(void);
+typedef void Copy(void *, const void *, long long);
+extern Copy tl_memcpy, tl_memcpy_fresh, tl_mem_copy_fwd, tl_mem_copy8_fwd;
+extern void tl_memchr(void);
 static DWORD64 unwind(DWORD64 pc, DWORD64 limit, int slots, CONTEXT *c) {
     DWORD64 base, frame, stack[24];
     PRUNTIME_FUNCTION fn = 0;
@@ -83,6 +86,10 @@ static DWORD64 unwind(DWORD64 pc, DWORD64 limit, int slots, CONTEXT *c) {
 static int frames(void) {
     CONTEXT c;
     DWORD64 next;
+    if (!unwind((DWORD64)tl_memcpy, (DWORD64)tl_memcpy_fresh, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind((DWORD64)tl_memcpy_fresh, (DWORD64)tl_mem_copy_fwd, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind((DWORD64)tl_mem_copy_fwd, (DWORD64)tl_mem_copy8_fwd, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
+    if (!unwind((DWORD64)tl_mem_copy8_fwd, (DWORD64)tl_memchr, 3, &c) || c.Rsi != 2 || c.Rdi != 3) return 0;
     if (!unwind((DWORD64)tl_array_zero, (DWORD64)tl_mem_fill8, 1, &c) || c.Rdi != 1) return 0;
     if (!unwind((DWORD64)tl_mem_fill8, (DWORD64)tl_tlci_call_image_entry, 1, &c) || c.Rdi != 1) return 0;
     if (!unwind((DWORD64)tl_arena_make, (DWORD64)tl_arena_make_atomic, 9, &c)) return 0;
@@ -101,6 +108,24 @@ static int frames(void) {
     if (c.R13 != 6 || c.Rbx != 7) return 0;
     if (!unwind((DWORD64)tl_region_reset, (DWORD64)tl_alloc8, 9, &c)) return 0;
     return c.R14 == 5 && c.R13 == 6 && c.R12 == 7 && c.Rbx == 8 && c.Rbp == 9;
+}
+static int copies(Copy *copy, int width) {
+    BYTE src[144], dst[144];
+    for (int i = 0; i < 144; ++i) src[i] = i + 1;
+    for (int n = 0; n <= 136; n += width) {
+        for (int i = 0; i < 144; ++i) dst[i] = 0;
+        copy(dst, src, n / width);
+        for (int i = 0; i < 144; ++i)
+            if (dst[i] != (i < n ? src[i] : 0)) return 0;
+    }
+    if (copy == tl_memcpy_fresh) return 1;
+    for (int i = 0; i < 144; ++i) dst[i] = src[i];
+    copy(dst + 1, dst, 136 / width);
+    if (copy == tl_memcpy) width = 136;
+    for (int i = 0; i < 136; i += width)
+        for (int j = width; j > 0; --j) src[i + j] = src[i + j - 1];
+    for (int i = 0; i < 144; ++i) if (dst[i] != src[i]) return 0;
+    return 1;
 }
 enum { count = 16 };
 static long long roots[count];
@@ -135,6 +160,8 @@ static DWORD WINAPI run(void *arg) {
 int main(void) {
     HANDLE threads[count];
     if (!frames()) return 9;
+    if (!copies(tl_memcpy, 1) || !copies(tl_memcpy_fresh, 1) ||
+        !copies(tl_mem_copy_fwd, 1) || !copies(tl_mem_copy8_fwd, 8)) return 10;
     go = CreateEventW(0, TRUE, FALSE, 0);
     if (!go) return 1;
     for (int i = 0; i < count; ++i)

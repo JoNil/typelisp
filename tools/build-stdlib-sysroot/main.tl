@@ -113,6 +113,7 @@
             (or
               (source.starts-with? (& line) "    .globl ")
               (string.eq (& line) "    .data")
+              (string.eq (& line) ".Ltl_memcpy_small:")
               (string.eq (& line) ".L_tl_alloc8:")
               (string.eq (& line) ".L_tl_alloc_atomic_new_arena_entry:")))
           (text_buf.append! out "    .seh_endproc\n")
@@ -122,7 +123,11 @@
           (text_buf.append! out (string.slice body start (- size start)))
           (break))
         (when
-          (and (not active) (source.starts-with? (& line) "    push"))
+          (and
+            (not active)
+            (or
+              (source.starts-with? (& line) "    push")
+              (string.eq (& line) "    movq %rdi, %rax")))
           (let
             [name (str_cat.str-cat ".L_host_frame_" (string.int->string at))]
             (text_buf.append!
@@ -144,6 +149,16 @@
               ["    jmp tl_alloc" "    jmp .L_tl_alloc"]
               ["    call tl_array_zero" "    call .L_tl_array_zero"]
               ["    jz tl_region_reset" "    jz .L_tl_region_reset"]
+              ["    movq %rdi, %rax" "    pushq %rdi\n    .seh_pushreg %rdi"]
+              ["    movq %rsi, %r10"
+                "    pushq %rsi\n    .seh_pushreg %rsi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue"]
+              ["    movq %rax, %rdi" "    addq $8, %rsp\n    popq %rsi"]
+              ["    movq %r10, %rsi" "    popq %rdi"]
+              ["    jmp .Ltl_memcpy_fwd"
+                "    testq %rcx, %rcx\n    jnz .Ltl_memcpy_fwd\n    ud2"]
+              [(or "    jle .Ltl_mem_copy_fwd_done"
+                   "    jle .Ltl_mem_copy8_fwd_done")
+                "    jle .Ltl_memcpy_small_done"]
               ["tl_arena_make:"
                 (set! skip "    .globl tl_arena_make_small")
                 "tl_arena_make:
