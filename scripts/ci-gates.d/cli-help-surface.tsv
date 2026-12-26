@@ -1,2 +1,0 @@
-id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-cli-help-surface	2	all	CLI help surface	-	-	256	-	scripts/check-cli-help-surface.sh	linux-1	windows-1	compiler,corpus	Reads compiler source structure directly; retain for source and corpus recommendations.

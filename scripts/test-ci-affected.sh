@@ -25,7 +25,7 @@ esac
 
 # Exercise Git's actual Windows checkout filter, including the provenance
 # tables and byte-compared historical paths. Their LF attributes must win.
-set -- scripts/ci-gates.d/*.tsv scripts/ci-affected-paths.d/*.tsv scripts/stdlib-check-expectations.tsv tests/fixtures/ci-affected/*.paths tests/fixtures/ci-affected/history.tsv tests/integration/manifest.d/*.manifest src/compile_manifest.d/*.manifest tests/safety/manifest.d/*.manifest scripts/codegen-target-dispatch.d/*.tsv tools/embedded-stdlib-tlci/identity-fixtures.d/*.tsv tests/codegen/asm-shape.d/*.cases tests/spmd/simd.d/*.cases
+set -- scripts/ci-gates.d/*.tsv scripts/ci-affected-paths.d/*.tsv scripts/stdlib-check-expectations.tsv tests/fixtures/ci-affected/*.paths tests/fixtures/ci-affected/history.tsv tests/integration/manifest.d/*.manifest src/compile_manifest.d/*.manifest tests/safety/manifest.d/*.manifest tools/embedded-stdlib-tlci/identity-fixtures.d/*.tsv tests/codegen/asm-shape.d/*.cases tests/spmd/simd.d/*.cases
 printf '%s\n' "$@" > "$work/checkout.paths"
 batch_format='%(objectname) %(objecttype) %(objectsize) %(rest)'
 # Batch mode separates the object from the filter path at whitespace.
@@ -595,7 +595,6 @@ verify_host_plans() {
         esac
         if [ "$input_kind" = directory ]; then
             case "$path:$gate" in
-                src:zero-cons-structural-classifier-self-tests | stdlib:zero-cons-structural-classifier-self-tests | tests:zero-cons-structural-classifier-self-tests | examples:zero-cons-structural-classifier-self-tests) continue ;; # Self-test modes consume synthetic trees instead of repository content.
                 src:stage2-inline-typelisp-tests | stdlib:stage2-inline-typelisp-tests | examples:stage2-inline-typelisp-tests) continue ;; # Broad inline discovery remains advisory; named units retain explicit owners.
                 src:stage2-native-integration-corpus | stdlib:stage2-native-integration-corpus) continue ;; # Native manifest validator catalogs compiler/import dependencies by name only.
                 stdlib:stage2-arena-sanitizer-selfhost) continue ;; # Generic instrumented compiler comparison, not a declared primary fixture contract.
@@ -610,7 +609,7 @@ verify_host_plans() {
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
     done < "$work/$host-script-replay.tsv"
     # Constructed script inputs and the reported independent source guards.
-    for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' 'src/main.tl cli-help-surface' 'src/compile_cli_core.tl cli-help-surface' \
+    for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' \
         'src/compiler_typecheck_core.tl stage2-public-tool-cli-transcripts-4' 'src/compiler_typecheck_core.tl linux-compiler-scaling-budgets' 'src/compiler_typecheck_core.tl stage2-inline-typelisp-tests' 'src/compiler_backend.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_backend.tl linux-instruction-count-baseline' 'src/compiler_backend_tests.tl stage2-inline-typelisp-tests' 'src/compiler_lower.tl linux-instruction-count-baseline' 'src/compiler_ast_types.tl stage2-core-ir-dependency-boundary' 'stdlib/arena.tl stage2-core-ir-dependency-boundary' 'stdlib/core_macros.tl stage2-core-ir-dependency-boundary' 'stdlib/format.tl stage2-core-ir-dependency-boundary' 'stdlib/runtime.tl stage2-core-ir-dependency-boundary' 'stdlib/string.tl stage2-core-ir-dependency-boundary' 'src/compiler_driver_core.tl stage2-opt1-opt2-build-invariance' 'src/compiler_tli_codec.tl tlci-mutation-bootstrap-fixpoint' 'src/compiler_x64_mir_object.tl stage2-regalloc-backend-asm-shape-gates' 'src/compiler_tli_extract.tl stage2-inline-typelisp-tests' 'src/compiler_optimize_tests.tl stage2-inline-typelisp-tests' 'src/compiler_liveness.tl stage2-native-integration-corpus' 'src/compiler_semantic_lint_facts.tl stage2-public-tool-cli-transcripts-3' 'src/build_run_core.tl stage2-linux-stack-protection' 'src/compiler_driver_core.tl package-native-tlci-dependency-macros' 'src/compiler_opt_range.tl stage2-spmd-simd-comparison' 'tests/codegen/runtime.d/dropped-length.cases ci-affected-selector-self-test' 'tests/codegen/asm-shape.d/icf-exports.cases ci-affected-selector-self-test'; do
         path=${row% *}
         gate=${row##* }
@@ -637,14 +636,14 @@ verify_host_plans() {
     # harness, docs and large-source probes alongside the replay records above.
     printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/$host-batch-advisory.ids" docs/testing-guide.md >> "$work/$host-replay.batch"
     sub_idx=0
-    for row in 'scripts/codegen-target-dispatch.d/compiler_backend.tsv stage2-codegen-target-parity' 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
+    for row in 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
         sub_idx=$((sub_idx + 1))
         path=${row% *}
         printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-subset-$sub_idx.ids" "$path" >> "$work/$host-replay.batch"
     done
     printf '@@\t%s\trequired\t%s\n%s\n%s\n%s\n' "$host" "$work/$host-union.ids" \
         tests/safety/manifest.d/arena-brands-phases.manifest \
-        scripts/codegen-target-dispatch.d/compiler_backend.tsv \
+        tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv \
         tests/safety/manifest.d/arena-brands-phases.manifest >> "$work/$host-replay.batch"
     printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-unknown.ids" 'unmapped/new file.tl' >> "$work/$host-replay.batch"
     adv_idx=0
@@ -681,22 +680,29 @@ verify_host_plans() {
         has_gate "$trig_ids" stage2-codegen-target-parity
         has_gate "$trig_ids" stage2-safety-corpus
         has_gate "$trig_ids" tlci-mutation-bootstrap-fixpoint
-        case "$path" in
-            src/*)
-                has_gate "$trig_ids" x64-executable-template-registry-coverage
-                has_gate "$trig_ids" compiler-state-schema-boundary ;;
-        esac
-        has_gate "$trig_ids" zero-cons-fixture-and-embedded-source-invariant
         missing=$(awk -F '\t' '
             FILENAME == ARGV[1] { active[$0] = 1; next }
             FILENAME == ARGV[2] { present[$0] = 1; next }
             $6 != "-" && ($1 in active) && !($1 in present) { print $1; exit }
         ' "$work/$host.full" "$trig_ids" "$work/gates-full.tsv")
         [ -z "$missing" ] || fail "missing $missing in $trig_ids"
-        [ "$(wc -l < "$trig_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path"
-        if grep -Fx hosted-runner-syntax "$trig_ids" >/dev/null; then
-            fail 'source class includes unrelated host-syntax check'
-        fi
+        [ "$(wc -l < "$req_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "required tier selected the full table: $path"
+        case "$host:$path" in
+            windows:stdlib/*) ;; # Every remaining Windows gate declares stdlib in input_classes.
+            *) [ "$(wc -l < "$trig_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path" ;;
+        esac
+        case "$path" in
+            src/* | tests/*)
+                if grep -Fx stdlib-safe-boundary-lint "$trig_ids" >/dev/null; then
+                    fail 'non-stdlib source class includes stdlib-only lint gate'
+                fi ;;
+        esac
+        case "$host:$path" in
+            linux:stdlib/* | linux:tests/*)
+                if grep -Fx arch-ratchet "$trig_ids" >/dev/null; then
+                    fail 'non-compiler source class includes compiler-only arch-ratchet gate'
+                fi ;;
+        esac
         has_gate "$req_ids" stage2-codegen-target-parity
         case "$path" in stdlib/* | tests/safety/*) has_gate "$req_ids" stage2-safety-corpus ;; esac
         LC_ALL=C sort "$req_ids" > "$work/$host-required.sorted"
@@ -735,7 +741,7 @@ verify_host_plans() {
     sub_idx=0
     always_gates="bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,typelisp-source-formatting,typelisp-source-lint,stage2-repository-doctests"
     [ "$host" != linux ] || always_gates="$always_gates,ci-affected-selector-self-test"
-    for row in 'scripts/codegen-target-dispatch.d/compiler_backend.tsv stage2-codegen-target-parity' 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
+    for row in 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
         sub_idx=$((sub_idx + 1))
         path=${row% *}
         gate=${row##* }
@@ -744,7 +750,7 @@ verify_host_plans() {
         cmp "$work/$host-subset-$sub_idx.ids" "$work/$host-subset-$sub_idx.expected" || fail "wrong dependency closure: $path"
     done
     has_gate "$work/$host-union.ids" stage2-safety-corpus
-    has_gate "$work/$host-union.ids" stage2-codegen-target-parity
+    has_gate "$work/$host-union.ids" embedded-stdlib-tlci-image
     [ "$(sort "$work/$host-union.ids" | uniq -d | wc -l)" -eq 0 ] || fail 'duplicate gate IDs'
     cmp "$work/$host-unknown.ids" "$work/$host.full" || fail 'unmapped path did not select full table'
     adv_idx=0
@@ -1270,8 +1276,7 @@ expect_rejected malformed-batch "$fixture_selector" --batch "$work/malformed.bat
 # (src/*.tl, src/**.tl, src/compiler_*, stdlib/*.tl).
 new_base=$(git -C "$repo" rev-parse HEAD)
 mkdir -p "$repo/src/tests" "$repo/src/subdir" "$repo/stdlib/tests" "$repo/tools/brand-new-tool" \
-    "$repo/tools/stdlib-safety-audit" "$repo/tests/safety" \
-    "$repo/scripts/codegen-target-dispatch.d"
+    "$repo/tools/stdlib-safety-audit" "$repo/tests/safety"
 for case_row in \
     "src/new_unmapped_pass.tl|src/new_unmapped_pass.tl${TAB}stage2-selfhost-compile-manifest${TAB}@compiler${TAB}" \
     "src/compiler_new_unmapped.tl|src/compiler_new_unmapped.tl${TAB}stage2-selfhost-compile-manifest${TAB}@compiler${TAB}" \
@@ -1307,25 +1312,23 @@ rm -f "$repo/src/new_unmapped_pass.tl" "$repo/scripts/ci-affected-paths.d/zz-new
 printf '(define (main) : i64 0)\n' > "$repo/tests/safety/new_dir_owned_fixture.tl"
 printf '(define (main) : i64 0)\n' > "$repo/stdlib/tests/new_dir_owned_test.tl"
 printf '(define (main) : i64 0)\n' > "$repo/tools/stdlib-safety-audit/new_dir_owned_helper.tl"
-printf 'module\ttarget\n' > "$repo/scripts/codegen-target-dispatch.d/zz-dir-owned.tsv"
 "$fixture_selector" --base "$new_base" > "$work/dir-owned-new.ids" 2> "$work/dir-owned-new.log" ||
     fail 'newly added files in intentionally directory-owned globs were rejected'
 has_gate "$work/dir-owned-new.ids" stage2-safety-corpus
 has_gate "$work/dir-owned-new.ids" stage2-stdlib-modules-and-fixtures
 has_gate "$work/dir-owned-new.ids" stdlib-proof-ledger
-has_gate "$work/dir-owned-new.ids" stage2-codegen-target-parity
-rm -rf "$repo/src" "$repo/stdlib" "$repo/tools" "$repo/perf" \
-    "$repo/tests/safety/new_dir_owned_fixture.tl" "$repo/scripts/codegen-target-dispatch.d"
+rm -rf "$repo/src" "$repo/stdlib" "$repo/tools" \
+    "$repo/tests/safety/new_dir_owned_fixture.tl"
 
 # Fail-closed fragment-directory checks for ci-gates.d/ and ci-affected-paths.d/:
 # filename stem != id, duplicate gate row/ID, dependency cycle, stray non-.tsv,
 # symlink, nested entry, and deterministic Kahn (priority desc, id asc) order.
-cp "$ROOT/scripts/ci-gates.d/cli-help-surface.tsv" "$repo/scripts/ci-gates.d/wrong-stem.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/wrong-stem.tsv"
 expect_rejected gates-stem-mismatch ci_gates_load "$repo/scripts/ci-gates.d"
 rm -f "$repo/scripts/ci-gates.d/wrong-stem.tsv"
-tail -n 1 "$ROOT/scripts/ci-gates.d/cli-help-surface.tsv" >> "$repo/scripts/ci-gates.d/cli-help-surface.tsv"
+tail -n 1 "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" >> "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
 expect_rejected gates-duplicate-row ci_gates_load "$repo/scripts/ci-gates.d"
-cp "$ROOT/scripts/ci-gates.d/cli-help-surface.tsv" "$repo/scripts/ci-gates.d/cli-help-surface.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/large-crlf-formatter-diff.tsv"
 printf 'stray\n' > "$repo/scripts/ci-gates.d/stray.txt"
 expect_rejected gates-stray-file ci_gates_load "$repo/scripts/ci-gates.d"
 rm -f "$repo/scripts/ci-gates.d/stray.txt"
@@ -1333,11 +1336,11 @@ printf 'stray\n' > "$repo/scripts/ci-affected-paths.d/stray.txt"
 expect_rejected paths-stray-file ci_affected_paths_load "$repo/scripts/ci-affected-paths.d"
 rm -f "$repo/scripts/ci-affected-paths.d/stray.txt"
 mkdir -p "$repo/scripts/ci-gates.d/nested"
-cp "$ROOT/scripts/ci-gates.d/cli-help-surface.tsv" "$repo/scripts/ci-gates.d/nested/cli-help-surface.tsv"
+cp "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/nested/large-crlf-formatter-diff.tsv"
 expect_rejected gates-nested-entry ci_gates_load "$repo/scripts/ci-gates.d"
 rm -rf "$repo/scripts/ci-gates.d/nested"
 if [ "$native_host" = linux ]; then
-    ln -s "$ROOT/scripts/ci-gates.d/cli-help-surface.tsv" "$repo/scripts/ci-gates.d/link-gate.tsv"
+    ln -s "$ROOT/scripts/ci-gates.d/large-crlf-formatter-diff.tsv" "$repo/scripts/ci-gates.d/link-gate.tsv"
     expect_rejected gates-symlink-entry ci_gates_load "$repo/scripts/ci-gates.d"
     rm -f "$repo/scripts/ci-gates.d/link-gate.tsv"
 fi

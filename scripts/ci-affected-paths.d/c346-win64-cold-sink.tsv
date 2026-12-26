@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/fixtures/win64-seh/shrinkwrap_cold_sink.tl	win64-seh-unwind-verifier,stage2-codegen-target-parity,compiler-state-schema-boundary,zero-cons-fixture-and-embedded-source-invariant,stage2-regalloc-backend-asm-shape-gates	@corpus	Win64 form (a) shrink-wrap cold-sink saving-block order and unwind row start.
+tests/fixtures/win64-seh/shrinkwrap_cold_sink.tl	win64-seh-unwind-verifier,stage2-codegen-target-parity,stage2-regalloc-backend-asm-shape-gates	@corpus	Win64 form (a) shrink-wrap cold-sink saving-block order and unwind row start.

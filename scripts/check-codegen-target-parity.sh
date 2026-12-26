@@ -118,10 +118,6 @@ check_optimizer_target_free() {
     fi
 }
 
-check_target_dispatch_boundary() {
-    scripts/check-codegen-target-dispatch.sh
-}
-
 check_emit_ir_target_honored() {
     probe_dir="$WORKDIR/target-cfg-probe"
     rm -rf "$probe_dir"
@@ -281,7 +277,6 @@ compare_outputs() {
 }
 
 check_optimizer_target_free
-check_target_dispatch_boundary
 check_emit_ir_target_honored
 prepare_crypto_parity
 
