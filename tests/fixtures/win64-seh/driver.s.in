@@ -41,6 +41,15 @@ tl_seh_driver_recorded:
     movq (%rax,%rcx,8), %rax
     ret
 
+# The probe under a second name, for a function value of a C function.
+    .globl tl_seh_c_probe
+    .def tl_seh_c_probe
+    .scl 2
+    .type 32
+    .endef
+tl_seh_c_probe:
+    jmp tl_seh_probe
+
 .macro SEH_DRIVE name, victim
     .globl \name
     .def \name
@@ -138,3 +147,5 @@ tl_seh_driver_recorded:
     SEH_DRIVE tl_seh_drive_framed, tl_seh_victim_framed
     SEH_DRIVE tl_seh_drive_fpo, tl_seh_victim_fpo
     SEH_DRIVE tl_seh_drive_anchored, tl_seh_victim_anchored
+    SEH_DRIVE tl_seh_drive_value, tl_seh_victim_value
+    SEH_DRIVE tl_seh_drive_extern_value, tl_seh_victim_extern_value
