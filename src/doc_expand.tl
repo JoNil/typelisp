@@ -1241,7 +1241,8 @@
                   stdlib-roots
                   No
                   (parser.compiler-cfg-empty)
-                  pools)]
+                  pools
+                  false)]
               ;; Preserve segments appended through the explicit loader and
               ;; publish that completed owner for legacy expansion readers.
               (unsafe

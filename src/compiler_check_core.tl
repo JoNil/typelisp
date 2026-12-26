@@ -518,11 +518,7 @@
   (:cold) : parser.ResultAstProgramRecovery
   (match entry
     [(Text source)
-      (parser.parse-ast-source-recovery-diagnostic
-        (string.copy path)
-        (& source)
-        cfgs
-        error-limit)]
+      (compiler_load.compiler-load-parse-root path (& source) cfgs error-limit)]
     [(Parsed program)
       (parser.ResultAstProgramRecovery.Parsed
         program

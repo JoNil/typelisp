@@ -5048,6 +5048,13 @@
     session
     (let
       [count : i64 (ctfe_support.ctfe-expr-for-owned-arity arg-a)]
+      (unless
+        (match host-reflection-env
+          [(Some env) (ctfe_support.ctfe-for-owned-admitted? (& env))]
+          [(None) false])
+        ;; The interpreter reports it at the constructor.
+        (set! compiler-comptime-host-reflection-denied? true)
+        (return tlci.tlci-host-callback-status-bad-request))
       (if (or (< count 0) (< compiler-comptime-host-stack-len count))
         tlci.tlci-host-callback-status-bad-request
         (match (host-stack-nodes count)

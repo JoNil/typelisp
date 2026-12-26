@@ -8792,7 +8792,7 @@
             (set!
               stdlib-bindings
               (lsp_svec.clone-vec (& resolved.compiler.stdlib-bindings)))
-            (set! cfgs (lsp-begin-semantic-check! (& resolved.compiler.values)))]
+            (set! cfgs (lsp-begin-semantic-check! (& resolved.compiler)))]
           [(Rejected _) unit])
         (LspAnalysisConfig
           stdlib-bindings
@@ -8975,11 +8975,15 @@
     values.debug))
 
 (define (lsp-begin-semantic-check!
-  [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
+  [config : (& compiler_load.ResolvedCompilerConfig)]) : sym_i64_env.SymI64Env
   ;; Rewind names interned while expanding the previous document to the
   ;; loader's cached import floor. Bind cfg names in the new generation.
   (compiler_check_core.compiler-check-reset-interns!)
-  (lsp-resolved-cfgs values))
+  ;; The document is parsed before a prelude is loaded with these roots.
+  (compiler_load.compiler-load-session-state-note-configured-stdlib-roots!
+    (& compiler_load.compiler-load-active-session-state)
+    (& config.stdlib-bindings))
+  (lsp-resolved-cfgs (& config.values)))
 
 (define (lsp-resolve-uri-compiler-config
   [workspace : (& lvf.LspWorkspaceIndex)]
@@ -9068,7 +9072,7 @@
                   [(Ok resolved project _)
                     (match (let
                       [cfgs : sym_i64_env.SymI64Env
-                        (lsp-begin-semantic-check! (& resolved.values))]
+                        (lsp-begin-semantic-check! (& resolved))]
                       [error-limit : i64 workspace.options.paths.max-errors]
                       [parsed : parser.ResultAstProgramRecovery
                         (sem.compiler-check-source-index-parse

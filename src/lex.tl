@@ -452,6 +452,15 @@
   (string.substring-bounds-check src start (- n start))
   (scan-symbol-end-in-bounds src start n))
 
+;; The steps that trust their caller to take an element once: private to stdlib
+;; source (#12640, #12562).
+(define (private-step? [text : (& str)]) : bool
+  (or
+    (string.eq text "__tl_array-take!")
+    (string.eq text "__tl_for-owned-state")
+    (string.eq text "__tl_for-owned-step")
+    (string.eq text "__tl_for-owned-step-typed")))
+
 ;; Whether the lexer reads all of `text` as one symbol, `:name` at a list head.
 (define (symbol-text? [text : (& text str)]) : bool
   (let

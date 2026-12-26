@@ -6610,11 +6610,7 @@
   [error-limit : i64])
   (:cold) : parse_core.ResultAstProgramRecovery
   (check_core.compiler-check-reset-pools!)
-  (parse_core.parse-ast-source-recovery-diagnostic
-    (string.copy path)
-    source
-    cfgs
-    error-limit))
+  (cload.compiler-load-parse-root path source cfgs error-limit))
 
 ;: Check the program `compiler-check-source-index-parse` parsed from
 ;: `source` with the same `cfgs`, without parsing it again. With
@@ -6699,6 +6695,9 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : ResultCompilerCheckWithSemanticIndex
+  (cload.compiler-load-session-state-note-configured-stdlib-roots!
+    (& cload.compiler-load-active-session-state)
+    (& stdlib-roots))
   (let
     [parsed : parse_core.ResultAstProgramRecovery
       (compiler-check-source-index-parse

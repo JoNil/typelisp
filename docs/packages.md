@@ -253,6 +253,9 @@ overrides a bundled module, the whole graph builds as under
 `--no-prebuilt-stdlib`. A dependency whose manifest sets `stdlib-root`, for any
 target, is an error (E0404). A library may set it to build, check and test
 itself as the root, but no application can then depend on that library.
+`typelisp tree`, `typelisp config show` and `typelisp test --list` do not check
+this rule. `typelisp expand --dependency-macros-from-source` applies it only to
+a dependency that a loaded source imports.
 
 A `stdlib.<name>` import resolves to one source for the whole load, whatever
 the importer and the import order. The order is `--stdlib-root`, then the root

@@ -4635,7 +4635,8 @@
         stdlib-roots
         No
         cfgs
-        pools)
+        pools
+        false)
         [(Ok entry-decls entry-paths entry-modules seen)
           (Ok
             (compiler_load.compiler-load-decl-list-append

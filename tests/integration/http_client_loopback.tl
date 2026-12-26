@@ -32,6 +32,7 @@
 (import stdlib.thread)
 (import (thread.handle i64) as thread_i64)
 (import stdlib.time)
+(import stdlib.vector)
 
 ;; Shared atomic slots (only atomics cross threads):
 ;; 0: origin A IPv4 port (0 while starting, -1 on failure)
@@ -240,32 +241,13 @@
   (close-flag? bool)
   (peer-port i64))
 
-(defstruct ServerTable
-  (conns (__tl_dyn-array ServerConn))
-  (live (__tl_dyn-array bool)))
+(import (vector.vector ServerConn) as conns)
 
-(define (cleanup-server-table [table : ServerTable]) : unit
-  (let
-    [n : i64 (array-length table.live)]
-    (for [i (iterator.range 0 n)]
-      (let
-        [taken : (Tuple bool ServerConn)
-          (__tl_array-take! table.conns table.live i)]
-        (when
-          (tuple-ref taken 0)
-          (cleanup-server-conn (tuple-ref taken 1))
-          (atomic.atomic-i64-add! (& control) 5 1))))))
-
-(defstruct ServerMux
-  (:cleanup close-server-mux)
-  (table ServerTable (:cleanup cleanup-server-table)))
-
-(define (new-server-mux) : ServerMux
-  (ServerMux (ServerTable (__tl_make-array) (__tl_make-array bool 0))))
-
-(define (mux-push! [mux : (&mut ServerMux)] [conn : ServerConn]) : unit
-  (__tl_array-push! mux.table.conns conn)
-  (__tl_array-push! mux.table.live true))
+;; Close every connection that is still open.
+(define (cleanup-conns [open : conns.Vec]) : unit
+  (for [conn open]
+    (cleanup-server-conn conn)
+    (atomic.atomic-i64-add! (& control) 5 1)))
 
 ;; Choose the response for one complete request. Empty means close.
 (define (route [conn : (&mut ServerConn)] [head-end : i64] [decoded : i64]) : String
@@ -445,72 +427,61 @@
   true)
 
 ;; Poll every connection without blocking and drop closed ones.
-(define (poll-mux! [mux : (&mut ServerMux)] [deadline : i64]) : unit
+(define (poll-conns [open : conns.Vec] [deadline : i64]) : conns.Vec
   (let
-    [old : ServerTable
-      (replace!
-        mux.table
-        (ServerTable (__tl_make-array) (__tl_make-array bool 0)))]
-    [n : i64 (array-length old.live)]
+    [kept : conns.Vec (conns.new)]
     [scratch : byte_buf.ByteBuf
       (byte_buf.from-array (__tl_make-array u8 16384))]
-    (for [i (iterator.range 0 n)]
+    (for [conn open]
       (let
-        [taken : (Tuple bool ServerConn)
-          (__tl_array-take! old.conns old.live i)]
-        (when
-          (tuple-ref taken 0)
+        [keep? : bool true]
+        [reading? : bool true]
+        (while reading?
           (let
-            [conn : ServerConn (tuple-ref taken 1)]
-            [keep? : bool true]
-            [reading? : bool true]
-            (while reading?
-              (let
-                [r
-                  (net.tcp-stream-try-read!
-                    (&mut conn.stream)
-                    (byte_buf.as-mut-bytes (&mut scratch))
-                    0
-                    16384)]
-                (match r.status
-                  [(Ok)
-                    (if (or r.eof? (= r.count 0))
-                      (begin
-                        (set! keep? false)
-                        (set! reading? false))
-                      (when
-                        (!= conn.mode 2)
-                        (for [j (iterator.range 0 r.count)]
-                          (set!
-                            conn.buf
-                            (byte_buf.push
-                              conn.buf
-                              (byte_buf.ref (& scratch) j))))
-                        (unless
-                          (process-conn-requests! (&mut conn) deadline)
-                          (set! keep? false)
-                          (set! reading? false))))]
-                  [(Err e)
-                    (match e.kind
-                      [(or (WouldBlock) (Interrupted)) (set! reading? false)]
-                      [_
-                        (set! keep? false)
-                        (set! reading? false)])])))
-            (if keep?
-              (mux-push! mux conn)
-              (let
-                [flag? : bool conn.close-flag?]
-                [peer-port : i64 conn.peer-port]
-                (cleanup-server-conn conn)
-                (atomic.atomic-i64-add! (& control) 5 1)
-                (when
-                  flag?
-                  (atomic.atomic-i64-store! (& control) 10 peer-port)
-                  (atomic.atomic-i64-store! (& control) 7 1))))))))))
+            [r
+              (net.tcp-stream-try-read!
+                (&mut conn.stream)
+                (byte_buf.as-mut-bytes (&mut scratch))
+                0
+                16384)]
+            (match r.status
+              [(Ok)
+                (if (or r.eof? (= r.count 0))
+                  (begin
+                    (set! keep? false)
+                    (set! reading? false))
+                  (when
+                    (!= conn.mode 2)
+                    (for [j (iterator.range 0 r.count)]
+                      (set!
+                        conn.buf
+                        (byte_buf.push conn.buf (byte_buf.ref (& scratch) j))))
+                    (unless
+                      (process-conn-requests! (&mut conn) deadline)
+                      (set! keep? false)
+                      (set! reading? false))))]
+              [(Err e)
+                (match e.kind
+                  [(or (WouldBlock) (Interrupted)) (set! reading? false)]
+                  [_
+                    (set! keep? false)
+                    (set! reading? false)])])))
+        (if keep?
+          (conns.push! kept conn)
+          (let
+            [flag? : bool conn.close-flag?]
+            [peer-port : i64 conn.peer-port]
+            (cleanup-server-conn conn)
+            (atomic.atomic-i64-add! (& control) 5 1)
+            (when
+              flag?
+              (atomic.atomic-i64-store! (& control) 10 peer-port)
+              (atomic.atomic-i64-store! (& control) 7 1))))))
+    kept))
 
-(define (accept-into-mux!
+(define (accept-conn!
   [listener : (&mut net.TcpListener)]
-  [mux : (&mut ServerMux)]
+  [open : (&mut conns.Vec)]
   [origin-b? : bool]
   [deadline : i64]) : unit
   (let
@@ -523,8 +494,8 @@
     (match (net.tcp-listener-accept! listener limits)
       [(AcceptOk socket peer)
         (atomic.atomic-i64-add! (& control) 4 1)
-        (mux-push!
-          mux
+        (conns.push!
+          open
           (ServerConn
             socket
             (byte_buf.new)
@@ -542,14 +513,13 @@
     [(Address addr) (net.socket-addr-port addr)]
     [(AddressError _) missing]))
 
-(define (serve-loop
+(define (accept-both!
   [a : (&mut net.TcpListener)]
   [b : (&mut net.TcpListener)]
-  [mux : (&mut ServerMux)]
+  [open : (&mut conns.Vec)]
   [deadline : i64]) : unit
-  (accept-into-mux! a mux false deadline)
-  (accept-into-mux! b mux true deadline)
-  (poll-mux! mux deadline))
+  (accept-conn! a open false deadline)
+  (accept-conn! b open true deadline))
 
 (define (server-worker [deadline : i64]) : i64
   (let
@@ -571,7 +541,7 @@
             (with
               ([a-listener a-sock net.cleanup-tcp-listener]
                 [b-listener b-sock net.cleanup-tcp-listener]
-                [mux (new-server-mux) close-server-mux])
+                [open (conns.new) cleanup-conns])
               (let
                 [a-port (listener-port (&mut a-listener) -1)]
                 [b-port (listener-port (&mut b-listener) -1)]
@@ -591,28 +561,29 @@
                       (while (and
                         (not (stop-server?))
                         (< (sockets.now-ms 0) deadline))
-                        (serve-loop
+                        (accept-both!
                           (&mut a-listener)
                           (&mut b-listener)
-                          (&mut mux)
+                          (&mut open)
                           deadline)
-                        (accept-into-mux!
+                        (accept-conn!
                           (&mut v6-listener)
-                          (&mut mux)
+                          (&mut open)
                           false
                           deadline)
-                        (poll-mux! (&mut mux) deadline)))]
+                        (set! open (poll-conns open deadline))))]
                   [(ListenerError _)
                     (atomic.atomic-i64-store! (& control) 1 0)
                     (atomic.atomic-i64-store! (& control) 0 a-port)
                     (while (and
                       (not (stop-server?))
                       (< (sockets.now-ms 0) deadline))
-                      (serve-loop
+                      (accept-both!
                         (&mut a-listener)
                         (&mut b-listener)
-                        (&mut mux)
-                        deadline))])))
+                        (&mut open)
+                        deadline)
+                      (set! open (poll-conns open deadline)))])))
             42])])))
 
 (define next-dns-id : i64

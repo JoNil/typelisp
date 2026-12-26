@@ -137532,6 +137532,28 @@
           tc-profile-stdlib-interpreted-fallbacks
           1)))))
 
+;; The environment a transformer runs in: the calling code's, with the rights of
+;; the file that defines the macro.
+(define (macro-transformer-env
+  [ctx : TcContext]
+  [declaration-id : i64]
+  [definition-module-id : i64]
+  [macro-name-id : i64]
+  [macro-name : (& str)]) : ctfe_support.CtfeEnv
+  (let
+    [provider : i64
+      (macro-hygiene-definition-provider-id
+        ctx
+        declaration-id
+        definition-module-id
+        macro-name-id)]
+    (ctfe_support.ctfe-env-with-private-intrinsic-provider
+      (tc-ctfe-env ctx)
+      provider
+      (and
+        (= provider (cload.compiler-load-provider-stdlib))
+        (string.eq macro-name "stdlib.vector/vector")))))
+
 ;; Expression position can resolve the catalog before binding. A native
 ;; commit consumes the shared capture values directly. If the first dispatch
 ;; learns a registration shell, fold those same values into the semantic
@@ -137588,7 +137610,12 @@
                   macro-name
                   params
                   expanded-args
-                  (tc-ctfe-env ctx)
+                  (macro-transformer-env
+                    ctx
+                    declaration-id
+                    fallback-module-id
+                    macro-name-id
+                    macro-name)
                   (or
                     (macro-expand-expr-type-macro?
                       (tc-context-macro-state ctx)
@@ -138535,6 +138562,7 @@
   [declaration-id : i64]
   ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name-id : i64]
+  ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name : (& str)]
   [params : (& ast.AstMacroParamList)]
   [body : ast.AstExpr]
@@ -138657,19 +138685,10 @@
         (tc-context-pools ctx))
       (match (ctfe_support.ctfe-eval-node
         (& eval-body)
-        (ctfe_support.ctfe-env-with-private-intrinsic-provider
-          (ctfe_support.ctfe-env-extend-id
-            literal-env
-            (ctfe_support.ctfe-hygiene-enabled-id)
-            (& (Bool true)))
-          (macro-hygiene-definition-provider-id
-            ctx
-            declaration-id
-            fallback-module-id
-            macro-name-id)
-          (and
-            (string.eq macro-name "stdlib.vector/vector")
-            (tc-stdlib-generator? ctx "stdlib.vector" "vector")))
+        (ctfe_support.ctfe-env-extend-id
+          literal-env
+          (ctfe_support.ctfe-hygiene-enabled-id)
+          (& (Bool true)))
         (ctfe_support.ctfe-fuel-limit))
         [(Ok value _)
           (begin
@@ -138771,7 +138790,12 @@
         expanded-args
         0
         0
-        (tc-ctfe-env ctx)
+        (macro-transformer-env
+          ctx
+          declaration-id
+          fallback-module-id
+          macro-name-id
+          macro-name)
         uses-expr-type?
         call-expr)]
     (begin

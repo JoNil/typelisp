@@ -679,7 +679,8 @@
   (match (load.compiler-load-parse-source-diagnostic-escaping
     "src/structural_member_demand.tl"
     (& source)
-    (cfg.compiler-cfg-empty))
+    (cfg.compiler-cfg-empty)
+    false)
     [(Ok (Program decls))
       (load_tests.compiler-load-structural-member-demand (deref decls) alias)]
     [(Err _) (CompilerLoadStructuralFullDemand)]))
@@ -821,7 +822,8 @@
     "src/structural_member_demand_unknown.tl"
     "(module demand.unknown)
 (defmacro (one) : Expr (expr-int 1))"
-    (cfg.compiler-cfg-empty))
+    (cfg.compiler-cfg-empty)
+    false)
     [(Ok (Program decls))
       (match (load_tests.compiler-load-structural-member-demand
         (deref decls)
@@ -835,7 +837,8 @@
     "src/lazy_preload_observer_state_isolation.tl"
     "(module demand.isolation)
 (define (main) : i64 (subject.same))"
-    (cfg.compiler-cfg-empty))
+    (cfg.compiler-cfg-empty)
+    false)
     [(Ok (Program decls))
       (let
         [state-a : load.CompilerLoadSessionState

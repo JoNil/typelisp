@@ -550,7 +550,7 @@ sh ! grep -q UNEXPECTED "{{dir}}/requests"
 # uses them as directory names; see verify-selfhost-cli-build-run.sh).
 case ghc
 step package-graph-github-cache-cancellation
-run build "{{root}}/src/package_cache_fetch_smoke.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/tests/integration" --opt-level 0 -o "{{dir}}/cache-fetch-smoke{{exe}}"
+run build "{{root}}/src/package_cache_fetch_smoke.tl" --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/tests/integration" --opt-level 0 -o "{{dir}}/cache-fetch-smoke{{exe}}"
 stderr empty
 exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}"
 exit 42
@@ -605,7 +605,7 @@ step package-graph-github-cache-claim
 file claims
 set -eu
 if [ "$1" = linux-x86_64 ]; then
-    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks --opt-level 0 -o "$4/claims-smoke" >/dev/null
+    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/src" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks --opt-level 0 -o "$4/claims-smoke" >/dev/null
     for mode in claim rollback parent parent-closed; do
         mkdir "$4/$mode"
         "$4/claims-smoke" "$mode" "$4/$mode" > "$4/$mode.out"
@@ -616,7 +616,7 @@ if [ "$1" = linux-x86_64 ]; then
             $a[1].outcome == "failed" and $a[1].failed_phase == "staging" and $a[1].reason == "staging"' "$4/$mode.out" >/dev/null
     done
 else
-    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg rooted-windows-test --opt-level 0 -o "$4/claims-smoke.exe" >/dev/null
+    "$2" build "$3/src/package_cache_fetch_smoke.tl" --stdlib-root "$3/stdlib" --stdlib-root "$3/src" --stdlib-root "$3/tests/integration" --no-prebuilt-stdlib --cfg rooted-windows-test --opt-level 0 -o "$4/claims-smoke.exe" >/dev/null
 fi
 status=0
 env PATH="$4/no-git" "$4/claims-smoke" || status=$?

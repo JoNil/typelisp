@@ -1315,10 +1315,11 @@
         (& stdlib-roots)
         cfgs)
         [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-          (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
-            (string.copy (& path))
+          (match (cload.compiler-load-parse-root
+            (& path)
             (& source)
-            cfgs)
+            cfgs
+            parse_core.parse-recovery-unlimited)
             [(Fatal diagnostics) (QueryFailed (deref diagnostics))]
             [(Parsed program diagnostics)
               (if (>
