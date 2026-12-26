@@ -8,7 +8,6 @@ GATE_FAIL_PREFIX='format-conformance: '
 
 MANIFEST=tests/format_conformance/manifest.tsv
 FIXTURE_MARKER=tests/format_conformance/.typelisp-test-fixture
-MATRIX=tests/FORMAT_CONFORMANCE.md
 CASES=tests/cli/format-conformance.cases
 RUNTIME=tests/format_conformance/runtime
 DIAGNOSTICS=tests/diagnostics/format
@@ -289,7 +288,7 @@ isolated_cli "$WORK" "$COMPILER" build "$ROOT/tools/format-conformance/main.tl" 
 # Compare it before running, so a missing route, assertion, or case fails CI.
 emit_cases() {
     cat <<'CASES_HEADER'
-# Registered CLI executions for tests/FORMAT_CONFORMANCE.md.
+# Registered CLI executions for tests/format_conformance/manifest.tsv.
 do none
 target -
 opt -
@@ -327,11 +326,11 @@ verify_inventory() (
     for path in tests tests/format_conformance tests/diagnostics tests/cli "$RUNTIME" "$DIAGNOSTICS" "$PROPERTY"; do
         [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe directory: $path"
     done
-    for path in "$MANIFEST" "$MATRIX" "$CASES" "$FIXTURE_MARKER"; do
+    for path in "$MANIFEST" "$CASES" "$FIXTURE_MARKER"; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe file: $path"
     done
 
-    "$VALIDATOR" "$MANIFEST" "$MATRIX" || exit 1
+    "$VALIDATOR" "$MANIFEST" || exit 1
     LC_ALL=C awk -F '\t' 'NR > 2 { print $5; print $6 }' "$MANIFEST" > "$WORK/declared" || exit 1
     while IFS= read -r path; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe fixture: $path"
@@ -355,14 +354,12 @@ expect_inventory_failure() {
         fail "self-test rejected $1 for the wrong reason"
     fi
     cp "$MANIFEST" "$mutant/$MANIFEST"
-    cp "$MATRIX" "$mutant/$MATRIX"
     cp "$CASES" "$mutant/$CASES"
 }
 
 self_test() {
     mutant=$WORK/mutant
     mkdir -p "$mutant/tests/format_conformance" "$mutant/$DIAGNOSTICS" "$mutant/tests/cli"
-    cp "$MATRIX" "$mutant/$MATRIX"
     cp "$MANIFEST" "$mutant/$MANIFEST"
     cp "$CASES" "$mutant/$CASES"
     cp "$FIXTURE_MARKER" "$mutant/$FIXTURE_MARKER"
@@ -384,13 +381,7 @@ self_test() {
     sed '/^format-conformance-align-center[[:space:]]/s/green	-/approved-difference	-/' "$MANIFEST" > "$mutant/$MANIFEST"
     expect_inventory_failure unexplained-difference "missing non-equivalence rationale"
     awk 'NR == 2 { $3 += 1 } { print } NR == 3 { print }' "$MANIFEST" > "$mutant/$MANIFEST"
-    awk '/^\| --- \|/ { next_is_first = 1; print; next }
-         { print; if (next_is_first) { print; next_is_first = 0 } }' "$MATRIX" > "$mutant/$MATRIX"
     expect_inventory_failure duplicate-id "duplicate or out-of-order feature ID"
-    sed 's/^| align-center |/| missing-feature |/' "$MATRIX" > "$mutant/$MATRIX"
-    expect_inventory_failure matrix-drift "matrix and manifest disagree"
-    sed 's@std/fmt/#fillalignment@std/fmt/#@' "$MATRIX" > "$mutant/$MATRIX"
-    expect_inventory_failure empty-anchor "reference is incomplete"
     sed 's/^each source embedded$/each source/' "$CASES" > "$mutant/$CASES"
     expect_inventory_failure missing-cli-variant "CLI registrations disagree"
 
@@ -430,7 +421,7 @@ self_test() {
         cat "$WORK/mutation.log" >&2
         fail "self-test did not reject the missing disk debug module"
     fi
-    echo "format-conformance: 16 fail-closed checks passed"
+    echo "format-conformance: 14 fail-closed checks passed"
 }
 
 verify_inventory "$ROOT"

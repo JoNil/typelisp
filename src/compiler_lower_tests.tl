@@ -13339,7 +13339,7 @@
       (compiler-lower-ok?
         "(define (main) : i64 (begin (foreach ([i : i64 0 0]) unit) 0))")
       (compiler-lower-ok?
-        "(define (main) : i64 (begin (foreach ([i : i64 0 3]) (foreach ([j : i64 0 2]) unit)) 0))")
+        "(define (main) : i64 (begin (foreach ([i : i64 0 3] [j : i64 0 2]) unit) 0))")
       (compiler-lower-foreach-shape-ok?
         "(define (main) : i64 (begin (foreach ([i : i64 0 3]) unit) 0))")
       (compiler-lower-avx2-foreach-map-shape-ok?)
@@ -19084,8 +19084,8 @@
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (twice (foreach ([i : i64 0 0]) unit))))"
           "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:-1\n2:foreach:fallback:MapShape:1:-1\n3:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f) : unit (twice (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit))))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n2:foreach:fallback:MapShape:1:-1\n3:foreach:fallback:MapShape:1:2\n")
+          "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (twice (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-shuffle (array-ref xs i) (program-index))))))"
+          "0:foreach:native:DirectMap:4:-1\n1:shuffle:native:DirectMap:4:0\n2:foreach:native:DirectMap:4:-1\n3:shuffle:native:DirectMap:4:2\n")
         (LowerSpmdDecisionCase
           "(defmacro (twice [body : Expr]) : Expr `(begin ,body ,body)) (define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (twice (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0)))))"
           "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:native:DirectMap:4:-1\n3:broadcast:native:DirectMap:4:2\n")
@@ -19144,20 +19144,20 @@
           "(define (f) : unit (begin (foreach ([i : i64 0 0]) unit) (return unit) (foreach ([j : i64 0 0]) unit)))"
           "0:foreach:fallback:MapShape:1:-1\n1:foreach:inactive:NotLowered:0:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f) : unit (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit)))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))))"
+          "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
-          "(define (f) : unit (begin (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit)) (foreach ([k : i64 0 1]) unit)))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n2:foreach:fallback:MapShape:1:-1\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 1]) unit)))"
+          "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (foreach ([j : i64 0 0]) unit)) (foreach ([k : i64 0 n]) (set! (array-ref out k) (array-ref xs (+ k 1)))) (foreach ([m : i64 0 1]) unit)))"
-          "error\n0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n2:foreach:rejected:UnsupportedMap:1:-1\n3:foreach:inactive:NotLowered:0:-1\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (begin (foreach ([i : i64 0 0]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))) (foreach ([k : i64 0 n]) (set! (array-ref out k) (array-ref xs (+ k 1)))) (foreach ([m : i64 0 1]) unit)))"
+          "error\n0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n2:foreach:rejected:UnsupportedMap:1:-1\n3:foreach:inactive:NotLowered:0:-1\n")
         (LowerSpmdDecisionCase
           "(define (f) : (-> unit) (lambda () : unit (foreach ([i : i64 0 0]) unit)))"
           "0:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (foreach ([j : i64 0 n]) (set! (array-ref out j) (array-ref xs (+ j 1))))))"
-          "error\n0:foreach:rejected:UnsupportedSource:1:-1\n1:foreach:rejected:UnsupportedMap:1:0\n"))]
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit (foreach ([i : i64 0 n]) (set! (array-ref out i) (spmd-broadcast (array-ref xs (+ i 1)) 0))))"
+          "error\n0:foreach:rejected:ShuffleShape:1:-1\n1:broadcast:rejected:ShuffleShape:1:0\n"))]
     (for [index (iterator.range 0 (array-length cases))]
       (let
         [row : (& cases LowerSpmdDecisionCase) (& (array-ref cases index))]
@@ -19652,8 +19652,8 @@
           "(define (f) : unit (foreach ([i : i64 0 0]) unit))"
           "0:foreach:fallback:MapShape:1:-1\n")
         (LowerSpmdDecisionCase
-          "(define (f) : unit (foreach ([i : i64 0 1]) (foreach ([j : i64 0 1]) unit)))"
-          "0:foreach:fallback:MapShape:1:-1\n1:foreach:fallback:MapShape:1:0\n")
+          "(define (f [xs : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)]) : unit (foreach ([i : i64 0 1]) (set! (array-ref out i) (spmd-broadcast (array-ref xs i) 0))))"
+          "0:foreach:native:DirectMap:4:-1\n1:broadcast:native:DirectMap:4:0\n")
         (LowerSpmdDecisionCase
           "(define (f) : i64 (spmd-reduce sum ([i : i64 0 3]) 0 i))"
           "0:reduce:fallback:ReductionValueShape:1:-1\n")

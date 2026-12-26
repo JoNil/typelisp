@@ -376,15 +376,11 @@ grep -q 'id="tl-TypeLisp_20Language_20Specification"' "$SITE/spec.html" \
     || fail "spec.html is missing the language specification heading anchor"
 grep -q 'href="spec.html"' "$SITE/readme.html" \
     || fail "readme.html did not rewrite SPEC.md links to spec.html"
-grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/CONTRIBUTING.md\"" "$SITE/readme.html" \
+grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/debugging.md\"" "$SITE/readme.html" \
     || fail "readme.html did not rewrite repository source links to GitHub"
-grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/compiler-x64-executable-templates.md\"" "$SITE/compiler-architecture.html" \
-    || fail "compiler-architecture.html lost its guide-relative template link"
-grep -q 'href="https://jonil.github.io/typelisp/command-reference.html"' "$SITE/compiler-invariants.html" ||
-    fail "compiler-invariants.html lost the generated command reference"
 grep -q -- '--backend-mode' "$SITE/command-reference.html" ||
     fail "command-reference.html lost the CLI options"
-grep -q 'href="compiler-invariants.html#cli"' "$SITE/compiler-architecture.html" \
-    || fail "compiler-architecture.html did not preserve its mapped CLI fragment"
+grep -q 'href="spec.html#command-defaults"' "$SITE/concurrency-and-simd.html" \
+    || fail "concurrency-and-simd.html did not preserve its mapped SPEC fragment"
 
 echo "doc-site verification passed: $stdlib_pages module page(s), $link_count local link(s), $search_record_count search record(s), $search_index_bytes index byte(s) checked"

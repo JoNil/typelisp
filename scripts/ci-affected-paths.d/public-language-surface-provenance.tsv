@@ -6,6 +6,7 @@ tests/integration/comptime_current_module.tl	stage2-public-language-surface-prov
 tests/safety/entry_value_scope_u2_nested_reflected_expr_string_ok.tl	stage2-public-language-surface-provenance	@corpus	Unrelated CTFE job between reused provenance checks.
 tests/safety/raw_pointer_values_defined.tl	stage2-public-language-surface-provenance	@corpus	Safe raw-pointer value operations.
 tests/safety/macro_unsafe_hygiene_repro_reject.tl	stage2-public-language-surface-provenance	@corpus	Unsafe macro expansion keeps its diagnostic.
+tests/safety/unsafe_callable_value_launder_reject.tl	stage2-public-language-surface-provenance	@corpus	Rejects laundering an unsafe callable value.
 tests/inline/stdlib_eq.tl	stage2-public-language-surface-provenance	@corpus	Positive control for public generated equality.
 src/compiler_intern_state*.tl	stage2-public-language-surface-provenance	@compiler	Macro definition identity retained across jobs.
 src/compiler_ctfe*.tl	stage2-public-language-surface-provenance	@compiler	CTFE dispatch and private string macros.

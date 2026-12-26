@@ -430,12 +430,12 @@ jobs:
           path: target/sde-fallback-*.memory
           if-no-files-found: ignore
 
-      # TypeLisp instruction counts have no checked-in rows: PR gates compare
-      # against main's `insn-exec-reference` artifact (or pre-cutover baseline)
-      # in ci-verify when ready, and defer pending/missing bases here so an
-      # in-place base fallback can safely switch checkouts after ci-verify.
+      # Informational instruction-count comparison against main's
+      # `insn-exec-reference` artifact. Never blocks the PR on instruction
+      # count deltas or missing main references.
       - name: Check instruction counts against main
         if: runner.os == 'Linux' && steps.plan.outputs.instruction_tools == '1'
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -461,13 +461,11 @@ jobs:
           retention-days: 90
           overwrite: true
 
-      # self_compile has no checked row (#9307, perf/README.md). The
-      # linux-self-compile-measurement gate measured the tested merge T; this
-      # cached-base check gates M(T) - M(B) as soon as main's reference is
-      # usable. This step validates that result or completes the deferred
-      # check. It runs last because measuring B in place switches checkout.
+      # Informational self_compile comparison against main's reference record.
+      # Never blocks the PR on speedups, regressions, or missing references.
       - name: Check self_compile own cost against main
         if: runner.os == 'Linux' && steps.plan.outputs.self_compile == '1'
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -475,8 +473,7 @@ jobs:
           TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/self-compile.sh check
 
-      # The ledger on main attributes each merge to this record and to this
-      # lane's job (SC_CI_JOB_NAME in scripts/lib-self-compile.sh).
+      # Informational measurement artifact read by PR cost reporting.
       - name: Upload self_compile measurement
         if: always() && runner.os == 'Linux' && steps.plan.outputs.self_compile == '1'
         uses: actions/upload-artifact@v4

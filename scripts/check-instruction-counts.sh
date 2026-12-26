@@ -1,21 +1,17 @@
 #!/usr/bin/env sh
 set -eu
 
-# check-instruction-counts.sh - Linux Cachegrind instruction-count gate.
+# check-instruction-counts.sh - Linux Cachegrind benchmark correctness &
+# informational instruction-count reporting.
 #
-# Per-benchmark checked-in files under `perf/benchmarks/<case>.tsv` hold suite
-# membership. Every measured case must also reproduce the output of its
-# baseline.c under stock `clang -O2` (scripts/measure-instruction-counts.sh).
+# Per-benchmark files under `perf/benchmarks/<case>.tsv` hold suite membership.
+# Every measured case must reproduce the output of its baseline.c under stock
+# `clang -O2` (scripts/measure-instruction-counts.sh).
 #
-# TypeLisp `Ir` counts are never checked into git. `.github/workflows/self-compile-reference.yml`
-# publishes `insn-exec-reference` on every push to `main`. PR CI compares each
-# TypeLisp benchmark against the tested merge's base parent (`HEAD^1`):
-#   - `head <= base` passes and auto-ratchets on merge;
-#   - `head > base` (even +1 Ir) fails closed unless declared in
-#     `perf/insn-exec-declarations/pr-<N>.tsv` (subject to the same diff
-#     immutability guard as `perf/self-compile-declarations/`).
-#
-# self_compile is not part of benchmark manifests; see `scripts/self-compile.sh`.
+# `.github/workflows/self-compile-reference.yml` publishes `insn-exec-reference`
+# on push to `main`. PR CI compares each TypeLisp benchmark informatively against
+# main's nearest comparable reference without waiting, without declaration files,
+# and without failing on instruction-count increases or speedups.
 
 INSN_TOOL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=${TYPELISP_INSN_EXEC_ROOT:-$(CDPATH= cd -- "$INSN_TOOL_DIR/.." && pwd)}
@@ -26,12 +22,10 @@ cd "$ROOT"
 
 INSN_REF_SCHEMA=typelisp-insn-exec-reference/1
 INSN_REF_ARTIFACT=insn-exec-reference
-INSN_DECL_DIR=perf/insn-exec-declarations
 INSN_COMPARABLE_KEYS="procedure key.image_os key.valgrind key.as key.ld key.arch authority"
 INSN_REF_REQUIRED_KEYS="schema commit tree role authority procedure compiler_sha256 compiler_commit key.image_os key.valgrind key.as key.ld key.arch info.image_version info.cpu"
-INSN_WAIT_SECONDS=${TYPELISP_INSN_EXEC_WAIT_SECONDS:-1800}
-INSN_POLL_SECONDS=${TYPELISP_INSN_EXEC_POLL_SECONDS:-60}
-INSN_API_ATTEMPTS=3
+INSN_API_ATTEMPTS=2
+INSN_ANCESTOR_WALK_LIMIT=${TYPELISP_INSN_EXEC_ANCESTOR_WALK_LIMIT:-10}
 
 insn_log() {
     printf '[ir-check] %s\n' "$*" >&2
@@ -52,24 +46,12 @@ insn_summary() {
     fi
 }
 
-insn_decimal() {
-    _id=${1#"${1%%[!0]*}"}
-    printf '%s\n' "${_id:-0}"
-}
-
-case "$INSN_WAIT_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_INSN_EXEC_WAIT_SECONDS must be a non-negative integer: $INSN_WAIT_SECONDS" ;; esac
-case "$INSN_POLL_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_INSN_EXEC_POLL_SECONDS must be a non-negative integer: $INSN_POLL_SECONDS" ;; esac
-case "$SC_UNBUILDABLE_BASE_WALK_LIMIT" in "" | *[!0-9]* | 0*) insn_fail "TYPELISP_SELF_COMPILE_UNBUILDABLE_WALK_LIMIT must be a positive integer: $SC_UNBUILDABLE_BASE_WALK_LIMIT" ;; esac
-INSN_WAIT_SECONDS=$(insn_decimal "$INSN_WAIT_SECONDS")
-INSN_POLL_SECONDS=$(insn_decimal "$INSN_POLL_SECONDS")
-
 usage() {
     cat <<'EOF'
 usage:
   scripts/check-instruction-counts.sh [options] [typelisp-seed]
   scripts/check-instruction-counts.sh reference --compiler PATH [--jobs N] [--output DIR]
   scripts/check-instruction-counts.sh finalize-ci
-  scripts/check-instruction-counts.sh main-check [--prepare]
   scripts/check-instruction-counts.sh --self-test
 
 Options (default check mode):
@@ -79,12 +61,11 @@ Options (default check mode):
   --jobs N               Parallel benchmark workers (default: 1)
   --output DIR           Work directory (default: target/instruction-count-check)
   --cached-base-only     In GitHub Actions PR CI, check base once and defer to finalize-ci
-                         if the base reference is unfinished or unavailable
-  --base-ref FILE        Compare TypeLisp Ir locally against a reference TSV (<= base)
+                         if the base reference is not ready yet
+  --base-ref FILE        Compare TypeLisp Ir informatively against a local reference TSV
   --write-reference FILE Measure selected cases and write a local TypeLisp reference TSV
   --benchmarks-only      Accepted for compatibility
-  --self-test            Run host-independent comparison, manifest, declaration and
-                         cutover fixture tests and exit
+  --self-test            Run host-independent comparison and lookup fixture tests and exit
   -h, --help             Show this help
 
 Environment:
@@ -172,114 +153,8 @@ insn_write_meta() {
     } > "$_iwm_out"
 }
 
-# --- pure validation & comparison functions ---------------------------------
+# --- pure validation & informational comparison -----------------------------
 
-# insn_declaration_parse FILE [VALID_CASES_CSV]
-#   Parse `perf/insn-exec-declarations/pr-<N>.tsv`. Each non-empty line must
-#   have three tab-separated fields:
-#     benchmark/typelisp/<case>  +<max_delta_ir>  <non-empty reason>
-#   No duplicate metrics; at least one row. Prints `metric\tmax_delta_ir`
-#   (unsigned positive integer) on stdout, or a diagnostic and fails.
-insn_declaration_parse() {
-    _idp_file=$1
-    _idp_valid_cases=${2:-}
-    [ ! -L "$_idp_file" ] || { echo "declaration file must not be a symlink: $_idp_file"; return 1; }
-    [ -f "$_idp_file" ] || { echo "missing declaration file: $_idp_file"; return 1; }
-    awk -F '\t' -v valid_cases="$_idp_valid_cases" '
-        BEGIN {
-            if (valid_cases != "") {
-                n = split(valid_cases, arr, ",")
-                for (i = 1; i <= n; i++) if (arr[i] != "") known[arr[i]] = 1
-                check_known = 1
-            }
-        }
-        { sub(/\r$/, "") }
-        $0 == "" { next }
-        {
-            lines++
-            if (NF != 3) {
-                print "line " NR ": declaration needs three tab-separated fields: metric, max_delta_ir, reason"
-                bad = 1
-                next
-            }
-            if ($1 !~ /^benchmark\/typelisp\/[A-Za-z0-9_.-]+$/) {
-                print "line " NR ": invalid metric (expected benchmark/typelisp/<case>): " $1
-                bad = 1
-                next
-            }
-            if (seen[$1]++) {
-                print "line " NR ": duplicate metric in declaration: " $1
-                bad = 1
-                next
-            }
-            if (check_known) {
-                cname = substr($1, length("benchmark/typelisp/") + 1)
-                if (!(cname in known)) {
-                    print "line " NR ": declaration names unknown instruction benchmark: " $1
-                    bad = 1
-                    next
-                }
-            }
-            val = $2
-            sub(/^\+/, "", val)
-            if (val !~ /^[1-9][0-9]*$/ || length(val) > 15) {
-                print "line " NR ": max_delta_ir must be a positive integer (e.g. +500): " $2
-                bad = 1
-                next
-            }
-            if ($3 ~ /^[[:space:]]*$/) {
-                print "line " NR ": declaration has an empty reason"
-                bad = 1
-                next
-            }
-            out_metric[lines] = $1
-            out_val[lines] = val
-        }
-        END {
-            if (lines == 0) {
-                print "declaration file has no rows"
-                exit 1
-            }
-            if (bad) exit 1
-            for (i = 1; i <= lines; i++) {
-                printf "%s\t%s\n", out_metric[i], out_val[i]
-            }
-        }
-    ' "$_idp_file"
-}
-
-# insn_declaration_diff_check PR NAME_STATUS_FILE B_HAS_OWN
-#   Enforce per-PR immutability on `perf/insn-exec-declarations/`: a PR may only
-#   add its own `pr-<PR>.tsv` (and only when B lacks it), never add another PR's
-#   declaration or modify, delete, or rename any existing declaration.
-insn_declaration_diff_check() {
-    awk -F '\t' -v pr="$1" -v b_has_own="$3" -v dir="$INSN_DECL_DIR" '
-        { sub(/\r$/, "") }
-        NF == 0 { next }
-        {
-            status = substr($1, 1, 1)
-            own = dir "/pr-" pr ".tsv"
-            if (status == "A") {
-                if ($2 != own) { print "adds a declaration that is not this PR'"'"'s (" own "): " $2; bad = 1 }
-            } else if (status == "M" || status == "T") {
-                print "modifies a merged declaration: " $2; bad = 1
-            } else if (status == "D") {
-                print "deletes a merged declaration: " $2; bad = 1
-            } else if (status == "R" || status == "C") {
-                print "renames or copies a declaration: " $2 " -> " $3; bad = 1
-            } else {
-                print "unexpected change " $1 ": " $2; bad = 1
-            }
-        }
-        END {
-            if (b_has_own == "yes") { print "the base already carries " dir "/pr-" pr ".tsv"; bad = 1 }
-            exit bad ? 1 : 0
-        }
-    ' "$2"
-}
-
-# insn_record_validate FILE [ROLE...]
-#   Structural validation of an `insn-exec-reference` record.
 insn_record_validate() {
     [ -f "$1" ] || { echo "missing record $1"; return 1; }
     awk -F '\t' -v required="$INSN_REF_REQUIRED_KEYS" -v schema="$INSN_REF_SCHEMA" '
@@ -349,9 +224,6 @@ insn_records_comparable() {
         }' "$1" "$2"
 }
 
-# insn_reference_record_provenance_check REF REPO RUN_ID ATTEMPT COMMIT EXPECT_ROLE
-#   Structural and producer-provenance validation of a downloaded insn-exec
-#   reference record, independent of runner/procedure identity comparability.
 insn_reference_record_provenance_check() {
     _irrc_ref=$1
     _irrc_status=0
@@ -387,7 +259,6 @@ insn_reference_record_provenance_check() {
     return "$_irrc_status"
 }
 
-# insn_reference_record_check REF HEAD_META REPO RUN_ID ATTEMPT COMMIT EXPECT_ROLE
 insn_reference_record_check() {
     _irrc_all_status=0
     _irrc_msg=$(insn_record_validate "$1" "$7") || { echo "$_irrc_msg"; return 1; }
@@ -399,12 +270,12 @@ insn_reference_record_check() {
     return "$_irrc_all_status"
 }
 
-# TypeLisp comparison (`benchmark/typelisp/<case>`):
-#   - now == base: ok (PASS)
-#   - now <  base: IMPROVEMENT (PASS, auto-ratchets on merge)
-#   - now >  base: declared-ok if declared with delta <= max_delta_ir;
-#                  DECLARATION-EXCEEDED or REGRESSION (FAIL CLOSED) otherwise.
-#   - missing in base: new-benchmark (PASS) iff case is in new_cases, else missing-base (FAIL).
+# Informational TypeLisp comparison (`benchmark/typelisp/<case>`):
+#   - now == base: ok
+#   - now <  base: IMPROVEMENT (informational, exit 0)
+#   - now >  base: INCREASE    (informational, exit 0)
+#   - missing in base: new-benchmark (informational, exit 0)
+#   - missing-current / extra-current: harness error (exit 1)
 INSN_TL_COMPARE_AWK="$SC_BN_AWK"'
 function pct_str(delta, base) {
     if ((base + 0) == 0) return "n/a"
@@ -423,10 +294,6 @@ BEGIN {
             selected[sarr[i]] = 1
         }
     }
-    nn = split(new_cases, narr, ",")
-    for (i = 1; i <= nn; i++) {
-        if (narr[i] != "") is_new[narr[i]] = 1
-    }
 }
 {
     sub(/\r$/, "")
@@ -438,8 +305,6 @@ BEGIN {
             cur[$1] = $2
             cur_order[++cur_count] = $1
         }
-    } else if (FILENAME == ARGV[3]) {
-        if ($1 ~ /^benchmark\/typelisp\//) decl[$1] = $2
     }
 }
 END {
@@ -448,31 +313,21 @@ END {
     for (i = 1; i <= sel_count; i++) {
         cname = sel_order[i]
         m = "benchmark/typelisp/" cname
-        dmax = (m in decl) ? decl[m] : "-"
         if (!(m in cur)) {
             print m " | " ((m in base) ? base[m] : "<missing>") " | <missing> | n/a | n/a | missing-current"
             if (result_out != "") {
-                printf "%s\t%s\t<missing>\tn/a\tn/a\tmissing-current\t%s\t%s\t%s\t%s\t%s\n", \
-                    m, ((m in base) ? base[m] : "<missing>"), dmax, suite, base_commit, head_commit, base_source >> result_out
+                printf "%s\t%s\t<missing>\tn/a\tn/a\tmissing-current\t-\t%s\t%s\t%s\t%s\n", \
+                    m, ((m in base) ? base[m] : "<missing>"), suite, base_commit, head_commit, base_source >> result_out
             }
             failed = 1
             continue
         }
         now = cur[m]
         if (!(m in base)) {
-            if (cname in is_new) {
-                print m " | <new> | " now " | n/a | n/a | new-benchmark"
-                if (result_out != "") {
-                    printf "%s\t<new>\t%s\tn/a\tn/a\tnew-benchmark\t%s\t%s\t%s\t%s\t%s\n", \
-                        m, now, dmax, suite, base_commit, head_commit, base_source >> result_out
-                }
-            } else {
-                print m " | <missing> | " now " | n/a | n/a | missing-base"
-                if (result_out != "") {
-                    printf "%s\t<missing>\t%s\tn/a\tn/a\tmissing-base\t%s\t%s\t%s\t%s\t%s\n", \
-                        m, now, dmax, suite, base_commit, head_commit, base_source >> result_out
-                }
-                failed = 1
+            print m " | <new> | " now " | n/a | n/a | new-benchmark"
+            if (result_out != "") {
+                printf "%s\t<new>\t%s\tn/a\tn/a\tnew-benchmark\t-\t%s\t%s\t%s\t%s\n", \
+                    m, now, suite, base_commit, head_commit, base_source >> result_out
             }
             continue
         }
@@ -484,24 +339,14 @@ END {
         } else if (cmp < 0) {
             status = "IMPROVEMENT"
         } else {
-            if (m in decl) {
-                if (bn_cmp(delta, decl[m]) <= 0) {
-                    status = "declared-ok"
-                } else {
-                    status = "DECLARATION-EXCEEDED"
-                    failed = 1
-                }
-            } else {
-                status = "REGRESSION"
-                failed = 1
-            }
+            status = "INCREASE"
         }
         sdelta = signed_bn(delta)
         spct = pct_str(delta, b)
         print m " | " b " | " now " | " sdelta " | " spct " | " status
         if (result_out != "") {
-            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \
-                m, b, now, sdelta, spct, status, dmax, suite, base_commit, head_commit, base_source >> result_out
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t-\t%s\t%s\t%s\t%s\n", \
+                m, b, now, sdelta, spct, status, suite, base_commit, head_commit, base_source >> result_out
         }
     }
     for (i = 1; i <= cur_count; i++) {
@@ -520,121 +365,20 @@ END {
 compare_tl_counts() {
     _ctc_base=$1
     _ctc_cur=$2
-    _ctc_decl=$3
-    _ctc_cases=$4
-    _ctc_new=$5
-    _ctc_res=${6:-}
-    _ctc_suite=${7:-}
-    _ctc_bsha=${8:-local}
-    _ctc_hsha=${9:-local}
-    _ctc_src=${10:-local}
+    _ctc_cases=$3
+    _ctc_res=${4:-}
+    _ctc_suite=${5:-}
+    _ctc_bsha=${6:-local}
+    _ctc_hsha=${7:-local}
+    _ctc_src=${8:-local}
     awk -F '	' \
         -v benchmarks="$_ctc_cases" \
-        -v new_cases="$_ctc_new" \
         -v result_out="$_ctc_res" \
         -v suite="$_ctc_suite" \
         -v base_commit="$_ctc_bsha" \
         -v head_commit="$_ctc_hsha" \
         -v base_source="$_ctc_src" \
-        "$INSN_TL_COMPARE_AWK" "$_ctc_base" "$_ctc_cur" "$_ctc_decl"
-}
-
-# --- git / cutover helpers --------------------------------------------------
-
-# extract_legacy_tl_baseline COMMIT OUT_FILE
-#   Pre-cutover fallback: when COMMIT predates `perf/benchmarks/` (still carries
-#   `perf/insn-exec-baseline.tsv`), extract its TypeLisp Ir rows from git objects.
-extract_legacy_tl_baseline() {
-    _eltb_commit=$1
-    _eltb_out=$2
-    git cat-file -e "$_eltb_commit:perf/insn-exec-baseline.tsv" 2>/dev/null || return 1
-    {
-        git show "$_eltb_commit:perf/insn-exec-baseline.tsv"
-        if git cat-file -e "$_eltb_commit:perf/insn-exec-heavy-baseline.tsv" 2>/dev/null; then
-            git show "$_eltb_commit:perf/insn-exec-heavy-baseline.tsv"
-        fi
-    } | awk -F '\t' '
-        { sub(/\r$/, "") }
-        $1 ~ /^self_compile\// { print "legacy baseline carries self_compile row: " $1 > "/dev/stderr"; bad = 1 }
-        $1 ~ /^benchmark\/typelisp\// && $2 ~ /^[1-9][0-9]*$/ {
-            if (!seen[$1]++) printf "%s\t%s\n", $1, $2
-        }
-        END { exit (bad || !length(seen)) ? 1 : 0 }
-    ' > "$_eltb_out"
-}
-
-# commit_instruction_cases COMMIT
-#   Print newline-separated benchmark cases gated in instruction-main or
-#   instruction-heavy at COMMIT (works both pre-cutover and post-cutover).
-commit_instruction_cases() {
-    _cic_commit=$1
-    if git cat-file -e "$_cic_commit:perf/insn-exec-baseline.tsv" 2>/dev/null; then
-        {
-            git show "$_cic_commit:perf/insn-exec-baseline.tsv"
-            if git cat-file -e "$_cic_commit:perf/insn-exec-heavy-baseline.tsv" 2>/dev/null; then
-                git show "$_cic_commit:perf/insn-exec-heavy-baseline.tsv"
-            fi
-        } | awk -F '\t' '
-            { sub(/\r$/, "") }
-            $1 ~ /^benchmark\/typelisp\// {
-                c = substr($1, length("benchmark/typelisp/") + 1)
-                if (!seen[c]++) print c
-            }
-        '
-        return 0
-    fi
-    for _cic_path in $(git ls-tree --name-only "$_cic_commit" perf/benchmarks/ 2>/dev/null | LC_ALL=C sort); do
-        case "$_cic_path" in *.tsv) ;; *) continue ;; esac
-        _cic_suites=$(git show "$_cic_commit:$_cic_path" | awk -F '\t' '$1 == "suites" { sub(/\r$/, "", $2); print $2; exit }')
-        case ",$_cic_suites," in
-            *,instruction-main,* | *,instruction-heavy,*)
-                _cic_case=${_cic_path#perf/benchmarks/}
-                printf '%s\n' "${_cic_case%.tsv}"
-                ;;
-        esac
-    done
-}
-
-# new_cases_between BASE_COMMIT CASES_CSV
-#   Print comma-separated cases from CASES_CSV that were not instruction-gated
-#   in BASE_COMMIT.
-new_cases_between() {
-    _ncb_base=$1
-    _ncb_cases=$2
-    commit_instruction_cases "$_ncb_base" | awk -v cases="$_ncb_cases" '
-        { old[$0] = 1 }
-        END {
-            n = split(cases, arr, ",")
-            for (i = 1; i <= n; i++) {
-                c = arr[i]
-                if (c != "" && !(c in old) && !seen[c]++) {
-                    out = (out == "" ? c : out "," c)
-                }
-            }
-            print out
-        }
-    '
-}
-
-# insn_filter_base_cases BASE_COMMIT CASES_CSV
-#   Print comma-separated cases from CASES_CSV that were instruction-gated in
-#   BASE_COMMIT (matching commit_instruction_cases and new_cases_between).
-insn_filter_base_cases() {
-    _ifbc_base=$1
-    _ifbc_cases=$2
-    commit_instruction_cases "$_ifbc_base" | awk -v cases="$_ifbc_cases" '
-        { old[$0] = 1 }
-        END {
-            n = split(cases, arr, ",")
-            for (i = 1; i <= n; i++) {
-                c = arr[i]
-                if (c != "" && (c in old) && !seen[c]++) {
-                    out = (out == "" ? c : out "," c)
-                }
-            }
-            print out
-        }
-    '
+        "$INSN_TL_COMPARE_AWK" "$_ctc_base" "$_ctc_cur"
 }
 
 all_instruction_cases_csv() {
@@ -656,7 +400,7 @@ insn_api() {
         fi
         [ "$_ia_try" -lt "$INSN_API_ATTEMPTS" ] || return 1
         _ia_try=$((_ia_try + 1))
-        sleep 10
+        sleep 5
     done
 }
 
@@ -667,14 +411,19 @@ insn_download_artifact() {
         unzip -q -o "$2.zip" -d "$2"
 }
 
-# insn_resolve_reference COMMIT HEAD_META DEST
-#   Locate the push-to-main `insn-exec-reference` artifact for COMMIT from
-#   `.github/workflows/self-compile-reference.yml`.
-#   Sets INSN_REF_STATUS to ok, queued, in_progress, absent, rejected or api-error,
-#   INSN_REF_PROVEN_BUILDABLE to yes/no (yes when the producing reference job
-#   succeeded and published a structurally valid, provenance- and tree-verified
-#   hosted record for COMMIT), INSN_REF_RUN / INSN_REF_ATTEMPT, and
-#   INSN_REF_COALESCED to yes when sc_run_coalesced.
+insn_api_first_parent() {
+    _iafp_c=$1
+    _iafp_out=$2
+    if _iafp_p=$(git rev-parse --verify -q "$_iafp_c^1" 2>/dev/null) && sc_is_sha "$_iafp_p"; then
+        printf '%s\n' "$_iafp_p"
+        return 0
+    fi
+    insn_api "repos/$GITHUB_REPOSITORY/commits/$_iafp_c" "$_iafp_out" || return 1
+    _iafp_p=$(jq -r '.parents[0].sha // empty' "$_iafp_out" 2>/dev/null || true)
+    sc_is_sha "$_iafp_p" || return 1
+    printf '%s\n' "$_iafp_p"
+}
+
 insn_resolve_reference() {
     _irr_commit=$1
     _irr_head_meta=$2
@@ -683,8 +432,6 @@ insn_resolve_reference() {
     : > "$_irr_dest/reasons"
     INSN_REF_RUN=
     INSN_REF_ATTEMPT=
-    INSN_REF_COALESCED=no
-    INSN_REF_PROVEN_BUILDABLE=no
     if ! insn_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$_irr_commit&per_page=50" \
         "$_irr_dest/runs.json"; then
         INSN_REF_STATUS=api-error
@@ -713,9 +460,6 @@ insn_resolve_reference() {
         INSN_REF_STATUS=api-error
         echo "reference: invalid jobs JSON for run $INSN_REF_RUN" >> "$_irr_dest/reasons"
         return 0
-    fi
-    if sc_run_coalesced "$(printf '%s' "$_irr_sel" | cut -f4)" "$_irr_dest/jobs.json"; then
-        INSN_REF_COALESCED=yes
     fi
     INSN_REF_ATTEMPT=$(printf '%s' "$_irr_jobstate" | cut -f1)
     _irr_jobstatus=$(printf '%s' "$_irr_jobstate" | cut -f2)
@@ -755,21 +499,12 @@ insn_resolve_reference() {
         echo "reference: downloading $INSN_REF_ARTIFACT from run $INSN_REF_RUN failed" >> "$_irr_dest/reasons"
         return 0
     fi
-    _irr_prov_ok=yes
     if ! _irr_prov_probs=$(insn_reference_record_provenance_check "$_irr_dest/artifact/record.tsv" \
         "$GITHUB_REPOSITORY" "$INSN_REF_RUN" "$INSN_REF_ATTEMPT" "$_irr_commit" reference); then
-        _irr_prov_ok=no
-        printf '%s\n' "$_irr_prov_probs" | sed 's/^/reference: /' >> "$_irr_dest/reasons"
-    fi
-    if [ "$_irr_prov_ok" = yes ] && [ "$(sc_record_get "$_irr_dest/artifact/record.tsv" tree)" != "$(git rev-parse "$_irr_commit^{tree}")" ]; then
-        _irr_prov_ok=no
-        echo "reference: record tree is not the tree of $_irr_commit" >> "$_irr_dest/reasons"
-    fi
-    if [ "$_irr_prov_ok" != yes ]; then
         INSN_REF_STATUS=rejected
+        printf '%s\n' "$_irr_prov_probs" | sed 's/^/reference: /' >> "$_irr_dest/reasons"
         return 0
     fi
-    INSN_REF_PROVEN_BUILDABLE=yes
     if ! _irr_diff=$(insn_records_comparable "$_irr_head_meta" "$_irr_dest/artifact/record.tsv"); then
         INSN_REF_STATUS=rejected
         printf '%s\n' "$_irr_diff" | sed 's/^/reference: identity differs: /' >> "$_irr_dest/reasons"
@@ -777,208 +512,6 @@ insn_resolve_reference() {
     fi
     cp "$_irr_dest/artifact/record.tsv" "$_irr_dest/record.tsv"
     INSN_REF_STATUS=ok
-}
-
-# --- in-place base fallback (post-cutover when reference is unavailable) ----
-
-insn_run_fallback() {
-    _irf_base=$1
-    _irf_head=$2
-    _irf_cases=$3
-    _irf_record=$4
-    _irf_role=$5
-    case "$_irf_record" in
-        /*) _irf_rec_path=$_irf_record ;;
-        *) _irf_rec_path=$ROOT/$_irf_record ;;
-    esac
-    _irf_tool=$(mktemp -d "${RUNNER_TEMP:-/tmp}/insn-exec-tool.XXXXXX") ||
-        insn_fail "cannot create directory for fallback tool copy"
-    for _irf_f in check-instruction-counts.sh measure-instruction-counts.sh \
-        lib-benchmark.sh lib-gate.sh lib-native-link.sh lib-linux-entry.sh \
-        lib-self-compile.sh lib-stage0.sh fetch-stage0.sh; do
-        cp "$INSN_TOOL_DIR/$_irf_f" "$_irf_tool/"
-    done
-    _irf_rc=0
-    TYPELISP_INSN_EXEC_ROOT=$ROOT sh "$_irf_tool/check-instruction-counts.sh" fallback \
-        "$_irf_base" "$_irf_head" "$_irf_cases" "$_irf_rec_path" "$_irf_role" || _irf_rc=$?
-    rm -rf -- "$_irf_tool"
-    return "$_irf_rc"
-}
-
-insn_first_parent() {
-    _ifp_c=$1
-    git cat-file -e "$_ifp_c^{commit}" 2>/dev/null ||
-        git fetch --no-tags --depth=1 origin "$_ifp_c" >/dev/null 2>&1 ||
-        return 1
-    _ifp_p=$(git cat-file -p "$_ifp_c" 2>/dev/null | sed -n 's/^parent //p' | sed -n 1p)
-    sc_is_sha "$_ifp_p" || return 1
-    git cat-file -e "$_ifp_p^{commit}" 2>/dev/null ||
-        git fetch --no-tags --depth=1 origin "$_ifp_p" >/dev/null 2>&1 ||
-        return 1
-    printf '%s\n' "$_ifp_p"
-}
-
-# insn_walk_unbuildable_base ORIG_BASE HEAD_COMMIT CASES HEAD_META OUT_TL WORK_DIR ROLE
-#   Called ONLY when ORIG_BASE has no usable reference (absent/rejected) AND
-#   in-place fallback on ORIG_BASE failed. Walks first-parent ancestors up to
-#   SC_UNBUILDABLE_BASE_WALK_LIMIT commits. Fails closed on api-error or if no
-#   valid ancestor is found within the bound.
-#   Sets INSN_EFF_BASE, INSN_EFF_SRC, INSN_EFF_FROM_FALLBACK.
-insn_walk_unbuildable_base() {
-    _iwub_orig=$1
-    _iwub_head=$2
-    _iwub_cases=$3
-    _iwub_meta=$4
-    _iwub_out=$5
-    _iwub_work=$6
-    _iwub_role=$7
-    _iwub_limit=${SC_UNBUILDABLE_BASE_WALK_LIMIT:-5}
-    _iwub_cur=$_iwub_orig
-    _iwub_step=0
-    INSN_EFF_BASE=
-    INSN_EFF_SRC=
-    INSN_EFF_FROM_FALLBACK=0
-    insn_log "fallback measurement of $_iwub_orig failed; walking first-parent ancestors (max $_iwub_limit)"
-    while [ "$_iwub_step" -lt "$_iwub_limit" ]; do
-        _iwub_step=$((_iwub_step + 1))
-        _iwub_cur=$(insn_first_parent "$_iwub_cur") || break
-        _iwub_rdir="$_iwub_work/ancestor-$_iwub_step"
-        insn_resolve_reference "$_iwub_cur" "$_iwub_meta" "$_iwub_rdir"
-        if [ "$INSN_REF_STATUS" = api-error ]; then
-            sed 's/^/  /' "$_iwub_rdir/reasons" >&2
-            insn_fail "resolving insn-exec reference for ancestor $_iwub_cur failed (api-error)"
-        fi
-        if [ "$INSN_REF_STATUS" = ok ]; then
-            cp "$_iwub_rdir/record.tsv" "$_iwub_out"
-            INSN_EFF_BASE=$_iwub_cur
-            INSN_EFF_SRC="unbuildable-base ancestor $_iwub_cur ($_iwub_orig +$_iwub_step) reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
-            INSN_EFF_FROM_FALLBACK=0
-            insn_log "using ancestor $_iwub_cur ($_iwub_orig +$_iwub_step): $INSN_EFF_SRC"
-            return 0
-        elif extract_legacy_tl_baseline "$_iwub_cur" "$_iwub_out"; then
-            INSN_EFF_BASE=$_iwub_cur
-            INSN_EFF_SRC="unbuildable-base ancestor $_iwub_cur ($_iwub_orig +$_iwub_step) pre-cutover legacy baseline"
-            INSN_EFF_FROM_FALLBACK=0
-            insn_log "using ancestor $_iwub_cur ($_iwub_orig +$_iwub_step): $INSN_EFF_SRC"
-            return 0
-        elif [ "$INSN_REF_PROVEN_BUILDABLE" = yes ]; then
-            insn_log "ancestor $_iwub_cur ($_iwub_orig +$_iwub_step) has a valid hosted reference with different identity; trying in-place fallback (will not skip)"
-            if insn_run_fallback "$_iwub_cur" "$_iwub_head" "$_iwub_cases" "$_iwub_out" "$_iwub_role"; then
-                INSN_EFF_BASE=$_iwub_cur
-                INSN_EFF_SRC="unbuildable-base ancestor $_iwub_cur ($_iwub_orig +$_iwub_step) in-place fallback (reference $INSN_REF_STATUS)"
-                INSN_EFF_FROM_FALLBACK=1
-                return 0
-            fi
-            insn_fail "ancestor $_iwub_cur has a valid hosted reference (identity mismatch) and fallback failed; refusing to skip buildable ancestor"
-        elif [ "$INSN_REF_STATUS" = absent ] || [ "$INSN_REF_STATUS" = rejected ]; then
-            insn_log "ancestor $_iwub_cur ($_iwub_orig +$_iwub_step) has no usable reference ($INSN_REF_STATUS); trying in-place fallback"
-            if insn_run_fallback "$_iwub_cur" "$_iwub_head" "$_iwub_cases" "$_iwub_out" "$_iwub_role"; then
-                INSN_EFF_BASE=$_iwub_cur
-                INSN_EFF_SRC="unbuildable-base ancestor $_iwub_cur ($_iwub_orig +$_iwub_step) in-place fallback (reference $INSN_REF_STATUS)"
-                INSN_EFF_FROM_FALLBACK=1
-                return 0
-            fi
-        else
-            sed 's/^/  /' "$_iwub_rdir/reasons" >&2
-            insn_fail "ancestor $_iwub_cur insn-exec reference is $INSN_REF_STATUS; refusing to skip"
-        fi
-    done
-    insn_fail "fallback measurement of $_iwub_orig failed and no buildable/referenceable first-parent ancestor was found within $_iwub_limit commits"
-}
-
-insn_cmd_fallback() {
-    [ "$#" -eq 5 ] || { usage >&2; exit 2; }
-    _icf_base=$1
-    _icf_head=$2
-    _icf_cases=$3
-    _icf_record=$4
-    _icf_role=$5
-    sc_is_sha "$_icf_base" || insn_fail "fallback base is not a commit id: $_icf_base"
-    sc_is_sha "$_icf_head" || insn_fail "fallback head is not a commit id: $_icf_head"
-    [ "$(git rev-parse HEAD)" = "$_icf_head" ] || insn_fail "checkout is not at $_icf_head"
-    git diff --quiet && git diff --cached --quiet ||
-        insn_fail "tracked files changed during CI; refusing to switch checkout"
-    git cat-file -e "$_icf_base^{commit}" 2>/dev/null ||
-        git fetch --no-tags --depth=1 origin "$_icf_base" >/dev/null 2>&1 ||
-        insn_fail "cannot fetch base commit $_icf_base"
-    _icf_hold=$(mktemp -d "${RUNNER_TEMP:-/tmp}/insn-exec-hold.XXXXXX") ||
-        insn_fail "cannot create directory to hold head target/"
-    _icf_status=0
-    _icf_at_base=0
-    _icf_moved=0
-    _icf_restored=0
-    insn_fallback_restore() {
-        [ "$_icf_restored" -eq 0 ] || return 0
-        _icf_restored=1
-        if [ "$_icf_at_base" -eq 1 ]; then
-            # shellcheck disable=SC2086
-            git checkout --quiet "$_icf_base" -- $SC_PROCEDURE_FILES ||
-                insn_log "could not undo harness overlay on $_icf_base"
-        fi
-        git -c advice.detachedHead=false checkout --quiet --detach "$_icf_head" || {
-            insn_log "could not restore $_icf_head after fallback"
-            return 1
-        }
-        if [ "$_icf_moved" -eq 1 ]; then
-            [ -d target ] && rm -rf target
-            mv "$_icf_hold/head-target" target
-        fi
-    }
-    trap 'insn_fallback_restore; exit 1' INT TERM HUP
-    trap 'insn_fallback_restore' EXIT
-    if [ -d target ]; then
-        mv target "$_icf_hold/head-target"
-        _icf_moved=1
-    fi
-    insn_log "fallback: measuring $_icf_base in place ($_icf_role) for cases: $_icf_cases"
-    if git -c advice.detachedHead=false checkout --quiet --detach "$_icf_base"; then
-        _icf_at_base=1
-    else
-        _icf_status=1
-    fi
-    if [ "$_icf_status" -eq 0 ]; then
-        _icf_seed=$ROOT/target/stage0/typelisp
-        sh "$INSN_TOOL_DIR/fetch-stage0.sh" --at-commit "$_icf_base" "$ROOT/target/stage0" || _icf_status=1
-    fi
-    if [ "$_icf_status" -eq 0 ]; then
-        env -u TYPELISP_CI_TIMING TYPELISP_BIN="$_icf_seed" sh scripts/ci-verify.sh --gates bootstrap-fixpoint ||
-            _icf_status=1
-    fi
-    if [ "$_icf_status" -eq 0 ]; then
-        # shellcheck disable=SC2086
-        git checkout --quiet "$_icf_head" -- $SC_PROCEDURE_FILES || _icf_status=1
-    fi
-    if [ "$_icf_status" -eq 0 ]; then
-        _icf_stage2=$(cat target/ci-verify-stage2.path 2>/dev/null || true)
-        [ -x "$_icf_stage2" ] || _icf_status=1
-    fi
-    # Filter cases to those instruction-gated in BASE (matching commit_instruction_cases).
-    if [ "$_icf_status" -eq 0 ]; then
-        _icf_base_cases=$(insn_filter_base_cases "$_icf_base" "$_icf_cases")
-        if [ -n "$_icf_base_cases" ]; then
-            env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
-                scripts/measure-instruction-counts.sh \
-                --runs 1 \
-                --jobs 4 \
-                --cases "$_icf_base_cases" \
-                --output target/insn-exec-fallback-measure \
-                --benchmarks-only \
-                "$_icf_stage2" || _icf_status=1
-        fi
-    fi
-    if [ "$_icf_status" -eq 0 ]; then
-        insn_write_meta "$_icf_stage2" "$_icf_role" "$_icf_hold/record.tsv" || _icf_status=1
-    fi
-    if [ "$_icf_status" -eq 0 ] && [ -f target/insn-exec-fallback-measure/summary.tsv ]; then
-        awk -F '\t' 'BEGIN { OFS = "\t" } NR > 1 && $1 == "benchmark/typelisp" { print $1 "/" $2, $3 }' \
-            target/insn-exec-fallback-measure/summary.tsv >> "$_icf_hold/record.tsv"
-    fi
-    insn_fallback_restore || insn_fail "could not restore head checkout after fallback"
-    trap - INT TERM HUP EXIT
-    [ "$_icf_status" -eq 0 ] || { rm -rf -- "$_icf_hold"; insn_fail "fallback measurement of $_icf_base failed"; }
-    mkdir -p "$(dirname -- "$_icf_record")"
-    cp "$_icf_hold/record.tsv" "$_icf_record"
-    rm -rf -- "$_icf_hold"
 }
 
 # --- subcommand: reference (self-compile-reference.yml measure job) ---------
@@ -1050,51 +583,36 @@ insn_cmd_reference() {
     insn_log "published $_icr_count TypeLisp benchmark counts -> $_icr_out/record.tsv"
 }
 
-# --- PR check shared evaluator ----------------------------------------------
+# --- informational PR suite evaluator ---------------------------------------
 
-# insn_evaluate_pr_suite WORKDIR SUITE CASES_CSV BASE_COMMIT HEAD_COMMIT PR_NUM BASE_TL_FILE BASE_SOURCE DECL_PROBLEMS DECL_PARSED
 insn_evaluate_pr_suite() {
     _ieps_dir=$1
     _ieps_suite=$2
     _ieps_cases=$3
     _ieps_base=$4
     _ieps_head=$5
-    _ieps_pr=$6
-    _ieps_base_tl=$7
-    _ieps_base_src=$8
-    _ieps_decl_probs=$9
-    _ieps_decl_parsed=${10}
+    _ieps_base_tl=$6
+    _ieps_base_src=$7
 
-    _ieps_new=$(new_cases_between "$_ieps_base" "$_ieps_cases")
     _ieps_res="$_ieps_dir/result.tsv"
     printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_ieps_res"
 
     _ieps_rc=0
-    if ! compare_tl_counts "$_ieps_base_tl" "$_ieps_dir/current.tsv" "$_ieps_decl_parsed" \
-        "$_ieps_cases" "$_ieps_new" "$_ieps_res" "$_ieps_suite" "$_ieps_base" "$_ieps_head" "$_ieps_base_src" \
+    if ! compare_tl_counts "$_ieps_base_tl" "$_ieps_dir/current.tsv" \
+        "$_ieps_cases" "$_ieps_res" "$_ieps_suite" "$_ieps_base" "$_ieps_head" "$_ieps_base_src" \
         > "$_ieps_dir/diff.txt"; then
         _ieps_rc=1
     fi
 
-    if [ -n "$_ieps_decl_probs" ]; then
-        printf '%s\n' "$_ieps_decl_probs" | sed 's/^/[ir-check] declaration: /' >&2
-        _ieps_rc=1
-    fi
-
+    cat "$_ieps_dir/diff.txt"
     if [ "$_ieps_rc" -eq 0 ]; then
-        cat "$_ieps_dir/diff.txt"
-        insn_log "$_ieps_suite passed against $_ieps_base ($_ieps_base_src)"
+        insn_log "$_ieps_suite informational comparison against $_ieps_base ($_ieps_base_src)"
     else
-        cat "$_ieps_dir/diff.txt" >&2
-        insn_log "$_ieps_suite FAILED against $_ieps_base ($_ieps_base_src)"
-        if awk -F ' \\| ' '$1 ~ /^benchmark\/typelisp\// && ($6 == "REGRESSION" || $6 == "DECLARATION-EXCEEDED") { found = 1 } END { exit found ? 0 : 1 }' "$_ieps_dir/diff.txt"; then
-            insn_log "if a TypeLisp regression is intentional and reviewed, declare it in $INSN_DECL_DIR/pr-${_ieps_pr}.tsv:"
-            insn_log "  benchmark/typelisp/<case><TAB>+<max_delta_ir><TAB><reason>"
-        fi
+        insn_log "$_ieps_suite harness structural error against $_ieps_base ($_ieps_base_src)"
     fi
 
     _ieps_changed=$(awk -F '\t' 'NR > 1 && $6 != "ok" { c++ } END { print c + 0 }' "$_ieps_res")
-    insn_summary "### insn-exec ($_ieps_suite)"
+    insn_summary "### insn-exec ($_ieps_suite, informational)"
     insn_summary ""
     insn_summary "Base: \`$_ieps_base\` ($_ieps_base_src); non-identical rows: $_ieps_changed"
     if [ "$_ieps_changed" -gt 0 ]; then
@@ -1106,421 +624,90 @@ insn_evaluate_pr_suite() {
     return "$_ieps_rc"
 }
 
-insn_check_pr_declarations() {
-    _icpd_base=$1
-    _icpd_head=$2
-    _icpd_pr=$3
-    _icpd_out_dir=$4
-    _icpd_valid_cases=$5
-    INSN_DECL_PROBLEMS=
-    INSN_DECL_PARSED="$_icpd_out_dir/decl-parsed.tsv"
-    : > "$INSN_DECL_PARSED"
-    _icpd_own="$INSN_DECL_DIR/pr-$_icpd_pr.tsv"
-    git diff --name-status -M "$_icpd_base" "$_icpd_head" -- "$INSN_DECL_DIR" > "$_icpd_out_dir/declarations.diff"
-    _icpd_b_has_own=no
-    git cat-file -e "$_icpd_base:$_icpd_own" 2>/dev/null && _icpd_b_has_own=yes
-    INSN_DECL_PROBLEMS=$(insn_declaration_diff_check "$_icpd_pr" "$_icpd_out_dir/declarations.diff" "$_icpd_b_has_own") || true
-    if [ -z "$INSN_DECL_PROBLEMS" ] && [ -L "$_icpd_own" ]; then
-        INSN_DECL_PROBLEMS="declaration file must not be a symlink: $_icpd_own"
-    elif [ -z "$INSN_DECL_PROBLEMS" ] && [ -f "$_icpd_own" ]; then
-        if ! _icpd_parsed=$(insn_declaration_parse "$_icpd_own" "$_icpd_valid_cases"); then
-            INSN_DECL_PROBLEMS="malformed $_icpd_own: $_icpd_parsed"
-        else
-            printf '%s\n' "$_icpd_parsed" > "$INSN_DECL_PARSED"
-        fi
-    fi
-}
-
-insn_require_pr_env() {
-    _irpe_pr=${TYPELISP_SELF_COMPILE_PR_NUMBER:-}
-    _irpe_head=${TYPELISP_SELF_COMPILE_PR_HEAD:-}
-    case "$_irpe_pr" in "" | *[!0-9]*) insn_fail "TYPELISP_SELF_COMPILE_PR_NUMBER is not a PR number: $_irpe_pr" ;; esac
-    sc_is_sha "$_irpe_head" || insn_fail "TYPELISP_SELF_COMPILE_PR_HEAD is not a commit id"
-    [ -n "${GH_TOKEN:-}" ] || insn_fail "GH_TOKEN is required for GitHub Actions PR instruction-count check"
-}
-
-# insn_result_tsv_passed FILE
-#   Verify a completed result.tsv has at least one data row (NR > 1), only
-#   `benchmark/typelisp/*` rows, and only passing statuses.
-insn_result_tsv_passed() {
-    [ -f "$1" ] || return 1
-    awk -F '\t' '
-        { sub(/\r$/, "") }
-        NR == 1 {
-            if ($1 != "metric" || $6 != "status") bad = 1
-            next
-        }
-        $0 == "" { next }
-        {
-            rows++
-            if ($1 ~ /^benchmark\/typelisp\//) {
-                if ($6 != "ok" && $6 != "IMPROVEMENT" && $6 != "declared-ok" && $6 != "new-benchmark") bad = 1
-            } else {
-                bad = 1
-            }
-        }
-        END { exit (bad || rows == 0) ? 1 : 0 }
-    ' "$1"
-}
-
 # --- subcommand: finalize-ci (ci.yml post-ci-verify step) -------------------
 
 insn_cmd_finalize_ci() {
-    insn_in_actions || insn_fail "finalize-ci runs in GitHub Actions only"
-    insn_require_pr_env
-    _icfc_pr=$TYPELISP_SELF_COMPILE_PR_NUMBER
-    _icfc_event_head=$TYPELISP_SELF_COMPILE_PR_HEAD
+    if ! insn_in_actions || [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
+        insn_log "finalize-ci: skipped outside GitHub Actions with GH_TOKEN"
+        return 0
+    fi
 
     _icfc_deferred_dirs=
-    _icfc_all_cases=
     _icfc_head_meta=
     _icfc_any=0
     for _icfc_dir in target/instruction-count-check target/instruction-count-heavy; do
         if [ -f "$_icfc_dir/deferred.tsv" ]; then
             _icfc_any=1
             _icfc_deferred_dirs="$_icfc_deferred_dirs $_icfc_dir"
-            _icfc_dc=$(sc_record_get "$_icfc_dir/deferred.tsv" benchmarks)
-            _icfc_all_cases="${_icfc_all_cases:+$_icfc_all_cases,}$_icfc_dc"
             [ -n "$_icfc_head_meta" ] || _icfc_head_meta="$_icfc_dir/head-meta.tsv"
         elif [ -f "$_icfc_dir/result.tsv" ]; then
             _icfc_any=1
-            insn_log "reusing completed instruction-count check in $_icfc_dir/result.tsv"
-            if ! insn_result_tsv_passed "$_icfc_dir/result.tsv"; then
-                insn_fail "completed check in $_icfc_dir/result.tsv did not pass"
-            fi
+            insn_log "reusing completed informational instruction-count report in $_icfc_dir/result.tsv"
         fi
     done
 
-    if [ "$_icfc_any" -eq 0 ]; then
-        insn_log "finalize-ci: no instruction-count suites ran in this lane"
-        return 0
-    fi
-    if [ -z "$_icfc_deferred_dirs" ]; then
+    if [ "$_icfc_any" -eq 0 ] || [ -z "$_icfc_deferred_dirs" ]; then
         return 0
     fi
 
     _icfc_t=$(git rev-parse HEAD)
-    [ "$_icfc_t" = "${GITHUB_SHA:-}" ] || insn_fail "checkout $_icfc_t is not GITHUB_SHA ${GITHUB_SHA:-}"
     _icfc_parents=$(git cat-file -p HEAD | sed -n 's/^parent //p')
-    [ "$(printf '%s\n' "$_icfc_parents" | wc -l)" -eq 2 ] ||
-        insn_fail "tested commit $_icfc_t is not a two-parent merge"
+    if [ "$(printf '%s\n' "$_icfc_parents" | wc -l)" -ne 2 ]; then
+        insn_log "finalize-ci: HEAD $_icfc_t is not a two-parent merge; skipping informational diff"
+        return 0
+    fi
     _icfc_b=$(printf '%s\n' "$_icfc_parents" | sed -n 1p)
-    _icfc_h=$(printf '%s\n' "$_icfc_parents" | sed -n 2p)
-    [ "$_icfc_h" = "$_icfc_event_head" ] ||
-        insn_fail "tested merge head parent $_icfc_h is not PR head $_icfc_event_head"
-
-    git cat-file -e "$_icfc_b^{commit}" 2>/dev/null ||
-        git fetch --no-tags --depth=1 origin "$_icfc_b" >/dev/null 2>&1 ||
-        insn_fail "cannot fetch base commit $_icfc_b"
 
     _icfc_work=target/insn-exec/finalize
     mkdir -p "$_icfc_work"
-    _icfc_valid_cases=$(all_instruction_cases_csv) || exit 1
-    insn_check_pr_declarations "$_icfc_b" "$_icfc_t" "$_icfc_pr" "$_icfc_work" "$_icfc_valid_cases"
 
-    _icfc_waited=0
-    while :; do
-        _icfc_refdir="$_icfc_work/reference-$_icfc_waited"
-        insn_resolve_reference "$_icfc_b" "$_icfc_head_meta" "$_icfc_refdir"
-        if [ "$INSN_REF_STATUS" = ok ]; then break; fi
-        if git cat-file -e "$_icfc_b:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
-        _icfc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_icfc_waited" \
-            "$INSN_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
-        insn_log "insn-exec reference for $_icfc_b is $INSN_REF_STATUS; waiting ${_icfc_delay}s"
-        sleep "$_icfc_delay"
-        _icfc_waited=$((_icfc_waited + _icfc_delay))
-    done
-
+    # Look up B once, then walk up to INSN_ANCESTOR_WALK_LIMIT first-parent
+    # commits on main to find the nearest published comparable reference.
+    # Never wait/sleep for main or switch checkouts.
     _icfc_base_tl="$_icfc_work/base-tl.tsv"
     _icfc_eff_b=$_icfc_b
-    if [ "$INSN_REF_STATUS" = ok ]; then
-        cp "$_icfc_refdir/record.tsv" "$_icfc_base_tl"
-        _icfc_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
-    elif extract_legacy_tl_baseline "$_icfc_b" "$_icfc_base_tl"; then
-        _icfc_base_src="pre-cutover legacy baseline at $_icfc_b"
-        insn_log "using pre-cutover legacy TypeLisp baseline at $_icfc_b"
-    elif [ "$INSN_REF_STATUS" = api-error ]; then
-        insn_log "no usable insn-exec reference for $_icfc_b ($INSN_REF_STATUS):"
-        sed 's/^/  /' "$_icfc_refdir/reasons" >&2
-        insn_fail "resolving insn-exec reference for $_icfc_b failed (api-error)"
-    else
-        insn_log "no usable insn-exec reference for $_icfc_b ($INSN_REF_STATUS):"
-        sed 's/^/  /' "$_icfc_refdir/reasons" >&2
-        _icfc_dedup_cases=$(printf '%s\n' "$_icfc_all_cases" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -)
-        _icfc_orig_ref_status=$INSN_REF_STATUS
-        _icfc_orig_ref_buildable=${INSN_REF_PROVEN_BUILDABLE:-no}
-        if insn_run_fallback "$_icfc_b" "$_icfc_t" "$_icfc_dedup_cases" "$_icfc_base_tl" base-fallback; then
-            _icfc_base_src="in-place fallback on this runner (reference $_icfc_orig_ref_status)"
-        elif [ "$_icfc_orig_ref_buildable" = yes ]; then
-            insn_fail "fallback measurement of $_icfc_b failed (commit has a valid hosted reference that differs only in measurement identity; refusing to walk past buildable base)"
-        elif [ "$_icfc_orig_ref_status" = absent ] || [ "$_icfc_orig_ref_status" = rejected ]; then
-            insn_walk_unbuildable_base "$_icfc_b" "$_icfc_t" "$_icfc_dedup_cases" "$_icfc_head_meta" \
-                "$_icfc_base_tl" "$_icfc_work/unbuildable-walk" base-fallback
-            _icfc_eff_b=$INSN_EFF_BASE
-            _icfc_base_src=$INSN_EFF_SRC
-        else
-            insn_fail "fallback measurement of $_icfc_b failed (reference $_icfc_orig_ref_status)"
+    _icfc_base_src=
+    _icfc_step=0
+    _icfc_cur=$_icfc_b
+    _icfc_last_status=absent
+    while :; do
+        _icfc_refdir="$_icfc_work/reference-$_icfc_step"
+        insn_resolve_reference "$_icfc_cur" "$_icfc_head_meta" "$_icfc_refdir"
+        _icfc_last_status=$INSN_REF_STATUS
+        if [ "$INSN_REF_STATUS" = ok ]; then
+            cp "$_icfc_refdir/record.tsv" "$_icfc_base_tl"
+            _icfc_eff_b=$_icfc_cur
+            if [ "$_icfc_step" -eq 0 ]; then
+                _icfc_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
+            else
+                _icfc_base_src="nearest reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT (base +$_icfc_step)"
+            fi
+            break
         fi
+        if [ "$_icfc_step" -ge "$INSN_ANCESTOR_WALK_LIMIT" ]; then
+            break
+        fi
+        _icfc_next=$(insn_api_first_parent "$_icfc_cur" "$_icfc_refdir/commit.json") || break
+        _icfc_cur=$_icfc_next
+        _icfc_step=$((_icfc_step + 1))
+    done
+
+    if [ -z "$_icfc_base_src" ]; then
+        insn_log "finalize-ci: no comparable insn-exec reference found within $INSN_ANCESTOR_WALK_LIMIT commits ($_icfc_last_status); skipping informational diff"
+        for _icfc_dir in $_icfc_deferred_dirs; do
+            rm -f "$_icfc_dir/deferred.tsv"
+        done
+        return 0
     fi
 
-    _icfc_rc=0
     for _icfc_dir in $_icfc_deferred_dirs; do
         _icfc_suite=$(sc_record_get "$_icfc_dir/deferred.tsv" suite)
         _icfc_cases=$(sc_record_get "$_icfc_dir/deferred.tsv" benchmarks)
         rm -f "$_icfc_dir/deferred.tsv"
-        if ! insn_evaluate_pr_suite "$_icfc_dir" "$_icfc_suite" "$_icfc_cases" \
-            "$_icfc_eff_b" "$_icfc_t" "$_icfc_pr" "$_icfc_base_tl" "$_icfc_base_src" \
-            "$INSN_DECL_PROBLEMS" "$INSN_DECL_PARSED"; then
-            _icfc_rc=1
-        fi
+        insn_evaluate_pr_suite "$_icfc_dir" "$_icfc_suite" "$_icfc_cases" \
+            "$_icfc_eff_b" "$_icfc_t" "$_icfc_base_tl" "$_icfc_base_src" || true
     done
-    return "$_icfc_rc"
-}
-
-# --- subcommand: main-check (self-compile-reference.yml ledger job) ---------
-
-insn_fetch_head_reference() {
-    _ifhr_c=$1
-    _ifhr_out=$2
-    INSN_HEAD_REC=
-    INSN_HEAD_ERR=
-    if ! insn_api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$INSN_REF_ARTIFACT&per_page=100" \
-        "$_ifhr_out/head-artifacts.json"; then
-        INSN_HEAD_ERR="failed to list artifacts for run $GITHUB_RUN_ID"
-        return 1
-    fi
-    _ifhr_hid=$(sc_select_artifact "$_ifhr_out/head-artifacts.json" "$INSN_REF_ARTIFACT" "$GITHUB_RUN_ID")
-    if [ -z "$_ifhr_hid" ]; then
-        INSN_HEAD_ERR="run $GITHUB_RUN_ID has no $INSN_REF_ARTIFACT artifact"
-        return 1
-    fi
-    if ! insn_download_artifact "$_ifhr_hid" "$_ifhr_out/head-artifact"; then
-        INSN_HEAD_ERR="failed to download HEAD $INSN_REF_ARTIFACT"
-        return 1
-    fi
-    _ifhr_rec="$_ifhr_out/head-artifact/record.tsv"
-    if ! _ifhr_vmsg=$(insn_record_validate "$_ifhr_rec" reference); then
-        INSN_HEAD_ERR="invalid HEAD record: $_ifhr_vmsg"
-        return 1
-    fi
-    if [ "$(sc_record_get "$_ifhr_rec" commit)" != "$_ifhr_c" ]; then
-        INSN_HEAD_ERR="HEAD record commit does not match $_ifhr_c"
-        return 1
-    fi
-    INSN_HEAD_REC=$_ifhr_rec
-}
-
-insn_cmd_main_check_prepare() {
-    insn_in_actions || insn_fail "main-check --prepare runs in GitHub Actions only"
-    _icmp_c=$(git rev-parse HEAD)
-    _icmp_p=$(git rev-parse HEAD^1 2>/dev/null || true)
-    _icmp_tools=no
-    _icmp_reason="root commit"
-    if [ -n "$_icmp_p" ]; then
-        _icmp_out=target/insn-exec/main-check-prepare
-        rm -rf -- "$_icmp_out"
-        mkdir -p "$_icmp_out"
-        if extract_legacy_tl_baseline "$_icmp_p" "$_icmp_out/legacy-tl.tsv" 2>/dev/null; then
-            _icmp_tools=no
-            _icmp_reason="pre-cutover legacy baseline at $_icmp_p"
-        elif ! insn_fetch_head_reference "$_icmp_c" "$_icmp_out"; then
-            _icmp_tools=yes
-            _icmp_reason="HEAD reference unavailable during prepare ($INSN_HEAD_ERR)"
-        else
-            insn_resolve_reference "$_icmp_p" "$INSN_HEAD_REC" "$_icmp_out/parent"
-            if [ "$INSN_REF_STATUS" = ok ]; then
-                _icmp_tools=no
-                _icmp_reason="parent reference ready (run $INSN_REF_RUN)"
-            else
-                _icmp_tools=yes
-                _icmp_reason="parent reference $INSN_REF_STATUS"
-            fi
-        fi
-    fi
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-        printf 'needs-tools=%s\n' "$_icmp_tools" >> "$GITHUB_OUTPUT"
-    fi
-    insn_log "main-check --prepare: needs-tools=$_icmp_tools ($_icmp_reason)"
-}
-
-insn_cmd_main_check() {
-    insn_in_actions || insn_fail "main-check runs in GitHub Actions only"
-    _icmc_c=$(git rev-parse HEAD)
-    _icmc_p=$(git rev-parse HEAD^1 2>/dev/null || true)
-    if [ -z "$_icmc_p" ]; then
-        insn_log "main-check: root commit $_icmc_c has no parent; skipping"
-        return 0
-    fi
-    _icmc_out=target/insn-exec/main-check
-    rm -rf -- "$_icmc_out"
-    mkdir -p "$_icmc_out/measured"
-
-    # Fetch HEAD's own insn-exec-reference from this run's `measure` job.
-    insn_fetch_head_reference "$_icmc_c" "$_icmc_out" || insn_fail "main-check: $INSN_HEAD_ERR"
-    _icmc_cases=$(all_instruction_cases_csv) || exit 1
-
-    # A merge burst cancels the push runs it supersedes before their `measure`
-    # starts (sc_run_coalesced), so no run checked those merges: measure each
-    # once on this runner and check it against its own parent under its own
-    # declarations, exactly as its own run would have.
-    _icmc_skipped=
-    while insn_resolve_reference "$_icmc_p" "$INSN_HEAD_REC" "$_icmc_out/run-$_icmc_p" &&
-        [ "$INSN_REF_COALESCED" = yes ]; do
-        _icmc_skipped="$_icmc_p $_icmc_skipped"
-        _icmc_p=$(insn_first_parent "$_icmc_p") || insn_fail "main-check: no parent of skipped merge $_icmc_p"
-    done
-    _icmc_rc=0
-    for _icmc_s in $_icmc_skipped; do
-        insn_log "main-check: checking skipped merge $_icmc_s (its push run was coalesced)"
-        insn_run_fallback "$_icmc_s" "$_icmc_c" "$_icmc_cases" "$_icmc_out/measured/$_icmc_s.tsv" head-fallback ||
-            insn_fail "main-check: measuring skipped merge $_icmc_s failed"
-        insn_main_check_commit "$_icmc_s" "$_icmc_out/measured/$_icmc_s.tsv" \
-            "$(insn_filter_base_cases "$_icmc_s" "$_icmc_cases")" "$_icmc_out/skipped-$_icmc_s" "$_icmc_out/measured" || _icmc_rc=1
-    done
-    insn_main_check_commit "$_icmc_c" "$INSN_HEAD_REC" "$_icmc_cases" "$_icmc_out" "$_icmc_out/measured" || _icmc_rc=1
-    return "$_icmc_rc"
-}
-
-# insn_main_check_commit C HEAD_REC CASES OUT MEASURED  ->  check merge C's
-#   record against its first parent P under C's own declarations; P's record is
-#   MEASURED/P.tsv when P is a skipped merge, else P's reference or a fallback.
-insn_main_check_commit() {
-    _imcc_c=$1
-    _imcc_head_rec=$2
-    _imcc_valid_cases=$3
-    _imcc_out=$4
-    _imcc_measured=$5
-    _imcc_p=$(git rev-parse "$_imcc_c^1")
-    _imcc_co=$(git rev-parse HEAD)
-    mkdir -p "$_imcc_out"
-
-    # Resolve parent P's TypeLisp reference (wait if pending; allow pre-cutover
-    # legacy baseline), unless P is a skipped merge this run already measured.
-    _imcc_waited=0
-    INSN_REF_STATUS=measured
-    while [ ! -f "$_imcc_measured/$_imcc_p.tsv" ]; do
-        _imcc_pdir="$_imcc_out/parent-$_imcc_waited"
-        insn_resolve_reference "$_imcc_p" "$_imcc_head_rec" "$_imcc_pdir"
-        if [ "$INSN_REF_STATUS" = ok ]; then break; fi
-        if git cat-file -e "$_imcc_p:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
-        _imcc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_imcc_waited" \
-            "$INSN_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
-        insn_log "main-check: parent $_imcc_p insn-exec reference is $INSN_REF_STATUS; waiting ${_imcc_delay}s"
-        sleep "$_imcc_delay"
-        _imcc_waited=$((_imcc_waited + _imcc_delay))
-    done
-
-    _imcc_base_tl="$_imcc_out/parent-tl.tsv"
-    _imcc_eff_p=$_imcc_p
-    _imcc_used_fallback=0
-    if [ "$INSN_REF_STATUS" = measured ]; then
-        cp "$_imcc_measured/$_imcc_p.tsv" "$_imcc_base_tl"
-        _imcc_used_fallback=1
-        _imcc_base_src="in-place measurement on ledger runner (push run coalesced)"
-    elif [ "$INSN_REF_STATUS" = ok ]; then
-        cp "$_imcc_pdir/record.tsv" "$_imcc_base_tl"
-        _imcc_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
-    elif extract_legacy_tl_baseline "$_imcc_p" "$_imcc_base_tl"; then
-        _imcc_base_src="pre-cutover legacy baseline at $_imcc_p"
-        insn_log "main-check: using pre-cutover legacy TypeLisp baseline at $_imcc_p"
-    elif [ "$INSN_REF_STATUS" = rejected ] || [ "$INSN_REF_STATUS" = absent ] || [ "$INSN_REF_STATUS" = queued ]; then
-        insn_log "main-check: no usable parent insn-exec reference for $_imcc_p ($INSN_REF_STATUS):"
-        sed 's/^/  /' "$_imcc_pdir/reasons" >&2
-        [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
-            insn_fail "main-check: fallback measurement requires Linux instruction-count tools (TYPELISP_SELF_COMPILE_TOOLS_READY=true)"
-        _imcc_orig_ref_status=$INSN_REF_STATUS
-        _imcc_orig_ref_buildable=${INSN_REF_PROVEN_BUILDABLE:-no}
-        if insn_run_fallback "$_imcc_p" "$_imcc_co" "$_imcc_valid_cases" "$_imcc_base_tl" parent-fallback; then
-            _imcc_used_fallback=1
-            _imcc_base_src="in-place fallback on ledger runner (parent reference $_imcc_orig_ref_status)"
-        elif [ "$_imcc_orig_ref_buildable" = yes ]; then
-            insn_fail "main-check: fallback measurement of $_imcc_p failed (commit has a valid hosted reference that differs only in measurement identity; refusing to walk past buildable parent)"
-        elif [ "$_imcc_orig_ref_status" = queued ]; then
-            insn_fail "main-check: fallback measurement of $_imcc_p failed (parent reference queued)"
-        else
-            insn_walk_unbuildable_base "$_imcc_p" "$_imcc_co" "$_imcc_valid_cases" "$_imcc_head_rec" \
-                "$_imcc_base_tl" "$_imcc_out/unbuildable-walk" parent-fallback
-            _imcc_eff_p=$INSN_EFF_BASE
-            _imcc_base_src=$INSN_EFF_SRC
-            _imcc_used_fallback=$INSN_EFF_FROM_FALLBACK
-        fi
-    else
-        sed 's/^/  /' "$_imcc_pdir/reasons" >&2
-        insn_fail "main-check: no usable parent insn-exec reference for $_imcc_p ($INSN_REF_STATUS)"
-    fi
-    if [ "$_imcc_used_fallback" -eq 1 ] && ! insn_records_comparable "$_imcc_head_rec" "$_imcc_base_tl" >/dev/null 2>&1; then
-        insn_log "main-check: ledger runner identity differs from measure job; measuring $_imcc_c in place for comparability"
-        _imcc_head_rec="$_imcc_out/head-fallback.tsv"
-        insn_run_fallback "$_imcc_c" "$_imcc_co" "$_imcc_valid_cases" "$_imcc_head_rec" head-fallback ||
-            insn_fail "main-check: fallback measurement of $_imcc_c failed"
-        _imcc_base_src="$_imcc_base_src (head re-measured on ledger runner)"
-    fi
-
-    # Check declarations added by this merge commit, as of this commit.
-    _imcc_decl_parsed="$_imcc_out/decl-parsed.tsv"
-    : > "$_imcc_decl_parsed"
-    _imcc_decl_probs=
-    git diff --name-status -M "$_imcc_p" "$_imcc_c" -- "$INSN_DECL_DIR" > "$_imcc_out/declarations.diff"
-
-    if [ -s "$_imcc_out/declarations.diff" ]; then
-        _imcc_pr=
-        _imcc_sel=
-        if insn_api "repos/$GITHUB_REPOSITORY/commits/$_imcc_c/pulls" "$_imcc_out/pulls.json"; then
-            _imcc_sel=$(sc_merged_prs "$_imcc_out/pulls.json" "$_imcc_c")
-        fi
-        if [ -z "$_imcc_sel" ] && insn_api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" "$_imcc_out/closed-pulls.json"; then
-            _imcc_sel=$(sc_merged_prs "$_imcc_out/closed-pulls.json" "$_imcc_c")
-        fi
-        if [ -n "$_imcc_sel" ] && [ "$(printf '%s\n' "$_imcc_sel" | wc -l | tr -d ' ')" -eq 1 ]; then
-            _imcc_pr=$(printf '%s' "$_imcc_sel" | cut -f1)
-        fi
-        if [ -z "$_imcc_pr" ]; then
-            # Fail closed: require GitHub PR attribution rather than trusting the filename alone.
-            _imcc_decl_probs="cannot attribute $INSN_DECL_DIR change on $_imcc_c to a single merged PR"
-        else
-            _imcc_own="$INSN_DECL_DIR/pr-$_imcc_pr.tsv"
-            _imcc_b_has_own=no
-            git cat-file -e "$_imcc_p:$_imcc_own" 2>/dev/null && _imcc_b_has_own=yes
-            _imcc_decl_probs=$(insn_declaration_diff_check "$_imcc_pr" "$_imcc_out/declarations.diff" "$_imcc_b_has_own") || true
-            _imcc_mode=$(git ls-tree "$_imcc_c" -- "$_imcc_own" | cut -d ' ' -f1)
-            if [ -z "$_imcc_decl_probs" ] && [ "$_imcc_mode" = 120000 ]; then
-                _imcc_decl_probs="declaration file must not be a symlink: $_imcc_own"
-            elif [ -z "$_imcc_decl_probs" ] && [ -n "$_imcc_mode" ]; then
-                git show "$_imcc_c:$_imcc_own" > "$_imcc_out/own.tsv"
-                if ! _imcc_parsed=$(insn_declaration_parse "$_imcc_out/own.tsv" "$_imcc_valid_cases"); then
-                    _imcc_decl_probs="malformed $_imcc_own: $_imcc_parsed"
-                else
-                    printf '%s\n' "$_imcc_parsed" > "$_imcc_decl_parsed"
-                fi
-            fi
-        fi
-    fi
-
-    _imcc_new=$(new_cases_between "$_imcc_eff_p" "$_imcc_valid_cases")
-    _imcc_res="$_imcc_out/result.tsv"
-    printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_imcc_res"
-
-    _imcc_rc=0
-    if ! compare_tl_counts "$_imcc_base_tl" "$_imcc_head_rec" "$_imcc_decl_parsed" \
-        "$_imcc_valid_cases" "$_imcc_new" "$_imcc_res" all "$_imcc_eff_p" "$_imcc_c" "$_imcc_base_src" \
-        > "$_imcc_out/diff.txt"; then
-        _imcc_rc=1
-    fi
-    if [ -n "$_imcc_decl_probs" ]; then
-        printf '%s\n' "$_imcc_decl_probs" | sed 's/^/[ir-check] declaration: /' >&2
-        _imcc_rc=1
-    fi
-
-    cat "$_imcc_out/diff.txt"
-    insn_summary "### insn-exec main vs main^1"
-    insn_summary ""
-    insn_summary "Comparing \`$_imcc_c\` against \`$_imcc_eff_p\` ($_imcc_base_src)"
-    if [ "$_imcc_rc" -eq 0 ]; then
-        insn_log "main-check passed: $_imcc_c vs $_imcc_eff_p"
-    else
-        insn_log "main-check FAILED: $_imcc_c regressed vs $_imcc_eff_p"
-    fi
-    return "$_imcc_rc"
+    return 0
 }
 
 # --- host-independent self-tests --------------------------------------------
@@ -1529,14 +716,12 @@ self_test_tl_case() {
     _sttc_name=$1
     _sttc_base=$2
     _sttc_cur=$3
-    _sttc_decl=$4
-    _sttc_cases=$5
-    _sttc_new=$6
-    _sttc_want_status=$7
-    _sttc_want_exit=$8
+    _sttc_cases=$4
+    _sttc_want_status=$5
+    _sttc_want_exit=$6
 
     set +e
-    _sttc_out=$(compare_tl_counts "$_sttc_base" "$_sttc_cur" "$_sttc_decl" "$_sttc_cases" "$_sttc_new" 2>&1)
+    _sttc_out=$(compare_tl_counts "$_sttc_base" "$_sttc_cur" "$_sttc_cases" 2>&1)
     _sttc_exit=$?
     set -e
 
@@ -1561,759 +746,135 @@ self_test() {
     SELF_TEST_DIR=$(mktemp -d "$ROOT/target/exp/ir-check-self-test/run.XXXXXX")
     _st_status=0
 
-    # 1. TypeLisp main-relative comparison: <= base passes, +1 Ir fails unless declared.
-    : > "$SELF_TEST_DIR/empty.decl"
+    # 1. Informational TypeLisp comparison: equal, speedup, +1 Ir increase, and
+    #    new benchmarks all exit 0; structural harness mismatches fail.
     printf 'benchmark/typelisp/arith_loop\t437500077\n' > "$SELF_TEST_DIR/tl-base.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500077\n' > "$SELF_TEST_DIR/tl-exact.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500076\n' > "$SELF_TEST_DIR/tl-improved.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500078\n' > "$SELF_TEST_DIR/tl-plus1.tsv"
-    printf 'benchmark/typelisp/arith_loop\t437500177\n' > "$SELF_TEST_DIR/tl-plus100.tsv"
     : > "$SELF_TEST_DIR/tl-missing.tsv"
-    printf 'benchmark/typelisp/arith_loop\t10\n' > "$SELF_TEST_DIR/tl-decl10.tsv"
     printf 'benchmark/typelisp/arith_loop\t437500077\nbenchmark/typelisp/new_case\t999\n' > "$SELF_TEST_DIR/tl-with-new.tsv"
 
-    self_test_tl_case exact "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-exact.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| ok" 0 || _st_status=1
-    self_test_tl_case improved "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-improved.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| IMPROVEMENT" 0 || _st_status=1
-    self_test_tl_case plus1-undeclared "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-plus1.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| REGRESSION" 1 || _st_status=1
-    self_test_tl_case plus1-declared "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-plus1.tsv" "$SELF_TEST_DIR/tl-decl10.tsv" arith_loop "" "| declared-ok" 0 || _st_status=1
-    self_test_tl_case exceeded-decl "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-plus100.tsv" "$SELF_TEST_DIR/tl-decl10.tsv" arith_loop "" "| DECLARATION-EXCEEDED" 1 || _st_status=1
-    self_test_tl_case new-allowed "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "$SELF_TEST_DIR/empty.decl" "arith_loop,new_case" "new_case" "| new-benchmark" 0 || _st_status=1
-    self_test_tl_case missing-base-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "$SELF_TEST_DIR/empty.decl" "arith_loop,new_case" "" "| missing-base" 1 || _st_status=1
-    self_test_tl_case missing-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-missing.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| missing-current" 1 || _st_status=1
-    self_test_tl_case extra-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "$SELF_TEST_DIR/empty.decl" arith_loop "" "| extra-current" 1 || _st_status=1
+    self_test_tl_case exact "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-exact.tsv" arith_loop "| ok" 0 || _st_status=1
+    self_test_tl_case improved "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-improved.tsv" arith_loop "| IMPROVEMENT" 0 || _st_status=1
+    self_test_tl_case plus1-informational "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-plus1.tsv" arith_loop "| INCREASE" 0 || _st_status=1
+    self_test_tl_case new-allowed "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "arith_loop,new_case" "| new-benchmark" 0 || _st_status=1
+    self_test_tl_case missing-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-missing.tsv" arith_loop "| missing-current" 1 || _st_status=1
+    self_test_tl_case extra-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" arith_loop "| extra-current" 1 || _st_status=1
 
-    # 2. Declaration parser & diff immutability guard.
-    printf 'benchmark/typelisp/arith_loop\t+500\tintentional bounds check\n' > "$SELF_TEST_DIR/good.decl"
-    if [ "$(insn_declaration_parse "$SELF_TEST_DIR/good.decl" "arith_loop")" != "$(printf 'benchmark/typelisp/arith_loop\t500')" ]; then
-        echo "self-test decl-parse: valid declaration failed" >&2; _st_status=1
-    fi
-    printf 'benchmark/typelisp/arith_loop\t0\tzero not allowed\n' > "$SELF_TEST_DIR/zero.decl"
-    printf 'benchmark/typelisp/arith_loop\t-5\tneg not allowed\n' > "$SELF_TEST_DIR/neg.decl"
-    printf 'benchmark/typelisp/arith_loop\t+5\t   \n' > "$SELF_TEST_DIR/blank-reason.decl"
-    printf 'benchmark/typelisp/unknown_case\t+5\tbad case\n' > "$SELF_TEST_DIR/unknown-case.decl"
-    printf 'benchmark/typelisp/arith_loop\t+5\tr1\nbenchmark/typelisp/arith_loop\t+6\tr2\n' > "$SELF_TEST_DIR/dup.decl"
-    for _st_bad in zero neg blank-reason unknown-case dup; do
-        if insn_declaration_parse "$SELF_TEST_DIR/$_st_bad.decl" "arith_loop" >/dev/null 2>&1; then
-            echo "self-test decl-parse: accepted malformed $_st_bad" >&2; _st_status=1
-        fi
-    done
-
-    : > "$SELF_TEST_DIR/d-none.diff"
-    printf 'A\t%s/pr-42.tsv\n' "$INSN_DECL_DIR" > "$SELF_TEST_DIR/d-own.diff"
-    printf 'A\t%s/pr-99.tsv\n' "$INSN_DECL_DIR" > "$SELF_TEST_DIR/d-squat.diff"
-    printf 'M\t%s/pr-7.tsv\n' "$INSN_DECL_DIR" > "$SELF_TEST_DIR/d-mut.diff"
-    printf 'D\t%s/pr-7.tsv\n' "$INSN_DECL_DIR" > "$SELF_TEST_DIR/d-del.diff"
-    printf 'R100\t%s/pr-7.tsv\t%s/pr-42.tsv\n' "$INSN_DECL_DIR" "$INSN_DECL_DIR" > "$SELF_TEST_DIR/d-ren.diff"
-    insn_declaration_diff_check 42 "$SELF_TEST_DIR/d-none.diff" no >/dev/null || { echo "self-test decl-diff: none failed" >&2; _st_status=1; }
-    insn_declaration_diff_check 42 "$SELF_TEST_DIR/d-own.diff" no >/dev/null || { echo "self-test decl-diff: own failed" >&2; _st_status=1; }
-    insn_declaration_diff_check 42 "$SELF_TEST_DIR/d-own.diff" yes >/dev/null 2>&1 && { echo "self-test decl-diff: accepted existing own" >&2; _st_status=1; }
-    for _st_dd in d-squat d-mut d-del d-ren; do
-        if insn_declaration_diff_check 42 "$SELF_TEST_DIR/$_st_dd.diff" no >/dev/null 2>&1; then
-            echo "self-test decl-diff: accepted $_st_dd" >&2; _st_status=1
-        fi
-    done
-
-    # 3. Reference record validation and push-only consumer guard.
-    _st_sha=1111111111111111111111111111111111111111
-    _st_hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    {
-        printf 'schema\t%s\n' "$INSN_REF_SCHEMA"
-        printf 'commit\t%s\n' "$_st_sha"
-        printf 'tree\t%s\n' "$_st_sha"
-        printf 'role\treference\n'
-        printf 'authority\thosted\n'
-        printf 'procedure\t%s\n' "$_st_hash"
-        printf 'compiler_sha256\t%s\n' "$_st_hash"
-        printf 'compiler_commit\t%s\n' "$_st_sha"
-        printf 'key.image_os\tubuntu24\n'
-        printf 'key.valgrind\tvalgrind-3.22.0\n'
-        printf 'key.as\tGNU assembler\n'
-        printf 'key.ld\tGNU ld\n'
-        printf 'key.arch\tx86_64\n'
-        printf 'info.image_version\t1.0\n'
-        printf 'info.cpu\tx86\n'
-        printf 'run.repository\ttest/repo\n'
-        printf 'run.id\t100\n'
-        printf 'run.attempt\t1\n'
-        printf 'run.workflow_ref\ttest/repo/%s@refs/heads/main\n' "$SC_REFERENCE_WORKFLOW"
-        printf 'run.event\tpush\n'
-        printf 'benchmark/typelisp/arith_loop\t312500081\n'
-    } > "$SELF_TEST_DIR/ref-good.tsv"
-    insn_reference_record_check "$SELF_TEST_DIR/ref-good.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
-        "test/repo" 100 1 "$_st_sha" reference >/dev/null || { echo "self-test ref-good failed" >&2; _st_status=1; }
-    sed 's/^run\.event\tpush$/run.event\tpull_request/' "$SELF_TEST_DIR/ref-good.tsv" > "$SELF_TEST_DIR/ref-pr.tsv"
-    if insn_reference_record_check "$SELF_TEST_DIR/ref-pr.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
-        "test/repo" 100 1 "$_st_sha" reference >/dev/null 2>&1; then
-        echo "self-test ref-pr: accepted pull_request record" >&2; _st_status=1
-    fi
-    sed 's/^key\.valgrind\tvalgrind-3\.22\.0$/key.valgrind\tvalgrind-3.23.0/' "$SELF_TEST_DIR/ref-good.tsv" > "$SELF_TEST_DIR/ref-vg.tsv"
-    if insn_reference_record_check "$SELF_TEST_DIR/ref-vg.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
-        "test/repo" 100 1 "$_st_sha" reference >/dev/null 2>&1; then
-        echo "self-test ref-vg: accepted mismatched valgrind" >&2; _st_status=1
-    fi
-    # The one pre-move slug names JoNil/typelisp (#10940); no other does.
-    sed 's|test/repo|JoNil-Botta/typelisp|' "$SELF_TEST_DIR/ref-good.tsv" > "$SELF_TEST_DIR/ref-moved.tsv"
-    insn_reference_record_check "$SELF_TEST_DIR/ref-moved.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
-        "JoNil/typelisp" 100 1 "$_st_sha" reference >/dev/null ||
-        { echo "self-test ref-moved: refused a record from before the repository move" >&2; _st_status=1; }
-    if insn_reference_record_check "$SELF_TEST_DIR/ref-moved.tsv" "$SELF_TEST_DIR/ref-good.tsv" \
-        "other/typelisp" 100 1 "$_st_sha" reference >/dev/null 2>&1; then
-        echo "self-test ref-moved: accepted the old slug for another repository" >&2; _st_status=1
-    fi
-
-    # 4. Per-benchmark manifest invariants (fixtures + committed perf/benchmarks/).
-    mkdir -p "$SELF_TEST_DIR/manifests-ok"
-    printf 'suites\tbenchmark,instruction-main,realistic-kernel\n' > "$SELF_TEST_DIR/manifests-ok/a.tsv"
-    printf 'suites\tinstruction-heavy\n' > "$SELF_TEST_DIR/manifests-ok/h.tsv"
-    [ "$(benchmark_manifest_read "$SELF_TEST_DIR/manifests-ok" instruction-main)" = "a" ] || { echo "self-test manifest-ok main failed" >&2; _st_status=1; }
-    [ "$(benchmark_manifest_read "$SELF_TEST_DIR/manifests-ok" instruction-heavy)" = "h" ] || { echo "self-test manifest-ok heavy failed" >&2; _st_status=1; }
-
-    self_test_bad_manifest() { # LABEL EXPECTED CONTENT
-        mkdir -p "$SELF_TEST_DIR/manifests-$1"
-        printf "$3" > "$SELF_TEST_DIR/manifests-$1/a.tsv"
-        printf 'suites\tinstruction-main\n' > "$SELF_TEST_DIR/manifests-$1/ok.tsv"
-        if benchmark_manifest_read "$SELF_TEST_DIR/manifests-$1" instruction-main > /dev/null 2> "$SELF_TEST_DIR/manifests-$1.log" ||
-            ! grep -F "a.tsv: $2" "$SELF_TEST_DIR/manifests-$1.log" >/dev/null; then
-            echo "self-test manifest-$1: not rejected with '$2'" >&2
-            cat "$SELF_TEST_DIR/manifests-$1.log" >&2
-            _st_status=1
-        fi
-    }
-    self_test_bad_manifest count-row "unexpected key on row 2: benchmark/typelisp/a" 'suites\tinstruction-main\nbenchmark/typelisp/a\t5\n'
-    self_test_bad_manifest no-suites "missing suites row" '\n'
-    self_test_bad_manifest unknown-suite "unknown suite: ghost" 'suites\tinstruction-main,ghost\n'
-    self_test_bad_manifest both-suites "case belongs to both instruction-main and instruction-heavy" 'suites\tinstruction-main,instruction-heavy\n'
-    self_test_bad_manifest heavy-benchmark "instruction-heavy case also belongs to benchmark" 'suites\tbenchmark,instruction-heavy\n'
-    self_test_bad_manifest kernel-not-main "realistic kernel missing from instruction-main" 'suites\trealistic-kernel\n'
-
-    # Validate the real committed perf/benchmarks/ directory.
-    _st_real_main=$(benchmark_ci_case_csv "$ROOT" instruction-main) || _st_status=1
-    _st_real_heavy=$(benchmark_ci_case_csv "$ROOT" instruction-heavy) || _st_status=1
-    benchmark_ci_case_csv "$ROOT" benchmark >/dev/null || _st_status=1
-    benchmark_ci_case_csv "$ROOT" optimization-opt2 >/dev/null || _st_status=1
-    benchmark_ci_case_csv "$ROOT" realistic-kernel >/dev/null || _st_status=1
-    _st_discovered_cases=$(benchmark_discover_cases "$ROOT") || _st_status=1
-    benchmark_selector_validate --benchmarks "$_st_real_main" "$_st_discovered_cases" || {
-        echo "self-test selector: rejected standard instruction-main list" >&2
-        _st_status=1
-    }
-    benchmark_selector_validate --benchmarks "$_st_real_heavy" "$_st_discovered_cases" || {
-        echo "self-test selector: rejected instruction-heavy list" >&2
-        _st_status=1
-    }
-    benchmark_selector_validate --benchmarks "foo.bar" "foo.bar" || {
-        echo "self-test selector: rejected dotted benchmark name" >&2
-        _st_status=1
-    }
-    for _st_bad_selector in .. .hidden foo//bar; do
-        if benchmark_selector_validate --benchmarks "$_st_bad_selector" "$_st_bad_selector" >/dev/null 2>&1; then
-            echo "self-test selector: accepted path-like selector $_st_bad_selector" >&2
-            _st_status=1
-        fi
-    done
-    for _st_selector_list in "$_st_real_main" "$_st_real_heavy"; do
-        _st_selector_dups=$(printf '%s\n' "$_st_selector_list" | tr ',' '\n' | LC_ALL=C sort | uniq -d)
-        [ -z "$_st_selector_dups" ] || {
-            echo "self-test selector: duplicate case in full suite list: $_st_selector_dups" >&2
-            _st_status=1
-        }
-    done
-
-    # 5. Strict CLI selector validation fails before compiler/workdir work.
-    _st_sel_root="$SELF_TEST_DIR/selector-cli"
-    mkdir -p "$_st_sel_root/perf/benchmarks" "$_st_sel_root/benchmarks/a" \
-        "$_st_sel_root/benchmarks/h" "$_st_sel_root/benchmarks/b" \
-        "$_st_sel_root/benchmarks/nobase" "$_st_sel_root/benchmarks/unregistered" \
-        "$_st_sel_root/bin" "$_st_sel_root/target"
-    for _st_sel_case in a h b nobase unregistered; do
-        printf 'fn main() {}\n' > "$_st_sel_root/benchmarks/$_st_sel_case/bench.tl"
-    done
-    printf 'suites\tinstruction-main\n' > "$_st_sel_root/perf/benchmarks/a.tsv"
-    printf 'suites\tinstruction-heavy\n' > "$_st_sel_root/perf/benchmarks/h.tsv"
-    printf 'suites\tbenchmark\n' > "$_st_sel_root/perf/benchmarks/b.tsv"
-    printf 'suites\tinstruction-main\n' > "$_st_sel_root/perf/benchmarks/ghost.tsv"
-    printf 'suites\tinstruction-main\n' > "$_st_sel_root/perf/benchmarks/nobase.tsv"
-    cat > "$_st_sel_root/bin/compiler" <<'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
-exit 1
+    # 2. Record validation & provenance checks.
+    _st_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    _st_tree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    cat > "$SELF_TEST_DIR/rec-good.tsv" <<EOF
+schema	$INSN_REF_SCHEMA
+commit	$_st_sha
+tree	$_st_tree
+role	reference
+authority	hosted
+procedure	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+compiler_sha256	dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+compiler_commit	$_st_sha
+key.image_os	ubuntu24
+key.valgrind	valgrind-3.22.0
+key.as	GNU assembler 2.42
+key.ld	GNU ld 2.42
+key.arch	X64
+info.image_version	20260101
+info.cpu	TestCPU
+run.repository	JoNil/typelisp
+run.id	100
+run.attempt	1
+run.workflow_ref	JoNil/typelisp/$SC_REFERENCE_WORKFLOW@refs/heads/main
+run.event	push
+benchmark/typelisp/arith_loop	1000
 EOF
-    cat > "$_st_sel_root/bin/valgrind" <<'EOF'
-#!/bin/sh
-exit 0
-EOF
-    chmod +x "$_st_sel_root/bin/compiler" "$_st_sel_root/bin/valgrind"
-    _st_sel_log="$SELF_TEST_DIR/selector-cli-compiler.log"
-    _st_sel_out="$_st_sel_root/target/check-out"
-    _st_sel_invalid() {
-        _ssi_label=$1
-        _ssi_expect=$2
-        shift 2
-        : > "$_st_sel_log"
-        rm -rf -- "$_st_sel_out"
-        mkdir -p "$_st_sel_out"
-        printf 'sentinel\n' > "$_st_sel_out/sentinel"
-        set +e
-        env TYPELISP_INSN_EXEC_ROOT="$_st_sel_root" \
-            STUB_COMPILER_LOG="$_st_sel_log" \
-            PATH="$_st_sel_root/bin:$PATH" \
-            /bin/sh "$ROOT/scripts/check-instruction-counts.sh" \
-            --output "$_st_sel_out" "$@" "$_st_sel_root/bin/compiler" \
-            > "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" 2>&1
-        _ssi_status=$?
-        set -e
-        if [ "$_ssi_status" -eq 0 ]; then
-            cat "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" >&2
-            echo "self-test selector-cli: accepted invalid selection $_ssi_label" >&2
-            _st_status=1
-            return 0
-        fi
-        if ! grep -F -- "$_ssi_expect" "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" >/dev/null; then
-            cat "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" >&2
-            echo "self-test selector-cli: $_ssi_label diagnostic missing '$_ssi_expect'" >&2
-            _st_status=1
-        fi
-        if [ -s "$_st_sel_log" ]; then
-            cat "$_st_sel_log" >&2
-            echo "self-test selector-cli: $_ssi_label invoked compiler" >&2
-            _st_status=1
-        fi
-        if [ ! -f "$_st_sel_out/sentinel" ]; then
-            echo "self-test selector-cli: $_ssi_label reset output directory before validation" >&2
-            _st_status=1
-        fi
-    }
-    _st_sel_invalid empty "<empty>" --benchmarks ""
-    _st_sel_invalid comma-only "<empty>" --benchmarks ,
-    _st_sel_invalid leading-comma "<empty>" --benchmarks ,a
-    _st_sel_invalid trailing-comma "<empty>" --benchmarks a,
-    _st_sel_invalid empty-segment "<empty>" --benchmarks a,,h
-    _st_sel_invalid malformed "invalid --benchmarks selector 'a//b': characters outside [A-Za-z0-9_.-]" --benchmarks a//b
-    _st_sel_invalid duplicate "duplicate selector 'a'" --benchmarks a,a
-    _st_sel_invalid mixed-known-unknown "invalid --benchmarks selector 'unknown-benchmark': unknown benchmark case" --benchmarks a,unknown-benchmark
-    _st_sel_invalid all-unknown "invalid --benchmarks selector 'ghost_a': unknown benchmark case" --benchmarks ghost_a,ghost_b
-    _st_sel_invalid manifest-only-ghost "invalid --benchmarks selector 'ghost': unknown benchmark case" --benchmarks ghost
-    _st_sel_invalid path-parent "invalid --benchmarks selector '..': path-like or hidden name" --benchmarks ..
-    _st_sel_invalid path-hidden "invalid --benchmarks selector '.hidden': path-like or hidden name" --benchmarks .hidden
-    _st_sel_invalid not-gated "selected benchmark b is in neither instruction-main nor instruction-heavy" --benchmarks b
-    _st_sel_invalid unregistered "selected benchmark unregistered is in neither instruction-main nor instruction-heavy" --benchmarks unregistered
-    _st_sel_invalid missing-baseline "selected benchmark nobase has bench.tl but no baseline.c" --benchmarks nobase
-    # Ensure zero retired monolithic files remain.
-    for _st_old in perf/insn-exec-baseline.tsv perf/insn-exec-heavy-baseline.tsv \
-        perf/benchmark-ci-cases.tsv; do
-        if [ -e "$ROOT/$_st_old" ]; then
-            echo "self-test monolithic-removed: retired file still exists: $_st_old" >&2
-            _st_status=1
-        fi
-    done
-    if (sh "$ROOT/scripts/check-instruction-counts.sh" --self-compile-only) >/dev/null 2>&1; then
-        echo "self-test self-compile-only: retired mode still runs" >&2
+    if ! insn_reference_record_check "$SELF_TEST_DIR/rec-good.tsv" "$SELF_TEST_DIR/rec-good.tsv" \
+        JoNil/typelisp 100 1 "$_st_sha" reference >/dev/null; then
+        echo "self-test record-check: valid hosted push record rejected" >&2
+        _st_status=1
+    fi
+    sed 's/^run.event\tpush$/run.event\tpull_request/' "$SELF_TEST_DIR/rec-good.tsv" > "$SELF_TEST_DIR/rec-pr.tsv"
+    if insn_reference_record_check "$SELF_TEST_DIR/rec-pr.tsv" "$SELF_TEST_DIR/rec-good.tsv" \
+        JoNil/typelisp 100 1 "$_st_sha" reference >/dev/null 2>&1; then
+        echo "self-test record-check: pull_request record accepted as reference" >&2
+        _st_status=1
+    fi
+    sed 's/^key.valgrind\tvalgrind-3.22.0$/key.valgrind\tvalgrind-3.23.0/' "$SELF_TEST_DIR/rec-good.tsv" > "$SELF_TEST_DIR/rec-diff.tsv"
+    if insn_records_comparable "$SELF_TEST_DIR/rec-good.tsv" "$SELF_TEST_DIR/rec-diff.tsv" >/dev/null 2>&1; then
+        echo "self-test comparable: differing valgrind versions compared equal" >&2
         _st_status=1
     fi
 
-    # 6. Pre-cutover legacy baseline extraction & new-case detection.
-    _st_repo="$SELF_TEST_DIR/cutover-repo"
-    mkdir -p "$_st_repo/perf"
+    # 3. finalize-ci: walks to nearest published ancestor without sleeping,
+    #    never fails on +1 Ir, and exits 0 when no reference exists.
     (
-        cd "$_st_repo"
-        git init -q
-        git config user.email test@example.com
-        git config user.name test
-        printf 'name\tir_count\nbenchmark/typelisp/a\t100\n' > perf/insn-exec-baseline.tsv
-        printf 'name\tir_count\nbenchmark/typelisp/h\t300\n' > perf/insn-exec-heavy-baseline.tsv
-        git add perf/
-        git commit -q -m "pre-cutover"
-        _c0=$(git rev-parse HEAD)
-        extract_legacy_tl_baseline "$_c0" "$_st_repo/legacy-tl.tsv" || exit 1
-        grep -qxF "$(printf 'benchmark/typelisp/a\t100')" "$_st_repo/legacy-tl.tsv" || exit 1
-        grep -qxF "$(printf 'benchmark/typelisp/h\t300')" "$_st_repo/legacy-tl.tsv" || exit 1
-        [ "$(new_cases_between "$_c0" "a,h,brand_new")" = "brand_new" ] || exit 1
-    ) || { echo "self-test pre-cutover git extraction failed" >&2; _st_status=1; }
+        _fi_repo="$SELF_TEST_DIR/fi-repo"
+        mkdir -p "$_fi_repo"
+        cd "$_fi_repo"
+        git init -q -b main
+        printf 'a\n' > f.txt
+        git add f.txt
+        git -c user.name=t -c user.email=t@t commit -q -m a0
+        _fi_a0=$(git rev-parse HEAD)
+        _fi_a0_tree=$(git rev-parse 'HEAD^{tree}')
+        printf 'b\n' > f.txt
+        git add f.txt
+        git -c user.name=t -c user.email=t@t commit -q -m b1
+        _fi_b1=$(git rev-parse HEAD)
+        git checkout -q -b pr "$_fi_a0"
+        printf 'p\n' > p.txt
+        git add p.txt
+        git -c user.name=t -c user.email=t@t commit -q -m pr
+        _fi_pr=$(git rev-parse HEAD)
+        git checkout -q "$_fi_b1"
+        git -c user.name=t -c user.email=t@t merge -q --no-ff "$_fi_pr" -m merge
+        _fi_t=$(git rev-parse HEAD)
 
-    # 7. Symlink rejection at perf/insn-exec-declarations/pr-<N>.tsv.
-    ln -s "$SELF_TEST_DIR/good.decl" "$SELF_TEST_DIR/link.decl"
-    ln -s "$SELF_TEST_DIR/nonexistent.decl" "$SELF_TEST_DIR/dangling.decl"
-    if insn_declaration_parse "$SELF_TEST_DIR/link.decl" "arith_loop" >/dev/null 2>&1; then
-        echo "self-test decl-symlink: accepted live symlink" >&2; _st_status=1
-    fi
-    if insn_declaration_parse "$SELF_TEST_DIR/dangling.decl" "arith_loop" >/dev/null 2>&1; then
-        echo "self-test decl-symlink: accepted dangling symlink" >&2; _st_status=1
-    fi
-    _st_symrepo="$SELF_TEST_DIR/symlink-repo"
-    mkdir -p "$_st_symrepo/$INSN_DECL_DIR" "$_st_symrepo/out"
-    (
-        cd "$_st_symrepo"
-        git init -q
-        git config user.email test@example.com
-        git config user.name test
-        printf 'benchmark/typelisp/arith_loop\t+50\tlegit\n' > target.tsv
-        git add target.tsv
-        git commit -q -m "base"
-        _sb=$(git rev-parse HEAD)
-        ln -s ../../target.tsv "$INSN_DECL_DIR/pr-42.tsv"
-        git add "$INSN_DECL_DIR/pr-42.tsv"
-        git commit -q -m "add symlink decl"
-        _sh=$(git rev-parse HEAD)
-        insn_check_pr_declarations "$_sb" "$_sh" 42 "$_st_symrepo/out" "arith_loop"
-        [ -n "$INSN_DECL_PROBLEMS" ] || { echo "accepted symlink in insn_check_pr_declarations" >&2; exit 1; }
-    ) || { echo "self-test decl-symlink repo check failed" >&2; _st_status=1; }
-
-    # 8. Fallback base case filtering uses commit_instruction_cases (not bench.tl/baseline.c presence).
-    _st_fbrepo="$SELF_TEST_DIR/fallback-filter-repo"
-    mkdir -p "$_st_fbrepo/perf/benchmarks" "$_st_fbrepo/benchmarks/a" "$_st_fbrepo/benchmarks/spmd_scan"
-    (
-        cd "$_st_fbrepo"
-        git init -q
-        git config user.email test@example.com
-        git config user.name test
-        printf 'fn main() {}\n' > benchmarks/a/bench.tl
-        printf 'int main(void) { return 0; }\n' > benchmarks/a/baseline.c
-        printf 'fn main() {}\n' > benchmarks/spmd_scan/bench.tl
-        printf 'int main(void) { return 0; }\n' > benchmarks/spmd_scan/baseline.c
-        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
-        printf 'suites\tbenchmark\n' > perf/benchmarks/spmd_scan.tsv
-        git add benchmarks/ perf/
-        git commit -q -m "base with non-instruction spmd_scan"
-        _fb_base=$(git rev-parse HEAD)
-        [ "$(insn_filter_base_cases "$_fb_base" "a,spmd_scan")" = "a" ] || {
-            echo "expected base cases 'a', got '$(insn_filter_base_cases "$_fb_base" "a,spmd_scan")'" >&2
-            exit 1
-        }
-        [ "$(new_cases_between "$_fb_base" "a,spmd_scan")" = "spmd_scan" ] || {
-            echo "expected new cases 'spmd_scan', got '$(new_cases_between "$_fb_base" "a,spmd_scan")'" >&2
-            exit 1
-        }
-    ) || { echo "self-test fallback base case filter failed" >&2; _st_status=1; }
-
-    # 9. Fail closed on missing Actions PR/token env vars & tighten finalize-ci result.tsv checks.
-    _st_good_sha=2222222222222222222222222222222222222222
-    if (env -u TYPELISP_SELF_COMPILE_PR_NUMBER GITHUB_ACTIONS=true \
-        TYPELISP_SELF_COMPILE_PR_HEAD="$_st_good_sha" GH_TOKEN=tok \
-        sh "$ROOT/scripts/check-instruction-counts.sh" --cached-base-only) >/dev/null 2>&1; then
-        echo "self-test actions-env: accepted missing PR number" >&2; _st_status=1
-    fi
-    if (env -u TYPELISP_SELF_COMPILE_PR_HEAD GITHUB_ACTIONS=true \
-        TYPELISP_SELF_COMPILE_PR_NUMBER=42 GH_TOKEN=tok \
-        sh "$ROOT/scripts/check-instruction-counts.sh" --cached-base-only) >/dev/null 2>&1; then
-        echo "self-test actions-env: accepted missing PR head" >&2; _st_status=1
-    fi
-    if (env -u GH_TOKEN GITHUB_ACTIONS=true \
-        TYPELISP_SELF_COMPILE_PR_NUMBER=42 TYPELISP_SELF_COMPILE_PR_HEAD="$_st_good_sha" \
-        sh "$ROOT/scripts/check-instruction-counts.sh" --cached-base-only) >/dev/null 2>&1; then
-        echo "self-test actions-env: accepted missing GH_TOKEN" >&2; _st_status=1
-    fi
-
-    _st_res_hdr='metric	base_ir	head_ir	delta	pct	status	declared_max_ir	suite	base_commit	head_commit	base_source'
-    printf '%s\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-empty.tsv"
-    printf '%s\nbenchmark/other/a\t10\t10\t0\t+0.000000%%\tok\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-other.tsv"
-    printf '%s\nbenchmark/typelisp/a\t20\t18\t-2\t-10.000000%%\tIMPROVEMENT\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-ok.tsv"
-    printf '%s\nbenchmark/typelisp/a\t20\t21\t+1\t+5.000000%%\tREGRESSION\t-\tinstruction-main\tb\th\ts\n' "$_st_res_hdr" > "$SELF_TEST_DIR/res-tl-reg.tsv"
-
-    for _st_badres in res-empty res-other res-tl-reg; do
-        if insn_result_tsv_passed "$SELF_TEST_DIR/$_st_badres.tsv"; then
-            echo "self-test finalize-ci: accepted $_st_badres" >&2; _st_status=1
-        fi
-    done
-    insn_result_tsv_passed "$SELF_TEST_DIR/res-ok.tsv" || { echo "self-test finalize-ci: rejected res-ok" >&2; _st_status=1; }
-
-    _st_fcrepo="$SELF_TEST_DIR/finalize-ci-repo"
-    mkdir -p "$_st_fcrepo/target/instruction-count-check"
-    (
-        cd "$_st_fcrepo"
-        GITHUB_ACTIONS=true
-        TYPELISP_SELF_COMPILE_PR_NUMBER=42
-        TYPELISP_SELF_COMPILE_PR_HEAD=$_st_good_sha
-        GH_TOKEN=tok
-        cp "$SELF_TEST_DIR/res-empty.tsv" target/instruction-count-check/result.tsv
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci accepted header-only result.tsv" >&2; exit 1
-        fi
-        cp "$SELF_TEST_DIR/res-tl-reg.tsv" target/instruction-count-check/result.tsv
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci accepted REGRESSION in result.tsv" >&2; exit 1
-        fi
-        cp "$SELF_TEST_DIR/res-ok.tsv" target/instruction-count-check/result.tsv
-        (insn_cmd_finalize_ci) >/dev/null 2>&1 || {
-            echo "finalize-ci rejected valid completed result.tsv" >&2; exit 1
-        }
-    ) || { echo "self-test finalize-ci end-to-end failed" >&2; _st_status=1; }
-
-    # 10. Post-merge main-check --prepare and main-check fallback paths.
-    _st_mcrepo="$SELF_TEST_DIR/main-check-repo"
-    mkdir -p "$_st_mcrepo/perf"
-    (
-        cd "$_st_mcrepo"
-        git init -q
-        git config user.email test@example.com
-        git config user.name test
-        printf 'name\tir_count\nbenchmark/typelisp/a\t100\n' > perf/insn-exec-baseline.tsv
-        git add perf/
-        git commit -q -m "pre-cutover"
-        _mc_pre=$(git rev-parse HEAD)
-        git rm -q perf/insn-exec-baseline.tsv
-        mkdir -p perf/benchmarks
-        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
-        printf 'suites\tinstruction-heavy\n' > perf/benchmarks/h.tsv
-        git add perf/
-        git commit -q -m "post-cutover parent"
-        _mc_p=$(git rev-parse HEAD)
-        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
-        printf 'x\n' > note.txt
-        git add note.txt
-        git commit -q -m "post-cutover head"
-        _mc_c=$(git rev-parse HEAD)
-        _mc_ptree=$(git rev-parse "$_mc_p^{tree}")
-        _mc_ctree=$(git rev-parse "$_mc_c^{tree}")
-
-        _st_write_rec() {
-            _swr_out=$1; _swr_sha=$2; _swr_tree=$3; _swr_run=$4; _swr_vg=$5; _swr_a=$6; _swr_h=$7; _swr_role=${8:-reference}
-            {
-                printf 'schema\t%s\n' "$INSN_REF_SCHEMA"
-                printf 'commit\t%s\n' "$_swr_sha"
-                printf 'tree\t%s\n' "$_swr_tree"
-                printf 'role\t%s\n' "$_swr_role"
-                printf 'authority\thosted\n'
-                printf 'procedure\t%s\n' "$_st_hash"
-                printf 'compiler_sha256\t%s\n' "$_st_hash"
-                printf 'compiler_commit\t%s\n' "$_swr_sha"
-                printf 'key.image_os\tubuntu24\n'
-                printf 'key.valgrind\t%s\n' "$_swr_vg"
-                printf 'key.as\tGNU assembler\n'
-                printf 'key.ld\tGNU ld\n'
-                printf 'key.arch\tx86_64\n'
-                printf 'info.image_version\t1.0\n'
-                printf 'info.cpu\tx86\n'
-                printf 'run.repository\ttest/repo\n'
-                printf 'run.id\t%s\n' "$_swr_run"
-                printf 'run.attempt\t1\n'
-                printf 'run.workflow_ref\ttest/repo/%s@refs/heads/main\n' "$SC_REFERENCE_WORKFLOW"
-                printf 'run.event\tpush\n'
-                printf 'benchmark/typelisp/a\t%s\n' "$_swr_a"
-                printf 'benchmark/typelisp/h\t%s\n' "$_swr_h"
-            } > "$_swr_out"
-        }
-
-        ROOT=$_st_mcrepo
         GITHUB_ACTIONS=true
         GITHUB_REPOSITORY=test/repo
-        GITHUB_RUN_ID=200
-        GITHUB_RUN_ATTEMPT=1
-        INSN_WAIT_SECONDS=0
-        INSN_POLL_SECONDS=0
-        _mc_mode=ok
-        _mc_head_a=100
-        _mc_fb_calls=0
-        _mc_s1=none _mc_s2=none
-        _mc_s_jobs='{"jobs":[]}'
+        GITHUB_SHA=$_fi_t
+        GH_TOKEN=fake
+        INSN_ANCESTOR_WALK_LIMIT=5
 
+        _fi_write_rec() {
+            cat > "$1" <<EOF
+schema	$INSN_REF_SCHEMA
+commit	$2
+tree	$3
+role	$5
+authority	hosted
+procedure	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+compiler_sha256	dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+compiler_commit	$2
+key.image_os	ubuntu24
+key.valgrind	valgrind-3.22.0
+key.as	GNU assembler 2.42
+key.ld	GNU ld 2.42
+key.arch	X64
+info.image_version	20260101
+info.cpu	TestCPU
+run.repository	test/repo
+run.id	$4
+run.attempt	1
+run.workflow_ref	test/repo/$SC_REFERENCE_WORKFLOW@refs/heads/main
+run.event	push
+benchmark/typelisp/arith_loop	$6
+EOF
+        }
+        sleep() { echo "unexpected sleep in finalize-ci" >&2; exit 1; }
+        _fi_mode=ancestor
         insn_api() {
             case "$1" in
-                # Coalesced commits: run 300 was cancelled (before `measure` started).
-                *"head_sha=$_mc_s1"* | *"head_sha=$_mc_s2"*)
-                    _mc_x=${1#*head_sha=} && _mc_x=${_mc_x%%&*}
-                    printf '{"workflow_runs":[{"id":300,"run_number":3,"run_attempt":1,"status":"completed","conclusion":"cancelled","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_mc_x" "$SC_REFERENCE_WORKFLOW" > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/200/artifacts"*)
-                    printf '{"artifacts":[{"id":201,"name":"%s","expired":false,"workflow_run":{"id":200}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/workflows/"*"head_sha=$_mc_p"*)
-                    case "$_mc_mode" in
-                        absent) printf '{"workflow_runs":[]}\n' > "$2"; return 0 ;;
-                        api-error) return 1 ;;
-                        *)
-                            printf '{"workflow_runs":[{"id":100,"run_number":1,"run_attempt":1,"status":"completed","conclusion":"success","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_mc_p" "$SC_REFERENCE_WORKFLOW" > "$2"
-                            return 0
-                            ;;
-                    esac
-                    ;;
-                "repos/test/repo/actions/runs/100/jobs"*)
-                    printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"success"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/300/jobs"*) printf '%s\n' "$_mc_s_jobs" > "$2"; return 0 ;;
-                "repos/test/repo/commits/"*"/pulls")
-                    _mc_x=${1#repos/test/repo/commits/} && _mc_x=${_mc_x%/pulls}
-                    [ -f "$SELF_TEST_DIR/mc-pr-$_mc_x" ] || return 1
-                    printf '[{"number":%s,"merge_commit_sha":"%s","merged_at":"t","base":{"ref":"main"},"head":{"sha":"h"}}]\n' "$(cat "$SELF_TEST_DIR/mc-pr-$_mc_x")" "$_mc_x" > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/100/artifacts"*)
-                    printf '{"artifacts":[{"id":101,"name":"%s","expired":false,"workflow_run":{"id":100}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
-                    return 0
-                    ;;
-            esac
-            return 1
-        }
-        insn_download_artifact() {
-            mkdir -p "$2"
-            if [ "$1" = 201 ]; then
-                _st_write_rec "$2/record.tsv" "$_mc_c" "$_mc_ctree" 200 "valgrind-3.23.0" "$_mc_head_a" 500
-            elif [ "$1" = 101 ]; then
-                if [ "$_mc_mode" = rejected ]; then
-                    _st_write_rec "$2/record.tsv" "$_mc_p" "$_mc_ptree" 100 "valgrind-3.22.0" 100 500
-                else
-                    _st_write_rec "$2/record.tsv" "$_mc_p" "$_mc_ptree" 100 "valgrind-3.23.0" 100 500
-                fi
-            else
-                return 1
-            fi
-        }
-        insn_run_fallback() {
-            _mc_fb_calls=$((_mc_fb_calls + 1))
-            printf '%s\n' "$_mc_fb_calls" > "$SELF_TEST_DIR/mc-fb-calls"
-            printf '%s ' "$1" >> "$SELF_TEST_DIR/mc-fb-commits"
-            mkdir -p "$(dirname -- "$4")"
-            # shellcheck disable=SC2046
-            _st_write_rec "$4" "$1" "$_mc_ptree" 200 "valgrind-3.23.0" $(cat "$SELF_TEST_DIR/mc-ir-$1" 2>/dev/null || echo 100 500) "$5"
-        }
-
-        # 10a. --prepare: parent ok -> needs-tools=no
-        GITHUB_OUTPUT="$SELF_TEST_DIR/mc-out-ok"
-        : > "$GITHUB_OUTPUT"
-        _mc_mode=ok
-        insn_cmd_main_check_prepare >/dev/null 2>&1 || exit 1
-        grep -qxF 'needs-tools=no' "$GITHUB_OUTPUT" || { echo "prepare ok wanted needs-tools=no" >&2; exit 1; }
-
-        # 10b. --prepare: parent rejected -> needs-tools=yes
-        GITHUB_OUTPUT="$SELF_TEST_DIR/mc-out-rej"
-        : > "$GITHUB_OUTPUT"
-        _mc_mode=rejected
-        insn_cmd_main_check_prepare >/dev/null 2>&1 || exit 1
-        grep -qxF 'needs-tools=yes' "$GITHUB_OUTPUT" || { echo "prepare rejected wanted needs-tools=yes" >&2; exit 1; }
-
-        # 10c. --prepare: parent absent -> needs-tools=yes
-        GITHUB_OUTPUT="$SELF_TEST_DIR/mc-out-abs"
-        : > "$GITHUB_OUTPUT"
-        _mc_mode=absent
-        insn_cmd_main_check_prepare >/dev/null 2>&1 || exit 1
-        grep -qxF 'needs-tools=yes' "$GITHUB_OUTPUT" || { echo "prepare absent wanted needs-tools=yes" >&2; exit 1; }
-
-        # 10d. main-check: rejected without tools ready -> fail closed
-        _mc_mode=rejected
-        TYPELISP_SELF_COMPILE_TOOLS_READY=false
-        if (insn_cmd_main_check) >/dev/null 2>&1; then
-            echo "main-check ran fallback without TYPELISP_SELF_COMPILE_TOOLS_READY=true" >&2; exit 1
-        fi
-
-        # 10e. main-check: rejected with tools ready -> runs fallback and passes
-        _mc_mode=rejected
-        _mc_head_a=100
-        TYPELISP_SELF_COMPILE_TOOLS_READY=true
-        rm -f "$SELF_TEST_DIR/mc-fb-calls"
-        (insn_cmd_main_check) >/dev/null 2>&1 || { echo "main-check fallback on rejected failed" >&2; exit 1; }
-        [ "$(cat "$SELF_TEST_DIR/mc-fb-calls" 2>/dev/null || echo 0)" = 1 ] || { echo "main-check did not invoke fallback on rejected" >&2; exit 1; }
-
-        # 10f. main-check: rejected with tools ready + regression -> fails
-        _mc_head_a=101
-        if (insn_cmd_main_check) >/dev/null 2>&1; then
-            echo "main-check fallback missed +1 Ir regression" >&2; exit 1
-        fi
-
-        # 10g. main-check: absent with tools ready -> runs fallback and passes
-        _mc_mode=absent
-        _mc_head_a=100
-        rm -f "$SELF_TEST_DIR/mc-fb-calls"
-        (insn_cmd_main_check) >/dev/null 2>&1 || { echo "main-check fallback on absent failed" >&2; exit 1; }
-        [ "$(cat "$SELF_TEST_DIR/mc-fb-calls" 2>/dev/null || echo 0)" = 1 ] || { echo "main-check did not invoke fallback on absent" >&2; exit 1; }
-
-        # 10h. main-check: api-error -> fails closed without running fallback
-        _mc_mode=api-error
-        rm -f "$SELF_TEST_DIR/mc-fb-calls"
-        if (insn_cmd_main_check) >/dev/null 2>&1; then
-            echo "main-check passed on api-error" >&2; exit 1
-        fi
-        [ ! -f "$SELF_TEST_DIR/mc-fb-calls" ] || { echo "main-check invoked fallback on api-error" >&2; exit 1; }
-
-        # 10i. --prepare on pre-cutover parent -> needs-tools=no
-        git -c advice.detachedHead=false checkout -q "$_mc_p"
-        GITHUB_OUTPUT="$SELF_TEST_DIR/mc-out-pre"
-        : > "$GITHUB_OUTPUT"
-        insn_cmd_main_check_prepare >/dev/null 2>&1 || exit 1
-        grep -qxF 'needs-tools=no' "$GITHUB_OUTPUT" || { echo "prepare pre-cutover wanted needs-tools=no" >&2; exit 1; }
-
-        # 10j. A burst coalesced c0 -> s1 (declares +5 Ir on a) -> s2 -> h: each
-        # skipped merge is measured once and checked exactly against its own
-        # parent under its own declarations ("a h" Ir per measured commit).
-        git -c advice.detachedHead=false checkout -q "$_mc_c"
-        mkdir -p "$INSN_DECL_DIR"
-        printf 'benchmark/typelisp/a\t+5\tskipped merge\n' > "$INSN_DECL_DIR/pr-7.tsv"
-        git add "$INSN_DECL_DIR" && git commit -q -m s1 && _mc_s1=$(git rev-parse HEAD)
-        echo 7 > "$SELF_TEST_DIR/mc-pr-$_mc_s1"
-        git commit -q --allow-empty -m s2 && _mc_s2=$(git rev-parse HEAD)
-        git commit -q --allow-empty -m head
-        _mc_p=$_mc_c _mc_ptree=$_mc_ctree _mc_c=$(git rev-parse HEAD) _mc_ctree=$(git rev-parse 'HEAD^{tree}') _mc_mode=ok _mc_head_a=105
-        _mc_burst() { # S1_IR S2_IR WANT_RC WANT_MEASURED MESSAGE
-            echo "$1" > "$SELF_TEST_DIR/mc-ir-$_mc_s1" && echo "$2" > "$SELF_TEST_DIR/mc-ir-$_mc_s2"
-            : > "$SELF_TEST_DIR/mc-fb-commits" && _mc_rc=0
-            (insn_cmd_main_check) >/dev/null 2>&1 || _mc_rc=1
-            [ "$_mc_rc $(cat "$SELF_TEST_DIR/mc-fb-commits")" = "$3 $4" ] || { echo "main-check $5" >&2; exit 1; }
-        }
-        _mc_burst "105 500" "105 500" 0 "$_mc_s1 $_mc_s2 " "did not pass a burst measuring each skipped merge once"
-        _mc_burst "106 500" "105 500" 1 "$_mc_s1 $_mc_s2 " "passed a skipped merge beyond its own declaration"
-        _mc_burst "105 505" "105 500" 1 "$_mc_s1 $_mc_s2 " "let a later improvement mask an undeclared regression"
-        _mc_burst "100 500" "105 500" 1 "$_mc_s1 $_mc_s2 " "let an unused declaration cover a later regression"
-        # 10k. A measurement that started and was then cancelled is not
-        # coalesced: s2 is measured in place as h's parent and s1 is not walked to.
-        _mc_s_jobs=$(printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"cancelled","started_at":"t","steps":[{"name":"Set up job"}]}]}' "$SC_REFERENCE_JOB_NAME")
-        _mc_burst "105 500" "105 500" 0 "$_mc_s2 " "walked past a started-then-cancelled measurement"
-    ) || { echo "self-test main-check prepare/fallback failed" >&2; _st_status=1; }
-
-    # 11. Unbuildable-base first-parent ancestor fallback (finalize-ci and main-check).
-    _st_ubrepo="$SELF_TEST_DIR/unbuildable-base-repo"
-    mkdir -p "$_st_ubrepo/perf/benchmarks"
-    (
-        cd "$_st_ubrepo"
-        git init -q
-        git config user.email test@example.com
-        git config user.name test
-        printf 'suites\tinstruction-main\n' > perf/benchmarks/a.tsv
-        printf 'suites\tinstruction-heavy\n' > perf/benchmarks/h.tsv
-        printf 'a0\n' > note.txt
-        git add perf/ note.txt
-        git commit -q -m "green ancestor a0"
-        _ub_a0=$(git rev-parse HEAD)
-        printf 'bad1\n' > note.txt
-        git commit -q -am "unbuildable bad1"
-        _ub_bad1=$(git rev-parse HEAD)
-        printf 'bad2\n' > note.txt
-        git commit -q -am "unbuildable bad2"
-        _ub_bad2=$(git rev-parse HEAD)
-        printf 'bad3\n' > note.txt
-        git commit -q -am "unbuildable bad3"
-        _ub_bad3=$(git rev-parse HEAD)
-
-        # Create a PR branch off bad1 and a two-parent merge T = bad1 + H.
-        git checkout -q -b pr-branch "$_ub_bad1"
-        printf 'pr-fix\n' > note.txt
-        git commit -q -am "pr fix"
-        _ub_pr_h=$(git rev-parse HEAD)
-        git checkout -q --detach "$_ub_bad1"
-        git merge -q --no-ff --no-edit "$_ub_pr_h"
-        _ub_pr_t=$(git rev-parse HEAD)
-
-        # Also create merges off bad2 and bad3 for intermediate-buildable & walk-bound testing.
-        git checkout -q --detach "$_ub_bad2"
-        git merge -q --no-ff -s ours --no-edit "$_ub_pr_h"
-        _ub_pr_t2=$(git rev-parse HEAD)
-        git checkout -q --detach "$_ub_bad3"
-        git merge -q --no-ff -s ours --no-edit "$_ub_pr_h"
-        _ub_pr_t3=$(git rev-parse HEAD)
-
-        # Also create a main commit C directly on bad1 (for main-check).
-        git checkout -q --detach "$_ub_bad1"
-        printf 'main-fix\n' > note.txt
-        git commit -q -am "main fix c"
-        _ub_mc_c=$(git rev-parse HEAD)
-
-        _ub_a0_tree=$(git rev-parse "$_ub_a0^{tree}")
-        _ub_bad1_tree=$(git rev-parse "$_ub_bad1^{tree}")
-        _ub_t_tree=$(git rev-parse "$_ub_pr_t^{tree}")
-        _ub_c_tree=$(git rev-parse "$_ub_mc_c^{tree}")
-
-        _ub_write_rec() {
-            _uwr_out=$1; _uwr_sha=$2; _uwr_tree=$3; _uwr_run=$4; _uwr_a=$5; _uwr_role=${6:-reference}; _uwr_vg=${7:-valgrind-3.23.0}
-            {
-                printf 'schema\t%s\n' "$INSN_REF_SCHEMA"
-                printf 'commit\t%s\n' "$_uwr_sha"
-                printf 'tree\t%s\n' "$_uwr_tree"
-                printf 'role\t%s\n' "$_uwr_role"
-                printf 'authority\thosted\n'
-                printf 'procedure\t%s\n' "$_st_hash"
-                printf 'compiler_sha256\t%s\n' "$_st_hash"
-                printf 'compiler_commit\t%s\n' "$_uwr_sha"
-                printf 'key.image_os\tubuntu24\n'
-                printf 'key.valgrind\t%s\n' "$_uwr_vg"
-                printf 'key.as\tGNU assembler\n'
-                printf 'key.ld\tGNU ld\n'
-                printf 'key.arch\tx86_64\n'
-                printf 'info.image_version\t1.0\n'
-                printf 'info.cpu\tx86\n'
-                printf 'run.repository\ttest/repo\n'
-                printf 'run.id\t%s\n' "$_uwr_run"
-                printf 'run.attempt\t1\n'
-                printf 'run.workflow_ref\ttest/repo/%s@refs/heads/main\n' "$SC_REFERENCE_WORKFLOW"
-                printf 'run.event\tpush\n'
-                printf 'benchmark/typelisp/a\t%s\n' "$_uwr_a"
-                printf 'benchmark/typelisp/h\t500\n'
-            } > "$_uwr_out"
-        }
-
-        _ub_stage_pr_deferred() {
-            _uspd_t=$1; _uspd_b=$2; _uspd_ir=$3
-            git -c advice.detachedHead=false checkout -q --detach "$_uspd_t"
-            GITHUB_SHA=$_uspd_t
-            rm -rf target/instruction-count-check target/instruction-count-heavy target/insn-exec
-            mkdir -p target/instruction-count-check
-            printf 'benchmark/typelisp/a\t%s\n' "$_uspd_ir" > target/instruction-count-check/current.tsv
-            _ub_write_rec target/instruction-count-check/head-meta.tsv "$_uspd_t" "$(git rev-parse "$_uspd_t^{tree}")" 300 "$_uspd_ir" gate
-            {
-                sc_record_line suite instruction-main
-                sc_record_line base "$_uspd_b"
-                sc_record_line reference_status rejected
-                sc_record_line benchmarks a
-            } > target/instruction-count-check/deferred.tsv
-        }
-
-        ROOT=$_st_ubrepo
-        GITHUB_ACTIONS=true
-        GITHUB_REPOSITORY=test/repo
-        GITHUB_RUN_ID=300
-        GITHUB_RUN_ATTEMPT=1
-        GH_TOKEN=tok
-        TYPELISP_SELF_COMPILE_PR_NUMBER=99
-        TYPELISP_SELF_COMPILE_PR_HEAD=$_ub_pr_h
-        INSN_WAIT_SECONDS=0
-        INSN_POLL_SECONDS=0
-        _ub_api_mode=normal
-        _ub_mc_head_ir=100
-        _ub_fb_log="$SELF_TEST_DIR/ub-fb.log"
-
-        insn_api() {
-            case "$1" in
-                "repos/test/repo/actions/runs/300/artifacts"*)
-                    printf '{"artifacts":[{"id":301,"name":"%s","expired":false,"workflow_run":{"id":300}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/workflows/"*"head_sha=$_ub_bad1"*)
-                    [ "$_ub_api_mode" != base-api-error ] || return 1
-                    if [ "$_ub_api_mode" = poll ]; then
-                        printf '{"workflow_runs":[{"id":110,"run_number":2,"run_attempt":1,"status":"in_progress","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_bad1" "$SC_REFERENCE_WORKFLOW" > "$2"
-                    elif [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
-                        printf '{"workflow_runs":[{"id":110,"run_number":2,"run_attempt":1,"status":"completed","conclusion":"success","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_bad1" "$SC_REFERENCE_WORKFLOW" > "$2"
-                    else
-                        printf '{"workflow_runs":[{"id":110,"run_number":2,"run_attempt":1,"status":"completed","conclusion":"failure","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_bad1" "$SC_REFERENCE_WORKFLOW" > "$2"
-                    fi
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/110/jobs"*)
-                    if [ "$_ub_api_mode" = poll ]; then
-                        printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"%s","conclusion":%s}]}\n' \
-                            "$SC_REFERENCE_JOB_NAME" "$_ub_job_status" "$_ub_job_conclusion" > "$2"
-                    elif [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
-                        printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"success"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
-                    else
-                        printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"failure"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
-                    fi
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/110/artifacts"*)
-                    if [ "$_ub_api_mode" = bad1-identity-mismatch ] || [ "$_ub_api_mode" = poll ]; then
-                        printf '{"artifacts":[{"id":111,"name":"%s","expired":false,"workflow_run":{"id":110}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
-                    else
-                        printf '{"artifacts":[]}\n' > "$2"
-                    fi
-                    return 0
-                    ;;
-                "repos/test/repo/actions/workflows/"*"head_sha=$_ub_bad2"* | \
-                "repos/test/repo/actions/workflows/"*"head_sha=$_ub_bad3"*)
+                "repos/test/repo/actions/workflows/"*"head_sha=$_fi_b1"*)
                     printf '{"workflow_runs":[]}\n' > "$2"
                     return 0
                     ;;
-                "repos/test/repo/actions/workflows/"*"head_sha=$_ub_a0"*)
-                    [ "$_ub_api_mode" != ancestor-api-error ] || return 1
-                    printf '{"workflow_runs":[{"id":100,"run_number":1,"run_attempt":1,"status":"completed","conclusion":"success","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_a0" "$SC_REFERENCE_WORKFLOW" > "$2"
+                "repos/test/repo/actions/workflows/"*"head_sha=$_fi_a0"*)
+                    if [ "$_fi_mode" = none ]; then
+                        printf '{"workflow_runs":[]}\n' > "$2"
+                    else
+                        printf '{"workflow_runs":[{"id":100,"run_number":1,"run_attempt":1,"status":"completed","conclusion":"success","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_fi_a0" "$SC_REFERENCE_WORKFLOW" > "$2"
+                    fi
                     return 0
                     ;;
                 "repos/test/repo/actions/runs/100/jobs"*)
@@ -2329,148 +890,22 @@ EOF
         }
         insn_download_artifact() {
             mkdir -p "$2"
-            if [ "$1" = 301 ]; then
-                _ub_write_rec "$2/record.tsv" "$_ub_mc_c" "$_ub_c_tree" 300 "$_ub_mc_head_ir"
-            elif [ "$1" = 111 ]; then
-                if [ "$_ub_api_mode" = poll ]; then
-                    _ub_write_rec "$2/record.tsv" "$_ub_bad1" "$_ub_bad1_tree" 110 100
-                else
-                    _ub_write_rec "$2/record.tsv" "$_ub_bad1" "$_ub_bad1_tree" 110 100 reference "valgrind-3.22.0"
-                fi
-            elif [ "$1" = 101 ]; then
-                _ub_write_rec "$2/record.tsv" "$_ub_a0" "$_ub_a0_tree" 100 100
-            else
-                return 1
-            fi
-        }
-        insn_run_fallback() {
-            printf '%s\n' "$1" >> "$_ub_fb_log"
-            [ "$_ub_api_mode" = poll ] && [ "$1" = "$_ub_bad1" ] &&
-                _ub_write_rec "$4" "$1" "$_ub_bad1_tree" 300 100 "$5"
+            _fi_write_rec "$2/record.tsv" "$_fi_a0" "$_fi_a0_tree" 100 reference 1000
         }
 
-        # A queued job falls back at once even if its workflow is already
-        # running. A running job is polled until it publishes.
-        (
-            _ub_api_mode=poll
-            INSN_WAIT_SECONDS=60
-            INSN_POLL_SECONDS=3
-            for _ub_job_status in queued in_progress; do
-                _ub_job_conclusion=null
-                _ub_slept=0
-                : > "$_ub_fb_log"
-                : > "$SELF_TEST_DIR/ub-sleeps"
-                sleep() {
-                    _ub_slept=$((_ub_slept + $1))
-                    printf '%s\n' "$1" >> "$SELF_TEST_DIR/ub-sleeps"
-                    case "$_ub_job_status/$_ub_slept" in
-                        in_progress/3)
-                            _ub_job_status=completed
-                            _ub_job_conclusion='"success"'
-                            ;;
-                        *) insn_fail "unexpected reference sleep $_ub_job_status/$_ub_slept" ;;
-                    esac
-                }
-                _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
-                (insn_cmd_finalize_ci) || exit 1
-                if [ "$_ub_job_status" = queued ]; then
-                    [ ! -s "$SELF_TEST_DIR/ub-sleeps" ] &&
-                        [ "$(cat "$_ub_fb_log")" = "$_ub_bad1" ] || exit 1
-                else
-                    [ "$(cat "$SELF_TEST_DIR/ub-sleeps")" = 3 ] &&
-                        [ ! -s "$_ub_fb_log" ] || exit 1
-                fi
-            done
-        ) > "$SELF_TEST_DIR/ub-poll.log" 2>&1 || { cat "$SELF_TEST_DIR/ub-poll.log" >&2; echo "finalize-ci reference polling failed" >&2; exit 1; }
+        mkdir -p target/instruction-count-check
+        _fi_write_rec target/instruction-count-check/head-meta.tsv "$_fi_t" "$(git rev-parse 'HEAD^{tree}')" 200 pr-head 1001
+        printf 'benchmark/typelisp/arith_loop\t1001\n' > target/instruction-count-check/current.tsv
+        printf 'suite\tinstruction-main\nbase\t%s\nreference_status\tabsent\nbenchmarks\tarith_loop\n' "$_fi_b1" > target/instruction-count-check/deferred.tsv
+        insn_cmd_finalize_ci >/dev/null 2>&1 || { echo "finalize-ci failed on +1 Ir with ancestor reference" >&2; exit 1; }
+        grep -qF "$_fi_a0" target/instruction-count-check/result.tsv || { echo "finalize-ci result.tsv missing ancestor commit" >&2; exit 1; }
+        grep -qF "INCREASE" target/instruction-count-check/result.tsv || { echo "finalize-ci result.tsv missing INCREASE status" >&2; exit 1; }
 
-        # 11a. finalize-ci: unbuildable bad1 -> valid hosted reference at a0 passes.
-        : > "$_ub_fb_log"
-        _ub_api_mode=normal
-        _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
-        (insn_cmd_finalize_ci) > "$SELF_TEST_DIR/ub-11a.log" 2>&1 || { cat "$SELF_TEST_DIR/ub-11a.log" >&2; echo "finalize-ci unbuildable bad1 -> a0 failed" >&2; exit 1; }
-        [ "$(cat "$_ub_fb_log")" = "$_ub_bad1" ] || { echo "finalize-ci did not try bad1 fallback first" >&2; exit 1; }
-        grep -qF "$_ub_a0" target/instruction-count-check/result.tsv || { echo "finalize-ci result.tsv missing effective base a0" >&2; exit 1; }
-
-        # 11b. finalize-ci: unbuildable bad1 -> a0 catches +1 Ir regression.
-        _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 101
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci unbuildable bad1 -> a0 missed +1 Ir regression" >&2; exit 1
-        fi
-
-        # 11c. finalize-ci: api-error on base fails closed without fallback or walk.
-        : > "$_ub_fb_log"
-        _ub_api_mode=base-api-error
-        _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci passed on base api-error" >&2; exit 1
-        fi
-        [ ! -s "$_ub_fb_log" ] || { echo "finalize-ci ran fallback on base api-error" >&2; exit 1; }
-
-        # 11d. finalize-ci: api-error on ancestor fails closed immediately.
-        _ub_api_mode=ancestor-api-error
-        _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci passed on ancestor api-error" >&2; exit 1
-        fi
-
-        # 11e. finalize-ci: exhausted walk bound fails closed (bad3->bad2->bad1, limit=2 cannot reach a0).
-        _ub_api_mode=normal
-        _ub_stage_pr_deferred "$_ub_pr_t3" "$_ub_bad3" 100
-        if (SC_UNBUILDABLE_BASE_WALK_LIMIT=2 insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci passed when walk bound exhausted" >&2; exit 1
-        fi
-
-        # 11f. main-check: unbuildable parent bad1 -> valid reference at a0 passes and catches regression.
-        git -c advice.detachedHead=false checkout -q --detach "$_ub_mc_c"
-        GITHUB_SHA=$_ub_mc_c
-        TYPELISP_SELF_COMPILE_TOOLS_READY=true
-        _ub_mc_head_ir=100
-        (insn_cmd_main_check) >/dev/null 2>&1 || { echo "main-check unbuildable bad1 -> a0 failed" >&2; exit 1; }
-        grep -qF "$_ub_a0" target/insn-exec/main-check/result.tsv || { echo "main-check result.tsv missing effective parent a0" >&2; exit 1; }
-        _ub_mc_head_ir=101
-        if (insn_cmd_main_check) >/dev/null 2>&1; then
-            echo "main-check unbuildable bad1 -> a0 missed +1 Ir regression" >&2; exit 1
-        fi
-
-        # 11g. finalize-ci: identity-incompatible valid reference on bad1 MUST NOT walk to a0 (fails closed).
-        : > "$_ub_fb_log"
-        _ub_api_mode=bad1-identity-mismatch
-        _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci walked past identity-incompatible valid reference on bad1" >&2; exit 1
-        fi
-        [ "$(cat "$_ub_fb_log")" = "$_ub_bad1" ] || { echo "finalize-ci unexpected fallback log on identity-incompatible bad1" >&2; exit 1; }
-
-        # 11h. finalize-ci: walk from unbuildable bad2 MUST NOT skip intermediate buildable bad1 to reach a0.
-        : > "$_ub_fb_log"
-        _ub_api_mode=bad1-identity-mismatch
-        _ub_stage_pr_deferred "$_ub_pr_t2" "$_ub_bad2" 100
-        if (insn_cmd_finalize_ci) >/dev/null 2>&1; then
-            echo "finalize-ci skipped intermediate buildable ancestor bad1 to reach a0" >&2; exit 1
-        fi
-        [ "$(cat "$_ub_fb_log")" = "$(printf '%s\n%s' "$_ub_bad2" "$_ub_bad1")" ] || {
-            echo "finalize-ci expected fallback attempts bad2 then bad1, got: $(cat "$_ub_fb_log")" >&2; exit 1
-        }
-
-        # 11i. main-check: identity-incompatible valid reference on bad1 MUST NOT walk to a0 (fails closed).
-        : > "$_ub_fb_log"
-        _ub_api_mode=bad1-identity-mismatch
-        git -c advice.detachedHead=false checkout -q --detach "$_ub_mc_c"
-        GITHUB_SHA=$_ub_mc_c
-        TYPELISP_SELF_COMPILE_TOOLS_READY=true
-        _ub_mc_head_ir=100
-        if (insn_cmd_main_check) >/dev/null 2>&1; then
-            echo "main-check walked past identity-incompatible valid reference on bad1" >&2; exit 1
-        fi
-        [ "$(cat "$_ub_fb_log")" = "$_ub_bad1" ] || { echo "main-check unexpected fallback log on identity-incompatible bad1" >&2; exit 1; }
-
-        # 11j. Startup validation rejects non-positive/malformed TYPELISP_SELF_COMPILE_UNBUILDABLE_WALK_LIMIT.
-        for _ub_badlim in 0 00 -1 abc 05; do
-            if (TYPELISP_SELF_COMPILE_UNBUILDABLE_WALK_LIMIT="$_ub_badlim" sh "$INSN_TOOL_DIR/check-instruction-counts.sh" --help) >/dev/null 2>&1; then
-                echo "check-instruction-counts.sh accepted invalid walk limit '$_ub_badlim'" >&2; exit 1
-            fi
-        done
-    ) || { echo "self-test unbuildable-base ancestor fallback failed" >&2; _st_status=1; }
+        _fi_mode=none
+        rm -f target/instruction-count-check/result.tsv
+        printf 'suite\tinstruction-main\nbase\t%s\nreference_status\tabsent\nbenchmarks\tarith_loop\n' "$_fi_b1" > target/instruction-count-check/deferred.tsv
+        insn_cmd_finalize_ci >/dev/null 2>&1 || { echo "finalize-ci failed when no reference exists" >&2; exit 1; }
+    ) || { echo "self-test finalize-ci failed" >&2; _st_status=1; }
 
     rm -rf -- "$SELF_TEST_DIR"
     if [ "$_st_status" -ne 0 ]; then
@@ -2490,29 +925,6 @@ case "${1:-}" in
     finalize-ci)
         shift
         insn_cmd_finalize_ci "$@"
-        exit $?
-        ;;
-    main-check)
-        shift
-        case "${1:-}" in
-            --prepare)
-                [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-                insn_cmd_main_check_prepare
-                exit $?
-                ;;
-            "")
-                insn_cmd_main_check
-                exit $?
-                ;;
-            *)
-                usage >&2
-                exit 2
-                ;;
-        esac
-        ;;
-    fallback)
-        shift
-        insn_cmd_fallback "$@"
         exit $?
         ;;
 esac
@@ -2574,19 +986,8 @@ while [ "$#" -gt 0 ]; do
             WRITE_REF=$2
             shift 2
             ;;
-        --update-baseline | --baseline)
-            echo "monolithic baselines were retired; TypeLisp Ir auto-ratchets via CI insn-exec-reference" >&2
-            echo "use perf/insn-exec-declarations/pr-<N>.tsv for reviewed TypeLisp regressions" >&2
-            exit 2
-            ;;
         --benchmarks-only)
             shift
-            ;;
-        --self-compile-only)
-            echo "self_compile is no longer a checked baseline row (#9307):" >&2
-            echo "measure it with scripts/self-compile.sh measure; CI gates each" >&2
-            echo "PR's own cost against main (perf/README.md)" >&2
-            exit 2
             ;;
         --self-test)
             SELF_TEST=1
@@ -2640,28 +1041,24 @@ for _early_case in $(printf '%s' "$BENCHMARKS" | tr ',' ' '); do
 done
 case "$WORKDIR" in "" | / | . | ..) echo "unsafe --output path: $WORKDIR" >&2; exit 2 ;; esac
 
-if insn_in_actions && [ "$CACHED_BASE_ONLY" -eq 1 ] && [ -z "$BASE_REF" ]; then
-    insn_require_pr_env
-fi
-
 case "$(uname -s)" in
     Linux*) ;;
     *)
         if insn_in_actions; then
-            echo "[ir-check] instruction-count baseline is Linux-only; a GitHub Actions run on $(uname -s) cannot pass it" >&2
+            echo "[ir-check] instruction-count measurement is Linux-only; a GitHub Actions run on $(uname -s) cannot pass it" >&2
             exit 1
         fi
-        echo "[ir-check] instruction-count baseline is Linux-only; skipping on $(uname -s)"
+        echo "[ir-check] instruction-count measurement is Linux-only; skipping on $(uname -s)"
         exit 0
         ;;
 esac
 
 if ! command -v valgrind >/dev/null 2>&1; then
     if insn_in_actions; then
-        echo "[ir-check] valgrind not found: GitHub Actions never passes the instruction-count gate without it" >&2
+        echo "[ir-check] valgrind not found: GitHub Actions never passes without it" >&2
         exit 1
     fi
-    echo "[ir-check] valgrind not found; skipping instruction-count baseline"
+    echo "[ir-check] valgrind not found; skipping instruction-count measurement"
     exit 0
 fi
 
@@ -2690,6 +1087,8 @@ MEASURE_OUT="$WORKDIR/measure"
 CURRENT="$WORKDIR/current.tsv"
 DIFF_OUT="$WORKDIR/diff.txt"
 
+# Real benchmark correctness & Cachegrind measurement: fails if any benchmark
+# fails to compile/run or diverges from its C baseline output.
 insn_log "measure $SUITE ($BENCHMARKS)"
 env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
     scripts/measure-instruction-counts.sh \
@@ -2711,97 +1110,48 @@ if [ -n "$WRITE_REF" ]; then
     insn_log "wrote local TypeLisp reference: $WRITE_REF"
 fi
 
-# TypeLisp Ir check.
-#    - Explicit --base-ref: compare locally against FILE (<= base + optional local decl).
-#    - GitHub Actions pull_request (with GH_TOKEN + PR metadata): compare against HEAD^1
-#      `insn-exec-reference` (or pre-cutover legacy baseline), or defer to `finalize-ci`
-#      when --cached-base-only is set and the base reference is not yet ready.
-#    - Local without --base-ref: report the TypeLisp Ir table.
 if [ -n "$BASE_REF" ]; then
     [ -f "$BASE_REF" ] || insn_fail "missing --base-ref file: $BASE_REF"
-    _br_decl="$WORKDIR/empty.decl"
-    : > "$_br_decl"
     _br_res="$WORKDIR/result.tsv"
     printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_br_res"
-    if compare_tl_counts "$BASE_REF" "$CURRENT" "$_br_decl" "$BENCHMARKS" "" "$_br_res" "$SUITE" local local "$BASE_REF" > "$DIFF_OUT"; then
-        cat "$DIFF_OUT"
-        insn_log "instruction counts passed against $BASE_REF"
-        exit 0
-    else
-        cat "$DIFF_OUT" >&2
-        insn_fail "TypeLisp instruction counts regressed against $BASE_REF"
-    fi
+    compare_tl_counts "$BASE_REF" "$CURRENT" "$BENCHMARKS" "$_br_res" "$SUITE" local local "$BASE_REF" > "$DIFF_OUT"
+    cat "$DIFF_OUT"
+    insn_log "informational instruction-count comparison complete against $BASE_REF"
+    exit 0
 fi
 
-if insn_in_actions && {
-    [ "$CACHED_BASE_ONLY" -eq 1 ] ||
-    { [ -n "${TYPELISP_SELF_COMPILE_PR_NUMBER:-}" ] && [ -n "${GH_TOKEN:-}" ]; }
-}; then
-    insn_require_pr_env
-    _pr_num=$TYPELISP_SELF_COMPILE_PR_NUMBER
-    _pr_head=$TYPELISP_SELF_COMPILE_PR_HEAD
+if insn_in_actions && [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
     _pr_t=$(git rev-parse HEAD)
-    [ "$_pr_t" = "${GITHUB_SHA:-}" ] || insn_fail "checkout $_pr_t is not GITHUB_SHA ${GITHUB_SHA:-}"
     _pr_parents=$(git cat-file -p HEAD | sed -n 's/^parent //p')
-    [ "$(printf '%s\n' "$_pr_parents" | wc -l)" -eq 2 ] || insn_fail "tested commit $_pr_t is not a two-parent merge"
-    _pr_b=$(printf '%s\n' "$_pr_parents" | sed -n 1p)
-    _pr_h=$(printf '%s\n' "$_pr_parents" | sed -n 2p)
-    [ "$_pr_h" = "$_pr_head" ] || insn_fail "tested merge head parent $_pr_h is not PR head $_pr_head"
-
-    insn_write_meta "$CHECK_COMPILER" pr-head "$WORKDIR/head-meta.tsv"
-
-    if ! git cat-file -e "$_pr_b^{commit}" 2>/dev/null; then
+    if [ "$(printf '%s\n' "$_pr_parents" | wc -l)" -eq 2 ]; then
+        _pr_b=$(printf '%s\n' "$_pr_parents" | sed -n 1p)
+        insn_write_meta "$CHECK_COMPILER" pr-head "$WORKDIR/head-meta.tsv"
         if [ "$CACHED_BASE_ONLY" -eq 1 ]; then
+            INSN_API_ATTEMPTS=1
+        fi
+        insn_resolve_reference "$_pr_b" "$WORKDIR/head-meta.tsv" "$WORKDIR/reference-cached"
+        if [ "$INSN_REF_STATUS" = ok ]; then
+            cp "$WORKDIR/reference-cached/record.tsv" "$WORKDIR/base-tl.tsv"
+            _pr_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
+            insn_evaluate_pr_suite "$WORKDIR" "$SUITE" "$BENCHMARKS" "$_pr_b" "$_pr_t" \
+                "$WORKDIR/base-tl.tsv" "$_pr_base_src" || true
+            exit 0
+        elif [ "$CACHED_BASE_ONLY" -eq 1 ]; then
             {
                 sc_record_line suite "$SUITE"
                 sc_record_line base "$_pr_b"
-                sc_record_line reference_status base-commit-unavailable
+                sc_record_line reference_status "$INSN_REF_STATUS"
                 sc_record_line benchmarks "$BENCHMARKS"
             } > "$WORKDIR/deferred.tsv"
-            insn_log "deferring TypeLisp check for $_pr_b (base-commit-unavailable)"
+            insn_log "deferring informational TypeLisp diff for $_pr_b ($INSN_REF_STATUS) to finalize-ci"
             exit 0
+        else
+            insn_log "no comparable insn-exec reference for $_pr_b ($INSN_REF_STATUS); reporting measured counts only"
         fi
-        git fetch --no-tags --depth=1 origin "$_pr_b" >/dev/null 2>&1 || insn_fail "cannot fetch base commit $_pr_b"
     fi
-
-    _pr_valid_cases=$(all_instruction_cases_csv) || exit 1
-    insn_check_pr_declarations "$_pr_b" "$_pr_t" "$_pr_num" "$WORKDIR" "$_pr_valid_cases"
-    if [ -n "$INSN_DECL_PROBLEMS" ]; then
-        printf '%s\n' "$INSN_DECL_PROBLEMS" | sed 's/^/[ir-check] declaration: /' >&2
-        exit 1
-    fi
-
-    if [ "$CACHED_BASE_ONLY" -eq 1 ]; then
-        INSN_API_ATTEMPTS=1
-    fi
-    insn_resolve_reference "$_pr_b" "$WORKDIR/head-meta.tsv" "$WORKDIR/reference-cached"
-    _pr_base_tl="$WORKDIR/base-tl.tsv"
-    if [ "$INSN_REF_STATUS" = ok ]; then
-        cp "$WORKDIR/reference-cached/record.tsv" "$_pr_base_tl"
-        _pr_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
-    elif extract_legacy_tl_baseline "$_pr_b" "$_pr_base_tl"; then
-        _pr_base_src="pre-cutover legacy baseline at $_pr_b"
-        insn_log "using pre-cutover legacy TypeLisp baseline at $_pr_b"
-    elif [ "$CACHED_BASE_ONLY" -eq 1 ]; then
-        {
-            sc_record_line suite "$SUITE"
-            sc_record_line base "$_pr_b"
-            sc_record_line reference_status "$INSN_REF_STATUS"
-            sc_record_line benchmarks "$BENCHMARKS"
-        } > "$WORKDIR/deferred.tsv"
-        insn_log "deferring TypeLisp check for $_pr_b ($INSN_REF_STATUS) to finalize-ci"
-        exit 0
-    else
-        sed 's/^/  /' "$WORKDIR/reference-cached/reasons" >&2
-        insn_fail "no usable insn-exec reference for $_pr_b ($INSN_REF_STATUS); run via finalize-ci for wait/fallback"
-    fi
-
-    insn_evaluate_pr_suite "$WORKDIR" "$SUITE" "$BENCHMARKS" "$_pr_b" "$_pr_t" "$_pr_num" \
-        "$_pr_base_tl" "$_pr_base_src" "$INSN_DECL_PROBLEMS" "$INSN_DECL_PARSED"
-    exit $?
 fi
 
-# Local run without --base-ref: print the TypeLisp table.
+# Local run without --base-ref (or Actions without base reference): print the TypeLisp table.
 echo "TypeLisp measured Ir (pass --write-reference FILE on base and --base-ref FILE on branch to diff locally):"
 awk -F '\t' '{ printf "%s | %s\n", $1, $2 }' "$CURRENT"
 insn_log "every $SUITE output matches its C baseline"

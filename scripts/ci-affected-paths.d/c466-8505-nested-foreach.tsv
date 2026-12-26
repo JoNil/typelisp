@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/safety/manifest.d/c466-8505-nested-foreach.manifest	stage2-safety-corpus	@corpus	C466 nested foreach safety regressions (#8505).
+tests/spmd/simd.d/c466-8505-nested-foreach.cases	stage2-spmd-simd-shapes-1,stage2-spmd-simd-shapes-2,stage2-sde-fallback-spmd-simd-shapes-1,stage2-sde-fallback-spmd-simd-shapes-2	@corpus	C466 imported helper nested foreach package regressions across prebuilt and source stdlib routes (#8505).
