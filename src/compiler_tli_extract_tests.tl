@@ -69,7 +69,10 @@
 (define (reads-errno) : i64 errno-slot)
 ")
 
-(define (extract-fixture-bundle-flags [source : String] [flags : i64]) : tli.TliBundle
+(define (extract-fixture-bundle-named-flags
+  [module-name : String]
+  [source : String]
+  [flags : i64]) : tli.TliBundle
   (api.compiler-typecheck-reset-load-session!)
   (let
     [cfgs : sym_i64_env.SymI64Env (api.typecheck-compiler-source-language-cfgs)]
@@ -77,7 +80,7 @@
     [sources : (__tl_dyn-array extract.TliSource)
       (__tl_make-array
         (extract.TliSource
-          "fixture"
+          module-name
           ""
           (extract.tli-extract-sha256 (byte_buf.str-as-bytes (& source)))))]
     [bundle : tli.TliBundle
@@ -111,15 +114,25 @@
         decoded]
       [(Err failure) (io.panic failure.message)])))
 
+(define (extract-fixture-bundle-flags [source : String] [flags : i64]) : tli.TliBundle
+  (extract-fixture-bundle-named-flags "fixture" source flags))
+
 (define (extract-fixture-bundle [source : String]) : tli.TliBundle
   (extract-fixture-bundle-flags source tli.tli-is-stdlib-bundle))
 
-(define (extract-fixture-module-flags [source : String] [flags : i64]) : tli.TliModuleRecord
+(define (extract-fixture-module-named-flags
+  [module-name : String]
+  [source : String]
+  [flags : i64]) : tli.TliModuleRecord
   (let
-    [decoded : tli.TliBundle (extract-fixture-bundle-flags source flags)]
+    [decoded : tli.TliBundle
+      (extract-fixture-bundle-named-flags module-name source flags)]
     [live : (__tl_dyn-array bool) (__tl_make-array true)]
     (test.assert-i64-eq (array-length decoded.modules) 1 "one requested module")
     (tuple-ref (__tl_array-take! decoded.modules live 0) 1)))
+
+(define (extract-fixture-module-flags [source : String] [flags : i64]) : tli.TliModuleRecord
+  (extract-fixture-module-named-flags "fixture" source flags))
 
 (define (extract-fixture-module [source : String]) : tli.TliModuleRecord
   (extract-fixture-module-flags source tli.tli-is-stdlib-bundle))
@@ -2049,3 +2062,39 @@
              store_ptr %15, %0 : i64
              return %0")))
     "a body of 17"))
+
+(test
+  tli-purity-effect-based-not-module-name
+  (let
+    [io-src : String
+      "(module io)
+(define counter : i64 0)
+(define (bump!) : unit (set! counter (+ counter 1)))
+(define (read-counter) : i64 counter)
+(define (pure-val) : i64 42)
+(defdispatch disp (scalar pure-val))
+"]
+    [row : tli.TliModuleRecord
+      (extract-fixture-module-named-flags "io" io-src 0)]
+    (test.assert-i64-eq
+      (bit-and (extract-fixture-fn (& row) "pure-val").summary.effect-flags 4)
+      4
+      "pure user module named io keeps PURE flag")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "pure-val").summary.global-write-set
+      -1
+      "pure user module function touches no mutable global")
+    (test.assert-i64-eq
+      (extract-fixture-fn (& row) "pure-val").summary.spawn-read-set
+      -1
+      "pure user module function reads no runtime global")
+    (extract-assert-impure (& row) "bump!")
+    (let
+      [reader (extract-fixture-fn (& row) "read-counter")]
+      (test.assert-true
+        (>= reader.summary.spawn-read-set 0)
+        "reader of mutable global records spawn-read-set"))
+    (test.assert-i64-eq
+      (bit-and (array-ref row.dispatches 0).summary.effect-flags 4)
+      0
+      "defdispatch is never comptime PURE")))

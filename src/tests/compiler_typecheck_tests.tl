@@ -9519,7 +9519,28 @@
 (define (helper) : String (raw-read))
 (defmacro (bad) : Expr (helper))
 (define (main) : i64 0)"
-      "typecheck: comptime purity rejects extern reference raw-read; reference path: bad -> helper -> raw-read")))
+      "typecheck: comptime purity rejects extern reference raw-read; reference path: bad -> helper -> raw-read")
+    (compiler-typecheck-error-ok?
+      "(define counter : i64 0)
+(defmacro (bad) : Expr (begin (set! counter 1) (expr-int 0)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global counter; reference path: bad -> counter")
+    (compiler-typecheck-error-ok?
+      "(define counter : i64 0)
+(define (bump) : i64 (begin (set! counter (+ counter 1)) counter))
+(defmacro (bad) : Expr (expr-int (bump)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global counter; reference path: bad -> bump -> counter")
+    (compiler-typecheck-error-ok?
+      "(define counter : i64 0)
+(define (bump!) : unit (set! counter (+ counter 1)))
+(define (read-counter) : i64 counter)
+(defmacro (bad) : Expr (expr-int (read-counter)))
+(define (main) : i64 0)"
+      "typecheck: comptime purity rejects mutable global counter; reference path: bad -> read-counter -> counter")
+    (compiler-typecheck-error-ok?
+      "(define (main) : i64 (comptime (if false (unsafe 1) 2)))"
+      "typecheck: comptime purity rejects unsafe block; reference path: comptime -> unsafe")))
 
 ;; --- macro expansion phase --------------------------------------------------
 ;; A macro call in an evaluated position is expanded before typechecking; the
