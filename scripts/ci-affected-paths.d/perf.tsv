@@ -1,3 +1,2 @@
 path	required	advisory	reason
 perf/benchmarks/*	linux-instruction-count-baseline,linux-heavy-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	Per-benchmark suite membership.
-perf/README.md	@docs	-	Benchmark and self-compile documentation.

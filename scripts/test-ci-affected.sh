@@ -536,10 +536,11 @@ verify_host_plans() {
         case "$pr" in \#* | pr) continue ;; esac
         printf '@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.ids" >> "$work/$host-replay.batch"
         cat "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
-        # A changed harness selects the full table and would hide a missing
-        # map row, so the other paths must select the gate by themselves.
+        # A changed harness or a retired non-user markdown path selects the full
+        # table and would hide a missing map row, so the other paths must select
+        # the gate by themselves.
         printf '\n@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.narrow.ids" >> "$work/$host-replay.batch"
-        grep -v '^scripts/' "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
+        grep -Ev '^(scripts/|src/TESTING\.md$)' "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
         printf '\n' >> "$work/$host-replay.batch"
         # Check the captured original diff when history is available. Shallow
         # checkouts still run the regression offline from the committed fixture.

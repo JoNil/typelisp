@@ -8,7 +8,6 @@ GATE_FAIL_PREFIX='format-conformance: '
 
 MANIFEST=tests/format_conformance/manifest.tsv
 FIXTURE_MARKER=tests/format_conformance/.typelisp-test-fixture
-MATRIX=tests/FORMAT_CONFORMANCE.md
 CASES=tests/cli/format-conformance.cases
 RUNTIME=tests/format_conformance/runtime
 DIAGNOSTICS=tests/diagnostics/format
@@ -289,7 +288,7 @@ isolated_cli "$WORK" "$COMPILER" build "$ROOT/tools/format-conformance/main.tl" 
 # Compare it before running, so a missing route, assertion, or case fails CI.
 emit_cases() {
     cat <<'CASES_HEADER'
-# Registered CLI executions for tests/FORMAT_CONFORMANCE.md.
+# Registered CLI executions for tests/format_conformance/manifest.tsv.
 do none
 target -
 opt -
@@ -327,11 +326,11 @@ verify_inventory() (
     for path in tests tests/format_conformance tests/diagnostics tests/cli "$RUNTIME" "$DIAGNOSTICS" "$PROPERTY"; do
         [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe directory: $path"
     done
-    for path in "$MANIFEST" "$MATRIX" "$CASES" "$FIXTURE_MARKER"; do
+    for path in "$MANIFEST" "$CASES" "$FIXTURE_MARKER"; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe file: $path"
     done
 
-    "$VALIDATOR" "$MANIFEST" "$MATRIX" || exit 1
+    "$VALIDATOR" "$MANIFEST" || exit 1
     LC_ALL=C awk -F '\t' 'NR > 2 { print $5; print $6 }' "$MANIFEST" > "$WORK/declared" || exit 1
     while IFS= read -r path; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe fixture: $path"
