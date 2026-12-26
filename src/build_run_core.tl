@@ -636,19 +636,13 @@
   (Observed
     compiler_check_core.CompilerCheckObserver
     i64
-    (-> i64 ResultSourceToolString)))
+    (-> i64 bool ResultSourceToolString)))
 
 (define (source-tool-report-lint [rendered : String])
   (:cold) : unit
   (when
     (> (string.string-length (& rendered)) 0)
     (events.report-error (& rendered))))
-
-(define source-tool-last-expanded-source-tests : bool
-  false)
-
-(define (source-tool-last-compile-expanded-source-tests?) : bool
-  source-tool-last-expanded-source-tests)
 
 (defstruct SourceToolObservedLinks
   ;; Lowering may retire the arena it expands the program in.
@@ -726,7 +720,8 @@
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
   [link-inputs : (&mut SourceToolNativeLink)]
-  [observing : (& compiler_check_core.CompilerCheckObserverState)])
+  [observing : (& compiler_check_core.CompilerCheckObserverState)]
+  [expanded-source-tests-out : (&mut bool)])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
     [cfgs : sym_i64_env.SymI64Env
@@ -742,7 +737,7 @@
           (arena.current)
           (source-tool-link-inputs-empty)
           (cli_svec.new)))]
-    [_reset-tests : unit (set! source-tool-last-expanded-source-tests false)]
+    [_reset-tests : unit (set! (deref expanded-source-tests-out) false)]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
@@ -759,7 +754,7 @@
           source-tool-observe-links))]
     [_note-tests : unit
       (set!
-        source-tool-last-expanded-source-tests
+        (deref expanded-source-tests-out)
         (match (& lowered)
           [(Ok _ _ _ _ _ _ _)
             (source-tool-expanded-test-paths-match-source?
@@ -947,6 +942,7 @@
           [(Observed observer _ _) observer]
           [(SourceToolLint.Disabled)
             compiler_check_core.CompilerCheckObserver.Unobserved]))]
+    [expanded-source-tests : bool false]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (source-tool-lower-source
         state
@@ -957,14 +953,15 @@
         mode
         cfgs
         link-inputs
-        (& observing))]
+        (& observing)
+        (&mut expanded-source-tests))]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
     ;; The lint result of the production check: warnings are printed, and a
     ;; denied result stops the build before any assembly is emitted.
     [verdict : ResultSourceToolString
       (match lint
-        [(Observed _ context report) (report context)]
+        [(Observed _ context report) (report context expanded-source-tests)]
         [(SourceToolLint.Disabled) (Ok "")])]
     [failed : bool
       (match (& lowered)

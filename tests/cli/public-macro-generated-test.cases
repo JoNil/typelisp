@@ -385,3 +385,102 @@ exit 0
 stderr contains ok batch-ok
 stderr not-contains --combined fallback
 stdout contains TypeLisp test batch passed: 1 test(s) in 2 file(s)
+
+case package-build-sibling-static-test-with-imported-macro-bad-test
+file typelisp.pkg
+(package (name "sib_static_bad") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file src/a.tl
+(import stdlib.test)
+(define (helper) : i64 7)
+(test sibling-ok (test.assert-i64-eq (helper) 7 "helper"))
+end-file
+file src/macros.tl
+(defmacro (bad-test) : Decls
+  `(test broken (begin (missing-fn) unit)))
+(defmacro (good-test) : Decls
+  `(test ok-gen unit))
+end-file
+file src/main.tl
+(import src.a as a)
+(import src.macros as m)
+(m.bad-test)
+(define (main) : i64 (a.helper))
+end-file
+step pkg-build-rejects-sibling-static
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+step pkg-build-accepts-sibling-static-with-good-macro
+sh printf '(import src.a as a)\n(import src.macros as m)\n(m.good-test)\n(define (main) : i64 (a.helper))\n' > "{{dir}}/src/main.tl"
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+
+case package-build-sibling-doctest-with-imported-macro-bad-test
+file typelisp.pkg
+(package (name "sib_doc_bad") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file src/a.tl
+;# ```typelisp
+;# (define (doc-ok) : i64 1)
+;# ```
+(define (helper) : i64 7)
+end-file
+file src/macros.tl
+(defmacro (bad-test) : Decls
+  `(test broken (begin (missing-fn) unit)))
+end-file
+file src/main.tl
+(import src.a as a)
+(import src.macros as m)
+(m.bad-test)
+(define (main) : i64 (a.helper))
+end-file
+step pkg-build-rejects-sibling-doctest
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing-fn
+
+case package-build-expanded-test-preflight-no-duplicate-lint-warnings
+file binpkg/typelisp.pkg
+(package (name "dup_warn_bin") (version "1") (kind bin) (entry "src/main.tl"))
+end-file
+file binpkg/src/macros.tl
+(defmacro (good-test) : Decls
+  `(test ok-gen unit))
+end-file
+file binpkg/src/main.tl
+(import src.macros as m)
+(defstruct Marked (:must-use) (value i64))
+(define (make) : Marked (Marked 1))
+(m.good-test)
+(define (main) : i64
+  (make)
+  0)
+end-file
+file libpkg/typelisp.pkg
+(package (name "dup_warn_lib") (version "1") (kind lib) (entry "src/lib.tl"))
+end-file
+file libpkg/src/macros.tl
+(defmacro (good-test) : Decls
+  `(test ok-gen unit))
+end-file
+file libpkg/src/lib.tl
+(import src.macros as m)
+(defstruct Marked (:must-use) (value i64))
+(define (make) : Marked (Marked 1))
+(m.good-test)
+(define (use-it) : i64
+  (make)
+  0)
+end-file
+step bin-warns-once
+run build --manifest-path "{{dir}}/binpkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr count-fixed = 1 warning[unused-must-use-value]
+step lib-warns-once
+run build --manifest-path "{{dir}}/libpkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr count-fixed = 1 warning[unused-must-use-value]

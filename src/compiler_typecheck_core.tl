@@ -797,7 +797,10 @@
   ;; Per-evaluation compile-time fuel budget (`--comptime-fuel`).
   (comptime-fuel i64)
   ;; Lazily allocated `svec.Vec` of declaration paths that emitted an
-  ;; `AstDecl.Test` during the most recent macro expansion of this job.
+  ;; `AstDecl.Test` during the most recent macro expansion of this job,
+  ;; owned by `expanded-test-paths-arena` so repeated clears release all memory
+  ;; without growing `owner-arena`.
+  (expanded-test-paths-arena i64)
   (expanded-test-paths-address i64))
 
 (defstruct TcJobState
@@ -1110,6 +1113,7 @@
           0
           0
           (ctfe_support.ctfe-fuel-limit)
+          0
           0))
       (TcJobState
         (cast
@@ -1305,29 +1309,28 @@
 
 (define (tc-job-state-clear-expanded-test-paths! [state : TcJobState]) : unit
   (let
-    [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    [storage : i64 (tc-job-state-field state expanded-test-paths-arena i64)]
     (when
-      (> addr 0)
-      (let
-        [owner : i64 (tc-job-state-field state owner-arena i64)]
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle owner))
-          (unsafe
-            (ptr-write!
-              (int->ptr (cast addr : u64) : (MutPtr svec.Vec))
-              (svec.new))))))))
+      (> storage 0)
+      (tc-job-state-set-field! state expanded-test-paths-arena 0)
+      (tc-job-state-set-field! state expanded-test-paths-address 0)
+      (unsafe
+        (arena.tl_arena_destroy storage)))))
 
 (define (tc-job-state-note-expanded-test-path!
   [state : TcJobState]
   [path : (& str)]) : unit
   (when (= (string.string-length path) 0) (return unit))
   (let
-    [owner : i64 (tc-job-state-field state owner-arena i64)]
+    [storage : i64 (tc-job-state-field state expanded-test-paths-arena i64)]
     [addr : i64 (tc-job-state-field state expanded-test-paths-address i64)]
+    (when
+      (<= storage 0)
+      (set! storage (arena.tl_arena_make_small))
+      (tc-job-state-set-field! state expanded-test-paths-arena storage))
     (in-arena
       (unsafe
-        (arena.from-raw-handle owner))
+        (arena.from-raw-handle storage))
       (when
         (<= addr 0)
         (let
@@ -3584,6 +3587,7 @@
     (tc-global-call-effects-finish! job)
     (tc-job-state-release-selected-file-storage! job)
     (tc-job-state-reset-advisories! job)
+    (tc-job-state-clear-expanded-test-paths! job)
     (tc-type-walk-table-release! job)
     (tc-job-state-release-scratch-arenas! job)
     (tc-checked-let-binding-facts-finish!
