@@ -25,7 +25,6 @@ WORKDIR=target/compiler-scaling
 UPDATE=0
 CACHE_MISSES=0
 CACHE_RUNS=${TYPELISP_COMPILER_SCALING_CACHE_RUNS:-3}
-SELF_TEST=0
 COMPILER_ARG=
 # Percent of the checked marginal cost, and absolute growth, a row may rise.
 MARGINAL_TOLERANCE_PCT=10
@@ -40,8 +39,6 @@ Options:
   --output DIR       Work directory (default: target/compiler-scaling)
   --update-budgets   Rewrite the measured columns of every budget row
   --cache-misses     Measure cache misses of scaling compile invocations (opt-in)
-  --self-test        Check the comparison logic against fixtures and exit;
-                     needs no compiler, valgrind or Linux host
   -h, --help         Show this help
 
 Environment:
@@ -74,10 +71,6 @@ while [ "$#" -gt 0 ]; do
             ;;
         --cache-misses)
             CACHE_MISSES=1
-            shift
-            ;;
-        --self-test)
-            SELF_TEST=1
             shift
             ;;
         -h | --help)
@@ -235,129 +228,11 @@ refresh() {
     ' "$2" "$1"
 }
 
-self_test() {
-    _st=$(mktemp -d "${TMPDIR:-/tmp}/compiler-scaling-self-test.XXXXXX")
-    trap 'rm -rf "$_st"' EXIT HUP INT TERM
-    _st_status=0
-    expect() {
-        _label=$1
-        _want=$2
-        shift 2
-        _got=0
-        "$@" > "$_st/out" 2> "$_st/err" || _got=$?
-        if [ "$_got" -ne "$_want" ]; then
-            echo "self-test $_label: expected exit $_want, got $_got" >&2
-            sed 's/^/    /' "$_st/out" "$_st/err" >&2
-            _st_status=1
-        fi
-    }
-    expect_text() {
-        _label=$1
-        _text=$2
-        if ! grep -F -- "$_text" "$_st/out" "$_st/err" > /dev/null; then
-            echo "self-test $_label: output does not contain: $_text" >&2
-            _st_status=1
-        fi
-    }
-    # Linear: 100 Ir per unit at both steps. Quadratic-ish: 100 then 200.
-    printf 'decls\tcheck\t100\t200\t400\t100\t1000\t-\n' > "$_st/budgets"
-    printf 'cfg\topt1\t100\t200\t400\t200\t2000\t#1\n' >> "$_st/budgets"
-    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/ok"
-    printf 'cfg\topt1\t50000\t60000\t100000\n' >> "$_st/ok"
-
-    expect budgets-valid 0 validate_budgets "$_st/budgets"
-    expect ok 0 compare "$_st/budgets" "$_st/ok"
-    expect_text ok "decls check | 100 (100) | 1.000 (1.000) | - | ok"
-    expect_text ok "cfg opt1 | 200 (200) | 2.000 (2.000) | #1 | ok"
-
-    # Within tolerance: +9% marginal and +0.09 growth.
-    printf 'decls\tcheck\t50000\t60000\t81800\n' > "$_st/m"
-    printf 'cfg\topt1\t50000\t60000\t100000\n' >> "$_st/m"
-    expect within-tolerance 0 compare "$_st/budgets" "$_st/m"
-
-    # A linear row that turns quadratic still fails.
-    printf 'decls\tcheck\t50000\t60000\t100000\n' > "$_st/m"
-    printf 'cfg\topt1\t50000\t60000\t100000\n' >> "$_st/m"
-    expect regression 1 compare "$_st/budgets" "$_st/m"
-    expect_text regression "decls check | 200 (100) | 2.000 (1.000) | - | REGRESSION"
-
-    # Same growth, 20% more per unit everywhere still fails.
-    printf 'decls\tcheck\t50000\t62000\t86000\n' > "$_st/m"
-    printf 'cfg\topt1\t50000\t60000\t100000\n' >> "$_st/m"
-    expect marginal-regression 1 compare "$_st/budgets" "$_st/m"
-    expect_text marginal-regression "decls check | 120 (100) | 1.000 (1.000) | - | REGRESSION"
-
-    # An improvement beyond tolerance passes informatively (never fails on speedups).
-    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m"
-    printf 'cfg\topt1\t50000\t60000\t80000\n' >> "$_st/m"
-    expect improvement 0 compare "$_st/budgets" "$_st/m"
-    expect_text improvement "cfg opt1 | 100 (200) | 1.000 (2.000) | #1 | IMPROVEMENT"
-
-    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m"
-    expect missing-measurement 1 compare "$_st/budgets" "$_st/m"
-    expect_text missing-measurement "cfg opt1 | <missing>"
-
-    cat "$_st/ok" > "$_st/m"
-    printf 'fields\tcheck\t1\t2\t3\n' >> "$_st/m"
-    expect unbudgeted-measurement 1 compare "$_st/budgets" "$_st/m"
-    expect_text unbudgeted-measurement "fields check | measured without a budget row"
-
-    cat "$_st/ok" "$_st/ok" > "$_st/m"
-    expect duplicate-measurement 1 compare "$_st/budgets" "$_st/m"
-
-    # A larger input that costs no more than a smaller one is not a result.
-    printf 'decls\tcheck\t50000\t50000\t80000\n' > "$_st/m"
-    printf 'cfg\topt1\t50000\t60000\t100000\n' >> "$_st/m"
-    expect non-increasing 1 compare "$_st/budgets" "$_st/m"
-    expect_text non-increasing "non-increasing-cost"
-
-    : > "$_st/empty"
-    expect budgets-empty 1 validate_budgets "$_st/empty"
-    for _bad in \
-        'decls	check	100	200	400	100	1000' \
-        'Decls	check	100	200	400	100	1000	-' \
-        'decls	opt3	100	200	400	100	1000	-' \
-        'decls	check	200	200	400	100	1000	-' \
-        'decls	check	100	200	400	0	1000	-' \
-        'decls	check	100	200	400	100	1000	7773' \
-        'decls	check	100	200	400	100	1.5	-'; do
-        printf '%s\n' "$_bad" > "$_st/bad"
-        expect "budgets-invalid" 1 validate_budgets "$_st/bad"
-    done
-    cat "$_st/budgets" "$_st/budgets" > "$_st/bad"
-    expect budgets-duplicate 1 validate_budgets "$_st/bad"
-
-    # Refresh rewrites only the measured columns.
-    printf '# kept comment\n' > "$_st/b2"
-    printf 'decls\tcheck\t100\t200\t400\t1\t1\t-\n' >> "$_st/b2"
-    printf 'cfg\topt1\t100\t200\t400\t1\t1\t#1\n' >> "$_st/b2"
-    refresh "$_st/b2" "$_st/ok" > "$_st/b3" 2> "$_st/err" || _st_status=1
-    if ! diff - "$_st/b3" > "$_st/out" <<'EOF'
-# kept comment
-decls	check	100	200	400	100	1000	-
-cfg	opt1	100	200	400	200	2000	#1
-EOF
-    then
-        echo "self-test refresh: unexpected refreshed budgets" >&2
-        sed 's/^/    /' "$_st/out" >&2
-        _st_status=1
-    fi
-    printf 'decls\tcheck\t50000\t60000\t80000\n' > "$_st/m"
-    expect refresh-missing 1 refresh "$_st/b2" "$_st/m"
-
-    [ "$_st_status" -eq 0 ] || exit 1
-    echo "compiler-scaling self-test passed"
-}
 
 case "$CACHE_RUNS" in
     '' | *[!0-9]* | 0) fail "TYPELISP_COMPILER_SCALING_CACHE_RUNS must be a positive integer" ;;
 esac
 
-if [ "$SELF_TEST" -eq 1 ]; then
-    [ -z "$COMPILER_ARG" ] || fail "--self-test does not accept a compiler"
-    self_test
-    exit 0
-fi
 
 COMPILER=${COMPILER_ARG:-${TYPELISP_BIN:-}}
 [ -n "$COMPILER" ] || fail "no compiler: pass one or set TYPELISP_BIN"

@@ -600,7 +600,7 @@ surface:stdlib.comptime/ExprClause	builtin/fixed	-	-	compiler-private	unassessed
 surface:stdlib.comptime/ExprClauseList	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib.comptime/comptime-error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib.comptime/error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:stdlib.core-macros	builtin/fixed	-	-	transitional	unassessed	unassessed	docs/public-language-surface.md	-	-	-	#11189	-	interned-name	unassessed	src/compiler_builtin_ids.tl
+surface:stdlib.core-macros	builtin/fixed	-	-	transitional	unassessed	unassessed	SPEC.md	-	-	-	#11189	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib.core_macros	builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib.runtime	builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib.string	builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl

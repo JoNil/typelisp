@@ -73,7 +73,6 @@ TRACKED_PATHS="
 .gitattributes
 .gitignore
 .github/workflows/ci.yml
-CONTRIBUTING.md
 README.md
 SPEC.md
 typelisp.pkg

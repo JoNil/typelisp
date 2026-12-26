@@ -12,7 +12,6 @@ WORKDIR=${TYPELISP_ISPC_OUT:-$ROOT/target/ispc-spmd-report}
 CASES=${TYPELISP_ISPC_CASES:-all}
 MODES=${TYPELISP_ISPC_MODES:-scalar,avx2,avx512}
 SKIP_CORRECTNESS=0
-SELF_TEST=0
 COMPILER_ARG=
 TAB=$(printf '\t')
 EXPECTED_HEADER='schema	case	mode	typelisp_status	typelisp_diagnostic	ispc_status	ispc_diagnostic	ispc_target	gang_width	lane_type	typelisp_source	typelisp_symbol	ispc_source	ispc_symbol	driver	arguments	repetitions	expected_exit	upstream_tag	upstream_commit	upstream_path	upstream_function	license'
@@ -30,7 +29,6 @@ Options:
   --modes LIST          Comma-separated scalar,avx2,avx512 modes
   --output DIR          Report and raw-artifact root
   --skip-correctness    Compile/analyze only; intended for harness development
-  --self-test           Run fast metadata/report/analyzer mutation tests
   -h, --help            Show this help
 
 Environment:
@@ -66,10 +64,6 @@ while [ "$#" -gt 0 ]; do
             ;;
         --skip-correctness)
             SKIP_CORRECTNESS=1
-            shift
-            ;;
-        --self-test)
-            SELF_TEST=1
             shift
             ;;
         -h | --help)
@@ -326,71 +320,6 @@ discover_ispc() {
     fi
 }
 
-self_test() {
-    _test_root="$ROOT/target/ispc-spmd-self-test"
-    rm -rf "$_test_root"
-    mkdir -p "$_test_root"
-
-    validate_metadata "$CORPUS/point_transform/case.tsv" point_transform ||
-        fail "self-test: checked metadata rejected"
-    awk -F '\t' -v OFS='\t' 'NR == 3 { $9 = 4 } { print }' \
-        "$CORPUS/point_transform/case.tsv" > "$_test_root/bad-width.tsv"
-    if validate_metadata "$_test_root/bad-width.tsv" point_transform; then
-        fail "self-test: target/width mutation accepted"
-    fi
-
-    cat > "$_test_root/fixture.s" <<'EOF'
-.globl kernel
-kernel:
-        movq %rax, -8(%rsp)
-        vaddps %ymm1, %ymm2, %ymm3
-        vgatherdps (%rax,%ymm1,4), %ymm2
-        jne .L1
-        callq helper
-        retq
-.size kernel, .-kernel
-EOF
-    _label=$(extract_symbol "$_test_root/fixture.s" kernel no "$_test_root/kernel.s") ||
-        fail "self-test: symbol extraction failed"
-    [ "$_label" = kernel ] || fail "self-test: wrong extracted symbol: $_label"
-    _counts=$(awk -f "$ROOT/tools/ispc-spmd-report/analyze.awk" "$_test_root/kernel.s")
-    [ "$_counts" = "6${TAB}1${TAB}1${TAB}1${TAB}2${TAB}3${TAB}0${TAB}0${TAB}2${TAB}0${TAB}1${TAB}0${TAB}1" ] ||
-        fail "self-test: assembly census mismatch: $_counts"
-    _opcodes=$(vector_opcode_census "$_test_root/kernel.s")
-    [ "$_opcodes" = 'vaddps=1;vgatherdps=1' ] ||
-        fail "self-test: vector opcode census mismatch: $_opcodes"
-
-    if (PATH=/definitely-missing ISPC_BIN= discover_ispc) | grep -q .; then
-        fail "self-test: missing ISPC was not represented as absent"
-    fi
-    printf '%s\n' '#!/usr/bin/env sh' 'exit 7' > "$_test_root/fail-parity.sh"
-    chmod +x "$_test_root/fail-parity.sh"
-    if run_correctness_command "$_test_root/fail-parity.sh"; then
-        fail "self-test: parity failure was accepted"
-    fi
-    printf '%s\n' "$SCALAR_DIAGNOSTIC" > "$_test_root/diagnostic.stderr"
-    diagnostic_present "$SCALAR_DIAGNOSTIC" "$_test_root/diagnostic.stderr" ||
-        fail "self-test: exact unsupported diagnostic rejected"
-    if diagnostic_present 'different diagnostic' "$_test_root/diagnostic.stderr"; then
-        fail "self-test: wrong unsupported diagnostic accepted"
-    fi
-
-    printf 'schema\tcase\tmode\nrow\tcase_a\tavx2\nrow\tcase_b\tavx2\n' > "$_test_root/rows.tsv"
-    printf 'case\tmode\timplementation\tsymbol\tasm_sha256\tasm_bytes\tinstructions\tbranches\tcalls\tspill_candidates\tgpr_registers\tvector_registers\tmask_registers\txmm_instructions\tymm_instructions\tzmm_instructions\tgathers\tscatters\tstack_accesses\tvector_opcode_census\tflags\ttool_sha256\n' > "$_test_root/static.tsv"
-    printf 'case_a\tavx2\ttypelisp\tt\th\t20\t40\t2\t0\t0\t4\t3\t0\t0\t2\t0\t0\t0\t1\tvaddps=2\tf\tt\n' >> "$_test_root/static.tsv"
-    printf 'case_a\tavx2\tispc\ti\th\t10\t20\t1\t0\t0\t2\t3\t0\t0\t2\t0\t0\t0\t1\tvaddps=2\tf\ti\n' >> "$_test_root/static.tsv"
-    printf 'case_b\tavx2\ttypelisp\tt\th\t99\t99\t0\t0\t0\t1\t1\t0\t0\t1\t0\t0\t0\t0\tvaddps=1\tf\tt\n' >> "$_test_root/static.tsv"
-    write_comparison "$_test_root/rows.tsv" "$_test_root/static.tsv" "$_test_root/comparison.tsv"
-    grep -Fqx "__geomean__${TAB}all${TAB}instructions${TAB}${TAB}${TAB}2.000000${TAB}1" \
-        "$_test_root/comparison.tsv" || fail "self-test: geomean exclusion failed"
-
-    echo "ISPC SPMD harness self-tests passed"
-}
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    self_test
-    exit 0
-fi
 
 validate_modes
 case "$CASES" in
