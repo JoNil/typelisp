@@ -73723,107 +73723,1254 @@
           tc-sync-early-exit?
           ctx)])))
 
-;; What declared function `declared` returns, read from the tail of its body
-;; in its own module: 1 static text, 2 a fresh allocation in the arena active
-;; at its call, 0 unknown. A tail is a literal, a call, or the last form of a
-;; `begin` or `let`; each body has one, so a query follows one bounded chain
-;; and a cycle ends at the bound. The tail is the only exit of a summarized
-;; body: one that can also leave through a `return` or a `?` is unknown.
-(define (tc-sync-return-origin [ctx : TcContext] [declared : i64] [depth : i64]) : i64
+;; Join two internal return-origin values:
+;; 0 unknown (absorbing), 1 static/allocation-free, 2 fresh in caller's active
+;; arena, 3 never/diverges (identity).
+(define (tc-sync-origin-join [a : i64] [b : i64]) : i64
   (cond
-    [(or (< declared 0) (> depth 16)) 0]
-    [(or
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/append")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat-all")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat3")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat4")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat5")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat3-borrowed")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat4-borrowed")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/concat5-borrowed")
-        (tc-sync-stdlib-function? ctx declared "stdlib.string/int->string"))
-      2]
-    [else
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        declared)
-        [(Ok decl)
-          (match decl
-            [(DefFn _ _ params _ body _)
-              (let
-                [module-id : i64
-                  (csym.compiler-symbols-owner-module-id-at-index-or
-                    (tc-context-symbols ctx)
-                    declared
-                    cbi.compiler-builtin-id-fix-empty)]
-                [bound : TcNameIdList Nil]
-                (for [index (iterator.range 0 params.len)]
-                  (match (ast.ast-param-list-get
-                    (& params)
-                    index
-                    (ast.ast-param-fallback))
-                    [(Param name _ _)
-                      (set! bound (tc-name-id-list-cons bound name))]))
-                (let
-                  [home : TcContext
-                    (tc-context-with-module-id
-                      ctx
-                      (tc-env-key-name-text module-id)
-                      module-id)]
-                  [origin : i64 (tc-sync-tail-origin home bound body depth)]
-                  (if (and (> origin 0) (tc-sync-early-exit? home body))
-                    0
-                    origin)))]
-            [_ 0])]
-        [_ 0])]))
+    [(= a 3) b]
+    [(= b 3) a]
+    [(or (= a 0) (= b 0)) 0]
+    [(and (= a 1) (= b 1)) 1]
+    [else 2]))
 
-(define (tc-sync-tail-origin
+;; Whether type `ty` carries no arena-backed storage (e.g. scalars, unit, or
+;; aggregates composed solely of allocation-free fields).
+(define (tc-sync-type-allocation-free?
   [ctx : TcContext]
-  [bound : TcNameIdList]
-  [id : i64]
-  [depth : i64]) : i64
-  (match (ast.ast-expr-segment-bases-get-unspanned
-    (tc-context-expr-bases ctx)
-    id)
-    [(Literal (String _)) 1]
-    [(Begin body)
-      (if (> body.len 0)
-        (tc-sync-tail-origin
-          ctx
-          bound
-          (ast.ast-expr-list-get (& body) (- body.len 1) 0)
-          depth)
-        0)]
-    [(Let let-box)
-      (match (& (deref let-box))
-        [(Let bindings body)
+  [ty : (& ty ast.AstType)]) : bool
+  (match (tc-thread-transfer-type-class
+    ctx
+    (tc-empty-env-with-job-state (tc-context-job-state ctx))
+    ty
+    (& (Nil))
+    false)
+    [(Rejected _) false]
+    [_ true]))
+
+;; Whether type `ty` has owned arena-backed storage that can cross a sync
+;; boundary with an owner proof (excludes allocation-free scalars, borrows,
+;; raw pointers, and scoped regions).
+(define (tc-sync-type-needs-origin? [ctx : TcContext] [ty : (& ty ast.AstType)]) : bool
+  (if (tc-sync-type-allocation-free? ctx ty)
+    false
+    (match (tc-thread-transfer-type-class
+      ctx
+      (tc-empty-env-with-job-state (tc-context-job-state ctx))
+      ty
+      (& (Nil))
+      true)
+      [(Rejected _) false]
+      [_ true])))
+
+;; Local analysis state for `tc-sync-decl-origin-memo`.
+;; Local tags in `env-tags`: 0 unknown, 1 static/allocation-free, 2 fresh in
+;; caller's active arena, 4 fresh raw byte buffer allocated in caller's arena.
+(defstruct TcSyncOriginState
+  (early-origin i64)
+  (try-allowed? bool)
+  (has-try-err-storage? bool)
+  (switches-arena? bool)
+  (ret-enum-id i64)
+  (rebound effect_words.Vec)
+  (mutated effect_words.Vec)
+  (env-names effect_words.Vec)
+  (env-tags effect_words.Vec)
+  (depth i64))
+
+;; Memo table for `tc-sync-decl-origin-memo`:
+;; Slot values: 0 unvisited, 1 visiting (active cycle), 2..5 cached origin + 2.
+(defstruct TcSyncOriginMemo
+  (slots (__tl_dyn-array i64))
+  (hit-bound? bool))
+
+(define (tc-sync-origin-memo-new [count : i64]) : TcSyncOriginMemo
+  (TcSyncOriginMemo (__tl_make-array i64 count) false))
+
+(define (tc-sync-words-contains?
+  [words : (& words effect_words.Vec)]
+  [target : i64]) : bool
+  (let
+    [i : i64 0]
+    [n : i64 (effect_words.len words)]
+    (while (< i n)
+      (when (= (effect_words.get words i -1) target) (return true))
+      (+= i 1))
+    false))
+
+(define (tc-sync-words-add!
+  [words : (&mut words effect_words.Vec)]
+  [target : i64]) : unit
+  (when
+    (and (>= target 0) (not (tc-sync-words-contains? words target)))
+    (effect_words.push-ref! words target)))
+
+(define (tc-sync-env-push!
+  [state : (&mut state TcSyncOriginState)]
+  [name : i64]
+  [tag : i64]) : unit
+  (when
+    (>= name 0)
+    (effect_words.push-ref! (&mut state.env-names) name)
+    (effect_words.push-ref! (&mut state.env-tags) tag)))
+
+(define (tc-sync-env-pop-to!
+  [state : (&mut state TcSyncOriginState)]
+  [mark : i64]) : unit
+  (set! state.env-names.len mark)
+  (set! state.env-tags.len mark))
+
+(define (tc-sync-env-lookup [state : (& state TcSyncOriginState)] [name : i64]) : i64
+  (let
+    [i : i64 (- (effect_words.len (& state.env-names)) 1)]
+    (while (>= i 0)
+      (when
+        (= (effect_words.get (& state.env-names) i -1) name)
+        (return (effect_words.get (& state.env-tags) i 0)))
+      (-= i 1))
+    -1))
+
+(define (tc-sync-env-bound? [state : (& state TcSyncOriginState)] [name : i64]) : bool
+  (>= (tc-sync-env-lookup state name) 0))
+
+(define (tc-sync-extern-link-symbol-eq?
+  [ctx : TcContext]
+  [decl-index : i64]
+  [expected : (& expected str)]) : bool
+  (if (not
+    (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      decl-index))
+    false
+    (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+      (tc-context-symbols ctx)
+      decl-index)
+      [(Extern _ _ (Function) meta-box _)
+        (match (& (deref meta-box))
+          [(Metadata _ link-sym _ _ _)
+            (string.eq (ci.intern-id-str link-sym) expected)])]
+      [_ false])))
+
+(define (tc-sync-direct-var [ctx : TcContext] [id : i64]) : i64
+  (if (< id 0)
+    -1
+    (match (ast.ast-expr-segment-bases-get-unspanned
+      (tc-context-expr-bases ctx)
+      id)
+      [(Var name) name]
+      [_ -1])))
+
+(define (tc-sync-place-root-var [ctx : TcContext] [id : i64]) : i64
+  (if (< id 0)
+    -1
+    (match (ast.ast-expr-segment-bases-get-unspanned
+      (tc-context-expr-bases ctx)
+      id)
+      [(Var name) name]
+      [(or (StructGet base _) (ArrayRef base _) (TupleRef base _) (BoxGet base))
+        (tc-sync-place-root-var ctx base)]
+      [_ -1])))
+
+(define (tc-sync-resolve-callee-handle
+  [ctx : TcContext]
+  [state : (& state TcSyncOriginState)]
+  [name : i64]) : i64
+  (if (or (< name 0) (tc-sync-env-bound? state name))
+    (csym.compiler-symbols-missing-handle)
+    (let
+      [leading : i64
+        (if (= (effect_words.len (& state.env-names)) 0)
+          -1
+          (tc-global-effect-name-part ctx name true))]
+      (if (and (>= leading 0) (tc-sync-env-bound? state leading))
+        (csym.compiler-symbols-missing-handle)
+        (let
+          [direct : i64 (tc-callee-symbol-handle ctx name)]
+          (if (or
+            (csym.compiler-symbols-handle-found? direct)
+            (>= name (ci.intern-capacity))
+            (not (tc-bare-variant-name-id? name)))
+            direct
+            (tc-bare-variant-visible-handle ctx name)))))))
+
+;; Pre-scan `id` (skipping nested lambdas) for mutated/rebound local names and
+;; direct raw arena switches (`tl_arena_set` / `tls-current-arena-set!`).
+(define (tc-sync-prescan-expr!
+  [ctx : TcContext]
+  [state : (&mut state TcSyncOriginState)]
+  [id : i64]) : unit
+  (when (< id 0) (return unit))
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-segment-bases-get-unspanned (tc-context-expr-bases ctx) id)]
+    (match (& expr)
+      [(Lambda _) unit]
+      [(Set name value)
+        (tc-sync-words-add! (&mut state.rebound) name)
+        (tc-sync-words-add! (&mut state.mutated) name)
+        (tc-sync-prescan-expr! ctx state value)]
+      [(Replace place value)
+        (let
+          [direct : i64 (tc-sync-direct-var ctx place)]
+          [root : i64 (tc-sync-place-root-var ctx place)]
+          (when (>= direct 0) (tc-sync-words-add! (&mut state.rebound) direct))
+          (when (>= root 0) (tc-sync-words-add! (&mut state.mutated) root)))
+        (tc-sync-prescan-expr! ctx state place)
+        (tc-sync-prescan-expr! ctx state value)]
+      [(Borrow mutable _ place)
+        (when
+          mutable
           (let
-            [inner : TcNameIdList bound]
-            (for [index (iterator.range 0 bindings.len)]
-              (match (ast.ast-let-binding-list-get
-                bindings
-                index
-                (ast.ast-let-binding-fallback))
-                [(ast.AstLetBinding.Binding name _ _)
-                  (set! inner (tc-name-id-list-cons inner name))]))
-            (tc-sync-tail-origin ctx inner body depth))])]
-    [(Call callee _)
+            [direct : i64 (tc-sync-direct-var ctx place)]
+            [root : i64 (tc-sync-place-root-var ctx place)]
+            (when
+              (>= direct 0)
+              (tc-sync-words-add! (&mut state.rebound) direct))
+            (when (>= root 0) (tc-sync-words-add! (&mut state.mutated) root))))
+        (tc-sync-prescan-expr! ctx state place)]
+      [(PtrAddrOf place)
+        (let
+          [direct : i64 (tc-sync-direct-var ctx place)]
+          [root : i64 (tc-sync-place-root-var ctx place)]
+          (when (>= direct 0) (tc-sync-words-add! (&mut state.rebound) direct))
+          (when (>= root 0) (tc-sync-words-add! (&mut state.mutated) root)))
+        (tc-sync-prescan-expr! ctx state place)]
+      [(ArraySet arr idx value)
+        (let
+          [root : i64 (tc-sync-place-root-var ctx arr)]
+          (when (>= root 0) (tc-sync-words-add! (&mut state.mutated) root)))
+        (tc-sync-prescan-expr! ctx state arr)
+        (tc-sync-prescan-expr! ctx state idx)
+        (tc-sync-prescan-expr! ctx state value)]
+      [(ArrayPush arr value)
+        (let
+          [root : i64 (tc-sync-place-root-var ctx arr)]
+          (when
+            (>= root 0)
+            (tc-sync-words-add! (&mut state.rebound) root)
+            (tc-sync-words-add! (&mut state.mutated) root)))
+        (tc-sync-prescan-expr! ctx state arr)
+        (tc-sync-prescan-expr! ctx state value)]
+      [(or (StructSet base _ value) (BoxSet base value))
+        (let
+          [root : i64 (tc-sync-place-root-var ctx base)]
+          (when (>= root 0) (tc-sync-words-add! (&mut state.mutated) root)))
+        (tc-sync-prescan-expr! ctx state base)
+        (tc-sync-prescan-expr! ctx state value)]
+      [(Call callee args)
+        (let
+          [name : i64 (tc-sync-direct-var ctx callee)]
+          (when
+            (>= name 0)
+            (if (= name cbi.compiler-builtin-id-tls-current-arena-set-bang)
+              (set! state.switches-arena? true)
+              (let
+                [handle : i64 (tc-callee-symbol-handle ctx name)]
+                (when
+                  (and
+                    (csym.compiler-symbols-handle-found? handle)
+                    (=
+                      (csym.compiler-symbol-handle-kind handle)
+                      (csym.compiler-symbol-kind-extern))
+                    (tc-sync-extern-link-symbol-eq?
+                      ctx
+                      (csym.compiler-symbol-handle-index handle)
+                      "tl_arena_set"))
+                  (set! state.switches-arena? true))))))
+        (tc-sync-prescan-expr! ctx state callee)
+        (for [i (iterator.range 0 args.len)]
+          (tc-sync-prescan-expr! ctx state (ast.ast-expr-list-get args i -1)))]
+      [_
+        (let
+          [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+          (for [i (iterator.range 0 children.len)]
+            (tc-sync-prescan-expr!
+              ctx
+              state
+              (ast.ast-expr-list-get (& children) i -1))))])))
+
+;; Whether `id` is a raw byte buffer freshly allocated in the caller's active
+;; arena (used only to prove `string-from-bytes` pointers sound).
+(define (tc-sync-fresh-buffer-expr?
+  [ctx : TcContext]
+  [state : (& state TcSyncOriginState)]
+  [id : i64]) : bool
+  (if (< id 0)
+    false
+    (match (ast.ast-expr-segment-bases-get-unspanned
+      (tc-context-expr-bases ctx)
+      id)
+      [(or (PtrCast inner _) (Ann inner _))
+        (tc-sync-fresh-buffer-expr? ctx state inner)]
+      [(or (Begin items) (Unsafe items))
+        (and
+          (> items.len 0)
+          (tc-sync-fresh-buffer-expr?
+            ctx
+            state
+            (ast.ast-expr-list-get (& items) (- items.len 1) -1)))]
+      [(Var name) (= (tc-sync-env-lookup state name) 4)]
+      [(or (MakeArray _ _) (MakeArrayUninit _ _)) true]
+      [(ArrayData arr) (tc-sync-fresh-buffer-expr? ctx state arr)]
+      [(Call callee _)
+        (let
+          [name : i64 (tc-sync-direct-var ctx callee)]
+          [handle : i64 (tc-sync-resolve-callee-handle ctx state name)]
+          (and
+            (csym.compiler-symbols-handle-found? handle)
+            (=
+              (csym.compiler-symbol-handle-kind handle)
+              (csym.compiler-symbol-kind-extern))
+            (let
+              [idx : i64 (csym.compiler-symbol-handle-index handle)]
+              (or
+                (tc-sync-extern-link-symbol-eq? ctx idx "tl_alloc")
+                (tc-sync-extern-link-symbol-eq? ctx idx "tl_alloc_zeroed")))))]
+      [_ false])))
+
+(define (tc-sync-bind-pattern!
+  [state : (&mut state TcSyncOriginState)]
+  [pattern : (& pattern ast.AstPattern)]
+  [tag : i64]) : unit
+  (match pattern
+    [(or (Var name _) (Binding name))
+      (tc-sync-env-push!
+        state
+        name
+        (if (tc-sync-words-contains? (& state.mutated) name)
+          0
+          tag))]
+    [(or (Tuple items) (Variant _ items) (Array items) (Slice items _)
+         (Or items) (Fields items) (Field _ items))
       (let
-        [handle : i64
-          (tc-global-effect-handle
-            ctx
-            bound
-            (tc-expr-var-name-id
+        [list : (& pattern ast.AstPatternList) (& (deref items))]
+        (for [i (iterator.range 0 list.len)]
+          (tc-sync-bind-pattern! state (& (array-ref list.slots i)) tag)))]
+    [_ unit]))
+
+;; Whether `id` contains a `break` targeting the immediately enclosing `while`.
+(define (tc-sync-while-has-break? [ctx : TcContext] [id : i64]) : bool
+  (if (< id 0)
+    false
+    (let
+      [expr : ast.AstExpr
+        (ast.ast-expr-segment-bases-get-unspanned
+          (tc-context-expr-bases ctx)
+          id)]
+      (match (& expr)
+        [(Break) true]
+        [(or (While _ _) (ForOwnedState _) (ForOwnedStep _) (Foreach _)
+             (Lambda _))
+          false]
+        [_
+          (let
+            [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+            (for [i (iterator.range 0 children.len)]
+              (when
+                (tc-sync-while-has-break?
+                  ctx
+                  (ast.ast-expr-list-get (& children) i -1))
+                (return true)))
+            false)]))))
+
+(define (tc-sync-type-list-ctor-origin
+  [owner : TcContext]
+  [types : (& types ast.AstTypeList)]
+  [arg-origins : (& arg-origins effect_words.Vec)]) : i64
+  (if (!= types.len (effect_words.len arg-origins))
+    0
+    (let
+      [acc : i64 1]
+      (for [i (iterator.range 0 types.len)]
+        (let
+          [ty : ast.AstType
+            (tc-resolve-type
+              owner
+              (ast.ty-node-get
+                (ast.ast-type-list-get types i (ast.ast-type-id-fallback))))]
+          (unless
+            (tc-sync-type-allocation-free? owner (& ty))
+            (set!
+              acc
+              (tc-sync-origin-join acc (effect_words.get arg-origins i 0))))))
+      acc)))
+
+(define (tc-sync-struct-ctor-origin
+  [ctx : TcContext]
+  [decl-index : i64]
+  [arg-origins : (& arg-origins effect_words.Vec)]) : i64
+  (if (not
+    (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      decl-index))
+    0
+    (let
+      [owner : TcContext
+        (tc-context-with-nominal-owner-index-module ctx decl-index)]
+      [prev-provider : i64 (tc-context-provider-id owner)]
+      [prev-prov-id : i64 (tc-context-provider-provenance-id owner)]
+      [helper-prov-id : i64
+        (csym.compiler-symbols-provenance-id-at-index-or
+          (tc-context-symbols owner)
+          decl-index
+          -1)]
+      [_set : unit (tc-context-set-provenance-id! owner helper-prov-id)]
+      [res : i64
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols owner)
+          decl-index)
+          [(or (DefStruct _ _ _ _ fields) (DefStructLifetimes _ _ _ _ _ fields))
+            (if (!= fields.len (effect_words.len arg-origins))
+              0
+              (let
+                [acc : i64 1]
+                (for [i (iterator.range 0 fields.len)]
+                  (match (ast.ast-field-def-list-get
+                    fields
+                    i
+                    (ast.ast-field-def-fallback))
+                    [(Def _ field-ty _ _)
+                      (let
+                        [resolved : ast.AstType
+                          (tc-resolve-type owner field-ty)]
+                        (unless
+                          (tc-sync-type-allocation-free? owner (& resolved))
+                          (set!
+                            acc
+                            (tc-sync-origin-join
+                              acc
+                              (effect_words.get arg-origins i 0)))))]))
+                acc))]
+          [_ 0])]
+      [_restore : unit
+        (tc-context-restore-provider! owner prev-provider prev-prov-id)]
+      res)))
+
+(define (tc-sync-enum-variant-ctor-origin
+  [ctx : TcContext]
+  [owner-index : i64]
+  [variant-index : i64]
+  [arg-origins : (& arg-origins effect_words.Vec)]) : i64
+  (if (not
+    (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      owner-index))
+    0
+    (let
+      [owner : TcContext
+        (tc-context-with-nominal-owner-index-module ctx owner-index)]
+      [prev-provider : i64 (tc-context-provider-id owner)]
+      [prev-prov-id : i64 (tc-context-provider-provenance-id owner)]
+      [helper-prov-id : i64
+        (csym.compiler-symbols-provenance-id-at-index-or
+          (tc-context-symbols owner)
+          owner-index
+          -1)]
+      [_set : unit (tc-context-set-provenance-id! owner helper-prov-id)]
+      [res : i64
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols owner)
+          owner-index)
+          [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
+            (if (or (< variant-index 0) (>= variant-index variants.len))
+              0
+              (match (ast.ast-variant-def-list-get
+                variants
+                variant-index
+                (ast.ast-variant-def-fallback))
+                [(Def _ payloads _)
+                  (tc-sync-type-list-ctor-origin owner (& payloads) arg-origins)]))]
+          [_ 0])]
+      [_restore : unit
+        (tc-context-restore-provider! owner prev-provider prev-prov-id)]
+      res)))
+
+(define (tc-sync-ret-enum-variant-origin
+  [ctx : TcContext]
+  [enum-id : i64]
+  [variant-name : i64]
+  [arg-origins : (& arg-origins effect_words.Vec)]) : i64
+  (if (< enum-id 0)
+    0
+    (let
+      [enum-name-str : String (tc-nominal-name-id-display enum-id)]
+      [enum-ctx : TcContext
+        (tc-context-with-nominal-owner-module-id ctx enum-id)]
+      (match (tc-context-enum-variants-id ctx enum-id enum-name-str)
+        [(Ok variants)
+          (for [i (iterator.range 0 variants.len)]
+            (match (ast.ast-variant-def-list-get
+              (& variants)
+              i
+              (ast.ast-variant-def-fallback))
+              [(Def name payloads _)
+                (when
+                  (= name variant-name)
+                  (return
+                    (tc-sync-type-list-ctor-origin
+                      enum-ctx
+                      (& payloads)
+                      arg-origins)))]))
+          0]
+        [(Err _) 0]))))
+
+(define (tc-sync-seq-origin
+  [ctx : TcContext]
+  [state : (&mut state TcSyncOriginState)]
+  [memo : (&mut memo TcSyncOriginMemo)]
+  [in-caller-arena? : bool]
+  [in-return-pos? : bool]
+  [items : (& items ast.AstExprList)]) : i64
+  (if (= items.len 0)
+    1
+    (begin
+      (for [i (iterator.range 0 (- items.len 1))]
+        (when
+          (=
+            (tc-sync-expr-origin
+              ctx
+              state
+              memo
+              in-caller-arena?
+              false
+              (ast.ast-expr-list-get items i -1))
+            3)
+          (return 3)))
+      (tc-sync-expr-origin
+        ctx
+        state
+        memo
+        in-caller-arena?
+        in-return-pos?
+        (ast.ast-expr-list-get items (- items.len 1) -1)))))
+
+(define (tc-sync-expr-origin
+  [ctx : TcContext]
+  [state : (&mut state TcSyncOriginState)]
+  [memo : (&mut memo TcSyncOriginMemo)]
+  [in-caller-arena? : bool]
+  [in-return-pos? : bool]
+  [id : i64]) : i64
+  (when (< id 0) (return 0))
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-segment-bases-get-unspanned (tc-context-expr-bases ctx) id)]
+    (match (& expr)
+      [(Literal _) 1]
+      [(Var name)
+        (let
+          [local : i64 (tc-sync-env-lookup state name)]
+          (if (>= local 0)
+            (if (or (= local 1) (= local 2))
+              local
+              0)
+            (let
+              [empty : effect_words.Vec (effect_words.new)]
+              [handle : i64 (tc-sync-resolve-callee-handle ctx state name)]
+              (if (and
+                (csym.compiler-symbols-handle-found? handle)
+                (=
+                  (csym.compiler-symbol-handle-kind handle)
+                  (csym.compiler-symbol-kind-enum-variant)))
+                (tc-sync-enum-variant-ctor-origin
+                  ctx
+                  (csym.compiler-registry-handle-owner-index handle)
+                  (csym.compiler-registry-handle-child-index handle)
+                  (& empty))
+                (if (and in-return-pos? (>= state.ret-enum-id 0))
+                  (tc-sync-ret-enum-variant-origin
+                    ctx
+                    state.ret-enum-id
+                    name
+                    (& empty))
+                  0)))))]
+      [(or (Begin items) (Unsafe items))
+        (tc-sync-seq-origin
+          ctx
+          state
+          memo
+          in-caller-arena?
+          in-return-pos?
+          items)]
+      [(Let let-box)
+        (match (& (deref let-box))
+          [(Let bindings body)
+            (let
+              [mark : i64 (effect_words.len (& state.env-names))]
+              (for [i (iterator.range 0 bindings.len)]
+                (match (ast.ast-let-binding-list-get
+                  bindings
+                  i
+                  (ast.ast-let-binding-fallback))
+                  [(ast.AstLetBinding.Binding name maybe-ty init)
+                    (let
+                      [o : i64
+                        (tc-sync-expr-origin
+                          ctx
+                          state
+                          memo
+                          in-caller-arena?
+                          false
+                          init)]
+                      (when (= o 3) (tc-sync-env-pop-to! state mark) (return 3))
+                      (let
+                        [tag : i64
+                          (if (tc-sync-words-contains? (& state.mutated) name)
+                            (if (and
+                              (not
+                                (tc-sync-words-contains? (& state.rebound) name))
+                              in-caller-arena?
+                              (tc-sync-fresh-buffer-expr? ctx state init))
+                              4
+                              0)
+                            (cond
+                              [(or (= o 1) (= o 2)) o]
+                              [(and
+                                  in-caller-arena?
+                                  (tc-sync-fresh-buffer-expr? ctx state init))
+                                4]
+                              [else
+                                (match (& maybe-ty)
+                                  [(Some ty)
+                                    (if (tc-sync-type-allocation-free? ctx ty)
+                                      1
+                                      0)]
+                                  [(No) 0])]))]
+                        (tc-sync-env-push! state name tag)))]))
+              (let
+                [res : i64
+                  (tc-sync-expr-origin
+                    ctx
+                    state
+                    memo
+                    in-caller-arena?
+                    in-return-pos?
+                    body)]
+                (tc-sync-env-pop-to! state mark)
+                res))])]
+      [(If cond-id then-id else-id)
+        (when
+          (=
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false cond-id)
+            3)
+          (return 3))
+        (let
+          [to : i64
+            (tc-sync-expr-origin
+              ctx
+              state
+              memo
+              in-caller-arena?
+              in-return-pos?
+              then-id)]
+          [eo : i64
+            (tc-sync-expr-origin
+              ctx
+              state
+              memo
+              in-caller-arena?
+              in-return-pos?
+              else-id)]
+          (tc-sync-origin-join to eo))]
+      [(Match match-box)
+        (match (& (deref match-box))
+          [(Match scrut arms)
+            (let
+              [so : i64
+                (tc-sync-expr-origin
+                  ctx
+                  state
+                  memo
+                  in-caller-arena?
+                  false
+                  scrut)]
+              (when (= so 3) (return 3))
+              (let
+                [pat-tag : i64
+                  (if (or (= so 1) (= so 2))
+                    so
+                    0)]
+                [acc : i64 3]
+                (for [i (iterator.range 0 arms.len)]
+                  (match (ast.ast-match-arm-list-get
+                    arms
+                    i
+                    (ast.ast-match-arm-fallback))
+                    [(Arm pat body)
+                      (let
+                        [mark : i64 (effect_words.len (& state.env-names))]
+                        (tc-sync-bind-pattern! state (& pat) pat-tag)
+                        (let
+                          [ao : i64
+                            (tc-sync-expr-origin
+                              ctx
+                              state
+                              memo
+                              in-caller-arena?
+                              in-return-pos?
+                              body)]
+                          (tc-sync-env-pop-to! state mark)
+                          (set! acc (tc-sync-origin-join acc ao))))]))
+                acc))])]
+      [(While cond-id body-items)
+        (when
+          (=
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false cond-id)
+            3)
+          (return 3))
+        (let
+          [done : bool false]
+          [has-break : bool false]
+          (for [i (iterator.range 0 body-items.len)]
+            (let
+              [item : i64 (ast.ast-expr-list-get body-items i -1)]
+              (when
+                (and (not has-break) (tc-sync-while-has-break? ctx item))
+                (set! has-break true))
+              (unless
+                done
+                (when
+                  (=
+                    (tc-sync-expr-origin
+                      ctx
+                      state
+                      memo
+                      in-caller-arena?
+                      false
+                      item)
+                    3)
+                  (set! done true)))))
+          (if (and
+            (not has-break)
+            (match (ast.ast-expr-segment-bases-get-unspanned
               (tc-context-expr-bases ctx)
-              (& (tc-context-expr-get ctx callee))))]
-        (if (csym.compiler-symbols-handle-found? handle)
-          (tc-sync-return-origin
-            ctx
-            (csym.compiler-symbol-handle-index handle)
-            (+ depth 1))
-          0))]
-    [_ 0]))
+              cond-id)
+              [(Literal (Bool true)) true]
+              [_ false]))
+            3
+            0))]
+      [(ForOwnedState payload)
+        (let
+          [bs : i64 (tc-context-expr-bases ctx)]
+          [src : i64 (ast.ast-for-owned-state-source payload)]
+          [snm : i64
+            (tc-for-owned-name-id
+              bs
+              (ast.ast-for-owned-state-source-name payload))]
+          [inm : i64
+            (tc-for-owned-name-id
+              bs
+              (ast.ast-for-owned-state-index-name payload))]
+          [body : i64 (ast.ast-for-owned-state-body payload)]
+          (when
+            (=
+              (tc-sync-expr-origin ctx state memo in-caller-arena? false src)
+              3)
+            (return 3))
+          (let
+            [mark : i64 (effect_words.len (& state.env-names))]
+            (tc-sync-env-push! state snm 0)
+            (tc-sync-env-push! state inm 0)
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false body)
+            (tc-sync-env-pop-to! state mark)
+            0))]
+      [(ForOwnedStep payload)
+        (let
+          [bs : i64 (tc-context-expr-bases ctx)]
+          [bname : i64
+            (tc-for-owned-name-id
+              bs
+              (ast.ast-for-owned-step-binding-name payload))]
+          [mark : i64 (effect_words.len (& state.env-names))]
+          [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+          (tc-sync-env-push! state bname 0)
+          (for [i (iterator.range 0 children.len)]
+            (tc-sync-expr-origin
+              ctx
+              state
+              memo
+              in-caller-arena?
+              false
+              (ast.ast-expr-list-get (& children) i -1)))
+          (tc-sync-env-pop-to! state mark)
+          0)]
+      [(WithResource res-box)
+        (match (& (deref res-box))
+          [(WithResource bindings body)
+            (let
+              [mark : i64 (effect_words.len (& state.env-names))]
+              (for [i (iterator.range 0 bindings.len)]
+                (match (ast.ast-resource-binding-list-get
+                  bindings
+                  i
+                  (ast.ast-resource-binding-fallback))
+                  [(ast.AstResourceBinding.Binding name init cleanup _)
+                    (when
+                      (=
+                        (tc-sync-expr-origin
+                          ctx
+                          state
+                          memo
+                          in-caller-arena?
+                          false
+                          init)
+                        3)
+                      (tc-sync-env-pop-to! state mark)
+                      (return 3))
+                    (when
+                      (=
+                        (tc-sync-expr-origin
+                          ctx
+                          state
+                          memo
+                          in-caller-arena?
+                          false
+                          cleanup)
+                        3)
+                      (tc-sync-env-pop-to! state mark)
+                      (return 3))
+                    (tc-sync-env-push! state name 0)]))
+              (let
+                [res : i64
+                  (tc-sync-seq-origin
+                    ctx
+                    state
+                    memo
+                    in-caller-arena?
+                    in-return-pos?
+                    body)]
+                (tc-sync-env-pop-to! state mark)
+                res))])]
+      [(or (InArena target body) (WithEscape target body))
+        (when
+          (=
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false target)
+            3)
+          (return 3))
+        (tc-sync-seq-origin ctx state memo false in-return-pos? body)]
+      [(or (WithRegion _ body) (WithScratch body))
+        (tc-sync-seq-origin ctx state memo false in-return-pos? body)]
+      [(Ann inner _)
+        (tc-sync-expr-origin
+          ctx
+          state
+          memo
+          in-caller-arena?
+          in-return-pos?
+          inner)]
+      [(Comptime inner)
+        (tc-sync-expr-origin ctx state memo false in-return-pos? inner)]
+      [(StringFromBytes ptr len)
+        (when
+          (= (tc-sync-expr-origin ctx state memo in-caller-arena? false ptr) 3)
+          (return 3))
+        (when
+          (= (tc-sync-expr-origin ctx state memo in-caller-arena? false len) 3)
+          (return 3))
+        (if (and in-caller-arena? (tc-sync-fresh-buffer-expr? ctx state ptr))
+          2
+          0)]
+      [(Box inner)
+        (let
+          [o : i64
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false inner)]
+          (cond
+            [(= o 3) 3]
+            [(and in-caller-arena? (or (= o 1) (= o 2))) 2]
+            [else 0]))]
+      [(or (Tuple items) (Array items))
+        (let
+          [acc : i64 1]
+          (for [i (iterator.range 0 items.len)]
+            (let
+              [o : i64
+                (tc-sync-expr-origin
+                  ctx
+                  state
+                  memo
+                  in-caller-arena?
+                  false
+                  (ast.ast-expr-list-get items i -1))]
+              (when (= o 3) (return 3))
+              (set! acc (tc-sync-origin-join acc o))))
+          acc)]
+      [(DynArray items)
+        (let
+          [acc : i64 1]
+          (for [i (iterator.range 0 items.len)]
+            (let
+              [o : i64
+                (tc-sync-expr-origin
+                  ctx
+                  state
+                  memo
+                  in-caller-arena?
+                  false
+                  (ast.ast-expr-list-get items i -1))]
+              (when (= o 3) (return 3))
+              (set! acc (tc-sync-origin-join acc o))))
+          (if (and in-caller-arena? (or (= acc 1) (= acc 2)))
+            2
+            0))]
+      [(MakeArray _ count)
+        (when
+          (=
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false count)
+            3)
+          (return 3))
+        (if in-caller-arena?
+          2
+          0)]
+      [(Return inner)
+        (let
+          [o : i64
+            (tc-sync-expr-origin ctx state memo in-caller-arena? true inner)]
+          (when
+            (!= o 3)
+            (set! state.early-origin (tc-sync-origin-join state.early-origin o)))
+          3)]
+      [(Try inner)
+        (let
+          [o : i64
+            (tc-sync-expr-origin ctx state memo in-caller-arena? false inner)]
+          (when (= o 3) (return 3))
+          (let
+            [exit-o : i64
+              (if (and state.try-allowed? (not state.has-try-err-storage?))
+                1
+                o)]
+            (set!
+              state.early-origin
+              (tc-sync-origin-join state.early-origin exit-o)))
+          o)]
+      [(or (Break) (Continue)) 3]
+      [(Lambda _) 0]
+      [(Call callee args)
+        (let
+          [name : i64 (tc-sync-direct-var ctx callee)]
+          (when
+            (< name 0)
+            (when
+              (=
+                (tc-sync-expr-origin
+                  ctx
+                  state
+                  memo
+                  in-caller-arena?
+                  false
+                  callee)
+                3)
+              (return 3)))
+          (let
+            [arg-origins : effect_words.Vec (effect_words.new)]
+            (for [i (iterator.range 0 args.len)]
+              (let
+                [o : i64
+                  (tc-sync-expr-origin
+                    ctx
+                    state
+                    memo
+                    in-caller-arena?
+                    false
+                    (ast.ast-expr-list-get args i -1))]
+                (when (= o 3) (return 3))
+                (effect_words.push-ref! (&mut arg-origins) o)))
+            (when (or (< name 0) (tc-sync-env-bound? state name)) (return 0))
+            (let
+              [handle : i64 (tc-sync-resolve-callee-handle ctx state name)]
+              (if (csym.compiler-symbols-handle-found? handle)
+                (let
+                  [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                  (cond
+                    [(or
+                        (= kind (csym.compiler-symbol-kind-function-define))
+                        (= kind (csym.compiler-symbol-kind-extern))
+                        (= kind (csym.compiler-symbol-kind-defdispatch)))
+                      (let
+                        [o : i64
+                          (tc-sync-decl-origin-memo
+                            ctx
+                            memo
+                            (csym.compiler-symbol-handle-index handle)
+                            (+ state.depth 1))]
+                        (cond
+                          [(= o 3) 3]
+                          [(= o 1) 1]
+                          [(= o 2)
+                            (if in-caller-arena?
+                              2
+                              0)]
+                          [else 0]))]
+                    [(= kind (csym.compiler-symbol-kind-defstruct))
+                      (tc-sync-struct-ctor-origin
+                        ctx
+                        (csym.compiler-symbol-handle-index handle)
+                        (& arg-origins))]
+                    [(= kind (csym.compiler-symbol-kind-enum-variant))
+                      (tc-sync-enum-variant-ctor-origin
+                        ctx
+                        (csym.compiler-registry-handle-owner-index handle)
+                        (csym.compiler-registry-handle-child-index handle)
+                        (& arg-origins))]
+                    [else 0]))
+                (cond
+                  [(or
+                      (= name cbi.compiler-builtin-id-string-append)
+                      (= name cbi.compiler-builtin-id-string-concat))
+                    (if in-caller-arena?
+                      2
+                      0)]
+                  [(and in-return-pos? (>= state.ret-enum-id 0))
+                    (tc-sync-ret-enum-variant-origin
+                      ctx
+                      state.ret-enum-id
+                      name
+                      (& arg-origins))]
+                  [else 0])))))]
+      [_
+        (let
+          [children : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
+          (for [i (iterator.range 0 children.len)]
+            (when
+              (=
+                (tc-sync-expr-origin
+                  ctx
+                  state
+                  memo
+                  in-caller-arena?
+                  false
+                  (ast.ast-expr-list-get (& children) i -1))
+                3)
+              (return 3)))
+          0)])))
+
+;; Internal memoized return-origin of declaration `declared`:
+;; 0 unknown, 1 static text / allocation-free on every exit path,
+;; 2 static or fresh allocation in the caller's active arena on every exit path,
+;; 3 never returns (diverging).
+(define (tc-sync-decl-origin-memo
+  [ctx : TcContext]
+  [memo : (&mut memo TcSyncOriginMemo)]
+  [declared : i64]
+  [depth : i64]) : i64
+  (when
+    (or
+      (< declared 0)
+      (not
+        (csym.compiler-symbols-decl-valid-index?
+          (tc-context-symbols ctx)
+          declared)))
+    (return 0))
+  (let
+    [has-slot? : bool (< declared (array-length memo.slots))]
+    (when
+      has-slot?
+      (let
+        [cached : i64 (array-ref memo.slots declared)]
+        (when (>= cached 2) (return (- cached 2)))
+        (when (= cached 1) (return 0))))
+    (when (> depth 64) (set! memo.hit-bound? true) (return 0))
+    (when has-slot? (set! (array-ref memo.slots declared) 1))
+    (let
+      [prev-hit : bool memo.hit-bound?]
+      [owner : TcContext
+        (tc-context-with-nominal-owner-index-module ctx declared)]
+      [owner-mod-id : i64 (tc-context-module-id owner)]
+      (set! memo.hit-bound? false)
+      (let
+        [res : i64
+          (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+            (tc-context-symbols ctx)
+            declared)
+            [(Extern _ _ (Function) _ ty)
+              (if (tc-tli-hydrated-symbol? ctx owner-mod-id declared)
+                (let
+                  [flags : i64
+                    (tc-tli-hydrated-fn-summary-flags
+                      ctx
+                      (tc-tli-hydrated-decl-canonical-id ctx declared))]
+                  (cond
+                    [(< flags 0) 0]
+                    [(!= (bit-and flags 8) 0) 3]
+                    [(!= (bit-and flags tli.tli-fn-sync-return-static) 0) 1]
+                    [(!= (bit-and flags tli.tli-fn-sync-return-fresh) 0) 2]
+                    [else 0]))
+                (match (tc-type-strip-region (tc-resolve-type owner ty))
+                  [(Func _ ret)
+                    (match (tc-resolve-type owner (ast.ty-node-get ret))
+                      [(Never) 3]
+                      [_ 0])]
+                  [_ 0]))]
+            [(DefDispatch _ _ variants)
+              (if (= variants.len 0)
+                0
+                (let
+                  [prev-provider : i64 (tc-context-provider-id owner)]
+                  [prev-prov-id : i64 (tc-context-provider-provenance-id owner)]
+                  [helper-prov-id : i64
+                    (csym.compiler-symbols-provenance-id-at-index-or
+                      (tc-context-symbols owner)
+                      declared
+                      -1)]
+                  [_set : unit
+                    (tc-context-set-provenance-id! owner helper-prov-id)]
+                  [ids : (__tl_dyn-array i64)
+                    (tc-dispatch-variant-decl-indices owner variants)]
+                  [acc : i64 3]
+                  (for [i (iterator.range 0 variants.len)]
+                    (let
+                      [vi : i64 (array-ref ids i)]
+                      (set!
+                        acc
+                        (if (< vi 0)
+                          0
+                          (tc-sync-origin-join
+                            acc
+                            (tc-sync-decl-origin-memo owner memo vi (+ depth 1)))))))
+                  (tc-context-restore-provider!
+                    owner
+                    prev-provider
+                    prev-prov-id)
+                  acc))]
+            [(DefFn _ _ params ret body _)
+              (let
+                [prev-provider : i64 (tc-context-provider-id owner)]
+                [prev-prov-id : i64 (tc-context-provider-provenance-id owner)]
+                [helper-prov-id : i64
+                  (csym.compiler-symbols-provenance-id-at-index-or
+                    (tc-context-symbols owner)
+                    declared
+                    -1)]
+                [_set : unit
+                  (tc-context-set-provenance-id! owner helper-prov-id)]
+                [resolved-ret : ast.AstType (tc-resolve-type owner ret)]
+                [fn-res : i64
+                  (cond
+                    [(match (& resolved-ret)
+                        [(Never) true]
+                        [_ false])
+                      3]
+                    [(not (tc-sync-type-needs-origin? owner (& resolved-ret)))
+                      0]
+                    [else
+                      (let
+                        [try-allowed? : bool false]
+                        [has-try-err-storage? : bool true]
+                        [ret-enum-id : i64
+                          (match (tc-type-strip-region resolved-ret)
+                            [(or (Enum name) (EnumArgs name _)) name]
+                            [_ -1])]
+                        (match (tc-result-info owner false resolved-ret)
+                          [(Ok info)
+                            (set! try-allowed? true)
+                            (match (tc-result-info-kind info)
+                              [(TcTryOption) (set! has-try-err-storage? false)]
+                              [(TcTryResult)
+                                (let
+                                  [err-ty : ast.AstType
+                                    (tc-result-info-err-type info)]
+                                  (set!
+                                    has-try-err-storage?
+                                    (not
+                                      (tc-sync-type-allocation-free?
+                                        owner
+                                        (& err-ty)))))])]
+                          [(Err _) unit])
+                        (let
+                          [state : TcSyncOriginState
+                            (TcSyncOriginState
+                              3
+                              try-allowed?
+                              has-try-err-storage?
+                              false
+                              ret-enum-id
+                              (effect_words.new)
+                              (effect_words.new)
+                              (effect_words.new)
+                              (effect_words.new)
+                              depth)]
+                          (tc-sync-prescan-expr! owner (&mut state) body)
+                          (for [index (iterator.range 0 params.len)]
+                            (match (ast.ast-param-list-get
+                              params
+                              index
+                              (ast.ast-param-fallback))
+                              [(Param name param-ty _)
+                                (let
+                                  [resolved-param : ast.AstType
+                                    (tc-resolve-type owner param-ty)]
+                                  [tag : i64
+                                    (if (and
+                                      (not
+                                        (tc-sync-words-contains?
+                                          (& state.mutated)
+                                          name))
+                                      (tc-sync-type-allocation-free?
+                                        owner
+                                        (& resolved-param)))
+                                      1
+                                      0)]
+                                  (tc-sync-env-push! (&mut state) name tag))]))
+                          (let
+                            [tail : i64
+                              (tc-sync-expr-origin
+                                owner
+                                (&mut state)
+                                memo
+                                (not state.switches-arena?)
+                                true
+                                body)]
+                            (tc-sync-origin-join state.early-origin tail))))])]
+                [_restore : unit
+                  (tc-context-restore-provider!
+                    owner
+                    prev-provider
+                    prev-prov-id)]
+                fn-res)]
+            [_ 0])]
+        (when
+          has-slot?
+          (set!
+            (array-ref memo.slots declared)
+            (if memo.hit-bound?
+              0
+              (+ res 2))))
+        (set! memo.hit-bound? (or prev-hit memo.hit-bound?))
+        res))))
+
+;; What declared function `declared` returns across all exit paths:
+;; 1 static text, 2 a fresh allocation in the caller's active arena (or static
+;; text), 0 unknown.
+(define (tc-sync-return-origin [ctx : TcContext] [declared : i64] [depth : i64]) : i64
+  (let
+    [count : i64 (csym.compiler-symbols-decl-count (tc-context-symbols ctx))]
+    [memo : TcSyncOriginMemo (tc-sync-origin-memo-new count)]
+    [origin : i64 (tc-sync-decl-origin-memo ctx (&mut memo) declared depth)]
+    (if (= origin 3)
+      0
+      origin)))
+
+;; Batch return-origin summary for declarations `0 .. count - 1` sharing one
+;; memo table so the entire declaration set is analyzed in linear time.
+(define (tc-sync-return-origins [ctx : TcContext] [count : i64]) : (__tl_dyn-array
+    i64)
+  (let
+    [memo : TcSyncOriginMemo (tc-sync-origin-memo-new count)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref out index)
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols ctx)
+          index)
+          [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _))
+            (let
+              [origin : i64 (tc-sync-decl-origin-memo ctx (&mut memo) index 0)]
+              (if (= origin 3)
+                0
+                origin))]
+          [_ 0])))
+    out))
 
 ;; The owner proof of a certified body's synchronization payloads: the facts a
 ;; backward derivation reads from the normalized nodes. Each array holds its

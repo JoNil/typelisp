@@ -10928,9 +10928,10 @@ allocated. The value is one of:
 - a value a checked store handed back: a `recv` result, the payload a `SendErr`
   returns, or the result of `replace!`;
 - a fresh allocation in the arena of a local `arena.make-atomic` owner: inside
-  `(in-arena owner ...)`, a call to a `stdlib.string` allocator (`append`, the
-  `concat` family, `int->string`) or to a function whose body ends in such a
-  call, a string literal, or another such function.
+  `(in-arena owner ...)`, a call to a function whose return-origin summary
+  proves that every exit path produces static text or a fresh allocation in the
+  caller's active arena (including `stdlib.string` allocators and user-defined
+  helpers that construct or delegate to them across all exit paths).
 
 The value may pass through `let` and by-value `match` binders that are bound
 once and never assigned, replaced or borrowed mutably. Aggregates, projections

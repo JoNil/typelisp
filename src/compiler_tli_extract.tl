@@ -722,7 +722,20 @@
   ;; signature type ids of every call through a function value it reaches; -1
   ;; stands for the whole union or a node no call site typed.
   (plain-types i64_map.Map)
-  (plain-calls (__tl_dyn-array indices.Vec)))
+  (plain-calls (__tl_dyn-array indices.Vec))
+  ;; Per declaration: sync return origin (0 unknown, 1 static, 2 fresh).
+  (sync-return-origin (__tl_dyn-array i64)))
+
+(define (tli-extract-sync-return-flag [origin : i64])
+  (:cold) : i64
+  (cond
+    [(= origin 1) tli.tli-fn-sync-return-static]
+    [(= origin 2) tli.tli-fn-sync-return-fresh]
+    [else 0]))
+
+(define (tli-extract-sync-return-origins [ctx : tc.TcContext] [count : i64])
+  (:cold) : (__tl_dyn-array i64)
+  (tc.tc-sync-return-origins ctx count))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -947,7 +960,8 @@
             calls
             (tc.tc-call-flow-rows ctx count)
             plain-types
-            plain-calls))))))
+            plain-calls
+            (tli-extract-sync-return-origins ctx count)))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
 ;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
@@ -1638,7 +1652,11 @@
           tli.tli-fn-spawn-callback)
         (tli-extract-flag
           (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
-          tli.tli-fn-spawn-calls-any))
+          tli.tli-fn-spawn-calls-any)
+        (if comptime-only
+          0
+          (tli-extract-sync-return-flag
+            (array-ref facts.sync-return-origin index))))
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
@@ -1967,6 +1985,9 @@
         [(Func _ result-id) (ast.ty-node-get result-id)]
         [_ (ast.AstType.Unit)])]
     [all-flags : i64 12]
+    [sync-origin : i64 3]
+    [sync-mask : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
     [any-flags : i64
       (+
         (tli-extract-flag unsafe-decl 1)
@@ -1992,6 +2013,7 @@
         (if (< index 0)
           (begin
             (set! all-flags 0)
+            (set! sync-origin 0)
             (indices.push-ref! (&mut plain-calls-out) -1)
             (set!
               any-flags
@@ -2019,6 +2041,11 @@
                 false)]
             (set! all-flags (bit-and all-flags row.effect-flags))
             (set!
+              sync-origin
+              (tc.tc-sync-origin-join
+                sync-origin
+                (array-ref facts.sync-return-origin index)))
+            (set!
               any-flags
               (bit-or
                 any-flags
@@ -2028,8 +2055,10 @@
                     (bit-or
                       12
                       (bit-or
-                        tli.tli-fn-arena-callback
-                        tli.tli-fn-spawn-callback))))))
+                        sync-mask
+                        (bit-or
+                          tli.tli-fn-arena-callback
+                          tli.tli-fn-spawn-callback)))))))
             (set! mask (bit-or mask row.arena-arg-store-mask))
             (let
               [buckets : indices.Vec (indices.new)]
@@ -2067,7 +2096,9 @@
                   (&mut spawn-calls-out)
                   (indices.get calls k -1))))))))
     (tli.TliFnSummary
-      (bit-or any-flags all-flags)
+      (bit-or
+        (bit-or any-flags all-flags)
+        (tli-extract-sync-return-flag sync-origin))
       mask
       (tli-extract-finish-vector i64 extra)
       (if (or

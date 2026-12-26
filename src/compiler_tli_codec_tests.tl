@@ -2324,3 +2324,109 @@
         (array-length decoded-b.compact-bodies)
         3
         "compact decoded compact body count"))))
+
+(test
+  tli-sync-return-origin-flags-round-trip-and-reject-invalid
+  (let
+    [static-bundle : tli.TliBundle (tli-test-bundle false)]
+    [fresh-bundle : tli.TliBundle (tli-test-bundle false)]
+    [both-bits : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    (set!
+      (array-ref (array-ref static-bundle.modules 0).functions 0).is-extern
+      false)
+    (set!
+      (array-ref (array-ref static-bundle.modules 0).functions 0).summary.effect-flags
+      tli.tli-fn-sync-return-static)
+    (set!
+      (array-ref (array-ref static-bundle.modules 0).dispatches 0).summary.effect-flags
+      tli.tli-fn-sync-return-static)
+    (set!
+      (array-ref (array-ref fresh-bundle.modules 0).functions 0).is-extern
+      false)
+    (set!
+      (array-ref (array-ref fresh-bundle.modules 0).functions 0).summary.effect-flags
+      tli.tli-fn-sync-return-fresh)
+    (set!
+      (array-ref (array-ref fresh-bundle.modules 0).dispatches 0).summary.effect-flags
+      tli.tli-fn-sync-return-fresh)
+    (let
+      [dec-static : tli.TliBundle
+        (tli-test-round-trip (& (codec.tli-encode-bundle (& static-bundle))))]
+      [dec-fresh : tli.TliBundle
+        (tli-test-round-trip (& (codec.tli-encode-bundle (& fresh-bundle))))]
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-static.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-return-static
+        "static sync return origin flag round-trips on fn")
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-static.modules 0).dispatches 1).summary.effect-flags
+        tli.tli-fn-sync-return-static
+        "static sync return origin flag round-trips on dispatch")
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-fresh.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-return-fresh
+        "fresh sync return origin flag round-trips on fn")
+      (test.assert-i64-eq
+        (array-ref (array-ref dec-fresh.modules 0).dispatches 1).summary.effect-flags
+        tli.tli-fn-sync-return-fresh
+        "fresh sync return origin flag round-trips on dispatch"))
+    ;; Both static and fresh bits set simultaneously must fail decode and skim.
+    (let
+      [bad-fn : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).is-extern
+        false)
+      (set!
+        (array-ref (array-ref bad-fn.modules 0).functions 0).summary.effect-flags
+        both-bits)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-fn))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_ (test.assert-true false "accepted fn with both sync bits set")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted fn with both sync bits set")]))))
+    ;; Dispatch with both sync bits set must fail decode.
+    (let
+      [bad-disp : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-disp.modules 0).dispatches 0).summary.effect-flags
+        both-bits)
+      (match (codec.tli-decode-bundle
+        (& (codec.tli-encode-bundle (& bad-disp))))
+        [(codec.TliBundleResult.Err err)
+          (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+        [_ (test.assert-true false "accepted dispatch with both sync bits set")]))
+    ;; Extern with sync return origin bit set must fail decode and skim.
+    (let
+      [bad-ext : tli.TliBundle (tli-test-bundle false)]
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).is-extern
+        true)
+      (set!
+        (array-ref (array-ref bad-ext.modules 0).functions 0).summary.effect-flags
+        tli.tli-fn-sync-return-fresh)
+      (let
+        [encoded : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bad-ext))]
+        (match (codec.tli-decode-bundle (& encoded))
+          [(codec.TliBundleResult.Err err)
+            (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+          [_ (test.assert-true false "accepted extern with sync return flag")])
+        (let
+          [dir : codec.TliDirectory (tli-test-owned-directory (& encoded))]
+          (match (tli-test-skim (& dir))
+            [(codec.TliBudgetedModuleResult.Err err)
+              (tli-test-error! (& err) (tli.TliDecodeError.Flags))]
+            [_
+              (test.assert-true
+                false
+                "skim accepted extern with sync return flag")]))))))

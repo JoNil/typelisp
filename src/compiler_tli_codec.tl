@@ -2672,6 +2672,28 @@
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
     (when
+      (=
+        (bit-and
+          effect-flags
+          (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+        (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin sets both static and fresh bits"))
+    (when
+      (and
+        extern?
+        (!=
+          (bit-and
+            effect-flags
+            (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh))
+          0))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI extern function cannot carry sync return origin flags"))
+    (when
       (and
         (!= (bit-and effect-flags tli.tli-fn-spmd-scalar) 0)
         (= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0))
@@ -2779,6 +2801,20 @@
         [extras : i64 (tli-read-count! rd 4 0)]
         [callbacks : i64
           (bit-or tli.tli-fn-arena-callback tli.tli-fn-spawn-callback)]
+        [sync-bits : i64
+          (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+        (when
+          (= (bit-and flags sync-bits) sync-bits)
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI sync return origin sets both static and fresh bits"))
+        (when
+          (and (!= extern 0) (!= (bit-and flags sync-bits) 0))
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI extern function cannot carry sync return origin flags"))
         (tli-skim-bytes! rd (* 4 extras))
         (tli-skim-set! rd (&mut rows.call-sets))
         (for [_set (iterator.range 0 3)]
@@ -3014,23 +3050,35 @@
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
   [directory : (& directory TliDirectory)]) : tli.TliDispatchDecl
-  (tli.TliDispatchDecl
-    (tli-read-name! rd pool)
-    (tli-read-name! rd pool)
-    (tli-read-name! rd pool)
-    (tli-read-flags! rd 1)
-    (tli-read-type! rd pool false 1)
-    (tli-read-summary-tail!
-      rd
-      pool
+  (let
+    [name : String (tli-read-name! rd pool)]
+    [module-name : String (tli-read-name! rd pool)]
+    [link-symbol : String (tli-read-name! rd pool)]
+    [dispatch-flags : i64 (tli-read-flags! rd 1)]
+    [sig : tli.TliType (tli-read-type! rd pool false 1)]
+    [effect-flags : i64
       (tli-read-flags!
         rd
         (-
           tli.tli-fn-effect-flags-mask
           (bit-or
             (bit-or tli.tli-fn-spmd-scalar tli.tli-fn-spmd-lane-safe)
-            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))
-      directory)))
+            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))]
+    [sync-bits : i64
+      (bit-or tli.tli-fn-sync-return-static tli.tli-fn-sync-return-fresh)]
+    (when
+      (= (bit-and effect-flags sync-bits) sync-bits)
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI sync return origin sets both static and fresh bits"))
+    (tli.TliDispatchDecl
+      name
+      module-name
+      link-symbol
+      dispatch-flags
+      sig
+      (tli-read-summary-tail! rd pool effect-flags directory))))
 
 (define (tli-read-dispatches!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]

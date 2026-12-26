@@ -284,8 +284,17 @@
 ;; its own choice (#11653).
 (define tli-fn-stores-chosen-arena : i64
   262144)
+
+;; Every exit path returns static text (sync return origin 1).
+(define tli-fn-sync-return-static : i64
+  524288)
+
+;; Every exit path returns static text or a fresh allocation in the caller's
+;; active arena (sync return origin 2).
+(define tli-fn-sync-return-fresh : i64
+  1048576)
 (define tli-fn-effect-flags-mask : i64
-  524287)
+  2097151)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

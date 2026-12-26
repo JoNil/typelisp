@@ -1,0 +1,10 @@
+sync_return_origin_stdlib_string_ok|run-exit|tests/safety/sync_return_origin_stdlib_string_ok.tl|42|-
+sync_return_origin_control_flow_ok|run-exit|tests/safety/sync_return_origin_control_flow_ok.tl|42|-
+sync_return_origin_local_in_arena_reject|check-fail|tests/safety/sync_return_origin_local_in_arena_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_arena_switch_reject|check-fail|tests/safety/sync_return_origin_arena_switch_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_try_err_string_reject|check-fail|tests/safety/sync_return_origin_try_err_string_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_loop_param_return_reject|check-fail|tests/safety/sync_return_origin_loop_param_return_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_global_reject|check-fail|tests/safety/sync_return_origin_global_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_mutated_local_reject|check-fail|tests/safety/sync_return_origin_mutated_local_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_string_replace_reject|check-fail|tests/safety/sync_return_origin_string_replace_reject.tl|-|owner proof for every reachable allocation
+sync_return_origin_extern_reject|check-fail|tests/safety/sync_return_origin_extern_reject.tl|-|owner proof for every reachable allocation
