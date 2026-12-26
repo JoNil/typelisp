@@ -736,7 +736,16 @@
     index)
     [(Ok decl)
       (match decl
-        [(or (Unsafe _) (Extern _ _ _ _ _)) true]
+        [(or (Unsafe _) (DefDispatch _ _ _)) true]
+        [(Extern _ _ _ _ _)
+          (let
+            [canonical-id : i64
+              (tc.tc-tli-hydrated-decl-canonical-id ctx index)]
+            [flags : i64
+              (if (>= canonical-id 0)
+                (tc.tc-tli-hydrated-fn-summary-flags ctx canonical-id)
+                -1)]
+            (not (and (>= flags 0) (!= (bit-and flags 4) 0))))]
         [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _))
           (not
             (tc.tc-comptime-pure-decl?
@@ -1942,10 +1951,11 @@
     found))
 
 ;; A dispatch call runs exactly one of its variants, so its summary is their
-;; join: PURE and NEVER only when every variant has them, every other effect
-;; and arena-argument store when any variant has it. An unresolved variant
-;; keeps only conservative facts. ARENA_CALLBACK is the dispatch's own: its
-;; value escapes when a union node of the arena-store graph calls it.
+;; join: NEVER only when every variant has it (a runtime dispatch is never
+;; comptime PURE), every other effect and arena-argument store when any variant
+;; has it. An unresolved variant keeps only conservative facts. ARENA_CALLBACK
+;; is the dispatch's own: its value escapes when a union node of the arena-store
+;; graph calls it.
 (define (tli-extract-dispatch-summary
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
@@ -1966,7 +1976,7 @@
       (match sig
         [(Func _ result-id) (ast.ty-node-get result-id)]
         [_ (ast.AstType.Unit)])]
-    [all-flags : i64 12]
+    [all-flags : i64 8]
     [any-flags : i64
       (+
         (tli-extract-flag unsafe-decl 1)

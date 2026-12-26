@@ -1,0 +1,450 @@
+# Comptime purity checks resolved declarations and effects rather than banning
+# bare module or import-alias names ("io", "fs", "process", "env"), on both
+# the prebuilt stdlib and --no-prebuilt-stdlib routes.
+do none
+
+case comptime-purity-pure-user-module-names
+file io.tl
+(import stdlib.comptime)
+
+(define (pure-val) : i64
+  10)
+
+(defmacro (make-val) : i64
+  (comptime.expr-int 10))
+end-file
+file fs.tl
+(import stdlib.comptime)
+
+(define (pure-val) : i64
+  11)
+
+(defmacro (make-val) : i64
+  (comptime.expr-int 11))
+end-file
+file process.tl
+(import stdlib.comptime)
+
+(define (pure-val) : i64
+  12)
+
+(defmacro (make-val) : i64
+  (comptime.expr-int 12))
+end-file
+file env.tl
+(import stdlib.comptime)
+
+(define (pure-val) : i64
+  9)
+
+(defmacro (make-val) : i64
+  (comptime.expr-int 9))
+end-file
+file my_pure.tl
+(import stdlib.comptime)
+
+(define (pure-val) : i64
+  42)
+
+(defmacro (make-val) : i64
+  (comptime.expr-int 42))
+end-file
+file user_modules.tl
+(import stdlib.comptime)
+(import io)
+(import fs)
+(import process)
+(import env)
+
+(defmacro (use-pure-helpers) : Expr
+  (comptime.expr-int
+    (+ (io.pure-val) (+ (fs.pure-val) (+ (process.pure-val) (env.pure-val))))))
+
+(define (main) : i64
+  (+
+    (comptime (if true 0 (io.pure-val)))
+    (+ (io.make-val) (+ (fs.make-val) (+ (process.make-val) (env.make-val))))))
+end-file
+file aliased_modules.tl
+(import stdlib.comptime)
+(import my_pure as io)
+(import my_pure as fs)
+(import my_pure as process)
+(import my_pure as env)
+
+(defmacro (use-aliased-pure) : Expr
+  (comptime.expr-int
+    (+ (io.pure-val) (+ (fs.pure-val) (+ (process.pure-val) (env.pure-val))))))
+
+(define (main) : i64
+  (+ (comptime (if true 0 (io.pure-val))) (io.make-val)))
+end-file
+cwd {{dir}}
+step prebuilt-check-user-modules
+run check "{{dir}}/user_modules.tl"
+exit 0
+step source-check-user-modules
+run check "{{dir}}/user_modules.tl" --no-prebuilt-stdlib
+exit 0
+step prebuilt-run-user-modules
+run run "{{dir}}/user_modules.tl"
+exit 42
+step source-run-user-modules
+run run "{{dir}}/user_modules.tl" --no-prebuilt-stdlib
+exit 42
+step prebuilt-check-aliased-modules
+run check "{{dir}}/aliased_modules.tl"
+exit 0
+step source-check-aliased-modules
+run check "{{dir}}/aliased_modules.tl" --no-prebuilt-stdlib
+exit 0
+step prebuilt-run-aliased-modules
+run run "{{dir}}/aliased_modules.tl"
+exit 42
+step source-run-aliased-modules
+run run "{{dir}}/aliased_modules.tl" --no-prebuilt-stdlib
+exit 42
+
+case comptime-purity-stdlib-impure-rejected
+file wrapper.tl
+(import stdlib.io as pure-helper)
+
+(define (sneaky) : i64
+  (pure-helper.arg-count))
+end-file
+file stdlib_io_direct.tl
+(import stdlib.comptime)
+(import stdlib.io)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (io.arg-count)))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_io_aliased.tl
+(import stdlib.comptime)
+(import stdlib.io as pure-helper)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (pure-helper.arg-count)))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_io_transitive.tl
+(import stdlib.comptime)
+(import wrapper)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (wrapper.sneaky)))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_fs_direct.tl
+(import stdlib.comptime)
+(import stdlib.fs)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (fs.current-dir-status)))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_fs_aliased.tl
+(import stdlib.comptime)
+(import stdlib.fs as helper)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (helper.current-dir-status)))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_process_direct.tl
+(import stdlib.comptime)
+(import stdlib.process)
+
+(defmacro (bad) : Expr
+  (match (process.run (process.command "true" (process.args-empty)))
+    [_ (comptime.expr-int 0)]))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_process_aliased.tl
+(import stdlib.comptime)
+(import stdlib.process as helper)
+
+(defmacro (bad) : Expr
+  (match (helper.run (helper.command "true" (helper.args-empty)))
+    [_ (comptime.expr-int 0)]))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_env_direct.tl
+(import stdlib.comptime)
+(import stdlib.env)
+
+(defmacro (bad) : Expr
+  (if (env.var-exists? "PATH")
+    (comptime.expr-int 1)
+    (comptime.expr-int 0)))
+
+(define (main) : i64
+  0)
+end-file
+file stdlib_env_aliased.tl
+(import stdlib.comptime)
+(import stdlib.env as helper)
+
+(defmacro (bad) : Expr
+  (if (helper.var-exists? "PATH")
+    (comptime.expr-int 1)
+    (comptime.expr-int 0)))
+
+(define (main) : i64
+  0)
+end-file
+file comptime_dead_io.tl
+(import stdlib.io as pure-helper)
+
+(define (main) : i64
+  (comptime (if false (pure-helper.arg-count) 2)))
+end-file
+cwd {{dir}}
+step prebuilt-io-direct
+run check stdlib_io_direct.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-io-direct
+run check stdlib_io_direct.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-io-aliased
+run check stdlib_io_aliased.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-io-aliased
+run check stdlib_io_aliased.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-io-transitive
+run check stdlib_io_transitive.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+stderr contains bad -> wrapper.sneaky -> pure-helper.arg-count
+step source-io-transitive
+run check stdlib_io_transitive.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+stderr contains bad -> wrapper.sneaky -> pure-helper.arg-count
+step prebuilt-fs-direct
+run check stdlib_fs_direct.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-fs-direct
+run check stdlib_fs_direct.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-fs-aliased
+run check stdlib_fs_aliased.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-fs-aliased
+run check stdlib_fs_aliased.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-process-direct
+run check stdlib_process_direct.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-process-direct
+run check stdlib_process_direct.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-process-aliased
+run check stdlib_process_aliased.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-process-aliased
+run check stdlib_process_aliased.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-env-direct
+run check stdlib_env_direct.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-env-direct
+run check stdlib_env_direct.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-env-aliased
+run check stdlib_env_aliased.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-env-aliased
+run check stdlib_env_aliased.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+step prebuilt-comptime-dead-io
+run check comptime_dead_io.tl
+exit 1
+stderr contains typecheck: comptime purity rejects
+step source-comptime-dead-io
+run check comptime_dead_io.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects
+
+case comptime-purity-effects-rejected
+file extern_direct.tl
+(import stdlib.comptime)
+
+(extern (raw-tick) : i64)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (raw-tick)))
+
+(define (main) : i64
+  0)
+end-file
+file unsafe_fn_mod.tl
+(unsafe
+  (define (secret) : i64
+    7))
+end-file
+file unsafe_imported.tl
+(import stdlib.comptime)
+(import unsafe_fn_mod as safe_alias)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (unsafe (safe_alias.secret))))
+
+(define (main) : i64
+  0)
+end-file
+file unsafe_wrapper_mod.tl
+(define (hidden) : i64
+  (unsafe
+    7))
+end-file
+file unsafe_wrapper.tl
+(import stdlib.comptime)
+(import unsafe_wrapper_mod as safe_alias)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (safe_alias.hidden)))
+
+(define (main) : i64
+  0)
+end-file
+file mutable_global_direct_write.tl
+(import stdlib.comptime)
+
+(define counter : i64
+  0)
+
+(defmacro (bad) : Expr
+  (set! counter 1)
+  (comptime.expr-int 0))
+
+(define (main) : i64
+  0)
+end-file
+file mutable_global_transitive_write.tl
+(import stdlib.comptime)
+
+(define counter : i64
+  0)
+
+(define (bump) : i64
+  (set! counter (+ counter 1))
+  counter)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (bump)))
+
+(define (main) : i64
+  0)
+end-file
+file mutable_global_read.tl
+(import stdlib.comptime)
+
+(define counter : i64
+  0)
+
+(define (bump!) : unit
+  (set! counter (+ counter 1)))
+
+(define (read-counter) : i64
+  counter)
+
+(defmacro (bad) : Expr
+  (comptime.expr-int (read-counter)))
+
+(define (main) : i64
+  0)
+end-file
+file comptime_dead_unsafe.tl
+(define (main) : i64
+  (comptime (if false (unsafe 1) 2)))
+end-file
+cwd {{dir}}
+step prebuilt-extern-direct
+run check extern_direct.tl
+exit 1
+stderr contains typecheck: comptime purity rejects extern reference raw-tick
+step source-extern-direct
+run check extern_direct.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects extern reference raw-tick
+step prebuilt-unsafe-imported
+run check unsafe_imported.tl
+exit 1
+stderr contains typecheck: comptime purity rejects unsafe block
+step source-unsafe-imported
+run check unsafe_imported.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects unsafe block
+step prebuilt-unsafe-wrapper
+run check unsafe_wrapper.tl
+exit 1
+stderr contains typecheck: comptime purity rejects unsafe block; reference path: bad -> safe_alias.hidden -> unsafe
+step source-unsafe-wrapper
+run check unsafe_wrapper.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects unsafe block; reference path: bad -> safe_alias.hidden -> unsafe
+step prebuilt-mutable-global-direct-write
+run check mutable_global_direct_write.tl
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global counter
+step source-mutable-global-direct-write
+run check mutable_global_direct_write.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global counter
+step prebuilt-mutable-global-transitive-write
+run check mutable_global_transitive_write.tl
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global counter; reference path: bad -> bump -> counter
+step source-mutable-global-transitive-write
+run check mutable_global_transitive_write.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global counter; reference path: bad -> bump -> counter
+step prebuilt-mutable-global-read
+run check mutable_global_read.tl
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global counter; reference path: bad -> read-counter -> counter
+step source-mutable-global-read
+run check mutable_global_read.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects mutable global counter; reference path: bad -> read-counter -> counter
+step prebuilt-comptime-dead-unsafe
+run check comptime_dead_unsafe.tl
+exit 1
+stderr contains typecheck: comptime purity rejects unsafe block
+step source-comptime-dead-unsafe
+run check comptime_dead_unsafe.tl --no-prebuilt-stdlib
+exit 1
+stderr contains typecheck: comptime purity rejects unsafe block
