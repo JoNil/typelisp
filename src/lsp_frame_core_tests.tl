@@ -3155,6 +3155,80 @@
         lsp.lsp-file-reset-arena))))
 
 (test
+  lsp-frame-ownership-repeated-math-import
+  (for [generated? (array false true)]
+    (compiler_load.compiler-load-session-cache-disable-for-test!)
+    (lsp.lsp-frame-session-cache-enable!)
+    (let
+      [transport : arena.Arena (arena.make)]
+      [job : tc.TcJobState (tc.tc-job-state-new)]
+      [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+      [uri (lsp.lsp-resolved-path-to-file-uri "src/tests/frame_math.tl")]
+      [source
+        (if generated?
+          "(import stdlib.comptime)\n(defmacro (mk) : Decls `(begin (import stdlib.math as m)))\n(mk)\n(define (main) : i64 (m.i64-max 2 3))\n"
+          "(import stdlib.comptime)\n(import stdlib.math as m)\n(defmacro (mk) : Decls `(begin (define zz : i64 1)))\n(mk)\n(define (main) : i64 (m.i64-max 2 3))\n")]
+      [warm : i64 0]
+      (for [version (iterator.range 1 5)]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              (if (= version 1)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              uri
+              source
+              version)
+            transport
+            job))
+        (unless
+          (lsp-documents-smoke-check-cache-ok? (& state.documents) (& uri))
+          (io.panic "math import check failed"))
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp.lsp-json-obj
+              "jsonrpc"
+              (JsonString "2.0")
+              "method"
+              (JsonString "textDocument/hover")
+              "id"
+              (lsp.lsp-json-number version)
+              "params"
+              (lsp.lsp-json-obj
+                "textDocument"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+                "position"
+                (lsp.lsp-position
+                  (if generated?
+                    4
+                    5)
+                  26)))
+            transport
+            job))
+        (unless
+          (string.contains
+            (lsp.lsp-frame-memory-copy-stdout)
+            "i64-max : (-> i64 i64 i64)")
+          (io.panic "math import lost its hover signature"))
+        (let
+          [bytes
+            (alloc.compiler-allocation-profile-arena-bump-bytes
+              lsp.lsp-edit-arena)]
+          (when (= version 2) (set! warm bytes))
+          (when
+            (and (> version 2) (!= warm bytes))
+            (io.panic "warm math import retained edit storage"))))
+      (lsp.lsp-server-state-destroy! state)
+      (tc.tc-job-state-retire-owned-storage! job)
+      (lsp.lsp-frame-memory-reset!)
+      (arena.destroy-safe! transport)
+      (lsp.lsp-frame-fresh-session-reset!))))
+
+(test
   lsp-frame-ownership-warm-hit-then-cold-import
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (lsp.lsp-frame-session-cache-enable!)
