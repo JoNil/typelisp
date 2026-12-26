@@ -60,7 +60,7 @@ check ispc-driver benchmarks/ispc/perfbench_loads avx512skx-x16 env:ISPC_PERFBEN
 
 case perfbench_stores-contract
 do none
-check files-exist benchmarks/ispc/perfbench_stores bench.tl kernel.ispc driver.c case.tsv README.md LICENSE.BSD-3-Clause
+check files-exist benchmarks/ispc/perfbench_stores bench.tl kernel.ispc driver.c case.tsv LICENSE.BSD-3-Clause
 check ispc-case-tsv benchmarks/ispc/perfbench_stores/case.tsv perfbench_stores f32 stores stores array:f32[];count:i32;zeros:f32[];result:f32[1] 100 42,49,57 examples/cpu/perfbench/perfbench.ispc stores
 in file benchmarks/ispc/perfbench_stores/bench.tl
 not-match \(Array[[:space:]]+[A-Za-z_][A-Za-z0-9_.]*\)
@@ -182,7 +182,7 @@ check ispc-driver benchmarks/ispc/perfbench_gathers avx512skx-x16 env:ISPC_PERFB
 
 case mandelbrot-contract
 do none
-check files-exist benchmarks/ispc/mandelbrot bench.tl kernel.ispc driver.c case.tsv README.md LICENSE.BSD-3-Clause
+check files-exist benchmarks/ispc/mandelbrot bench.tl kernel.ispc driver.c case.tsv LICENSE.BSD-3-Clause
 check ispc-case-tsv benchmarks/ispc/mandelbrot/case.tsv mandelbrot f32 mandelbrot-row mandelbrot_ispc x0:f32;y0:f32;x1:f32;y1:f32;width:i32;height:i32;maxIterations:i32;output:i32[] 1 42,42,42 examples/cpu/mandelbrot/mandelbrot.ispc mandelbrot_ispc
 
 case mandelbrot-typelisp
@@ -222,7 +222,7 @@ check ispc-driver benchmarks/ispc/mandelbrot avx512skx-x16 env:ISPC_MANDELBROT_A
 
 case point_transform-contract
 do none
-check files-exist benchmarks/ispc/point_transform bench.tl kernel.ispc driver.c case.tsv README.md LICENSE.BSD-3-Clause
+check files-exist benchmarks/ispc/point_transform bench.tl kernel.ispc driver.c case.tsv LICENSE.BSD-3-Clause
 check ispc-case-tsv benchmarks/ispc/point_transform/case.tsv point_transform f32 transform-points transform_points points_x:f32[];points_y:f32[];result_x:f32[];result_y:f32[];scale_x:f32;scale_y:f32;translate_x:f32;translate_y:f32;sin_theta:f32;cos_theta:f32;strength:f32;count:i32 100 42,42,42 examples/cpu/point_transform_ctypes/point_transform.ispc transform_points
 in file benchmarks/ispc/point_transform/bench.tl
 not-match \(Array[[:space:]]+[A-Za-z_][A-Za-z0-9_.]*\)

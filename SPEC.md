@@ -10429,8 +10429,7 @@ full reset or arena destroy. `tl_region_mark`, `tl_arena_current`,
 read or update backend runtime state. Current-arena state is thread-local:
 Linux uses local-exec TLS, with the FS base installed by the freestanding
 entry before global initializers run; Windows x64 uses the TEB
-arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model
-(`docs/compiler-architecture.md`, #8257), the same accesses are initial-exec:
+arbitrary-user slot (`GS:0x28`). Under the Linux shared-object code model, the same accesses are initial-exec:
 each loads the variable's GOT offset and the DSO carries `DF_STATIC_TLS`.
 There is no entry, and `tl_shared_object_init` runs the global initializers.
 Raw thread spawn initializes a fresh current-arena slot before user code

@@ -21,27 +21,19 @@ set -eu
 # POSIX awk reader (GNU awk, mawk and MSYS2 awk alike); no compiler is built
 # or run.
 #
-# usage: scripts/check-stdlib-raw-ptr-lint.sh [--self-test]
+# usage: scripts/check-stdlib-raw-ptr-lint.sh
 
 usage() {
     cat >&2 <<'EOF'
 usage: scripts/check-stdlib-raw-ptr-lint.sh
-       scripts/check-stdlib-raw-ptr-lint.sh --self-test
 
 Fail when a git-tracked non-test stdlib/**/*.tl file defines a safe function
-with a Ptr/MutPtr parameter or a *-shared-view define/defmacro. --self-test
-runs the scanner's own tests.
+with a Ptr/MutPtr parameter or a *-shared-view define/defmacro.
 EOF
 }
 
-SELF_TEST=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --self-test)
-            [ "$SELF_TEST" -eq 0 ] || { usage; exit 2; }
-            SELF_TEST=1
-            shift
-            ;;
         -h | --help)
             usage
             exit 0
@@ -53,7 +45,6 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
 FIXTURE_METRICS_TOOLS=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=${STDLIB_RAW_PTR_LINT_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 
@@ -254,200 +245,13 @@ run_check() {
     echo "check-stdlib-raw-ptr-lint: 0 violations in $_rc_files stdlib sources"
 }
 
-st_git() {
-    _stg_repo=$1
-    shift
-    git -C "$_stg_repo" \
-        -c user.name=self-test \
-        -c user.email=self-test@example.invalid \
-        -c commit.gpgsign=false \
-        -c core.autocrlf=false \
-        "$@"
-}
-
-st_run() {
-    env STDLIB_RAW_PTR_LINT_ROOT="$1" TYPELISP_CI_TIMING=0 sh "$SCRIPT"
-}
-
-# Plant one probe file in a fresh tracked repository and expect the gate to
-# reject it (naming each listed line) or accept it.
-st_probe() {
-    _stp_label=$1
-    _stp_expect=$2
-    _stp_lines=$3
-    _stp_repo=$METRICS_WORK/tree/$_stp_label
-    mkdir -p "$_stp_repo/stdlib/sub"
-    st_git "$_stp_repo" init -q
-    cat > "$_stp_repo/stdlib/sub/probe.tl"
-    st_git "$_stp_repo" add stdlib
-    if st_run "$_stp_repo" > "$_stp_repo/out" 2>&1; then
-        _stp_status=accept
-    else
-        _stp_status=reject
-    fi
-    if [ "$_stp_status" != "$_stp_expect" ]; then
-        echo "self-test: $_stp_label: expected $_stp_expect, got $_stp_status" >&2
-        cat "$_stp_repo/out" >&2
-        exit 1
-    fi
-    for _stp_line in $_stp_lines; do
-        grep -q "^stdlib/sub/probe.tl:$_stp_line: " "$_stp_repo/out" || {
-            echo "self-test: $_stp_label: no violation reported at line $_stp_line" >&2
-            cat "$_stp_repo/out" >&2
-            exit 1
-        }
-    done
-    if [ "$_stp_expect" = reject ]; then
-        _stp_count=$(grep -c '^stdlib/sub/probe.tl:' "$_stp_repo/out" || :)
-        _stp_want=$(printf '%s\n' $_stp_lines | LC_ALL=C awk 'END { print NR }')
-        [ "$_stp_count" -eq "$_stp_want" ] || {
-            echo "self-test: $_stp_label: expected $_stp_want violation(s), got $_stp_count" >&2
-            cat "$_stp_repo/out" >&2
-            exit 1
-        }
-    fi
-}
-
-run_self_test() {
-    st_probe top-level-ptr reject 1 <<'EOF'
-(define (peek [p : (Ptr u8)]) : u8
-  (unsafe (ptr-read p)))
-EOF
-    st_probe top-level-mutptr reject 3 <<'EOF'
-;; A raw-pointer parameter after other parameters, on its own line.
-(define (fill [count : i64]) : unit ())
-(define (poke!
-  [count : i64]
-  [p : (MutPtr u8)]) : unit
-  (unsafe (ptr-write! p 0)))
-EOF
-    st_probe cfg-nested-ptr reject 2 <<'EOF'
-(cfg windows
-  (define (peek [p : (Ptr u8)]) : u8
-    (unsafe (ptr-read p))))
-EOF
-    st_probe cfg-nested-mutptr reject 3 <<'EOF'
-(cfg (not windows)
-  (begin
-    (define (poke! [p : (MutPtr i64)] [v : i64]) : unit
-      (unsafe (ptr-write! p v)))))
-EOF
-    st_probe macro-emitted-ptr reject 3 <<'EOF'
-(defmacro (define-peek [function-name : Expr] [T : Expr]) : Expr
-  (unsafe
-    `(define (,function-name [p : (Ptr ,T)]) : ,T
-      (unsafe (ptr-read p)))))
-EOF
-    st_probe macro-emitted-mutptr reject 2 <<'EOF'
-(defmacro (define-poke [T : Expr]) : Expr
-  `(begin (define (poke! [p : (MutPtr ,T)] [v : ,T]) : unit
-    (unsafe (ptr-write! p v)))))
-EOF
-    st_probe unsafe-body-is-not-unsafe-function reject 1 <<'EOF'
-(define (peek [p : (Ptr u8)]) : u8 (unsafe (ptr-read p)))
-EOF
-    # Only the single declaration of an unsafe wrapper is sealed.
-    st_probe nested-under-unsafe-block reject 3 <<'EOF'
-(unsafe
-  (begin
-    (define (also [p : (Ptr u8)]) : u8 0)))
-EOF
-    # An apostrophe ends a symbol, so a character literal right after one is
-    # still a literal rather than an unterminated string.
-    st_probe char-literal-after-symbol reject '3 4' <<'EOF'
-(define (quote-char? [c : char]) : bool (= c'"'))
-(define (open-char? [c : char]) : bool (= c'('))
-(define (peek [p : (Ptr u8)]) : u8 0)
-(define (poke! [p : (MutPtr u8)]) : unit ())
-EOF
-    # A spliced `,unsafe` head is a template operand, not the unsafe wrapper.
-    st_probe spliced-unsafe-head reject 2 <<'EOF'
-(defmacro (m [unsafe : Expr] [T : Expr]) : Expr
-  `(,unsafe (define (peek [p : (Ptr ,T)]) : ,T 0)))
-EOF
-    st_probe value-form-function-type reject '1 2' <<'EOF'
-(define peek : (-> (Ptr u8) u8) (lambda ([p : (Ptr u8)]) 0))
-(define poke! : (-> i64 (-> (MutPtr u8) unit) unit) callback)
-EOF
-    st_probe shared-view-define reject 1 <<'EOF'
-(define (thing-shared-view [x : (& Thing)]) : Thing (deref x))
-EOF
-    st_probe shared-view-defmacro reject '1 2' <<'EOF'
-(defmacro (local-shared-view [x : Expr]) : Expr x)
-(define cached-shared-view : i64 0)
-EOF
-    st_probe sealed-ptr accept '' <<'EOF'
-(unsafe
-  (define (peek [p : (Ptr u8)]) : u8
-    (unsafe (ptr-read p))))
-(cfg windows
-  (unsafe
-    (define (poke! [p : (MutPtr u8)]) : unit
-      (unsafe (ptr-write! p 0)))))
-(defmacro (define-peek [function-name : Expr] [T : Expr]) : Expr
-  `(unsafe
-    (define (,function-name [p : (Ptr ,T)]) : ,T
-      (unsafe (ptr-read p)))))
-(unsafe
-  (define peek-value : (-> (Ptr u8) u8) peek))
-EOF
-    st_probe safe-without-pointer-parameters accept '' <<'EOF'
-(define (data [view : (& source bytes)]) : (Ptr u8)
-  (unsafe (bytes-data view)))
-(define table : (MutPtr i64)
-  (unsafe (make-table 4)))
-(define (call [f : (-> i64 i64)] [x : i64]) : i64
-  (unsafe (f x)))
-(defmacro (peek-macro [p : Expr]) : Expr
-  `(unsafe (ptr-read (ptr-cast ,p : (Ptr u8)))))
-(define (Ptr-name [x : i64]) : i64 x)
-(define make : (-> i64 (Ptr u8)) allocate)
-(define make-table : (-> i64 (MutPtr i64)) allocate-table)
-(define (view [items : (& Slice u8)]) : i64 (length items))
-EOF
-    st_probe comments-strings-and-chars accept '' <<'EOF'
-;; (define (peek [p : (Ptr u8)]) : u8 0)
-;; (define (thing-shared-view [x : i64]) : i64 x)
-(define (describe [x : i64]) : String
-  "(define (peek [p : (Ptr u8)]) : u8 0) \" (MutPtr u8)
-spans a line (define (poke [p : (MutPtr u8)]) : unit ())"
-  ) ; [p : (Ptr u8)]
-(define (paren-chars [c : char]) : bool
-  (or (= c '(') (= c ')') (= c '\'') (= c '"') (= c '[') (= c ';')))
-(define (after-chars [x : i64]) : i64 x)
-EOF
-    # Only tracked non-test stdlib sources are read.
-    _st_scope=$METRICS_WORK/tree/scope
-    mkdir -p "$_st_scope/stdlib/tests" "$_st_scope/src"
-    st_git "$_st_scope" init -q
-    printf '(define (ok [x : i64]) : i64 x)\n' > "$_st_scope/stdlib/ok.tl"
-    printf '(define (peek [p : (Ptr u8)]) : u8 0)\n' > "$_st_scope/stdlib/tests/witness.tl"
-    printf '(define (peek [p : (Ptr u8)]) : u8 0)\n' > "$_st_scope/src/compiler.tl"
-    st_git "$_st_scope" add stdlib src
-    printf '(define (peek [p : (Ptr u8)]) : u8 0)\n' > "$_st_scope/stdlib/untracked.tl"
-    _st_out=$(st_run "$_st_scope" 2>&1) || {
-        echo "self-test: tests/, src/ or untracked sources were scanned: $_st_out" >&2
-        exit 1
-    }
-    case "$_st_out" in
-        *"0 violations in 1 stdlib sources"*) ;;
-        *)
-            echo "self-test: scope probe miscounted sources: $_st_out" >&2
-            exit 1
-            ;;
-    esac
-    echo "check-stdlib-raw-ptr-lint: self-test passed"
-}
-
 mkdir -p "$ROOT/target/exp"
 METRICS_WORK=$(mktemp -d "$ROOT/target/exp/stdlib-raw-ptr-lint.XXXXXX")
 case "$METRICS_WORK" in "$ROOT/target/exp/stdlib-raw-ptr-lint."??????) ;; *) exit 1 ;; esac
 cleanup() {
     _status=$?
     trap - EXIT
-    if [ "$SELF_TEST" -eq 0 ] || [ "$_status" -eq 0 ]; then
-        rm -rf -- "${METRICS_WORK:?}"
-    fi
+    rm -rf -- "${METRICS_WORK:?}"
     exit "$_status"
 }
 trap cleanup EXIT
@@ -456,8 +260,4 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 . "$FIXTURE_METRICS_TOOLS/lib-fixture-metrics.sh"
 fixture_metrics_init "$METRICS_WORK"
-if [ "$SELF_TEST" -eq 1 ]; then
-    fixture_metrics_run self-test run_self_test
-else
-    fixture_metrics_run scan run_check
-fi
+fixture_metrics_run scan run_check

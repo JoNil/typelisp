@@ -256,7 +256,7 @@
 
 (define (doc-site-language-guides) : doc_site_guides.Vec
   (let
-    [guides : doc_site_guides.Vec (doc_site_guides.with-capacity 13)]
+    [guides : doc_site_guides.Vec (doc_site_guides.with-capacity 7)]
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage "TypeLisp Overview" "README.md" "readme.html" "Overview"))
@@ -284,13 +284,6 @@
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage
-        "Safe-Language Trusted Boundaries"
-        "docs/security-boundary.md"
-        "security-boundary.html"
-        "Trusted boundaries"))
-    (doc_site_guides.push-ref!
-      (&mut guides)
-      (GuidePage
         "Concurrency and SIMD"
         "docs/concurrency-and-simd.md"
         "concurrency-and-simd.html"
@@ -301,45 +294,10 @@
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage
-        "Testing, Documentation, and Bootstrap"
-        "docs/testing-and-bootstrap.md"
-        "testing-and-bootstrap.html"
-        "Testing, documentation, and bootstrap"))
-    (doc_site_guides.push-ref!
-      (&mut guides)
-      (GuidePage
-        "Compiler Architecture"
-        "docs/compiler-architecture.md"
-        "compiler-architecture.html"
-        "Compiler architecture"))
-    (doc_site_guides.push-ref!
-      (&mut guides)
-      (GuidePage
-        "Compiler Invariants and CLI"
-        "docs/compiler-invariants.md"
-        "compiler-invariants.html"
-        "Compiler invariants and CLI"))
-    (doc_site_guides.push-ref!
-      (&mut guides)
-      (GuidePage
         "Command Reference"
         "docs/command-reference.md"
         "command-reference.html"
         "TypeLisp command reference"))
-    (doc_site_guides.push-ref!
-      (&mut guides)
-      (GuidePage
-        "Core IR Dependencies"
-        "docs/compiler-core-ir-dependencies.md"
-        "compiler-core-ir-dependencies.html"
-        "Core IR dependencies"))
-    (doc_site_guides.push-ref!
-      (&mut guides)
-      (GuidePage
-        "Compiler State and Reusable Facts"
-        "docs/compiler-state-and-facts.md"
-        "compiler-state-and-facts.html"
-        "Compiler state and reusable facts"))
     guides))
 
 (define (doc-site-stdlib-api-tree) : DocSiteApiTree
@@ -1668,7 +1626,7 @@ See [the spec](SPEC.md), [the second module](stdlib/second.tl), and [the builder
       (doc-site-vector-core-growth-order?)
       "doc-site: canonical vector core growth/order mismatch")
     (doc-site-require
-      (= (doc-site-guide-page-list-count language-guides) 13)
+      (= (doc-site-guide-page-list-count language-guides) 7)
       "doc-site: language guide inventory mismatch")
     (doc-site-require
       (string.eq

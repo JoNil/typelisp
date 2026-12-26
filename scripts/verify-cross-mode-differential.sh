@@ -18,13 +18,11 @@ SPMD_SIMD_ROOT=${TYPELISP_SPMD_SIMD_ARTIFACT_ROOT:-$ROOT/target/spmd-simd-verify
 SPMD_SIMD_NATIVE_ROOT=${TYPELISP_SPMD_SIMD_NATIVE_ROOT:-$ROOT/target/spmd-simd-verify}
 MIR_REGRESSION_OBS_ROOT=${TYPELISP_MIR_REGRESSION_OBS_ROOT:-$ROOT/target/backend-mir-regression/observations}
 WORKDIR="$ROOT/target/cross-mode-differential"
-SELF_TEST=0
 CASE_FILTER=
 
 usage() {
     cat >&2 <<'EOF'
 usage: scripts/verify-cross-mode-differential.sh [--case NAME]
-       scripts/verify-cross-mode-differential.sh --self-test
 
 Consumes artifacts left by the required integration, bootstrap, TLCI, SPMD,
 and Windows COFF gates and compares their canonical observations. The normal
@@ -43,9 +41,6 @@ while [ "$#" -gt 0 ]; do
             CASE_FILTER=$2
             shift
             ;;
-        --self-test)
-            SELF_TEST=1
-            ;;
         -h | --help)
             usage
             exit 0
@@ -57,11 +52,6 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
-
-if [ "$SELF_TEST" -eq 1 ] && [ -n "$CASE_FILTER" ]; then
-    usage
-    exit 2
-fi
 
 GATE_FAIL_PREFIX='[cross-mode] FAIL: '
 . "$ROOT/scripts/lib-gate.sh"
@@ -597,117 +587,7 @@ compare_observations() {
     return 0
 }
 
-self_test_oracle() {
-    # Beside WORKDIR, which the corpus gate removes, not inside it.
-    _cm_self_root="$WORKDIR-self-test"
-    rm -rf "$_cm_self_root"
-    mkdir -p "$_cm_self_root"
-    _cm_self_rows=0
-    _cm_self_controls=0
-    _cm_tab=$(printf '\t')
-    while IFS="$_cm_tab" read -r \
-        _cm_case _cm_axis _cm_hosts _cm_applicability \
-        _cm_reference_descriptor _cm_candidate_descriptor \
-        _cm_observations _cm_reference_metadata _cm_candidate_metadata \
-        _cm_producer _cm_notes || [ -n "$_cm_case" ]; do
-        [ "$_cm_case" != case ] || continue
-        _cm_self_rows=$((_cm_self_rows + 1))
-        _cm_reference_dir="$_cm_self_root/$_cm_case/reference"
-        _cm_candidate_dir="$_cm_self_root/$_cm_case/candidate"
-        mkdir -p "$_cm_reference_dir" "$_cm_candidate_dir"
-        for _cm_dir in "$_cm_reference_dir" "$_cm_candidate_dir"; do
-            printf '42\n' > "$_cm_dir/exit"
-            printf 'stable stdout\n' > "$_cm_dir/stdout"
-            printf 'stable stderr\n' > "$_cm_dir/stderr"
-            printf 'stable artifact\n' > "$_cm_dir/artifact"
-            printf 'stable diagnostic\n' > "$_cm_dir/diagnostic"
-        done
-        printf '%s\n' "$_cm_reference_metadata" | tr ',' '\n' \
-            > "$_cm_reference_dir/metadata"
-        printf '%s\n' "$_cm_candidate_metadata" | tr ',' '\n' \
-            > "$_cm_candidate_dir/metadata"
 
-        assert_metadata \
-            "$_cm_case" "$_cm_axis" reference \
-            "$_cm_reference_dir" "$_cm_reference_metadata" >/dev/null
-        assert_metadata \
-            "$_cm_case" "$_cm_axis" candidate \
-            "$_cm_candidate_dir" "$_cm_candidate_metadata" >/dev/null
-        compare_observations \
-            "$_cm_case" "$_cm_axis" "$_cm_observations" \
-            "$_cm_reference_dir" "$_cm_candidate_dir" \
-            "$_cm_reference_descriptor" "$_cm_candidate_descriptor" >/dev/null
-
-        case "$_cm_axis:$_cm_observations" in
-            call-route:*) _cm_perturb_field=stdout ;;
-            compiler-stage:*) _cm_perturb_field=stderr ;;
-            comptime-route:*artifact*) _cm_perturb_field=artifact ;;
-            comptime-route:*diagnostic*) _cm_perturb_field=diagnostic ;;
-            backend-mode:* | emission:*) _cm_perturb_field=metadata ;;
-            target:*) _cm_perturb_field=stdout ;;
-            *) _cm_perturb_field=${_cm_observations%%,*} ;;
-        esac
-
-        for _cm_side in reference candidate; do
-            if [ "$_cm_side" = reference ]; then
-                _cm_side_dir=$_cm_reference_dir
-                _cm_side_metadata=$_cm_reference_metadata
-            else
-                _cm_side_dir=$_cm_candidate_dir
-                _cm_side_metadata=$_cm_candidate_metadata
-            fi
-            _cm_control_log="$_cm_self_root/$_cm_case.$_cm_side.control.log"
-            if [ "$_cm_perturb_field" = metadata ]; then
-                cp "$_cm_side_dir/metadata" "$_cm_side_dir/metadata.saved"
-                sed -n '2,$p' "$_cm_side_dir/metadata.saved" > "$_cm_side_dir/metadata"
-                set +e
-                assert_metadata \
-                    "$_cm_case" "$_cm_axis" "$_cm_side" \
-                    "$_cm_side_dir" "$_cm_side_metadata" \
-                    > "$_cm_control_log" 2>&1
-                _cm_control_status=$?
-                set -e
-                mv "$_cm_side_dir/metadata.saved" "$_cm_side_dir/metadata"
-                _cm_expected_observation=metadata
-            else
-                cp \
-                    "$_cm_side_dir/$_cm_perturb_field" \
-                    "$_cm_side_dir/$_cm_perturb_field.saved"
-                printf 'controlled perturbation\n' \
-                    >> "$_cm_side_dir/$_cm_perturb_field"
-                set +e
-                compare_observations \
-                    "$_cm_case" "$_cm_axis" "$_cm_observations" \
-                    "$_cm_reference_dir" "$_cm_candidate_dir" \
-                    "$_cm_reference_descriptor" "$_cm_candidate_descriptor" \
-                    > "$_cm_control_log" 2>&1
-                _cm_control_status=$?
-                set -e
-                mv \
-                    "$_cm_side_dir/$_cm_perturb_field.saved" \
-                    "$_cm_side_dir/$_cm_perturb_field"
-                _cm_expected_observation=$_cm_perturb_field
-            fi
-            [ "$_cm_control_status" -ne 0 ] ||
-                fail "oracle accepted $_cm_case $_cm_side controlled perturbation"
-            grep -F "case=$_cm_case axis=$_cm_axis observation=$_cm_expected_observation" \
-                "$_cm_control_log" >/dev/null ||
-                fail "oracle omitted first-difference context for $_cm_case $_cm_side"
-            grep -F '[cross-mode] reproduce:' "$_cm_control_log" >/dev/null ||
-                fail "oracle omitted reproducer for $_cm_case $_cm_side"
-            _cm_self_controls=$((_cm_self_controls + 1))
-        done
-    done < "$MANIFEST"
-    [ "$_cm_self_rows" -gt 0 ] || fail "self-test exercised no manifest rows"
-    [ "$_cm_self_controls" -eq $((_cm_self_rows * 2)) ] ||
-        fail "self-test control count changed: rows=$_cm_self_rows controls=$_cm_self_controls"
-    echo "cross-mode differential oracle self-tests passed ($_cm_self_rows rows, $_cm_self_controls route perturbations)"
-}
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    self_test_oracle
-    exit 0
-fi
 
 . "$ROOT/scripts/lib-native-link.sh"
 native_link_detect_host

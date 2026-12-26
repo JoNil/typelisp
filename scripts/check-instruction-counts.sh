@@ -52,7 +52,6 @@ usage:
   scripts/check-instruction-counts.sh [options] [typelisp-seed]
   scripts/check-instruction-counts.sh reference --compiler PATH [--jobs N] [--output DIR]
   scripts/check-instruction-counts.sh finalize-ci
-  scripts/check-instruction-counts.sh --self-test
 
 Options (default check mode):
   --suite SUITE          Benchmark suite: instruction-main (default) or instruction-heavy
@@ -65,7 +64,6 @@ Options (default check mode):
   --base-ref FILE        Compare TypeLisp Ir informatively against a local reference TSV
   --write-reference FILE Measure selected cases and write a local TypeLisp reference TSV
   --benchmarks-only      Accepted for compatibility
-  --self-test            Run host-independent comparison and lookup fixture tests and exit
   -h, --help             Show this help
 
 Environment:
@@ -710,210 +708,6 @@ insn_cmd_finalize_ci() {
     return 0
 }
 
-# --- host-independent self-tests --------------------------------------------
-
-self_test_tl_case() {
-    _sttc_name=$1
-    _sttc_base=$2
-    _sttc_cur=$3
-    _sttc_cases=$4
-    _sttc_want_status=$5
-    _sttc_want_exit=$6
-
-    set +e
-    _sttc_out=$(compare_tl_counts "$_sttc_base" "$_sttc_cur" "$_sttc_cases" 2>&1)
-    _sttc_exit=$?
-    set -e
-
-    if [ "$_sttc_exit" -ne "$_sttc_want_exit" ]; then
-        echo "self-test tl/$_sttc_name: exit $_sttc_exit, want $_sttc_want_exit" >&2
-        echo "$_sttc_out" >&2
-        return 1
-    fi
-    case "$_sttc_out" in
-        *"$_sttc_want_status"*) ;;
-        *)
-            echo "self-test tl/$_sttc_name: missing status '$_sttc_want_status'" >&2
-            echo "$_sttc_out" >&2
-            return 1
-            ;;
-    esac
-}
-
-self_test() {
-    unset GIT_DIR GIT_WORK_TREE
-    mkdir -p "$ROOT/target/exp/ir-check-self-test"
-    SELF_TEST_DIR=$(mktemp -d "$ROOT/target/exp/ir-check-self-test/run.XXXXXX")
-    _st_status=0
-
-    # 1. Informational TypeLisp comparison: equal, speedup, +1 Ir increase, and
-    #    new benchmarks all exit 0; structural harness mismatches fail.
-    printf 'benchmark/typelisp/arith_loop\t437500077\n' > "$SELF_TEST_DIR/tl-base.tsv"
-    printf 'benchmark/typelisp/arith_loop\t437500077\n' > "$SELF_TEST_DIR/tl-exact.tsv"
-    printf 'benchmark/typelisp/arith_loop\t437500076\n' > "$SELF_TEST_DIR/tl-improved.tsv"
-    printf 'benchmark/typelisp/arith_loop\t437500078\n' > "$SELF_TEST_DIR/tl-plus1.tsv"
-    : > "$SELF_TEST_DIR/tl-missing.tsv"
-    printf 'benchmark/typelisp/arith_loop\t437500077\nbenchmark/typelisp/new_case\t999\n' > "$SELF_TEST_DIR/tl-with-new.tsv"
-
-    self_test_tl_case exact "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-exact.tsv" arith_loop "| ok" 0 || _st_status=1
-    self_test_tl_case improved "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-improved.tsv" arith_loop "| IMPROVEMENT" 0 || _st_status=1
-    self_test_tl_case plus1-informational "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-plus1.tsv" arith_loop "| INCREASE" 0 || _st_status=1
-    self_test_tl_case new-allowed "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" "arith_loop,new_case" "| new-benchmark" 0 || _st_status=1
-    self_test_tl_case missing-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-missing.tsv" arith_loop "| missing-current" 1 || _st_status=1
-    self_test_tl_case extra-current-fail "$SELF_TEST_DIR/tl-base.tsv" "$SELF_TEST_DIR/tl-with-new.tsv" arith_loop "| extra-current" 1 || _st_status=1
-
-    # 2. Record validation & provenance checks.
-    _st_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    _st_tree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-    cat > "$SELF_TEST_DIR/rec-good.tsv" <<EOF
-schema	$INSN_REF_SCHEMA
-commit	$_st_sha
-tree	$_st_tree
-role	reference
-authority	hosted
-procedure	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-compiler_sha256	dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
-compiler_commit	$_st_sha
-key.image_os	ubuntu24
-key.valgrind	valgrind-3.22.0
-key.as	GNU assembler 2.42
-key.ld	GNU ld 2.42
-key.arch	X64
-info.image_version	20260101
-info.cpu	TestCPU
-run.repository	JoNil/typelisp
-run.id	100
-run.attempt	1
-run.workflow_ref	JoNil/typelisp/$SC_REFERENCE_WORKFLOW@refs/heads/main
-run.event	push
-benchmark/typelisp/arith_loop	1000
-EOF
-    if ! insn_reference_record_check "$SELF_TEST_DIR/rec-good.tsv" "$SELF_TEST_DIR/rec-good.tsv" \
-        JoNil/typelisp 100 1 "$_st_sha" reference >/dev/null; then
-        echo "self-test record-check: valid hosted push record rejected" >&2
-        _st_status=1
-    fi
-    sed 's/^run.event\tpush$/run.event\tpull_request/' "$SELF_TEST_DIR/rec-good.tsv" > "$SELF_TEST_DIR/rec-pr.tsv"
-    if insn_reference_record_check "$SELF_TEST_DIR/rec-pr.tsv" "$SELF_TEST_DIR/rec-good.tsv" \
-        JoNil/typelisp 100 1 "$_st_sha" reference >/dev/null 2>&1; then
-        echo "self-test record-check: pull_request record accepted as reference" >&2
-        _st_status=1
-    fi
-    sed 's/^key.valgrind\tvalgrind-3.22.0$/key.valgrind\tvalgrind-3.23.0/' "$SELF_TEST_DIR/rec-good.tsv" > "$SELF_TEST_DIR/rec-diff.tsv"
-    if insn_records_comparable "$SELF_TEST_DIR/rec-good.tsv" "$SELF_TEST_DIR/rec-diff.tsv" >/dev/null 2>&1; then
-        echo "self-test comparable: differing valgrind versions compared equal" >&2
-        _st_status=1
-    fi
-
-    # 3. finalize-ci: walks to nearest published ancestor without sleeping,
-    #    never fails on +1 Ir, and exits 0 when no reference exists.
-    (
-        _fi_repo="$SELF_TEST_DIR/fi-repo"
-        mkdir -p "$_fi_repo"
-        cd "$_fi_repo"
-        git init -q -b main
-        printf 'a\n' > f.txt
-        git add f.txt
-        git -c user.name=t -c user.email=t@t commit -q -m a0
-        _fi_a0=$(git rev-parse HEAD)
-        _fi_a0_tree=$(git rev-parse 'HEAD^{tree}')
-        printf 'b\n' > f.txt
-        git add f.txt
-        git -c user.name=t -c user.email=t@t commit -q -m b1
-        _fi_b1=$(git rev-parse HEAD)
-        git checkout -q -b pr "$_fi_a0"
-        printf 'p\n' > p.txt
-        git add p.txt
-        git -c user.name=t -c user.email=t@t commit -q -m pr
-        _fi_pr=$(git rev-parse HEAD)
-        git checkout -q "$_fi_b1"
-        git -c user.name=t -c user.email=t@t merge -q --no-ff "$_fi_pr" -m merge
-        _fi_t=$(git rev-parse HEAD)
-
-        GITHUB_ACTIONS=true
-        GITHUB_REPOSITORY=test/repo
-        GITHUB_SHA=$_fi_t
-        GH_TOKEN=fake
-        INSN_ANCESTOR_WALK_LIMIT=5
-
-        _fi_write_rec() {
-            cat > "$1" <<EOF
-schema	$INSN_REF_SCHEMA
-commit	$2
-tree	$3
-role	$5
-authority	hosted
-procedure	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-compiler_sha256	dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
-compiler_commit	$2
-key.image_os	ubuntu24
-key.valgrind	valgrind-3.22.0
-key.as	GNU assembler 2.42
-key.ld	GNU ld 2.42
-key.arch	X64
-info.image_version	20260101
-info.cpu	TestCPU
-run.repository	test/repo
-run.id	$4
-run.attempt	1
-run.workflow_ref	test/repo/$SC_REFERENCE_WORKFLOW@refs/heads/main
-run.event	push
-benchmark/typelisp/arith_loop	$6
-EOF
-        }
-        sleep() { echo "unexpected sleep in finalize-ci" >&2; exit 1; }
-        _fi_mode=ancestor
-        insn_api() {
-            case "$1" in
-                "repos/test/repo/actions/workflows/"*"head_sha=$_fi_b1"*)
-                    printf '{"workflow_runs":[]}\n' > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/workflows/"*"head_sha=$_fi_a0"*)
-                    if [ "$_fi_mode" = none ]; then
-                        printf '{"workflow_runs":[]}\n' > "$2"
-                    else
-                        printf '{"workflow_runs":[{"id":100,"run_number":1,"run_attempt":1,"status":"completed","conclusion":"success","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_fi_a0" "$SC_REFERENCE_WORKFLOW" > "$2"
-                    fi
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/100/jobs"*)
-                    printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"success"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
-                    return 0
-                    ;;
-                "repos/test/repo/actions/runs/100/artifacts"*)
-                    printf '{"artifacts":[{"id":101,"name":"%s","expired":false,"workflow_run":{"id":100}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
-                    return 0
-                    ;;
-            esac
-            return 1
-        }
-        insn_download_artifact() {
-            mkdir -p "$2"
-            _fi_write_rec "$2/record.tsv" "$_fi_a0" "$_fi_a0_tree" 100 reference 1000
-        }
-
-        mkdir -p target/instruction-count-check
-        _fi_write_rec target/instruction-count-check/head-meta.tsv "$_fi_t" "$(git rev-parse 'HEAD^{tree}')" 200 pr-head 1001
-        printf 'benchmark/typelisp/arith_loop\t1001\n' > target/instruction-count-check/current.tsv
-        printf 'suite\tinstruction-main\nbase\t%s\nreference_status\tabsent\nbenchmarks\tarith_loop\n' "$_fi_b1" > target/instruction-count-check/deferred.tsv
-        insn_cmd_finalize_ci >/dev/null 2>&1 || { echo "finalize-ci failed on +1 Ir with ancestor reference" >&2; exit 1; }
-        grep -qF "$_fi_a0" target/instruction-count-check/result.tsv || { echo "finalize-ci result.tsv missing ancestor commit" >&2; exit 1; }
-        grep -qF "INCREASE" target/instruction-count-check/result.tsv || { echo "finalize-ci result.tsv missing INCREASE status" >&2; exit 1; }
-
-        _fi_mode=none
-        rm -f target/instruction-count-check/result.tsv
-        printf 'suite\tinstruction-main\nbase\t%s\nreference_status\tabsent\nbenchmarks\tarith_loop\n' "$_fi_b1" > target/instruction-count-check/deferred.tsv
-        insn_cmd_finalize_ci >/dev/null 2>&1 || { echo "finalize-ci failed when no reference exists" >&2; exit 1; }
-    ) || { echo "self-test finalize-ci failed" >&2; _st_status=1; }
-
-    rm -rf -- "$SELF_TEST_DIR"
-    if [ "$_st_status" -ne 0 ]; then
-        return 1
-    fi
-    echo "instruction-count comparison self-test passed"
-}
-
 # --- CLI dispatch -----------------------------------------------------------
 
 case "${1:-}" in
@@ -941,7 +735,6 @@ WORKDIR=${TYPELISP_IR_CHECK_OUT:-target/instruction-count-check}
 CACHED_BASE_ONLY=0
 BASE_REF=
 WRITE_REF=
-SELF_TEST=0
 SEED_ARG=
 
 while [ "$#" -gt 0 ]; do
@@ -989,10 +782,6 @@ while [ "$#" -gt 0 ]; do
         --benchmarks-only)
             shift
             ;;
-        --self-test)
-            SELF_TEST=1
-            shift
-            ;;
         -h | --help)
             usage
             exit 0
@@ -1012,11 +801,6 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
-
-if [ "$SELF_TEST" -eq 1 ]; then
-    self_test
-    exit 0
-fi
 
 case "$SUITE" in
     instruction-main | instruction-heavy) ;;

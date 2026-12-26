@@ -323,7 +323,7 @@ array value when no entries are configured. With `--verbose` the document
 also includes a `shadowed` array in the same record format. Stdlib roots are
 shown as the paths the loader uses on this machine. Native tool rows identify
 the selected target default, toolchain discovery, environment override or
-[selected toolchain profile](native-link-v1.md#select-a-profile-for-builds)
+selected toolchain profile
 (`cli` for `--toolchain-profile`, `user` for `toolchain select`).
 The in-process assemblers and archive producers have a `builtin` origin.
 Both formats replace executable selections, configuration values taken from
@@ -361,9 +361,6 @@ output. Relative paths bind to the directory of the declaring manifest.
 `config show` leaves the baseline file untouched.
 
 ### Machine-local preferences
-
-For the adjacent `toolchain-profiles` directory, see
-[Save and inspect imported profiles](native-link-v1.md#save-and-inspect-imported-profiles).
 
 On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When
 `XDG_CONFIG_HOME` is unset, empty or relative, use
@@ -616,7 +613,7 @@ its inline tests are validated only when the library is itself the root.
 revision before cache lookup. A matching tag or branch pin can replay its
 recorded commit even after the ref moves. An inactive dependency is never
 fetched or checked out. It uses the manifest revision, a matching named pin's
-recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
+recorded commit, or native smart HTTPS ref discovery
 for a missing or refreshed branch or tag. The client uses platform trust
 and the server's hostname, with a separate 60-second deadline per inactive
 pin. It follows no redirects and sends no credentials. Active checkouts use the same
@@ -1138,7 +1135,7 @@ command. The relative release-file path is bound to the invocation directory.
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |
-| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds) ignores all of these. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A selected toolchain profile ignores all of these. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |
